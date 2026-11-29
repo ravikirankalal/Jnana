@@ -124,6 +124,8 @@ pub struct Explorer {
     /// Connections whose shared snapshot predates DDL run on them; they load
     /// from the server, not the cache, when they next become active.
     stale: HashSet<Uuid>,
+    /// Connections seen as lost, so their return can trigger a reload.
+    lost: HashSet<Uuid>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -166,6 +168,7 @@ impl Explorer {
             activity_seen: connections_seq,
             pending_reload: None,
             stale: HashSet::new(),
+            lost: HashSet::new(),
             _subscriptions: subscriptions,
         };
         this.ensure_loaded(cx);
@@ -190,8 +193,32 @@ impl Explorer {
                 cx.notify();
             }
             ConnectionsEvent::StatusChanged(id) => {
-                if self.connections.read(cx).status(*id) != ConnStatus::Connected {
-                    self.views.remove(id);
+                let (status, lost) = {
+                    let c = self.connections.read(cx);
+                    (c.status(*id), c.is_lost(*id))
+                };
+                if lost {
+                    self.lost.insert(*id);
+                }
+                match status {
+                    // Reconnecting a lost session: keep the tree and its expansion.
+                    ConnStatus::Connecting if self.lost.contains(id) => {}
+                    ConnStatus::Connected if !lost && self.lost.remove(id) => {
+                        // Back after a reconnect: the schema may have changed meanwhile.
+                        self.stale.insert(*id);
+                        if let Some(view) = self.views.get_mut(id) {
+                            view.snapshot = None;
+                            view.groups.clear();
+                            view.columns.clear();
+                            view.loading = None;
+                            view.error = None;
+                        }
+                    }
+                    ConnStatus::Connected => {}
+                    _ => {
+                        self.lost.remove(id);
+                        self.views.remove(id);
+                    }
                 }
                 self.ensure_loaded(cx);
                 if self.active(cx) == Some(*id) {
@@ -556,6 +583,8 @@ impl Explorer {
             .map(|profile| {
                 let id = profile.id;
                 let status = connections.status(id);
+                // A dropped session still reads as Connected until reconnected.
+                let lost = connections.is_lost(id);
                 let is_active = active == Some(id);
                 let conns = self.connections.clone();
                 let failed = match &status {
@@ -564,6 +593,7 @@ impl Explorer {
                 };
                 let menu_conns = self.connections.clone();
                 let menu_status = status.clone();
+                let menu_lost = lost;
                 v_flex()
                     .id(ElementId::Name(format!("connection-{id}").into()))
                     .px_2()
@@ -576,7 +606,7 @@ impl Explorer {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(StatusIndicator::new(status.clone()))
+                            .child(StatusIndicator::new(status.clone()).lost(lost))
                             .child(
                                 div()
                                     .flex_1()
@@ -586,7 +616,13 @@ impl Explorer {
                                     .when(is_active, |this| this.font_semibold())
                                     .child(profile.display_name()),
                             )
-                            .child(div().flex_none().text_xs().text_color(muted).child(status.label()))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(if lost { danger } else { muted })
+                                    .child(if lost { "Connection lost" } else { status.label() }),
+                            )
                             .child(EngineBadge::new(profile.engine).short()),
                     )
                     .when_some(failed, |this, error| {
@@ -619,6 +655,33 @@ impl Explorer {
                                 ),
                         )
                     })
+                    .when(lost, |this| {
+                        let reconnect_conns = self.connections.clone();
+                        this.child(
+                            h_flex()
+                                .gap_2()
+                                .pl(rems(1.5))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child("The server closed this session"),
+                                )
+                                .child(
+                                    Button::new(ElementId::Name(format!("connection-reconnect-{id}").into()))
+                                        .ghost()
+                                        .xsmall()
+                                        .label("Reconnect")
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            reconnect_conns.update(cx, |c, cx| c.reconnect(id, cx));
+                                        }),
+                                ),
+                        )
+                    })
                     .context_menu(move |menu, _, _| {
                         let edit = PopupMenuItem::new("Edit…")
                             .on_click(move |_, window, cx| jnana_connections::open_connection_dialog(Some(id), window, cx));
@@ -631,7 +694,17 @@ impl Explorer {
                             ConnStatus::Idle => PopupMenuItem::new("Connect")
                                 .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.set_active(id, cx))),
                         };
-                        menu.item(edit).item(session)
+                        let menu = menu.item(edit);
+                        let menu = if menu_lost {
+                            let conns = menu_conns.clone();
+                            menu.item(
+                                PopupMenuItem::new("Reconnect")
+                                    .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.reconnect(id, cx))),
+                            )
+                        } else {
+                            menu
+                        };
+                        menu.item(session)
                     })
                     .into_any_element()
             })
@@ -684,6 +757,8 @@ impl Explorer {
                     )
                     .into_any_element();
             }
+            // While a lost session reconnects, keep showing its tables.
+            ConnStatus::Connecting if self.lost.contains(&id) => {}
             ConnStatus::Connecting => {
                 return h_flex()
                     .px_2()

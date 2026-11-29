@@ -365,7 +365,7 @@ impl Workspace {
                 let active = connections.active();
                 for profile in connections.profiles() {
                     let id = profile.id;
-                    let state = connections.status(id).label();
+                    let state = if connections.is_lost(id) { "connection lost" } else { connections.status(id).label() };
                     let label = if state.is_empty() {
                         format!("{} — {}", profile.display_name(), profile.engine.label())
                     } else {

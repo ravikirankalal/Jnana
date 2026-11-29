@@ -53,7 +53,7 @@ fn rows(n: Option<f64>) -> String {
 }
 
 fn number(n: Option<f64>) -> String {
-    n.map(|n| if n >= 100.0 { format!("{n:.0}") } else { format!("{n:.2}") }).unwrap_or_default()
+    n.map(|n| if n >= 100.0 || n.fract() == 0.0 { format!("{n:.0}") } else { format!("{n:.2}") }).unwrap_or_default()
 }
 
 fn millis(n: Option<f64>) -> String {
