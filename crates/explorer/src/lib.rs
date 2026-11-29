@@ -25,7 +25,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, ElementId, Entity,
     EventEmitter, Global, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    WeakEntity, Window, actions, div, prelude::FluentBuilder as _, rems,
+    WeakEntity, Window, actions, div, prelude::FluentBuilder as _, relative, rems,
 };
 use jnana_connections::{ConnStatus, Connections, ConnectionsEvent, StatusIndicator};
 use jnana_db::{ColumnInfo, DbObject, ObjectKind, fmt, sql::quote_ident};
@@ -826,9 +826,11 @@ fn render_row(explorer: &WeakEntity<Explorer>, tree: &Entity<TreeState>, ix: usi
                 .child(caret)
                 .child(
                     div()
-                        .flex_1()
                         .min_w_0()
                         .truncate()
+                        // A column keeps its name and lets a long type truncate
+                        // instead; tables and schemas truncate their name.
+                        .map(|this| if is_column { this.flex_none().max_w(relative(0.7)) } else { this.flex_1() })
                         .when(is_column, |this| this.font_family(mono.clone()).text_xs().text_color(muted))
                         .when(error, |this| this.text_color(theme.danger))
                         .when(matches!(node, Some(Node::Note { error: false })), |this| this.text_color(muted))
@@ -837,10 +839,15 @@ fn render_row(explorer: &WeakEntity<Explorer>, tree: &Entity<TreeState>, ix: usi
                 .when_some(meta.filter(|m| !m.is_empty()), |this, meta| {
                     this.child(
                         div()
-                            .flex_none()
                             .text_xs()
                             .text_color(muted)
-                            .when(is_column, |this| this.font_family(mono.clone()))
+                            .map(|this| {
+                                if is_column {
+                                    this.flex_1().min_w_0().truncate().text_right().font_family(mono.clone())
+                                } else {
+                                    this.flex_none()
+                                }
+                            })
                             .child(meta),
                     )
                 }),

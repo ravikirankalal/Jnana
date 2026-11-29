@@ -60,4 +60,5 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 | Q8 | query | Make the workspace unit-test batch green for query/activity | in progress |
 | E7 | explorer | Make the workspace unit-test batch green for explorer/palette | in progress |
 | D7 | db | `crates/db/README.md` | done |
-| D8 | db | Passwords in the OS keychain (macOS Keychain, Secret Service, Windows Credential Manager) via `keyring`; file only as fallback, migrate existing | in progress |
+| D8 | db | Passwords in the OS keychain via `keyring` (file fallback, migration) | done (alpha.2) |
+| D9 | db | Persistent query history (`history.jsonl`, cap 5k, recent/search) | in progress |

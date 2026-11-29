@@ -23,7 +23,7 @@ use jnana_db::{DbObject, ObjectKind, fmt};
 use jnana_ui::actions::{
     NewConnection, NewTab, OpenPreferences, RunScript, RunStatement, ToggleActivity, ToggleSidebar,
 };
-use jnana_ui::{actions::key_binding, icon_path};
+use jnana_ui::{actions::{QUERY_CONTEXT, key_binding}, icon_path};
 
 use crate::workspace::{ShellCommand, Workspace};
 
@@ -216,7 +216,12 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &
                                 div()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
-                                    .children(Kbd::binding_for_action(action.as_ref(), None, window)),
+                                    // Run commands are bound in the query tab's context.
+                                    .children(
+                                        Kbd::binding_for_action(action.as_ref(), None, window).or_else(|| {
+                                            Kbd::binding_for_action(action.as_ref(), Some(QUERY_CONTEXT), window)
+                                        }),
+                                    ),
                             )
                     })
                 });
