@@ -121,6 +121,85 @@ pub fn unbounded_write(stmt: &str) -> Option<(String, Option<String>)> {
     Some((verb, first_table_name(stmt)))
 }
 
+/// Byte ranges of multi-word clauses the editor's SQL grammar does not
+/// highlight: `FETCH FIRST|NEXT n ROW|ROWS ONLY|WITH TIES` and `OFFSET n
+/// ROW|ROWS` (PostgreSQL and Oracle), plus Oracle's `CONNECT BY [NOCYCLE]`,
+/// `START WITH` and `PRIOR`. Words are only marked inside those shapes, so a
+/// column named `first` keeps its colour.
+pub fn extra_keyword_ranges(sql: &str, engine: jnana_db::Engine) -> Vec<std::ops::Range<usize>> {
+    use jnana_db::Engine;
+    if engine == Engine::MySql {
+        return Vec::new();
+    }
+    let tokens: Vec<_> = tokenize(sql, engine)
+        .into_iter()
+        .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
+        .collect();
+    let word = |i: usize| tokens.get(i).map(|t| sql[t.start..t.end].to_ascii_uppercase()).unwrap_or_default();
+    let is = |i: usize, options: &[&str]| {
+        tokens.get(i).is_some_and(|t| !matches!(t.kind, TokenKind::String | TokenKind::QuotedIdent)) && options.contains(&word(i).as_str())
+    };
+    let mut marks = Vec::new();
+    let mut mark = |i: usize| marks.push(tokens[i].start..tokens[i].end);
+    let oracle = engine == Engine::Oracle;
+    let mut i = 0;
+    while i < tokens.len() {
+        if is(i, &["FETCH"]) && is(i + 1, &["FIRST", "NEXT"]) {
+            mark(i);
+            mark(i + 1);
+            let mut j = i + 2;
+            if !is(j, &["ROW", "ROWS"]) {
+                j += 1; // the count
+            }
+            if is(j, &["PERCENT"]) {
+                mark(j);
+                j += 1;
+            }
+            if is(j, &["ROW", "ROWS"]) {
+                mark(j);
+                j += 1;
+                if is(j, &["ONLY"]) {
+                    mark(j);
+                    j += 1;
+                } else if is(j, &["WITH"]) && is(j + 1, &["TIES"]) {
+                    mark(j);
+                    mark(j + 1);
+                    j += 2;
+                }
+            }
+            i = j;
+            continue;
+        }
+        if is(i, &["OFFSET"]) && is(i + 2, &["ROW", "ROWS"]) {
+            mark(i);
+            mark(i + 2);
+            i += 3;
+            continue;
+        }
+        if oracle && is(i, &["CONNECT"]) && is(i + 1, &["BY"]) {
+            mark(i);
+            mark(i + 1);
+            i += 2;
+            if is(i, &["NOCYCLE"]) {
+                mark(i);
+                i += 1;
+            }
+            continue;
+        }
+        if oracle && is(i, &["START"]) && is(i + 1, &["WITH"]) {
+            mark(i);
+            mark(i + 1);
+            i += 2;
+            continue;
+        }
+        if oracle && is(i, &["PRIOR"]) {
+            mark(i);
+        }
+        i += 1;
+    }
+    marks
+}
+
 // ---------------------------------------------------------------------------
 // Sorting
 // ---------------------------------------------------------------------------
@@ -330,6 +409,25 @@ mod tests {
         let t = derive_title(&format!("-- {}", "word ".repeat(20))).unwrap();
         assert!(t.ends_with('…'));
         assert!(t.chars().count() <= TITLE_MAX_CHARS);
+    }
+
+    #[test]
+    fn oracle_clauses_are_marked() {
+        use jnana_db::Engine;
+        let words = |sql: &str, engine| extra_keyword_ranges(sql, engine).into_iter().map(|r| sql[r].to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            words("SELECT * FROM t OFFSET 10 ROWS FETCH NEXT 5 ROWS ONLY", Engine::Oracle),
+            ["OFFSET", "ROWS", "FETCH", "NEXT", "ROWS", "ONLY"]
+        );
+        assert_eq!(words("select * from t fetch first 10 rows with ties", Engine::Postgres), ["fetch", "first", "rows", "with", "ties"]);
+        assert_eq!(words("select * from t fetch first row only", Engine::Oracle), ["fetch", "first", "row", "only"]);
+        assert_eq!(
+            words("SELECT id FROM emp START WITH mgr IS NULL CONNECT BY NOCYCLE PRIOR id = mgr", Engine::Oracle),
+            ["START", "WITH", "CONNECT", "BY", "NOCYCLE", "PRIOR"]
+        );
+        assert!(words("SELECT first, rows FROM t", Engine::Oracle).is_empty());
+        assert!(words("SELECT 1 FROM t CONNECT BY level < 3", Engine::Postgres).is_empty());
+        assert!(words("SELECT * FROM t FETCH FIRST 1 ROWS ONLY", Engine::MySql).is_empty());
     }
 
     #[test]

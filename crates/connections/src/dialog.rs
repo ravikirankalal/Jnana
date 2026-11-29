@@ -89,6 +89,26 @@ pub fn open_connection_dialog(edit: Option<Uuid>, window: &mut Window, cx: &mut 
     });
 }
 
+/// Example URL for an engine, used as the placeholder.
+fn url_example(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Postgres => "postgres://user@localhost:5432/shop",
+        Engine::MySql => "mysql://root@localhost:3306/shop",
+        Engine::Oracle => "oracle://system@localhost:1521/FREEPDB1",
+    }
+}
+
+/// A URL with a scheme picks its own engine; without one (Oracle EZConnect
+/// `host:port/service`) it is read for the selected engine.
+fn parse_url(engine: Engine, text: &str) -> Result<ConnectionProfile, String> {
+    let parsed = if text.contains("://") {
+        ConnectionProfile::from_url(text)
+    } else {
+        ConnectionProfile::from_url_for(engine, text)
+    };
+    parsed.map_err(|e| format!("{e:#}"))
+}
+
 impl ConnectionForm {
     fn new(existing: Option<ConnectionProfile>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let is_new = existing.is_none();
@@ -104,7 +124,7 @@ impl ConnectionForm {
         let user = input(profile.user.clone(), "", window, cx);
         let saved_password = (!is_new && !profile.password.is_empty()).then(|| profile.password.clone());
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
-        let url = cx.new(|cx| InputState::new(window, cx).placeholder(crate::url::example(profile.engine)));
+        let url = cx.new(|cx| InputState::new(window, cx).placeholder(url_example(profile.engine)));
         let mut subscriptions = vec![cx.subscribe_in(&url, window, |this, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } => this.save_and_connect(window, cx),
             InputEvent::Change => this.on_url_changed(cx),
@@ -165,7 +185,7 @@ impl ConnectionForm {
         swap(&self.database, old.default_database().into(), engine.default_database().into(), window, cx);
         swap(&self.user, old.default_user().into(), engine.default_user().into(), window, cx);
         self.engine = engine;
-        self.url.update(cx, |s, cx| s.set_placeholder(crate::url::example(engine), window, cx));
+        self.url.update(cx, |s, cx| s.set_placeholder(url_example(engine), window, cx));
         self.test = TestState::Idle;
         cx.notify();
     }
@@ -177,7 +197,7 @@ impl ConnectionForm {
             self.url_error = None;
             self.url_has_password = false;
         } else {
-            match crate::url::from_url(&text) {
+            match parse_url(self.engine, &text) {
                 Ok(parsed) => {
                     self.url_error = None;
                     self.url_has_password = !parsed.password.is_empty();
@@ -201,7 +221,7 @@ impl ConnectionForm {
                     cx.notify();
                     return;
                 };
-                let url = crate::url::to_url(&profile, false);
+                let url = profile.to_url(false);
                 self.url.update(cx, |s, cx| s.set_value(url, window, cx));
                 self.url_error = None;
                 self.url_has_password = false;
@@ -209,7 +229,7 @@ impl ConnectionForm {
             EntryMode::Host => {
                 let text = Self::value(&self.url, cx);
                 if !text.is_empty() {
-                    match crate::url::from_url(&text) {
+                    match parse_url(self.engine, &text) {
                         Ok(parsed) => self.fill_from(&parsed, window, cx),
                         Err(e) => {
                             self.url_error = Some(e);
@@ -263,7 +283,7 @@ impl ConnectionForm {
             self.validation = Some("Enter a connection URL.".into());
             return None;
         }
-        let mut parsed = match crate::url::from_url(&text) {
+        let mut parsed = match parse_url(self.engine, &text) {
             Ok(p) => p,
             Err(e) => {
                 self.url_error = Some(e);

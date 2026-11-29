@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::clipboard::Clipboard;
-use gpui_kit::component::input::{Editor, EditorState, InputEvent, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle};
+use gpui_kit::component::input::{Editor, EditorState, InputEvent, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, TextDecoration, TextDecorationCollection};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::progress::Progress;
@@ -36,7 +36,7 @@ use uuid::Uuid;
 use crate::grid::ResultsGrid;
 use crate::complete::SqlCompletions;
 use crate::export::ExportFormat;
-use crate::logic::{derive_title, first_table_name, unbounded_write};
+use crate::logic::{derive_title, extra_keyword_ranges, first_table_name, unbounded_write};
 use crate::messages::{self, Message, Tone};
 
 /// Numbers "Query N" titles across the app's tabs.
@@ -119,6 +119,8 @@ pub struct QueryTab {
     exporting: bool,
     /// Marks the statement (or selection) last sent to the server.
     ran_range: RangeDecorationCollection,
+    /// Keyword colour for clauses the SQL grammar misses (Oracle FETCH FIRST…).
+    keyword_marks: TextDecorationCollection,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -135,8 +137,9 @@ impl QueryTab {
         let completions = SqlCompletions::new(cx.weak_entity());
         let ran_range = editor.update(cx, |editor, cx| {
             editor.lsp_mut().completion_provider = Some(Rc::new(completions));
-            editor.create_range_decorations_collection(Vec::new(), cx)
+            (editor.create_range_decorations_collection(Vec::new(), cx), editor.create_decorations_collection(Vec::new(), cx))
         });
+        let (ran_range, keyword_marks) = ran_range;
         let activity = cx.new(|cx| ActivityView::new(window, cx));
         let connections = Connections::global(cx);
         let subscriptions = vec![
@@ -148,6 +151,7 @@ impl QueryTab {
                 }
                 if matches!(event, InputEvent::Change) {
                     this.update_title(cx);
+                    this.mark_extra_keywords(cx);
                     // The highlight marks text as it was run; edits make it stale.
                     this.ran_range.clear(cx);
                 }
@@ -186,9 +190,11 @@ impl QueryTab {
             table_subscription: None,
             exporting: false,
             ran_range,
+            keyword_marks,
             _subscriptions: subscriptions,
         };
         this.title = this.compute_title(cx);
+        this.mark_extra_keywords(cx);
         if run_now {
             cx.defer_in(window, |this, window, cx| this.run_script(window, cx));
         }
@@ -211,6 +217,7 @@ impl QueryTab {
     /// Binds the tab to a connection (`None` follows the active connection).
     pub fn set_connection(&mut self, connection: Option<Uuid>, cx: &mut Context<Self>) {
         self.connection = connection;
+        self.mark_extra_keywords(cx);
         cx.notify();
     }
 
@@ -283,6 +290,9 @@ impl QueryTab {
     }
 
     fn on_connections_event(&mut self, _: &Entity<Connections>, event: &ConnectionsEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(event, ConnectionsEvent::ActiveChanged(_)) {
+            self.mark_extra_keywords(cx);
+        }
         let ConnectionsEvent::StatusChanged(id) = event else { return };
         let Some(kind) = self.pending else { return };
         if self.connection(cx) != Some(*id) {
@@ -305,6 +315,19 @@ impl QueryTab {
         self.messages = vec![Message::new(Tone::Error, title, body)];
         self.output_kind = OutputKind::Messages;
         cx.notify();
+    }
+
+    /// Colours multi-word clauses the grammar does not know, for the tab's engine.
+    fn mark_extra_keywords(&self, cx: &mut Context<Self>) {
+        const MAX_BYTES: usize = 256 * 1024;
+        let engine = self
+            .connection(cx)
+            .and_then(|id| Connections::global(cx).read(cx).profile(id).map(|p| p.engine))
+            .unwrap_or(Engine::Postgres);
+        let text = self.editor.read(cx).value();
+        let Some(style) = cx.theme().highlight_theme.style("keyword") else { return };
+        let marks = if text.len() > MAX_BYTES { Vec::new() } else { extra_keyword_ranges(&text, engine) };
+        self.keyword_marks.set(marks.into_iter().map(|r| TextDecoration::new(r, style)).collect(), cx);
     }
 
     fn dismiss_completions(&self, cx: &mut Context<Self>) {

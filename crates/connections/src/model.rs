@@ -108,7 +108,7 @@ pub fn init(cx: &mut App) {
 }
 
 fn parse_dev_url(url: &str) -> Option<ConnectionProfile> {
-    let mut p = crate::url::from_url(url).ok()?;
+    let mut p = ConnectionProfile::from_url(url).ok()?;
     p.name = if p.database.is_empty() { p.host.clone() } else { p.database.clone() };
     Some(p)
 }

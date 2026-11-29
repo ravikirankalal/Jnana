@@ -21,7 +21,8 @@ use gpui_kit::{
 use jnana_connections::Connections;
 use jnana_db::{DbObject, ObjectKind, fmt};
 use jnana_ui::actions::{
-    NewConnection, NewTab, OpenPreferences, RunScript, RunStatement, ToggleActivity, ToggleSidebar,
+    NewConnection, NewTab, OpenPreferences, RunScript, RunStatement, ShowHistory, ToggleActivity,
+    ToggleSidebar,
 };
 use jnana_ui::{actions::{QUERY_CONTEXT, key_binding}, icon_path};
 
@@ -49,15 +50,19 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([binding]);
 }
 
-fn commands() -> Vec<(&'static str, IconName, ShellCommand, Box<dyn Action>)> {
+/// Palette commands: label, icon, the shell command to run (`None`: dispatch
+/// the action itself, for actions the workspace root handles), and the action
+/// whose shortcut is shown.
+fn commands() -> Vec<(&'static str, IconName, Option<ShellCommand>, Box<dyn Action>)> {
     vec![
-        ("Run statement", IconName::Play, ShellCommand::RunStatement, Box::new(RunStatement)),
-        ("Run script", IconName::Play, ShellCommand::RunScript, Box::new(RunScript)),
-        ("New query tab", IconName::Plus, ShellCommand::NewTab, Box::new(NewTab)),
-        ("New connection…", IconName::Plus, ShellCommand::NewConnection, Box::new(NewConnection)),
-        ("Preferences…", IconName::Settings, ShellCommand::Preferences, Box::new(OpenPreferences)),
-        ("Toggle sidebar", IconName::PanelLeft, ShellCommand::ToggleSidebar, Box::new(ToggleSidebar)),
-        ("Toggle activity", IconName::PanelBottom, ShellCommand::ToggleActivity, Box::new(ToggleActivity)),
+        ("Run statement", IconName::Play, Some(ShellCommand::RunStatement), Box::new(RunStatement)),
+        ("Run script", IconName::Play, Some(ShellCommand::RunScript), Box::new(RunScript)),
+        ("New query tab", IconName::Plus, Some(ShellCommand::NewTab), Box::new(NewTab)),
+        ("New connection…", IconName::Plus, Some(ShellCommand::NewConnection), Box::new(NewConnection)),
+        ("Query history…", IconName::BookOpen, None, Box::new(ShowHistory)),
+        ("Preferences…", IconName::Settings, Some(ShellCommand::Preferences), Box::new(OpenPreferences)),
+        ("Toggle sidebar", IconName::PanelLeft, Some(ShellCommand::ToggleSidebar), Box::new(ToggleSidebar)),
+        ("Toggle activity", IconName::PanelBottom, Some(ShellCommand::ToggleActivity), Box::new(ToggleActivity)),
     ]
 }
 
@@ -240,9 +245,13 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &
                     open_table(&workspace, &tables[ix], run, window, cx);
                 } else if current.commands_section() == Some(path.section) {
                     let Some(&ix) = current.commands.get(path.row) else { return };
-                    let Some((_, _, cmd, _)) = commands().into_iter().nth(ix) else { return };
+                    let Some((_, _, cmd, action)) = commands().into_iter().nth(ix) else { return };
                     window.close_dialog(cx);
-                    _ = workspace.update(cx, |ws, cx| ws.run_command(cmd, window, cx));
+                    match cmd {
+                        Some(cmd) => _ = workspace.update(cx, |ws, cx| ws.run_command(cmd, window, cx)),
+                        // Closing the dialog gave focus back, so this reaches the workspace.
+                        None => window.dispatch_action(action, cx),
+                    }
                 }
             })
         };
@@ -329,7 +338,7 @@ mod tests {
     #[test]
     fn commands_filter_and_sections() {
         let labels: Vec<&str> = commands().iter().map(|c| c.0).collect();
-        assert_eq!(filter_commands(&labels, "toggle"), vec![5, 6]);
+        assert_eq!(filter_commands(&labels, "toggle"), vec![6, 7]);
         let m = Matches { query: String::new(), tables: vec![], total_tables: 0, commands: vec![0] };
         assert_eq!((m.tables_section(), m.commands_section()), (None, Some(0)));
         let m = Matches { query: String::new(), tables: vec![1], total_tables: 1, commands: vec![0] };
