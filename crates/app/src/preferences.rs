@@ -262,10 +262,13 @@ impl Render for PreferencesView {
 }
 
 /// Every key binding of `action` visible in `context`, as Kbd hints.
+///
+/// Resolved against `context` alone, not the dialog's own focus path, so a
+/// binding scoped to a query tab still shows while Preferences has focus.
 fn all_bindings(action: &dyn gpui_kit::Action, context: Option<&str>, window: &Window) -> Vec<Kbd> {
-    let _ = context;
+    let context = context.and_then(|c| gpui_kit::KeyContext::parse(c).ok()).unwrap_or_default();
     window
-        .bindings_for_action(action)
+        .bindings_for_action_in_context(action, context)
         .iter()
         .rev()
         .filter_map(|binding| binding.keystrokes().first().map(|k| Kbd::new(k.as_keystroke().clone())))

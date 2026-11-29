@@ -50,7 +50,8 @@ pub(crate) fn first_table_name(sql: &str) -> Option<String> {
         .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
         .collect();
     let text = |i: usize| &sql[tokens[i].start..tokens[i].end];
-    let is_name = |i: usize| matches!(tokens[i].kind, TokenKind::Ident | TokenKind::QuotedIdent);
+    // A name followed by `(` (`CREATE TABLE t (`, `INSERT INTO t(a)`) tokenizes as a function.
+    let is_name = |i: usize| matches!(tokens[i].kind, TokenKind::Ident | TokenKind::QuotedIdent | TokenKind::Function);
     for i in 0..tokens.len() {
         if tokens[i].kind != TokenKind::Keyword {
             continue;

@@ -73,7 +73,7 @@ pub fn referenced_tables(stmt: &str) -> Vec<TableRef> {
         .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
         .collect();
     let text = |i: usize| stmt[tokens[i].start..tokens[i].end].to_string();
-    let is_name = |i: usize| i < tokens.len() && matches!(tokens[i].kind, TokenKind::Ident | TokenKind::QuotedIdent);
+    let is_name = |i: usize| i < tokens.len() && matches!(tokens[i].kind, TokenKind::Ident | TokenKind::QuotedIdent | TokenKind::Function);
     let unquote = |s: String| s.trim_matches(|c| c == '"' || c == '`').to_string();
     let mut out = Vec::new();
     // Inside a FROM clause, `a, b` lists more tables.
@@ -322,6 +322,7 @@ mod tests {
         );
         assert_eq!(referenced_tables("update t set a = 1")[0].table, "t");
         assert_eq!(referenced_tables("select a from t order by a, b").len(), 1);
+        assert_eq!(referenced_tables("insert into logs(a) values (1)")[0].table, "logs");
     }
 
     #[test]

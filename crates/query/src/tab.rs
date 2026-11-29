@@ -568,7 +568,31 @@ impl QueryTab {
                         Err(e) => Notification::error(format!("Couldn’t export: {e}")),
                     })
                 }
-                Ok(Err(e)) => Some(Notification::error(format!("Couldn’t open the save dialog: {e:#}"))),
+                // No save dialog on this system (e.g. Linux without a desktop
+                // portal): save next to the user's other downloads instead.
+                Ok(Err(_)) => {
+                    let count = rows.len();
+                    let written = cx
+                        .background_spawn(async move {
+                            let path = fallback_export_path(&directory, &name);
+                            let text = match format {
+                                ExportFormat::Csv => rows.to_csv(),
+                                ExportFormat::Json => rows.to_json(),
+                                ExportFormat::SqlInsert => rows.to_inserts(&target, engine),
+                            };
+                            std::fs::write(&path, text).map(|()| path)
+                        })
+                        .await;
+                    Some(match written {
+                        Ok(path) => Notification::success(format!(
+                            "Exported {} row{} to {}",
+                            fmt::count(count as u64),
+                            if count == 1 { "" } else { "s" },
+                            path.display()
+                        )),
+                        Err(e) => Notification::error(format!("Couldn’t export: {e}")),
+                    })
+                }
                 _ => None, // cancelled
             };
             _ = this.update_in(cx, |this, window, cx| {
@@ -898,6 +922,22 @@ impl QueryTab {
             }))
             .into_any_element()
     }
+}
+
+/// Where an export goes when no save dialog can be shown: `Downloads` in the
+/// home folder when it exists, else the home folder, never over a file.
+fn fallback_export_path(home: &std::path::Path, name: &str) -> PathBuf {
+    let downloads = home.join("Downloads");
+    let dir = if downloads.is_dir() { downloads } else { home.to_path_buf() };
+    let path = dir.join(name);
+    if !path.exists() {
+        return path;
+    }
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    (2..)
+        .map(|n| dir.join(if ext.is_empty() { format!("{stem} ({n})") } else { format!("{stem} ({n}).{ext}") }))
+        .find(|p| !p.exists())
+        .unwrap_or(path)
 }
 
 /// A file name from a tab title: characters file systems reject become "-".
