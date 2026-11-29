@@ -9,14 +9,15 @@ Ticket rules: one deliverable, ~5–10 minutes, one build request
 | # | Owner | Ticket | Status |
 |---|---|---|---|
 | S1 | shell | Host real `QueryTab`, `ActivityView`, `Explorer` in the shell (replace stubs); re-export `jnana_db::SchemaSnapshot` | done (re-export in progress) |
-| S2 | shell | Full binary + first run against Postgres under Xvfb, 1 screenshot | blocked: startup panic (secondary- in KeyBinding::new, explorer fixing) |
+| S2 | shell | Full binary + first run against Postgres under Xvfb, 1 screenshot | done: docs/screenshots/s2-first-run.png |
 | S3 | explorer | ⌘K palette lists tables from `Connections::schema` + commands (`crates/app/src/palette.rs` moved to explorer-owner) | done (compiled) |
 | S4 | shell | Preferences (⌘; ⌘,) persists via `jnana_db::Store` | in progress |
-| S5 | shell | Status bar: version, db, user, pid, transaction state, Ln/Col | done (compiled) |
+| S5 | shell | Status bar: version, db, user, pid, transaction state, Ln/Col | done (seen in app) |
+| S6 | shell | Short server version + tooltip; screenshots of dark theme, palette, connect dialog | queued |
 | D1 | db | `SchemaSnapshot` type | done |
-| D2 | db | Oracle break-marker cancel (live test green) | in progress |
-| D3 | db | `run_streaming` with `StreamEvent` chunks | queued |
-| D4 | db | `is_alive()` | queued |
+| D2 | db | Oracle cancel: break marker unsupported by server; ALTER SYSTEM path only, documented | done |
+| D3 | db | `run_streaming` with `StreamEvent` chunks (first rows ~1.5 ms) | done |
+| D4 | db | `is_alive()` | done |
 | D5 | db | 100k-row timing example per engine | queued |
 | D6 | db | `Preferences`: `show_internal_activity: bool = true`, `confirm_unbounded_writes: bool = true` (serde default) | queued |
 | Q1 | query | Export… CSV | done (compiled) |
@@ -24,12 +25,13 @@ Ticket rules: one deliverable, ~5–10 minutes, one build request
 | Q3 | query | SQL completions from schema + keywords | in progress |
 | Q4 | query | Streaming: append chunks, live receipt (after D3) | queued |
 | Q5 | query | Highlight executed statement; selectable Messages | queued |
+| Q6 | query | Sort icon only on the sorted column (hover for sortable) | queued |
 | E1 | explorer | `init(cx)` + key bindings moved there | done |
 | E2 | explorer | Double-click previews without toggling; Enter toggles schema | done (compiled) |
 | E3 | explorer | Use `jnana_db::SchemaSnapshot` | done |
 | E4 | explorer | `palette::init(cx)` for the OpenAndRun binding | done (shell wires call) |
 | E5 | explorer | Palette: own filtering, cap 200 items, 20k-table test | done (compiled) |
-| E6 | explorer | Fix startup panic: `secondary-` keys via `jnana_ui::actions::key_binding` | in progress (urgent) |
+| E6 | explorer | Fix startup panic: `secondary-` keys via `jnana_ui::actions::key_binding` | done |
 
 ## Milestone M1: create `main`
 

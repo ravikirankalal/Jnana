@@ -380,3 +380,54 @@ fn live_dropped_sessions() {
         detects_dropped_session(Engine::MySql, |id| format!("KILL {id}")).await;
     });
 }
+
+/// 100,000-row fetch per engine, collected and streamed (D5). Debug build;
+/// `cargo run --release -p jnana-db --example fetch_timing` for release numbers.
+#[test]
+fn live_fetch_timing() {
+    if !enabled() {
+        return;
+    }
+    const N: usize = 100_000;
+    let queries = [
+        (Engine::Postgres, "SELECT * FROM orders LIMIT 100000"),
+        (Engine::MySql, "SELECT * FROM orders LIMIT 100000"),
+        (Engine::Oracle, "SELECT c.* FROM customers c CROSS JOIN (SELECT LEVEL FROM dual CONNECT BY LEVEL <= 5)"),
+    ];
+    block_on(async {
+        for (engine, sql) in queries {
+            let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+            let started = Instant::now();
+            let r = tokio::time::timeout(Duration::from_secs(120), conn.run_script(sql, N)).await.expect("collect");
+            let collect = started.elapsed();
+            let rs = rows(&r[0]);
+            assert_eq!(rs.row_count(), N);
+
+            let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+            let runner = conn.clone();
+            let started = Instant::now();
+            let task = jnana_db::spawn(async move { runner.run_streaming(sql, N, tx).await });
+            let (mut first, mut cells) = (None, 0usize);
+            while let Some(ev) = step("stream event", rx.recv()).await {
+                if let StreamEvent::Rows { cells: c, .. } = ev {
+                    first.get_or_insert_with(|| started.elapsed());
+                    cells += c.len();
+                }
+            }
+            step("stream end", task).await.unwrap();
+            let stream = started.elapsed();
+            assert_eq!(cells, N * rs.columns.len());
+            eprintln!(
+                "TIMING {:<10} {} rows x {} cols: collect {} ({:.0} rows/s); stream first rows {} total {}",
+                engine.label(),
+                jnana_db::fmt::count(N as u64),
+                rs.columns.len(),
+                jnana_db::fmt::duration(collect),
+                N as f64 / collect.as_secs_f64(),
+                first.map(jnana_db::fmt::duration).unwrap_or_default(),
+                jnana_db::fmt::duration(stream),
+            );
+            step("close", conn.close()).await;
+        }
+    });
+}

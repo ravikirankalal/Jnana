@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use jnana_db::{Outcome, StatementResult, fmt, sql};
+use jnana_db::{StreamOutcome, StreamSummary, fmt, sql};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
@@ -38,18 +38,18 @@ fn rows(n: u64) -> String {
 }
 
 /// The Messages entry for one statement's result.
-pub fn for_result(r: &StatementResult, row_limit: usize) -> Message {
+pub fn for_summary(r: &StreamSummary, row_limit: usize) -> Message {
     let verb = verb(&r.sql);
     let took = fmt::duration(r.elapsed);
     match &r.outcome {
-        Outcome::Rows(rs) => {
-            let body = rs.truncated.then(|| {
+        StreamOutcome::Rows { count, truncated } => {
+            let body = truncated.then(|| {
                 format!("Fetch stopped at the {}-row limit. Raise the limit in Preferences to fetch more.", fmt::count(row_limit as u64))
             });
-            Message::new(Tone::Success, format!("{verb} returned {} in {took}", rows(rs.row_count() as u64)), body)
+            Message::new(Tone::Success, format!("{verb} returned {} in {took}", rows(*count as u64)), body)
         }
-        Outcome::Affected(n) => Message::new(Tone::Success, affected_title(&verb, *n, r.elapsed), None),
-        Outcome::Error(e) => Message::new(Tone::Error, format!("{verb} failed after {took}"), Some(e.clone())),
+        StreamOutcome::Affected(n) => Message::new(Tone::Success, affected_title(&verb, *n, r.elapsed), None),
+        StreamOutcome::Error(e) => Message::new(Tone::Error, format!("{verb} failed after {took}"), Some(e.clone())),
     }
 }
 
@@ -76,24 +76,21 @@ pub fn script_stopped(ran: usize, total: usize) -> Option<Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jnana_db::ResultSet;
-
-    fn result(sql: &str, outcome: Outcome) -> StatementResult {
-        StatementResult { sql: sql.into(), outcome, elapsed: Duration::from_micros(12_400) }
+    fn result(sql: &str, outcome: StreamOutcome) -> StreamSummary {
+        StreamSummary { sql: sql.into(), outcome, elapsed: Duration::from_micros(12_400), first_rows_after: None }
     }
 
     #[test]
     fn titles() {
-        let rs = ResultSet { columns: vec![jnana_db::Column::new("a", "int4")], cells: vec![None; 1000], truncated: true };
-        let m = for_result(&result("select * from t", Outcome::Rows(rs)), 1000);
+        let m = for_summary(&result("select * from t", StreamOutcome::Rows { count: 1000, truncated: true }), 1000);
         assert_eq!(m.title, "SELECT returned 1,000 rows in 12.4 ms");
         assert!(m.body.unwrap().starts_with("Fetch stopped at the 1,000-row limit."));
-        let m = for_result(&result("update t set a = 1", Outcome::Affected(1)), 1000);
+        let m = for_summary(&result("update t set a = 1", StreamOutcome::Affected(1)), 1000);
         assert_eq!(m.title, "UPDATE affected 1 row in 12.4 ms");
-        let m = for_result(&result("create table x (a int)", Outcome::Affected(0)), 1000);
+        let m = for_summary(&result("create table x (a int)", StreamOutcome::Affected(0)), 1000);
         assert_eq!(m.title, "CREATE completed in 12.4 ms");
         let err = "ERROR: relation \"nope\" does not exist\nSQLSTATE: 42P01\nHINT: check the name";
-        let m = for_result(&result("select * from nope", Outcome::Error(err.into())), 1000);
+        let m = for_summary(&result("select * from nope", StreamOutcome::Error(err.into())), 1000);
         assert_eq!(m.tone, Tone::Error);
         assert_eq!(m.body.as_deref(), Some(err));
     }

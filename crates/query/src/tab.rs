@@ -28,7 +28,7 @@ use gpui_kit::{
 };
 use jnana_activity::ActivityView;
 use jnana_connections::{ConnStatus, Connections, ConnectionsEvent};
-use jnana_db::{Connection, Engine, Outcome, StatementResult, fmt};
+use jnana_db::{Connection, Engine, ResultSet, StreamEvent, StreamOutcome, fmt};
 use jnana_ui::Shortcut;
 use jnana_ui::actions::{CancelRun, CopyCell, CopyRow, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement};
 use uuid::Uuid;
@@ -76,6 +76,8 @@ struct StatementOutput {
 }
 
 enum OutputBody {
+    /// Sent to the server; nothing back yet.
+    Pending,
     Rows(Entity<TableState<ResultsGrid>>),
     Affected(u64),
     Error,
@@ -334,35 +336,42 @@ impl QueryTab {
             RunKind::Statement => jnana_db::sql::statement_at(&text, cursor, connection.engine()),
             RunKind::Script => None,
         };
-        match ran {
+        match &ran {
             Some(range) => {
                 let color = cx.theme().primary.opacity(0.1);
-                self.ran_range.set(vec![RangeDecoration::new(range).with_style(RangeDecorationStyle::Fill).with_color(color)], cx);
+                self.ran_range.set(vec![RangeDecoration::new(range.clone()).with_style(RangeDecorationStyle::Fill).with_color(color)], cx);
             }
             None => self.ran_range.clear(cx),
         }
 
+        let script = match kind {
+            RunKind::Statement if !selection.is_empty() => text.get(selection).unwrap_or_default().to_string(),
+            RunKind::Statement => match &ran {
+                Some(range) => text[range.clone()].to_string(),
+                None => String::new(),
+            },
+            RunKind::Script => text,
+        };
+        let total = jnana_db::sql::split_statements(&script, connection.engine()).len();
+        if total == 0 {
+            self.messages = vec![Message::new(Tone::Info, "Nothing to run", Some("The editor holds no statement at the cursor.".into()))];
+            self.output_kind = OutputKind::Messages;
+            cx.notify();
+            return;
+        }
+
+        // Rows arrive in chunks while the statement runs; the grid grows in place.
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<StreamEvent>(16);
         let conn = connection.clone();
-        let work = jnana_ui::on_tokio(cx, async move {
-            match kind {
-                RunKind::Statement if !selection.is_empty() => {
-                    let script = text.get(selection).unwrap_or_default();
-                    let total = jnana_db::sql::split_statements(script, conn.engine()).len();
-                    (conn.run_script(script, row_limit).await, total)
-                }
-                RunKind::Statement => match conn.run_statement_at(&text, cursor, row_limit).await {
-                    Some((_, result)) => (vec![result], 1),
-                    None => (Vec::new(), 0),
-                },
-                RunKind::Script => {
-                    let total = jnana_db::sql::split_statements(&text, conn.engine()).len();
-                    (conn.run_script(&text, row_limit).await, total)
+        let work = jnana_ui::on_tokio(cx, async move { conn.run_streaming(&script, row_limit, tx).await });
+        let task = cx.spawn_in(window, async move |this, cx| {
+            while let Some(event) = rx.recv().await {
+                if this.update_in(cx, |this, window, cx| this.on_stream_event(event, row_limit, window, cx)).is_err() {
+                    return;
                 }
             }
-        });
-        let task = cx.spawn_in(window, async move |this, cx| {
-            let (results, total) = work.await;
-            _ = this.update_in(cx, |this, window, cx| this.finish(results, total, row_limit, window, cx));
+            work.await;
+            _ = this.update_in(cx, |this, window, cx| this.finish(total, window, cx));
         });
         let ticker = cx.spawn(async move |this, cx| {
             loop {
@@ -376,6 +385,10 @@ impl QueryTab {
                 }
             }
         });
+        self.outputs.clear();
+        self.selected_output = 0;
+        self.table_subscription = None;
+        self.messages.clear();
         self.running = Some(Running {
             started: Instant::now(),
             connection,
@@ -388,44 +401,73 @@ impl QueryTab {
         cx.notify();
     }
 
-    fn finish(&mut self, results: Vec<StatementResult>, total: usize, row_limit: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(running) = self.running.take() else { return };
-        let engine = running.connection.engine();
-        let cancelled = self.messages.iter().any(|m| m.title == "Cancel requested");
-        let mut messages: Vec<Message> = results.iter().map(|r| messages::for_result(r, row_limit)).collect();
-        if results.is_empty() {
-            messages.push(Message::new(Tone::Info, "Nothing to run", Some("The editor holds no statement at the cursor.".into())));
-        }
-        if cancelled {
-            messages.insert(0, Message::new(Tone::Info, "Cancel requested", None));
-        }
-        let failed = results.iter().any(|r| matches!(r.outcome, Outcome::Error(_)));
-        if failed && let Some(note) = messages::script_stopped(results.len(), total) {
-            messages.push(note);
-        }
-        self.messages = messages;
-
-        self.outputs = results
-            .into_iter()
-            .map(|r| {
-                let body = match r.outcome {
-                    Outcome::Rows(rs) => {
-                        let grid = ResultsGrid::new(rs, window, cx);
-                        OutputBody::Rows(cx.new(|cx| {
-                            TableState::new(grid, window, cx)
-                                .cell_selectable(true)
-                                .row_selectable(true)
-                                .row_header(false)
-                                .col_movable(false)
-                                .sortable(true)
-                        }))
+    fn on_stream_event(&mut self, event: StreamEvent, row_limit: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let engine = match &self.running {
+            Some(r) => r.connection.engine(),
+            None => return,
+        };
+        match event {
+            StreamEvent::Started { sql, .. } => {
+                self.outputs.push(StatementOutput { sql, engine, elapsed: Duration::ZERO, body: OutputBody::Pending });
+            }
+            StreamEvent::Columns { stmt, columns } => {
+                let Some(output) = self.outputs.get_mut(stmt) else { return };
+                let rs = ResultSet { columns, cells: Vec::new(), truncated: false };
+                let grid = ResultsGrid::new(rs, window, cx);
+                output.body = OutputBody::Rows(cx.new(|cx| {
+                    TableState::new(grid, window, cx)
+                        .cell_selectable(true)
+                        .row_selectable(true)
+                        .row_header(false)
+                        .col_movable(false)
+                        .sortable(true)
+                }));
+                // Follow the newest result set as it arrives.
+                self.select_output(stmt, window, cx);
+                self.output_kind = OutputKind::Results;
+            }
+            StreamEvent::Rows { stmt, cells } => {
+                let Some(OutputBody::Rows(table)) = self.outputs.get(stmt).map(|o| &o.body) else { return };
+                table.update(cx, |table, cx| {
+                    let first = table.delegate().row_count() == 0;
+                    table.delegate_mut().append_rows(cells, false);
+                    if first {
+                        // Size columns to real values, not just headers.
+                        table.delegate_mut().fit_to_sample(window, cx);
+                        table.refresh(cx);
                     }
-                    Outcome::Affected(n) => OutputBody::Affected(n),
-                    Outcome::Error(_) => OutputBody::Error,
-                };
-                StatementOutput { sql: r.sql, engine, elapsed: r.elapsed, body }
-            })
-            .collect();
+                    cx.notify();
+                });
+            }
+            StreamEvent::Done { stmt, summary } => {
+                self.messages.push(messages::for_summary(&summary, row_limit));
+                let Some(output) = self.outputs.get_mut(stmt) else { return };
+                output.elapsed = summary.elapsed;
+                match summary.outcome {
+                    StreamOutcome::Rows { truncated, .. } => {
+                        if let OutputBody::Rows(table) = &output.body {
+                            table.update(cx, |t, cx| {
+                                t.delegate_mut().set_truncated(truncated);
+                                cx.notify();
+                            });
+                        }
+                    }
+                    StreamOutcome::Affected(n) => output.body = OutputBody::Affected(n),
+                    StreamOutcome::Error(_) => output.body = OutputBody::Error,
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn finish(&mut self, total: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.running.take().is_none() {
+            return;
+        }
+        let failed = self.outputs.iter().any(|o| matches!(o.body, OutputBody::Error));
+        if failed && let Some(note) = messages::script_stopped(self.outputs.len(), total) {
+            self.messages.push(note);
+        }
         // Show the last result with rows: in a script that is usually the one asked for.
         let last_rows = self.outputs.iter().rposition(|o| matches!(o.body, OutputBody::Rows(_)));
         self.select_output(last_rows.unwrap_or(self.outputs.len().saturating_sub(1)), window, cx);
@@ -647,11 +689,22 @@ impl QueryTab {
     fn render_running(&self, running: &Running, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let label = if running.cancelling { "Cancelling…" } else { "Running…" };
+        // Rows fetched so far, counting up while they stream in.
+        let fetched = match self.outputs.get(self.selected_output).map(|o| &o.body) {
+            Some(OutputBody::Rows(t)) => Some(t.read(cx).delegate().row_count()),
+            _ => None,
+        };
         h_flex()
             .gap_3()
             .text_xs()
             .text_color(theme.muted_foreground)
             .child(label)
+            .children(fetched.map(|n| {
+                h_flex()
+                    .gap_1()
+                    .child(div().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(SharedString::from(fmt::count(n as u64))))
+                    .child(if n == 1 { "row" } else { "rows" })
+            }))
             .child(
                 div()
                     .font_family(theme.mono_font_family.clone())
@@ -721,6 +774,7 @@ impl QueryTab {
             OutputBody::Error => {
                 row = row.child(div().text_color(theme.danger).child("Failed")).child(divider()).child(figure(value, unit));
             }
+            OutputBody::Pending => return None,
         }
         Some(row)
     }
@@ -769,6 +823,7 @@ impl QueryTab {
             )
             .into_any_element(),
             OutputBody::Error => empty_state("The statement failed. The error is in Messages.", cx).into_any_element(),
+            OutputBody::Pending => empty_state("Waiting for the server…", cx).into_any_element(),
         }
     }
 
@@ -881,6 +936,7 @@ fn output_summary(o: &StatementOutput, cx: &App) -> String {
         }
         OutputBody::Affected(n) => format!("{} affected", fmt::count(*n)),
         OutputBody::Error => "failed".into(),
+        OutputBody::Pending => "running".into(),
     };
     format!("{} · {what}", single_line(&o.sql, 60))
 }

@@ -89,6 +89,16 @@ impl ResultsGrid {
         }
     }
 
+    pub fn set_truncated(&mut self, truncated: bool) {
+        self.truncated = truncated;
+    }
+
+    /// Re-fits column widths to the rows now present (after the first chunk
+    /// of a streamed result). Call `refresh` on the table to apply them.
+    pub fn fit_to_sample(&mut self, window: &mut Window, cx: &App) {
+        self.size_columns(window, cx);
+    }
+
     /// The value at a view row and a data column (not counting the row-number column).
     pub fn value(&self, row: usize, col: usize) -> Option<&str> {
         let data_row = *self.order.get(row)?;

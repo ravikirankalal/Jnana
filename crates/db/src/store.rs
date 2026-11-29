@@ -33,11 +33,22 @@ pub struct Preferences {
     pub theme: ThemeMode,
     /// Editor font size in points.
     pub editor_font_size: f32,
+    /// Show statements Jnana issues itself (schema browsing, cancel, ...) in
+    /// the activity view.
+    pub show_internal_activity: bool,
+    /// Ask before running UPDATE / DELETE without a WHERE clause.
+    pub confirm_unbounded_writes: bool,
 }
 
 impl Default for Preferences {
     fn default() -> Self {
-        Self { row_limit: 10_000, theme: ThemeMode::System, editor_font_size: 14.0 }
+        Self {
+            row_limit: 10_000,
+            theme: ThemeMode::System,
+            editor_font_size: 14.0,
+            show_internal_activity: true,
+            confirm_unbounded_writes: true,
+        }
     }
 }
 
@@ -224,7 +235,13 @@ mod tests {
     fn preferences_defaults_and_roundtrip() {
         let store = temp_store();
         assert_eq!(store.load_preferences().unwrap(), Preferences::default());
-        let prefs = Preferences { row_limit: 500, theme: ThemeMode::Dark, editor_font_size: 16.0 };
+        let prefs = Preferences {
+            row_limit: 500,
+            theme: ThemeMode::Dark,
+            editor_font_size: 16.0,
+            show_internal_activity: false,
+            confirm_unbounded_writes: false,
+        };
         store.save_preferences(&prefs).unwrap();
         assert_eq!(store.load_preferences().unwrap(), prefs);
         let text = fs::read_to_string(store.preferences_path()).unwrap();
@@ -235,6 +252,7 @@ mod tests {
         let p = store.load_preferences().unwrap();
         assert_eq!(p.theme, ThemeMode::Light);
         assert_eq!(p.row_limit, 10_000);
+        assert!(p.show_internal_activity && p.confirm_unbounded_writes);
         fs::remove_dir_all(store.dir()).unwrap();
     }
 

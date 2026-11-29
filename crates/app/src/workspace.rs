@@ -11,11 +11,12 @@ use gpui_kit::component::{
     separator::Separator,
     status_bar::StatusBar,
     tab::{Tab, TabBar},
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    InteractiveElement as _, IntoElement, StatefulInteractiveElement as _, ParentElement as _, Render, SharedString, Styled as _,
     Subscription, Window, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::{ConnStatus, Connections, ConnectionsEvent, StatusIndicator, open_connection_dialog};
@@ -440,6 +441,7 @@ impl Workspace {
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let foreground = cx.theme().foreground;
         let connections = Connections::global(cx).read(cx);
         let muted = cx.theme().muted_foreground;
         let mut bar = StatusBar::new();
@@ -447,8 +449,16 @@ impl Workspace {
         match connections.active().map(|id| (id, connections.connection(id), connections.status(id))) {
             Some((_, Some(conn), _)) => {
                 let info = &conn.info;
+                let full_version: SharedString = info.version.clone().into();
                 bar = bar
-                    .left(segment(info.version.clone().into()))
+                    .left(
+                        div()
+                            .id("server-version")
+                            .px_2()
+                            .text_color(foreground)
+                            .child(short_version(&info.version))
+                            .tooltip(move |window, cx| Tooltip::new(full_version.clone()).build(window, cx)),
+                    )
                     .left(Separator::vertical())
                     .left(segment(info.current_database.clone().into()).text_color(muted))
                     .left(Separator::vertical())
@@ -495,6 +505,14 @@ fn session_label(engine: jnana_db::Engine, session_id: &str) -> SharedString {
         jnana_db::Engine::MySql => format!("thread {session_id}").into(),
         jnana_db::Engine::Postgres => format!("pid {session_id}").into(),
     }
+}
+
+/// "PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)" → "PostgreSQL 16.15";
+/// the full string stays available in a tooltip.
+fn short_version(version: &str) -> String {
+    let head = version.split(" (").next().unwrap_or(version);
+    let head = head.split(" on ").next().unwrap_or(head);
+    head.trim().to_string()
 }
 
 fn first_line(s: &str) -> String {

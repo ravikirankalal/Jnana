@@ -3937,6 +3937,7 @@ dependencies = [
  "jnana-ui",
  "lsp-types",
  "serde_json",
+ "tokio",
  "uuid",
 ]
 
