@@ -1,0 +1,2743 @@
+# gpui API index (gpui-pre 0.3.14 = zed@f126950)
+
+Generated from the crate source: every `pub` item with the first line of its doc comment.
+
+Paths are relative to the gpui-pre crate's `src/`. Regenerate with `script/gen-gpui-reference.sh`.
+
+
+## action.rs
+
+- `trait Action: Any + Send` (L118) — Actions are used to implement keyboard-driven UI. When you declare an action, you can bind keys
+- `fn as_any(&self) -> &dyn Any` (L186) — Type-erase Action type.
+- `enum ActionBuildError` (L194) — Error type for `Keystroke::parse`. This is used instead of `anyhow::Error` so that Zed can use
+- `struct MacroActionBuilder(pub fn() -> MacroActionData)` (L268) — This type must be public so that our macros can build it in other crates.
+- `struct MacroActionData` (L273) — This type must be public so that our macros can build it in other crates.
+- `fn build_action_type(&self, type_id: &TypeId) -> Result<Box<dyn Action>>` (L337) — Construct an action based on its name and optional JSON parameters sourced from the keymap.
+- `fn build_action` (L352) — Construct an action based on its name and optional JSON parameters sourced from the keymap.
+- `fn all_action_names(&self) -> &[&'static str]` (L370)
+- `fn action_schemas` (L374)
+- `fn action_schema_by_name` (L391)
+- `fn deprecated_aliases(&self) -> &HashMap<&'static str, &'static str>` (L401)
+- `fn deprecation_messages(&self) -> &HashMap<&'static str, &'static str>` (L405)
+- `fn documentation(&self) -> &HashMap<&'static str, &'static str>` (L409)
+- `fn generate_list_of_all_registered_actions() -> impl Iterator<Item = MacroActionData>` (L418) — Generate a list of all the registered actions.
+- `struct Unbind(pub gpui::SharedString)` (L446) — Action with special handling which unbinds later bindings for the same keystrokes when they
+- `fn is_no_action(action: &dyn gpui::Action) -> bool` (L449) — Returns whether or not this action represents a removed key binding.
+- `fn is_unbind(action: &dyn gpui::Action) -> bool` (L454) — Returns whether or not this action represents an unbind marker.
+
+## app.rs
+
+- `const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(200)` (L80) — The duration for which native applications wait for futures returned from
+- `struct AppCell` (L85) — Temporary(?) wrapper around [`RefCell<App>`] to help us debug any double borrows.
+- `fn borrow(&self) -> AppRef<'_>` (L128)
+- `fn borrow_mut(&self) -> AppRefMut<'_>` (L155)
+- `fn try_borrow_mut(&self) -> Result<AppRefMut<'_>>` (L161)
+- `struct AppRef<'a>(Ref<'a, App>)` (L185)
+- `struct AppRefMut<'a>(RefMut<'a, App>)` (L198)
+- `struct Application(Rc<AppCell>)` (L211) — A reference to a GPUI application, typically constructed in the `main` function of your app.
+- `struct ApplicationHandle` (L218) — A strong handle to an [`Application`] started with [`Application::run_embedded`].
+- `fn update<R>(&self, f: impl FnOnce(&mut App) -> R) -> R` (L226) — Invoke `f` with the app context. Must not be called re-entrantly from code that
+- `fn to_async(&self) -> AsyncApp` (L233) — An [`AsyncApp`] for use across await points. It holds the app weakly; keeping the
+- `fn with_platform(platform: Rc<dyn Platform>) -> Self` (L242) — Builds an app with a caller-provided platform implementation.
+- `fn new_inaccessible(platform: Rc<dyn Platform>) -> Self` (L259) — Builds an app with accessibility (AccessKit) integration forcibly
+- `fn with_assets(self, asset_source: impl AssetSource) -> Self` (L266) — Assigns the source of assets for the application.
+- `fn with_restart_arguments(self, arguments: Vec<OsString>) -> Self` (L276) — Configures arguments to pass when restarting the application.
+- `fn with_http_client(self, http_client: Arc<dyn HttpClient>) -> Self` (L282) — Sets the HTTP client for the application.
+- `fn with_quit_mode(self, mode: QuitMode) -> Self` (L291) — Configures when the application should automatically quit.
+- `fn with_windowing(self, request: WindowingRequest) -> Self` (L302) — Sets the windowing mode the app starts in. See [`App::request_windowing`].
+- `fn run<F>(self, on_finish_launching: F)` (L312) — Start the application. The provided callback will be called once the
+- `fn run_embedded<F>(self, on_finish_launching: F) -> ApplicationHandle` (L340) — Start the application for an embedder that drives the run loop itself.
+- `fn on_open_urls<F>(&self, callback: F) -> &Self` (L359) — Register a handler to be invoked when the platform instructs the application
+- `fn on_reopen<F>(&self, mut callback: F) -> &Self` (L369) — Invokes a handler when an already-running application is launched.
+- `fn background_executor(&self) -> BackgroundExecutor` (L383) — Returns a handle to the [`BackgroundExecutor`] associated with this app, which can be used to spawn futures in the background.
+- `fn foreground_executor(&self) -> ForegroundExecutor` (L388) — Returns a handle to the [`ForegroundExecutor`] associated with this app, which can be used to spawn futures in the foreground.
+- `fn text_system(&self) -> Arc<TextSystem>` (L393) — Returns a reference to the [`TextSystem`] associated with this app.
+- `fn path_for_auxiliary_executable(&self, name: &str) -> Result<PathBuf>` (L398) — Returns the file URL of the executable with the specified name in the application bundle
+- `enum QuitMode` (L526) — Defines when the application should automatically quit.
+- `enum CursorHideMode` (L541) — Controls when GPUI hides the mouse cursor in response to keyboard input.
+- `struct SystemWindowTab` (L554)
+- `fn new(title: SharedString, handle: AnyWindowHandle) -> Self` (L563) — Create a new instance of the window tab.
+- `struct SystemWindowTabController` (L575) — A controller for managing window tabs.
+- `fn new() -> Self` (L584) — Create a new instance of the window tab controller.
+- `fn init(cx: &mut App)` (L592) — Initialize the global window tab controller.
+- `fn tab_groups(&self) -> &FxHashMap<usize, Vec<SystemWindowTab>>` (L597) — Get all tab groups.
+- `fn get_next_tab_group_window(cx: &mut App, id: WindowId) -> Option<&AnyWindowHandle>` (L602) — Get the next tab group window handle.
+- `fn get_prev_tab_group_window(cx: &mut App, id: WindowId) -> Option<&AnyWindowHandle>` (L627) — Get the previous tab group window handle.
+- `fn tabs(&self, id: WindowId) -> Option<&Vec<SystemWindowTab>>` (L656) — Get all tabs in the same window.
+- `fn init_visible(cx: &mut App, visible: bool)` (L663) — Initialize the visibility of the system window tab controller.
+- `fn is_visible(&self) -> bool` (L671) — Get the visibility of the system window tab controller.
+- `fn set_visible(cx: &mut App, visible: bool)` (L676) — Set the visibility of the system window tab controller.
+- `fn update_last_active(cx: &mut App, id: WindowId)` (L682) — Update the last active of a window.
+- `fn update_tab_position(cx: &mut App, id: WindowId, ix: usize)` (L694) — Update the position of a tab within its group.
+- `fn update_tab_title(cx: &mut App, id: WindowId, title: SharedString)` (L708) — Update the title of a tab.
+- `fn add_tab(cx: &mut App, id: WindowId, tabs: Vec<SystemWindowTab>)` (L732) — Insert a tab into a tab group.
+- `fn remove_tab(cx: &mut App, id: WindowId) -> Option<SystemWindowTab>` (L765) — Remove a tab from a tab group.
+- `fn move_tab_to_new_window(cx: &mut App, id: WindowId)` (L780) — Move a tab to a new tab group.
+- `fn merge_all_windows(cx: &mut App, id: WindowId)` (L791) — Merge all tab groups into a single group.
+- `fn select_next_tab(cx: &mut App, id: WindowId)` (L809) — Selects the next tab in the tab group in the trailing direction.
+- `fn select_previous_tab(cx: &mut App, id: WindowId)` (L824) — Selects the previous tab in the tab group in the leading direction.
+- `fn test() -> Self` (L853)
+- `struct App` (L884) — Contains the state of the full application, and passed as a reference to a variety of callbacks.
+- `fn ref_counts_drop_handle(&self) -> impl Sized + use<>` (L1234)
+- `fn leak_detector_snapshot(&self) -> LeakDetectorSnapshot` (L1244) — Captures a snapshot of all entities that currently have alive handles.
+- `fn assert_no_new_leaks(&self, snapshot: &LeakDetectorSnapshot)` (L1260) — Asserts that no entities created after `snapshot` still have alive handles.
+- `fn leak_detector_snapshot(&self) -> LeakDetectorSnapshot` (L1266) — Without leak detection compiled in, this records nothing.
+- `fn assert_no_new_leaks(&self, _snapshot: &LeakDetectorSnapshot)` (L1273) — Without leak detection compiled in, this checks nothing. Set
+- `fn shutdown(&mut self)` (L1280) — Quit the application gracefully.
+- `fn keyboard_layout(&self) -> &dyn PlatformKeyboardLayout` (L1328) — Get the id of the current keyboard layout
+- `fn keyboard_mapper(&self) -> &Rc<dyn PlatformKeyboardMapper>` (L1333) — Get the current keyboard mapper.
+- `fn on_keyboard_layout_change<F>(&self, mut callback: F) -> Subscription` (L1338) — Invokes a handler when the current keyboard layout changes
+- `fn quit(&self)` (L1349) — Gracefully quit the application via the platform's standard routine.
+- `fn request_windowing(&self, request: WindowingRequest) -> Task<anyhow::Result<()>>` (L1366) — Switches the platform between headless and windowed modes.
+- `fn graphical_environment(&self) -> Option<crate::GraphicalEnvironment>` (L1384) — The environment of the display server the platform is connected to, or `None` while
+- `fn cursor_hide_mode(&self) -> CursorHideMode` (L1390) — Returns the current policy for hiding the cursor in response to
+- `fn set_cursor_hide_mode(&mut self, mode: CursorHideMode)` (L1396) — Sets the policy controlling when GPUI hides the cursor in response
+- `fn is_cursor_visible(&self) -> bool` (L1405) — Returns whether the cursor is currently visible according to the
+- `fn reduce_motion(&self) -> bool` (L1411) — Returns whether non-essential animations (e.g. loading spinners) should
+- `fn set_reduce_motion(&mut self, reduce_motion: bool)` (L1417) — Sets whether non-essential animations (e.g. loading spinners) should be
+- `fn refresh_windows(&mut self)` (L1426) — Schedules all windows in the application to be redrawn. This can be called
+- `fn observe<W>` (L1451) — Arrange a callback to be invoked when the given entity calls `notify` on its respective context.
+- `fn subscribe<T, Event>` (L1533) — Arrange for the given callback to be invoked whenever the given entity emits an event of a given type.
+- `fn windows(&self) -> Vec<AnyWindowHandle>` (L1587) — Returns handles to all open windows in the application.
+- `fn window_stack(&self) -> Option<Vec<AnyWindowHandle>>` (L1599) — Returns the window handles ordered by their appearance on screen, front to back.
+- `fn active_window(&self) -> Option<AnyWindowHandle>` (L1604) — Returns a handle to the window that is currently focused at the platform level, if one exists.
+- `fn active_display(&self) -> Option<Rc<dyn PlatformDisplay>>` (L1609) — Returns the display containing the window that is currently focused at the platform level.
+- `fn open_window<V: 'static + Render>` (L1645) — Opens a new window with the given option and the root view returned by the given function.
+- `fn activate(&self, ignoring_other_apps: bool)` (L1685) — Instructs the platform to activate the application by bringing it to the foreground.
+- `fn hide(&self)` (L1690) — Hide the application at the platform level.
+- `fn hide_other_apps(&self)` (L1695) — Hide other applications at the platform level.
+- `fn unhide_other_apps(&self)` (L1700) — Unhide other applications at the platform level.
+- `fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>>` (L1705) — Returns the list of currently active displays.
+- `fn primary_display(&self) -> Option<Rc<dyn PlatformDisplay>>` (L1710) — Returns the primary display that will be used for new windows.
+- `fn is_screen_capture_supported(&self) -> bool` (L1715) — Returns whether `screen_capture_sources` may work.
+- `fn screen_capture_sources` (L1720) — Returns a list of available screen capture sources.
+- `fn find_display(&self, id: DisplayId) -> Option<Rc<dyn PlatformDisplay>>` (L1727) — Returns the display with the given ID, if one exists.
+- `fn debug_state(&self) -> serde_json::Value` (L1740) — Returns a diagnostic snapshot of app, display, and window state.
+- `fn thermal_state(&self) -> ThermalState` (L1795) — Returns the current thermal state of the system.
+- `fn prevent_idle_sleep(&self, reason: &str) -> Task<Result<ActivityGuard>>` (L1800) — Prevents idle sleep while the returned guard is held.
+- `fn on_thermal_state_change<F>(&self, mut callback: F) -> Subscription` (L1805) — Invokes a handler when the thermal state changes
+- `fn on_system_sleep<F>(&self, mut callback: F) -> Subscription` (L1819) — Invokes a handler when the system is about to sleep.
+- `fn observe_displays<F>(&self, mut callback: F) -> Subscription` (L1865) — Invokes a handler when a display is connected, disconnected, or its
+- `fn on_system_wake<F>(&self, mut callback: F) -> Subscription` (L1876) — Invokes a handler when the system wakes from sleep.
+- `fn on_app_lifecycle` (L1893) — Observes mobile application lifecycle changes. Desktop platforms do not
+- `fn on_memory_warning(&self, mut callback: impl FnMut(&mut App) + 'static) -> Subscription` (L1906) — Observes mobile memory-pressure warnings so applications can release
+- `fn window_appearance(&self) -> WindowAppearance` (L1914) — Returns the appearance of the application's windows.
+- `fn set_window_appearance(&self, appearance: Option<WindowAppearance>)` (L1928) — Overrides the appearance (light/dark) applied to the app's windows, independent of
+- `fn button_layout(&self) -> Option<WindowButtonLayout>` (L1933) — Returns the window button layout configuration when supported.
+- `fn read_from_clipboard(&self) -> Option<ClipboardItem>` (L1938) — Reads data from the platform clipboard.
+- `fn read_from_clipboard_async` (L1949) — Reads data from the platform clipboard, resolving once the contents
+- `fn set_text_rendering_mode(&mut self, mode: TextRenderingMode)` (L1956) — Sets the text rendering mode for the application.
+- `fn text_rendering_mode(&self) -> TextRenderingMode` (L1961) — Returns the current text rendering mode for the application.
+- `fn power_mode(&self) -> PowerMode` (L1967) — Returns the operating system's power mode, or [`PowerMode::Unknown`]
+- `fn write_to_clipboard(&self, item: ClipboardItem)` (L1972) — Writes data to the platform clipboard.
+- `fn read_from_primary(&self) -> Option<ClipboardItem>` (L1979) — Reads data from the primary selection buffer.
+- `fn write_to_primary(&self, item: ClipboardItem)` (L1986) — Writes data to the primary selection buffer.
+- `fn read_from_find_pasteboard(&self) -> Option<ClipboardItem>` (L1996) — Reads data from macOS's "Find" pasteboard.
+- `fn write_to_find_pasteboard(&self, item: ClipboardItem)` (L2006) — Writes data to macOS's "Find" pasteboard.
+- `fn write_credentials` (L2011) — Writes credentials to the platform keychain.
+- `fn write_credentials_if_not_exists` (L2028) — Atomically writes credentials unless an item with this URL and username exists.
+- `fn read_credentials(&self, url: &str) -> Task<Result<Option<(String, Vec<u8>)>>>` (L2039) — Reads credentials from the platform keychain.
+- `fn delete_credentials(&self, url: &str) -> Task<Result<()>>` (L2044) — Deletes credentials from the platform keychain.
+- `fn open_url(&self, url: &str)` (L2049) — Directs the platform's default browser to open the given URL.
+- `fn register_url_scheme(&self, scheme: &str) -> Task<Result<()>>` (L2059) — Registers the given URL scheme (e.g. `zed` for `zed://` urls) to be
+- `fn set_app_identity(&self, identifier: &str, name: &str)` (L2069) — Sets the application's process-wide identity and user-visible name.
+- `fn show_system_notification(&self, notification: SystemNotification)` (L2079) — Posts a notification to the operating system's notification center.
+- `fn dismiss_system_notification(&self, tag: &str) -> Task<()>` (L2090) — Removes the delivered or pending notification with this tag.
+- `fn on_system_notification_response<F>(&self, mut callback: F)` (L2097) — Registers the handler invoked when the user activates a system
+- `fn app_path(&self) -> Result<PathBuf>` (L2113) — Returns the full pathname of the current app bundle.
+- `fn compositor_name(&self) -> &'static str` (L2120) — On Linux, returns the name of the compositor in use.
+- `fn platform_info(&self) -> crate::PlatformInfo` (L2125) — Returns the host OS and application target reported by the backend.
+- `fn path_for_auxiliary_executable(&self, name: &str) -> Result<PathBuf>` (L2130) — Returns the file URL of the executable with the specified name in the application bundle
+- `fn prompt_for_paths` (L2139) — Displays a platform modal for selecting paths.
+- `fn prompt_for_new_path` (L2152) — Displays a platform modal for selecting a new path where a file can be saved.
+- `fn reveal_path(&self, path: &Path)` (L2161) — Reveals the specified path at the platform level, such as in Finder on macOS.
+- `fn open_with_system(&self, path: &Path)` (L2166) — Opens the specified path with the system's default application.
+- `fn should_auto_hide_scrollbars(&self) -> bool` (L2171) — Returns whether the user has configured scrollbars to auto-hide at the platform level.
+- `fn restart(&mut self)` (L2176) — Restarts the application.
+- `fn set_restart_path(&mut self, path: PathBuf)` (L2187) — Sets the path to use when restarting the application.
+- `fn http_client(&self) -> Arc<dyn HttpClient>` (L2192) — Returns the HTTP client for the application.
+- `fn set_http_client(&mut self, new_client: Arc<dyn HttpClient>)` (L2197) — Sets the HTTP client for the application.
+- `fn set_quit_mode(&mut self, mode: QuitMode)` (L2203) — Configures when the application should automatically quit.
+- `fn set_activation_policy(&mut self, policy: ActivationPolicy)` (L2215) — Sets whether the application participates in the system's foreground UI.
+- `fn svg_renderer(&self) -> SvgRenderer` (L2220) — Returns the SVG renderer used by the application.
+- `fn with_window<R>` (L2443) — Run `f` against the entity's *current* window — the most recently
+- `fn to_async(&self) -> AsyncApp` (L2479) — Creates an `AsyncApp`, which can be cloned and has a static lifetime
+- `fn background_executor(&self) -> &BackgroundExecutor` (L2488) — Obtains a reference to the executor, which can be used to spawn futures.
+- `fn is_test(&self) -> bool` (L2494) — Whether this app runs on the deterministic test scheduler. See
+- `fn foreground_executor(&self) -> &ForegroundExecutor` (L2499) — Obtains a reference to the executor, which can be used to spawn futures.
+- `fn foreground_journal(&self) -> crate::profiler::journal::ForegroundJournal` (L2509) — Returns the foreground work journal for this app's foreground thread.
+- `fn start_hang_monitor` (L2530) — Starts detecting foreground hangs on a dedicated thread.
+- `fn spawn<AsyncFn, R>(&self, f: AsyncFn) -> Task<R>` (L2556) — Spawns the future returned by the given function on the main thread. The closure will be invoked
+- `fn spawn_with_priority<AsyncFn, R>(&self, priority: Priority, f: AsyncFn) -> Task<R>` (L2570) — Spawns the future returned by the given function on the main thread with
+- `fn defer(&mut self, f: impl FnOnce(&mut App) + 'static)` (L2587) — Schedules the given function to be run at the end of the current effect cycle, allowing entities
+- `fn asset_source(&self) -> &Arc<dyn AssetSource>` (L2594) — Accessor for the application's asset source, which is provided when constructing the `App`.
+- `fn text_system(&self) -> &Arc<TextSystem>` (L2599) — Accessor for the text system.
+- `fn on_missing_glyphs` (L2613) — Invokes a callback with grapheme clusters that exhausted font fallback.
+- `fn has_global<G: Global>(&self) -> bool` (L2640) — Check whether a global of the given type has been assigned.
+- `fn global<G: Global>(&self) -> &G` (L2646) — Access the global of the given type. Panics if a global for that type has not been assigned.
+- `fn try_global<G: Global>(&self) -> Option<&G>` (L2654) — Access the global of the given type if a value has been assigned.
+- `fn global_mut<G: Global>(&mut self) -> &mut G` (L2662) — Access the global of the given type mutably. Panics if a global for that type has not been assigned.
+- `fn default_global<G: Global + Default>(&mut self) -> &mut G` (L2673) — Access the global of the given type mutably. A default value is assigned if a global of this type has not
+- `fn set_global<G: Global>(&mut self, global: G)` (L2684) — Sets the value of the global of the given type.
+- `fn clear_globals(&mut self)` (L2692) — Clear all stored globals. Does not notify global observers.
+- `fn remove_global<G: Global>(&mut self) -> G` (L2697) — Remove the global of the given type from the app context. Does not notify global observers.
+- `fn observe_global<G: Global>` (L2709) — Register a callback to be invoked when a global of the given type is updated.
+- `fn observe_new<T: 'static>` (L2753) — Arrange for the given function to be invoked whenever a view of the specified type is created.
+- `fn observe_release<T>` (L2774) — Observe the release of a entity. The callback is invoked after the entity
+- `fn observe_release_in<T>` (L2793) — Observe the release of a entity. The callback is invoked after the entity
+- `fn observe_keystrokes` (L2812) — Register a callback to be invoked after a keystroke is resolved in any window,
+- `fn intercept_keystrokes` (L2827) — Register a callback to be invoked when a keystroke is received by the application
+- `fn bind_keys(&mut self, bindings: impl IntoIterator<Item = KeyBinding>)` (L2839) — Register key bindings.
+- `fn clear_key_bindings(&mut self)` (L2845) — Clear all key bindings in the app.
+- `fn key_bindings(&self) -> Rc<RefCell<Keymap>>` (L2851) — Get all key bindings in the app.
+- `fn on_action<A: Action>` (L2858) — Register a global handler for actions invoked via the keyboard. These handlers are run at
+- `fn stop_propagation(&mut self)` (L2878) — Event handlers propagate events by default. Call this method to stop dispatching to
+- `fn propagate(&mut self)` (L2886) — Action handlers stop propagation by default during the bubble phase of action dispatch
+- `fn build_action` (L2891) — Build an action from some arbitrary data, typically a keymap entry.
+- `fn all_action_names(&self) -> &[&'static str]` (L2901) — Get all action names that have been registered. Note that registration only allows for
+- `fn all_bindings_for_input(&self, input: &[Keystroke]) -> Vec<KeyBinding>` (L2908) — Returns key bindings that invoke the given action on the currently focused element, without
+- `fn action_schemas` (L2913) — Get all non-internal actions that have been registered, along with their schemas.
+- `fn action_schema_by_name` (L2924) — Get the schema for a specific action by name.
+- `fn deprecated_actions_to_preferred_actions(&self) -> &HashMap<&'static str, &'static str>` (L2933) — Get a map from a deprecated action name to the canonical name.
+- `fn action_deprecation_messages(&self) -> &HashMap<&'static str, &'static str>` (L2938) — Get a map from an action name to the deprecation messages.
+- `fn action_documentation(&self) -> &HashMap<&'static str, &'static str>` (L2943) — Get a map from an action name to the documentation.
+- `fn on_app_quit<Fut>` (L2949) — Register a callback to be invoked when the application is about to quit.
+- `fn on_app_restart(&self, mut on_restart: impl 'static + FnMut(&mut App)) -> Subscription` (L2965) — Register a callback to be invoked when the application is about to restart.
+- `fn on_window_closed` (L2974) — Register a callback to be invoked when a window is closed
+- `fn is_action_available(&mut self, action: &dyn Action) -> bool` (L2993) — Checks if the given action is bound in the current context, as defined by the app's current focus,
+- `fn set_menus(&self, menus: impl IntoIterator<Item = Menu>)` (L3009) — Sets the menu bar for this application. This will replace any existing menu bar.
+- `fn get_menus(&self) -> Option<Vec<OwnedMenu>>` (L3015) — Gets the menu bar for this application.
+- `fn set_dock_menu(&self, menus: Vec<MenuItem>)` (L3020) — Sets the right click menu for the app icon in the dock
+- `fn perform_dock_menu_action(&self, action: usize)` (L3025) — Performs the action associated with the given dock menu item, only used on Windows for now.
+- `fn add_recent_document(&self, path: &Path)` (L3033) — Adds given path to the bottom of the list of recent paths for the application.
+- `fn update_jump_list` (L3039) — Updates the jump list with the updated list of recent paths for the application, only used on Windows for now.
+- `fn dispatch_action(&mut self, action: &dyn Action)` (L3049) — Dispatch an action to the currently active window or global action handler
+- `fn has_active_drag(&self) -> bool` (L3109) — Is there currently something being dragged?
+- `fn active_drag_cursor_style(&self) -> Option<CursorStyle>` (L3114) — Gets the cursor style of the currently active drag operation.
+- `fn stop_active_drag(&mut self, window: &mut Window) -> bool` (L3119) — Stops active drag and clears any related effects.
+- `fn set_active_drag_cursor_style` (L3193) — Sets the cursor style for the currently active drag operation.
+- `fn set_prompt_builder` (L3209) — Set the prompt renderer for GPUI. This will replace the default or platform specific
+- `fn reset_prompt_builder(&mut self)` (L3226) — Reset the prompt builder to the default implementation.
+- `fn remove_asset<A: Asset>(&mut self, source: &A::Source)` (L3231) — Remove an asset from GPUI's cache
+- `fn has_asset<A: Asset>(&self, source: &A::Source) -> bool` (L3239) — Check whether an asset is present in GPUI's cache (loading or loaded),
+- `fn fetch_asset<A: Asset>(&mut self, source: &A::Source) -> Option<A::Output>` (L3248) — Starts loading an uncached asset and returns its result once available.
+- `fn focus_handle(&self) -> FocusHandle` (L3268) — Obtain a new [`FocusHandle`], which allows you to track and manipulate the keyboard focus
+- `fn notify(&mut self, entity_id: EntityId)` (L3273) — Tell GPUI that an entity has changed and observers of it should be notified.
+- `fn get_name(&self) -> Option<&'static str>` (L3311) — Returns the name for this [`App`].
+- `fn can_select_mixed_files_and_dirs(&self) -> bool` (L3316) — Returns `true` if the platform file picker supports selecting a mix of files and directories.
+- `fn drop_image(&mut self, image: Arc<RenderImage>, current_window: Option<&mut Window>)` (L3324) — Removes an image from the sprite atlas on all windows.
+- `fn set_inspector_renderer(&mut self, f: crate::InspectorRenderer)` (L3338) — Sets the renderer for the inspector.
+- `fn register_inspector_element<T: 'static, R: crate::IntoElement, F>` (L3344) — Registers a renderer specific to an inspector state.
+- `fn init_colors(&mut self)` (L3356) — Initializes gpui's default colors for the application.
+- `struct AnyDrag` (L3646) — Contains state associated with an active drag operation, started by dragging an element
+- `type ExternalDragPayloadSource=` (L3667) — Lazily resolves the payload handed to the platform when an internal drag is
+- `struct AnyTooltip` (L3673) — Contains state associated with a tooltip. You'll only need this struct if you're implementing
+- `enum InputPreference` (L3688) — Whether a keystroke should prefer character input or key bindings.
+- `struct KeystrokeEvent` (L3697) — A keystroke event, and potentially the associated action
+- `struct GpuiBorrow<'a, T>` (L3743) — A mutable reference to an entity owned by GPUI
+
+## arena.rs
+
+- `struct Arena` (L81)
+- `fn new(chunk_size: usize) -> Self` (L97)
+- `fn capacity(&self) -> usize` (L109)
+- `fn begin_scope(&mut self)` (L116) — Marks the start of a scope (e.g. a window draw) whose allocations must stay
+- `fn end_scope(&mut self)` (L126) — Ends the innermost scope started with `begin_scope`.
+- `fn clear(&mut self)` (L139) — Drops all allocations and resets the arena, unless a scope is still active.
+- `fn alloc<T>(&mut self, f: impl FnOnce() -> T) -> ArenaBox<T>` (L161)
+- `struct ArenaBox<T: ?Sized>` (L218)
+- `fn map<U: ?Sized>(mut self, f: impl FnOnce(&mut T) -> &mut U) -> ArenaBox<U>` (L225)
+
+## asset_cache.rs
+
+- `enum Resource` (L71) — An enum representing
+- `trait Asset: 'static` (L99) — A trait for asynchronous asset loading.
+- `enum AssetLogger<T>` (L114) — An asset Loader which logs the [`Err`] variant of a [`Result`] during loading
+- `fn hash<T: Hash>(data: &T) -> u64` (L139) — Use a quick, non-cryptographically secure hash function to get an identifier from data
+
+## assets.rs
+
+- `trait AssetSource: 'static + Send + Sync` (L13) — A source of assets for this app to use.
+- `struct ImageId(pub usize)` (L33) — A unique identifier for the image cache
+- `struct RenderImageParams` (L37)
+- `struct RenderImage` (L43) — A cached and processed image, in BGRA format
+- `fn new(data: impl Into<SmallVec<[Frame` (L61) — Create a new image from the given data.
+- `fn as_bytes(&self, frame_index: usize) -> Option<&[u8]>` (L72) — Convert this image into a byte slice.
+- `fn size(&self, frame_index: usize) -> Size<DevicePixels>` (L79) — Get the size of this image, in pixels.
+- `fn delay(&self, frame_index: usize) -> Delay` (L96) — Get the delay of this frame from the previous
+- `fn frame_count(&self) -> usize` (L104) — Get the number of frames for this image.
+
+## bounds_tree.rs
+
+- `fn clear(&mut self)` (L115) — Clears all nodes from the tree.
+- `fn insert` (L130) — Inserts bounds of the given kind into the tree and returns its assigned
+
+## color.rs
+
+- `fn rgb(hex: u32) -> Rgba` (L14) — Convert an RGB hex color code number to a color type
+- `fn rgba(hex: u32) -> Rgba` (L20) — Convert an RGBA hex color code number to [`Rgba`]
+- `fn swap_rgba_pa_to_bgra(color: &mut [u8])` (L26) — Swap from RGBA with premultiplied alpha to BGRA
+- `struct Rgba` (L39) — An RGBA color
+- `fn blend(&self, other: Rgba) -> Self` (L58) — Create a new [`Rgba`] color by blending this and another color together
+- `fn alpha(&self, a: f32) -> Self` (L95) — Returns a new RGBA color with the same red, green and blue channels, but
+- `fn opacity(&self, factor: f32) -> Self` (L126) — Returns a new RGBA color with the same red, green, and blue channels,
+- `struct Hsla` (L334) — An HSLA color
+- `const fnhsla(h: f32, s: f32, l: f32, a: f32) -> Hsla` (L424) — Construct an [`Hsla`] object from plain values
+- `const fnblack() -> Hsla` (L434) — Pure black in [`Hsla`]
+- `const fntransparent_black() -> Hsla` (L444) — Transparent black in [`Hsla`]
+- `const fntransparent_white() -> Hsla` (L454) — Transparent white in [`Hsla`]
+- `const fnopaque_grey(lightness: f32, opacity: f32) -> Hsla` (L464) — Opaque grey in [`Hsla`], values will be clamped to the range [0, 1]
+- `const fnwhite() -> Hsla` (L474) — Pure white in [`Hsla`]
+- `const fnred() -> Hsla` (L484) — The color red in [`Hsla`]
+- `const fnblue() -> Hsla` (L494) — The color blue in [`Hsla`]
+- `const fngreen() -> Hsla` (L504) — The color green in [`Hsla`]
+- `const fnyellow() -> Hsla` (L514) — The color yellow in [`Hsla`]
+- `fn to_rgb(self) -> Rgba` (L525) — Converts this HSLA color to an RGBA color.
+- `const fnred() -> Self` (L530) — The color red
+- `const fngreen() -> Self` (L535) — The color green
+- `const fnblue() -> Self` (L540) — The color blue
+- `const fnblack() -> Self` (L545) — The color black
+- `const fnwhite() -> Self` (L550) — The color white
+- `const fntransparent_black() -> Self` (L555) — The color transparent black
+- `fn is_transparent(&self) -> bool` (L560) — Returns true if the HSLA color is fully transparent, false otherwise.
+- `fn is_opaque(&self) -> bool` (L565) — Returns true if the HSLA color is fully opaque, false otherwise.
+- `fn blend(self, other: Hsla) -> Hsla` (L580) — Blends `other` on top of `self` based on `other`'s alpha value. The resulting color is a combination of `self`'s and `other`'s colors.
+- `fn grayscale(&self) -> Self` (L596) — Returns a new HSLA color with the same hue, and lightness, but with no saturation.
+- `fn fade_out(&mut self, factor: f32)` (L607) — Fade out the color by a given factor. This factor should be between 0.0 and 1.0.
+- `fn opacity(&self, factor: f32) -> Self` (L637) — Multiplies the alpha value of the color by a given factor
+- `fn alpha(&self, a: f32) -> Self` (L667) — Returns a new HSLA color with the same hue, saturation,
+- `enum ColorSpace` (L759) — A color space for color interpolation.
+- `struct Background` (L779) — A background color, which can be either a solid color or a linear gradient.
+- `fn pattern_slash(color: impl Into<Hsla>, width: f32, interval: f32) -> Background` (L827) — Creates a hash pattern background
+- `fn checkerboard(color: impl Into<Hsla>, size: f32) -> Background` (L841) — Creates a checkerboard pattern background
+- `fn solid_background(color: impl Into<Hsla>) -> Background` (L851) — Creates a solid background color.
+- `fn linear_gradient` (L865) — Creates a LinearGradient background color.
+- `struct LinearColorStop` (L883) — A color stop in a linear gradient.
+- `fn linear_color_stop(color: impl Into<Hsla>, percentage: f32) -> LinearColorStop` (L893) — Creates a new linear color stop.
+- `fn opacity(&self, factor: f32) -> Self` (L902) — Returns a new color stop with the same color, but with a modified alpha value.
+- `fn as_solid(&self) -> Option<Hsla>` (L912) — Returns the solid color if this is a solid background, None otherwise.
+- `fn color_space(mut self, color_space: ColorSpace) -> Self` (L923) — Use specified color space for color interpolation.
+- `fn opacity(&self, factor: f32) -> Self` (L929) — Returns a new background color with the same hue, saturation, and lightness, but with a modified alpha value.
+- `fn is_transparent(&self) -> bool` (L940) — Returns whether the background color is transparent.
+
+## colors.rs
+
+- `struct Colors` (L10) — The default set of colors for gpui.
+- `fn for_appearance(window: &Window) -> Self` (L37) — Returns the default colors for the given window appearance.
+- `fn dark() -> Self` (L45) — Returns the default dark colors.
+- `fn light() -> Self` (L59) — Returns the default light colors.
+- `fn get_global(cx: &App) -> &Arc<Colors>` (L73) — Get [Colors] from the global state
+- `struct GlobalColors(pub Arc<Colors>)` (L80) — Get [Colors] from the global state
+- `trait DefaultColors` (L93) — Implement this trait to allow global [Colors] access via `cx.default_colors()`.
+- `enum DefaultAppearance` (L108) — The appearance of the base GPUI colors, used to style GPUI elements
+
+## debug_overlay.rs
+
+- `enum DebugFrameOverlayMode` (L13)
+- `fn next(self) -> Self` (L22) — Returns the next mode in the Hidden → FrameTime → Detailed cycle.
+
+## element.rs
+
+- `trait Element: 'static + Sized` (L52) — Implemented by types that participate in laying out and painting the contents of a window.
+- `trait IntoElement: Sized` (L154) — Implemented by any type that can be converted into an element.
+- `trait Render: 'static + Sized` (L172) — An object that can be drawn to the screen. This is the trait that distinguishes "views" from
+- `trait RenderOnce: 'static` (L188) — You can derive [`IntoElement`] on any type that implements this trait.
+- `trait ParentElement` (L197) — This is a helper trait to provide a uniform interface for constructing elements that
+- `struct GlobalElementId` (L228) — A globally unique identifier for an element, used to track state across frames.
+- `struct Drawable<E: Element>` (L324) — A wrapper around an implementer of [`Element`] that allows it to be drawn in a window.
+- `struct AnyElement(ArenaBox<dyn ElementObject>)` (L658) — A dynamically typed element that can be used to store any element type.
+- `fn downcast_mut<T: 'static>(&mut self) -> Option<&mut T>` (L677) — Attempt to downcast a reference to the boxed element to a specific type.
+- `fn request_layout(&mut self, window: &mut Window, cx: &mut App) -> LayoutId` (L683) — Request the layout ID of the element stored in this `AnyElement`.
+- `fn prepaint(&mut self, window: &mut Window, cx: &mut App) -> Option<FocusHandle>` (L689) — Prepares the element to be painted by storing its bounds, giving it a chance to draw hitboxes and
+- `fn paint(&mut self, window: &mut Window, cx: &mut App)` (L702) — Paints the element stored in this `AnyElement`.
+- `fn layout_as_root` (L707) — Performs layout for this element within the given available space and returns its size.
+- `fn prepaint_at` (L718) — Prepaints this element at the given absolute origin.
+- `fn prepaint_as_root` (L729) — Performs layout on this element in the available space, then prepaints it at the given absolute origin.
+- `struct Empty` (L795) — The empty element, which renders nothing.
+
+## executor.rs
+
+- `struct BackgroundExecutor` (L19) — A pointer to the executor that is currently running,
+- `struct ForegroundExecutor` (L27) — A pointer to the executor that is currently running,
+- `struct SendForegroundExecutor` (L37) — A thread-safe handle for spawning `Send` futures on the main thread.
+- `fn spawn<R>(&self, future: impl Future<Output = R> + Send + 'static) -> Task<R>` (L44) — Enqueues a future to run on the main thread, even when submitted from another thread.
+- `trait TaskExt<T, E>` (L55) — Extension trait for `Task<Result<T, E>>` that adds `detach_and_log_err` with an `&App` context.
+- `fn new(dispatcher: Arc<dyn PlatformDispatcher>) -> Self` (L87) — Creates a new BackgroundExecutor from the given PlatformDispatcher.
+- `fn scheduler_executor(&self) -> scheduler::BackgroundExecutor` (L107) — Returns the underlying scheduler::BackgroundExecutor.
+- `fn prevent_app_nap(&self, reason: &str) -> ActivityGuard` (L114) — Prevents App Nap-style throttling while the returned guard is held.
+- `fn spawn<R>(&self, future: impl Future<Output = R> + Send + 'static) -> Task<R>` (L120) — Enqueues the given future to be run to completion on a background thread.
+- `fn spawn_with_priority<R>` (L132) — Enqueues the given future to be run to completion on a background thread with the given priority.
+- `fn scoped<'scope, F>(&self, scheduler: F)` (L152) — Runs background tasks that may borrow from their environment and waits for all of them to complete.
+- `fn scoped_priority<'scope, F>(&self, priority: Priority, scheduler: F)` (L173) — Runs prioritized background tasks that may borrow from their environment and waits for all
+- `fn now(&self) -> Instant` (L192) — Get the current time.
+- `fn timer(&self, duration: Duration) -> Task<()>` (L200) — Returns a task that will complete after the given duration.
+- `fn simulate_random_delay(&self) -> impl Future<Output = ()> + use<>` (L209) — In tests, run an arbitrary number of tasks (determined by the SEED environment variable)
+- `fn advance_clock(&self, duration: Duration)` (L215) — In tests, move time forward. This does not run any tasks, but does make `timer`s ready.
+- `fn tick(&self) -> bool` (L221) — In tests, run one task.
+- `fn run_until_parked(&self)` (L232) — In tests, run tasks until the scheduler would park.
+- `fn allow_parking(&self)` (L239) — In tests, prevents `run_until_parked` from panicking if there are outstanding tasks.
+- `fn set_block_on_ticks(&self, range: std::ops::RangeInclusive<usize>)` (L253) — Sets the range of ticks to run before timing out in block_on.
+- `fn forbid_parking(&self)` (L263) — Undoes the effect of [`Self::allow_parking`].
+- `fn rng(&self) -> scheduler::SharedRng` (L273) — In tests, returns the rng used by the dispatcher.
+- `fn num_cpus(&self) -> usize` (L278) — How many CPUs are available to the dispatcher.
+- `fn set_num_cpus(&self, count: usize)` (L289) — Override the number of CPUs reported by this executor in tests.
+- `fn is_main_thread(&self) -> bool` (L297) — Whether we're on the main thread.
+- `fn is_test(&self) -> bool` (L306) — Whether this executor runs on the deterministic test scheduler.
+- `fn dispatcher(&self) -> &Arc<dyn PlatformDispatcher>` (L311)
+- `fn to_send(&self) -> SendForegroundExecutor` (L318) — Creates a thread-safe handle that submits `Send` futures to this foreground executor.
+- `fn new(dispatcher: Arc<dyn PlatformDispatcher>) -> Self` (L325) — Creates a new ForegroundExecutor from the given PlatformDispatcher.
+- `fn spawn<R>(&self, future: impl Future<Output = R> + 'static) -> Task<R>` (L378) — Enqueues the given Task to run on the main thread.
+- `fn spawn_with_priority<R>` (L387) — Enqueues the given Task to run on the main thread with the given priority.
+- `fn spawn_when_idle<R>` (L409) — On platforms with dedicated support, enqueues the given future to run
+- `fn idle_time_remaining(&self) -> Option<Duration>` (L435) — The time remaining in the current idle slice, when called from a task
+- `fn block_test<R>(&self, future: impl Future<Output = R>) -> R` (L442) — Used by the test harness to run an async test in a synchronous fashion.
+- `fn block_on<R>(&self, future: impl Future<Output = R>) -> R` (L464) — Block the current thread until the given future resolves.
+- `fn block_with_timeout<R, Fut: Future<Output = R>>` (L470) — Block the current thread until the given future resolves or the timeout elapses.
+- `fn dispatcher(&self) -> &Arc<dyn PlatformDispatcher>` (L479)
+- `fn scheduler_executor(&self) -> SchedulerLocalExecutor` (L484)
+- `struct Scope<'a>` (L491) — Scope manages a set of tasks that are enqueued and waited on together. See [`BackgroundExecutor::scoped`].
+- `fn num_cpus(&self) -> usize` (L515) — How many CPUs are available to the dispatcher.
+- `fn spawn<F>(&mut self, f: F)` (L521) — Spawn a future into this scope.
+
+## geometry.rs
+
+- `enum Axis` (L25) — Axis in a 2D cartesian space.
+- `fn invert(self) -> Self` (L34) — Swap this axis to the opposite axis.
+- `trait Along` (L43) — A trait for accessing the given unit along a certain axis.
+- `struct Point<T: Clone + Debug + Default + PartialEq>` (L85)
+- `const fnpoint<T: Clone + Debug + Default + PartialEq>(x: T, y: T) -> Point<T>` (L111) — Constructs a new `Point<T>` with the given x and y coordinates.
+- `const fnnew(x: T, y: T) -> Self` (L131) — Creates a new `Point` with the specified `x` and `y` coordinates.
+- `fn map<U: Clone + Debug + Default + PartialEq>(&self, f: impl Fn(T) -> U) -> Point<U>` (L154) — Transforms the point to a `Point<U>` by applying the given function to both coordinates.
+- `fn scale(&self, factor: f32) -> Point<ScaledPixels>` (L202) — Scales the point by a given factor, which is typically derived from the resolution
+- `fn magnitude(&self) -> f64` (L218) — Calculates the Euclidean distance from the origin (0, 0) to this point.
+- `fn relative_to(&self, origin: &Point<T>) -> Point<T>` (L228) — Get the position of this point, relative to the given origin
+- `fn max(&self, other: &Self) -> Self` (L296) — Returns a new point with the maximum values of each dimension from `self` and `other`.
+- `fn min(&self, other: &Self) -> Self` (L326) — Returns a new point with the minimum values of each dimension from `self` and `other`.
+- `fn clamp(&self, min: &Self, max: &Self) -> Self` (L367) — Clamps the point to a specified range.
+- `struct Size<T: Clone + Debug + Default + PartialEq>` (L396)
+- `fn new(width: T, height: T) -> Self` (L405) — Create a new Size, a synonym for [`size`]
+- `const fnsize<T>(width: T, height: T) -> Size<T>` (L425) — Constructs a new `Size<T>` with the provided width and height.
+- `fn map<U>(&self, f: impl Fn(T) -> U) -> Size<U>` (L454) — Applies a function to the width and height of the size, producing a new `Size<U>`.
+- `fn center(&self) -> Point<T>` (L470) — Compute the center point of the size.g
+- `fn scale(&self, factor: f32) -> Size<ScaledPixels>` (L497) — Scales the size by a given factor.
+- `fn max(&self, other: &Self) -> Self` (L552) — Returns a new `Size` with the maximum width and height from `self` and `other`.
+- `fn min(&self, other: &Self) -> Self` (L582) — Returns a new `Size` with the minimum width and height from `self` and `other`.
+- `fn full() -> Self` (L677) — Returns a `Size` with both width and height set to fill the available space.
+- `fn auto() -> Self` (L695) — Returns a `Size` with both width and height set to `auto`, which allows the layout engine to determine the size.
+- `struct Bounds<T: Clone + Debug + Default + PartialEq>` (L723) — Represents a rectangular area in a 2D space with an origin point and a size.
+- `fn bounds<T: Clone + Debug + Default + PartialEq>` (L731) — Create a bounds with the given origin and size
+- `fn centered(display_id: Option<DisplayId>, size: Size<Pixels>, cx: &App) -> Self` (L740) — Generate a centered bounds for the given display or primary display if none is provided
+- `fn maximized(display_id: Option<DisplayId>, cx: &App) -> Self` (L757) — Generate maximized bounds for the given display or primary display if none is provided
+- `fn new(origin: Point<T>, size: Size<T>) -> Self` (L785) — Creates a new `Bounds` with the specified origin and size.
+- `fn from_corners(top_left: Point<T>, bottom_right: Point<T>) -> Self` (L821) — Constructs a `Bounds` from two corner points: the top left and bottom right corners.
+- `fn from_anchor_and_size(corner: Anchor, origin: Point<T>, size: Size<T>) -> Bounds<T>` (L840) — Constructs a `Bounds` from a corner point and size. The specified corner will be placed at
+- `fn centered_at(center: Point<T>, size: Size<T>) -> Self` (L882) — Creates a new bounds centered at the given point.
+- `fn top_center(&self) -> Point<T>` (L896) — Returns the top center point of the bounds.
+- `fn bottom_center(&self) -> Point<T>` (L904) — Returns the bottom center point of the bounds.
+- `fn left_center(&self) -> Point<T>` (L912) — Returns the left center point of the bounds.
+- `fn right_center(&self) -> Point<T>` (L920) — Returns the right center point of the bounds.
+- `fn intersects(&self, other: &Bounds<T>) -> bool` (L965) — Checks if this `Bounds` intersects with another `Bounds`.
+- `fn center(&self) -> Point<T>` (L1001) — Returns the center point of the bounds.
+- `fn half_perimeter(&self) -> T` (L1031) — Calculates the half perimeter of a rectangle defined by the bounds.
+- `fn dilate(&self, amount: T) -> Bounds<T>` (L1067) — Dilates the bounds by a specified amount in all directions.
+- `fn extend(&self, amount: Edges<T>) -> Bounds<T>` (L1077) — Extends the bounds different amounts in each direction.
+- `fn inset(&self, amount: T) -> Self` (L1102) — Inset the bounds by a specified amount. Equivalent to `dilate` with the amount negated.
+- `fn intersect(&self, other: &Self) -> Self` (L1143) — Calculates the intersection of two `Bounds` objects.
+- `fn union(&self, other: &Self) -> Self` (L1185) — Computes the union of two `Bounds`.
+- `fn join(&self, other: &Self) -> Self` (L1212) — Computes the smallest `Bounds` that covers the area of both `Bounds`.
+- `fn space_within(&self, outer: &Self) -> Edges<T>` (L1228) — Computes the space available within outer bounds.
+- `fn top(&self) -> T` (L1327) — Returns the top edge of the bounds.
+- `fn bottom(&self) -> T` (L1336) — Returns the bottom edge of the bounds.
+- `fn left(&self) -> T` (L1345) — Returns the left edge of the bounds.
+- `fn right(&self) -> T` (L1354) — Returns the right edge of the bounds.
+- `fn top_right(&self) -> Point<T>` (L1375) — Returns the top right corner point of the bounds.
+- `fn bottom_right(&self) -> Point<T>` (L1399) — Returns the bottom right corner point of the bounds.
+- `fn bottom_left(&self) -> Point<T>` (L1423) — Returns the bottom left corner point of the bounds.
+- `fn corner(&self, corner: Anchor) -> Point<T>` (L1452) — Returns the requested corner point of the bounds.
+- `fn contains(&self, point: &Point<T>) -> bool` (L1499) — Checks if the given point is within the bounds.
+- `fn is_contained_within(&self, other: &Self) -> bool` (L1540) — Checks if this bounds is completely contained within another bounds.
+- `fn map<U>(&self, f: impl Fn(T) -> U) -> Bounds<U>` (L1573) — Applies a function to the origin and size of the bounds, producing a new `Bounds<U>`.
+- `fn map_origin(self, f: impl Fn(T) -> T) -> Bounds<T>` (L1600) — Applies a function to the origin  of the bounds, producing a new `Bounds` with the new origin
+- `fn map_size(self, f: impl Fn(T) -> T) -> Bounds<T>` (L1624) — Applies a function to the origin  of the bounds, producing a new `Bounds` with the new origin
+- `fn localize(&self, point: &Point<T>) -> Option<Point<T>>` (L1637) — Convert a point to the coordinate space defined by this Bounds
+- `fn is_empty(&self) -> bool` (L1655) — Checks if the bounds represent an empty area.
+- `fn to_pixels(self, scale_factor: f32) -> Size<Pixels>` (L1674) — Converts the size from physical to logical pixels.
+- `fn to_device_pixels(self, scale_factor: f32) -> Size<DevicePixels>` (L1684) — Converts the size from logical to physical pixels.
+- `fn scale(&self, factor: f32) -> Bounds<ScaledPixels>` (L1729) — Scales the bounds by a given factor, typically used to adjust for display scaling.
+- `fn to_device_pixels(self, factor: f32) -> Bounds<DevicePixels>` (L1737) — Convert the bounds from logical pixels to physical pixels
+- `fn to_pixels(self, scale_factor: f32) -> Bounds<Pixels>` (L1750) — Convert the bounds from physical pixels to logical pixels
+- `struct Edges<T: Clone + Debug + Default + PartialEq>` (L1784) — Represents the edges of a box in a 2D space, such as padding or margin.
+- `fn all(value: T) -> Self` (L1867) — Constructs `Edges` where all sides are set to the same specified value.
+- `fn map<U>(&self, f: impl Fn(&T) -> U) -> Edges<U>` (L1898) — Applies a function to each field of the `Edges`, producing a new `Edges<U>`.
+- `fn any<F: Fn(&T) -> bool>(&self, predicate: F) -> bool` (L1937) — Checks if any of the edges satisfy a given predicate.
+- `fn auto() -> Self` (L1964) — Sets the edges of the `Edges` struct to `auto`, which is a special value that allows the layout engine to automatically determine the size of the edges.
+- `fn zero() -> Self` (L1992) — Sets the edges of the `Edges` struct to zero, which means no size or thickness.
+- `fn zero() -> Self` (L2022) — Sets the edges of the `Edges` struct to zero, which means no size or thickness.
+- `fn to_pixels(self, parent_size: Size<AbsoluteLength>, rem_size: Pixels) -> Edges<Pixels>` (L2067) — Converts the `DefiniteLength` to `Pixels` based on the parent size and the REM size.
+- `fn zero() -> Self` (L2097) — Sets the edges of the `Edges` struct to zero, which means no size or thickness.
+- `fn to_pixels(self, rem_size: Pixels) -> Edges<Pixels>` (L2137) — Converts the `AbsoluteLength` to `Pixels` based on the `rem_size`.
+- `fn scale(&self, factor: f32) -> Edges<ScaledPixels>` (L2176) — Scales the `Edges<Pixels>` by a given factor, returning `Edges<ScaledPixels>`.
+- `fn max(&self) -> Pixels` (L2190) — Returns the maximum value of any edge.
+- `enum Anchor` (L2246) — Identifies a reference point on a 2D box, used to anchor positioned elements.
+- `fn opposite(self) -> Self` (L2275) — Returns the directly opposite corner.
+- `fn other_side_along(self, axis: Axis) -> Self` (L2298) — Returns the corner across from this corner, moving along the specified axis.
+- `fn is_center(&self) -> bool` (L2325) — Returns whether the anchor is center-positioned.
+- `fn is_bottom(&self) -> bool` (L2334) — Returns whether the anchor is bottom-positioned.
+- `struct Corners<T: Clone + Debug + Default + PartialEq>` (L2348) — Represents the corners of a box in a 2D space, such as border radius.
+- `fn all(value: T) -> Self` (L2387) — Constructs `Corners` where all sides are set to the same specified value.
+- `fn corner(&self, corner: Anchor) -> T` (L2440) — Returns the requested corner value, supporting all eight corner positions.
+- `fn to_pixels(self, rem_size: Pixels) -> Corners<Pixels>` (L2483) — Converts the `AbsoluteLength` to `Pixels` based on the provided rem size.
+- `fn scale(&self, factor: f32) -> Corners<ScaledPixels>` (L2523) — Scales the `Corners<Pixels>` by a given factor, returning `Corners<ScaledPixels>`.
+- `fn max(&self) -> Pixels` (L2538) — Returns the maximum value of any corner.
+- `fn clamp_radii_for_quad_size(self, size: Size<T>) -> Corners<T>` (L2557) — Clamps corner radii to be less than or equal to half the shortest side of a quad.
+- `fn map<U>(&self, f: impl Fn(&T) -> U) -> Corners<U>` (L2602) — Applies a function to each field of the `Corners`, producing a new `Corners<U>`.
+- `struct Radians(pub f32)` (L2686)
+- `fn radians(value: f32) -> Radians` (L2689) — Create a `Radian` from a raw value
+- `struct Percentage(pub f32)` (L2711)
+- `fn percentage(value: f32) -> Percentage` (L2714) — Generate a `Radian` from a percentage of a full circle.
+- `struct Pixels(pub(crate) f32)` (L2767)
+- `const ZERO: Pixels = Pixels(0.0)` (L2873) — Represents zero pixels.
+- `const MAX: Pixels = Pixels(f32::MAX)` (L2875) — The maximum value that can be represented by `Pixels`.
+- `const MIN: Pixels = Pixels(f32::MIN)` (L2877) — The minimum value that can be represented by `Pixels`.
+- `fn as_f32(self) -> f32` (L2880) — Returns the raw `f32` value of this `Pixels`.
+- `fn to_i32(self) -> i32` (L2886) — Converts to `i32`, truncating toward zero.
+- `fn floor(&self) -> Self` (L2895) — Floors the `Pixels` value to the nearest whole number.
+- `fn round(&self) -> Self` (L2904) — Rounds the `Pixels` value to the nearest whole number.
+- `fn ceil(&self) -> Self` (L2913) — Returns the ceiling of the `Pixels` value to the nearest whole number.
+- `fn scale(&self, factor: f32) -> ScaledPixels` (L2926) — Scales the `Pixels` value by a given factor, producing `ScaledPixels`.
+- `fn pow(&self, exponent: f32) -> Self` (L2939) — Raises the `Pixels` value to a given power.
+- `fn abs(&self) -> Self` (L2948) — Returns the absolute value of the `Pixels`.
+- `fn signum(&self) -> f32` (L2959) — Returns the sign of the `Pixels` value.
+- `fn to_f64(self) -> f64` (L2968) — Returns the f64 value of `Pixels`.
+- `struct DevicePixels(pub i32)` (L3078)
+- `fn to_bytes(self, bytes_per_pixel: u8) -> u32` (L3103) — Converts the `DevicePixels` value to the number of bytes needed to represent it in memory.
+- `struct ScaledPixels(pub f32)` (L3171) — Represents scaled pixels that take into account the device's scale factor.
+- `fn as_f32(self) -> f32` (L3175) — Returns the raw `f32` value of this `ScaledPixels`.
+- `fn floor(&self) -> Self` (L3184) — Floors the `ScaledPixels` value to the nearest whole number.
+- `fn round(&self) -> Self` (L3193) — Rounds the `ScaledPixels` value to the nearest whole number.
+- `fn ceil(&self) -> Self` (L3202) — Ceils the `ScaledPixels` value to the nearest whole number.
+- `struct Rems(pub f32)` (L3346) — Represents a length in rems, a unit based on the font-size of the window, which can be assigned with [`Window::set_rem_size`][set_rem_size].
+- `const ZERO: Self = Self(0.0)` (L3350) — A length of zero.
+- `fn to_pixels(self, rem_size: Pixels) -> Pixels` (L3352) — Convert this Rem value to pixels.
+- `fn from_pixels(length: Pixels, window: &gpui::Window) -> Self` (L3356) — Convert from pixels to Rem
+- `enum AbsoluteLength` (L3406) — Represents an absolute length in pixels or rems.
+- `fn is_zero(&self) -> bool` (L3415) — Checks if the absolute length is zero.
+- `fn to_pixels(self, rem_size: Pixels) -> Pixels` (L3457) — Converts an `AbsoluteLength` to `Pixels` based on a given `rem_size`.
+- `fn to_rems(self, rem_size: Pixels) -> Rems` (L3473) — Converts an `AbsoluteLength` to `Rems` based on a given `rem_size`.
+- `enum DefiniteLength` (L3568) — A non-auto length that can be defined in pixels, rems, or percent of parent.
+- `fn to_pixels(self, base_size: AbsoluteLength, rem_size: Pixels) -> Pixels` (L3604) — Converts the `DefiniteLength` to `Pixels` based on a given `base_size` and `rem_size`.
+- `enum Length` (L3719) — A length that can be defined in pixels, rems, percent of parent, or auto.
+- `const fnrelative(fraction: f32) -> DefiniteLength` (L3813) — Constructs a `DefiniteLength` representing a relative fraction of a parent size.
+- `const fnphi() -> DefiniteLength` (L3818) — Returns the Golden Ratio, i.e. `~(1.0 + sqrt(5.0)) / 2.0`.
+- `const fnrems(rems: f32) -> Rems` (L3831) — Constructs a `Rems` value representing a length in rems.
+- `const fnpx(pixels: f32) -> Pixels` (L3844) — Constructs a `Pixels` value representing a length in pixels.
+- `const fnauto() -> Length` (L3859) — Returns a `Length` representing an automatic length.
+- `struct GridLocation` (L3901) — A location in a grid layout.
+- `enum GridPlacement` (L3910) — The placement of an item within a grid layout's column or row.
+- `trait Half` (L3935) — Provides a trait for types that can calculate half of their value.
+- `trait IsZero` (L3986) — A trait for checking if a value is zero.
+
+## gestures.rs
+
+- `struct OngoingScroll` (L45) — Tracks the dominant axis across the events in a scroll gesture.
+- `fn filter(&mut self, delta: &mut Point<Pixels>, touch_phase: TouchPhase)` (L55) — Filters the given delta to the dominant axis of the current scroll gesture.
+- `struct GestureTuning` (L110) — Feel constants consumed by gesture recognizers. Provided on a best-effort
+- `enum ScrollPhysics` (L147) — How free scrolling decelerates after a fling.
+- `fn ios() -> Self` (L173) — iOS scroll feel: `UIScrollView`'s normal deceleration rate.
+- `fn android() -> Self` (L185) — Android scroll feel: `OverScroller` with stock friction, at Android's
+- `struct GestureKinds` (L349) — The set of gesture kinds that participate in recognition.
+- `const NONE: Self = Self` (L363) — No gestures; gpui core's portable recognizers handle everything.
+- `const ALL: Self = Self` (L371) — All gesture kinds.
+- `struct TouchDragEvent` (L382) — A direct touch drag claimed by an element before touch input becomes a tap,
+- `struct BackGestureEvent` (L410) — A back-navigation gesture, such as the iOS swipe from the leading screen
+- `enum BackGesturePhase` (L421) — The phase of a [`BackGestureEvent`].
+- `struct LongPressEvent` (L445) — A phased long-press gesture recognized from a touch.
+- `trait PlatformGestures` (L477) — Platform gesture recognition services.
+- `struct NullPlatformGestures` (L491) — A no-op [`PlatformGestures`] implementation: no native recognizers and
+
+## global.rs
+
+- `trait Global: 'static` (L22) — A marker trait for types that can be stored in GPUI's global state.
+- `trait ReadGlobal` (L30) — A trait for reading a global value from the context.
+- `trait UpdateGlobal` (L44) — A trait for updating a global value in the context.
+
+## gpui.rs
+
+- `mod colors` (L23)
+- `mod prelude` (L24)
+- `mod profiler` (L25)
+- `mod queue` (L79)
+- `mod randomized_element_tree` (L82)
+- `mod test` (L92)
+- `mod _accessibility` (L97)
+- `mod _ownership_and_data_flow` (L99)
+- `mod private` (L103) — Do not touch, here be dragons for use by gpui_macros and such.
+- `trait Sealed` (L169) — A mechanism for restricting implementations of a trait to only those in GPUI.
+- `trait AppContext` (L174) — The context trait, allows the different contexts in GPUI to be used
+- `struct Reservation<T>(pub(crate) Slot<T>)` (L252) — Returned by [Context::reserve_entity] to later be passed to [Context::insert_entity].
+- `fn entity_id(&self) -> EntityId` (L256) — Returns the [EntityId] that will be associated with the entity once it is inserted.
+- `trait VisualContext: AppContext` (L263) — This trait is used for the different visual contexts in GPUI that
+- `trait EventEmitter<E: Any>: 'static` (L299) — A trait for tying together the types of a GPUI entity and the events it can
+- `trait BorrowAppContext` (L303) — A helper trait for auto-implementing certain methods on contexts that
+- `struct GpuSpecs` (L346) — Information about the GPU GPUI is running on.
+
+## input.rs
+
+- `trait EntityInputHandler: 'static + Sized` (L26) — Implement this trait to allow views to handle textual input when implementing an editor, field, etc.
+- `struct ElementInputHandler<V>` (L152) — The canonical implementation of [`crate::PlatformInputHandler`]. Call [`Window::handle_input`]
+- `fn new(element_bounds: Bounds<Pixels>, view: Entity<V>) -> Self` (L161) — Used in [`Element::paint`][element_paint] with the element's bounds, a `Window`, and a `App` context.
+
+## inspector.rs
+
+- `struct InspectorElementId` (L3) — A unique identifier for an element that can be inspected.
+- `struct InspectorElementPath` (L30) — `GlobalElementId` qualified by source location of element construction.
+- `type InspectorRenderer=` (L55) — Function set on `App` to render the inspector UI.
+- `struct Inspector` (L60) — Manages inspector state - which element is currently selected and whether the inspector is
+- `mod inspector_reflection` (L244) — Provides definitions used by `#[derive_inspector_reflection]`.
+- `struct FunctionReflection<T>` (L250) — Reification of a function that has the signature `fn some_fn(T) -> T`. Provides the name,
+
+## interactive.rs
+
+- `trait InputEvent: Sealed + 'static` (L9) — An event from a platform input source.
+- `trait KeyEvent: InputEvent` (L15) — A key event from the platform.
+- `trait MouseEvent: InputEvent` (L18) — A mouse event from the platform.
+- `trait GestureEvent: InputEvent` (L21) — A gesture event from the platform.
+- `struct KeyDownEvent` (L25) — The key down event equivalent for the platform.
+- `struct KeyUpEvent` (L47) — The key up event equivalent for the platform.
+- `struct ModifiersChangedEvent` (L62) — The modifiers changed event equivalent for the platform.
+- `enum TouchPhase` (L88) — The phase of a touch motion event.
+- `struct TouchId(pub u64)` (L109) — Identifies one touch (finger or stylus contact) for its lifetime, from
+- `struct TouchEvent` (L119) — A raw touch event from the platform.
+- `struct MouseDownEvent` (L148) — A mouse down event from the platform
+- `fn is_focusing(&self) -> bool` (L175) — Returns true if this mouse up event should focus the element.
+- `struct MouseUpEvent` (L185) — A mouse up event from the platform
+- `fn is_focusing(&self) -> bool` (L210) — Returns true if this mouse up event should focus the element.
+- `struct MouseClickEvent` (L220) — A click event, generated when a mouse button is pressed and released.
+- `enum PressureStage` (L230) — The stage of a pressure click event.
+- `struct MousePressureEvent` (L243) — A mouse pressure event from the platform. Generated when a force-sensitive trackpad is pressed hard.
+- `struct KeyboardClickEvent` (L264) — A click event that was generated by a keyboard button being pressed and released.
+- `struct TouchClickEvent` (L275) — A click event that was generated by a recognized tap gesture on a touch
+- `enum ClickEvent` (L290) — A click event, generated when a mouse button or keyboard button is pressed and released,
+- `fn modifiers(&self) -> Modifiers` (L310) — Returns the modifiers that were held during the click event
+- `fn position(&self) -> Point<Pixels>` (L328) — Returns the position of the click event
+- `fn mouse_position(&self) -> Option<Point<Pixels>>` (L341) — Returns the mouse position of the click event
+- `fn is_right_click(&self) -> bool` (L353) — Returns if this was a right click
+- `fn is_middle_click(&self) -> bool` (L367) — Returns if this was a middle click
+- `fn is_secondary(&self) -> bool` (L381) — Returns whether the click is a secondary activation, i.e. a context
+- `fn standard_click(&self) -> bool` (L396) — Returns whether the click was a standard click
+- `fn first_focus(&self) -> bool` (L411) — Returns whether the click focused the element
+- `fn click_count(&self) -> usize` (L424) — Returns the click count of the click event
+- `fn is_keyboard(&self) -> bool` (L433) — Returns whether the click event is generated by a keyboard event
+- `enum KeyboardButton` (L443) — An enum representing the keyboard button that was pressed for a click event.
+- `enum MouseButton` (L453) — An enum representing the mouse button that was pressed.
+- `fn all() -> Vec<Self>` (L470) — Get all the mouse buttons in a list.
+- `enum NavigationDirection` (L483) — A navigation direction, such as back or forward.
+- `struct MouseMoveEvent` (L494) — A mouse move event from the platform.
+- `fn dragging(&self) -> bool` (L515) — Returns true if the left mouse button is currently held down.
+- `struct ScrollEvent` (L522) — One step of scrolling from a mouse wheel, trackpad, or touch pan.
+- `type ScrollWheelEvent= ScrollEvent` (L542) — The former name of [`ScrollEvent`].
+- `enum ScrollSource` (L546) — The kind of input that produced a [`ScrollEvent`].
+- `enum ScrollDelta` (L575) — The scroll delta for a [`ScrollEvent`].
+- `struct PinchEvent` (L592) — A pinch gesture event from the platform, generated when the user performs
+- `fn precise(&self) -> bool` (L627) — Returns true if this is a precise scroll delta in pixels.
+- `fn pixel_delta(&self, line_height: Pixels) -> Point<Pixels>` (L635) — Converts this scroll event into exact pixels.
+- `fn coalesce(self, other: ScrollDelta) -> ScrollDelta` (L646) — Combines two scroll deltas into one.
+- `struct MouseExitEvent` (L687) — A mouse exit event from the platform, generated when the mouse leaves the window.
+- `struct ExternalPaths(pub SmallVec<[PathBuf` (L715) — A collection of paths from the platform, such as from a file drop.
+- `fn paths(&self) -> &[PathBuf]` (L719) — Convert this collection of paths into a slice.
+- `enum ExternalDragPayload` (L727) — Data offered to the platform when an internal drag leaves the window and is
+- `struct FileDragPaths(SmallVec<[(PathBuf, bool)` (L735) — Paths handed to the platform for a native file drag. Directory metadata is
+- `fn new(entries: impl IntoIterator<Item = (PathBuf, bool)>) -> Self` (L739) — Creates a native file-drag payload from paths paired with whether each path is a directory.
+- `fn entries(&self) -> &[(PathBuf, bool)]` (L744) — The dragged paths, each paired with whether it is a directory.
+- `enum FileDropEvent` (L758) — A file drop event from the platform, generated when files are dragged and dropped onto the window.
+- `enum PlatformInput` (L792) — An enum corresponding to all kinds of platform input events.
+- `fn kind_name(&self) -> &'static str` (L869) — A short static name for this input's variant, for diagnostics and
+- `fn touch_event(&self) -> Option<&TouchEvent>` (L890) — Returns the touch event contained in this input, if any.
+
+## key_dispatch.rs
+
+- `fn refresh_node_id(&self, node_id: DispatchNodeId) -> DispatchNodeId` (L100)
+- `fn contains_focus(&self) -> bool` (L110)
+- `fn new(keymap: Rc<RefCell<Keymap>>, action_registry: Rc<ActionRegistry>) -> Self` (L140)
+- `fn clear(&mut self)` (L153)
+- `fn len(&self) -> usize` (L162)
+- `fn push_node(&mut self) -> DispatchNodeId` (L166)
+- `fn set_active_node(&mut self, node_id: DispatchNodeId)` (L178)
+- `fn set_key_context(&mut self, context: KeyContext)` (L215)
+- `fn set_focus_id(&mut self, focus_id: FocusId)` (L220)
+- `fn set_view_id(&mut self, view_id: EntityId)` (L226)
+- `fn pop_node(&mut self)` (L235)
+- `fn reuse_subtree` (L264)
+- `fn truncate(&mut self, index: usize)` (L310)
+- `fn on_key_event(&mut self, listener: KeyListener)` (L323)
+- `fn on_modifiers_changed(&mut self, listener: ModifiersChangedListener)` (L327)
+- `fn on_action` (L333)
+- `fn focus_contains(&self, parent: FocusId, child: FocusId) -> bool` (L346)
+- `fn available_actions(&self, target: DispatchNodeId) -> Vec<Box<dyn Action>>` (L363)
+- `fn is_action_available(&self, action: &dyn Action, target: DispatchNodeId) -> bool` (L382)
+- `fn bindings_for_action` (L401) — Returns key bindings that invoke an action on the currently focused element. Bindings are
+- `fn highest_precedence_binding_for_action` (L420) — Returns the highest precedence binding for the given action and context stack. This is the
+- `fn possible_next_bindings_for_input` (L466) — Find the bindings that can follow the current input sequence.
+- `fn dispatch_key` (L483) — dispatch_key processes the keystroke
+- `fn flush_dispatch` (L523) — If the user types a matching prefix of a binding and then waits for a timeout
+- `fn dispatch_path(&self, target: DispatchNodeId) -> SmallVec<[DispatchNodeId` (L563)
+- `fn focus_path(&self, focus_id: FocusId) -> SmallVec<[FocusId` (L574)
+- `fn view_path_reversed(&self, view_id: EntityId) -> impl Iterator<Item = EntityId>` (L588)
+- `fn node(&self, node_id: DispatchNodeId) -> &DispatchNode` (L598)
+- `fn focusable_node_id(&self, target: FocusId) -> Option<DispatchNodeId>` (L607)
+- `fn root_node_id(&self) -> DispatchNodeId` (L611)
+- `fn active_node_id(&self) -> Option<DispatchNodeId>` (L616)
+
+## keymap.rs
+
+- `struct KeymapVersion(usize)` (L14) — An opaque identifier of which version of the keymap is currently active.
+- `struct Keymap` (L18) — A collection of key bindings for the user's application.
+- `struct BindingIndex(usize)` (L27) — Index of a binding within a keymap.
+- `fn new(bindings: Vec<KeyBinding>) -> Self` (L51) — Create a new keymap with the given bindings.
+- `fn version(&self) -> KeymapVersion` (L58) — Get the current version of the keymap.
+- `fn add_bindings<T: IntoIterator<Item = KeyBinding>>(&mut self, bindings: T)` (L63) — Add more bindings to the keymap.
+- `fn clear(&mut self)` (L81) — Reset this keymap to its initial state.
+- `fn bindings(&self) -> impl DoubleEndedIterator<Item = &KeyBinding> + ExactSizeIterator` (L89) — Iterate over all bindings, in the order they were added.
+- `fn bindings_for_action<'a>` (L95) — Iterate over all bindings for the given action, in the order they were added. For display,
+- `fn all_bindings_for_input(&self, input: &[Keystroke]) -> Vec<KeyBinding>` (L138) — Returns all bindings that might match the input without checking context. The bindings
+- `fn bindings_for_input` (L165) — Returns a list of bindings that match the given input, and a boolean indicating whether or
+- `fn possible_next_bindings_for_input` (L285) — Find the bindings that can follow the current input sequence, in precedence order. Only
+
+## path_builder.rs
+
+- `enum PathStyle` (L15) — Style of the PathBuilder
+- `struct StrokeOptions` (L24) — How to stroke a path.
+- `struct FillOptions` (L49) — How to fill a path.
+- `struct PathBuilder` (L63) — A [`Path`] builder.
+- `fn stroke(width: Pixels) -> Self` (L126) — Creates a new [`PathBuilder`] to build a Stroke path.
+- `fn fill() -> Self` (L137) — Creates a new [`PathBuilder`] to build a Fill path.
+- `fn with_style(self, style: PathStyle) -> Self` (L142) — Sets the style of the [`PathBuilder`].
+- `fn dash_array(mut self, dash_array: &[Pixels]) -> Self` (L149) — Sets the dash array of the [`PathBuilder`]. Fills ignore it.
+- `fn move_to(&mut self, to: Point<Pixels>)` (L166) — Move the current point to the given point.
+- `fn line_to(&mut self, to: Point<Pixels>)` (L172) — Draw a straight line from the current point to the given point.
+- `fn curve_to(&mut self, to: Point<Pixels>, ctrl: Point<Pixels>)` (L178) — Draw a curve from the current point to the given point, using the given control point.
+- `fn cubic_bezier_to` (L185) — Adds a cubic Bézier to the [`Path`] given its two control points
+- `fn arc_to` (L196) — Adds an elliptical arc.
+- `fn relative_arc_to` (L213) — Equivalent to `arc_to` in relative coordinates.
+- `fn add_polygon(&mut self, points: &[Point<Pixels>], closed: bool)` (L230) — Adds a polygon.
+- `fn close(&mut self)` (L240) — Close the current sub-path.
+- `fn transform(&mut self, transform: Transform)` (L246) — Applies a transform to the path.
+- `fn translate(&mut self, to: Point<Pixels>)` (L252) — Applies a translation to the path.
+- `fn scale(&mut self, scale: f32)` (L262) — Applies a scale to the path.
+- `fn rotate(&mut self, angle: f32)` (L274) — Applies a rotation to the path.
+- `fn build(self) -> Result<Path, Error>` (L284) — Builds into a [`Path`].
+- `struct Path` (L387) — A filled path, ready to paint. Build one with [`PathBuilder`].
+
+## platform.rs
+
+- `mod layer_shell` (L8)
+- `mod popup` (L11) — Types for configuring parent-anchored popup windows such as menus, dropdowns and tooltips.
+- `mod scap_screen_capture` (L26)
+- `enum WindowVisibility` (L107) — Whether the platform is presenting a window's frames.
+- `fn is_visible(self) -> bool` (L118) — Whether frames drawn for the window will be shown.
+- `enum DisplayEvent` (L127) — A change to the connected displays, reported through
+- `struct DisplayChanges: u8` (L145) — The properties of a display that a [`DisplayEvent::Changed`] reports.
+- `fn refresh_interval_from_hz(hertz: f64) -> Option<Duration>` (L155) — Converts a refresh rate in hertz to the time between refreshes, rejecting
+- `enum ActivationPolicy` (L166) — Controls whether the application participates in the system's foreground UI.
+- `struct ActivityGuard` (L187) — Keeps an operating system activity, such as an idle sleep inhibitor, alive until dropped.
+- `fn new(release: impl FnOnce() + Send + 'static) -> Self` (L193) — Runs `release` when the guard is dropped.
+- `fn noop() -> Self` (L200) — A guard for platforms without a corresponding activity.
+- `fn guess_compositor() -> &'static str` (L210) — Return which compositor we're guessing we'll use.
+- `struct GraphicalEnvironment` (L227) — The graphical session to connect to: the variables that locate its display server, as some
+- `struct GraphicalEnvironment` (L254) — The graphical session to connect to: the Windows session whose desktop windows appear on.
+- `fn detect() -> Self` (L263) — Returns the environment of this process's session.
+- `fn apply_to(&self, _command: &mut std::process::Command)` (L279) — Does nothing on this platform: programs inherit the session of the process that
+- `fn desktop_environment(&self) -> Option<String>` (L282) — Returns `None`: this platform has no desktop environments to tell apart.
+- `struct GraphicalEnvironment` (L290) — The graphical session to connect to. Carries nothing yet on this platform.
+- `fn detect() -> Self` (L295) — Returns the environment of this process's graphical session.
+- `fn apply_to(&self, _command: &mut std::process::Command)` (L300) — Does nothing on this platform.
+- `fn desktop_environment(&self) -> Option<String>` (L303) — Returns `None`: this platform has no desktop environments to tell apart.
+- `enum WindowingRequest` (L310) — A display mode for [`App::request_windowing`] to switch to.
+- `fn detect() -> Self` (L323) — Reads the display variables from this process's environment.
+- `fn apply_to(&self, command: &mut std::process::Command)` (L336) — Sets this environment's display variables on `command`, and removes the ones it doesn't
+- `fn desktop_environment(&self) -> Option<String>` (L353) — Returns the session's desktop environment, if `XDG_CURRENT_DESKTOP` names one.
+- `fn guess_compositor(&self) -> &'static str` (L364) — Returns the compositor this environment selects: Wayland, then X11, then headless.
+- `struct WindowingModes: u8` (L381) — The windowing modes a platform may start in or switch to.
+- `trait Platform: 'static` (L394)
+- `trait PlatformDisplay: Debug` (L674) — A handle to a platform's display, e.g. a monitor or laptop screen.
+- `struct SystemNotification` (L715) — A notification posted to the operating system's notification center,
+- `struct SystemNotificationAction` (L731) — A button offered on a [`SystemNotification`].
+- `struct SystemNotificationResponse` (L741) — The user's activation of a [`SystemNotification`].
+- `enum PowerMode` (L751) — The operating system's preference for energy use versus performance.
+- `enum ThermalState` (L765) — Thermal state of the system
+- `struct SourceMetadata` (L778) — Metadata for a given [ScreenCaptureSource]
+- `trait ScreenCaptureSource` (L790) — A source of on-screen video content that can be captured.
+- `trait ScreenCaptureStream` (L804) — A video stream captured from a screen.
+- `struct ScreenCaptureFrame(pub PlatformScreenCaptureFrame)` (L810) — A frame of video captured from a screen.
+- `struct DisplayId(pub(crate) u64)` (L814) — An opaque identifier for a hardware display
+- `fn new(id: u64) -> Self` (L818) — Create a new `DisplayId` from a raw platform display identifier.
+- `enum ResizeEdge` (L843) — Which part of the window to resize
+- `enum WindowDecorations` (L864) — A type to describe the appearance of a window
+- `enum Decorations` (L874) — A type to describe how this window is currently configured
+- `struct WindowControls` (L887) — What window controls this platform supports
+- `enum WindowButton` (L912) — A window control button type used in [`WindowButtonLayout`].
+- `fn id(&self) -> &'static str` (L923) — Returns a stable element ID for rendering this button.
+- `const MAX_BUTTONS_PER_SIDE: usize = 3` (L942) — Maximum number of [`WindowButton`]s per side in the titlebar.
+- `struct WindowButtonLayout` (L949) — Describes which [`WindowButton`]s appear on each side of the titlebar.
+- `fn linux_default() -> Self` (L959) — Returns Zed's built-in fallback button layout for Linux titlebars.
+- `fn parse(layout_string: &str) -> Result<Self>` (L971) — Parses a GNOME-style `button-layout` string (e.g. `"close,minimize:maximize"`).
+- `fn format(&self) -> String` (L1031) — Formats the layout back into a GNOME-style `button-layout` string.
+- `struct Tiling` (L1051) — A type to describe which sides of the window are currently tiled in some way
+- `fn tiled() -> Self` (L1064) — Initializes a [`Tiling`] type with all sides tiled
+- `fn is_tiled(&self) -> bool` (L1074) — Whether any edge is tiled
+- `struct A11yCallbacks` (L1080) — Callbacks for the accessibility adapter.
+- `enum FrameRequestSource` (L1091) — The source of a platform frame request's timestamp.
+- `struct RequestFrameOptions` (L1101)
+- `struct PlatformFrameSignal` (L1124) — Preserves the first platform frame request time across coalesced notifications.
+- `fn new() -> Self` (L1139) — Creates an empty signal accumulator.
+- `fn capture(capture: impl FnOnce() -> Instant) -> Option<Instant>` (L1152) — Captures a platform request timestamp only when profiling is enabled.
+- `fn record(&self, at: Instant, source: FrameRequestSource)` (L1163) — Records a platform frame request, retaining the first undrained timestamp.
+- `fn take(&self) -> Option<(Instant, FrameRequestSource)>` (L1183) — Drains the first platform frame request time and source, leaving the accumulator empty.
+- `enum AppLifecyclePhase` (L1217) — The application's lifecycle phase, as owned and reported by a mobile OS.
+- `struct WindowInsets` (L1240) — Regions of a window that are obscured or reserved by the system.
+- `fn effective(&self) -> Edges<Pixels>` (L1259) — The combined inset content should avoid.
+- `enum TextInputStateChange` (L1271) — A change in the state of the focused text input.
+- `trait PlatformWindow: HasWindowHandle + HasDisplayHandle` (L1283)
+- `trait PlatformHeadlessRenderer` (L1548) — A renderer for headless windows that can produce real rendered output.
+- `type RunnableVariant= Runnable<RunnableMeta>` (L1570) — Type alias for runnables with metadata.
+- `type TimerResolutionGuard= gpui_util::Deferred<Box<dyn FnOnce() + Send>>` (L1573)
+- `enum TasksIncluded` (L1576)
+- `trait PlatformDispatcher: Send + Sync` (L1584) — This type is public so that our test macro can generate and use it, but it should not
+- `trait PlatformTextSystem: Send + Sync` (L1631)
+- `struct NoopTextSystem` (L1669)
+- `fn new() -> Self` (L1674)
+- `fn get_gamma_correction_ratios(gamma: f32) -> [f32` (L1803) — Compute gamma correction ratios for subpixel text rendering.
+- `enum AtlasKey` (L1836)
+- `fn texture_kind(&self) -> AtlasTextureKind` (L1844) — Returns the texture kind for this atlas key.
+- `trait PlatformAtlas` (L1880)
+- `trait AtlasBackend` (L1896)
+- `struct AtlasState<Backend>` (L1908)
+- `fn new(backend: Backend) -> Self` (L1914)
+- `fn contains(&self, key: &AtlasKey) -> bool` (L1921)
+- `fn clear(&mut self, reset_backend: impl FnOnce(&mut Backend))` (L1925)
+- `fn get_or_insert_with<'a>` (L1938)
+- `fn remove(&mut self, key: &AtlasKey)` (L1959)
+- `struct HeadlessAtlas(parking_lot::Mutex<AtlasState<HeadlessAtlasBackend>>)` (L1970) — A sprite atlas for windows without a GPU. It hands out uniquely identified
+- `struct HeadlessAtlasBackend` (L1974)
+- `struct AtlasTextureList<T>` (L2026)
+- `fn drain(&mut self) -> std::vec::Drain<'_, Option<T>>` (L2050)
+- `fn iter_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut T>` (L2056)
+- `struct AtlasTile` (L2064)
+- `struct AtlasTextureId` (L2078)
+- `enum AtlasTextureKind` (L2096)
+- `struct TileId(pub u32)` (L2105)
+- `struct PlatformInputHandler` (L2120)
+- `fn new(cx: AsyncWindowContext, handler: Box<dyn InputHandler>) -> Self` (L2135)
+- `fn focus_id(&self) -> Option<crate::FocusId>` (L2152) — Identifies the input field registered through [`Window::handle_input`].
+- `fn selected_text_range(&mut self, ignore_disabled_input: bool) -> Option<UTF16Selection>` (L2156)
+- `fn marked_text_range(&mut self) -> Option<Range<usize>>` (L2167)
+- `fn text_for_range` (L2178)
+- `fn replace_text_in_range(&mut self, replacement_range: Option<Range<usize>>, text: &str)` (L2192)
+- `fn replace_and_mark_text_in_range` (L2201)
+- `fn unmark_text(&mut self)` (L2221)
+- `fn paste(&mut self, item: ClipboardItem)` (L2227)
+- `fn bounds_for_range(&mut self, range_utf16: Range<usize>) -> Option<Bounds<Pixels>>` (L2233)
+- `fn selection_bounds_for_range(&mut self, range_utf16: Range<usize>) -> Vec<Bounds<Pixels>>` (L2240)
+- `fn apple_press_and_hold_enabled(&mut self) -> bool` (L2250)
+- `fn dispatch_input(&mut self, input: &str, window: &mut Window, cx: &mut App)` (L2260)
+- `fn compute_ime_candidate_bounds` (L2264)
+- `fn selected_bounds(&mut self, window: &mut Window, cx: &mut App) -> Option<Bounds<Pixels>>` (L2299)
+- `fn ime_candidate_bounds(&mut self) -> Option<Bounds<Pixels>>` (L2307)
+- `fn character_index_for_point(&mut self, point: Point<Pixels>) -> Option<usize>` (L2316)
+- `fn set_selected_text_range(&mut self, range_utf16: Range<usize>)` (L2324) — See [`InputHandler::set_selected_text_range`].
+- `fn element_bounds(&mut self) -> Option<Bounds<Pixels>>` (L2334) — See [`InputHandler::element_bounds`].
+- `fn text_length_utf16(&mut self) -> Option<usize>` (L2342) — See [`InputHandler::text_length_utf16`].
+- `fn accepts_text_input(&mut self, window: &mut Window, cx: &mut App) -> bool` (L2350)
+- `fn query_accepts_text_input(&mut self) -> bool` (L2355)
+- `fn query_accepts_focused_text_input(&mut self) -> bool` (L2365) — Checks eligibility against the current focus, including before the next frame is drawn.
+- `fn query_prefers_ime_for_printable_keys(&mut self) -> bool` (L2381) — See [`InputHandler::prefers_ime_for_printable_keys`].
+- `fn text_input_configuration` (L2392) — See [`InputHandler::text_input_configuration`].
+- `fn text_input_editable_range(&mut self) -> Option<Range<usize>>` (L2401) — See [`InputHandler::text_input_editable_range`].
+- `struct UTF16Selection` (L2412) — A struct representing a selection in a text buffer, in UTF16 characters.
+- `trait InputHandler: 'static` (L2425) — GPUI's interface for native text input, IME composition, and selection.
+- `struct TextInputConfiguration` (L2634) — Platform text-assistance preferences for the focused text region.
+- `enum Autocapitalize` (L2647) — Automatic capitalization applied by software keyboards.
+- `enum TextInputAction` (L2669) — The action a software keyboard advertises on its confirm ("enter") key.
+- `struct WindowOptions` (L2691) — The variables that can be configured when creating a new window
+- `struct WindowParams` (L2788)
+- `enum WindowBounds` (L2848) — Represents the status of how a window should be opened.
+- `fn get_bounds(&self) -> Bounds<Pixels>` (L2867) — Retrieve the inner bounds
+- `fn centered(display_id: Option<DisplayId>, size: Size<Pixels>, cx: &App) -> Self` (L2877) — Creates window bounds centered on the given display, or the primary display if none is
+- `struct TitlebarOptions` (L2915) — The options that can be configured for a window's titlebar
+- `enum WindowKind` (L2929) — The kind of window to create
+- `enum WindowAppearance` (L2963) — The appearance of the window, as defined by the operating system.
+- `enum WindowBackgroundAppearance` (L2989) — The appearance of the background of the window itself, when there is
+- `enum TextRenderingMode` (L3013) — The text rendering mode to use for drawing glyphs.
+- `struct PathPromptOptions` (L3025) — The options that can be configured for a file dialog prompt
+- `enum PromptLevel` (L3038) — What kind of prompt styling to show
+- `enum PromptButton` (L3051) — Prompt Button
+- `fn new(label: impl Into<SharedString>) -> Self` (L3062) — Create a button with label
+- `fn ok(label: impl Into<SharedString>) -> Self` (L3067) — Create an Ok button
+- `fn cancel(label: impl Into<SharedString>) -> Self` (L3072) — Create a Cancel button
+- `fn is_cancel(&self) -> bool` (L3078) — Returns true if this button is a cancel button.
+- `fn label(&self) -> &SharedString` (L3083) — Returns the label of the button
+- `enum CursorStyle` (L3106)
+- `struct ClipboardItem` (L3194) — A clipboard item that should be copied to the clipboard
+- `enum ClipboardReadError` (L3204) — An error produced by [`Platform::read_from_clipboard_async`].
+- `enum ClipboardEntry` (L3235) — Either a ClipboardString or a ClipboardImage
+- `fn new_string(text: String) -> Self` (L3246) — Create a new ClipboardItem::String with no associated metadata
+- `fn new_string_with_metadata(text: String, metadata: String) -> Self` (L3253) — Create a new ClipboardItem::String with the given text and associated metadata
+- `fn new_string_with_json_metadata<T: Serialize>(text: String, metadata: T) -> Self` (L3263) — Create a new ClipboardItem::String with the given text and associated metadata
+- `fn new_image(image: &Image) -> Self` (L3272) — Create a new ClipboardItem::Image with the given image with no associated metadata
+- `fn text(&self) -> Option<String>` (L3280) — Concatenates together all the ClipboardString entries in the item.
+- `fn metadata(&self) -> Option<&String>` (L3309) — If this item is one ClipboardEntry::String, returns its metadata.
+- `fn entries(&self) -> &[ClipboardEntry]` (L3319) — Get the item's entries
+- `fn into_entries(self) -> impl Iterator<Item = ClipboardEntry>` (L3324) — Get owned versions of the item's entries
+- `enum ImageFormat` (L3369) — One of the editor's supported image formats (e.g. PNG, JPEG) - used when dealing with images in the clipboard
+- `const fnmime_type(self) -> &'static str` (L3395) — Returns the mime type for the ImageFormat
+- `const fnextension(self) -> &'static str` (L3410) — Returns the file extension for this image format (without leading dot).
+- `fn from_mime_type(mime_type: &str) -> Option<Self>` (L3425) — Returns the ImageFormat for the given mime type, including known aliases.
+- `struct Image` (L3446) — An image, with a format and certain bytes
+- `fn empty() -> Self` (L3534) — An empty image containing no data
+- `fn from_bytes(format: ImageFormat, bytes: Vec<u8>) -> Self` (L3539) — Create an image from a format and bytes
+- `fn id(&self) -> u64` (L3548) — Get this image's ID
+- `fn use_render_image` (L3553) — Use the GPUI `use_asset` API to make this image renderable
+- `fn get_render_image` (L3564) — Use the GPUI `get_asset` API to make this image renderable
+- `fn remove_asset(self: Arc<Self>, cx: &mut App)` (L3575) — Use the GPUI `remove_asset` API to drop this image, if possible.
+- `fn is_asset_cached(self: &Arc<Self>, cx: &App) -> bool` (L3582) — Check whether this image is present in GPUI's asset cache (loading or
+- `fn to_image_data(&self, svg_renderer: SvgRenderer) -> Result<Arc<RenderImage>>` (L3587) — Convert the clipboard image to an `ImageData` object.
+- `fn format(&self) -> ImageFormat` (L3608) — Get the format of the clipboard image
+- `fn bytes(&self) -> &[u8]` (L3613) — Get the raw bytes of the clipboard image
+- `struct ClipboardString` (L3620) — A clipboard item that should be copied to the clipboard
+- `fn new(text: String) -> Self` (L3629) — Create a new clipboard string with the given text
+- `fn with_json_metadata<T: Serialize>(mut self, metadata: T) -> Self` (L3638) — Return a new clipboard item with the metadata replaced by the given metadata,
+- `fn text(&self) -> &String` (L3644) — Get the text of the clipboard string
+- `fn into_text(self) -> String` (L3649) — Get the owned text of the clipboard string
+- `fn metadata_json<T>(&self) -> Option<T>` (L3654) — Get the metadata of the clipboard string, formatted as JSON
+- `fn text_hash(text: &str) -> u64` (L3665) — Compute a hash of the given text for clipboard change detection.
+
+## platform_scheduler.rs
+
+- `struct PlatformScheduler` (L27) — A production implementation of [`Scheduler`] that wraps a [`PlatformDispatcher`].
+- `fn new(dispatcher: Arc<dyn PlatformDispatcher>) -> Self` (L36)
+- `fn foreground_executor(self: &Arc<Self>) -> LocalExecutor` (L46)
+
+## profiler.rs
+
+- `mod hang` (L23)
+- `mod journal` (L25)
+- `fn get_all_timings(included: gpui::TasksIncluded) -> Vec<gpui::ThreadTaskTimings>` (L36)
+- `fn get_current_thread_timings(included: TasksIncluded) -> gpui::ThreadTaskTimings` (L42)
+- `fn take_all_stats(included: TasksIncluded) -> Vec<gpui::ThreadTaskStatistics>` (L48)
+- `fn get_all_timings(_included: gpui::TasksIncluded) -> Vec<gpui::ThreadTaskTimings>` (L54)
+- `fn get_current_thread_timings(_included: TasksIncluded) -> gpui::ThreadTaskTimings` (L59)
+- `fn take_all_stats(_included: TasksIncluded) -> Vec<gpui::ThreadTaskStatistics>` (L70)
+- `struct YieldTime(pub Instant)` (L76)
+- `struct TaskTiming` (L80)
+- `struct ActiveTiming` (L100)
+- `fn placeholder() -> Self` (L108) — A task timing with a duration of zero. Any task will replace this in history.
+- `fn poll_duration(&self) -> Duration` (L119)
+- `struct ThreadTaskTimings` (L131)
+- `fn collect` (L141) — Convert upgraded per-thread timings into their structured format.
+- `struct ThreadTaskStatistics` (L182)
+- `fn collect_and_reset` (L189)
+- `struct SerializedLocation` (L230) — Serializable variant of [`core::panic::Location`]
+- `struct SerializedTaskTiming` (L251) — Serializable variant of [`TaskTiming`]
+- `fn convert(anchor: Instant, timings: &[TaskTiming]) -> Vec<SerializedTaskTiming>` (L266) — Convert an array of [`TaskTiming`] into their serializable format
+- `fn from(anchor: Instant, timing: TaskTiming) -> SerializedTaskTiming` (L284) — `anchor` - [`Instant`] that should be earlier than all timings to use as base anchor
+- `struct SerializedThreadTaskTimings` (L297) — Serializable variant of [`ThreadTaskTimings`]
+- `fn convert(anchor: Instant, timings: ThreadTaskTimings) -> SerializedThreadTaskTimings` (L312) — Convert [`ThreadTaskTimings`] into their serializable format
+- `struct ThreadTimingsDelta` (L329)
+- `struct ProfilingCollector` (L341) — Tracks which timing events have already been seen so that callers can request only unseen events.
+- `fn new(startup_time: Instant) -> Self` (L347)
+- `fn startup_time(&self) -> Instant` (L354)
+- `fn collect_unseen` (L358)
+- `fn reset(&mut self)` (L401)
+- `type GuardedTaskTimings= spin::Mutex<ThreadTimings>` (L416)
+- `struct GlobalThreadTimings` (L419)
+- `struct TaskStatistics` (L426)
+- `struct ThreadTimings` (L558)
+- `fn new(thread_name: Option<String>, thread_id: ThreadId) -> Self` (L568)
+- `fn update_running_task` (L580)
+- `fn update_running_task(&mut self, _: SpawnTime, _: &'static std::panic::Location<'_>)` (L593)
+- `fn save_task_timing(&mut self, ended: YieldTime) -> TaskTiming` (L596)
+- `fn save_task_timing(&mut self, _: YieldTime)` (L626)
+- `fn get_thread_task_timings(&self, includes: TasksIncluded) -> ThreadTaskTimings` (L630)
+- `fn update_running_task(spawned: SpawnTime, location: &'static std::panic::Location<'_>)` (L671)
+- `fn save_task_timing()` (L680)
+- `fn get_current_thread_task_timings(include_running: TasksIncluded) -> ThreadTaskTimings` (L694)
+- `fn set_trace_enabled(enabled: bool) -> bool` (L709) — Enables or disables profiler trace collection at runtime.
+- `fn trace_enabled() -> bool` (L766) — Returns whether profiler trace collection is enabled.
+- `struct FrameTiming` (L789) — Timing for a single drawn window frame.
+- `struct DrawPhases` (L814) — How long each phase of a window draw took.
+- `enum ViewPhase` (L827) — A phase of drawing a view.
+- `fn as_str(self) -> &'static str` (L840) — The phase's name, e.g. `"prepaint"`.
+- `const VIEW_TIMING_FLOOR: Duration = Duration::from_micros(500)` (L853) — Views whose own work in one draw phase takes less than this aren't
+- `struct ViewTiming` (L859) — One phase of drawing one view, recorded when its own work took at least
+- `const FRAME_BUDGET_FLOOR: Duration = Duration::from_nanos(8_333_333)` (L878) — The least work a frame can take before it counts as late: one refresh
+- `const UNKNOWN_REFRESH_FRAME_BUDGET: Duration = Duration::from_nanos(16_666_667)` (L884) — The work a frame can take before it counts as late when its display's
+- `fn work_start(&self) -> Option<Instant>` (L891) — When the frame's work began: the later of its signal and its first
+- `fn work(&self, submitted_at: Instant) -> Option<Duration>` (L905) — The main-thread time from [`FrameTiming::work_start`] until the frame
+- `fn is_late(&self, submitted_at: Instant) -> Option<bool>` (L911) — Whether the frame's work, submitted at `submitted_at`, exceeded
+- `fn budget(&self) -> Duration` (L918) — The work a frame can take before it counts as late: one refresh
+- `fn missed_refreshes(&self, submitted_at: Instant) -> Option<u64>` (L927) — How many refreshes the frame missed when submitted at `submitted_at`:
+- `fn draw_duration(&self) -> Duration` (L935) — Time spent inside `Window::draw`.
+- `fn dirty_to_draw_duration(&self) -> Option<Duration>` (L941) — Time from the frame's first invalidation to the end of its draw, if the
+- `struct PresentTiming` (L950) — Work spent submitting a window frame to the platform.
+- `fn present_duration(&self) -> Duration` (L965) — Time spent submitting the frame to the platform.
+- `enum FrameEvent` (L973) — A frame event observed by the profiler.
+- `struct FrameDurationSnapshot` (L984) — A point-in-time snapshot of the frame-duration histograms for a window,
+- `const FRAME_DURATION_BUCKETS_MS: [u64` (L1001) — Upper bounds, in milliseconds, of the duration buckets in
+- `const FRAME_WORK_BUCKETS_PERCENT: [u64` (L1010) — Upper bounds, in percent of the display's real refresh interval, of the
+- `fn histogram_bucket_counts` (L1016) — Counts `histogram`'s values above the previous bound and up to and
+- `struct RefreshIntervalFrames` (L1043) — Statistics for the frames a window drew and presented while its display had
+- `fn since(&self, earlier: &Self) -> Self` (L1091) — The frames recorded since `earlier`, a previous snapshot of the same
+- `struct InputLatencySnapshot` (L1165) — A point-in-time snapshot of the input-latency histograms for a window,
+- `struct WindowProfiler` (L1192) — Collects profiling information for one window.
+- `fn new(window_id: WindowId) -> anyhow::Result<Self>` (L1222) — Creates a profiler for a window.
+- `fn begin_input(&mut self, kind: &'static str)` (L1262) — Records the beginning of an input dispatch. `kind` names the platform
+- `fn end_input(&mut self, caused_invalidation: bool)` (L1271) — Records the end of an input dispatch.
+- `fn begin_action_handler(&mut self, action: &(dyn Action + 'static), cx: &mut App)` (L1312) — Records the beginning of an action handler.
+- `fn end_action_handler(&mut self)` (L1319) — Records the end of the current action handler.
+- `fn record_frame_signal(&mut self, signal_at: Option<Instant>)` (L1341) — Records when the frame signal for the frame the next draw will produce
+- `fn set_refresh_interval(&mut self, refresh_interval: Option<Duration>)` (L1347) — Sets the refresh interval of the window's display, which frames drawn
+- `fn begin_draw(&mut self)` (L1352) — Records the beginning of a window draw.
+- `fn record_draw_phases(&mut self, phases: DrawPhases)` (L1361) — Records the phases of the window draw in progress.
+- `fn begin_view(&mut self) -> Instant` (L1367) — Records the start of one phase of drawing a view, returning its start
+- `fn end_view(&mut self, start: Instant, name: &'static str, phase: ViewPhase)` (L1374) — Records the end of a view phase begun at `start`, journaling it when
+- `fn end_draw(&mut self, dirty_at: Option<Instant>, invalidations: u64) -> Duration` (L1394) — Records the end of a window draw and returns the draw duration.
+- `fn record_present` (L1430) — Records that a frame was presented.
+- `fn input_latency_snapshot(&self) -> InputLatencySnapshot` (L1446) — Returns a snapshot of the current input-latency histograms.
+- `fn frame_duration_snapshot(&self) -> FrameDurationSnapshot` (L1455) — Returns a snapshot of the current frame-duration histograms.
+- `fn record_frame_event(event: FrameEvent)` (L1599) — Records a frame event.
+- `struct FrameTimingCollector` (L1616) — Drains frame events recorded after this collector was created, tracking a
+- `fn new() -> Self` (L1630) — Creates a collector that only sees frame events recorded from this point on.
+- `fn collect_unseen(&mut self) -> Vec<FrameEvent>` (L1639) — Returns frame events recorded since the previous call (or since the
+
+## queue.rs
+
+- `struct PriorityQueueSender<T>` (L144)
+- `fn send(&self, priority: Priority, item: T) -> Result<(), SendError<T>>` (L162) — Enqueues an item at the given priority, waiting for the queue lock if necessary.
+- `fn spin_send(&self, priority: Priority, item: T) -> Result<(), SendError<T>>` (L176) — Enqueues an item at the given priority, spinning until the queue lock is acquired.
+- `struct PriorityQueueReceiver<T>` (L206)
+- `struct SendError<T>(pub T)` (L226)
+- `struct RecvError` (L236)
+- `fn new() -> (PriorityQueueSender<T>, Self)` (L251) — Creates an empty priority queue and returns its sender and receiver.
+- `fn is_empty(&self) -> bool` (L276) — Returns whether the queue currently contains no elements.
+- `fn try_pop(&mut self) -> Result<Option<T>, RecvError>` (L304) — Tries to pop one element from the priority queue without blocking.
+- `fn spin_try_pop(&mut self) -> Result<Option<T>, RecvError>` (L316) — Pops an item if available, spinning until the queue lock is acquired.
+- `fn pop(&mut self) -> Result<T, RecvError>` (L362) — Pops an element from the priority queue blocking if necessary.
+- `fn try_iter(self) -> TryIter<T>` (L368) — Returns an iterator over the elements of the queue
+- `fn iter(self) -> Iter<T>` (L377) — Returns an iterator over the elements of the queue
+- `struct Iter<T>(PriorityQueueReceiver<T>)` (L437)
+- `struct TryIter<T>` (L448)
+
+## randomized_element_tree.rs
+
+- `struct RandomizedElementTreeAction` (L20) — Dispatched to no one: the action generated elements register handlers for. Not
+- `enum RandomizedElementTreeTopology` (L24) — The initial shape generated for a randomized element tree.
+- `const ALL: [Self` (L37) — Every topology.
+- `fn is_tall(self) -> bool` (L43) — Whether the tree's depth grows with its element count. `Deep` nests every element
+- `struct RandomizedElementTreeConfig` (L59) — Configuration for a reproducible randomized element-tree workload.
+- `fn new(seed: u64, element_count: usize) -> Self` (L73) — Creates an element-only workload whose topology is selected by `seed`.
+- `fn with_cached_views(mut self, cached: bool) -> Self` (L88) — Use definite-size cached entity boundaries in this separate workload variant.
+- `fn with_animation_density(mut self, density: f64) -> Self` (L95) — Sets the probability that each entity-backed element shows a looping animation, like
+- `fn with_hover_styles(mut self, hover_styles: bool) -> Self` (L102) — Gives every element a hover style and a group-hover style keyed to the tree's root.
+- `fn with_paths(mut self, paths: bool) -> Self` (L110) — Whether elements paint vector paths. Path tessellation dominates the cost of
+- `fn with_topology(mut self, topology: RandomizedElementTreeTopology) -> Self` (L116) — Selects the initial tree topology independently of the RNG seed.
+- `fn with_entity_density(mut self, density: f64) -> Self` (L122) — Sets the probability that each generated element is backed by a persistent entity.
+- `fn with_handler_density(mut self, density: f64) -> Self` (L128) — Sets the probability of each generated interaction feature on an element.
+- `fn seed(&self) -> u64` (L134) — Returns the seed used for generation and subsequent random mutations.
+- `fn element_count(&self) -> usize` (L139) — Returns the requested number of initial descendants.
+- `fn topology(&self) -> RandomizedElementTreeTopology` (L144) — Returns the selected initial topology.
+- `fn entity_density(&self) -> f64` (L149) — Returns the probability that a generated element is backed by an entity.
+- `fn handler_density(&self) -> f64` (L154) — Returns the probability of each generated interaction feature.
+- `struct RandomizedElementTreeBounds` (L165) — Bounds an RNG is drawn against to produce a [`RandomizedElementTreeConfig`]: a family
+- `fn new(element_count: RangeInclusive<usize>) -> Self` (L174) — Trees of any topology with `element_count` elements, no entities and no handlers.
+- `fn with_topologies` (L184) — Restricts the topologies a seed may pick. An empty list keeps them all.
+- `fn with_entity_density(mut self, density: RangeInclusive<f64>) -> Self` (L196) — The range a seed draws the share of entity-backed elements from.
+- `fn with_handler_density(mut self, density: RangeInclusive<f64>) -> Self` (L203) — The range a seed draws the per-feature handler probability from.
+- `fn sample(&self, rng: &mut StdRng) -> RandomizedElementTreeConfig` (L212) — Draws one config from these bounds. The config's own seed, which drives the tree's
+- `struct RandomizedElementTreeWorkCounters` (L235) — Work performed while converting randomized entities and elements into an element tree.
+- `fn root_render_count(&self) -> usize` (L276) — Returns how many times the persistent root's `Render` implementation ran.
+- `fn entity_render_count(&self) -> usize` (L281) — Returns how many randomized child entities rendered.
+- `fn element_render_count(&self) -> usize` (L286) — Returns how many randomized descendant elements were reconstructed.
+- `fn handler_registration_count(&self) -> usize` (L291) — Returns how many interaction handlers were registered while rendering.
+- `fn rendered_entity_ids(&self) -> &[u64]` (L296) — Returns stable IDs for the randomized child entities that rendered, in render order.
+- `struct RandomizedElementTreeSnapshot` (L311) — A cloneable description of a randomized element tree's renderable state.
+- `fn descendant_count(&self) -> usize` (L321) — Returns the number of randomized elements below the persistent root.
+- `fn max_depth(&self) -> usize` (L334) — Returns the deepest randomized element below the persistent root.
+- `fn element_ids(&self) -> Vec<u64>` (L349) — Returns the stable element IDs in depth-first order.
+- `fn entity_count(&self) -> usize` (L357) — Returns the number of descendants backed by persistent child entities.
+- `fn handler_count(&self) -> usize` (L368) — Returns the number of interaction handlers in the generated tree.
+- `enum RandomizedElementTreeMutationKind` (L392) — A requested class of deterministic randomized-tree mutation.
+- `const ALL: [Self` (L434) — Every supported mutation kind, suitable for parameterized tests and benchmarks.
+- `enum RandomizedElementTreeMutation` (L457) — A deterministic mutation applied to a [`RandomizedElementTree`].
+- `enum ChangeLocality` (L540) — Where the elements changed by one frame sit relative to each other.
+- `struct RecoloredChildren` (L552) — What [`RandomizedElementTree::recolor_children`] changed.
+- `struct RandomizedElementTree` (L560) — A persistent root view for randomized GPUI element-tree tests and benchmarks.
+- `fn new(seed: u64, element_count: usize) -> Self` (L573) — Generates a tree with `element_count` descendants and a mutation stream from `seed`.
+- `fn new_with_config(config: RandomizedElementTreeConfig, cx: &mut Context<Self>) -> Self` (L578) — Generates a configured tree and creates its persistent child entities.
+- `fn from_snapshot(snapshot: RandomizedElementTreeSnapshot) -> Self` (L631) — Reconstructs a tree from renderable state captured by [`Self::snapshot`].
+- `fn from_snapshot_with_entities` (L643) — Reconstructs a snapshot while preserving its randomized entity boundaries.
+- `fn snapshot(&self) -> RandomizedElementTreeSnapshot` (L653) — Captures all state that affects rendering and future element IDs.
+- `fn reset_work_counters(&mut self)` (L659) — Clears render work accumulated since construction or the previous reset.
+- `fn work_counters(&self) -> RandomizedElementTreeWorkCounters` (L665) — Returns work accumulated since construction or the previous reset.
+- `fn mutate(&mut self) -> RandomizedElementTreeMutation` (L673) — Applies one seeded random style or structural mutation.
+- `fn apply_random_mutation` (L681) — Applies one seeded random mutation and notifies its nearest persistent entity boundary.
+- `fn apply_mutation` (L692) — Applies a selected mutation kind and notifies its nearest persistent entity boundary.
+- `fn random_element_id(&mut self) -> Option<u64>` (L706) — Picks a seeded random element, at any depth, or `None` if the tree is empty.
+- `fn alternate_element_color(&mut self, element_id: u64, cx: &mut Context<Self>) -> bool` (L715) — Alternates an element's background between two colors without changing the tree's
+- `fn insert_child(&mut self) -> RandomizedElementTreeMutation` (L742) — Generates and inserts an element below a seeded random parent.
+- `fn remove_child(&mut self) -> Option<RandomizedElementTreeMutation>` (L750) — Removes a seeded random element and its subtree.
+- `fn recolor_children` (L903) — Recolors `count` distinct seeded random descendants in one pass and notifies each
+
+## scene.rs
+
+- `type DrawOrder= u32` (L18)
+- `struct PaddedBool32(u32)` (L26) — A boolean stored as a `u32` so that GPU-facing structs contain no
+- `fn as_bool(self) -> bool` (L36) — The wrapped boolean.
+- `struct Scene` (L53)
+- `fn clear(&mut self)` (L72)
+- `fn len(&self) -> usize` (L131)
+- `fn push_layer(&mut self)` (L135)
+- `fn pop_layer(&mut self)` (L147)
+- `fn insert_primitive(&mut self, primitive: impl Into<Primitive>)` (L220)
+- `fn replay(&mut self, range: Range<usize>, prev_scene: &Scene)` (L286)
+- `fn finish(&mut self)` (L306)
+- `fn batches(&self) -> impl Iterator<Item = PrimitiveBatch> + '_` (L372)
+- `fn quad_depth_scale(quad_count: usize) -> f32` (L437) — The depth step between consecutive quads in a frame with `quad_count` quads.
+- `fn quad_depth(quad_id: u32, scale: f32) -> f32` (L443) — Maps a quad's index in [`Scene::quads`] to depth, with greater values closer.
+- `enum Primitive` (L493)
+- `fn bounds(&self) -> &Bounds<ScaledPixels>` (L521)
+- `fn content_mask(&self) -> &ContentMask<ScaledPixels>` (L549)
+- `enum PrimitiveBatch` (L806)
+- `fn label(&self) -> String` (L830)
+- `struct Quad` (L866)
+- `struct Underline` (L886)
+- `struct Shadow` (L905)
+- `enum BorderStyle` (L927) — The style of a border.
+- `struct TransformationMatrix` (L938) — A data type representing a 2 dimensional transformation that can be applied to an element.
+- `fn unit() -> Self` (L950) — The unit matrix, has no effect.
+- `fn translate(self, point: Point<ScaledPixels>) -> Self` (L958) — Move the origin by a given point
+- `fn rotate(self, angle: Radians) -> Self` (L966) — Clockwise rotation in radians around the origin
+- `fn scale(self, size: Size<f32>) -> Self` (L977) — Scale around the origin
+- `fn compose(self, other: TransformationMatrix) -> TransformationMatrix` (L988) — Perform matrix multiplication with another transformation
+- `fn apply(&self, point: Point<Pixels>) -> Point<Pixels>` (L1045) — Apply transformation to a point, mainly useful for debugging
+- `struct MonochromeSprite` (L1066)
+- `struct SpriteAnimationId(u32)` (L1082) — Refers to an animation of the scene a sprite is inserted into.
+- `const NONE: Self = Self(u32::MAX)` (L1086) — No animation.
+- `struct SubpixelSprite` (L1131)
+- `struct PolychromeSprite` (L1150)
+- `struct PaintSurface` (L1169)
+- `struct PaintNativeView` (L1189) — Where a platform view shows through the scene.
+- `struct PathCurve` (L1214)
+- `struct PathPaint` (L1226)
+- `struct PathTile` (L1238)
+- `struct PaintedPath` (L1252)
+- `fn new` (L1262) — Bins `path` into tiles, to be filled with `color` within `content_mask`.
+- `fn tile_count(&self) -> usize` (L1286)
+- `fn append_to` (L1290)
+
+## seeds.rs
+
+- `fn calculate_seeds` (L15) — Returns the seeds a randomized `#[gpui::test]` or `#[gpui::bench]` runs with, in
+
+## shared_uri.rs
+
+- `struct SharedUri(SharedString)` (L7) — A [`SharedString`] containing a URI.
+
+## spring.rs
+
+- `struct SpringConfig` (L13) — The physical parameters of a damped harmonic oscillator.
+- `const fnnew(stiffness: f32, damping: f32, mass: f32) -> Self` (L24) — Creates a spring from its physical parameters.
+- `fn canonical(&self) -> (f32, f32)` (L33) — Returns the natural angular frequency and damping ratio $(\omega_0, \zeta)$.
+- `fn step(&self, state: SpringState, target: f32, delta_time: f32) -> SpringState` (L43) — Advances a spring toward a target that remains fixed for `delta_time`.
+- `fn step_ramp` (L57) — Advances a spring toward a target moving at a constant velocity.
+- `fn propagator(&self, delta_time: f32) -> [[f32` (L87) — Returns the exact state-transition matrix for a constant target.
+- `fn is_settled(&self, state: SpringState, target: f32, epsilon: f32) -> bool` (L146) — Tests both displacement and velocity against a positional tolerance.
+- `fn settle_time(&self, state: SpringState, target: f32, epsilon: f32) -> Duration` (L158) — Returns a conservative time after which the spring remains settled.
+- `struct SpringState` (L252) — The instantaneous position and velocity of a spring.
+- `trait SpringTarget: 'static` (L264) — A value that can be targeted by a one-dimensional spring.
+- `struct AnimationPhase` (L328) — A potentially overshooting coordinate within an animation.
+- `fn clamp(self, range: RangeInclusive<f32>) -> Self` (L335) — Restricts this phase to the bounds of a range.
+- `fn interpolate<T: Interpolate>(self, from: T, to: T) -> T` (L341) — Interpolates between values using 0 and 1 as their phase coordinates.
+- `fn interpolate_clamped<T: Interpolate>(self, from: T, to: T) -> T` (L346) — Interpolates between values without extrapolating beyond 0 and 1.
+- `fn interpolate_between<T: Interpolate>` (L351) — Interpolates between values assigned to arbitrary phase coordinates.
+- `fn interpolate_between_clamped<T: Interpolate>` (L367) — Interpolates over arbitrary phase coordinates without extrapolating.
+- `trait Interpolate: Sized` (L408) — A value that supports linear interpolation and extrapolation.
+- `enum SpringPlayback` (L456) — Controls how a spring advances and resolves its presentation value.
+- `struct SpringAnimation<T = ()>` (L472) — A stateful spring animation targeting a value or projected path.
+- `fn new(config: SpringConfig) -> Self` (L482) — Creates a spring animation builder.
+- `fn to<T: SpringTarget>(self, target: T) -> SpringAnimation<T>` (L493) — Sets the value or path targeted by this spring.
+- `fn with_epsilon(mut self, epsilon: f32) -> Self` (L513) — Sets the settling tolerance in the target's scalar coordinate space.
+- `fn playback(mut self, playback: SpringPlayback) -> Self` (L519) — Sets how the spring advances or resolves its current value.
+- `fn from(mut self, initial: T) -> Self` (L527) — Sets the coordinate used when this element has no prior spring state.
+- `fn sampled_easing(config: SpringConfig, epsilon: f32) -> (Duration, impl Fn(f32) -> f32)` (L538) — Adapts a spring starting at zero with no velocity to GPUI's duration-based easing API.
+
+## style.rs
+
+- `struct DebugBelow` (L23) — Use this struct for interfacing with the 'debug_below' styling from your own elements.
+- `enum ObjectFit` (L29) — How to fit the image into the bounds of the element.
+- `fn get_bounds` (L44) — Get the bounds of the image within the given bounds.
+- `enum GridTemplateMinSize` (L145)
+- `struct GridTemplate` (L170)
+- `struct Style` (L180) — The CSS styling that can be applied to an element via the `Styled` trait
+- `fn grid_location_mut(&mut self) -> &mut GridLocation` (L332) — The grid location of this element
+- `enum Visibility` (L339) — The value of the visibility property, similar to the CSS property `visibility`
+- `struct BoxShadow` (L349) — The possible values of the box-shadow property
+- `fn new(offset_x: Pixels, offset_y: Pixels, color: Hsla) -> Self` (L366) — Creates a new [`BoxShadow`] with the given offset and color, matching the order
+- `fn blur_radius(mut self, blur_radius: Pixels) -> Self` (L377) — Sets the shadow blur radius.
+- `fn spread_radius(mut self, spread_radius: Pixels) -> Self` (L383) — Sets the shadow spread radius.
+- `fn inset(mut self) -> Self` (L389) — Marks the shadow as inset (drawn inside the element's bounds).
+- `enum WhiteSpace` (L397) — How to handle whitespace in text
+- `enum TextOverflow` (L407) — How to truncate text that overflows the width of the element
+- `enum TextAlign` (L423) — How to align text within the element
+- `struct TextStyle` (L438) — The properties that can be used to style text in GPUI
+- `fn highlight(mut self, style: impl Into<HighlightStyle>) -> Self` (L510) — Create a new text style with the given highlighting applied.
+- `fn font(&self) -> Font` (L543) — Get the font configured for this text style.
+- `fn line_height_in_pixels(&self, rem_size: Pixels) -> Pixels` (L554) — Returns the rounded line height in pixels.
+- `fn to_run(&self, len: usize) -> TextRun` (L559) — Convert this text style into a [`TextRun`], for the given length of the text.
+- `struct HighlightStyle` (L580) — A highlight style to apply, similar to a `TextStyle` except
+- `fn has_opaque_background(&self) -> bool` (L621) — Returns true if the style is visible and the background is opaque.
+- `fn text_style(&self) -> Option<&TextStyleRefinement>` (L628) — Get the text style in this element style.
+- `fn overflow_mask` (L638) — Get the content mask for this element style, based on the given bounds.
+- `fn paint` (L688) — Paints the background of an element styled with this style.
+- `struct UnderlineStyle` (L828)
+- `struct StrikethroughStyle` (L843)
+- `enum Fill` (L853) — The kinds of fill that can be applied to a shape.
+- `fn color(&self) -> Option<Background>` (L862) — Unwrap this fill into a solid color, if it is one.
+- `fn color(color: Hsla) -> Self` (L915) — Create a highlight style with just a color
+- `fn highlight(self, other: HighlightStyle) -> Self` (L924) — Blend this highlight style with another.
+- `fn combine_highlights` (L990) — Combine and merge the highlights and ranges in the two iterators.
+- `enum AlignItems` (L1039)
+- `type JustifyItems= AlignItems` (L1066) — Used to control how child nodes are aligned.
+- `type AlignSelf= AlignItems` (L1073) — Used to control how the specified nodes is aligned.
+- `type JustifySelf= AlignItems` (L1080) — Used to control how the specified nodes is aligned.
+- `enum AlignContent` (L1089)
+- `type JustifyContent= AlignContent` (L1124) — Sets the distribution of space between and around content items
+- `enum Display` (L1131)
+- `enum FlexWrap` (L1150)
+- `enum FlexDirection` (L1173)
+- `enum Overflow` (L1208)
+- `enum Position` (L1236)
+
+## styled.rs
+
+- `trait Styled: Sized` (L22)
+
+## subscription.rs
+
+- `fn new() -> Self` (L46)
+- `fn insert(&self, emitter_key: EmitterKey, callback: Callback) -> Subscription` (L54) — Inserts an immediately active subscription for the given emitter.
+- `fn insert_pending` (L63) — Inserts a pending subscription and returns its handle and activation function.
+- `fn remove` (L108)
+- `fn retain<F>(&self, emitter: &EmitterKey, mut f: F)` (L128) — Call the given callback for each subscriber to the given emitter.
+- `fn new() -> Self` (L177)
+- `fn insert(&self, callback: Callback) -> Subscription` (L185) — Inserts an immediately active subscription.
+- `fn insert_pending` (L194) — Inserts a pending subscription and returns its handle and activation function.
+- `fn remove(&self) -> impl IntoIterator<Item = Callback> + use<Callback>` (L227) — Removes all subscriptions and returns the active callbacks in registration order.
+- `fn retain(&self, mut f: impl FnMut(&mut Callback) -> bool)` (L239) — Invokes each active callback, removing subscriptions for which `f` returns false.
+- `struct Subscription` (L262) — A handle to a subscription created by GPUI. When dropped, the subscription
+- `fn new(unsubscribe: impl 'static + FnOnce()) -> Self` (L269) — Creates a new subscription with a callback that gets invoked when
+- `fn detach(mut self)` (L278) — Detaches the subscription from this handle. The callback will
+- `fn join(mut subscription_a: Self, mut subscription_b: Self) -> Self` (L284) — Joins two subscriptions into a single subscription. Detach will
+
+## svg_renderer.rs
+
+- `const SMOOTH_SVG_SCALE_FACTOR: f32 = 2.` (L84) — When rendering SVGs, we render them at twice the size to get a higher-quality result.
+- `struct RenderSvgParams` (L88)
+- `struct SvgRenderer` (L95) — A struct holding everything necessary to render SVGs.
+- `struct ParsedSvg(usvg::Tree)` (L106) — A parsed SVG document that can be rasterized at any scale.
+- `struct SvgTextFont<'a>` (L110) — The font of an SVG `<text>` element, as the values of its presentation attributes.
+- `enum SvgSize` (L123) — The size in which to rasterize the SVG.
+- `fn new(asset_source: Arc<dyn AssetSource>) -> Self` (L140) — Creates a new SVG renderer with the provided asset source.
+- `fn parse_svg(&self, bytes: &[u8]) -> Result<ParsedSvg, usvg::Error>` (L225) — Parses SVG data into a [`ParsedSvg`] that can be rasterized at any scale.
+- `fn measure_text_width` (L230) — Returns the advance of `text` drawn by this renderer as a single line of SVG `<text>`.
+- `fn render_parsed` (L253) — Rasterizes a previously parsed SVG into an image buffer.
+- `fn render_single_frame` (L280) — Renders the given bytes into an image buffer.
+
+## tab_stop.rs
+
+- `enum TabStopOperation` (L23)
+- `fn insert(&mut self, focus_handle: &FocusHandle)` (L71)
+- `fn begin_group(&mut self, tab_index: isize)` (L85)
+- `fn end_group(&mut self)` (L91)
+- `fn clear(&mut self)` (L96)
+- `fn next(&mut self, focused_id: Option<&FocusId>) -> Option<FocusHandle>` (L104)
+- `fn prev(&mut self, focused_id: Option<&FocusId>) -> Option<FocusHandle>` (L116)
+- `fn replay(&mut self, nodes: &[TabStopOperation])` (L153)
+- `fn paint_index(&self) -> usize` (L163)
+
+## taffy.rs
+
+- `struct TaffyLayoutEngine` (L31)
+- `fn new() -> Self` (L43)
+- `fn clear(&mut self)` (L55)
+- `fn request_layout` (L62)
+- `fn request_measured_layout` (L85)
+- `fn stretch_auto_size_to_fill` (L115) — Treats any `auto` dimension of the given node's style as filling `size`.
+- `fn compute_layout` (L187)
+- `fn layout_bounds(&mut self, id: LayoutId, scale_factor: f32) -> Bounds<Pixels>` (L356)
+- `struct LayoutId(NodeId)` (L396) — A unique identifier for a layout node, generated when requesting a layout from Taffy
+- `enum AvailableSpace` (L689) — The space available for an element to be laid out in
+- `const fnmin_size() -> Size<Self>` (L713) — Returns a `Size` with both width and height set to `AvailableSpace::MinContent`.
+
+## test.rs
+
+- `fn seed_strategy() -> impl Strategy<Value = u64>` (L43) — Strategy injected into `#[gpui::property_test]` tests to control the seed
+- `fn apply_seed_to_proptest_config` (L57) — Applies a fixed RNG seed to a proptest config so that case generation
+- `fn run_test_once<R>` (L74) — Similar to [`run_test`], but only runs the callback once, allowing
+- `fn run_test` (L95) — Run the given test function with the configured parameters.
+- `struct Observation<T>` (L145) — A test struct for converting an observation callback into a stream.
+- `fn observe<T: 'static>(entity: &Entity<T>, cx: &mut TestAppContext) -> Observation<()>` (L162) — observe returns a stream of the change events from the given `Entity`
+
+## text_system.rs
+
+- `struct FontId(pub usize)` (L43) — An opaque identifier for a specific font.
+- `struct FontFamilyId(pub usize)` (L47) — An opaque identifier for a specific font family.
+- `const SUBPIXEL_VARIANTS_X: u8 = 4` (L50) — Number of subpixel glyph variants along the X axis.
+- `const SUBPIXEL_VARIANTS_Y: u8 = 1` (L53) — Number of subpixel glyph variants along the Y axis.
+- `fn underline_y_offset(line_height: Pixels, ascent: Pixels, descent: Pixels) -> Pixels` (L59) — Returns the vertical offset used to paint an underline within a line.
+- `enum FallbackFontClass` (L68) — The spacing behavior required of a fallback font.
+- `struct MissingGlyph` (L77) — A grapheme cluster that could not be represented by any available font.
+- `fn new(grapheme: SharedString, font_class: FallbackFontClass) -> Self` (L84) — Creates a missing-glyph report.
+- `fn grapheme(&self) -> &str` (L92) — Returns the unresolved grapheme cluster.
+- `fn font_class(&self) -> FallbackFontClass` (L97) — Returns the spacing behavior required of a fallback font.
+- `trait MissingGlyphSink: Send + Sync` (L103) — Accepts missing glyphs detected by a platform text system.
+- `struct TextSystem` (L231) — The GPUI text rendering sub system.
+- `fn new(platform_text_system: Arc<dyn PlatformTextSystem>) -> Self` (L252) — Create a new TextSystem with the given platform text system.
+- `fn all_font_names(&self) -> Vec<String>` (L290) — Get sorted, unique font family names available to the platform text system.
+- `fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()>` (L301) — Add a font's data to the text system.
+- `fn get_font_for_id(&self, id: FontId) -> Option<Font>` (L335) — Get the Font for the Font Id.
+- `fn resolve_font(&self, font: &Font) -> FontId` (L351) — Resolves the specified font, falling back to the default font stack if
+- `fn prewarm_fonts(&self, fonts: &[Font])` (L365) — Prewarm any system font caches needed to shape text.
+- `fn bounding_box(&self, font_id: FontId, font_size: Pixels) -> Bounds<Pixels>` (L379) — Get the bounding box for the given font and font size.
+- `fn typographic_bounds` (L384) — Get the typographic bounds for the given character, in the given font and size.
+- `fn advance(&self, font_id: FontId, font_size: Pixels, ch: char) -> Result<Size<Pixels>>` (L403) — Get the advance width for the given character, in the given font and size.
+- `fn layout_width(&self, font_id: FontId, font_size: Pixels, ch: char) -> Pixels` (L416) — Returns the shaped layout width of for the given character, in the given font and size.
+- `fn em_width(&self, font_id: FontId, font_size: Pixels) -> Result<Pixels>` (L434) — Returns the width of an `em`.
+- `fn em_advance(&self, font_id: FontId, font_size: Pixels) -> Result<Pixels>` (L441) — Returns the advance width of an `em`.
+- `fn ch_width(&self, font_id: FontId, font_size: Pixels) -> Result<Pixels>` (L448) — Returns the width of an `ch`.
+- `fn ch_advance(&self, font_id: FontId, font_size: Pixels) -> Result<Pixels>` (L455) — Returns the advance width of an `ch`.
+- `fn units_per_em(&self, font_id: FontId) -> u32` (L462) — Get the number of font size units per 'em square',
+- `fn cap_height(&self, font_id: FontId, font_size: Pixels) -> Pixels` (L467) — Get the height of a capital letter in the given font and size.
+- `fn x_height(&self, font_id: FontId, font_size: Pixels) -> Pixels` (L472) — Get the height of the x character in the given font and size.
+- `fn ascent(&self, font_id: FontId, font_size: Pixels) -> Pixels` (L477) — Get the recommended distance from the baseline for the given font
+- `fn descent(&self, font_id: FontId, font_size: Pixels) -> Pixels` (L483) — Get the recommended distance below the baseline for the given font,
+- `fn baseline_offset` (L488) — Get the recommended baseline offset for the given font and line height.
+- `fn line_wrapper(self: &Arc<Self>, font: Font, font_size: Pixels) -> LineWrapperHandle` (L515) — Returns a handle to a line wrapper, for the given font and font size.
+- `struct WindowTextSystem` (L634) — The GPUI text layout subsystem.
+- `fn new(text_system: Arc<TextSystem>) -> Self` (L643) — Create a new WindowTextSystem with the given TextSystem.
+- `fn shape_line` (L672) — Shape the given line, at the given font_size, for painting to the screen.
+- `fn shape_text` (L716) — Shape a multi line string of text, at the given font_size, for painting to the screen.
+- `fn layout_line<Text>` (L852) — Layout the given line of text, at the given font_size.
+- `fn layout_width(&self, font_id: FontId, font_size: Pixels, ch: char) -> Pixels` (L908) — Returns the shaped layout width of for the given character, in the given font and size.
+- `fn em_layout_width(&self, font_id: FontId, font_size: Pixels) -> Pixels` (L925) — Returns the shaped layout width of an `em`.
+- `struct LineWrapperHandle` (L937) — A handle into the text system, which can be used to compute the wrapped layout of text
+- `struct FontWeight(pub f32)` (L974) — The degree of blackness or stroke thickness of a font. This value ranges from 100.0 to 900.0,
+- `const THIN: FontWeight = FontWeight(100.0)` (L1005) — Thin weight (100), the thinnest value.
+- `const EXTRA_LIGHT: FontWeight = FontWeight(200.0)` (L1007) — Extra light weight (200).
+- `const LIGHT: FontWeight = FontWeight(300.0)` (L1009) — Light weight (300).
+- `const NORMAL: FontWeight = FontWeight(400.0)` (L1011) — Normal (400).
+- `const MEDIUM: FontWeight = FontWeight(500.0)` (L1013) — Medium weight (500, higher than normal).
+- `const SEMIBOLD: FontWeight = FontWeight(600.0)` (L1015) — Semibold weight (600).
+- `const BOLD: FontWeight = FontWeight(700.0)` (L1017) — Bold weight (700).
+- `const EXTRA_BOLD: FontWeight = FontWeight(800.0)` (L1019) — Extra-bold weight (800).
+- `const BLACK: FontWeight = FontWeight(900.0)` (L1021) — Black weight (900), the thickest value.
+- `const ALL: [FontWeight` (L1024) — All of the font weights, in order from thinnest to thickest.
+- `enum FontStyle` (L1056) — Allows italic or oblique faces to be selected.
+- `struct TextRun` (L1074) — A styled run of text, for use in [`crate::TextLayout`].
+- `struct GlyphId(pub u32)` (L1101) — An identifier for a specific glyph, as returned by [`WindowTextSystem::layout_line`].
+- `struct RenderGlyphParams` (L1110) — Parameters for rendering a glyph, used as cache keys for raster bounds.
+- `struct Font` (L1138) — The configuration details for identifying a specific font.
+- `fn font(family: impl Into<SharedString>) -> Font` (L1164) — Get a [`Font`] for a given name.
+- `fn bold(mut self) -> Self` (L1176) — Set this Font to be bold
+- `fn italic(mut self) -> Self` (L1182) — Set this Font to be italic
+- `struct FontMetrics` (L1191) — A struct for storing font metrics.
+- `fn ascent(&self, font_size: Pixels) -> Pixels` (L1224) — Returns the vertical distance from the baseline of the font to the top of the glyph covers in pixels.
+- `fn descent(&self, font_size: Pixels) -> Pixels` (L1229) — Returns the vertical distance from the baseline of the font to the bottom of the glyph covers in pixels.
+- `fn line_gap(&self, font_size: Pixels) -> Pixels` (L1234) — Returns the recommended additional space to add between lines of type in pixels.
+- `fn underline_position(&self, font_size: Pixels) -> Pixels` (L1239) — Returns the suggested position of the underline in pixels.
+- `fn underline_thickness(&self, font_size: Pixels) -> Pixels` (L1244) — Returns the suggested thickness of the underline in pixels.
+- `fn cap_height(&self, font_size: Pixels) -> Pixels` (L1249) — Returns the height of a capital letter measured from the baseline of the font in pixels.
+- `fn x_height(&self, font_size: Pixels) -> Pixels` (L1254) — Returns the height of a lowercase x in pixels.
+- `fn bounding_box(&self, font_size: Pixels) -> Bounds<Pixels>` (L1259) — Returns the outer limits of the area that the font covers in pixels.
+- `fn font_name_with_fallbacks<'a>(name: &'a str, system: &'a str) -> &'a str` (L1266) — Maps well-known virtual font names to their concrete equivalents.
+- `fn font_name_with_fallbacks_shared<'a>` (L1280) — Like [`font_name_with_fallbacks`] but accepts and returns [`SharedString`] references.
+
+## util.rs
+
+- `trait FluentBuilder` (L11) — A helper trait for building complex objects with imperative conditionals in a fluent style.
+- `trait FutureExt` (L64) — Extensions for Future types that provide additional combinators and utilities.
+- `struct WithTimeout<T>` (L85)
+- `struct Timeout` (L95) — Error returned by with_timeout when the timeout duration elapsed before the future resolved
+
+## view.rs
+
+- `struct AnyView` (L24) — A dynamically-typed view handle that can be downcast to a specific `Entity<V>`.
+- `fn cached(self, style: StyleRefinement) -> ViewElement<AnyView>` (L46) — Embed this view as a cached [`ViewElement`] laid out at `style`.
+- `fn downgrade(&self) -> AnyWeakView` (L51) — Convert this to a weak handle.
+- `fn downcast<T: 'static>(self) -> Result<Entity<T>, Self>` (L61) — Convert this to a [Entity] of a specific type.
+- `fn entity_type(&self) -> TypeId` (L73) — Gets the [TypeId] of the underlying view.
+- `fn entity_id(&self) -> EntityId` (L78) — The [`EntityId`] of this view.
+- `struct AnyWeakView` (L135) — A weak, dynamically-typed view handle.
+- `fn upgrade(&self) -> Option<AnyView>` (L143) — Upgrade to a strong `AnyView` handle, if the view is still alive.
+- `trait View: 'static + Sized` (L208) — A renderable that participates in GPUI's reactive graph — the unifying model
+- `fn cached(self, style: StyleRefinement) -> ViewElement<Entity<T>>` (L258) — Embed this entity as a cached [`ViewElement`] laid out at `style`.
+- `struct ViewElement<V: View>` (L266) — The element type for [`View`] implementations. Wraps a `View` and hooks it
+- `fn new(view: V) -> Self` (L279) — Wrap a [`View`] as an element.
+- `struct EmptyView` (L470) — A view that renders nothing
+
+## window.rs
+
+- `const DEFAULT_WINDOW_SIZE: Size<Pixels> = size(px(1536.), px(1095.))` (L88) — Default window size used when no explicit size is provided.
+- `const DEFAULT_ADDITIONAL_WINDOW_SIZE: Size<Pixels> = Size` (L92) — A 6:5 aspect ratio minimum window size to be used for functional,
+- `enum DispatchPhase` (L99) — Represents the two different phases when dispatching events.
+- `fn bubble(self) -> bool` (L117) — Returns true if this represents the "bubble" phase.
+- `fn capture(self) -> bool` (L123) — Returns true if this represents the "capture" phase.
+- `fn new(#[allow(unused_variables)] window_id: WindowId) -> Self` (L158)
+- `fn invalidate_view(&self, entity: EntityId, cx: &mut App) -> bool` (L174)
+- `fn is_dirty(&self) -> bool` (L201)
+- `fn set_dirty(&self, dirty: bool)` (L205)
+- `fn set_platform_waker(&self, waker: Option<Rc<dyn Fn()>>)` (L227)
+- `fn wake_platform(&self)` (L240) — Wakes the platform's frame-request source so a frame request is
+- `fn set_phase(&self, phase: DrawPhase)` (L247)
+- `fn update_count(&self) -> usize` (L251)
+- `fn take_views(&self) -> FxHashSet<EntityId>` (L267)
+- `fn replace_views(&self, views: FxHashSet<EntityId>)` (L271)
+- `fn not_drawing(&self) -> bool` (L275)
+- `fn debug_assert_paint(&self)` (L280)
+- `fn debug_assert_prepaint(&self)` (L288)
+- `fn debug_assert_paint_or_prepaint(&self)` (L296)
+- `fn is_focus_in(&self, focus_id: FocusId) -> bool` (L318)
+- `fn is_focus_out(&self, focus_id: FocusId) -> bool` (L322)
+- `struct FocusOutEvent` (L328) — This is provided when subscribing for `Context::on_focus_out` events.
+- `struct FocusId` (L335) — A globally unique identifier for a focusable element.
+- `struct ArenaClearNeeded` (L464) — Returned when the element arena has been used and so must be cleared before the next draw.
+- `fn clear(self, cx: &mut App)` (L487) — Clear the element arena of the App the draw ran against. If an enclosing
+- `fn is_focused(&self, window: &Window) -> bool` (L510) — Obtains whether the element associated with this handle is currently focused.
+- `fn contains_focused(&self, window: &Window, cx: &App) -> bool` (L516) — Obtains whether the element associated with this handle contains the focused
+- `fn within_focused(&self, window: &Window, cx: &App) -> bool` (L524) — Obtains whether the element associated with this handle is contained within the
+- `struct FocusHandle` (L539) — A handle which can be used to track and manipulate the focused element in a window.
+- `fn tab_index(mut self, index: isize) -> Self` (L585) — Sets the tab index of the element associated with this handle.
+- `fn tab_stop(mut self, tab_stop: bool) -> Self` (L596) — Sets whether the element associated with this handle is a tab stop.
+- `fn downgrade(&self) -> WeakFocusHandle` (L605) — Converts this focus handle into a weak variant, which does not prevent it from being released.
+- `fn focus(&self, window: &mut Window, cx: &mut App)` (L613) — Moves the focus to the element associated with this handle.
+- `fn is_focused(&self, window: &Window) -> bool` (L618) — Obtains whether the element associated with this handle is currently focused.
+- `fn contains_focused(&self, window: &Window, cx: &App) -> bool` (L624) — Obtains whether the element associated with this handle contains the focused
+- `fn within_focused(&self, window: &Window, cx: &mut App) -> bool` (L630) — Obtains whether the element associated with this handle is contained within the
+- `fn contains(&self, other: &Self, window: &Window) -> bool` (L635) — Obtains whether this handle contains the given handle in the most recently rendered frame.
+- `fn is_rendered(&self, window: &Window) -> bool` (L640) — Obtains whether the element associated with this handle is part of the most recently rendered frame.
+- `fn dispatch_action(&self, action: &dyn Action, window: &mut Window, cx: &mut App)` (L649) — Dispatch an action on the element that rendered this focus handle
+- `struct WeakFocusHandle` (L690) — A weak reference to a focus handle.
+- `fn upgrade(&self) -> Option<FocusHandle>` (L697) — Attempts to upgrade the [WeakFocusHandle] to a [FocusHandle].
+- `trait Focusable: 'static` (L725) — Focusable allows users of your view to easily
+- `trait ManagedView: Focusable + EventEmitter<DismissEvent> + Render` (L738) — ManagedView is a view (like a Modal, Popover, Menu, etc.)
+- `struct DismissEvent` (L743) — Emitted by implementers of [`ManagedView`] to indicate the view should be dismissed, such as when a view is presented as a modal.
+- `enum WindowControlArea` (L764) — A type of window control area that corresponds to the platform window.
+- `struct HitboxId(u64)` (L777) — An identifier for a [Hitbox] which also includes [HitboxBehavior].
+- `const fnplaceholder() -> Self` (L785) — A placeholder HitboxId exclusively for integration testing API's that
+- `fn is_hovered(self, window: &Window) -> bool` (L797) — Checks if the hitbox with this ID is currently hovered. Returns `false` during keyboard
+- `fn should_handle_scroll(self, window: &Window) -> bool` (L834) — Checks if the hitbox with this ID contains the mouse and should handle scroll events.
+- `struct Hitbox` (L846) — A rectangular region that potentially blocks hitboxes inserted prior.
+- `fn is_hovered(&self, window: &Window) -> bool` (L875) — Checks if the hitbox is currently hovered. Returns `false` during keyboard input modality
+- `fn is_hovered_at(&self, position: Point<Pixels>, window: &Window) -> bool` (L881) — Checks whether this hitbox would be hovered at `position`, regardless of the current input
+- `fn should_handle_scroll(&self, window: &Window) -> bool` (L896) — Checks if the hitbox contains the mouse and should handle scroll events. Typically this
+- `enum HitboxBehavior` (L903) — How the hitbox affects mouse behavior.
+- `struct TooltipId(usize)` (L962) — An identifier for a tooltip.
+- `fn is_hovered(&self, window: &Window) -> bool` (L966) — Checks if the tooltip is currently hovered.
+- `struct Window` (L1232) — Holds the state for a specific window.
+- `fn record_input(&mut self)` (L1420)
+- `fn is_high_rate(&self) -> bool` (L1431)
+- `struct PendingInputStatus<'a>` (L1452) — Pending input for a potential multi-stroke key binding.
+- `fn keystrokes(&self) -> &'a [Keystroke]` (L1459) — Returns the keystrokes entered so far.
+- `fn timeout(&self) -> Option<PendingInputTimeoutStatus>` (L1464) — Returns the timeout state for flushing this input, if it needs a timeout.
+- `struct PendingInputTimeoutStatus` (L1471) — The timeout state for pending input.
+- `fn duration(&self) -> Duration` (L1480) — Returns the full timeout duration.
+- `fn remaining(&self, cx: &App) -> Duration` (L1485) — Returns the duration remaining before pending input is flushed.
+- `fn is_paused(&self) -> bool` (L1495) — Returns whether the timeout is paused.
+- `struct DispatchEventResult` (L2532)
+- `struct ContentMask<P: Clone + Debug + Default + PartialEq>` (L2542) — Indicates which region of the window is visible. Content falling outside of this mask will not be
+- `fn scale(&self, factor: f32) -> ContentMask<ScaledPixels>` (L2549) — Scale the content mask's pixel units by the given scaling factor.
+- `fn intersect(&self, other: &Self) -> Self` (L2556) — Intersect the content mask with the given content mask.
+- `fn visibility(&self) -> WindowVisibility` (L2654) — Whether the platform is presenting this window's frames (see
+- `fn is_visible(&self) -> bool` (L2663) — Whether frames drawn for this window will be shown.
+- `fn observe_window_visibility` (L2668) — Registers a callback to be invoked when the window's visibility changes.
+- `fn observe_window_appearance` (L2680) — Registers a callback to be invoked when the window appearance changes.
+- `fn observe_button_layout_changed` (L2692) — Registers a callback to be invoked when the window button layout changes.
+- `fn replace_root<E>` (L2704) — Replaces the root entity of the window with a new one.
+- `fn root<E>(&self) -> Option<Option<Entity<E>>>` (L2719) — Returns the root entity of the window, if it has one.
+- `fn window_handle(&self) -> AnyWindowHandle` (L2729) — Obtain a handle to the window that belongs to this context.
+- `fn refresh(&mut self)` (L2734) — Mark the window as dirty, scheduling it to be redrawn on the next frame.
+- `fn remove_window(&mut self)` (L2742) — Close this window.
+- `fn focused(&self, cx: &App) -> Option<FocusHandle>` (L2747) — Obtain the currently focused [`FocusHandle`]. If no elements are focused, returns `None`.
+- `fn focus_lost_restore_target(&self, cx: &App) -> Option<FocusHandle>` (L2755) — While focus-lost listeners are being dispatched, returns the closest ancestor of the
+- `fn focus(&mut self, handle: &FocusHandle, cx: &mut App)` (L2764) — Move focus to the element associated with the given [`FocusHandle`].
+- `fn blur(&mut self, cx: &mut App)` (L2779) — Remove focus from all elements within this context's window.
+- `fn disable_focus(&mut self, cx: &mut App)` (L2795) — Blur the window and don't allow anything in it to be focused again.
+- `fn focus_next(&mut self, cx: &mut App)` (L2801) — Move focus to next tab stop.
+- `fn focus_prev(&mut self, cx: &mut App)` (L2812) — Move focus to previous tab stop.
+- `fn text_system(&self) -> &Rc<WindowTextSystem>` (L2823) — Accessor for the text system.
+- `fn text_style(&self) -> TextStyle` (L2828) — The current text style. Which is composed of all the style refinements provided to `with_text_style`.
+- `fn is_maximized(&self) -> bool` (L2839) — Check if the platform window is maximized.
+- `fn request_decorations(&self, decorations: WindowDecorations)` (L2844) — request a certain window decoration (Wayland)
+- `fn set_exclusive_zone(&self, zone: Pixels)` (L2853) — Set the exclusive zone for a layer-shell surface: how much screen space it
+- `fn set_exclusive_edge(&self, edge: crate::layer_shell::Anchor)` (L2862) — Set which anchored edge a layer-shell surface's exclusive zone applies to.
+- `fn start_window_resize(&self, edge: ResizeEdge)` (L2867) — Start an interactive window resize operation if this window is resizable.
+- `fn set_input_region(&self, region: Option<&[Bounds<Pixels>]>)` (L2879) — Linux (wayland) only: Set the window's input region, the area that receives pointer
+- `fn window_bounds(&self) -> WindowBounds` (L2885) — Return the `WindowBounds` to indicate that how a window should be opened
+- `fn inner_window_bounds(&self) -> WindowBounds` (L2898) — Return the `WindowBounds` excluding insets (Wayland and X11)
+- `fn native_window_state(&self) -> Option<Vec<u8>>` (L2904) — Encode the window's native restorable state into an opaque blob.
+- `fn restore_native_window_state(&self, state: &[u8])` (L2910) — Restore the window's native state from a blob previously produced
+- `fn dispatch_action(&mut self, action: Box<dyn Action>, cx: &mut App)` (L2915) — Dispatch the given action on the currently focused element.
+- `fn defer(&self, cx: &mut App, f: impl FnOnce(&mut Window, &mut App) + 'static)` (L2975) — Schedules the given function to be run at the end of the current effect cycle, allowing entities
+- `fn observe<T: 'static>` (L2985) — Subscribe to events emitted by a entity.
+- `fn subscribe<Emitter, Evt>` (L3014) — Subscribe to events emitted by a entity.
+- `fn observe_release<T>` (L3049) — Register a callback to be invoked when the given `Entity` is released.
+- `fn to_async(&self, cx: &App) -> AsyncWindowContext` (L3071) — Creates an [`AsyncWindowContext`], which has a static lifetime and can be held across
+- `fn on_next_frame(&self, callback: impl FnOnce(&mut Window, &mut App) + 'static)` (L3076) — Schedule the given closure to be run directly after the current frame is rendered.
+- `fn request_animation_frame(&self)` (L3096) — Schedule a frame to be drawn on the next animation frame.
+- `fn simulate_next_frame(&mut self, cx: &mut App) -> usize` (L3111) — Runs all callbacks scheduled via [`Self::on_next_frame`], returning how many ran.
+- `fn spawn<AsyncFn, R>(&self, cx: &App, f: AsyncFn) -> Task<R>` (L3124) — Spawn the future returned by the given closure on the application thread pool.
+- `fn spawn_with_priority<AsyncFn, R>` (L3140) — Spawn the future returned by the given closure on the application thread
+- `fn bounds_changed(&mut self, cx: &mut App)` (L3162) — Notify the window that its bounds have changed.
+- `fn refresh_interval(&self, cx: &App) -> Option<Duration>` (L3224) — The time between refreshes of the display the window is on, as of the
+- `fn observe_window_display` (L3232) — Registers a callback invoked when the window moves to another display
+- `fn bounds(&self) -> Bounds<Pixels>` (L3243) — Returns the bounds of the current window in the global coordinate space, which could span across multiple displays.
+- `fn insets(&self) -> WindowInsets` (L3248) — Returns the regions of this window obscured by system UI and the keyboard.
+- `fn render_to_image(&self) -> anyhow::Result<image::RgbaImage>` (L3256) — Renders the current frame's scene to a texture and returns the pixel data as an RGBA image.
+- `fn rendered_scene(&self) -> &Scene` (L3264) — Borrows the most recently rendered frame's scene, so benchmarks can validate their
+- `fn painted_quads(&self) -> Vec<Quad>` (L3273) — Returns the quads in the most recently rendered frame's scene, so tests can assert on
+- `fn painted_underlines(&self) -> Vec<Underline>` (L3279) — Returns the underlines in the most recently rendered frame's scene.
+- `fn resize(&mut self, size: Size<Pixels>)` (L3284) — Set the content size of the window.
+- `fn is_fullscreen(&self) -> bool` (L3289) — Returns whether or not the window is currently fullscreen
+- `fn is_simple_fullscreen(&self) -> bool` (L3296) — Returns whether the window is currently in simple (borderless) fullscreen,
+- `fn appearance(&self) -> WindowAppearance` (L3315) — Returns the appearance of the current window.
+- `fn viewport_size(&self) -> Size<Pixels>` (L3320) — Returns the size of the drawable area within the window.
+- `fn visual_viewport_bounds(&self) -> Bounds<Pixels>` (L3329) — Returns the platform's visible viewport in window-local logical pixels.
+- `fn fully_visible_bounds(&self) -> Bounds<Pixels>` (L3337) — Returns a conservative rectangle avoiding platform-known obscured content.
+- `fn request_virtual_keyboard(&self)` (L3355) — Requests the virtual keyboard for the currently focused text input.
+- `fn dismiss_virtual_keyboard(&self)` (L3360) — Requests dismissal of the virtual keyboard without changing GPUI focus.
+- `fn is_window_active(&self) -> bool` (L3365) — Returns whether this window is focused by the operating system (receiving key events).
+- `fn is_window_hovered(&self) -> bool` (L3372) — Returns whether this window is considered to be the window
+- `fn zoom_window(&self)` (L3385) — Toggle zoom on the window.
+- `fn show_window_menu(&self, position: Point<Pixels>)` (L3390) — Opens the native title bar context menu, useful when implementing client side decorations (Wayland and X11)
+- `fn start_window_move(&self)` (L3398) — Handle window movement for Linux and macOS.
+- `fn set_client_inset(&mut self, inset: Pixels)` (L3403) — When using client side decorations, set this to the width of the invisible decorations (Wayland and X11)
+- `fn set_client_corner_radii(&mut self, radii: Corners<Pixels>)` (L3409) — Sets the client-drawn corner radii so platform effects can match the window's shape.
+- `fn client_inset(&self) -> Option<Pixels>` (L3414) — Returns the client_inset value by [`Self::set_client_inset`].
+- `fn window_decorations(&self) -> Decorations` (L3419) — Returns whether the title bar window controls need to be rendered by the application (Wayland and X11)
+- `fn is_resizable(&self) -> bool` (L3424) — Returns whether this window is resizable.
+- `fn is_minimizable(&self) -> bool` (L3429) — Returns whether this window is minimizable.
+- `fn window_controls(&self) -> WindowControls` (L3434) — Returns the controls supported by the platform.
+- `fn set_window_title(&mut self, title: &str)` (L3439) — Updates the window's title at the platform level.
+- `fn set_traffic_light_position(&self, position: Point<Pixels>)` (L3446) — Sets the position of the macOS traffic light buttons.
+- `fn set_native_titlebar_visibility(&self, visible: bool)` (L3452) — Shows or hides the native macOS titlebar, including the traffic light buttons.
+- `fn set_app_id(&mut self, app_id: &str)` (L3457) — Sets the application identifier.
+- `fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance)` (L3462) — Sets the window background appearance.
+- `fn set_window_edited(&mut self, edited: bool)` (L3468) — Mark the window as dirty at the platform level.
+- `fn set_document_path(&self, path: Option<&std::path::Path>)` (L3474) — Set the path of the file this window represents.
+- `fn display(&self, cx: &App) -> Option<Rc<dyn PlatformDisplay>>` (L3479) — Determine the display on which the window is visible.
+- `fn show_character_palette(&self)` (L3487) — Show the platform character palette.
+- `fn scale_factor(&self) -> f32` (L3494) — The scale factor of the display associated with the window. For example, it could
+- `fn set_scale_factor(&mut self, scale_factor: f32)` (L3500) — Overrides the display scale factor for tests.
+- `fn rem_size(&self) -> Pixels` (L3507) — The size of an em for the base font of the application. Adjusting this value allows the
+- `fn set_rem_size(&mut self, rem_size: impl Into<Pixels>)` (L3516) — Sets the size of an em for the base font of the application. Adjusting this value allows the
+- `fn with_global_id<R>` (L3522) — Acquire a globally unique identifier for the given ElementId.
+- `fn with_id<R>` (L3536) — Calls the provided closure with the element ID pushed on the stack.
+- `fn with_rem_size<F, R>(&mut self, rem_size: Option<impl Into<Pixels>>, f: F) -> R` (L3553)
+- `fn line_height(&self) -> Pixels` (L3570) — The line height associated with the current text style.
+- `fn pixel_snap(&self, value: Pixels) -> Pixels` (L3576) — Rounds a logical value to the nearest device pixel.
+- `fn pixel_snap_f64(&self, value: f64) -> f64` (L3582) — f64 variant of [`Self::pixel_snap`].
+- `fn pixel_snap_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels>` (L3589) — Snaps a bounds' origin and size to the nearest device pixel.
+- `fn pixel_snap_point(&self, position: Point<Pixels>) -> Point<Pixels>` (L3595) — Snaps a point's coordinates to the nearest device pixel.
+- `fn underline_bounds` (L3600) — Returns the snapped device-space bounds used to paint an underline.
+- `fn paint_underline_with_exclusions` (L3620) — Paints an underline excluding absolute device-space horizontal spans.
+- `fn prevent_default(&mut self)` (L3748) — Call to prevent the default action of an event. Currently only used to prevent
+- `fn default_prevented(&self) -> bool` (L3753) — Obtain whether default has been prevented for the event currently being dispatched.
+- `fn is_action_available(&self, action: &dyn Action, cx: &App) -> bool` (L3758) — Determine whether the given action is available along the dispatch path to the currently focused element.
+- `fn is_action_available_in(&self, action: &dyn Action, focus_handle: &FocusHandle) -> bool` (L3767) — Determine whether the given action is available along the dispatch path to the given focus_handle.
+- `fn mouse_position(&self) -> Point<Pixels>` (L3775) — The position of the mouse relative to the window.
+- `fn capture_pointer(&mut self, hitbox_id: HitboxId)` (L3785) — Captures the pointer for the given hitbox. While captured, all mouse move and mouse up
+- `fn release_pointer(&mut self)` (L3790) — Releases any active pointer capture.
+- `fn captured_hitbox(&self) -> Option<HitboxId>` (L3795) — Returns the hitbox that has captured the pointer, if any.
+- `fn capture_long_press<T: 'static>(&mut self, entity: &Entity<T>)` (L3804) — Captures the current long press for the given entity.
+- `fn has_long_press_capture<T: 'static>(&self, entity: &Entity<T>) -> bool` (L3809) — Returns whether the given entity has captured the current long press.
+- `fn modifiers(&self) -> Modifiers` (L3814) — The current state of the keyboard's modifiers
+- `fn last_input_was_keyboard(&self) -> bool` (L3820) — Returns true if the last input event was keyboard-based (key press, tab navigation, etc.)
+- `fn last_input_was_touch(&self) -> bool` (L3825) — Returns whether the last input event came from a touch screen.
+- `fn capslock(&self) -> Capslock` (L3830) — The current state of the keyboard's capslock
+- `fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded` (L3837) — Produces a new frame and assigns it to `rendered_frame`. To actually show
+- `fn present_if_needed(&mut self)` (L4037) — Presents the most recently drawn frame if it hasn't been presented yet.
+- `fn input_latency_snapshot(&self) -> profiler::InputLatencySnapshot` (L4045) — Returns a snapshot of the current input-latency histograms.
+- `fn frame_duration_snapshot(&self) -> profiler::FrameDurationSnapshot` (L4051) — Returns a snapshot of the current frame-duration histograms.
+- `fn debug_frame_overlay_mode(&self) -> DebugFrameOverlayMode` (L4057) — Returns the current mode of the debug frame overlay.
+- `fn set_debug_frame_overlay_mode(&mut self, mode: DebugFrameOverlayMode)` (L4063) — Sets the mode of the debug frame overlay and schedules a redraw.
+- `fn cycle_debug_frame_overlay_mode(&mut self)` (L4071) — Advances the debug frame overlay through its hidden, frame-time-only,
+- `fn reset_debug_frame_overlay_stats(&mut self)` (L4078) — Clears the debug frame overlay's frame-time statistics, except for the
+- `fn with_text_style<F, R>(&mut self, style: Option<TextStyleRefinement>, f: F) -> R` (L4538) — Push a text style onto the stack, and call a function with that style active.
+- `fn set_cursor_style(&mut self, style: CursorStyle, hitbox: &Hitbox)` (L4555) — Updates the cursor style at the platform level. This method should only be called
+- `fn set_window_cursor_style(&mut self, style: CursorStyle)` (L4567) — Updates the cursor style for the entire window at the platform level. A cursor
+- `fn set_tooltip(&mut self, tooltip: AnyTooltip) -> TooltipId` (L4577) — Sets a tooltip to be rendered for the upcoming frame. This method should only be called
+- `fn with_content_mask<R>` (L4591)
+- `fn with_element_offset<R>` (L4610) — Updates the global element offset relative to the current offset. This is used to implement
+- `fn with_absolute_element_offset<R>` (L4628) — Updates the global element offset based on the given offset. This is used to implement
+- `fn transact<T, U>(&mut self, f: impl FnOnce(&mut Self) -> Result<T, U>) -> Result<T, U>` (L4663) — Perform prepaint on child elements in a "retryable" manner, so that any side effects
+- `fn request_autoscroll(&mut self, bounds: Bounds<Pixels>)` (L4691) — When you call this method during [`Element::prepaint`], containing elements will attempt to
+- `fn take_autoscroll(&mut self) -> Option<Bounds<Pixels>>` (L4698) — This method can be called from a containing element such as [`crate::List`] to support the autoscroll behavior
+- `fn use_asset<A: Asset>(&mut self, source: &A::Source, cx: &mut App) -> Option<A::Output>` (L4708) — Asynchronously load an asset, if the asset hasn't finished loading this will return None.
+- `fn get_asset<A: Asset>(&mut self, source: &A::Source, cx: &mut App) -> Option<A::Output>` (L4717) — Asynchronously load an asset, if the asset hasn't finished loading or doesn't exist this will return None.
+- `fn element_offset(&self) -> Point<Pixels>` (L4722) — Obtain the current element offset. This method should only be called during the
+- `fn content_mask(&self) -> ContentMask<Pixels>` (L4739) — Obtain the current content mask. This method should only be called during element drawing.
+- `fn with_element_namespace<R>` (L4754) — Provide elements in the called function with a new namespace in which their identifiers must be unique.
+- `fn use_keyed_state<S: 'static>` (L4766) — Use a piece of state that exists as long this element is being rendered in consecutive frames.
+- `fn use_state<S: 'static>` (L4792) — Use a piece of state that exists as long this element is being rendered in consecutive frames, without needing to specify a key
+- `fn with_element_state<S, R>` (L4809) — Updates or initializes state for an element with the given id that lives across multiple
+- `fn with_optional_element_state<S, R>` (L4884) — A variant of `with_element_state` that allows the element's id to be optional. This is a convenience
+- `fn with_tab_group<R>(&mut self, index: Option<isize>, f: impl FnOnce(&mut Self) -> R) -> R` (L4913) — Executes the given closure within the context of a tab group.
+- `fn defer_draw` (L4932) — Defers the drawing of the given element, scheduling it to be painted on top of the currently-drawn tree
+- `fn paint_layer<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R` (L4965) — Creates a new painting layer. A "layer" is a batch of geometry that are
+- `fn paint_drop_shadows` (L4979) — Paint the drop (non-inset) shadows from `shadows` into the scene at the current
+- `fn paint_inset_shadows` (L5019) — Paint the inset shadows from `shadows` into the scene at the current z-index. Should
+- `fn paint_quad(&mut self, quad: PaintQuad)` (L5112) — Paint one or more quads into the scene for the next frame at the current stacking context.
+- `fn paint_path(&mut self, path: Path, color: impl Into<Background>)` (L5224) — Paint the given `Path` into the scene for the next frame at the current z-index.
+- `fn paint_underline` (L5242) — Paint an underline into the scene for the next frame at the current z-index.
+- `fn paint_strikethrough` (L5256) — Paint a strikethrough into the scene for the next frame at the current z-index.
+- `fn paint_glyph` (L5291) — Paints a monochrome (non-emoji) glyph into the scene for the next frame at the current z-index.
+- `fn paint_emoji` (L5398) — Paints an emoji glyph into the scene for the next frame at the current z-index.
+- `fn paint_svg` (L5455) — Paint a monochrome SVG into the scene for the next frame at the current stacking context.
+- `fn paint_image` (L5547) — Paint an image into the scene for the next frame at the current z-index.
+- `fn paint_surface` (L5649) — Paint a surface into the scene for the next frame at the current z-index.
+- `fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()>` (L5669) — Removes an image from the sprite atlas.
+- `fn has_image_atlas_entry(&self, data: &RenderImage) -> bool` (L5684) — Returns whether every frame of an image is present in the sprite atlas.
+- `fn request_layout` (L5703) — Add a node to the layout tree for the current frame. Takes the `Style` of the element for which
+- `fn request_measured_layout<F>(&mut self, style: Style, measure: F) -> LayoutId` (L5732) — Add a node to the layout tree for the current frame. Instead of taking a `Style` and children,
+- `fn compute_layout` (L5752) — Compute the layout for the given id within the given available space.
+- `fn layout_bounds(&mut self, layout_id: LayoutId) -> Bounds<Pixels>` (L5769) — Obtain the bounds computed for the given LayoutId relative to the window. This method will usually be invoked by
+- `fn insert_hitbox(&mut self, bounds: Bounds<Pixels>, behavior: HitboxBehavior) -> Hitbox` (L5789) — This method should be called during `prepaint`. You can use
+- `fn insert_window_control_hitbox(&mut self, area: WindowControlArea, hitbox: Hitbox)` (L5808) — Set a hitbox which will act as a control area of the platform window.
+- `fn set_key_context(&mut self, context: KeyContext)` (L5817) — Sets the key context for the current element. This context will be used to translate
+- `fn set_focus_handle(&mut self, focus_handle: &FocusHandle, _: &App)` (L5826) — Sets the focus handle for the current element. This handle will be used to manage focus state
+- `fn set_view_id(&mut self, view_id: EntityId)` (L5839) — Sets the view id for the current element, which will be used to manage view caching.
+- `fn current_view(&self) -> EntityId` (L5845) — Get the entity ID for the currently rendering view
+- `fn with_image_cache<F, R>(&mut self, image_cache: Option<AnyImageCache>, f: F) -> R` (L5863) — Executes the provided function with the specified image cache.
+- `fn handle_input` (L5885) — Sets an input handler, such as [`ElementInputHandler`][element_input_handler], which interfaces with the
+- `fn notify_text_input_changed(&self, focus_handle: &FocusHandle)` (L5905) — Notifies native text services that the focused component's text changed.
+- `fn notify_text_selection_changed(&self, focus_handle: &FocusHandle)` (L5916) — Notifies native text services that the focused component's selection changed.
+- `fn on_mouse_event<Event: MouseEvent>` (L5948) — Register a mouse event listener on the window for the next frame. The type of event
+- `fn on_key_event<Event: KeyEvent>` (L5971) — Register a key event listener on this node for the next frame. The type of event
+- `fn on_modifiers_changed` (L5992) — Register a modifiers changed event listener on the window for the next frame.
+- `fn on_focus_in` (L6008) — Register a listener to be called when the given focus handle or one of its descendants receives focus.
+- `fn on_focus_out` (L6028) — Register a listener to be called when the given focus handle or one of its descendants loses focus.
+- `fn dispatch_keystroke(&mut self, keystroke: Keystroke, cx: &mut App) -> bool` (L6068) — Dispatch a given keystroke as though the user had typed it.
+- `fn keystroke_text_for(&self, action: &dyn Action, cx: &App) -> String` (L6095) — Return a key binding string for an action, to display in the UI. Uses the highest precedence
+- `fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult` (L6110) — Dispatch a mouse, keyboard, or touch event on the window.
+- `fn touch_prediction_enabled(&self) -> bool` (L6317) — Whether recognized touch pans may use the platform's predicted touch
+- `fn set_touch_prediction_enabled(&mut self, enabled: bool)` (L6324) — Sets whether recognized touch pans may use the platform's predicted
+- `fn has_pending_keystrokes(&self) -> bool` (L6852) — Determine whether a potential multi-stroke key binding is in progress on this window.
+- `fn pending_input(&self) -> Option<PendingInputStatus<'_>>` (L6869) — Returns pending input that can still complete a multi-stroke key binding. Input left over
+- `fn set_pending_input_timeout_paused<T: 'static>` (L6886) — Pauses or resumes the current pending input timeout on behalf of `owner`.
+- `fn pending_input_keystrokes(&self) -> Option<&[Keystroke]>` (L6959) — Returns the currently pending input keystrokes that might result in a multi-stroke key binding.
+- `fn observe_global<G: Global>` (L7146) — Register the given handler to be invoked whenever the global of the given type
+- `fn activate_window(&self)` (L7165) — Focus the current window and bring it to the foreground at the platform level.
+- `fn request_attention(&self)` (L7170) — Requests that the operating system draw attention to this window.
+- `fn minimize_window(&self)` (L7175) — Minimize the current window at the platform level.
+- `fn toggle_fullscreen(&self)` (L7180) — Toggle full screen status on the current window at the platform level.
+- `fn toggle_simple_fullscreen(&self)` (L7188) — Toggle simple (borderless) fullscreen, where the window covers the entire
+- `fn invalidate_character_coordinates(&self)` (L7193) — Updates the IME panel position suggestions for languages like japanese, chinese.
+- `fn prompt<T>` (L7207) — Present a platform dialog.
+- `fn has_active_prompt(&self) -> bool` (L7265) — Returns whether a prompt rendered by GPUI is currently active in this window.
+- `fn context_stack(&self) -> Vec<KeyContext>` (L7270) — Returns the current context stack.
+- `fn available_actions(&self, cx: &App) -> Vec<Box<dyn Action>>` (L7281) — Returns all available actions for the focused element.
+- `fn bindings_for_action(&self, action: &dyn Action) -> Vec<KeyBinding>` (L7297) — Returns key bindings that invoke an action on the currently focused element. Bindings are
+- `fn highest_precedence_binding_for_action(&self, action: &dyn Action) -> Option<KeyBinding>` (L7305) — Returns the highest precedence key binding that invokes an action on the currently focused
+- `fn bindings_for_action_in_context` (L7315) — Returns the key bindings for an action in a context.
+- `fn highest_precedence_binding_for_action_in_context` (L7326) — Returns the highest precedence key binding for an action in a context. This is more
+- `fn bindings_for_action_in` (L7338) — Returns any bindings that would invoke an action on the given focus handle if it were
+- `fn highest_precedence_binding_for_action_in` (L7353) — Returns the highest precedence key binding that would invoke an action on the given focus
+- `fn possible_bindings_for_input(&self, input: &[Keystroke]) -> Vec<KeyBinding>` (L7364) — Find the bindings that can follow the current input sequence for the current context stack.
+- `fn listener_for<T: 'static, E>` (L7385) — Returns a generic event listener that invokes the given listener with the view and context associated with the given view handle.
+- `fn handler_for<E: 'static, Callback: Fn(&mut E, &mut Window, &mut Context<E>) + 'static>` (L7397) — Returns a generic handler that invokes the given handler with the view and context associated with the given view handle.
+- `fn on_window_should_close` (L7410) — Register a callback that can interrupt the closing of the current window based the returned boolean.
+- `fn on_action` (L7429) — Register an action listener on this node for the next frame. The type of action
+- `fn on_action_when` (L7449) — Register a capturing action listener on this node for the next frame if the condition is true.
+- `fn gpu_specs(&self) -> Option<GpuSpecs>` (L7466) — Read information about the GPU backing this window.
+- `fn titlebar_double_click(&self)` (L7472) — Perform titlebar double-click action.
+- `fn window_title(&self) -> String` (L7479) — Gets the window's title at the platform level.
+- `fn tabbed_windows(&self) -> Option<Vec<SystemWindowTab>>` (L7485) — Returns a list of all tabbed windows and their titles.
+- `fn tab_bar_visible(&self) -> bool` (L7491) — Returns the tab bar visibility.
+- `fn merge_all_windows(&self)` (L7497) — Merges all open windows into a single tabbed window.
+- `fn move_tab_to_new_window(&self)` (L7503) — Moves the tab to a new containing window.
+- `fn toggle_window_tab_overview(&self)` (L7509) — Shows or hides the window tab overview.
+- `fn set_tabbing_identifier(&self, tabbing_identifier: Option<String>)` (L7515) — Sets the tabbing identifier for the window.
+- `fn play_system_bell(&self)` (L7522) — Request the OS to play an alert sound. On some platforms this is associated
+- `fn is_a11y_enabled(&self) -> bool` (L7532) — Returns whether accessibility support is enabled for this window.
+- `fn is_a11y_active(&self) -> bool` (L7546) — Returns whether accessibility features are active for this frame,
+- `fn debug_a11y_tree_json(&self) -> Option<String>` (L7551) — Debug representation of the last frame's accessibility information.
+- `fn on_a11y_action` (L7560) — Register a listener for an accessibility action on a specific node.
+- `fn toggle_inspector(&mut self, cx: &mut App)` (L7638) — Toggles the inspector mode on this window.
+- `fn is_inspector_picking(&self, _cx: &App) -> bool` (L7653) — Returns true if the window is in inspector mode.
+- `fn with_inspector_state<T: 'static, R>` (L7665) — Executes the provided function with mutable access to an inspector state.
+- `fn insert_inspector_hitbox` (L7731) — Registers a hitbox that can be used for inspector picking mode, allowing users to select and
+- `fn set_modifiers(&mut self, modifiers: Modifiers)` (L7834) — For testing: set the current modifier keys state.
+- `fn simulate_mouse_move(&mut self, position: Point<Pixels>, cx: &mut App)` (L7842) — For testing: simulate a mouse move event to the given position.
+- `struct WindowId` (L7888) — A unique identifier for a window.
+- `fn as_u64(&self) -> u64` (L7893) — Converts this window ID to a `u64`.
+- `struct WindowHandle<V>` (L7907) — A handle to a window with a specific root view type.
+- `fn new(id: WindowId) -> Self` (L7925) — Creates a new handle from a window ID.
+- `fn root<C>(&self, cx: &mut C) -> Result<Entity<V>>` (L7940) — Get the root view out of this window.
+- `fn update<C, R>` (L7955) — Updates the root view of this window.
+- `fn read<'a>(&self, cx: &'a App) -> Result<&'a V>` (L7975) — Read the root view out of this window.
+- `fn read_with<C, R>(&self, cx: &C, read_with: impl FnOnce(&V, &App) -> R) -> Result<R>` (L7994) — Read the root view out of this window, with a callback
+- `fn entity<C>(&self, cx: &C) -> Result<Entity<V>>` (L8004) — Read the root view pointer off of this window.
+- `fn is_active(&self, cx: &mut App) -> Option<bool>` (L8015) — Check if this window is 'active'.
+- `struct AnyWindowHandle` (L8051) — A handle to a window with any root view type, which can be downcast to a window with a specific root view type.
+- `fn window_id(&self) -> WindowId` (L8059) — Get the ID of this window.
+- `fn root_entity_type_name(&self) -> &'static str` (L8064) — Returns the name of the window's declared root entity type.
+- `fn downcast<T: 'static>(&self) -> Option<WindowHandle<T>>` (L8070) — Attempt to convert this handle to a window handle with a specific root view type.
+- `fn update<C, R>` (L8085) — Updates the state of the root view of this window.
+- `fn read<T, C, R>(self, cx: &C, read: impl FnOnce(Entity<T>, &App) -> R) -> Result<R>` (L8099) — Read the state of the root view of this window.
+- `enum ElementId` (L8131) — An identifier for an [`Element`].
+- `fn named_usize(name: impl Into<SharedString>, integer: usize) -> ElementId` (L8156) — Constructs an `ElementId::NamedInteger` from a name and `usize`.
+- `struct PaintQuad` (L8303) — A rectangle to be rendered in the window at the given position and size.
+- `fn corner_radii(self, corner_radii: impl Into<Corners<Pixels>>) -> Self` (L8320) — Sets the corner radii of the quad.
+- `fn border_widths(self, border_widths: impl Into<Edges<Pixels>>) -> Self` (L8328) — Sets the border widths of the quad.
+- `fn border_color(self, border_color: impl Into<Hsla>) -> Self` (L8336) — Sets the border color of the quad.
+- `fn background(self, background: impl Into<Background>) -> Self` (L8344) — Sets the background color of the quad.
+- `fn quad` (L8353) — Creates a quad with the given parameters.
+- `fn fill(bounds: impl Into<Bounds<Pixels>>, background: impl Into<Background>) -> PaintQuad` (L8372) — Creates a filled quad with the given bounds and background color.
+- `fn outline` (L8384) — Creates a rectangle outline with the given bounds, border color, and a 1px border width
+
+## app/async_context.rs
+
+- `struct AsyncApp` (L22) — An async-friendly version of [App] with a static lifetime so it can be held across `await` points in async code.
+- `fn refresh(&self)` (L150) — Schedules all windows in the application to be redrawn.
+- `fn background_executor(&self) -> &BackgroundExecutor` (L159) — Get an executor which can be used to spawn futures in the background.
+- `fn is_test(&self) -> bool` (L165) — Whether this app runs on the deterministic test scheduler. See
+- `fn foreground_executor(&self) -> &ForegroundExecutor` (L170) — Get an executor which can be used to spawn futures in the foreground.
+- `fn update<R>(&self, f: impl FnOnce(&mut App) -> R) -> R` (L176) — Invoke the given function in the context of the app, then flush any effects produced during its invocation.
+- `fn subscribe<T, Event>` (L184) — Arrange for the given callback to be invoked whenever the given entity emits an event of a given type.
+- `fn open_window<V>` (L199) — Open a window with the given options based on the root view returned by the given function.
+- `fn spawn<AsyncFn, R>(&self, f: AsyncFn) -> Task<R>` (L218) — Schedule a future to be polled in the foreground.
+- `fn has_global<G: Global>(&self) -> bool` (L229) — Determine whether global state of the specified type has been assigned.
+- `fn read_global<G: Global, R>(&self, read: impl FnOnce(&G, &App) -> R) -> R` (L239) — Reads the global state of the specified type, passing it to the given callback.
+- `fn try_read_global<G: Global, R>(&self, read: impl FnOnce(&G, &App) -> R) -> Option<R>` (L248) — Reads the global state of the specified type, passing it to the given callback.
+- `fn read_default_global<G: Global + Default, R>` (L259) — Reads the global state of the specified type, passing it to the given callback.
+- `fn update_global<G: Global, R>(&self, update: impl FnOnce(&mut G, &mut App) -> R) -> R` (L273) — A convenience method for [`App::update_global`](BorrowAppContext::update_global)
+- `fn on_drop<T: 'static, Callback: FnOnce(&mut T, &mut Context<T>) + 'static>` (L280) — Run something using this entity and cx, when the returned struct is dropped
+- `struct AsyncWindowContext` (L296) — A cloneable, owned handle to the application context,
+- `fn window_handle(&self) -> AnyWindowHandle` (L309) — Get the handle of the window this context is associated with.
+- `fn update<R>(&mut self, update: impl FnOnce(&mut Window, &mut App) -> R) -> Result<R>` (L316) — A convenience method for [`App::update_window`].
+- `fn update_root<R>` (L324) — A convenience method for [`App::update_window`].
+- `fn on_next_frame(&mut self, f: impl FnOnce(&mut Window, &mut App) + 'static)` (L332) — A convenience method for [`Window::on_next_frame`].
+- `fn read_global<G: Global, R>` (L339) — A convenience method for [`App::global`].
+- `fn update_global<G, R>` (L349) — A convenience method for [`App::update_global`](BorrowAppContext::update_global).
+- `fn spawn<AsyncFn, R>(&self, f: AsyncFn) -> Task<R>` (L365) — Schedule a future to be executed on the main thread. This is used for collecting
+- `fn prompt<T>` (L378) — Present a platform dialog.
+
+## app/bench_context.rs
+
+- `fn bench_platform` (L47) — Returns a benchmark platform backed by this thread's shared dispatcher.
+- `struct ForegroundWorkSummary` (L78) — Aggregate statistics for total foreground executor work observed during a
+- `struct BenchReport` (L103) — A small report produced by GPUI benchmarks.
+- `fn with_fps(fps: u64) -> Self` (L118) — Creates a report whose per-frame budget is one frame at `fps` when
+- `fn with_frame_budget_nanos(frame_budget_nanos: u128) -> Self` (L125) — Creates a report that treats `frame_budget_nanos` as the per-frame budget
+- `fn metrics(&self) -> &MetricReport` (L140) — Returns the per-iteration secondary metrics (retired instructions,
+- `fn foreground_work(&self) -> Option<ForegroundWorkSummary>` (L230) — Returns aggregate statistics for total foreground executor work
+- `fn print(&self, benchmark_name: &str)` (L252) — Prints this report to stderr.
+- `struct BenchAppContext<'a, 'measurement>` (L496) — A GPUI app context for Criterion benchmarks.
+- `fn new` (L511) — Creates a new benchmark app context backed by the provided platform.
+- `fn new_with_platform_and_report` (L525) — Creates a new benchmark app context backed by the provided platform.
+- `fn benchmark_name(&self) -> Option<&'static str>` (L568) — The benchmark function name that created this context.
+- `fn background_executor(&self) -> &BackgroundExecutor` (L573) — Returns the background executor used by this benchmark app.
+- `fn foreground_executor(&self) -> &ForegroundExecutor` (L578) — Returns the foreground executor used by this benchmark app.
+- `fn update<R>(&mut self, update: impl FnOnce(&mut App) -> R) -> R` (L583) — Updates the app and flushes synchronous GPUI effects afterward.
+- `fn read<R>(&self, read: impl FnOnce(&App) -> R) -> R` (L589) — Reads app state.
+- `fn run_until_idle(&self)` (L599) — Runs queued foreground tasks on this thread and waits for in flight
+- `fn settle(&mut self)` (L629) — Alternates draining queued work with GPUI update cycles until neither
+- `fn run_until<R>(&self, ready: impl FnMut() -> Option<R>) -> R` (L649) — Runs main-thread tasks until `ready` returns a value.
+- `fn bench_iter(&mut self, mut benchmark: impl FnMut(&mut Self))` (L671) — Measures a generic benchmark workload using Criterion's iteration loop.
+- `fn bench_task<Output>(&mut self, mut benchmark: impl FnMut(&mut Self) -> Task<Output>)` (L700) — Measures a GPUI task to completion using Criterion's iteration loop.
+- `fn bench_batched_task<Input, Output>` (L716) — Measures a GPUI task with per-iteration setup outside the timed interval.
+- `fn bench_renderer<V>` (L799) — Measures unpaced update and rendering work for an entity in its current window.
+- `fn bench_renderer_session<Input>` (L864) — Measures finite rendering sessions with fresh, untimed setup for each iteration.
+- `fn add_empty_window(&mut self) -> BenchWindowContext<'a, 'measurement>` (L1007) — Adds an active window with an empty root view for benchmark setup.
+- `fn teardown(mut self)` (L1060) — Runs GPUI benchmark teardown.
+- `struct BenchWindowContext<'a, 'measurement>` (L1182) — A window-specific context for GPUI benchmarks.
+- `fn app_context(&mut self) -> &mut BenchAppContext<'a, 'measurement>` (L1189) — Returns the underlying benchmark app context.
+- `fn window_handle(&self) -> AnyWindowHandle` (L1194) — Returns the window associated with this context.
+- `fn run_until_idle(&self)` (L1200) — Runs queued foreground tasks on this thread and waits for in-flight
+- `fn update<R>(&mut self, update: impl FnOnce(&mut Window, &mut App) -> R) -> R` (L1205) — Updates the benchmark window.
+- `fn simulate_resize(&mut self, size: Size<Pixels>)` (L1215) — Resizes the window's content area as the platform does when the user drags its
+
+## app/context.rs
+
+- `struct Context<'a, T>` (L20) — The app context, with specialized behavior for the given entity.
+- `fn entity_id(&self) -> EntityId` (L45) — The entity id of the entity backing this context.
+- `fn entity(&self) -> Entity<T>` (L50) — Returns a handle to the entity belonging to this context.
+- `fn weak_entity(&self) -> WeakEntity<T>` (L57) — Returns a weak handle to the entity belonging to this context.
+- `fn observe<W>` (L63) — Arranges for the given function to be called whenever [`Context::notify`] is
+- `fn observe_self` (L79) — Observe changes to ourselves
+- `fn subscribe<T2, Evt>` (L93) — Subscribe to an event type from another entity
+- `fn subscribe_self<Evt>` (L111) — Subscribe to an event type from ourself
+- `fn on_release(&self, on_release: impl FnOnce(&mut T, &mut App) + 'static) -> Subscription` (L126) — Register a callback to be invoked when GPUI releases this entity.
+- `fn observe_release<T2>` (L140) — Register a callback to be run on the release of another entity
+- `fn observe_global<G: 'static>` (L163) — Register a callback to for updates to the given global
+- `fn on_app_restart` (L180) — Register a callback to be invoked when the application is about to restart.
+- `fn on_app_quit<Fut>` (L195) — Arrange for the given function to be invoked whenever the application is quit.
+- `fn notify(&mut self)` (L216) — Tell GPUI that this entity has changed and observers of it should be notified.
+- `fn spawn<AsyncFn, R>(&self, f: AsyncFn) -> Task<R>` (L225) — Spawn the future returned by the given function.
+- `fn listener<E: ?Sized>` (L241) — Convenience method for accessing view state in an event callback.
+- `fn processor<E, R>` (L255) — Convenience method for producing view state in a closure.
+- `fn on_drop` (L266) — Run something using this entity and cx, when the returned struct is dropped
+- `fn focus_view<W: Focusable>(&mut self, view: &Entity<W>, window: &mut Window)` (L278) — Focus the given view in the given window. View type is required to implement Focusable.
+- `fn on_next_frame` (L283) — Sets a given callback to be run on the next frame.
+- `fn defer_in` (L296) — Schedules the given function to be run at the end of the current effect cycle, allowing entities
+- `fn observe_in<V2>` (L312) — Observe another entity for changes to its state, as tracked by [`Context::notify`].
+- `fn subscribe_in<Emitter, Evt>` (L336) — Subscribe to events emitted by another entity.
+- `fn on_release_in` (L365) — Register a callback to be invoked when the view is released.
+- `fn observe_release_in<T2>` (L375) — Register a callback to be invoked when the given Entity is released.
+- `fn observe_window_bounds` (L397) — Register a callback to be invoked when the window is resized.
+- `fn observe_window_activation` (L410) — Register a callback to be invoked when the window is activated or deactivated.
+- `fn observe_window_visibility` (L426) — Registers a callback to be invoked when the window's visibility changes
+- `fn observe_window_appearance` (L441) — Registers a callback to be invoked when the window appearance changes.
+- `fn observe_window_display` (L458) — Registers a callback invoked when the window moves to another display
+- `fn observe_button_layout_changed` (L471) — Registers a callback to be invoked when the window button layout changes.
+- `fn observe_keystrokes` (L486) — Registers a callback for [`App::observe_keystrokes`] that updates this entity.
+- `fn observe_pending_input` (L503) — Register a callback to be invoked when the window's pending input changes.
+- `fn on_focus` (L519) — Register a listener to be called when the given focus handle receives focus.
+- `fn on_focus_in` (L545) — Register a listener to be called when the given focus handle or one of its descendants receives focus.
+- `fn on_blur` (L568) — Register a listener to be called when the given focus handle loses focus.
+- `fn on_focus_lost` (L595) — Register a listener to be called when nothing in the window has focus.
+- `fn on_focus_out` (L614) — Register a listener to be called when the given focus handle or one of its descendants loses focus.
+- `fn spawn_in<AsyncFn, R>(&self, window: &Window, f: AsyncFn) -> Task<R>` (L649) — Schedule a future to be run asynchronously.
+- `fn spawn_in_with_priority<AsyncFn, R>` (L664) — Schedule a future to be run asynchronously with the given priority.
+- `fn observe_global_in<G: Global>` (L679) — Register a callback to be invoked when the given global state changes.
+- `fn on_action` (L709) — Register a callback to be invoked when the given Action type is dispatched to the window.
+- `fn focus_self(&mut self, window: &mut Window)` (L726) — Move focus to the current view, assuming it implements [`Focusable`].
+- `fn emit<Evt>(&mut self, event: Evt)` (L739) — Emit an event of the specified type, which can be handled by other entities that have subscribed via `subscribe` methods on their respective contexts.
+
+## app/entity_map.rs
+
+- `struct EntityId` (L30) — A unique identifier for a entity across the application.
+- `fn as_non_zero_u64(self) -> NonZeroU64` (L41) — Converts this entity id to a [NonZeroU64]
+- `fn as_u64(self) -> u64` (L46) — Converts this entity id to a [u64]
+- `fn new() -> Self` (L98)
+- `fn ref_counts_drop_handle(&self) -> Arc<RwLock<EntityRefCounts>>` (L118)
+- `fn leak_detector_snapshot(&self) -> LeakDetectorSnapshot` (L128) — Captures a snapshot of all entities that currently have alive handles.
+- `fn assert_no_new_leaks(&self, snapshot: &LeakDetectorSnapshot)` (L136) — Asserts that no entities created after `snapshot` still have alive handles.
+- `fn reserve<T: 'static>(&self) -> Slot<T>` (L144) — Reserve a slot for an entity, which you can subsequently use with `insert`.
+- `fn insert<T>(&mut self, slot: Slot<T>, entity: T) -> Entity<T>` (L150) — Insert an entity into a slot obtained by calling `reserve`.
+- `fn lease<T>(&mut self, pointer: &Entity<T>) -> Lease<T>` (L166) — Move an entity to the stack.
+- `fn end_lease<T>(&mut self, lease: Lease<T>)` (L175) — Returns an entity after moving it to the stack.
+- `fn read<T: 'static>(&self, entity: &Entity<T>) -> &T` (L180)
+- `fn extend_accessed(&mut self, entities: impl IntoIterator<Item = EntityId>)` (L212) — Records entities accessed by a reused draw. Entities released since it
+- `fn clear_accessed(&mut self)` (L222) — Clears the accessed entities and ends any scope left open.
+- `fn push_access_scope(&mut self)` (L228)
+- `fn pop_access_scope(&mut self) -> FxHashSet<EntityId>` (L237) — Ends the innermost scope, adds its accessed entities to the scope
+- `fn take_accessed(&mut self) -> FxHashSet<EntityId>` (L249) — Takes every entity accessed during the draw, to be handed back with
+- `fn restore_accessed(&mut self, entities: FxHashSet<EntityId>)` (L258)
+- `fn take_dropped(&mut self) -> Vec<(EntityId, Box<dyn Any>)>` (L262)
+- `struct AnyEntity` (L347) — A dynamically typed reference to a entity, which can be downcast into a `Entity<T>`.
+- `fn entity_id(&self) -> EntityId` (L379) — Returns the id associated with this entity.
+- `fn entity_type(&self) -> TypeId` (L385) — Returns the [TypeId] associated with this entity.
+- `fn downgrade(&self) -> AnyWeakEntity` (L390) — Converts this entity handle into a weak variant, which does not prevent it from being released.
+- `fn downcast<T: 'static>(self) -> Result<Entity<T>, AnyEntity>` (L400) — Converts this entity handle into a strongly-typed entity handle of the given type.
+- `struct Entity<T>` (L515) — A strong, well-typed reference to a struct which is managed
+- `fn entity_id(&self) -> EntityId` (L544) — Get the entity ID associated with this entity
+- `fn downgrade(&self) -> WeakEntity<T>` (L550) — Downgrade this entity pointer to a non-retaining weak pointer
+- `fn into_any(self) -> AnyEntity` (L559) — Convert this into a dynamically typed entity.
+- `fn read<'a>(&self, cx: &'a App) -> &'a T` (L565) — Grab a reference to this entity from the context.
+- `fn read_with<R, C: AppContext>(&self, cx: &C, f: impl FnOnce(&T, &App) -> R) -> R` (L571) — Read the entity referenced by this handle with the given function.
+- `fn update<R, C: AppContext>` (L577) — Updates the entity referenced by this handle with the given function.
+- `fn as_mut<'a, C: AppContext>(&self, cx: &'a mut C) -> GpuiBorrow<'a, T>` (L587) — Updates the entity referenced by this handle with the given function.
+- `fn write<C: AppContext>(&self, cx: &mut C, value: T)` (L592) — Updates the entity referenced by this handle with the given function.
+- `fn update_in<R, C: VisualContext>` (L603) — Updates the entity referenced by this handle with the given function if
+- `struct AnyWeakEntity` (L670) — A type erased, weak reference to a entity.
+- `fn entity_id(&self) -> EntityId` (L679) — Get the entity ID associated with this weak reference.
+- `fn is_upgradable(&self) -> bool` (L684) — Check if this weak handle can be upgraded, or if the entity has already been dropped
+- `fn upgrade(&self) -> Option<AnyEntity>` (L694) — Upgrade this weak entity reference to a strong reference.
+- `fn assert_released(&self)` (L749) — Asserts that the entity referenced by this weak handle has been fully released.
+- `fn new_invalid() -> Self` (L773) — Creates a weak entity that can never be upgraded.
+- `struct WeakEntity<T>` (L845) — A weak reference to a entity of the given type.
+- `fn upgrade(&self) -> Option<Entity<T>>` (L872) — Upgrade this weak entity reference into a strong entity reference
+- `fn update<C, R>` (L883) — Updates the entity referenced by this handle with the given function if
+- `fn update_in<C, R>` (L899) — Updates the entity referenced by this handle with the given function if
+- `fn read_with<C, R>(&self, cx: &C, read: impl FnOnce(&T, &App) -> R) -> Result<R>` (L918) — Reads the entity referenced by this handle with the given function if
+- `fn new_invalid() -> Self` (L928) — Create a new weak entity that can never be upgraded.
+- `struct LeakDetectorSnapshot` (L1053) — A snapshot of the set of alive entities at a point in time.
+- `fn handle_created` (L1072) — Records that a new handle has been created for the given entity.
+- `fn handle_released(&mut self, entity_id: EntityId, handle_id: HandleId)` (L1097) — Records that a handle has been released (dropped).
+- `fn assert_released(&mut self, entity_id: EntityId)` (L1115) — Asserts that all handles to the given entity have been released.
+- `fn snapshot(&self) -> LeakDetectorSnapshot` (L1142) — Captures a snapshot of all entity IDs that currently have alive handles.
+- `fn assert_no_new_leaks(&self, snapshot: &LeakDetectorSnapshot)` (L1159) — Asserts that no entities created after `snapshot` still have alive handles.
+
+## app/headless_app_context.rs
+
+- `struct HeadlessAppContext` (L38) — A cross-platform headless app context for tests that need real text shaping.
+- `fn new(platform_text_system: Arc<dyn PlatformTextSystem>) -> Self` (L51) — Creates a new headless app context with the given text system.
+- `fn with_asset_source` (L56) — Creates a new headless app context with a custom text system and asset source.
+- `fn with_platform` (L65) — Creates a new headless app context with the given text system, asset source,
+- `fn open_window<V: Render + 'static>` (L104) — Opens a window for headless rendering.
+- `fn run_until_parked(&self)` (L129) — Runs all pending tasks until parked.
+- `fn simulate_window_scale_factor_change` (L134) — Simulates the window moving to a display with a different scale factor.
+- `fn advance_clock(&self, duration: Duration)` (L143) — Advances the simulated clock.
+- `fn allow_parking(&self)` (L148) — Enables parking mode, allowing blocking on real I/O (e.g., async asset loading).
+- `fn forbid_parking(&self)` (L153) — Disables parking mode, returning to deterministic test execution.
+- `fn update<R>(&mut self, f: impl FnOnce(&mut App) -> R) -> R` (L158) — Updates app state.
+- `fn update_window<R>` (L164) — Updates a window and calls draw to render.
+- `fn capture_screenshot(&mut self, window: AnyWindowHandle) -> Result<RgbaImage>` (L177) — Captures a screenshot from a window.
+- `fn text_system(&self) -> &Arc<TextSystem>` (L183) — Returns the text system.
+- `fn background_executor(&self) -> &BackgroundExecutor` (L188) — Returns the background executor.
+- `fn foreground_executor(&self) -> &ForegroundExecutor` (L193) — Returns the foreground executor.
+
+## app/test_app.rs
+
+- `struct TestApp` (L40) — A test application context with a clean API.
+- `fn new() -> Self` (L52) — Create a new test application.
+- `fn with_seed(seed: u64) -> Self` (L57) — Create a new test application with a specific random seed.
+- `fn with_text_system(text_system: Arc<dyn PlatformTextSystem>) -> Self` (L62) — Create a new test application with a custom text system for real font shaping.
+- `fn with_text_system_and_assets` (L67) — Create a new test application with a custom text system and asset source.
+- `fn update<R>(&mut self, f: impl FnOnce(&mut App) -> R) -> R` (L111) — Run a closure with mutable access to the App context.
+- `fn read<R>(&self, f: impl FnOnce(&App) -> R) -> R` (L121) — Run a closure with read-only access to the App context.
+- `fn new_entity<T: 'static>` (L127) — Create a new entity in the app.
+- `fn update_entity<T: 'static, R>` (L135) — Update an entity.
+- `fn read_entity<T: 'static, R>` (L144) — Read an entity.
+- `fn open_window<V: Render + 'static>` (L153) — Open a test window with the given root view, using maximized bounds.
+- `fn open_window_with_options<V: Render + 'static>` (L178) — Open a test window with specific options.
+- `fn run_until_parked(&self)` (L197) — Run pending tasks until there's nothing left to do.
+- `fn advance_clock(&self, duration: Duration)` (L202) — Advance the simulated clock by the given duration.
+- `fn spawn<Fut, R>(&self, f: impl FnOnce(AsyncApp) -> Fut) -> Task<R>` (L207) — Spawn a future on the foreground executor.
+- `fn background_spawn<R>(&self, future: impl Future<Output = R> + Send + 'static) -> Task<R>` (L216) — Spawn a future on the background executor.
+- `fn to_async(&self) -> AsyncApp` (L224) — Get an async handle to the app.
+- `fn background_executor(&self) -> &BackgroundExecutor` (L233) — Get the background executor.
+- `fn foreground_executor(&self) -> &ForegroundExecutor` (L238) — Get the foreground executor.
+- `fn text_system(&self) -> &Arc<TextSystem>` (L243) — Get the text system.
+- `fn has_global<G: Global>(&self) -> bool` (L248) — Check if a global of the given type exists.
+- `fn set_global<G: Global>(&mut self, global: G)` (L253) — Set a global value.
+- `fn read_global<G: Global, R>(&self, f: impl FnOnce(&G, &App) -> R) -> R` (L258) — Read a global value.
+- `fn update_global<G: Global, R>(&mut self, f: impl FnOnce(&mut G, &mut App) -> R) -> R` (L263) — Update a global value.
+- `fn write_to_clipboard(&self, item: ClipboardItem)` (L270) — Write text to the simulated clipboard.
+- `fn read_from_clipboard(&self) -> Option<ClipboardItem>` (L275) — Read from the simulated clipboard.
+- `fn opened_url(&self) -> Option<String>` (L280) — Get URLs that have been opened via `cx.open_url()`.
+- `fn did_prompt_for_new_path(&self) -> bool` (L285) — Check if a file path prompt is pending.
+- `fn simulate_new_path_selection` (L290) — Simulate answering a path selection dialog.
+- `fn has_pending_prompt(&self) -> bool` (L298) — Check if a prompt dialog is pending.
+- `fn simulate_prompt_answer(&self, button: &str)` (L303) — Simulate answering a prompt dialog.
+- `fn windows(&self) -> Vec<AnyWindowHandle>` (L308) — Get all open windows.
+- `struct TestAppWindow<V>` (L320) — A test window with inspection and simulation capabilities.
+- `fn handle(&self) -> WindowHandle<V>` (L329) — Get the window handle.
+- `fn root(&self) -> Entity<V>` (L334) — Get the root view entity.
+- `fn update<R>(&mut self, f: impl FnOnce(&mut V, &mut Window, &mut Context<V>) -> R) -> R` (L344) — Update the root view.
+- `fn read<R>(&self, f: impl FnOnce(&V, &App) -> R) -> R` (L359) — Read the root view.
+- `fn title(&self) -> Option<String>` (L374) — Get the window title.
+- `fn simulate_keystroke(&mut self, keystroke: &str)` (L384) — Simulate a keystroke.
+- `fn simulate_keystrokes(&mut self, keystrokes: &str)` (L399) — Simulate multiple keystrokes (space-separated).
+- `fn simulate_input(&mut self, input: &str)` (L406) — Simulate typing text.
+- `fn simulate_mouse_move(&mut self, position: Point<Pixels>)` (L413) — Simulate a mouse move.
+- `fn simulate_mouse_down(&mut self, position: Point<Pixels>, button: MouseButton)` (L422) — Simulate a mouse down event.
+- `fn simulate_mouse_up(&mut self, position: Point<Pixels>, button: MouseButton)` (L433) — Simulate a mouse up event.
+- `fn simulate_click(&mut self, position: Point<Pixels>, button: MouseButton)` (L443) — Simulate a click at the given position.
+- `fn simulate_scroll(&mut self, position: Point<Pixels>, delta: Point<Pixels>)` (L449) — Simulate a precise pointer scroll, as from a trackpad.
+- `fn simulate_event<E: InputEvent>(&mut self, event: E)` (L460) — Simulate an input event.
+- `fn simulate_resize(&mut self, size: Size<Pixels>)` (L474) — Simulate resizing the window.
+- `fn simulate_scale_factor_change(&mut self, scale_factor: f32)` (L487) — Simulate the window moving to a display with a different scale factor.
+- `fn draw(&mut self)` (L505) — Force a redraw of the window.
+
+## app/test_context.rs
+
+- `struct TestAppContext` (L35) — A TestAppContext is provided to tests created with `#[gpui::test]`, it provides
+- `fn set_platform_info(&mut self, platform_info: crate::PlatformInfo)` (L141) — Sets the runtime identity used by this test's application.
+- `fn build(dispatcher: TestDispatcher, fn_name: Option<&'static str>) -> Self` (L146) — Creates a new `TestAppContext`. Usually you can rely on `#[gpui::test]` to do this for you.
+- `fn build_with_text_system` (L161) — Creates a test context backed by the provided platform text system.
+- `fn disable_accessibility(&mut self)` (L210) — Disables accessibility for subsequently created test windows.
+- `fn skip_drawing(&mut self)` (L215) — Skip all drawing operations for the duration of this test.
+- `fn single() -> Self` (L220) — Create a single TestAppContext, for non-multi-client tests
+- `fn test_function_name(&self) -> Option<&'static str>` (L226) — The name of the test function that created this `TestAppContext`
+- `fn did_prompt_for_new_path(&self) -> bool` (L231) — Checks whether there have been any new path prompts received by the platform.
+- `fn active_idle_sleep_preventions(&self) -> usize` (L236) — Returns the number of active idle sleep prevention tokens.
+- `fn set_idle_sleep_prevention_delay(&self, delay: Duration)` (L241) — Sets the delay for subsequent idle sleep prevention acquisitions.
+- `fn set_idle_sleep_prevention_fails(&self, fails: bool)` (L246) — Makes subsequent idle sleep prevention acquisitions fail or succeed.
+- `fn new_app(&self) -> TestAppContext` (L251) — returns a new `TestAppContext` re-using the same executors to interleave tasks.
+- `fn quit(&self)` (L257) — Called by the test helper to end the test.
+- `fn on_quit(&mut self, f: impl FnOnce() + 'static)` (L263) — Register cleanup to run when the test ends.
+- `fn refresh(&mut self) -> Result<()>` (L268) — Schedules all windows to be redrawn on the next effect cycle.
+- `fn executor(&self) -> BackgroundExecutor` (L275) — Returns an executor (for running tasks in the background)
+- `fn foreground_executor(&self) -> &ForegroundExecutor` (L280) — Returns an executor (for running tasks on the main thread)
+- `fn update<R>(&self, f: impl FnOnce(&mut App) -> R) -> R` (L285) — Gives you an `&mut App` for the duration of the closure
+- `fn read<R>(&self, f: impl FnOnce(&App) -> R) -> R` (L291) — Gives you an `&App` for the duration of the closure
+- `fn add_window<F, V>(&mut self, build_window: F) -> WindowHandle<V>` (L298) — Adds a new window. The Window will always be backed by a `TestWindow` which
+- `fn open_window<F, V>` (L321) — Opens a new window with a specific size.
+- `fn add_empty_window(&mut self) -> &mut VisualTestContext` (L345) — Adds a new window with no content.
+- `fn add_window_view<F, V>` (L366) — Adds a new window, and returns its root view and a `VisualTestContext` which can be used
+- `fn text_system(&self) -> &Arc<TextSystem>` (L395) — returns the TextSystem
+- `fn write_to_clipboard(&self, item: ClipboardItem)` (L400) — Simulates writing to the platform clipboard
+- `fn read_from_clipboard(&self) -> Option<ClipboardItem>` (L406) — Simulates reading from the platform clipboard.
+- `fn simulate_new_path_selection` (L411) — Simulates choosing a File in the platform's "Open" dialog.
+- `fn simulate_path_prompt_response` (L419) — Simulates responding to a `prompt_for_paths` ("Open") dialog.
+- `fn did_prompt_for_paths(&self) -> bool` (L428) — Returns true if there's a path selection dialog pending.
+- `fn simulate_prompt_answer(&self, button: &str)` (L434) — Simulates clicking a button in an platform-level alert dialog.
+- `fn has_pending_prompt(&self) -> bool` (L439) — Returns true if there's an alert dialog open.
+- `fn pending_prompt(&self) -> Option<(String, String)>` (L444) — Returns true if there's an alert dialog open.
+- `fn opened_url(&self) -> Option<String>` (L449) — All the urls that have been opened with cx.open_url() during this test.
+- `fn app_identity(&self) -> Option<(SharedString, SharedString)>` (L454) — Returns the application identity configured during this test.
+- `fn shown_system_notifications(&self) -> Vec<SystemNotification>` (L459) — Returns all system notifications shown during this test, in order.
+- `fn delivered_system_notifications(&self) -> Vec<SystemNotification>` (L464) — Returns the system notifications currently delivered by the test platform.
+- `fn dismissed_system_notifications(&self) -> Vec<SharedString>` (L469) — Returns the tags of all system notifications dismissed during this test, in order.
+- `fn simulate_system_notification_response(&self, response: SystemNotificationResponse)` (L474) — Simulates the user activating a system notification.
+- `fn simulate_window_resize(&self, window_handle: AnyWindowHandle, size: Size<Pixels>)` (L480) — Simulates the user resizing the window to the new size.
+- `fn simulate_window_visibility_change` (L485) — Simulates a change in whether the platform is presenting the window.
+- `fn simulate_window_decorations_change` (L495) — Simulates the platform changing how the window is decorated.
+- `fn simulate_display_added` (L505) — Simulates connecting a display.
+- `fn simulate_display_removed(&self, display_id: DisplayId)` (L520) — Simulates disconnecting a display.
+- `fn simulate_display_refresh_interval_change` (L525) — Simulates a connected display changing its refresh interval.
+- `fn simulate_window_visual_viewport_change` (L535) — Simulates visible viewport changes without resizing the window's layout area.
+- `fn simulate_window_scale_factor_change` (L545) — Simulates the window moving to a display with a different scale factor.
+- `fn expect_restart(&self) -> oneshot::Receiver<(Option<PathBuf>, Vec<std::ffi::OsString>)>` (L555) — Returns true if there's an alert dialog open.
+- `fn set_screen_capture_sources(&self, sources: Vec<TestScreenCaptureSource>)` (L563) — Causes the given sources to be returned if the application queries for screen
+- `fn windows(&self) -> Vec<AnyWindowHandle>` (L568) — Returns all windows open in the test.
+- `fn spawn<Fut, R>(&self, f: impl FnOnce(AsyncApp) -> Fut) -> Task<R>` (L574) — Run the given task on the main thread.
+- `fn has_global<G: Global>(&self) -> bool` (L583) — true if the given global is defined
+- `fn read_global<G: Global, R>(&self, read: impl FnOnce(&G, &App) -> R) -> R` (L590) — runs the given closure with a reference to the global
+- `fn try_read_global<G: Global, R>(&self, read: impl FnOnce(&G, &App) -> R) -> Option<R>` (L596) — runs the given closure with a reference to the global (if set)
+- `fn set_global<G: Global>(&mut self, global: G)` (L602) — sets the global in this context.
+- `fn update_global<G: Global, R>(&mut self, update: impl FnOnce(&mut G, &mut App) -> R) -> R` (L608) — updates the global in this context. (panics if `has_global` would return false)
+- `fn to_async(&self) -> AsyncApp` (L615) — Returns an `AsyncApp` which can be used to run tasks that expect to be on a background
+- `fn run_until_parked(&self)` (L624) — Wait until there are no more pending tasks.
+- `fn dispatch_action<A>(&mut self, window: AnyWindowHandle, action: A)` (L629) — Simulate dispatching an action to the currently focused node in the window.
+- `fn simulate_keystrokes(&mut self, window: AnyWindowHandle, keystrokes: &str)` (L646) — simulate_keystrokes takes a space-separated list of keys to type.
+- `fn simulate_input(&mut self, window: AnyWindowHandle, input: &str)` (L663) — simulate_input takes a string of text to type.
+- `fn dispatch_keystroke(&mut self, window: AnyWindowHandle, keystroke: Keystroke)` (L677) — dispatches a single Keystroke (see also `simulate_keystrokes` and `simulate_input`)
+- `fn notifications<T: 'static>` (L690) — Returns a stream of notifications whenever the Entity is updated.
+- `fn events<Evt, T: 'static + EventEmitter<Evt>>` (L710) — Returns a stream of events emitted by the given Entity.
+- `fn condition<T: 'static>` (L730) — Runs until the given condition becomes true. (Prefer `run_until_parked` if you
+- `fn set_name(&mut self, name: &'static str)` (L762) — Set a name for this App.
+- `fn next_event<Event>(&self, cx: &mut TestAppContext) -> impl Future<Output = Event>` (L769) — Block until the next event is emitted by the entity, then return it.
+- `fn next_notification` (L794) — Returns a future that resolves when the view is next updated.
+- `fn condition<Evt>` (L819) — Returns a future that resolves when the condition becomes true.
+- `struct VisualTestContext` (L882) — A VisualTestContext is the test-equivalent of a `Window` and `App`. It allows you to
+- `fn update<R>(&mut self, f: impl FnOnce(&mut Window, &mut App) -> R) -> R` (L892) — Provides a `Window` and `App` for the duration of the closure.
+- `fn from_window(window: AnyWindowHandle, cx: &TestAppContext) -> Self` (L901) — Creates a new VisualTestContext. You would typically shadow the passed in
+- `fn run_until_parked(&self)` (L909) — Wait until there are no more pending tasks.
+- `fn dispatch_action<A>(&mut self, action: A)` (L914) — Dispatch the action to the currently focused node.
+- `fn window_title(&mut self) -> Option<String>` (L922) — Read the title off the window (set by `Window#set_window_title`)
+- `fn document_path(&mut self) -> Option<std::path::PathBuf>` (L927) — Read the document path off the window (set by `Window#set_document_path`)
+- `fn simulate_keystrokes(&mut self, keystrokes: &str)` (L938) — Simulate a sequence of keystrokes `cx.simulate_keystrokes("cmd-p escape")`
+- `fn simulate_input(&mut self, input: &str)` (L944) — Simulate typing text `cx.simulate_input("hello")`
+- `fn simulate_mouse_move` (L949) — Simulate a mouse move event to the given point
+- `fn simulate_mouse_down` (L963) — Simulate a mouse down event to the given point
+- `fn simulate_mouse_up` (L979) — Simulate a mouse up event to the given point
+- `fn simulate_click(&mut self, position: Point<Pixels>, modifiers: Modifiers)` (L994) — Simulate a primary mouse click at the given point
+- `fn simulate_modifiers_change(&mut self, modifiers: Modifiers)` (L1011) — Simulate a modifiers changed event
+- `fn simulate_capslock_change(&mut self, on: bool)` (L1019) — Simulate a capslock changed event
+- `fn simulate_resize(&self, size: Size<Pixels>)` (L1027) — Simulates the user resizing the window to the new size.
+- `fn simulate_visibility_change(&self, visibility: WindowVisibility)` (L1032) — Simulates a change in whether the platform is presenting this window.
+- `fn simulate_scale_factor_change(&self, scale_factor: f32)` (L1037) — Simulates the window moving to a display with a different scale factor.
+- `fn debug_bounds(&mut self, selector: &'static str) -> Option<Bounds<Pixels>>` (L1045) — Returns the bounds of the element with the given debug selector.
+- `fn draw<E>` (L1050) — Draw an element to the window. Useful for simulating events or actions
+- `fn simulate_event<E: InputEvent>(&mut self, event: E)` (L1082) — Simulate an event from the platform, e.g. a ScrollEvent
+- `fn deactivate_window(&mut self)` (L1089) — Simulates the user blurring the window.
+- `fn simulate_close(&mut self) -> bool` (L1098) — Simulates the user closing the window.
+- `fn into_mut(self) -> &'static mut Self` (L1127) — Get an &mut VisualTestContext (which is mostly what you need to pass to other methods).
+- `fn build_entity<V: Render + 'static>` (L1290) — Creates the given view in this window.
+
+## app/visual_test_context.rs
+
+- `struct VisualTestAppContext` (L21) — A test context that uses real macOS rendering instead of mocked rendering.
+- `fn new(platform: Rc<dyn Platform>) -> Self` (L45) — Creates a new `VisualTestAppContext` with real macOS platform rendering
+- `fn with_asset_source` (L53) — Creates a new `VisualTestAppContext` with a custom asset source.
+- `fn open_offscreen_window<V: Render + 'static>` (L97) — Opens a window positioned off-screen for invisible rendering.
+- `fn open_offscreen_window_default<V: Render + 'static>` (L122) — Opens an off-screen window with default size (1280x800).
+- `fn is_screen_capture_supported(&self) -> bool` (L131) — Returns whether screen capture is supported on this platform.
+- `fn text_system(&self) -> &Arc<TextSystem>` (L136) — Returns the text system used by this context.
+- `fn executor(&self) -> BackgroundExecutor` (L141) — Returns the background executor.
+- `fn foreground_executor(&self) -> ForegroundExecutor` (L146) — Returns the foreground executor.
+- `fn run_until_parked(&self)` (L152) — Runs all pending foreground and background tasks until there's nothing left to do.
+- `fn advance_clock(&self, duration: Duration)` (L159) — Advances the simulated clock by the given duration and processes any tasks
+- `fn update<R>(&mut self, f: impl FnOnce(&mut App) -> R) -> R` (L164) — Updates the app state.
+- `fn read<R>(&self, f: impl FnOnce(&App) -> R) -> R` (L170) — Reads from the app state.
+- `fn update_window<T, F>(&mut self, window: AnyWindowHandle, f: F) -> Result<T>` (L176) — Updates a window.
+- `fn spawn<F, R>(&self, f: F) -> Task<R>` (L185) — Spawns a task on the foreground executor.
+- `fn has_global<G: Global>(&self) -> bool` (L194) — Checks if a global of type G exists.
+- `fn read_global<G: Global, R>(&self, f: impl FnOnce(&G, &App) -> R) -> R` (L200) — Reads a global value.
+- `fn set_global<G: Global>(&mut self, global: G)` (L206) — Sets a global value.
+- `fn update_global<G: Global, R>(&mut self, f: impl FnOnce(&mut G, &mut App) -> R) -> R` (L212) — Updates a global value.
+- `fn simulate_keystrokes(&mut self, window: AnyWindowHandle, keystrokes: &str)` (L225) — Simulates a sequence of keystrokes on the given window.
+- `fn dispatch_keystroke(&mut self, window: AnyWindowHandle, keystroke: Keystroke)` (L236) — Dispatches a single keystroke to a window.
+- `fn simulate_input(&mut self, window: AnyWindowHandle, input: &str)` (L244) — Simulates typing text input on the given window.
+- `fn simulate_mouse_move` (L258) — Simulates a mouse move event.
+- `fn simulate_mouse_down` (L276) — Simulates a mouse down event.
+- `fn simulate_mouse_up` (L296) — Simulates a mouse up event.
+- `fn simulate_click` (L315) — Simulates a click (mouse down followed by mouse up).
+- `fn simulate_event<E: InputEvent>(&mut self, window: AnyWindowHandle, event: E)` (L326) — Simulates an input event on the given window.
+- `fn dispatch_action(&mut self, window: AnyWindowHandle, action: impl Action)` (L335) — Dispatches an action to the given window.
+- `fn write_to_clipboard(&self, item: ClipboardItem)` (L344) — Writes to the clipboard.
+- `fn read_from_clipboard(&self) -> Option<ClipboardItem>` (L349) — Reads from the clipboard.
+- `fn wait_for<T: 'static>` (L354) — Waits for a condition to become true, with a timeout.
+- `fn capture_screenshot(&mut self, window: AnyWindowHandle) -> Result<RgbaImage>` (L385) — Captures a screenshot of the specified window using direct texture capture.
+- `fn wait_for_animations(&self)` (L390) — Waits for animations to complete by waiting a couple of frames.
+
+## elements/anchored.rs
+
+- `struct AnchoredState` (L12) — The state that the anchored element element uses to track its children.
+- `struct Anchored` (L18) — An anchored element that can be used to display UI that
+- `fn anchored() -> Anchored` (L39) — anchored gives you an element that will avoid overflowing the window bounds.
+- `fn anchor(mut self, anchor: Anchor) -> Self` (L52) — Sets which corner of the anchored element should be anchored to the current position.
+- `fn position(mut self, anchor: Point<Pixels>) -> Self` (L59) — Sets the position in window coordinates
+- `fn attach(mut self, target: Bounds<Pixels>, corner: Anchor) -> Self` (L72) — Places the element next to `target`, with the element's [`Anchored::anchor`] corner
+- `fn offset(mut self, offset: Point<Pixels>) -> Self` (L79) — Offset the final position by this amount.
+- `fn position_mode(mut self, mode: AnchoredPositionMode) -> Self` (L88) — Sets the position mode for this anchored element. Local will have this
+- `fn snap_to_window(mut self) -> Self` (L94) — Snap to window edge instead of switching anchor corner when an overflow would occur.
+- `fn snap_to_window_with_margin(mut self, edges: impl Into<Edges<Pixels>>) -> Self` (L100) — Snap to window edge and leave some margins.
+- `enum AnchoredFitMode` (L329) — Which algorithm to use when fitting the anchored element to be inside the window.
+- `enum AnchoredPositionMode` (L340) — Which algorithm to use when positioning the anchored element.
+
+## elements/animation.rs
+
+- `struct Animation` (L15) — An animation that can be applied to an element.
+- `fn new(duration: Duration) -> Self` (L33) — Create a new animation with the given duration.
+- `fn repeat(mut self) -> Self` (L44) — Set the animation to loop when it finishes.
+- `fn repeat_synced(mut self) -> Self` (L50) — Set the animation to loop when it finishes, phase-locked to a clock shared by the whole [`App`].
+- `fn with_easing(mut self, easing: impl Fn(f32) -> f32 + 'static) -> Self` (L60) — Sets the easing function used to map normalized time to an animated value.
+- `fn with_max_fps(mut self, max_fps: f32) -> Self` (L69) — Limit how often this animation re-renders. Instead of re-rendering on
+- `trait AnimationExt` (L82) — An extension trait for adding the animation wrapper to both Elements and Components
+- `struct AnimationElement<E>` (L161) — A GPUI element that applies an animation to another element
+- `struct SpringAnimationElement<E>` (L169) — A GPUI element driven by a stateful spring.
+- `fn map_element(mut self, f: impl FnOnce(E) -> E) -> SpringAnimationElement<E>` (L193) — Returns a new [`SpringAnimationElement<E>`] after applying the given function
+- `fn map_element(mut self, f: impl FnOnce(E) -> E) -> AnimationElement<E>` (L212) — Returns a new [`AnimationElement<E>`] after applying the given function
+- `fn linear(delta: f32) -> f32` (L490) — The linear easing function, or delta itself
+- `fn quadratic(delta: f32) -> f32` (L495) — The quadratic easing function, delta * delta
+- `fn ease_in_out(delta: f32) -> f32` (L500) — The quadratic ease-in-out function, which starts and ends slowly but speeds up in the middle
+- `fn ease_out_quint() -> impl Fn(f32) -> f32` (L510) — The Quint ease-out function, which starts quickly and decelerates to a stop
+- `fn heartbeat(delta: f32) -> f32` (L515) — A heartbeat: a strong beat, a weaker one, then a rest. Starts and ends at 0 and peaks at 1.
+- `fn bounce(easing: impl Fn(f32) -> f32) -> impl Fn(f32) -> f32` (L524) — Apply the given easing function, first in the forward direction and then in the reverse direction
+- `fn pulsating_between(min: f32, max: f32) -> impl Fn(f32) -> f32` (L535) — A custom easing function for pulsating alpha that slows down as it approaches 0.1
+
+## elements/canvas.rs
+
+- `fn canvas<T>` (L10) — Construct a canvas element with the given paint callback.
+- `struct Canvas<T>` (L23) — A canvas element, meant for accessing the low level paint API without defining a whole
+
+## elements/container_query.rs
+
+- `fn container_query<E>` (L33) — Construct a container query element with the given render callback.
+- `struct ContainerQuery` (L52) — A container query element, created with [`container_query`].
+
+## elements/deferred.rs
+
+- `fn deferred(child: impl IntoElement) -> Deferred` (L7) — Builds a `Deferred` element, which delays the layout and paint of its child.
+- `struct Deferred` (L16) — An element which delays the painting of its child until after all of
+- `fn with_priority(mut self, priority: usize) -> Self` (L25) — Sets the `priority` value of the `deferred` element, which
+- `fn priority(mut self, priority: usize) -> Self` (L84) — Sets a priority for the element. A higher priority conceptually means painting the element
+
+## elements/div.rs
+
+- `struct GroupStyle` (L57) — The styling information for a given group.
+- `struct DragMoveEvent<T>` (L67) — An event for when a drag is moving over this element, with the given state type.
+- `fn drag<'b>(&self, cx: &'b App) -> &'b T` (L79) — Returns the drag state for this event.
+- `fn dragged_item(&self) -> &dyn Any` (L87) — An item that is about to be dropped.
+- `fn new() -> Interactivity` (L96) — Create an `Interactivity`, capturing the caller location in debug mode.
+- `fn new() -> Interactivity` (L105) — Create an `Interactivity`, capturing the caller location in debug mode.
+- `fn source_location(&self) -> Option<&'static std::panic::Location<'static>>` (L110) — Gets the source location of construction. Returns `None` when not in debug mode.
+- `fn on_mouse_down` (L126) — Bind the given callback to the mouse down event for the given mouse button, during the bubble phase.
+- `fn capture_any_mouse_down` (L146) — Bind the given callback to the mouse down event for any button, during the capture phase.
+- `fn on_any_mouse_down` (L162) — Bind the given callback to the mouse down event for any button, during the bubble phase.
+- `fn on_mouse_pressure` (L178) — Bind the given callback to the mouse pressure event, during the bubble phase
+- `fn capture_mouse_pressure` (L194) — Bind the given callback to the mouse pressure event, during the capture phase
+- `fn on_mouse_up` (L210) — Bind the given callback to the mouse up event for the given button, during the bubble phase.
+- `fn capture_any_mouse_up` (L230) — Bind the given callback to the mouse up event for any button, during the capture phase.
+- `fn on_any_mouse_up` (L246) — Bind the given callback to the mouse up event for any button, during the bubble phase.
+- `fn on_mouse_down_out` (L263) — Bind the given callback to the mouse down event, on any button, during the capture phase,
+- `fn on_mouse_up_out` (L283) — Bind the given callback to the mouse up event, for the given button, during the capture phase,
+- `fn on_mouse_move` (L303) — Bind the given callback to the mouse move event, during the bubble phase.
+- `fn on_mouse_exit` (L319) — Bind the given callback to the mouse exit event, during the bubble phase.
+- `fn on_file_drop_exit` (L338) — Bind the given callback to [`FileDropEvent::Exited`] when a platform file drag
+- `fn on_drag_move<T>` (L360) — Bind the given callback to the mouse drag event of the given type. Note that this
+- `fn on_scroll(&mut self, listener: impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static)` (L390) — Bind the given callback to scroll events during the bubble phase.
+- `fn on_scroll_wheel` (L401) — The former name of [`Interactivity::on_scroll`].
+- `fn on_pinch(&mut self, listener: impl Fn(&PinchEvent, &mut Window, &mut App) + 'static)` (L411) — Bind the given callback to pinch gesture events during the bubble phase.
+- `fn on_back_gesture` (L424) — Bind the given callback to back-navigation gestures that start over this element.
+- `fn capture_pinch` (L441) — Bind the given callback to pinch gesture events during the capture phase.
+- `fn capture_action<A: Action>` (L459) — Bind the given callback to an action dispatch during the capture phase.
+- `fn on_action<A: Action>(&mut self, listener: impl Fn(&A, &mut Window, &mut App) + 'static)` (L482) — Bind the given callback to an action dispatch during the bubble phase.
+- `fn on_boxed_action` (L500) — Bind the given callback to an action dispatch, based on a dynamic action parameter
+- `fn on_key_down` (L520) — Bind the given callback to key down events during the bubble phase.
+- `fn capture_key_down` (L536) — Bind the given callback to key down events during the capture phase.
+- `fn on_key_up(&mut self, listener: impl Fn(&KeyUpEvent, &mut Window, &mut App) + 'static)` (L552) — Bind the given callback to key up events during the bubble phase.
+- `fn capture_key_up` (L565) — Bind the given callback to key up events during the capture phase.
+- `fn on_modifiers_changed` (L581) — Bind the given callback to modifiers changing events.
+- `fn on_drop<T: 'static>(&mut self, listener: impl Fn(&T, &mut Window, &mut App) + 'static)` (L592) — Bind the given callback to drop events of the given type, whether or not the drag started on this element.
+- `fn can_drop` (L603) — Use the given predicate to determine whether or not a drop event should be dispatched to this element.
+- `fn on_click(&mut self, listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static)` (L615) — Bind the given callback to click events of this element.
+- `fn on_aux_click(&mut self, listener: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static)` (L626) — Bind the given callback to non-primary click events of this element.
+- `fn on_drag<T, W>` (L639) — On drag initiation, this callback will be used to create a new view to render the dragged value for a
+- `fn external_drag_payload<T>` (L665) — Registers a callback resolving a payload to offer the platform if a drag started by this
+- `fn on_hover(&mut self, listener: impl Fn(&bool, &mut Window, &mut App) + 'static)` (L699) — Bind the given callback on the hover start and end events of this element. Note that the boolean
+- `fn hover_listener_mode(&mut self, mode: HoverListenerMode)` (L713) — Sets how [`Self::on_hover`] responds to key presses while the mouse is stationary.
+- `fn tooltip(&mut self, build_tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static)` (L722) — Constructs a tooltip when the element is hovered or long-pressed.
+- `fn hoverable_tooltip` (L739) — Constructs a tooltip when the element is hovered or long-pressed.
+- `fn tooltip_show_delay(&mut self, delay: Duration)` (L759) — Sets the delay before this element's tooltip is shown on hover.
+- `fn occlude_mouse(&mut self)` (L767) — Block the mouse from all interactions with elements behind this element's hitbox. Typically
+- `fn window_control_area(&mut self, area: WindowControlArea)` (L773) — Set the bounds of this element as a window control area for the platform window.
+- `fn block_mouse_except_scroll(&mut self)` (L781) — Block non-scroll mouse interactions with elements behind this element's hitbox.
+- `trait InteractiveElement: Sized` (L792) — A trait for elements that want to use the standard GPUI event handlers that don't
+- `trait StatefulInteractiveElement: InteractiveElement` (L1353) — A trait for elements that want to use the standard GPUI interactivity features
+- `enum HoverListenerMode` (L1792) — Controls how [`StatefulInteractiveElement::on_hover`] responds to key presses while the mouse
+- `fn div() -> Div` (L1844) — Construct a new [`Div`] element
+- `struct Div` (L1905) — A [`Div`] element, the all-in-one element for building complex UIs in GPUI
+- `fn on_children_prepainted` (L1918) — Add a listener to be called when the children of this `Div` are prepainted.
+- `fn image_cache(mut self, cache: impl ImageCacheProvider) -> Self` (L1927) — Add an image cache at the location of this div in the element tree.
+- `fn with_dynamic_prepaint_order` (L1940) — Specify a function that determines the order in which children are prepainted.
+- `struct DivFrameState` (L1955) — A frame state for a `Div` element, which contains layout IDs for its children.
+- `struct DivInspectorState` (L1961) — Interactivity state displayed an manipulated in the inspector.
+- `struct Interactivity` (L2223) — The interactivity struct. Powers all of the general-purpose
+- `fn request_layout` (L2300) — Layout this element according to this interactivity state's configured styles
+- `fn prepaint<R>` (L2393) — Commit the bounds of this element according to this interactivity state's configured styles.
+- `fn paint` (L2609) — Paint this element according to this interactivity state's configured styles
+- `fn compute_style` (L3499) — Compute the visual style for this element, based on the current bounds and the element's state.
+- `struct InteractiveElementState` (L3718) — The per-frame state of an interactive element. Used for tracking stateful interactions like clicks
+- `struct ElementClickedState` (L3740) — Whether or not the element or a group that contains it is clicked by the mouse.
+- `struct ElementHoverState` (L3756) — Whether or not the element or a group that contains it is hovered.
+- `fn get(name: &SharedString, cx: &mut App) -> Option<HitboxId>` (L4154)
+- `fn push(name: SharedString, hitbox_id: HitboxId, cx: &mut App)` (L4162)
+- `fn pop(name: &SharedString, cx: &mut App)` (L4170)
+- `struct Stateful<E>` (L4176) — A wrapper around an element that can store state, produced after assigning an ElementId.
+- `struct ScrollAnchor` (L4293) — Represents an element that can be scrolled *to* in its parent element.
+- `fn for_handle(handle: ScrollHandle) -> Self` (L4300) — Creates a [ScrollAnchor] associated with a given [ScrollHandle].
+- `fn scroll_to(&self, window: &mut Window, _cx: &mut App)` (L4307) — Request scroll to this item on the next frame.
+- `struct ScrollHandle(Rc<RefCell<ScrollHandleState>>)` (L4347) — A handle to the scrollable aspects of an element.
+- `fn new() -> Self` (L4357) — Construct a new scroll handle.
+- `fn offset(&self) -> Point<Pixels>` (L4362) — Get the current scroll offset.
+- `fn max_offset(&self) -> Point<Pixels>` (L4367) — Get the maximum scroll offset.
+- `fn top_item(&self) -> usize` (L4372) — Get the top child that's scrolled into view.
+- `fn bottom_item(&self) -> usize` (L4391) — Get the bottom child that's scrolled into view.
+- `fn bounds(&self) -> Bounds<Pixels>` (L4410) — Return the bounds into which this child is painted
+- `fn bounds_for_item(&self, ix: usize) -> Option<Bounds<Pixels>>` (L4415) — Get the bounds for a specific child.
+- `fn scroll_to_item(&self, ix: usize)` (L4420) — Update [ScrollHandleState]'s active item for scrolling to in prepaint
+- `fn scroll_to_top_of_item(&self, ix: usize)` (L4430) — Update [ScrollHandleState]'s active item for scrolling to in prepaint
+- `fn scroll_to_bottom(&self)` (L4490) — Scrolls to the bottom.
+- `fn set_offset(&self, position: Point<Pixels>)` (L4498) — Set the offset explicitly. The offset is the distance from the top left of the
+- `fn logical_scroll_top(&self) -> (usize, Pixels)` (L4504) — Get the logical scroll top, based on a child index and a pixel offset.
+- `fn logical_scroll_bottom(&self) -> (usize, Pixels)` (L4519) — Get the logical scroll bottom, based on a child index and a pixel offset.
+- `fn children_count(&self) -> usize` (L4534) — Get the count of children for scrollable item.
+
+## elements/image_cache.rs
+
+- `fn image_cache(image_cache_provider: impl ImageCacheProvider) -> ImageCacheElement` (L14) — An image cache element, all its child img elements will use the cache specified by this element.
+- `struct AnyImageCache` (L24) — A dynamically typed image cache, which can be used to store any image cache
+- `fn load` (L46) — Load an image given a resource
+- `struct ImageCacheElement` (L71) — An image cache element.
+- `struct ImageCacheItem(CachedLoad<Result<Arc<RenderImage>, ImageCacheError>>)` (L159) — Owns an image load and its cached result.
+- `fn new(source: &Resource, cx: &mut App) -> Self` (L171) — Starts loading an image into a new cache entry.
+- `fn get(&self) -> Option<Result<Arc<RenderImage>, ImageCacheError>>` (L177) — Returns the cached result without subscribing to completion notifications.
+- `fn use_image(&self, window: &Window) -> Option<Result<Arc<RenderImage>, ImageCacheError>>` (L182) — Returns the cached result or subscribes the current view to completion.
+- `trait ImageCache: 'static` (L189) — An object that can handle the caching and unloading of images.
+- `trait ImageCacheProvider: 'static` (L202) — An object that can create an ImageCache during the render phase.
+- `struct RetainAllImageCache(HashMap<u64, ImageCacheItem>)` (L214) — An implementation of ImageCache, that uses an LRU caching strategy to unload images when the cache is full
+- `fn new(cx: &mut App) -> Entity<Self>` (L227) — Create a new image cache.
+- `fn load` (L243) — Load an image from the given source.
+- `fn clear(&mut self, window: &mut Window, cx: &mut App)` (L258) — Clear the image cache.
+- `fn remove(&mut self, source: &Resource, window: &mut Window, cx: &mut App)` (L267) — Remove the image from the cache by the given source.
+- `fn len(&self) -> usize` (L277) — Returns the number of images in the cache.
+- `fn is_empty(&self) -> bool` (L282) — Returns true if the cache is empty.
+- `fn retain_all(id: impl Into<ElementId>) -> RetainAllImageCacheProvider` (L299) — Constructs a retain-all image cache that uses the element state associated with the given ID.
+- `struct RetainAllImageCacheProvider` (L304) — A provider struct for creating a retain-all image cache inline
+
+## elements/img.rs
+
+- `const LOADING_DELAY: Duration = Duration::from_millis(200)` (L28) — The delay before showing the loading state.
+- `type ImgResourceLoader= AssetLogger<ImageAssetLoader>` (L34) — A type alias to the resource loader that the `img()` element uses.
+- `enum ImageSource` (L38) — A source of image content.
+- `struct ImageStyle` (L125) — The style of an image element.
+- `trait StyledImage: Sized` (L144) — Style an image element.
+- `struct Img` (L188) — An image element.
+- `fn img(source: impl Into<ImageSource>) -> Img` (L197) — Create a new image element.
+- `fn extensions() -> &'static [&'static str]` (L208) — A list of all format extensions currently supported by this img element
+- `fn image_cache<I: ImageCache>(self, image_cache: &Entity<I>) -> Self` (L226) — Sets the image cache for the current node.
+- `struct ImgLayoutState` (L256) — The image layout state between frames
+- `fn remove_asset(&self, cx: &mut App)` (L565) — Remove this image source from the asset system
+- `fn is_asset_cached(&self, cx: &App) -> bool` (L578) — Check whether this image source is present in the asset system (loading
+- `enum ImageAssetLoader` (L605) — An image loader for the GPUI asset system
+- `enum ImageCacheError` (L676) — An error that can occur when interacting with the image cache.
+
+## elements/list.rs
+
+- `fn list` (L24) — Construct a new list element
+- `struct List` (L37) — A list element
+- `fn with_sizing_behavior(mut self, behavior: ListSizingBehavior) -> Self` (L46) — Set the sizing behavior for the list.
+- `struct ListState(Rc<RefCell<StateInner>>)` (L54) — The list state that views must hold on behalf of the list element.
+- `enum FollowMode` (L98) — Controls whether the list automatically follows new content at the end.
+- `enum ListAlignment` (L149) — Whether the list is scrolling from top to bottom or bottom to top.
+- `struct ListScrollEvent` (L157) — A scroll event that has been converted to be in terms of the list's items.
+- `enum ListSizingBehavior` (L173) — The sizing behavior to apply during layout.
+- `enum ListMeasuringBehavior` (L183) — The measuring behavior to apply during layout.
+- `enum ListHorizontalSizingBehavior` (L203) — The horizontal sizing behavior to apply during layout.
+- `struct ListPrepaintState` (L224) — Frame state used by the [List] element after layout.
+- `fn new(item_count: usize, alignment: ListAlignment, overdraw: Pixels) -> Self` (L313) — Construct a new list state, for storage on a view.
+- `fn measure_all(self) -> Self` (L335) — Set the list to measure all items in the list in the first layout phase.
+- `fn with_uniform_item_height(self, height: Pixels) -> Self` (L346) — Pre-populate every unmeasured item with a uniform height hint so the scrollbar thumb
+- `fn reset(&self, element_count: usize)` (L354) — Reset this instantiation of the list state.
+- `fn reset_with_uniform_height(&self, element_count: usize, height: Pixels)` (L370) — Reset the list to `element_count` items, pre-populating every item with a
+- `fn remeasure(&self)` (L398) — Remeasure all items while preserving proportional scroll position.
+- `fn remeasure_items(&self, range: Range<usize>)` (L410) — Mark items in `range` as needing remeasurement while preserving
+- `fn item_count(&self) -> usize` (L464) — The number of items in this list.
+- `fn is_scrolled_to_end(&self) -> Option<bool>` (L470) — Whether the list is scrolled to the end, or `None` if the list is
+- `fn splice(&self, old_range: Range<usize>, count: usize)` (L489) — Inform the list state that the items in `old_range` have been replaced
+- `fn splice_focusable` (L497) — Register with the list state that the items in `old_range` have been replaced
+- `fn set_scroll_handler` (L541) — Set a handler that will be called when the list is scrolled.
+- `fn logical_scroll_top(&self) -> ListOffset` (L549) — Get the current scroll offset, in terms of the list's items.
+- `fn scroll_by(&self, distance: Pixels)` (L554) — Scroll the list by the given offset
+- `fn scroll_to_end(&self)` (L591) — Scroll the list to the very end (past the last item).
+- `fn set_follow_mode(&self, mode: FollowMode)` (L604) — Set the follow mode for the list. In `Tail` mode, the list
+- `fn pause_following_tail(&self)` (L636) — Pause tail-following, freezing the list at its current scroll
+- `fn set_item_measurement_readiness(&self, ready: impl Fn(usize, &App) -> bool + 'static)` (L649) — Sets a predicate queried after item layout to determine whether the measured height is stable.
+- `fn is_following_tail(&self) -> bool` (L655) — Returns whether the list is currently actively following the
+- `fn scroll_to(&self, mut scroll_top: ListOffset)` (L663) — Scroll the list to the given offset
+- `fn scroll_to_reveal_item(&self, ix: usize)` (L679) — Scroll the list to the given item, such that the item is fully visible.
+- `fn bounds_for_item(&self, ix: usize) -> Option<Bounds<Pixels>>` (L712) — Get the bounds for the given item in window coordinates, if it's
+- `fn scrollbar_drag_started(&self)` (L745) — Call this method when the user starts dragging the scrollbar.
+- `fn scrollbar_drag_ended(&self)` (L753) — Called when the user stops dragging the scrollbar.
+- `fn is_scrollbar_dragging(&self) -> bool` (L763) — Returns `true` if the scrollbar is currently being dragged.
+- `fn set_offset_from_scrollbar(&self, point: Point<Pixels>)` (L768) — Set the offset from the scrollbar
+- `fn max_offset_for_scrollbar(&self) -> Point<Pixels>` (L774) — Returns the maximum scroll offset according to the items we have measured.
+- `fn scroll_px_offset_for_scrollbar(&self) -> Point<Pixels>` (L783) — Returns the current scroll offset adjusted for the scrollbar.
+- `fn viewport_bounds(&self) -> Bounds<Pixels>` (L801) — Return the bounds of the viewport in pixels.
+- `fn item_is_above_viewport(&self, ix: usize) -> Option<bool>` (L812) — Returns whether the item is entirely above the viewport, or `None` if
+- `fn item_is_below_viewport(&self, ix: usize) -> Option<bool>` (L831) — Returns whether the item is entirely below the viewport, or `None` if
+- `struct ListOffset` (L1448) — An offset into the list's items, in terms of the item index and the number
+
+## elements/surface.rs
+
+- `enum SurfaceSource` (L13) — A source of a surface's content.
+- `struct Surface` (L27) — A surface element.
+- `fn surface(source: impl Into<SurfaceSource>) -> Surface` (L35) — Create a new surface element.
+- `fn object_fit(mut self, object_fit: ObjectFit) -> Self` (L45) — Set the object fit for the image.
+
+## elements/svg.rs
+
+- `struct Svg` (L19) — An SVG element.
+- `fn svg() -> Svg` (L30) — Create a new SVG element.
+- `fn path(mut self, path: impl Into<SharedString>) -> Self` (L43) — Set the path to the SVG file for this element.
+- `fn external_path(mut self, path: impl Into<SharedString>) -> Self` (L49) — Set the path to the SVG file for this element.
+- `fn data(mut self, data: &[u8]) -> Self` (L56) — Set the raw SVG data for this element.
+- `fn with_transformation(mut self, transformation: Transformation) -> Self` (L69) — Transform the SVG element with the given transformation.
+- `fn with_timed_transformation(mut self, transformation: TimedTransformation) -> Self` (L83) — Continuously animate the SVG between two transformations, phase-locked to the
+- `struct Transformation` (L244) — A transformation to apply to an SVG element.
+- `fn scale(scale: Size<f32>) -> Self` (L264) — Create a new Transformation with the specified scale along each axis.
+- `fn translate(translate: Point<Pixels>) -> Self` (L272) — Create a new Transformation with the specified translation.
+- `fn rotate(rotate: impl Into<Radians>) -> Self` (L280) — Create a new Transformation with the specified rotation in radians.
+- `fn alpha(alpha: f32) -> Self` (L289) — Create a new Transformation that multiplies the SVG's alpha by `alpha`.
+- `fn with_alpha(mut self, alpha: f32) -> Self` (L298) — Update the alpha factor of this transformation. Unlike an element's
+- `fn with_scaling(mut self, scale: Size<f32>) -> Self` (L308) — Update the scaling factor of this transformation.
+- `fn with_translation(mut self, translate: Point<Pixels>) -> Self` (L314) — Update the translation value of this transformation.
+- `fn with_rotation(mut self, rotate: impl Into<Radians>) -> Self` (L320) — Update the rotation angle of this transformation.
+- `enum Easing` (L341) — How a value's rate of change varies over one pass of a [`TimedTransformation`].
+- `struct TimedTransformation` (L375) — A [`Transformation`] that repeatedly moves from one pose to another over a
+- `fn new(period: Duration) -> Self` (L390) — Create a timed transformation that repeats every `period`. It animates
+- `fn rotation(period: Duration, from: Transformation) -> Self` (L406) — Create a timed transformation that turns `from` clockwise, one full
+- `fn from(mut self, transformation: Transformation) -> Self` (L417) — Set the transformation at the start of each period.
+- `fn to(mut self, transformation: Transformation) -> Self` (L423) — Set the transformation reached at the end of each period.
+- `fn with_easing(mut self, easing: Easing) -> Self` (L429) — Set the easing of every value.
+- `fn with_scale_easing(mut self, easing: Easing) -> Self` (L438) — Set the easing of the scale.
+- `fn with_translation_easing(mut self, easing: Easing) -> Self` (L444) — Set the easing of the translation.
+- `fn with_rotation_easing(mut self, easing: Easing) -> Self` (L450) — Set the easing of the rotation.
+- `fn with_alpha_easing(mut self, easing: Easing) -> Self` (L456) — Set the easing of the alpha.
+- `fn alternate(mut self) -> Self` (L463) — Move from the start to the end and back again within each period,
+- `fn with_max_fps(mut self, max_fps: f32) -> Self` (L471) — Present at most `max_fps` frames per second while nothing but timed
+
+## elements/text.rs
+
+- `struct Text` (L67) — An [`Element`] that renders text.
+- `const fnnew(id: ElementId, text: SharedString) -> Self` (L78) — Create a new [`Text`] element with a specific ID.
+- `const fnnew_inaccessible(text: SharedString) -> Self` (L92) — Create a new [`Text`] element that is inaccessible to screen readers.
+- `const fnid(&self) -> Option<&ElementId>` (L98) — The ID of this [`Text`] element.
+- `fn with_id(mut self, id: impl Into<ElementId>) -> Self` (L103) — Produce a new [`Text`] with the given `id`.
+- `const fntext(&self) -> &SharedString` (L110) — The text that this [`Text`] element will display.
+- `const fn__hash_text_macro_location_unstable_do_not_use(s: &'static str) -> u64` (L132) — Trivial hash function for the location information produced by the [`text`]
+- `struct StyledText` (L367) — Renders text with runs of different styles.
+- `fn new(text: impl Into<SharedString>) -> Self` (L377) — Construct a new styled text element from the given string.
+- `fn layout(&self) -> &TextLayout` (L388) — Get the layout for this element. This can be used to map indices to pixels and vice versa.
+- `fn with_default_highlights` (L394) — Set the styling attributes for the given text, as well as
+- `fn with_highlights` (L409) — Set the styling attributes for the given text, as well as
+- `fn with_font_family_overrides` (L464) — Override the font family for specific byte ranges of the text.
+- `fn with_runs(mut self, runs: Vec<TextRun>) -> Self` (L502) — Set the text runs for this piece of text.
+- `struct TextLayout(Rc<RefCell<Option<TextLayoutInner>>>)` (L582) — The Layout for TextElement. This can be used to map indices to pixels and vice versa.
+- `fn paint_background(&self, window: &mut Window, cx: &mut App) -> anyhow::Result<()>` (L779) — Paints the backgrounds of the text runs without the glyphs, so that callers can paint
+- `fn paint_foreground(&self, window: &mut Window, cx: &mut App) -> anyhow::Result<()>` (L784) — Paints the glyphs and decorations of the text without the run backgrounds.
+- `fn index_for_position(&self, position: Point<Pixels>) -> Result<usize, usize>` (L834) — Get the byte index into the input of the pixel position.
+- `fn position_for_index(&self, index: usize) -> Option<Point<Pixels>>` (L868) — Get the pixel position for the given byte index.
+- `fn line_layout_for_index(&self, index: usize) -> Option<Arc<WrappedLineLayout>>` (L899) — Retrieve the layout for the line containing the given byte index.
+- `fn line_layouts(&self) -> SmallVec<[Arc<WrappedLineLayout>` (L922) — Retrieve all line layouts in source order.
+- `fn bounds(&self) -> Bounds<Pixels>` (L934) — The bounds of this layout.
+- `fn line_height(&self) -> Pixels` (L939) — The line height for this layout.
+- `fn len(&self) -> usize` (L944) — The UTF-8 length of the underlying text.
+- `fn text(&self) -> String` (L949) — The text for this layout.
+- `fn wrapped_text(&self) -> String` (L961) — The text for this layout (with soft-wraps as newlines)
+- `struct InteractiveText` (L985) — A text element that can be interacted with.
+- `struct InteractiveTextState` (L1003)
+- `fn new(id: impl Into<ElementId>, text: StyledText) -> Self` (L1013) — Creates a new InteractiveText from the given text.
+- `fn on_click` (L1027) — on_click is called when the user clicks on one of the given ranges, passing the index of
+- `fn on_hover` (L1046) — on_hover is called when the mouse moves over a character within the text, passing the
+- `fn tooltip` (L1055) — tooltip lets you specify a tooltip for a given character index in the string.
+
+## elements/uniform_list.rs
+
+- `fn uniform_list<R>` (L22) — uniform_list provides lazy rendering for a set of items that are of uniform height.
+- `struct UniformList` (L58) — A list element for efficiently laying out and displaying a list of uniform-height elements.
+- `struct UniformListFrameState` (L72) — Frame state used by the [UniformList].
+- `struct UniformListScrollHandle(pub Rc<RefCell<UniformListScrollState>>)` (L80) — A handle for controlling the scroll position of a uniform list.
+- `enum ScrollStrategy` (L84) — Where to place the element scrolled to.
+- `struct DeferredScrollToItem` (L103)
+- `struct UniformListScrollState` (L115)
+- `struct ItemSize` (L126) — The size of the item and its contents.
+- `fn new() -> Self` (L136) — Create a new scroll handle to bind to a uniform list.
+- `fn scroll_to_item(&self, ix: usize, strategy: ScrollStrategy)` (L150) — Scroll the list so that the given item index is visible.
+- `fn scroll_to_item_strict(&self, ix: usize, strategy: ScrollStrategy)` (L163) — Scroll the list so that the given item index is at scroll strategy position.
+- `fn scroll_to_item_with_offset(&self, ix: usize, strategy: ScrollStrategy, offset: usize)` (L182) — Scroll the list to the given item index with an offset in number of items.
+- `fn scroll_to_item_strict_with_offset` (L201) — Scroll the list so that the given item index is at the exact scroll strategy position with an offset.
+- `fn y_flipped(&self) -> bool` (L216) — Check if the list is flipped vertically.
+- `fn logical_scroll_top_index(&self) -> usize` (L222) — Get the index of the topmost visible child.
+- `fn is_scrollable(&self) -> bool` (L231) — Checks if the list can be scrolled vertically.
+- `fn is_scrolled_to_end(&self) -> Option<bool>` (L241) — Whether the list is scrolled to the end, or `None` if the list is
+- `fn scroll_to_bottom(&self)` (L252) — Scroll to the bottom of the list.
+- `trait UniformListDecoration` (L575) — A decoration for a [`UniformList`]. This can be used for various things,
+- `fn with_width_from_item(mut self, item_index: Option<usize>) -> Self` (L617) — Selects a specific list item for measurement.
+- `fn with_sizing_behavior(mut self, behavior: ListSizingBehavior) -> Self` (L623) — Sets the sizing behavior, similar to the `List` element.
+- `fn with_horizontal_sizing_behavior` (L631) — Sets the horizontal sizing behavior, controlling the way list items laid out horizontally.
+- `fn with_decoration(mut self, decoration: impl UniformListDecoration + 'static) -> Self` (L648) — Adds a decoration element to the list.
+- `fn track_scroll(mut self, handle: &UniformListScrollHandle) -> Self` (L678) — Track and render scroll state of this list with reference to the given scroll handle.
+- `fn y_flipped(self, y_flipped: bool) -> Self` (L685) — Sets whether the list is flipped vertically, such that item 0 appears at the bottom.
+
+## keymap/binding.rs
+
+- `struct KeyBinding` (L10) — A keybinding and its associated metadata, from the keymap.
+- `fn new<A: Action>(keystrokes: &'static str, action: A, context: Option<&str>) -> Self` (L35) — Constructs a static keybinding with explicit modifiers. Panics on parse error.
+- `fn load` (L51) — Load a keybinding from the given raw data.
+- `fn with_meta(mut self, meta: KeyBindingMetaIndex) -> Self` (L101) — Set the metadata for this binding.
+- `fn set_meta(&mut self, meta: KeyBindingMetaIndex)` (L107) — Set the metadata for this binding.
+- `fn match_keystrokes(&self, typed: &[impl AsKeystroke]) -> Option<bool>` (L112) — Check if the given keystrokes match this binding.
+- `fn keystrokes(&self) -> &[KeybindingKeystroke]` (L127) — Get the keystrokes associated with this binding
+- `fn action(&self) -> &dyn Action` (L132) — Get the action associated with this binding
+- `fn predicate(&self) -> Option<Rc<KeyBindingContextPredicate>>` (L137) — Get the predicate used to match this binding
+- `fn meta(&self) -> Option<KeyBindingMetaIndex>` (L142) — Get the metadata for this binding
+- `fn action_input(&self) -> Option<SharedString>` (L147) — Get the action input associated with the action for this binding
+- `struct KeyBindingMetaIndex(pub u32)` (L166) — A unique identifier for retrieval of metadata associated with a key binding.
+
+## keymap/context.rs
+
+- `struct KeyContext(Vec<ContextEntry>)` (L10) — A datastructure for resolving whether an action should be dispatched
+- `struct ContextEntry` (L14) — An entry in a KeyContext
+- `fn new_with_defaults(os: crate::OperatingSystem) -> Self` (L31) — Initializes a key context with the supplied host operating system.
+- `fn primary(&self) -> Option<&ContextEntry>` (L48) — Returns the primary context entry (usually the name of the component)
+- `fn secondary(&self) -> impl Iterator<Item = &ContextEntry>` (L53) — Returns everything except the primary context entry.
+- `fn parse(source: &str) -> Result<Self>` (L63) — Parse a key context from a string.
+- `fn is_empty(&self) -> bool` (L96) — Check if this context is empty.
+- `fn clear(&mut self)` (L101) — Clear this context.
+- `fn extend(&mut self, other: &Self)` (L106) — Extend this context with another context.
+- `fn add<I: Into<SharedString>>(&mut self, identifier: I)` (L115) — Add an identifier to this context, if it's not already in this context.
+- `fn set<S1: Into<SharedString>, S2: Into<SharedString>>(&mut self, key: S1, value: S2)` (L124) — Set a key value pair in this context, if it's not already set.
+- `fn contains(&self, key: &str) -> bool` (L135) — Check if this context contains a given identifier or key.
+- `fn get(&self, key: &str) -> Option<&SharedString>` (L140) — Get the associated value for a given identifier or key.
+- `enum KeyBindingContextPredicate` (L170) — A datastructure for resolving whether an action should be dispatched
+- `fn parse(source: &str) -> Result<Self>` (L247) — Parse a string in the same format as the keymap's context field.
+- `fn depth_of(&self, contexts: &[KeyContext]) -> Option<usize>` (L258) — Find the deepest depth at which the predicate matches.
+- `fn eval(&self, contexts: &[KeyContext]) -> bool` (L269) — Eval a predicate against a set of contexts, arranged from lowest to highest.
+- `fn eval_inner(&self, contexts: &[KeyContext], all_contexts: &[KeyContext]) -> bool` (L274) — Eval a predicate against a set of contexts, arranged from lowest to highest.
+- `fn is_superset(&self, other: &Self) -> bool` (L325) — Returns whether or not this predicate matches all possible contexts matched by
+
+## platform/app_menu.rs
+
+- `struct Menu` (L4) — A menu of the application, either a main menu or a submenu
+- `fn new(name: impl Into<SharedString>) -> Self` (L17) — Create a new Menu with the given name
+- `fn items(mut self, items: impl IntoIterator<Item = MenuItem>) -> Self` (L26) — Set items to be in this menu
+- `fn disabled(mut self, disabled: bool) -> Self` (L32) — Set whether this menu is disabled
+- `fn owned(self) -> OwnedMenu` (L38) — Create an OwnedMenu from this Menu
+- `struct OsMenu` (L50) — OS menus are menus that are recognized by the operating system
+- `fn owned(self) -> OwnedOsMenu` (L60) — Create an OwnedOsMenu from this OsMenu
+- `enum SystemMenuType` (L70) — The type of system menu
+- `enum MenuItem` (L76) — The different kinds of items that can be in a menu
+- `fn separator() -> Self` (L108) — Creates a new menu item that is a separator
+- `fn submenu(menu: Menu) -> Self` (L113) — Creates a new menu item that is a submenu
+- `fn os_submenu(name: impl Into<SharedString>, menu_type: SystemMenuType) -> Self` (L118) — Creates a new submenu that is populated by the OS
+- `fn action(name: impl Into<SharedString>, action: impl Action) -> Self` (L126) — Creates a new menu item that invokes an action
+- `fn os_action` (L137) — Creates a new menu item that invokes an action and has an OS action
+- `fn owned(self) -> OwnedMenuItem` (L152) — Create an OwnedMenuItem from this MenuItem
+- `fn checked(mut self, checked: bool) -> Self` (L176) — Set whether this menu item is checked
+- `fn is_checked(&self) -> bool` (L190) — Returns whether this menu item is checked
+- `fn disabled(mut self, disabled: bool) -> Self` (L198) — Set whether this menu item is disabled
+- `fn is_disabled(&self) -> bool` (L215) — Returns whether this menu item is disabled
+- `struct OwnedOsMenu` (L228) — OS menus are menus that are recognized by the operating system
+- `struct OwnedMenu` (L238) — A menu of the application, either a main menu or a submenu
+- `enum OwnedMenuItem` (L250) — The different kinds of items that can be in a menu
+- `enum OsAction` (L311) — OS actions are actions that are recognized by the operating system
+
+## platform/keyboard.rs
+
+- `trait PlatformKeyboardLayout` (L6) — A trait for platform-specific keyboard layouts
+- `trait PlatformKeyboardMapper` (L14) — A trait for platform-specific keyboard mappings
+- `struct DummyKeyboardMapper` (L27) — A dummy implementation of the platform keyboard mapper
+
+## platform/keystroke.rs
+
+- `trait AsKeystroke` (L11) — This is a helper trait so that we can simplify the implementation of some functions
+- `struct Keystroke` (L18) — A keystroke and associated metadata generated by the platform
+- `struct KeybindingKeystroke` (L37) — Represents a keystroke that can be used in keybindings and displayed to the user.
+- `struct InvalidKeystrokeError` (L51) — Error type for `Keystroke::parse`. This is used instead of `anyhow::Error` so that Zed can use
+- `const KEYSTROKE_PARSE_EXPECTED_MESSAGE: &str = "Expected a sequence of modifiers \` (L69) — Sentence explaining what keystroke parser expects, starting with "Expected ..."
+- `fn should_match(&self, target: &KeybindingKeystroke) -> bool` (L82) — When matching a key we cannot know whether the user intended to type
+- `fn parse(source: &'static str) -> std::result::Result<Self, InvalidKeystrokeError>` (L120) — Parses a static keystroke with explicit, platform-independent modifiers.
+- `fn parse_with_os` (L125) — Parses a keystroke, resolving `secondary-` using the supplied host OS.
+- `fn unparse(&self, os: OperatingSystem) -> String` (L241) — Serializes this keystroke with the supplied host OS's modifier spelling.
+- `fn display(&self, os: OperatingSystem) -> KeystrokeDisplay<'_>` (L246) — Formats this keystroke using the supplied host OS's key labels.
+- `fn is_ime_in_progress(&self) -> bool` (L256) — Returns true if this keystroke left
+- `fn with_simulated_ime(mut self) -> Self` (L268) — Returns a new keystroke with the key_char filled.
+- `fn is_modifier_key(&self) -> bool` (L293) — Returns whether the key itself is a modifier
+- `fn display(&self, os: OperatingSystem) -> KeystrokeDisplay<'_>` (L303) — Formats this binding using the supplied host OS's key labels.
+- `fn new(inner: Keystroke, display_modifiers: Modifiers, display_key: String) -> Self` (L313)
+- `fn new_with_mapper` (L322) — Create a new keybinding keystroke from the given keystroke using the given keyboard mapper.
+- `fn from_keystroke(keystroke: Keystroke) -> Self` (L331) — Create a new keybinding keystroke from the given keystroke, without any platform-specific mapping.
+- `fn inner(&self) -> &Keystroke` (L349) — Returns the GPUI representation of the keystroke.
+- `fn modifiers(&self) -> &Modifiers` (L359) — Returns the modifiers.
+- `fn key(&self) -> &str` (L375) — Returns the key.
+- `fn set_modifiers(&mut self, modifiers: Modifiers)` (L387) — Sets the modifiers. On Windows this modifies both `inner.modifiers` and `display_modifiers`.
+- `fn set_key(&mut self, key: String)` (L396) — Sets the key. On Windows this modifies both `inner.key` and `display_key`.
+- `fn unparse(&self, os: OperatingSystem) -> String` (L405) — Serializes this binding with the supplied host OS's modifier spelling.
+- `fn remove_key_char(&mut self)` (L417) — Removes the key_char
+- `struct KeystrokeDisplay<'a>` (L477) — A keystroke formatted with an explicit host operating system.
+- `struct Modifiers` (L492) — The state of the modifier keys at some point in time
+- `fn modified(&self) -> bool` (L519) — Returns whether any modifier key is pressed.
+- `fn secondary(&self, cx: &crate::App) -> bool` (L527) — Whether the semantically 'secondary' modifier key is pressed.
+- `fn number_of_modifiers(&self) -> u8` (L536) — Returns how many modifier keys are pressed.
+- `fn none() -> Modifiers` (L545) — Returns [`Modifiers`] with no modifiers.
+- `fn command() -> Modifiers` (L550) — Returns [`Modifiers`] with just the command key.
+- `fn secondary_key(cx: &crate::App) -> Modifiers` (L558) — Returns [`Modifiers`] with just the secondary key pressed.
+- `fn windows() -> Modifiers` (L573) — Returns [`Modifiers`] with just the windows key.
+- `fn super_key() -> Modifiers` (L581) — Returns [`Modifiers`] with just the super key.
+- `fn control() -> Modifiers` (L589) — Returns [`Modifiers`] with just control.
+- `fn alt() -> Modifiers` (L597) — Returns [`Modifiers`] with just alt.
+- `fn shift() -> Modifiers` (L605) — Returns [`Modifiers`] with just shift.
+- `fn function() -> Modifiers` (L613) — Returns [`Modifiers`] with just function.
+- `fn command_shift() -> Modifiers` (L621) — Returns [`Modifiers`] with command + shift.
+- `fn control_shift() -> Modifiers` (L630) — Returns [`Modifiers`] with command + shift.
+- `fn is_subset_of(&self, other: &Modifiers) -> bool` (L639) — Checks if this [`Modifiers`] is a subset of another [`Modifiers`].
+- `struct Capslock` (L701) — The state of the capslock key at some point in time
+
+## platform/layer_shell.rs
+
+- `enum Layer` (L9) — The layer the surface is rendered on. Multiple surfaces can share a layer, and ordering within
+- `struct Anchor: u32` (L29) — Screen anchor point for layer_shell surfaces. These can be used in any combination, e.g.
+- `enum KeyboardInteractivity` (L43) — Keyboard interactivity mode for the layer_shell surfaces.
+- `struct LayerShellOptions` (L59) — Options for creating a layer_shell window.
+- `struct LayerShellNotSupportedError` (L83) — An error indicating that an action failed because the compositor doesn't support the required
+
+## platform/platform_info.rs
+
+- `struct PlatformInfo` (L9) — The host operating system and the kind of application delivering the UI.
+- `enum OperatingSystem` (L18) — The host operating system, including when the application runs in a browser.
+- `enum PlatformTarget` (L37) — The kind of application delivering the UI, independently of its host OS.
+- `fn is_mac(self) -> bool` (L46) — Whether the host operating system is macOS.
+
+## platform/popup.rs
+
+- `struct PopupOptions` (L16) — Options for a parent-anchored popup window such as a menu, dropdown, context menu or tooltip.
+- `enum PopupAnchor` (L57) — The point of the anchor rectangle that a popup is anchored to.
+- `enum PopupGravity` (L84) — The direction in which a popup extends away from its anchor point.
+- `struct PopupConstraintAdjustment: u32` (L111) — How a popup may be adjusted by the platform if the requested placement would put it
+- `struct PopupNotSupportedError` (L134) — Returned when the current platform has no native popup implementation yet.
+
+## platform/scap_screen_capture.rs
+
+- `fn scap_screen_sources` (L18) — Populates the receiver with the screens that can be captured.
+
+## platform/threaded_dispatcher.rs
+
+- `struct ThreadedDispatcher` (L28) — A multithreaded [`PlatformDispatcher`] for tests and benchmarks.
+- `fn new() -> Self` (L125) — Creates a dispatcher whose main thread is the calling thread.
+- `fn run_until_idle(&self)` (L220) — Runs queued main thread tasks and waits until no background or timer
+- `fn run_ready_main_tasks(&self) -> bool` (L307) — Runs up to the initial queue length of main-thread tasks.
+- `fn cancel_pending_timers(&self) -> usize` (L373) — Cancels all pending timers so timers armed by one workload can't fire
+- `fn debug_state(&self) -> String` (L387) — Describes the dispatcher's idle-tracking state, for diagnosing
+
+## profiler/actions.rs
+
+- `struct ActionStatistics` (L11)
+- `fn take(&mut self) -> Self` (L67)
+- `fn is_empty(&self) -> bool` (L73)
+- `fn update_running_action(&mut self, action: &'static str, started: Instant)` (L78)
+- `fn update_running_action(&mut self, _action: &'static str, _started: Instant)` (L82)
+- `fn save_action_timing(&mut self)` (L85)
+- `fn save_action_timing(&mut self)` (L131)
+- `fn longest_runtimes(&self, include_running: bool) -> impl Iterator<Item = ActionTiming>` (L133)
+- `struct ActionTiming` (L150) — UNSTABLE only for use in the profiler and zed-reliability
+- `fn duration(&self) -> Duration` (L166)
+- `fn runtime(&self) -> Duration` (L173)
+- `fn take_action_stats() -> ActionStatistics` (L205)
+- `fn take_action_stats() -> ActionStatistics` (L211)
+
+## profiler/hang.rs
+
+- `const MEASUREMENT_VERSION: u32 = 3` (L26) — Version of the power/visibility-aware measurement rules.
+- `struct HangDetector` (L39) — Detects foreground hangs by polling the journal.
+- `const ACTIVE_USE_WINDOW: Duration = Duration::from_secs(60)` (L50) — The user counts as actively using the app for this long after deliberate
+- `struct HangIncident` (L134) — One sealed interval that contained at least one hang.
+- `enum HangTrigger` (L158) — The detection rule that qualified an interval as a [`HangIncident`].
+- `const ALL: [Self` (L172) — Every trigger.
+- `fn as_str(self) -> &'static str` (L175) — The trigger's serialized name, e.g. `"late_frame"`.
+- `fn new(journal: ForegroundJournal, threshold: Duration, frame_budget: Duration) -> Self` (L189) — Creates a detector reporting single events at or above `threshold`,
+- `fn take_active_time(&mut self, now: Instant, max_elapsed: Duration) -> Duration` (L206) — The time since the previous call that the user was actively using
+- `fn first_present_at(&self) -> Option<Instant>` (L212) — When the first newly drawn frame observed by this detector finished
+- `fn poll(&mut self) -> Vec<HangIncident>` (L218) — Drains newly recorded events and returns the incidents sealed since
+- `struct SerializedHangIncident` (L249) — A [`HangIncident`] in a telemetry-friendly form: timestamps and durations
+- `enum SerializedHangContributor` (L313) — One hang contributor in serialized form.
+- `fn convert` (L412) — Converts an incident, keeping at most `max_contributors` contributors.
+- `fn active_window(&self) -> (Instant, Instant)` (L578) — The incident's reporting window: from its earliest cause — the
+- `fn detect` (L599) — Returns an incident when the snapshot contains an event that blocked
+
+## profiler/journal.rs
+
+- `const TASK_POLL_FLOOR: Duration = Duration::from_micros(100)` (L39) — Task polls shorter than this are folded into a [`PollSummary`] instead of
+- `const FRAME_DEADLINE: Duration = Duration::from_secs(1)` (L47) — A dirty frame that has not been presented by this deadline stops blocking
+- `enum ForegroundEvent` (L78) — One entry in the foreground stream.
+- `fn start_time(&self) -> Instant` (L99) — When the work described by this event began. For draws this is the
+- `fn end_time(&self) -> Instant` (L112) — When the work described by this event ended.
+- `fn duration(&self) -> Duration` (L127) — How long the work described by this event took. For
+- `struct InputTiming` (L134) — Timing of one platform input dispatch on a window.
+- `struct PlatformSignal` (L148) — A frame callback entering the foreground, without implying foreground work.
+- `enum FrameSkipReason` (L161) — Why a completed frame request did not draw a new frame.
+- `struct FrameSkipped` (L176) — A completed frame request that returned without drawing a new frame.
+- `struct PollSummary` (L187) — Exact count and total duration of task polls below [`TASK_POLL_FLOOR`].
+- `struct SmallPollFlush` (L203) — A flushed [`PollSummary`] and the tightest span containing its folded polls.
+- `struct PresentedFrame` (L214) — A newly drawn frame and the platform submission that completed its interval.
+- `fn dirty_to_present_duration(&self) -> Option<Duration>` (L223) — Time from the frame's first invalidation through platform submission.
+- `enum IntervalBoundary` (L232) — The semantic event that completed a foreground activity interval.
+- `fn end_time(&self) -> Instant` (L254) — When the interval ended.
+- `fn dirty_at(&self) -> Option<Instant>` (L263) — The first invalidation of the frame satisfied by this boundary, if any.
+- `enum FrameStateChange` (L273) — A control-plane change to one window's pending-frame state.
+- `enum ForegroundJournalEntry` (L293) — One item retained in the foreground journal.
+- `struct FrameSnapshot` (L320) — An immutable view of one sealed foreground interval, produced by
+- `fn interval_end(&self) -> Instant` (L343) — When the interval ended.
+- `fn small_poll_summary(&self) -> PollSummary` (L349) — The combined count and total of all folded sub-floor polls in the
+- `fn occupancy(&self) -> Duration` (L362) — Total foreground time occupied within the interval: the union of the
+- `fn occupancy_within(&self, window_start: Instant, window_end: Instant) -> Duration` (L372) — Like [`Self::occupancy`], but measured against an arbitrary window
+- `fn busy_fraction(&self) -> f64` (L423) — The fraction of the interval the foreground spent working, in `0.0..=1.0`.
+- `struct ForegroundJournal` (L1307) — A cloneable handle to one foreground journal stream.
+- `fn collector(&self) -> ForegroundJournalCollector` (L1324) — Creates an independent collector that observes entries offered after
+- `struct DrainedEntries` (L1334) — Entries returned by one [`ForegroundJournalCollector::collect_unseen`] call.
+- `struct ForegroundJournalCollector` (L1348) — Reads the foreground stream, tracking a cursor so each call to
+- `fn collect_unseen(&mut self) -> DrainedEntries` (L1357) — Returns entries recorded since the previous call (or since the
+- `struct IntervalSealer` (L1395) — A pure state machine that groups foreground journal entries into
+- `fn new(start: Instant) -> Self` (L1406) — Creates a sealer whose first interval starts at `start` (typically
+- `fn note_lost(&mut self, lost: u64)` (L1418) — Accounts for a loss supplied outside a collector drain. Collector losses
+- `fn push_entries` (L1426) — Processes a batch of drained entries, returning the snapshots completed
+
+## profiler/hang/monitor.rs
+
+- `struct HangMonitorConfig` (L12) — Detection thresholds and polling cadence for
+- `enum HangMonitorError` (L25) — Why [`crate::App::start_hang_monitor`] failed.
+- `enum HangMonitorPollReason` (L36) — Why a [`HangMonitor`] polled its detector.
+- `struct HangMonitorPoll` (L45) — The incidents a [`HangMonitor`] collected in one poll.
+
+## text_system/font_fallbacks.rs
+
+- `struct FontFallbacks(pub Arc<Vec<String>>)` (L9) — The fallback fonts that can be configured for a given font.
+- `fn fallback_list(&self) -> &[String]` (L13) — Get the fallback fonts family names
+- `fn from_fonts(fonts: Vec<String>) -> Self` (L18) — Create a font fallback from a list of strings
+
+## text_system/font_features.rs
+
+- `struct FontFeatures(pub Arc<Vec<(String, u32)>>)` (L8) — The OpenType features that can be configured for a given font.
+- `fn disable_ligatures() -> Self` (L21) — Disables `calt`.
+- `fn tag_value_list(&self) -> &[(String, u32)]` (L27) — Get the tag name list of the font OpenType features
+- `fn is_calt_enabled(&self) -> Option<bool>` (L34) — Returns whether the `calt` feature is enabled.
+
+## text_system/line.rs
+
+- `struct GlyphRasterData` (L15) — Pre-computed glyph data for efficient painting without per-glyph cache lookups.
+- `struct DecorationRun` (L24) — Set the text decoration for a run of text.
+- `struct ShapedLine` (L43) — A line of text that has been shaped and decorated.
+- `fn cursor(&self) -> ShapedLineCursor<'_>` (L54) — Returns a forward-only cursor for this shaped line.
+- `fn len(&self) -> usize` (L79) — The length of the line in utf-8 bytes.
+- `fn width(&self) -> Pixels` (L87) — The width of the shaped line in pixels.
+- `fn with_len(mut self, len: usize) -> Self` (L93) — Override the len, useful if you're rendering text a
+- `fn paint` (L107) — Paint the line of text to the window.
+- `fn paint_with_underline_handler` (L128) — Paint the line with a handler for each underline.
+- `fn paint_background` (L159) — Paint the background of the line to the window.
+- `fn split_at(&self, byte_index: usize) -> (ShapedLine, ShapedLine)` (L195) — Split this shaped line at a byte index, returning `(prefix, suffix)`.
+- `struct ShapedLineCursor<'a>` (L267) — Incrementally splits a [`ShapedLine`] at increasing UTF-8 byte boundaries.
+- `fn take_until(&mut self, byte_index: usize) -> ShapedLine` (L284) — Takes the bytes since the previous boundary.
+- `fn x_offset(&self) -> Pixels` (L379) — Returns the original line's x position at the current boundary.
+- `fn paint` (L390) — Paint this layout to the window, using the given decoration runs to color
+- `fn paint_background` (L419) — Paint the background of this layout to the window, using the given
+- `struct WrappedLine` (L448) — A line of text that has been shaped, decorated, and wrapped by the text layout system.
+- `fn len(&self) -> usize` (L459) — The length of the underlying, unwrapped layout, in utf-8 bytes.
+- `fn paint` (L464) — Paint this line of text to the window.
+- `fn paint_background` (L495) — Paint the background of line of text to the window.
+
+## text_system/line_layout.rs
+
+- `struct LineLayout` (L20) — A laid out and styled line of text
+- `struct ShapedRun` (L37) — A run of text that has been shaped .
+- `struct ShapedGlyph` (L46) — A single glyph, ready to paint.
+- `fn index_for_x(&self, x: Pixels) -> Option<usize>` (L62) — The index for the character at the given x coordinate
+- `fn closest_index_for_x(&self, x: Pixels) -> usize` (L79) — closest_index_for_x returns the character boundary closest to the given x coordinate
+- `fn x_for_index(&self, index: usize) -> Pixels` (L109) — The x position of the character at the given index
+- `fn font_id_for_index(&self, index: usize) -> Option<FontId>` (L121) — The corresponding Font at the given index
+- `fn split_at(&self, byte_index: usize) -> (LineLayout, LineLayout)` (L139) — Split this layout at a byte index, returning `(prefix, suffix)`.
+- `struct WrappedLineLayout` (L297) — A line of text that has been wrapped to fit a given width
+- `struct WrapBoundary` (L310) — A boundary at which a line was wrapped
+- `fn len(&self) -> usize` (L319) — The length of the underlying text, in utf8 bytes.
+- `fn width(&self) -> Pixels` (L324) — The width of this line, in pixels, whether or not it was wrapped.
+- `fn size(&self, line_height: Pixels) -> Size<Pixels>` (L332) — The size of the whole wrapped text, for the given line_height.
+- `fn ascent(&self) -> Pixels` (L340) — The ascent of a line in this layout
+- `fn descent(&self) -> Pixels` (L345) — The descent of a line in this layout
+- `fn wrap_boundaries(&self) -> &[WrapBoundary]` (L350) — The wrap boundaries in this layout
+- `fn font_size(&self) -> Pixels` (L355) — The font size of this layout
+- `fn runs(&self) -> &[ShapedRun]` (L360) — The runs in this layout, sans wrapping
+- `fn index_for_position` (L367) — The index corresponding to a given position in this layout for the given line height.
+- `fn closest_index_for_position` (L380) — The closest index to a given position in this layout for the given line height.
+- `fn position_for_index(&self, index: usize, line_height: Pixels) -> Option<Point<Pixels>>` (L447) — Returns the pixel position for the given byte index.
+- `fn new` (L515)
+- `fn layout_index(&self) -> LineLayoutIndex` (L529)
+- `fn reuse_layouts(&self, range: Range<LineLayoutIndex>)` (L540)
+- `fn truncate_layouts(&self, index: LineLayoutIndex)` (L570)
+- `fn finish_frame(&self)` (L583)
+- `fn layout_wrapped_line<Text>` (L596)
+- `fn layout_line<Text>` (L670)
+- `struct FontRun` (L780) — A run of text with a single font.
+
+## text_system/line_wrapper.rs
+
+- `enum TruncateFrom` (L8) — Determines whether to truncate text from the start or end.
+- `enum IndentAdjustment` (L19) — Controls how soft-wrapped continuation lines are indented.
+- `struct LineWrapper` (L30) — The GPUI line wrapper, used to wrap lines of text to a given width.
+- `const MAX_INDENT: u32 = 256` (L55) — The maximum indent that can be applied to a line.
+- `fn wrap_line<'a>` (L77) — Wrap a line of text to the given width with this wrapper's font and font size.
+- `fn should_truncate_line` (L240) — Determines if a line should be truncated based on its width.
+- `fn truncate_line<'a>` (L347) — Truncate a line of text to the given width with this wrapper's font and font size.
+- `fn truncate_wrapped_line<'a>` (L409) — Truncate text to fit within a given number of wrapped lines.
+- `enum LineFragment<'a>` (L684) — A fragment of a line that can be wrapped.
+- `fn text(text: &'a str) -> Self` (L701) — Creates a new text fragment from the given text.
+- `fn element(width: Pixels, len_utf8: usize) -> Self` (L706) — Creates a new non-text element with the given width and UTF-8 encoded length.
+- `fn len_utf8(&self) -> usize` (L734)
+- `struct Boundary` (L744) — A boundary between two lines of text.
+
+## window/a11y.rs
+
+- `struct A11ySubtreeBuilder<'a>` (L304) — Builder API for synthetic children. See the docs for
+- `fn synthetic_node_id(&self, key: impl Hash) -> NodeId` (L335) — Derive a [`NodeId`] for a synthetic child.
+- `fn push_child(&mut self, id: NodeId, node: accesskit::Node) -> bool` (L346) — Append a synthetic leaf node as a child of this element's node.
+- `fn parent_node(&mut self) -> &mut accesskit::Node` (L364) — A mutable reference to the parent node.
+
+## window/native_view.rs
+
+- `struct NativeViewId(u64)` (L20) — Identifies a [`NativeView`] within its window.
+- `fn for_test(id: u64) -> Self` (L25) — Makes an ID for a test that needs one without a window to attach a view to.
+- `struct NativeView(Rc<NativeViewState>)` (L69) — A view owned by the platform's UI toolkit, shown inside a GPUI window.
+- `fn set_background(&self, color: impl Into<Hsla>, cx: &mut App)` (L130) — Sets the color shown where the view has not caught up with its element.
+- `fn reserve_action<A: Action>(&self)` (L148) — Makes key bindings for `A` apply before the view sees the key.
+
+## window/prompts.rs
+
+- `struct PromptResponse(pub usize)` (L16) — The event emitted when a prompt's option is selected.
+- `trait Prompt: EventEmitter<PromptResponse> + Focusable` (L19) — A prompt that can be rendered in the window.
+- `struct PromptHandle` (L24) — A handle to a prompt that can be used to interact with it.
+- `fn with_view<V: Prompt + Render>` (L34) — Construct a new prompt handle from a view of the appropriate types
+- `struct RenderablePromptHandle` (L67) — A prompt handle capable of being rendered in a window.
+- `fn fallback_prompt_renderer` (L73) — Use this function in conjunction with [App::set_prompt_builder] to force
+- `struct FallbackPromptRenderer` (L94) — The default GPUI fallback for rendering prompts, when the platform doesn't support it.

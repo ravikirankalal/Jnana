@@ -1,0 +1,53 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+# UI: GPUI Kit is the single UI dependency. It re-exports GPUI and pins the matching
+# snapshot (gpui-pre =0.3.14, zed@f126950). Never add gpui separately — two copies
+# of GPUI cannot coexist. Bump together with docs/reference/ and .claude/skills/.
+gpui-kit = { version = "=0.11.0", features = ["tree-sitter-sql"] }
+
+# Database drivers — all pure Rust, no client libraries required at runtime.
+sqlx = { version = "0.9.1", default-features = false, features = [
+    "runtime-tokio", "tls-rustls-ring", "postgres", "mysql",
+    "chrono", "rust_decimal", "uuid", "json",
+] }
+oracle-rs = "0.1.7"
+
+tokio = { version = "1.54", features = ["rt-multi-thread", "sync", "time", "macros"] }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "7"
+chrono = "0.4"
+uuid = { version = "1", features = ["v4", "serde"] }
+futures = "0.3"
+parking_lot = "0.12"
+
+jnana-db = { path = "crates/db" }
+
+# Framework crates optimised even in debug builds, per GPUI Kit's installation
+# guide; our own code stays debuggable.
+[profile.dev.package]
+gpui-pre = { opt-level = 3 }
+gpui-component = { opt-level = 3 }
+gpui-kit = { opt-level = 3 }
+gpui-kit-assets = { opt-level = 3 }
+gpui-pre-platform = { opt-level = 3 }
+rustybuzz = { opt-level = 3 }
+taffy = { opt-level = 3 }
+ttf-parser = { opt-level = 3 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+strip = true

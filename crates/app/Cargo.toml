@@ -1,0 +1,13 @@
+[package]
+name = "jnana"
+description = "Jnana — a lightweight, GPU-accelerated database client for PostgreSQL, MySQL and Oracle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+jnana-db.workspace = true
+tokio.workspace = true
+anyhow.workspace = true

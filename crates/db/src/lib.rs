@@ -1,0 +1,474 @@
+//! Database layer: one enum-dispatched backend per engine, a shared result model,
+//! and the activity log that records every statement Jnana sends to a server.
+
+mod mysql;
+mod oracle;
+mod postgres;
+pub mod sql;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+
+// ---------------------------------------------------------------------------
+// Connection profiles
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Engine {
+    Postgres,
+    MySql,
+    Oracle,
+}
+
+impl Engine {
+    pub const ALL: [Engine; 3] = [Engine::Postgres, Engine::MySql, Engine::Oracle];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Engine::Postgres => "PostgreSQL",
+            Engine::MySql => "MySQL",
+            Engine::Oracle => "Oracle",
+        }
+    }
+
+    pub fn short(self) -> &'static str {
+        match self {
+            Engine::Postgres => "PG",
+            Engine::MySql => "MY",
+            Engine::Oracle => "OR",
+        }
+    }
+
+    pub fn default_port(self) -> u16 {
+        match self {
+            Engine::Postgres => 5432,
+            Engine::MySql => 3306,
+            Engine::Oracle => 1521,
+        }
+    }
+
+    pub fn default_user(self) -> &'static str {
+        match self {
+            Engine::Postgres => "postgres",
+            Engine::MySql => "root",
+            Engine::Oracle => "system",
+        }
+    }
+
+    /// What the "database" field means for this engine.
+    pub fn database_label(self) -> &'static str {
+        match self {
+            Engine::Oracle => "Service name",
+            _ => "Database",
+        }
+    }
+
+    pub fn default_database(self) -> &'static str {
+        match self {
+            Engine::Postgres => "postgres",
+            Engine::MySql => "",
+            Engine::Oracle => "FREEPDB1",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConnectionProfile {
+    pub id: uuid::Uuid,
+    pub name: String,
+    pub engine: Engine,
+    pub host: String,
+    pub port: u16,
+    pub database: String,
+    pub user: String,
+    #[serde(default)]
+    pub password: String,
+    /// Require TLS for the connection.
+    #[serde(default)]
+    pub tls: bool,
+}
+
+impl ConnectionProfile {
+    pub fn new(engine: Engine) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4(),
+            name: String::new(),
+            engine,
+            host: "localhost".into(),
+            port: engine.default_port(),
+            database: engine.default_database().into(),
+            user: engine.default_user().into(),
+            password: String::new(),
+            tls: false,
+        }
+    }
+
+    pub fn display_name(&self) -> String {
+        if self.name.trim().is_empty() {
+            format!("{}@{}", self.user, self.host)
+        } else {
+            self.name.clone()
+        }
+    }
+
+    /// Connection target without credentials, for display.
+    pub fn target(&self) -> String {
+        let db = if self.database.is_empty() { String::new() } else { format!("/{}", self.database) };
+        format!("{}:{}{}", self.host, self.port, db)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Result model
+// ---------------------------------------------------------------------------
+
+/// Coarse classification of a column's type, used for alignment and colouring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueKind {
+    Text,
+    Number,
+    Bool,
+    Temporal,
+    Json,
+    Binary,
+    Uuid,
+    Other,
+}
+
+impl ValueKind {
+    pub fn from_type_name(name: &str) -> Self {
+        let n = name.to_ascii_uppercase();
+        let n = n.as_str();
+        if n.contains("INT") || n.contains("NUMERIC") || n.contains("DECIMAL") || n.contains("NUMBER")
+            || n.contains("FLOAT") || n.contains("DOUBLE") || n.contains("REAL") || n == "MONEY"
+            || n.contains("SERIAL") || n == "OID" || n == "YEAR" || n.starts_with("BINARY_")
+        {
+            ValueKind::Number
+        } else if n.starts_with("BOOL") || n == "BIT" {
+            ValueKind::Bool
+        } else if n.contains("TIME") || n.contains("DATE") || n == "INTERVAL" {
+            ValueKind::Temporal
+        } else if n.contains("JSON") {
+            ValueKind::Json
+        } else if n.contains("BLOB") || n == "BYTEA" || n.contains("BINARY") || n == "RAW" || n == "LONG RAW" {
+            ValueKind::Binary
+        } else if n == "UUID" {
+            ValueKind::Uuid
+        } else if n.contains("CHAR") || n.contains("TEXT") || n.contains("CLOB") || n == "NAME"
+            || n == "ENUM" || n == "SET" || n == "CITEXT"
+        {
+            ValueKind::Text
+        } else {
+            ValueKind::Other
+        }
+    }
+
+    pub fn right_aligned(self) -> bool {
+        matches!(self, ValueKind::Number)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Column {
+    pub name: String,
+    pub type_name: String,
+    pub kind: ValueKind,
+}
+
+impl Column {
+    pub fn new(name: impl Into<String>, type_name: impl Into<String>) -> Self {
+        let type_name = type_name.into();
+        Self { name: name.into(), kind: ValueKind::from_type_name(&type_name), type_name }
+    }
+}
+
+/// A tabular result. Cells are stored row-major in a single flat vector for cache
+/// locality; `None` is SQL NULL.
+#[derive(Debug, Default)]
+pub struct ResultSet {
+    pub columns: Vec<Column>,
+    pub cells: Vec<Option<Box<str>>>,
+    /// True when the row limit stopped the fetch before the server ran out of rows.
+    pub truncated: bool,
+}
+
+impl ResultSet {
+    pub fn row_count(&self) -> usize {
+        if self.columns.is_empty() { 0 } else { self.cells.len() / self.columns.len() }
+    }
+
+    pub fn cell(&self, row: usize, col: usize) -> Option<&str> {
+        self.cells.get(row * self.columns.len() + col).and_then(|c| c.as_deref())
+    }
+
+    pub fn row(&self, row: usize) -> &[Option<Box<str>>] {
+        let n = self.columns.len();
+        &self.cells[row * n..row * n + n]
+    }
+}
+
+#[derive(Debug)]
+pub enum Outcome {
+    Rows(ResultSet),
+    Affected(u64),
+    Error(String),
+}
+
+/// The result of one statement of a script.
+#[derive(Debug)]
+pub struct StatementResult {
+    pub sql: String,
+    pub outcome: Outcome,
+    /// Server round-trip time, including fetching the rows.
+    pub elapsed: Duration,
+}
+
+// ---------------------------------------------------------------------------
+// Schema model
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectKind {
+    Table,
+    View,
+    MaterializedView,
+}
+
+impl ObjectKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            ObjectKind::Table => "table",
+            ObjectKind::View => "view",
+            ObjectKind::MaterializedView => "materialized view",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DbObject {
+    pub schema: String,
+    pub name: String,
+    pub kind: ObjectKind,
+    /// Planner/statistics estimate, not an exact count.
+    pub row_estimate: Option<i64>,
+    pub size_bytes: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ColumnInfo {
+    pub name: String,
+    pub data_type: String,
+    pub nullable: bool,
+    pub primary_key: bool,
+    pub default: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ServerInfo {
+    pub version: String,
+    pub current_database: String,
+    pub current_user: String,
+    /// Backend process / session id on the server, shown for transparency and
+    /// used to cancel running statements.
+    pub session_id: String,
+}
+
+// ---------------------------------------------------------------------------
+// Activity log — every statement sent to a server, by the user or by Jnana.
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// Typed and run by the user.
+    User,
+    /// Issued by Jnana itself (schema browsing, session setup, cancel...).
+    Internal,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActivityEntry {
+    pub at: chrono::DateTime<chrono::Local>,
+    pub connection: String,
+    pub origin: Origin,
+    pub sql: String,
+    pub elapsed: Duration,
+    pub status: Result<String, String>,
+}
+
+#[derive(Clone, Default)]
+pub struct ActivityLog(Arc<Mutex<Vec<ActivityEntry>>>);
+
+impl ActivityLog {
+    const CAP: usize = 5_000;
+
+    pub fn push(&self, entry: ActivityEntry) {
+        let mut v = self.0.lock();
+        if v.len() >= Self::CAP {
+            v.drain(..Self::CAP / 10);
+        }
+        v.push(entry);
+    }
+
+    pub fn snapshot(&self) -> Vec<ActivityEntry> {
+        self.0.lock().clone()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.lock().len()
+    }
+
+    pub fn clear(&self) {
+        self.0.lock().clear()
+    }
+}
+
+/// Context passed to backends so they can log what they send.
+#[derive(Clone)]
+pub struct Tracer {
+    pub log: ActivityLog,
+    pub connection: String,
+}
+
+impl Tracer {
+    pub fn record(&self, origin: Origin, sql: &str, started: Instant, status: Result<String, String>) {
+        self.log.push(ActivityEntry {
+            at: chrono::Local::now(),
+            connection: self.connection.clone(),
+            origin,
+            sql: sql.trim().to_string(),
+            elapsed: started.elapsed(),
+            status,
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Backend dispatch
+// ---------------------------------------------------------------------------
+
+pub enum Backend {
+    Postgres(postgres::PgBackend),
+    MySql(mysql::MyBackend),
+    Oracle(oracle::OraBackend),
+}
+
+/// A live connection: a dedicated session for user statements plus whatever the
+/// engine needs for metadata and cancellation.
+pub struct Connection {
+    pub profile: ConnectionProfile,
+    pub info: ServerInfo,
+    pub tracer: Tracer,
+    backend: Backend,
+}
+
+impl Connection {
+    pub async fn open(profile: ConnectionProfile, log: ActivityLog) -> Result<Arc<Self>> {
+        let tracer = Tracer { log, connection: profile.display_name() };
+        let started = Instant::now();
+        let opened = match profile.engine {
+            Engine::Postgres => postgres::PgBackend::connect(&profile, &tracer).await.map(|(b, i)| (Backend::Postgres(b), i)),
+            Engine::MySql => mysql::MyBackend::connect(&profile, &tracer).await.map(|(b, i)| (Backend::MySql(b), i)),
+            Engine::Oracle => oracle::OraBackend::connect(&profile, &tracer).await.map(|(b, i)| (Backend::Oracle(b), i)),
+        };
+        let label = format!("-- connect {} {}", profile.engine.label(), profile.target());
+        match opened {
+            Ok((backend, info)) => {
+                tracer.record(Origin::Internal, &label, started, Ok(format!("connected · {}", info.version)));
+                Ok(Arc::new(Self { profile, info, tracer, backend }))
+            }
+            Err(e) => {
+                tracer.record(Origin::Internal, &label, started, Err(format!("{e:#}")));
+                Err(e)
+            }
+        }
+    }
+
+    pub fn engine(&self) -> Engine {
+        self.profile.engine
+    }
+
+    /// Runs a script statement by statement on the session connection. Stops at
+    /// the first error, like psql with ON_ERROR_STOP.
+    pub async fn run_script(&self, script: &str, row_limit: usize) -> Vec<StatementResult> {
+        let statements = sql::split_statements(script, self.engine());
+        let mut results = Vec::with_capacity(statements.len());
+        for stmt in statements {
+            let started = Instant::now();
+            let outcome = match &self.backend {
+                Backend::Postgres(b) => b.execute(&stmt, row_limit).await,
+                Backend::MySql(b) => b.execute(&stmt, row_limit).await,
+                Backend::Oracle(b) => b.execute(&stmt, row_limit).await,
+            };
+            let outcome = outcome.unwrap_or_else(|e| Outcome::Error(format!("{e:#}")));
+            let status = match &outcome {
+                Outcome::Rows(rs) => Ok(format!("{} row{}{}", rs.row_count(), if rs.row_count() == 1 { "" } else { "s" }, if rs.truncated { " (limit reached)" } else { "" })),
+                Outcome::Affected(n) => Ok(format!("{n} affected")),
+                Outcome::Error(e) => Err(e.clone()),
+            };
+            let failed = status.is_err();
+            self.tracer.record(Origin::User, &stmt, started, status);
+            results.push(StatementResult { sql: stmt, outcome, elapsed: started.elapsed() });
+            if failed {
+                break;
+            }
+        }
+        results
+    }
+
+    /// Asks the server to cancel whatever the session connection is running.
+    pub async fn cancel(&self) -> Result<()> {
+        match &self.backend {
+            Backend::Postgres(b) => b.cancel(&self.tracer).await,
+            Backend::MySql(b) => b.cancel(&self.tracer).await,
+            Backend::Oracle(b) => b.cancel(&self.tracer).await,
+        }
+    }
+
+    pub async fn list_objects(&self) -> Result<Vec<DbObject>> {
+        match &self.backend {
+            Backend::Postgres(b) => b.list_objects(&self.tracer).await,
+            Backend::MySql(b) => b.list_objects(&self.tracer).await,
+            Backend::Oracle(b) => b.list_objects(&self.tracer).await,
+        }
+    }
+
+    pub async fn list_columns(&self, schema: &str, table: &str) -> Result<Vec<ColumnInfo>> {
+        match &self.backend {
+            Backend::Postgres(b) => b.list_columns(schema, table, &self.tracer).await,
+            Backend::MySql(b) => b.list_columns(schema, table, &self.tracer).await,
+            Backend::Oracle(b) => b.list_columns(schema, table, &self.tracer).await,
+        }
+    }
+
+    pub async fn close(&self) {
+        match &self.backend {
+            Backend::Postgres(b) => b.close().await,
+            Backend::MySql(b) => b.close().await,
+            Backend::Oracle(b) => b.close().await,
+        }
+    }
+
+    /// A ready-to-run preview query for a table, in this engine's dialect.
+    pub fn preview_sql(&self, obj: &DbObject, limit: usize) -> String {
+        let q = |s: &str| sql::quote_ident(s, self.engine());
+        let name = format!("{}.{}", q(&obj.schema), q(&obj.name));
+        match self.engine() {
+            Engine::Oracle => format!("SELECT *\nFROM {name}\nFETCH FIRST {limit} ROWS ONLY"),
+            _ => format!("SELECT *\nFROM {name}\nLIMIT {limit}"),
+        }
+    }
+}
+
+/// Shared helper: classify a statement so a zero-row text-protocol result can be
+/// told apart from a DML acknowledgement.
+pub(crate) fn returns_rows(stmt: &str) -> bool {
+    let kw = sql::first_keyword(stmt);
+    matches!(
+        kw.as_str(),
+        "SELECT" | "WITH" | "SHOW" | "VALUES" | "TABLE" | "EXPLAIN" | "DESCRIBE" | "DESC" | "PRAGMA"
+    ) || stmt.to_ascii_uppercase().contains(" RETURNING ")
+}

@@ -1,0 +1,280 @@
+//! Oracle via `oracle-rs`, a pure-Rust implementation of the TNS wire protocol —
+//! no Instant Client needed.
+
+use std::time::Instant;
+
+use anyhow::{Context as _, Result, anyhow};
+use oracle_rs::{Config, Connection, LobValue, OracleType, Value};
+
+use super::{
+    Column, ColumnInfo, ConnectionProfile, DbObject, Engine, ObjectKind, Origin, Outcome, ResultSet,
+    ServerInfo, Tracer, sql::quote_literal,
+};
+
+pub struct OraBackend {
+    session: Connection,
+    /// Second session for schema browsing and cancel requests.
+    meta: Connection,
+    sid_serial: String,
+}
+
+const FETCH_BATCH: u32 = 500;
+
+fn type_name(t: OracleType, precision: i16, scale: i16) -> String {
+    match t {
+        OracleType::Varchar => "VARCHAR2".into(),
+        OracleType::Number if precision > 0 => format!("NUMBER({precision},{scale})"),
+        OracleType::Number => "NUMBER".into(),
+        OracleType::BinaryInteger => "BINARY_INTEGER".into(),
+        OracleType::Long => "LONG".into(),
+        OracleType::Rowid | OracleType::Urowid => "ROWID".into(),
+        OracleType::Date => "DATE".into(),
+        OracleType::Raw => "RAW".into(),
+        OracleType::LongRaw => "LONG RAW".into(),
+        OracleType::Char => "CHAR".into(),
+        OracleType::BinaryFloat => "BINARY_FLOAT".into(),
+        OracleType::BinaryDouble => "BINARY_DOUBLE".into(),
+        OracleType::Cursor => "REF CURSOR".into(),
+        OracleType::Object => "OBJECT".into(),
+        OracleType::Clob => "CLOB".into(),
+        OracleType::Blob => "BLOB".into(),
+        OracleType::Bfile => "BFILE".into(),
+        OracleType::Json => "JSON".into(),
+        OracleType::Vector => "VECTOR".into(),
+        OracleType::Timestamp => "TIMESTAMP".into(),
+        OracleType::TimestampTz => "TIMESTAMP WITH TIME ZONE".into(),
+        OracleType::TimestampLtz => "TIMESTAMP WITH LOCAL TIME ZONE".into(),
+        OracleType::IntervalYm => "INTERVAL YEAR TO MONTH".into(),
+        OracleType::IntervalDs => "INTERVAL DAY TO SECOND".into(),
+        OracleType::Boolean => "BOOLEAN".into(),
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len().min(512) * 2 + 3);
+    for b in bytes.iter().take(512) {
+        s.push_str(&format!("{b:02X}"));
+    }
+    if bytes.len() > 512 {
+        s.push('…');
+    }
+    s
+}
+
+impl OraBackend {
+    async fn open(p: &ConnectionProfile) -> Result<Connection> {
+        let mut cfg = Config::new(&p.host, p.port, &p.database, &p.user, &p.password);
+        if p.tls {
+            cfg = cfg.with_tls().map_err(|e| anyhow!("{e}"))?;
+        }
+        Connection::connect_with_config(cfg).await.map_err(|e| anyhow!("{e}"))
+    }
+
+    pub async fn connect(p: &ConnectionProfile, tracer: &Tracer) -> Result<(Self, ServerInfo)> {
+        let session = Self::open(p).await?;
+        let meta = Self::open(p).await.context("opening metadata session")?;
+        let sql = "SELECT SYS_CONTEXT('USERENV', 'CON_NAME'), USER, SYS_CONTEXT('USERENV', 'SID'),
+       (SELECT serial# FROM v$session WHERE sid = SYS_CONTEXT('USERENV', 'SID'))
+FROM dual";
+        let started = Instant::now();
+        // v$session may not be visible to unprivileged users; fall back gracefully.
+        let (db, user, sid, serial) = match session.query(sql, &[]).await {
+            Ok(r) => {
+                tracer.record(Origin::Internal, sql, started, Ok("1 row".into()));
+                let row = r.rows.first();
+                let g = |i| row.and_then(|r| r.get(i)).filter(|v| !v.is_null()).map(|v| v.to_string()).unwrap_or_default();
+                (g(0), g(1), g(2), g(3))
+            }
+            Err(e) => {
+                tracer.record(Origin::Internal, sql, started, Err(e.to_string()));
+                let fallback = "SELECT SYS_CONTEXT('USERENV', 'CON_NAME'), USER, SYS_CONTEXT('USERENV', 'SID') FROM dual";
+                let started = Instant::now();
+                let r = session.query(fallback, &[]).await.map_err(|e| anyhow!("{e}"))?;
+                tracer.record(Origin::Internal, fallback, started, Ok("1 row".into()));
+                let row = r.rows.first();
+                let g = |i| row.and_then(|r| r.get(i)).map(|v| v.to_string()).unwrap_or_default();
+                (g(0), g(1), g(2), String::new())
+            }
+        };
+        let server = session.server_info().await;
+        let version = if server.version.is_empty() { "Oracle".to_string() } else { format!("Oracle {}", server.version) };
+        let sid_serial = if serial.is_empty() { String::new() } else { format!("{sid},{serial}") };
+        let info = ServerInfo {
+            version,
+            current_database: db,
+            current_user: user,
+            session_id: if sid_serial.is_empty() { sid } else { sid_serial.clone() },
+        };
+        Ok((Self { session, meta, sid_serial }, info))
+    }
+
+    async fn render(&self, v: &Value, t: OracleType) -> Option<Box<str>> {
+        Some(match v {
+            Value::Null | Value::Lob(LobValue::Null) => return None,
+            Value::String(s) => s.as_str().into(),
+            Value::Bytes(b) => hex(b).into(),
+            Value::Lob(LobValue::Inline(b)) => {
+                if t == OracleType::Blob { hex(b).into() } else { String::from_utf8_lossy(b).into() }
+            }
+            Value::Lob(LobValue::Locator(loc)) if t == OracleType::Clob && loc.size() <= 256 * 1024 => {
+                match self.session.read_clob(loc).await {
+                    Ok(s) => s.into(),
+                    Err(_) => v.to_string().into(),
+                }
+            }
+            other => other.to_string().into(),
+        })
+    }
+
+    pub async fn execute(&self, stmt: &str, limit: usize) -> Result<Outcome> {
+        let mut result = match self.session.execute(stmt, &[]).await {
+            Ok(r) => r,
+            Err(e) => return Ok(Outcome::Error(e.to_string())),
+        };
+        if result.columns.is_empty() {
+            return Ok(Outcome::Affected(result.rows_affected));
+        }
+        let columns: Vec<Column> = result
+            .columns
+            .iter()
+            .map(|c| Column::new(c.name.clone(), type_name(c.oracle_type, c.precision, c.scale)))
+            .collect();
+        let types: Vec<OracleType> = result.columns.iter().map(|c| c.oracle_type).collect();
+        let mut set = ResultSet { columns, ..Default::default() };
+        loop {
+            for row in &result.rows {
+                if set.row_count() >= limit {
+                    set.truncated = true;
+                    break;
+                }
+                for (i, t) in types.iter().enumerate() {
+                    let cell = match row.get(i) {
+                        Some(v) => self.render(v, *t).await,
+                        None => None,
+                    };
+                    set.cells.push(cell);
+                }
+            }
+            if set.truncated || !result.has_more_rows || result.cursor_id == 0 {
+                break;
+            }
+            let cols = result.columns.clone();
+            match self.session.fetch_more(result.cursor_id, &cols, FETCH_BATCH).await {
+                Ok(mut next) => {
+                    next.columns = cols;
+                    result = next;
+                }
+                Err(e) => return Ok(Outcome::Error(format!("{e} (after {} rows)", set.row_count()))),
+            }
+        }
+        Ok(Outcome::Rows(set))
+    }
+
+    pub async fn cancel(&self, tracer: &Tracer) -> Result<()> {
+        if self.sid_serial.is_empty() {
+            return Err(anyhow!("cancel needs SELECT on v$session to identify this session"));
+        }
+        // Oracle 18c+; requires ALTER SYSTEM privilege.
+        let sql = format!("ALTER SYSTEM CANCEL SQL '{}'", self.sid_serial);
+        let started = Instant::now();
+        let r = self.meta.execute(&sql, &[]).await;
+        tracer.record(Origin::Internal, &sql, started, r.as_ref().map(|_| "cancel requested".into()).map_err(|e| e.to_string()));
+        r.map(|_| ()).map_err(|e| anyhow!("{e}"))
+    }
+
+    async fn meta_query(&self, sql: &str, tracer: &Tracer) -> Result<Vec<Vec<Option<String>>>> {
+        let started = Instant::now();
+        let mut out = Vec::new();
+        let mut result = match self.meta.query(sql, &[]).await {
+            Ok(r) => r,
+            Err(e) => {
+                tracer.record(Origin::Internal, sql, started, Err(e.to_string()));
+                return Err(anyhow!("{e}")).context("loading schema");
+            }
+        };
+        loop {
+            for row in &result.rows {
+                out.push(
+                    (0..result.columns.len())
+                        .map(|i| row.get(i).filter(|v| !v.is_null()).map(|v| v.to_string()))
+                        .collect(),
+                );
+            }
+            if !result.has_more_rows || result.cursor_id == 0 || out.len() > 100_000 {
+                break;
+            }
+            let cols = result.columns.clone();
+            result = self.meta.fetch_more(result.cursor_id, &cols, FETCH_BATCH).await.map_err(|e| anyhow!("{e}"))?;
+            result.columns = cols;
+        }
+        tracer.record(Origin::Internal, sql, started, Ok(format!("{} rows", out.len())));
+        Ok(out)
+    }
+
+    pub async fn list_objects(&self, tracer: &Tracer) -> Result<Vec<DbObject>> {
+        // Only schemas not maintained by Oracle itself (12c+), so SYS & co stay out of the way.
+        let sql = "SELECT t.owner, t.table_name, 'TABLE', t.num_rows, NULL
+FROM all_tables t JOIN all_users u ON u.username = t.owner
+WHERE u.oracle_maintained = 'N' AND t.nested = 'NO' AND t.secondary = 'N'
+UNION ALL
+SELECT v.owner, v.view_name, 'VIEW', NULL, NULL
+FROM all_views v JOIN all_users u ON u.username = v.owner
+WHERE u.oracle_maintained = 'N'
+UNION ALL
+SELECT m.owner, m.mview_name, 'MVIEW', NULL, NULL
+FROM all_mviews m JOIN all_users u ON u.username = m.owner
+WHERE u.oracle_maintained = 'N'
+ORDER BY 1, 2";
+        let rows = self.meta_query(sql, tracer).await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| DbObject {
+                schema: r[0].clone().unwrap_or_default(),
+                name: r[1].clone().unwrap_or_default(),
+                kind: match r[2].as_deref() {
+                    Some("VIEW") => ObjectKind::View,
+                    Some("MVIEW") => ObjectKind::MaterializedView,
+                    _ => ObjectKind::Table,
+                },
+                row_estimate: r[3].as_deref().and_then(|s| s.parse().ok()),
+                size_bytes: None,
+            })
+            .collect())
+    }
+
+    pub async fn list_columns(&self, schema: &str, table: &str, tracer: &Tracer) -> Result<Vec<ColumnInfo>> {
+        let (s, t) = (quote_literal(schema, Engine::Oracle), quote_literal(table, Engine::Oracle));
+        let sql = format!(
+            "SELECT c.column_name,
+       c.data_type || CASE
+         WHEN c.data_type IN ('VARCHAR2', 'NVARCHAR2', 'CHAR', 'NCHAR', 'RAW') THEN '(' || c.char_length || ')'
+         WHEN c.data_type = 'NUMBER' AND c.data_precision IS NOT NULL THEN '(' || c.data_precision || ',' || c.data_scale || ')'
+       END,
+       c.nullable,
+       (SELECT 'Y' FROM all_constraints k JOIN all_cons_columns kc
+          ON kc.owner = k.owner AND kc.constraint_name = k.constraint_name
+        WHERE k.owner = c.owner AND k.table_name = c.table_name AND k.constraint_type = 'P'
+          AND kc.column_name = c.column_name AND ROWNUM = 1),
+       c.data_default
+FROM all_tab_columns c
+WHERE c.owner = {s} AND c.table_name = {t}
+ORDER BY c.column_id"
+        );
+        let rows = self.meta_query(&sql, tracer).await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| ColumnInfo {
+                name: r[0].clone().unwrap_or_default(),
+                data_type: r[1].clone().unwrap_or_default(),
+                nullable: r[2].as_deref() == Some("Y"),
+                primary_key: r[3].as_deref() == Some("Y"),
+                default: r[4].clone().map(|d| d.trim().to_string()),
+            })
+            .collect())
+    }
+
+    pub async fn close(&self) {
+        let _ = self.session.close().await;
+        let _ = self.meta.close().await;
+    }
+}
