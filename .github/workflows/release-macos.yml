@@ -1,12 +1,29 @@
 name: Release (macOS)
 
-# Builds Jnana for Apple Silicon and Intel Macs and publishes the .app bundles
-# as a GitHub (pre-)release. Triggered by pushing a version tag such as
-# v0.1.0-alpha.1, or manually (manual runs only upload workflow artifacts).
+# Builds Jnana for Apple Silicon and Intel Macs and attaches the .app bundles
+# to a GitHub release. Three ways to start it:
+#  1. Publish a release in the GitHub UI (Releases → Draft a new release,
+#     tag e.g. v0.1.0-alpha.1, tick "Set as a pre-release") — the builds are
+#     attached to that release.
+#  2. Push a version tag (v*).
+#  3. Run the workflow manually (Actions → Release (macOS) → Run workflow),
+#     optionally with "publish" to create the tag and pre-release from the
+#     chosen branch.
 on:
+  release:
+    types: [published]
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version without the leading v (e.g. 0.1.0-alpha.1)"
+        required: true
+        default: "0.1.0-alpha.1"
+      publish:
+        description: "Create the tag and pre-release"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -22,6 +39,8 @@ jobs:
           - runner: macos-13        # Intel
             target: x86_64-apple-darwin
     runs-on: ${{ matrix.runner }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -36,8 +55,16 @@ jobs:
 
       - name: Version
         id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF#refs/tags/v}"; else v="0.0.0-dev.${GITHUB_SHA::7}"; fi
+          case "$EVENT" in
+            release) v="${RELEASE_TAG#v}" ;;
+            push) v="${GITHUB_REF#refs/tags/v}" ;;
+            *) v="${INPUT_VERSION:-0.0.0-dev.${GITHUB_SHA::7}}" ;;
+          esac
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
       - name: Build
@@ -53,7 +80,7 @@ jobs:
 
   release:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name != 'workflow_dispatch' || inputs.publish
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -63,9 +90,13 @@ jobs:
 
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ needs.build.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: Jnana ${{ needs.build.outputs.version }}
           files: dist/*
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ contains(needs.build.outputs.version, '-') }}
           generate_release_notes: true
+          append_body: true
           body: |
             **Alpha build — expect rough edges.** Jnana is a lightweight, GPU-accelerated SQL client for PostgreSQL, MySQL/MariaDB and Oracle.
 
@@ -78,4 +109,4 @@ jobs:
             ### Known limitations
             - Oracle cancel needs the `ALTER SYSTEM` privilege; without it a running Oracle statement completes before you regain control.
             - Saved connection passwords are stored in a local file readable only by your user (`~/Library/Application Support/jnana/`), not in the Keychain yet.
-            - SQL autocomplete and streaming results in the grid are still in progress.
+            - Cosmetic issues tracked for alpha.2: Preferences navigation alignment, connection-name placeholder.
