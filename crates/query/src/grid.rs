@@ -11,11 +11,11 @@ use std::sync::Arc;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::{
-    FontWeight,
+    FontWeight, InteractiveElement as _, StatefulInteractiveElement as _,
     App, Context, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, Window, div,
     font, prelude::FluentBuilder as _, px, rems,
 };
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use jnana_db::{ResultSet, ValueKind};
 
 use crate::export::ExportRows;
@@ -97,6 +97,17 @@ impl ResultsGrid {
     /// of a streamed result). Call `refresh` on the table to apply them.
     pub fn fit_to_sample(&mut self, window: &mut Window, cx: &App) {
         self.size_columns(window, cx);
+    }
+
+    /// Header click: ascending, then descending, then the server's order.
+    pub fn cycle_sort(&mut self, c: usize) {
+        let next = match self.sort {
+            Some((s, ColumnSort::Ascending)) if s == c => ColumnSort::Descending,
+            Some((s, ColumnSort::Descending)) if s == c => ColumnSort::Default,
+            _ => ColumnSort::Ascending,
+        };
+        self.sort = (next != ColumnSort::Default).then_some((c, next));
+        self.apply_sort(c, next);
     }
 
     /// The value at a view row and a data column (not counting the row-number column).
@@ -230,13 +241,11 @@ impl TableDelegate for ResultsGrid {
                 .selectable(false);
         };
         let col = &self.columns[c];
-        let sort = match self.sort {
-            Some((s, sort)) if s == c => sort,
-            _ => ColumnSort::Default,
-        };
+        // No `.sort(..)`: the table would draw its sort control on every
+        // column. The header draws its own (see `render_th`), shown on the
+        // sorted column and on hover.
         Column::new(SharedString::from(format!("c{c}")), SharedString::from(col.name.clone()))
             .width(self.widths[c])
-            .sort(sort)
             .movable(false)
             .when(col.kind.right_aligned(), |c| c.text_right())
     }
@@ -266,11 +275,39 @@ impl TableDelegate for ResultsGrid {
                 .into_any_element();
         };
         let col = &self.columns[c];
+        let sorted = match self.sort {
+            Some((s, sort)) if s == c => Some(sort),
+            _ => None,
+        };
+        let group = SharedString::from(format!("th-{c}"));
+        let (icon, label) = match sorted {
+            Some(ColumnSort::Ascending) => (IconName::SortAscending, format!("{}, sorted ascending", col.name)),
+            Some(ColumnSort::Descending) => (IconName::SortDescending, format!("{}, sorted descending", col.name)),
+            _ => (IconName::ChevronsUpDown, format!("Sort by {}", col.name)),
+        };
+        let sort_icon = div()
+            .flex_none()
+            .text_color(theme.muted_foreground)
+            .when(sorted.is_none(), |this| this.opacity(0.).group_hover(group.clone(), |s| s.opacity(0.6)))
+            .child(Icon::new(icon).xsmall());
+        let name = h_flex()
+            .gap_1()
+            .min_w_0()
+            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).truncate().child(SharedString::from(col.name.clone())))
+            .child(sort_icon);
         v_flex()
+            .id(("sort-header", c))
+            .group(group)
+            .role(gpui_kit::Role::Button)
+            .aria_label(label)
             .w_full()
             .min_w_0()
             .when(col.kind.right_aligned(), |this| this.items_end())
-            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).truncate().child(SharedString::from(col.name.clone())))
+            .on_click(cx.listener(move |table, _, _, cx| {
+                table.delegate_mut().cycle_sort(c);
+                cx.notify();
+            }))
+            .child(name)
             .child(
                 div()
                     .text_xs()
@@ -366,6 +403,19 @@ mod tests {
         assert_eq!((0..3).map(|r| g.value(r, 0)).collect::<Vec<_>>(), [None, Some("10"), Some("9")]);
         g.apply_sort(0, ColumnSort::Default);
         assert_eq!((0..3).map(|r| g.value(r, 0)).collect::<Vec<_>>(), [Some("10"), Some("9"), None]);
+    }
+
+    #[test]
+    fn header_clicks_cycle_the_sort() {
+        let mut g = grid(&[[Some("2"), None], [Some("10"), None], [Some("1"), None]]);
+        let col = |g: &ResultsGrid| (0..3).map(|r| g.value(r, 0)).collect::<Vec<_>>();
+        g.cycle_sort(0);
+        assert_eq!(col(&g), [Some("1"), Some("2"), Some("10")]);
+        g.cycle_sort(0);
+        assert_eq!(col(&g), [Some("10"), Some("2"), Some("1")]);
+        g.cycle_sort(0);
+        assert_eq!(col(&g), [Some("2"), Some("10"), Some("1")]);
+        assert!(g.sort.is_none());
     }
 
     #[test]
