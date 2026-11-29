@@ -52,7 +52,7 @@ while true; do
   #   live  -> jnana-db live integration tests against the local servers
   extra=""
   if echo "$owners" | grep -qw tests; then
-    timeout --kill-after=10 ${TEST_TIMEOUT:-600} cargo test --workspace --lib --no-fail-fast --message-format=short > "$B/tests.log" 2>&1
+    timeout --kill-after=10 ${TEST_TIMEOUT:-600} cargo test --workspace --lib --bins --no-fail-fast --message-format=short > "$B/tests.log" 2>&1
     extra="$extra tests=$([ $? -eq 0 ] && echo ok || echo fail)"
   fi
   if echo "$owners" | grep -qw live; then
