@@ -29,8 +29,20 @@ enum TestState {
     Failed(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EntryMode {
+    Host,
+    Url,
+}
+
 struct ConnectionForm {
     id: Uuid,
+    mode: EntryMode,
+    url: Entity<InputState>,
+    /// The parser's message for the current URL, shown verbatim under it.
+    url_error: Option<String>,
+    /// Whether the current URL carries its own password.
+    url_has_password: bool,
     is_new: bool,
     engine: Engine,
     name: Entity<InputState>,
@@ -92,7 +104,12 @@ impl ConnectionForm {
         let user = input(profile.user.clone(), "", window, cx);
         let saved_password = (!is_new && !profile.password.is_empty()).then(|| profile.password.clone());
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
-        let mut subscriptions = Vec::new();
+        let url = cx.new(|cx| InputState::new(window, cx).placeholder(crate::url::example(profile.engine)));
+        let mut subscriptions = vec![cx.subscribe_in(&url, window, |this, _, event, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.save_and_connect(window, cx),
+            InputEvent::Change => this.on_url_changed(cx),
+            _ => {}
+        })];
         for field in [&name, &host, &port, &database, &user, &password] {
             subscriptions.push(cx.subscribe_in(field, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.save_and_connect(window, cx),
@@ -107,6 +124,10 @@ impl ConnectionForm {
         }
         Self {
             id: profile.id,
+            mode: EntryMode::Host,
+            url,
+            url_error: None,
+            url_has_password: false,
             is_new,
             engine: profile.engine,
             name,
@@ -144,11 +165,122 @@ impl ConnectionForm {
         swap(&self.database, old.default_database().into(), engine.default_database().into(), window, cx);
         swap(&self.user, old.default_user().into(), engine.default_user().into(), window, cx);
         self.engine = engine;
+        self.url.update(cx, |s, cx| s.set_placeholder(crate::url::example(engine), window, cx));
         self.test = TestState::Idle;
         cx.notify();
     }
 
+    /// Re-parses the URL: the engine follows its scheme, errors show inline.
+    fn on_url_changed(&mut self, cx: &mut Context<Self>) {
+        let text = Self::value(&self.url, cx);
+        if text.is_empty() {
+            self.url_error = None;
+            self.url_has_password = false;
+        } else {
+            match crate::url::from_url(&text) {
+                Ok(parsed) => {
+                    self.url_error = None;
+                    self.url_has_password = !parsed.password.is_empty();
+                    self.engine = parsed.engine;
+                }
+                Err(e) => self.url_error = Some(e),
+            }
+        }
+        self.test = TestState::Idle;
+        cx.notify();
+    }
+
+    fn set_mode(&mut self, mode: EntryMode, window: &mut Window, cx: &mut Context<Self>) {
+        if mode == self.mode {
+            return;
+        }
+        match mode {
+            EntryMode::Url => {
+                // The URL never carries the password: it stays in its own field.
+                let Some(profile) = self.host_profile(cx) else {
+                    cx.notify();
+                    return;
+                };
+                let url = crate::url::to_url(&profile, false);
+                self.url.update(cx, |s, cx| s.set_value(url, window, cx));
+                self.url_error = None;
+                self.url_has_password = false;
+            }
+            EntryMode::Host => {
+                let text = Self::value(&self.url, cx);
+                if !text.is_empty() {
+                    match crate::url::from_url(&text) {
+                        Ok(parsed) => self.fill_from(&parsed, window, cx),
+                        Err(e) => {
+                            self.url_error = Some(e);
+                            cx.notify();
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        self.mode = mode;
+        self.validation = None;
+        cx.notify();
+    }
+
+    fn fill_from(&mut self, parsed: &ConnectionProfile, window: &mut Window, cx: &mut Context<Self>) {
+        self.engine = parsed.engine;
+        let set = |state: &Entity<InputState>, value: String, window: &mut Window, cx: &mut Context<Self>| {
+            state.update(cx, |s, cx| s.set_value(value, window, cx));
+        };
+        set(&self.host, parsed.host.clone(), window, cx);
+        set(&self.port, parsed.port.to_string(), window, cx);
+        set(&self.database, parsed.database.clone(), window, cx);
+        set(&self.user, parsed.user.clone(), window, cx);
+        if !parsed.password.is_empty() {
+            self.saved_password = None;
+            set(&self.password, parsed.password.clone(), window, cx);
+        }
+        if parsed.tls {
+            self.tls = true;
+        }
+    }
+
+    fn password_value(&self, cx: &App) -> String {
+        match &self.saved_password {
+            Some(saved) => saved.clone(),
+            None => self.password.read(cx).value().to_string(),
+        }
+    }
+
     fn profile(&mut self, cx: &App) -> Option<ConnectionProfile> {
+        match self.mode {
+            EntryMode::Host => self.host_profile(cx),
+            EntryMode::Url => self.url_profile(cx),
+        }
+    }
+
+    fn url_profile(&mut self, cx: &App) -> Option<ConnectionProfile> {
+        let text = Self::value(&self.url, cx);
+        if text.is_empty() {
+            self.validation = Some("Enter a connection URL.".into());
+            return None;
+        }
+        let mut parsed = match crate::url::from_url(&text) {
+            Ok(p) => p,
+            Err(e) => {
+                self.url_error = Some(e);
+                return None;
+            }
+        };
+        self.validation = None;
+        parsed.id = self.id;
+        parsed.name = Self::value(&self.name, cx);
+        parsed.tls = parsed.tls || self.tls;
+        if parsed.password.is_empty() {
+            parsed.password = self.password_value(cx);
+        }
+        Some(parsed)
+    }
+
+    fn host_profile(&mut self, cx: &App) -> Option<ConnectionProfile> {
         let port = Self::value(&self.port, cx);
         let Ok(port) = port.parse::<u16>() else {
             self.validation = Some("Port must be a number from 1 to 65535.".into());
@@ -168,10 +300,7 @@ impl ConnectionForm {
             port,
             database: Self::value(&self.database, cx),
             user: Self::value(&self.user, cx),
-            password: match &self.saved_password {
-                Some(saved) => saved.clone(),
-                None => self.password.read(cx).value().to_string(),
-            },
+            password: self.password_value(cx),
             tls: self.tls,
         })
     }
@@ -272,6 +401,85 @@ impl ConnectionForm {
     }
 }
 
+impl ConnectionForm {
+    fn render_fields(&self, storage_note: Option<&'static str>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let mode_ix = if self.mode == EntryMode::Host { 0 } else { 1 };
+        let note = |text: &'static str| {
+            Field::new()
+                .col_span(4)
+                .label_indent(false)
+                .child(div().text_xs().text_color(theme.muted_foreground).child(text))
+        };
+        let mut form = Form::new()
+            .columns(4)
+            .child(Field::new().label("Name").col_span(4).child(Input::new(&self.name)))
+            .child(
+                Field::new().col_span(4).label_indent(false).child(
+                    TabBar::new("entry-mode")
+                        .segmented()
+                        .selected_index(mode_ix)
+                        .on_click(cx.listener(|this, ix: &usize, window, cx| {
+                            let mode = if *ix == 0 { EntryMode::Host } else { EntryMode::Url };
+                            this.set_mode(mode, window, cx);
+                        }))
+                        .child(Tab::new().label("Host"))
+                        .child(Tab::new().label("URL")),
+                ),
+            );
+        match self.mode {
+            EntryMode::Host => {
+                form = form
+                    .child(Field::new().label("Host").col_span(3).child(Input::new(&self.host)))
+                    .child(Field::new().label("Port").col_span(1).child(Input::new(&self.port)))
+                    .child(
+                        Field::new()
+                            .label(self.engine.database_label())
+                            .col_span(4)
+                            .child(Input::new(&self.database)),
+                    )
+                    .child(Field::new().label("User").col_span(2).child(Input::new(&self.user)))
+                    .child(Field::new().label("Password").col_span(2).child(self.render_password(cx)))
+                    .children(storage_note.map(note));
+            }
+            EntryMode::Url => {
+                form = form.child(
+                    Field::new().label("URL").col_span(4).child(
+                        Input::new(&self.url).font_family(theme.mono_font_family.clone()),
+                    ),
+                );
+                if let Some(error) = self.url_error.clone() {
+                    form = form.child(
+                        Field::new()
+                            .col_span(4)
+                            .label_indent(false)
+                            .child(div().text_xs().text_color(theme.danger).child(error)),
+                    );
+                }
+                if self.url_has_password {
+                    form = form.child(note("This URL includes a password; it is saved like any other password."));
+                } else {
+                    form = form
+                        .child(Field::new().label("Password").col_span(4).child(self.render_password(cx)))
+                        .child(note("Password is kept separately"))
+                        .children(storage_note.map(note));
+                }
+            }
+        }
+        form.child(
+            Field::new().col_span(4).label_indent(false).child(
+                Checkbox::new("tls")
+                    .label("Require TLS")
+                    .checked(self.tls)
+                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                        this.tls = *checked;
+                        cx.notify();
+                    })),
+            ),
+        )
+    }
+}
+
 impl Render for ConnectionForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let engine_ix = Engine::ALL.iter().position(|e| *e == self.engine).unwrap_or(0);
@@ -296,43 +504,7 @@ impl Render for ConnectionForm {
                         .children(Engine::ALL.iter().map(|e| Tab::new().label(e.label()))),
                 ),
             )
-            .child(
-                Form::new()
-                    .columns(4)
-                    .child(Field::new().label("Name").col_span(4).child(Input::new(&self.name)))
-                    .child(Field::new().label("Host").col_span(3).child(Input::new(&self.host)))
-                    .child(Field::new().label("Port").col_span(1).child(Input::new(&self.port)))
-                    .child(
-                        Field::new()
-                            .label(self.engine.database_label())
-                            .col_span(4)
-                            .child(Input::new(&self.database)),
-                    )
-                    .child(Field::new().label("User").col_span(2).child(Input::new(&self.user)))
-                    .child(
-                        Field::new()
-                            .label("Password")
-                            .col_span(2)
-                            .child(self.render_password(cx)),
-                    )
-                    .children(storage_note.map(|note| {
-                        Field::new()
-                            .col_span(4)
-                            .label_indent(false)
-                            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(note))
-                    }))
-                    .child(
-                        Field::new().col_span(4).label_indent(false).child(
-                            Checkbox::new("tls")
-                                .label("Require TLS")
-                                .checked(self.tls)
-                                .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                                    this.tls = *checked;
-                                    cx.notify();
-                                })),
-                        ),
-                    ),
-            )
+            .child(self.render_fields(storage_note, cx))
             .when_some(self.validation.clone(), |this, message| {
                 this.child(div().text_sm().text_color(cx.theme().danger).child(message))
             })

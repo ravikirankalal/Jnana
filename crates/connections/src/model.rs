@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString, Task};
-use jnana_db::{ActivityLog, Connection, ConnectionProfile, Engine, SchemaSnapshot, Store};
+use jnana_db::{ActivityLog, Connection, ConnectionProfile, History, SchemaSnapshot, Store};
 use jnana_ui::{AppPrefs, on_tokio};
 use uuid::Uuid;
 
@@ -54,6 +54,7 @@ pub struct Connections {
     active: Option<Uuid>,
     log: ActivityLog,
     store: Option<Store>,
+    history: Option<Arc<History>>,
     store_error: Option<SharedString>,
     tasks: HashMap<Uuid, Task<()>>,
 }
@@ -73,7 +74,9 @@ pub fn init(cx: &mut App) {
         Some(Err(e)) => (Vec::new(), Some(format!("Couldn’t read saved connections: {e:#}").into())),
         None => (Vec::new(), None),
     };
+    let history = store.as_ref().and_then(|s| s.open_history().ok());
     let entity = cx.new(|_| Connections {
+        history,
         active: profiles.first().map(|p| p.id),
         profiles,
         sessions: HashMap::new(),
@@ -105,31 +108,7 @@ pub fn init(cx: &mut App) {
 }
 
 fn parse_dev_url(url: &str) -> Option<ConnectionProfile> {
-    let (scheme, rest) = url.split_once("://")?;
-    let engine = match scheme {
-        "postgres" | "postgresql" | "pg" => Engine::Postgres,
-        "mysql" | "mariadb" => Engine::MySql,
-        "oracle" => Engine::Oracle,
-        _ => return None,
-    };
-    let mut p = ConnectionProfile::new(engine);
-    let (auth, hostpart) = rest.rsplit_once('@').unwrap_or(("", rest));
-    if !auth.is_empty() {
-        let (user, pass) = auth.split_once(':').unwrap_or((auth, ""));
-        p.user = user.into();
-        p.password = pass.into();
-    }
-    let (hostport, db) = hostpart.split_once('/').unwrap_or((hostpart, ""));
-    let (host, port) = hostport.split_once(':').unwrap_or((hostport, ""));
-    if !host.is_empty() {
-        p.host = host.into();
-    }
-    if let Ok(port) = port.parse() {
-        p.port = port;
-    }
-    if !db.is_empty() {
-        p.database = db.into();
-    }
+    let mut p = crate::url::from_url(url).ok()?;
     p.name = if p.database.is_empty() { p.host.clone() } else { p.database.clone() };
     Some(p)
 }
@@ -197,6 +176,11 @@ impl Connections {
         self.store.as_ref().map(|s| s.password_storage())
     }
 
+    /// The query history shared by every connection, when the store is available.
+    pub fn history(&self) -> Option<Arc<History>> {
+        self.history.clone()
+    }
+
     pub fn store_error(&self) -> Option<&SharedString> {
         self.store_error.as_ref()
     }
@@ -256,8 +240,15 @@ impl Connections {
         }
         self.sessions.insert(id, Session::Connecting);
         let log = self.log.clone();
+        let history = self.history.clone();
         let task = cx.spawn(async move |this, cx| {
-            let opened = on_tokio(cx, async move { Connection::open(profile, log).await }).await;
+            let opened = on_tokio(cx, async move {
+                let conn = Connection::open(profile, log).await?;
+                // Every statement the user runs on this session is recorded.
+                conn.set_history(history);
+                anyhow::Ok(conn)
+            })
+            .await;
             _ = this.update(cx, |this, cx| {
                 let status = match opened {
                     Ok(conn) => Session::Connected(conn),

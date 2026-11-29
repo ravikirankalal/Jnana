@@ -15,7 +15,7 @@ oracle-rs = { path = "vendor/oracle-rs" }
 tokio.workspace = true
 anyhow.workspace = true
 serde.workspace = true
-chrono.workspace = true
+chrono = { workspace = true, features = ["serde"] }
 uuid.workspace = true
 futures.workspace = true
 parking_lot.workspace = true

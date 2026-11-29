@@ -4,6 +4,7 @@
 mod dialog;
 mod model;
 mod status;
+mod url;
 
 pub use dialog::open_connection_dialog;
 pub use jnana_db::SchemaSnapshot;

@@ -27,6 +27,7 @@ actions!(
         CloseWindow,
         CopyCell,
         CopyRow,
+        ShowHistory,
     ]
 );
 
@@ -57,6 +58,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-b", Box::new(ToggleSidebar), None, cx),
         key_binding("secondary-j", Box::new(ToggleActivity), None, cx),
         key_binding("secondary-q", Box::new(Quit), None, cx),
+        key_binding("secondary-y", Box::new(ShowHistory), None, cx),
         key_binding("secondary-shift-w", Box::new(CloseWindow), None, cx),
         key_binding("secondary-enter", Box::new(RunStatement), Some(QUERY_CONTEXT), cx),
         key_binding("secondary-shift-enter", Box::new(RunScript), Some(QUERY_CONTEXT), cx),
@@ -79,6 +81,7 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("New query tab", Box::new(NewTab), None),
         ("Close tab", Box::new(CloseTab), None),
         ("New connection", Box::new(NewConnection), None),
+        ("Query history", Box::new(ShowHistory), None),
         ("Toggle sidebar", Box::new(ToggleSidebar), None),
         ("Toggle activity", Box::new(ToggleActivity), None),
         ("Copy cell", Box::new(CopyCell), Some(RESULTS_CONTEXT)),

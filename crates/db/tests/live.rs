@@ -213,6 +213,11 @@ async fn exercise(case: Case) -> Arc<Connection> {
 
     let snapshot = step("load_schema", conn.load_schema()).await.expect("load_schema");
     assert!(snapshot.find(case.schema, case.table).is_some());
+    if case.engine == Engine::Oracle {
+        // A second object of the same owner (row-header bit vector, patch 7).
+        let view = snapshot.find("JNANA", "CUSTOMERS_BY_COUNTRY").unwrap_or_else(|| panic!("view missing: {objects:?}"));
+        assert_eq!(view.kind, ObjectKind::View);
+    }
 
     // The preview query runs.
     let r = one(&conn, &conn.preview_sql(obj, 5), 100).await;

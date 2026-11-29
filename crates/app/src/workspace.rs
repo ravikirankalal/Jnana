@@ -23,7 +23,7 @@ use jnana_connections::{ConnStatus, Connections, ConnectionsEvent, StatusIndicat
 use jnana_db::fmt;
 use jnana_ui::actions::{
     CancelRun, CloseTab, CloseWindow, NewConnection, NewTab, OpenPalette, OpenPreferences, RunScript,
-    RunStatement, ToggleActivity, ToggleSidebar,
+    RunStatement, ShowHistory, ToggleActivity, ToggleSidebar,
 };
 use jnana_ui::{AppPrefs, EngineBadge, Shortcut, icon_path};
 use uuid::Uuid;
@@ -213,6 +213,11 @@ impl Workspace {
 
     pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         crate::palette::open_palette(cx.entity().downgrade(), window, cx);
+    }
+
+    /// Opens `sql` in a new tab on `connection`, without running it.
+    pub fn open_sql_tab(&mut self, connection: Uuid, sql: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_tab(Some(connection), sql, false, None, window, cx);
     }
 
     /// Opens a new tab with `sql` on the active connection and runs it.
@@ -558,6 +563,9 @@ impl Render for Workspace {
                 this.run_command(ShellCommand::ToggleActivity, window, cx)
             }))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)))
+            .on_action(cx.listener(|_, _: &ShowHistory, window, cx| {
+                crate::history::open_history(cx.entity().downgrade(), window, cx)
+            }))
             .on_action(cx.listener(|this, _: &RunStatement, window, cx| {
                 this.run_command(ShellCommand::RunStatement, window, cx)
             }))

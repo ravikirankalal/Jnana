@@ -9,6 +9,7 @@ mod postgres;
 pub mod sql;
 pub mod store;
 pub mod stream;
+mod url;
 
 pub use history::{History, HistoryEntry};
 pub use store::{PasswordStorage, Preferences, Store, ThemeMode};
