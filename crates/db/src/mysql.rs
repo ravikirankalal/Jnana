@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use anyhow::{Context as _, Result};
 use futures::TryStreamExt;
-use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlPool, MySqlPoolOptions, MySqlSslMode};
+use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlDatabaseError, MySqlPool, MySqlPoolOptions, MySqlSslMode};
 use sqlx::{AssertSqlSafe, Column as _, ConnectOptions, Either, Executor, Row, SqlSafeStr, Statement as _, TypeInfo, ValueRef};
 use tokio::sync::Mutex;
 
@@ -19,10 +19,14 @@ pub struct MyBackend {
 
 fn describe_error(e: &sqlx::Error) -> String {
     if let Some(db) = e.as_database_error() {
-        return match db.code() {
-            Some(code) => format!("ERROR {code}: {}", db.message()),
-            None => db.message().to_string(),
-        };
+        // Like the mysql client: `ERROR 1146 (42S02): Table 'shop.x' doesn't exist`.
+        if let Some(my) = db.try_downcast_ref::<MySqlDatabaseError>() {
+            return match my.code() {
+                Some(state) => format!("ERROR {} ({state}): {}", my.number(), my.message()),
+                None => format!("ERROR {}: {}", my.number(), my.message()),
+            };
+        }
+        return db.message().to_string();
     }
     e.to_string()
 }

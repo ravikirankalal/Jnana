@@ -50,6 +50,18 @@ fn type_name(t: OracleType, precision: i16, scale: i16) -> String {
     }
 }
 
+/// Server errors as Oracle prints them (`ORA-00942: table or view ... does not
+/// exist`), without the driver repeating the code.
+fn describe_error(e: &oracle_rs::Error) -> String {
+    match e {
+        oracle_rs::Error::OracleError { code, message } => {
+            let message = message.trim();
+            if message.starts_with("ORA-") { message.to_string() } else { format!("ORA-{code:05}: {message}") }
+        }
+        other => other.to_string(),
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len().min(512) * 2 + 3);
     for b in bytes.iter().take(512) {
@@ -67,7 +79,7 @@ impl OraBackend {
         if p.tls {
             cfg = cfg.with_tls().map_err(|e| anyhow!("{e}"))?;
         }
-        Connection::connect_with_config(cfg).await.map_err(|e| anyhow!("{e}"))
+        Connection::connect_with_config(cfg).await.map_err(|e| anyhow!(describe_error(&e)))
     }
 
     pub async fn connect(p: &ConnectionProfile, tracer: &Tracer) -> Result<(Self, ServerInfo)> {
@@ -86,10 +98,10 @@ FROM dual";
                 (g(0), g(1), g(2), g(3))
             }
             Err(e) => {
-                tracer.record(Origin::Internal, sql, started, Err(e.to_string()));
+                tracer.record(Origin::Internal, sql, started, Err(describe_error(&e)));
                 let fallback = "SELECT SYS_CONTEXT('USERENV', 'CON_NAME'), USER, SYS_CONTEXT('USERENV', 'SID') FROM dual";
                 let started = Instant::now();
-                let r = session.query(fallback, &[]).await.map_err(|e| anyhow!("{e}"))?;
+                let r = session.query(fallback, &[]).await.map_err(|e| anyhow!(describe_error(&e)))?;
                 tracer.record(Origin::Internal, fallback, started, Ok("1 row".into()));
                 let row = r.rows.first();
                 let g = |i| row.and_then(|r| r.get(i)).map(|v| v.to_string()).unwrap_or_default();
@@ -129,7 +141,7 @@ FROM dual";
     pub async fn execute(&self, stmt: &str, limit: usize) -> Result<Outcome> {
         let mut result = match self.session.execute(stmt, &[]).await {
             Ok(r) => r,
-            Err(e) => return Ok(Outcome::Error(e.to_string())),
+            Err(e) => return Ok(Outcome::Error(describe_error(&e))),
         };
         if result.columns.is_empty() {
             return Ok(Outcome::Affected(result.rows_affected));
@@ -164,7 +176,7 @@ FROM dual";
                     next.columns = cols;
                     result = next;
                 }
-                Err(e) => return Ok(Outcome::Error(format!("{e} (after {} rows)", set.row_count()))),
+                Err(e) => return Ok(Outcome::Error(format!("{} (after {} rows)", describe_error(&e), set.row_count()))),
             }
         }
         Ok(Outcome::Rows(set))
@@ -178,8 +190,8 @@ FROM dual";
         let sql = format!("ALTER SYSTEM CANCEL SQL '{}'", self.sid_serial);
         let started = Instant::now();
         let r = self.meta.execute(&sql, &[]).await;
-        tracer.record(Origin::Internal, &sql, started, r.as_ref().map(|_| "cancel requested".into()).map_err(|e| e.to_string()));
-        r.map(|_| ()).map_err(|e| anyhow!("{e}"))
+        tracer.record(Origin::Internal, &sql, started, r.as_ref().map(|_| "cancel requested".into()).map_err(describe_error));
+        r.map(|_| ()).map_err(|e| anyhow!(describe_error(&e)))
     }
 
     async fn meta_query(&self, sql: &str, tracer: &Tracer) -> Result<Vec<Vec<Option<String>>>> {
@@ -188,8 +200,9 @@ FROM dual";
         let mut result = match self.meta.query(sql, &[]).await {
             Ok(r) => r,
             Err(e) => {
-                tracer.record(Origin::Internal, sql, started, Err(e.to_string()));
-                return Err(anyhow!("{e}")).context("loading schema");
+                let msg = describe_error(&e);
+                tracer.record(Origin::Internal, sql, started, Err(msg.clone()));
+                return Err(anyhow!(msg)).context("loading schema");
             }
         };
         loop {
@@ -204,7 +217,7 @@ FROM dual";
                 break;
             }
             let cols = result.columns.clone();
-            result = self.meta.fetch_more(result.cursor_id, &cols, FETCH_BATCH).await.map_err(|e| anyhow!("{e}"))?;
+            result = self.meta.fetch_more(result.cursor_id, &cols, FETCH_BATCH).await.map_err(|e| anyhow!(describe_error(&e)))?;
             result.columns = cols;
         }
         tracer.record(Origin::Internal, sql, started, Ok(format!("{} rows", out.len())));

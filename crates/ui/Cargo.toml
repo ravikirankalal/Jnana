@@ -1,0 +1,12 @@
+[package]
+name = "jnana-ui"
+description = "App-wide UI foundations: Jnana themes, actions and key bindings, preferences, async bridge to the database runtime, small domain components."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+jnana-db.workspace = true
+anyhow.workspace = true
