@@ -418,6 +418,40 @@ impl ConnectionInner {
         }
     }
 
+    /// Receive a DATA response that may span several packets, without relying on
+    /// the END_OF_RESPONSE flag (Oracle Free 23ai does not set it here): the
+    /// server fills packets up to the SDU, so a packet shorter than the SDU is
+    /// the last one. Returns a synthetic single packet; MARKER packets are
+    /// returned as-is (jnana patch).
+    async fn receive_data_response(&mut self) -> Result<bytes::Bytes> {
+        let first = self.receive().await?;
+        if first.len() < PACKET_HEADER_SIZE + 2
+            || first[4] != PacketType::Data as u8
+            || first.len() < self.sdu_size as usize
+        {
+            return Ok(first);
+        }
+        let mut payload = first[PACKET_HEADER_SIZE..].to_vec();
+        loop {
+            let packet = self.receive().await?;
+            if packet.len() < PACKET_HEADER_SIZE + 2 || packet[4] != PacketType::Data as u8 {
+                return Err(Error::Protocol("unexpected packet inside a multi-packet response".to_string()));
+            }
+            // Continuation packets repeat the 2-byte data flags.
+            payload.extend_from_slice(&packet[PACKET_HEADER_SIZE + 2..]);
+            if packet.len() < self.sdu_size as usize {
+                break;
+            }
+        }
+        let total_len = PACKET_HEADER_SIZE + payload.len();
+        let mut result = Vec::with_capacity(total_len);
+        result.extend_from_slice(&(total_len as u32).to_be_bytes());
+        result.push(PacketType::Data as u8);
+        result.extend_from_slice(&[0, 0, 0]);
+        result.extend_from_slice(&payload);
+        Ok(bytes::Bytes::from(result))
+    }
+
     /// Receive a complete response that may span multiple packets
     ///
     /// This method accumulates packets until the END_OF_RESPONSE flag is detected
@@ -1788,7 +1822,7 @@ impl Connection {
         inner.send(&request).await?;
 
         // Receive and parse response
-        let response = inner.receive().await?;
+        let response = inner.receive_data_response().await?; // jnana patch: multi-packet
         if response.len() <= PACKET_HEADER_SIZE {
             return Err(Error::Protocol("Empty fetch response".to_string()));
         }
@@ -2013,12 +2047,16 @@ impl Connection {
                 }
                 x if x == MessageType::Error as u8 => {
                     // Error message contains row count and cursor info
-                    let (error_code, error_msg, more_rows) = self.parse_error_message_info(&mut buf)?;
-                    has_more_rows = more_rows;
+                    // jnana patch: parse_error_message_info misread the rowid and
+                    // the 20c fields, and derived "more rows" from the cumulative
+                    // row count (always > 0). Like python-oracledb: more rows unless
+                    // ORA-01403 (no data found).
+                    let (error_code, error_msg, _cid, _rc) = self.parse_error_info_with_rowcount(&mut buf)?;
+                    has_more_rows = error_code == 0;
                     if error_code != 0 && error_code != 1403 { // 1403 = no data found
                         return Err(Error::OracleError {
                             code: error_code,
-                            message: error_msg,
+                            message: error_msg.unwrap_or_default(),
                         });
                     }
                     break; // Error message marks end of response
@@ -2416,7 +2454,7 @@ impl Connection {
         inner.send(&request).await?;
 
         // Receive and parse response
-        let response = inner.receive().await?;
+        let response = inner.receive_data_response().await?; // jnana patch: multi-packet
         if response.len() <= PACKET_HEADER_SIZE {
             return Err(Error::Protocol("Empty query response".to_string()));
         }
@@ -2457,7 +2495,7 @@ impl Connection {
             inner.send(&define_request).await?;
 
             // Receive the re-execute response
-            let define_response = inner.receive().await?;
+            let define_response = inner.receive_data_response().await?; // jnana patch: multi-packet
             if define_response.len() <= PACKET_HEADER_SIZE {
                 return Err(Error::Protocol("Empty define response".to_string()));
             }
@@ -2501,7 +2539,7 @@ impl Connection {
         inner.send(&request).await?;
 
         // Receive response
-        let mut response = inner.receive().await?;
+        let mut response = inner.receive_data_response().await?; // jnana patch: multi-packet
         if response.len() <= PACKET_HEADER_SIZE {
             return Err(Error::Protocol("Empty DML response".to_string()));
         }
@@ -2653,6 +2691,7 @@ impl Connection {
         let mut cursor_id: u16 = 0;
         let mut row_count: u64 = 0;
         let mut end_of_response = false;
+        let mut has_more_rows = false;
 
         // Bit vector for duplicate column optimization
         // When Some, indicates which columns have actual data (bit=1) vs duplicates (bit=0)
@@ -2698,6 +2737,9 @@ impl Connection {
                     let (error_code, error_msg, cid, rc) = self.parse_error_info_with_rowcount(&mut buf)?;
                     cursor_id = cid;
                     row_count = rc;
+                    // jnana patch: was always false; the server reports ORA-01403
+                    // when the prefetch exhausted the cursor.
+                    has_more_rows = error_code == 0 && cid != 0 && !rows.is_empty();
                     if error_code != 0 && error_code != 1403 {
                         // 1403 is "no data found" which is not an error for queries
                         return Err(Error::OracleError {
@@ -2746,7 +2788,7 @@ impl Connection {
             columns,
             rows,
             rows_affected: row_count,
-            has_more_rows: false,
+            has_more_rows,
             cursor_id,
         })
     }

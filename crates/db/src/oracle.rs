@@ -152,6 +152,8 @@ FROM dual";
             .map(|c| Column::new(c.name.clone(), type_name(c.oracle_type, c.precision, c.scale)))
             .collect();
         let types: Vec<OracleType> = result.columns.iter().map(|c| c.oracle_type).collect();
+        // fetch_more does not echo the cursor id; keep the one from the execute.
+        let cursor_id = result.cursor_id;
         let mut set = ResultSet { columns, ..Default::default() };
         loop {
             for row in &result.rows {
@@ -167,11 +169,11 @@ FROM dual";
                     set.cells.push(cell);
                 }
             }
-            if set.truncated || !result.has_more_rows || result.cursor_id == 0 {
+            if set.truncated || !result.has_more_rows || cursor_id == 0 {
                 break;
             }
             let cols = result.columns.clone();
-            match self.session.fetch_more(result.cursor_id, &cols, FETCH_BATCH).await {
+            match self.session.fetch_more(cursor_id, &cols, FETCH_BATCH).await {
                 Ok(mut next) => {
                     next.columns = cols;
                     result = next;
@@ -205,6 +207,7 @@ FROM dual";
                 return Err(anyhow!(msg)).context("loading schema");
             }
         };
+        let cursor_id = result.cursor_id;
         loop {
             for row in &result.rows {
                 out.push(
@@ -213,11 +216,11 @@ FROM dual";
                         .collect(),
                 );
             }
-            if !result.has_more_rows || result.cursor_id == 0 || out.len() > 100_000 {
+            if !result.has_more_rows || cursor_id == 0 || out.len() > 100_000 {
                 break;
             }
             let cols = result.columns.clone();
-            result = self.meta.fetch_more(result.cursor_id, &cols, FETCH_BATCH).await.map_err(|e| anyhow!(describe_error(&e)))?;
+            result = self.meta.fetch_more(cursor_id, &cols, FETCH_BATCH).await.map_err(|e| anyhow!(describe_error(&e)))?;
             result.columns = cols;
         }
         tracer.record(Origin::Internal, sql, started, Ok(format!("{} rows", out.len())));
