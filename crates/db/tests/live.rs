@@ -43,8 +43,16 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
     jnana_db::runtime().block_on(f)
 }
 
+/// Every step gets a deadline, so a wedged session fails the test instead of
+/// hanging it.
+const STEP: Duration = Duration::from_secs(30);
+
+async fn step<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(STEP, f).await.unwrap_or_else(|_| panic!("{what}: no answer within {STEP:?}"))
+}
+
 async fn one(conn: &Connection, sql: &str, limit: usize) -> StatementResult {
-    let mut r = conn.run_script(sql, limit).await;
+    let mut r = step(sql, conn.run_script(sql, limit)).await;
     assert_eq!(r.len(), 1, "{sql}: {r:?}");
     r.pop().unwrap()
 }
@@ -86,7 +94,7 @@ struct Case {
 
 async fn exercise(case: Case) -> Arc<Connection> {
     let log = ActivityLog::default();
-    let conn = Connection::open(profile(case.engine), log.clone()).await.expect("connect");
+    let conn = step("connect", Connection::open(profile(case.engine), log.clone())).await.expect("connect");
 
     // ServerInfo
     let info = &conn.info;
@@ -113,7 +121,7 @@ async fn exercise(case: Case) -> Arc<Connection> {
 
     // Error includes the server's code; the script stops at the error.
     let script = format!("{};\n{}", case.missing_table, case.ping);
-    let results = conn.run_script(&script, 100).await;
+    let results = step("script", conn.run_script(&script, 100)).await;
     assert_eq!(results.len(), 1, "script must stop at the first error");
     let msg = error(&results[0]);
     assert!(msg.contains(case.error_code), "{msg}");
@@ -134,8 +142,8 @@ async fn exercise(case: Case) -> Arc<Connection> {
     let started = Instant::now();
     let task = jnana_db::spawn(async move { runner.run_script(&sleep, 100).await });
     tokio::time::sleep(Duration::from_millis(1500)).await;
-    let cancelled = conn.cancel().await;
-    let results = tokio::time::timeout(Duration::from_secs(30), task).await.expect("query hung").unwrap();
+    let cancelled = step("cancel", conn.cancel()).await;
+    let results = tokio::time::timeout(Duration::from_secs(20), task).await.expect("query hung after cancel").unwrap();
     match cancelled {
         Ok(()) => {
             assert!(matches!(results[0].outcome, Outcome::Error(_)), "cancelled query must fail: {results:?}");
@@ -148,8 +156,10 @@ async fn exercise(case: Case) -> Arc<Connection> {
             eprintln!("{}: cancel reported: {e:#}", case.engine.label());
         }
     }
+    // Usable after the cancel attempt, whatever its result.
     let r = one(&conn, case.ping, 100).await;
     assert_eq!(rows(&r).row_count(), 1, "usable after cancel");
+    assert!(step("check_alive", conn.check_alive()).await);
 
     // Streaming: first chunk right away, then bigger chunks, limit respected.
     let (tx, mut rx) = tokio::sync::mpsc::channel(16);
@@ -159,7 +169,7 @@ async fn exercise(case: Case) -> Arc<Connection> {
     let mut chunks: Vec<usize> = Vec::new();
     let mut ncols = Vec::new();
     let mut done = Vec::new();
-    while let Some(ev) = rx.recv().await {
+    while let Some(ev) = step("stream event", rx.recv()).await {
         match ev {
             StreamEvent::Started { .. } => {}
             StreamEvent::Columns { columns, stmt } => ncols.push((stmt, columns.len())),
@@ -172,7 +182,7 @@ async fn exercise(case: Case) -> Arc<Connection> {
             StreamEvent::Done { summary, .. } => done.push(summary),
         }
     }
-    task.await.unwrap();
+    step("stream end", task).await.unwrap();
     assert_eq!(done.len(), 2, "{done:?}");
     assert_eq!(done[0].outcome, StreamOutcome::Rows { count: 5_000, truncated: true });
     assert_eq!(done[1].outcome, StreamOutcome::Rows { count: 0, truncated: false });
@@ -190,18 +200,18 @@ async fn exercise(case: Case) -> Arc<Connection> {
     assert!(conn.is_alive());
 
     // Schema browsing
-    let objects = conn.list_objects().await.expect("list_objects");
+    let objects = step("list_objects", conn.list_objects()).await.expect("list_objects");
     let obj = objects
         .iter()
         .find(|o| o.schema.eq_ignore_ascii_case(case.schema) && o.name.eq_ignore_ascii_case(case.table))
         .unwrap_or_else(|| panic!("{}.{} not in {objects:?}", case.schema, case.table));
     assert_eq!(obj.kind, ObjectKind::Table);
-    let cols = conn.list_columns(&obj.schema, &obj.name).await.expect("list_columns");
+    let cols = step("list_columns", conn.list_columns(&obj.schema, &obj.name)).await.expect("list_columns");
     let id = cols.iter().find(|c| c.name.eq_ignore_ascii_case("id")).expect("id column");
     assert!(id.primary_key && !id.nullable, "{id:?}");
     assert!(cols.iter().any(|c| c.name.eq_ignore_ascii_case("email")));
 
-    let snapshot = conn.load_schema().await.expect("load_schema");
+    let snapshot = step("load_schema", conn.load_schema()).await.expect("load_schema");
     assert!(snapshot.find(case.schema, case.table).is_some());
 
     // The preview query runs.
@@ -255,21 +265,21 @@ fn live_postgres() {
         // A truncated fetch inside a transaction must not abort it.
         let r = one(&conn, "SELECT * FROM orders", 10).await;
         assert!(rows(&r).truncated);
-        conn.rollback().await.expect("rollback");
+        step("rollback", conn.rollback()).await.expect("rollback");
         assert!(!conn.in_transaction());
         let r = one(&conn, "SELECT count(*) FROM jnana_t", 10).await;
         assert_eq!(rows(&r).cell(0, 0), Some("5"));
         one(&conn, "START TRANSACTION", 10).await;
         assert!(conn.in_transaction());
-        conn.commit().await.expect("commit");
+        step("commit", conn.commit()).await.expect("commit");
         assert!(!conn.in_transaction());
 
         // Statement at cursor
         let src = "SELECT 1 AS a;\nSELECT 2 AS b;";
-        let (range, r) = conn.run_statement_at(src, 18, 10).await.expect("statement");
+        let (range, r) = step("statement_at", conn.run_statement_at(src, 18, 10)).await.expect("statement");
         assert_eq!(&src[range], "SELECT 2 AS b");
         assert_eq!(rows(&r).cell(0, 0), Some("2"));
-        conn.close().await;
+        step("close", conn.close()).await;
     });
 }
 
@@ -303,11 +313,11 @@ fn live_mysql() {
         assert!(conn.in_transaction());
         let r = one(&conn, "DELETE FROM jnana_t WHERE a <= 2", 10).await;
         assert_eq!(affected(&r), 2);
-        conn.rollback().await.expect("rollback");
+        step("rollback", conn.rollback()).await.expect("rollback");
         assert!(!conn.in_transaction());
         let r = one(&conn, "SELECT count(*) FROM jnana_t", 10).await;
         assert_eq!(rows(&r).cell(0, 0), Some("5"));
-        conn.close().await;
+        step("close", conn.close()).await;
     });
 }
 
@@ -337,19 +347,19 @@ fn live_oracle() {
         let r = one(&conn, "UPDATE customers SET balance = -1 WHERE id <= 5", 10).await;
         assert_eq!(affected(&r), 5);
         assert!(conn.in_transaction());
-        conn.rollback().await.expect("rollback");
+        step("rollback", conn.rollback()).await.expect("rollback");
         assert!(!conn.in_transaction());
         let r = one(&conn, "SELECT count(*) FROM customers WHERE balance = -1", 10).await;
         assert_eq!(rows(&r).cell(0, 0), Some("0"));
-        conn.close().await;
+        step("close", conn.close()).await;
     });
 }
 
 /// A session killed from elsewhere shows up as `is_alive() == false`.
 async fn detects_dropped_session(engine: Engine, kill: impl Fn(&str) -> String) {
     let log = ActivityLog::default();
-    let victim = Connection::open(profile(engine), log.clone()).await.expect("connect");
-    let killer = Connection::open(profile(engine), log).await.expect("connect");
+    let victim = step("connect", Connection::open(profile(engine), log.clone())).await.expect("connect");
+    let killer = step("connect", Connection::open(profile(engine), log)).await.expect("connect");
     assert!(victim.is_alive());
     let r = one(&killer, &kill(&victim.info.session_id), 10).await;
     assert!(!matches!(r.outcome, Outcome::Error(_)), "{r:?}");
@@ -357,7 +367,7 @@ async fn detects_dropped_session(engine: Engine, kill: impl Fn(&str) -> String) 
     let r = one(&victim, "SELECT 1", 10).await;
     error(&r);
     assert!(!victim.is_alive(), "dropped session must be detected");
-    killer.close().await;
+    step("close", killer.close()).await;
 }
 
 #[test]

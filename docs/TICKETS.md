@@ -20,13 +20,13 @@ Ticket rules: one deliverable, ~5–10 minutes, one build request
 | D5 | db | 100k-row timing example per engine | queued |
 | D6 | db | `Preferences`: `show_internal_activity: bool = true`, `confirm_unbounded_writes: bool = true` (serde default) | queued |
 | Q1 | query | Export… CSV | done (compiled) |
-| Q2 | query | Export… JSON + SQL INSERT; snapshot copy off the UI thread | in progress |
-| Q3 | query | SQL completions from schema + keywords | queued |
+| Q2 | query | Export… JSON + SQL INSERT; snapshot copy off the UI thread | done (compiled) |
+| Q3 | query | SQL completions from schema + keywords | in progress |
 | Q4 | query | Streaming: append chunks, live receipt (after D3) | queued |
 | Q5 | query | Highlight executed statement; selectable Messages | queued |
 | E1 | explorer | `init(cx)` + key bindings moved there | done |
 | E2 | explorer | Double-click previews without toggling; Enter toggles schema | done (compiled) |
-| E3 | explorer | Use `jnana_db::SchemaSnapshot` (blocked on S1 re-export) | blocked |
+| E3 | explorer | Use `jnana_db::SchemaSnapshot` | in progress (unblocked) |
 
 ## Milestone M1: create `main`
 

@@ -756,8 +756,12 @@ pub struct Connection {
 
 /// Sends an in-band INTERRUPT marker on a connection's socket, like
 /// python-oracledb's `_break_external` when out-of-band breaks are not
-/// supported. The call running on the connection then fails with ORA-01013
-/// and the connection stays usable (jnana patch).
+/// supported (jnana patch).
+///
+/// EXPERIMENTAL, unused by Jnana: against Oracle Free 23ai the server ignored
+/// the marker during DBMS_SESSION.SLEEP, and with an added urgent (OOB) byte
+/// the session hung on its next call. Do not use until the reset handshake
+/// after a break is implemented and tested.
 #[derive(Debug)]
 pub struct BreakHandle {
     socket: socket2::Socket,
@@ -780,11 +784,6 @@ impl BreakHandle {
             packet.extend_from_slice(&[0, 0]);
         }
         packet.extend_from_slice(&[PacketType::Marker as u8, 0, 0, 0, 1, 0, MARKER_TYPE_INTERRUPT]);
-        // Urgent byte first, as the client libraries do with out-of-band breaks:
-        // it makes the server notice the break even while it is not reading the
-        // socket (e.g. in DBMS_SESSION.SLEEP). Without SO_OOBINLINE on the
-        // server it never enters the normal stream, so it is harmless otherwise.
-        let _ = self.socket.send_out_of_band(b"!");
         // The socket is in non-blocking mode (shared with tokio); the packet is
         // tiny, so retry briefly on WouldBlock.
         let mut written = 0;
