@@ -19,11 +19,13 @@ pub struct Message {
     /// Further lines, shown in mono: the server's error text verbatim, or a note.
     pub body: Option<String>,
     pub at: chrono::DateTime<chrono::Local>,
+    /// The session dropped; the entry offers Reconnect (and run again).
+    pub session_lost: bool,
 }
 
 impl Message {
     pub fn new(tone: Tone, title: impl Into<String>, body: Option<String>) -> Self {
-        Self { tone, title: title.into(), body, at: chrono::Local::now() }
+        Self { tone, title: title.into(), body, at: chrono::Local::now(), session_lost: false }
     }
 }
 
@@ -77,7 +79,7 @@ pub fn script_stopped(ran: usize, total: usize) -> Option<Message> {
 mod tests {
     use super::*;
     fn result(sql: &str, outcome: StreamOutcome) -> StreamSummary {
-        StreamSummary { sql: sql.into(), outcome, elapsed: Duration::from_micros(12_400), first_rows_after: None }
+        StreamSummary { sql: sql.into(), outcome, elapsed: Duration::from_micros(12_400), first_rows_after: None, error_kind: None }
     }
 
     #[test]

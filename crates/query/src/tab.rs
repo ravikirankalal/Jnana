@@ -28,7 +28,7 @@ use gpui_kit::{
 };
 use jnana_activity::ActivityView;
 use jnana_connections::{ConnStatus, Connections, ConnectionsEvent};
-use jnana_db::{Connection, Engine, Plan, ResultSet, StreamEvent, StreamOutcome, fmt};
+use jnana_db::{Connection, Engine, ErrorKind, Plan, ResultSet, StreamEvent, StreamOutcome, fmt};
 use jnana_ui::{AppPrefs, Shortcut};
 use jnana_ui::actions::{CancelRun, ExplainAnalyze, ExplainStatement, CopyCell, CopyRow, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement};
 use uuid::Uuid;
@@ -137,6 +137,9 @@ pub struct QueryTab {
     plan: Option<PlanView>,
     /// An EXPLAIN in flight.
     explaining: Option<Task<()>>,
+    /// The text last sent, for "Reconnect and run again".
+    last_script: Option<String>,
+    reconnecting: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -209,6 +212,8 @@ impl QueryTab {
             keyword_marks,
             plan: None,
             explaining: None,
+            last_script: None,
+            reconnecting: None,
             _subscriptions: subscriptions,
         };
         this.title = this.compute_title(cx);
@@ -344,6 +349,46 @@ impl QueryTab {
                     }
                 }
                 Connections::global(cx).update(cx, |c, cx| c.notify_activity(cx));
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Reopens the session after it was lost; with `run_again`, then sends the
+    /// statements of the failed run again. Nothing re-runs without this click.
+    fn reconnect(&mut self, run_again: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reconnecting.is_some() || self.running.is_some() {
+            return;
+        }
+        let Some(id) = self.connection(cx) else { return };
+        let connections = Connections::global(cx);
+        let Some(connection) = connections.read(cx).connection(id) else {
+            // No session object at all: open a new one the usual way.
+            connections.update(cx, |c, cx| c.connect(id, cx));
+            return;
+        };
+        let conn = connection.clone();
+        let work = jnana_ui::on_tokio(cx, async move { conn.reconnect().await });
+        self.reconnecting = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = work.await;
+            _ = this.update_in(cx, |this, window, cx| {
+                this.reconnecting = None;
+                Connections::global(cx).update(cx, |c, cx| c.notify_activity(cx));
+                for m in &mut this.messages {
+                    m.session_lost = false;
+                }
+                match result {
+                    Ok(()) => {
+                        this.messages.push(Message::new(Tone::Success, "Reconnected", None));
+                        if run_again && let Some(script) = this.last_script.clone() {
+                            let row_limit = Connections::global(cx).read(cx).row_limit(cx);
+                            let total = jnana_db::sql::split_statements(&script, connection.engine()).len();
+                            this.launch(script, total, connection, row_limit, window, cx);
+                        }
+                    }
+                    Err(e) => this.messages.push(Message::new(Tone::Error, "Couldn’t reconnect", Some(format!("{e:#}")))),
+                }
                 cx.notify();
             });
         }));
@@ -580,7 +625,12 @@ impl QueryTab {
             self.confirm_unbounded_write(kind, &verb, table.as_deref(), window, cx);
             return;
         }
+        self.launch(script, total, connection, row_limit, window, cx);
+    }
 
+    /// Sends `script` (already checked and confirmed) and streams its results.
+    fn launch(&mut self, script: String, total: usize, connection: Arc<Connection>, row_limit: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.last_script = Some(script.clone());
         // Rows arrive in chunks while the statement runs; the grid grows in place.
         let (tx, mut rx) = tokio::sync::mpsc::channel::<StreamEvent>(16);
         let conn = connection.clone();
@@ -684,7 +734,9 @@ impl QueryTab {
                 });
             }
             StreamEvent::Done { stmt, summary } => {
-                self.messages.push(messages::for_summary(&summary, row_limit));
+                let mut message = messages::for_summary(&summary, row_limit);
+                message.session_lost = summary.error_kind == Some(ErrorKind::SessionLost);
+                self.messages.push(message);
                 let Some(output) = self.outputs.get_mut(stmt) else { return };
                 output.elapsed = summary.elapsed;
                 match summary.outcome {
@@ -1145,6 +1197,30 @@ impl QueryTab {
                                     .child(SelectableText::new(("message-body", i), SharedString::from(body.clone())))
                             })),
                     )
+                    .when(m.session_lost, |row| {
+                        let busy = self.reconnecting.is_some();
+                        row.child(
+                            h_flex()
+                                .flex_none()
+                                .gap_2()
+                                .child(
+                                    Button::new(("reconnect-run", i))
+                                        .small()
+                                        .primary()
+                                        .label("Reconnect and run again")
+                                        .disabled(busy)
+                                        .on_click(cx.listener(|this, _, window, cx| this.reconnect(true, window, cx))),
+                                )
+                                .child(
+                                    Button::new(("reconnect", i))
+                                        .small()
+                                        .outline()
+                                        .label("Reconnect")
+                                        .disabled(busy)
+                                        .on_click(cx.listener(|this, _, window, cx| this.reconnect(false, window, cx))),
+                                ),
+                        )
+                    })
                     .children((m.tone == Tone::Error).then(|| {
                         let text = match &m.body {
                             Some(body) => format!("{}\n{body}", m.title),

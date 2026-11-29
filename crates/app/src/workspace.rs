@@ -342,7 +342,8 @@ impl Workspace {
                 .into_any_element();
         };
         let status = connections.status(active.id);
-        let label = status.label();
+        let lost = connections.is_lost(active.id);
+        let label = if lost { "connection lost" } else { status.label() };
         Button::new("connection-select")
             .ghost()
             .small()
@@ -351,11 +352,12 @@ impl Workspace {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(StatusIndicator::new(status.clone()))
+                    .child(StatusIndicator::new(status.clone()).lost(lost))
                     .child(div().font_weight(gpui_kit::FontWeight::MEDIUM).child(active.display_name()))
                     .child(EngineBadge::new(active.engine))
-                    .when(!label.is_empty() && status != ConnStatus::Connected, |this| {
-                        this.child(div().text_xs().text_color(cx.theme().muted_foreground).child(label))
+                    .when(!label.is_empty() && (lost || status != ConnStatus::Connected), |this| {
+                        let color = if lost { cx.theme().danger } else { cx.theme().muted_foreground };
+                        this.child(div().text_xs().text_color(color).child(label))
                     }),
             )
             .dropdown_menu(move |mut menu, _, cx| {
@@ -380,7 +382,14 @@ impl Workspace {
                         open_connection_dialog(None, window, cx)
                     }))
                     .when_some(active, |menu, id| {
-                        menu.item(PopupMenuItem::new("Edit connection…").on_click(move |_, window, cx| {
+                        let conns = Connections::global(cx).read(cx);
+                        let can_reconnect = conns.is_lost(id) || matches!(conns.status(id), ConnStatus::Failed(_));
+                        menu.when(can_reconnect, |menu| {
+                            menu.item(PopupMenuItem::new("Reconnect").on_click(move |_, _, cx| {
+                                Connections::global(cx).update(cx, |c, cx| c.reconnect(id, cx));
+                            }))
+                        })
+                        .item(PopupMenuItem::new("Edit connection…").on_click(move |_, window, cx| {
                             open_connection_dialog(Some(id), window, cx)
                         }))
                     })
@@ -486,8 +495,10 @@ impl Workspace {
         let mut bar = StatusBar::new();
         let segment = |text: SharedString| div().px_2().child(text);
         match connections.active().map(|id| (id, connections.connection(id), connections.status(id))) {
-            Some((_, Some(conn), _)) => {
-                let info = &conn.info;
+            Some((id, Some(conn), _)) => {
+                // The live session, so a reconnect shows its new pid at once.
+                let info = &conn.server_info();
+                let lost = connections.is_lost(id);
                 let full_version: SharedString = info.version.clone().into();
                 bar = bar
                     .left(
@@ -505,7 +516,16 @@ impl Workspace {
                     .left(Separator::vertical())
                     .left(segment(session_label(conn.engine(), &info.session_id)).text_color(muted))
                     .left(Separator::vertical());
-                bar = if conn.in_transaction() {
+                bar = if lost {
+                    bar.left(
+                        h_flex()
+                            .px_2()
+                            .gap_1()
+                            .text_color(cx.theme().danger)
+                            .child(Icon::new(IconName::CircleX).xsmall())
+                            .child("Connection lost: reconnect from the connection menu"),
+                    )
+                } else if conn.in_transaction() {
                     bar.left(
                         h_flex()
                             .px_2()

@@ -9,11 +9,18 @@ use crate::ConnStatus;
 #[derive(IntoElement)]
 pub struct StatusIndicator {
     status: ConnStatus,
+    lost: bool,
 }
 
 impl StatusIndicator {
     pub fn new(status: ConnStatus) -> Self {
-        Self { status }
+        Self { status, lost: false }
+    }
+
+    /// Draw the session as lost (a danger ring), whatever `status` says.
+    pub fn lost(mut self, lost: bool) -> Self {
+        self.lost = lost;
+        self
     }
 }
 
@@ -27,6 +34,9 @@ impl RenderOnce for StatusIndicator {
             .items_center()
             .justify_center()
             .map(|this| match &self.status {
+                _ if self.lost => {
+                    this.child(div().size_2().rounded_full().border_1().border_color(theme.danger))
+                }
                 ConnStatus::Connecting => this.child(Spinner::new().xsmall()),
                 ConnStatus::Connected => {
                     this.child(div().size_2().rounded_full().bg(theme.success))

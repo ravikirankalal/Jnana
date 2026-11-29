@@ -51,6 +51,9 @@ pub struct Connections {
     profiles: Vec<ConnectionProfile>,
     sessions: HashMap<Uuid, Session>,
     schemas: HashMap<Uuid, Arc<SchemaSnapshot>>,
+    /// Sessions already reported as lost, so the change is announced once.
+    lost: std::collections::HashSet<Uuid>,
+    reconnecting: std::collections::HashSet<Uuid>,
     active: Option<Uuid>,
     log: ActivityLog,
     store: Option<Store>,
@@ -81,6 +84,8 @@ pub fn init(cx: &mut App) {
         profiles,
         sessions: HashMap::new(),
         schemas: HashMap::new(),
+        lost: Default::default(),
+        reconnecting: Default::default(),
         log: ActivityLog::default(),
         store,
         store_error,
@@ -127,6 +132,9 @@ impl Connections {
     }
 
     pub fn status(&self, id: Uuid) -> ConnStatus {
+        if self.reconnecting.contains(&id) {
+            return ConnStatus::Connecting;
+        }
         match self.sessions.get(&id) {
             None => ConnStatus::Idle,
             Some(Session::Connecting) => ConnStatus::Connecting,
@@ -286,8 +294,62 @@ impl Connections {
     }
 
     /// Tells observers that statements were sent; call after any database work.
+    /// Also notices sessions the server dropped and announces them once.
     pub fn notify_activity(&mut self, cx: &mut Context<Self>) {
+        let newly_lost: Vec<Uuid> = self
+            .sessions
+            .iter()
+            .filter_map(|(id, s)| match s {
+                Session::Connected(c) if !c.is_alive() && !self.lost.contains(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        for id in newly_lost {
+            self.lost.insert(id);
+            cx.emit(ConnectionsEvent::StatusChanged(id));
+        }
         cx.emit(ConnectionsEvent::ActivityChanged);
+        cx.notify();
+    }
+
+    /// Whether the server dropped this connection's session ("Connection lost").
+    /// Its status stays `Connected` until [`Self::reconnect`] replaces the session.
+    pub fn is_lost(&self, id: Uuid) -> bool {
+        matches!(self.sessions.get(&id), Some(Session::Connected(c)) if !c.is_alive())
+    }
+
+    /// Opens a fresh session for a lost (or any) connection, keeping the same
+    /// connection object so open tabs keep working.
+    pub fn reconnect(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let Some(Session::Connected(conn)) = self.sessions.get(&id) else {
+            self.connect(id, cx);
+            return;
+        };
+        if !self.reconnecting.insert(id) {
+            return;
+        }
+        let conn = conn.clone();
+        cx.emit(ConnectionsEvent::StatusChanged(id));
+        cx.notify();
+        let fut = on_tokio(cx, async move { conn.reconnect().await.map_err(|e| format!("{e:#}")) });
+        cx.spawn(async move |this, cx| {
+            let result = fut.await;
+            _ = this.update(cx, |this, cx| {
+                this.reconnecting.remove(&id);
+                match result {
+                    Ok(()) => {
+                        this.lost.remove(&id);
+                    }
+                    Err(e) => {
+                        this.sessions.insert(id, Session::Failed(e));
+                    }
+                }
+                cx.emit(ConnectionsEvent::StatusChanged(id));
+                cx.emit(ConnectionsEvent::ActivityChanged);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Opens a short-lived session to check a profile, without saving it.
