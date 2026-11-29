@@ -10,7 +10,7 @@ Ticket rules: one deliverable, ~5–10 minutes, one build request
 |---|---|---|---|
 | S1 | shell | Host real `QueryTab`, `ActivityView`, `Explorer` in the shell (replace stubs); re-export `jnana_db::SchemaSnapshot` | done (re-export in progress) |
 | S2 | shell | Full binary + first run against Postgres under Xvfb, 1 screenshot | next (binary queued) |
-| S3 | explorer | ⌘K palette lists tables from `Connections::schema` + commands (`crates/app/src/palette.rs` moved to explorer-owner) | in progress |
+| S3 | explorer | ⌘K palette lists tables from `Connections::schema` + commands (`crates/app/src/palette.rs` moved to explorer-owner) | done (compiled) |
 | S4 | shell | Preferences (⌘; ⌘,) persists via `jnana_db::Store` | queued |
 | S5 | shell | Status bar: version, db, user, pid, transaction state, Ln/Col | queued |
 | D1 | db | `SchemaSnapshot` type | done |
@@ -26,7 +26,9 @@ Ticket rules: one deliverable, ~5–10 minutes, one build request
 | Q5 | query | Highlight executed statement; selectable Messages | queued |
 | E1 | explorer | `init(cx)` + key bindings moved there | done |
 | E2 | explorer | Double-click previews without toggling; Enter toggles schema | done (compiled) |
-| E3 | explorer | Use `jnana_db::SchemaSnapshot` | in progress (unblocked) |
+| E3 | explorer | Use `jnana_db::SchemaSnapshot` | done |
+| E4 | explorer | `palette::init(cx)` for the OpenAndRun binding | in progress |
+| E5 | explorer | Palette: own filtering, cap 200 items, 20k-table test | queued |
 
 ## Milestone M1: create `main`
 
