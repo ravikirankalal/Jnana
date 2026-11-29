@@ -15,5 +15,7 @@ gpui-kit.workspace = true
 jnana-db.workspace = true
 jnana-ui = { path = "../ui" }
 jnana-connections = { path = "../connections" }
+jnana-explorer = { path = "../explorer" }
+jnana-activity = { path = "../activity" }
 anyhow.workspace = true
 uuid.workspace = true

@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
     list::ListItem,
@@ -436,7 +436,10 @@ impl Explorer {
     fn render_connections(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let connections = self.connections.read(cx);
         let active = connections.active();
-        let theme = cx.theme().clone();
+        let (radius, list_active, list_hover, muted, danger) = {
+            let t = cx.theme();
+            (t.radius, t.list_active, t.list_hover, t.muted_foreground, t.danger)
+        };
         let rows: Vec<AnyElement> = connections
             .profiles()
             .iter()
@@ -456,9 +459,9 @@ impl Explorer {
                     .px_2()
                     .py(rems(0.3125))
                     .gap_0p5()
-                    .rounded(theme.radius)
-                    .when(is_active, |this| this.bg(theme.list_active))
-                    .when(!is_active, |this| this.hover(|s| s.bg(theme.list_hover)))
+                    .rounded(radius)
+                    .when(is_active, |this| this.bg(list_active))
+                    .when(!is_active, |this| this.hover(|s| s.bg(list_hover)))
                     .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.set_active(id, cx)))
                     .child(
                         h_flex()
@@ -473,7 +476,7 @@ impl Explorer {
                                     .when(is_active, |this| this.font_semibold())
                                     .child(profile.display_name()),
                             )
-                            .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(status.label()))
+                            .child(div().flex_none().text_xs().text_color(muted).child(status.label()))
                             .child(EngineBadge::new(profile.engine).short()),
                     )
                     .when_some(failed, |this, error| {
@@ -490,7 +493,7 @@ impl Explorer {
                                         .min_w_0()
                                         .truncate()
                                         .text_xs()
-                                        .text_color(theme.danger)
+                                        .text_color(danger)
                                         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                                         .child(error),
                                 )
@@ -531,7 +534,7 @@ impl Explorer {
                     .py_2()
                     .gap_2()
                     .items_start()
-                    .child(div().text_sm().text_color(theme.muted_foreground).child("No connections yet"))
+                    .child(div().text_sm().text_color(muted).child("No connections yet"))
                     .child(
                         Button::new("explorer-new-connection")
                             .outline()
@@ -633,7 +636,7 @@ impl Explorer {
             .on_action(cx.listener(Self::on_copy_qualified))
             .on_action(cx.listener(Self::on_refresh))
             .child(
-                Tree::new(&self.tree, move |ix, entry, selected, _, cx| render_row(&weak, ix, entry, selected, cx))
+                Tree::new(&self.tree, move |_, entry, selected, _, cx| render_row(&weak, entry, selected, cx))
                     .context_menu(move |_, entry, menu, _, cx| tree_menu(&menu_weak, entry, menu, cx))
                     .size_full(),
             )
@@ -730,7 +733,7 @@ fn node_label(node: &SharedString) -> Option<String> {
     node.rsplit('\u{1f}').next().map(str::to_string)
 }
 
-fn render_row(explorer: &WeakEntity<Explorer>, ix: usize, entry: &TreeEntry, selected: bool, cx: &mut App) -> ListItem {
+fn render_row(explorer: &WeakEntity<Explorer>, entry: &TreeEntry, selected: bool, cx: &mut App) -> ListItem {
     let item = entry.item();
     let node = explorer.upgrade().and_then(|e| e.read(cx).nodes.get(&item.id).cloned());
     let theme = cx.theme();

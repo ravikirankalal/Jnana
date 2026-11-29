@@ -8,6 +8,7 @@ use gpui_kit::{
 };
 use uuid::Uuid;
 
+#[allow(dead_code)] // Mirrors the contract until jnana-query lands.
 pub enum QueryTabEvent {
     TitleChanged,
     RunningChanged,
@@ -52,31 +53,3 @@ impl Render for QueryTab {
     }
 }
 
-pub enum ExplorerEvent {
-    OpenQuery { connection: Uuid, sql: String, run: bool },
-}
-
-pub struct Explorer;
-impl EventEmitter<ExplorerEvent> for Explorer {}
-impl Explorer {
-    pub fn new(_: &mut Window, _: &mut Context<Self>) -> Self {
-        Self
-    }
-}
-impl Render for Explorer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().p_3().text_color(cx.theme().muted_foreground).child("Schema browser")
-    }
-}
-
-pub struct ActivityView;
-impl ActivityView {
-    pub fn new(_: &mut Window, _: &mut Context<Self>) -> Self {
-        Self
-    }
-}
-impl Render for ActivityView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().p_3().text_color(cx.theme().muted_foreground).child("Activity")
-    }
-}

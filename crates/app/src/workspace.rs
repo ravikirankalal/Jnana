@@ -27,7 +27,10 @@ use jnana_ui::actions::{
 use jnana_ui::{AppPrefs, EngineBadge, Shortcut, icon_path};
 use uuid::Uuid;
 
-use crate::slots::{ActivityView, Explorer, ExplorerEvent, QueryTab, QueryTabEvent};
+use jnana_activity::ActivityView;
+use jnana_explorer::{Explorer, ExplorerEvent};
+
+use crate::slots::{QueryTab, QueryTabEvent};
 
 /// A command the shell can run from a button, a key binding or the palette.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,7 +143,7 @@ impl Workspace {
             return;
         }
         self.tabs.remove(ix);
-        self.tab_subscriptions.remove(ix);
+        drop(self.tab_subscriptions.remove(ix));
         if self.active_tab >= self.tabs.len() {
             self.active_tab = self.tabs.len().saturating_sub(1);
         } else if self.active_tab > ix {
