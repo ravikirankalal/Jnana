@@ -300,7 +300,7 @@ impl Workspace {
     }
 
     /// Sends a query command to the tab in front, as if pressed there.
-    fn dispatch_to_tab(&self, action: &dyn gpui_kit::Action, window: &mut Window, cx: &mut App) {
+    pub(crate) fn dispatch_to_tab(&self, action: &dyn gpui_kit::Action, window: &mut Window, cx: &mut App) {
         if let Some(tab) = self.active_tab() {
             let focus = tab.focus_handle(cx);
             focus.focus(window, cx);

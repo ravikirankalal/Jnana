@@ -103,7 +103,7 @@ struct SchemaView {
 #[derive(Clone)]
 enum Node {
     Schema { meta: SharedString },
-    Object { index: usize, meta: SharedString },
+    Object { index: usize, kind: ObjectKind, meta: SharedString },
     Column { meta: SharedString },
     Note { error: bool },
 }
@@ -812,7 +812,7 @@ fn object_item(view: &SchemaView, obj: &DbObject, index: usize, nodes: &mut Hash
         ObjectKind::Table => obj.row_estimate.map(fmt::estimate).unwrap_or_default().into(),
         kind => kind.label().into(),
     };
-    nodes.insert(oid.clone(), Node::Object { index, meta });
+    nodes.insert(oid.clone(), Node::Object { index, kind: obj.kind, meta });
     let expanded = view.expanded.contains(&oid);
     let children: Vec<TreeItem> = if !expanded {
         vec![collapsed_child(&oid)]
@@ -883,6 +883,18 @@ fn render_row(explorer: &WeakEntity<Explorer>, tree: &Entity<TreeState>, ix: usi
         Some(Node::Note { error }) => (None, false, *error),
         None => (None, false, false),
     };
+    // Names are often cut off at sidebar width: the tooltip has the full name
+    // and what the row's trailing text abbreviates.
+    let label = item.label.clone();
+    let tip: Option<SharedString> = match &node {
+        Some(Node::Schema { meta }) => Some(format!("{label} · {meta}").into()),
+        Some(Node::Object { kind: ObjectKind::Table, meta, .. }) if !meta.is_empty() => {
+            Some(format!("{label} · table · {meta} rows").into())
+        }
+        Some(Node::Object { kind, .. }) => Some(format!("{label} · {}", kind.label()).into()),
+        Some(Node::Column { meta }) => Some(format!("{label} · {meta}").into()),
+        _ => None,
+    };
     let id = item.id.clone();
     let open = explorer.clone();
     let tree = tree.clone();
@@ -902,6 +914,10 @@ fn render_row(explorer: &WeakEntity<Explorer>, tree: &Entity<TreeState>, ix: usi
                 .child(caret)
                 .child(
                     div()
+                        .id(ElementId::Name(format!("explorer-label-{}", item.id).into()))
+                        .when_some(tip, |this, tip| {
+                            this.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        })
                         .min_w_0()
                         .truncate()
                         // A column keeps its name and lets a long type truncate
