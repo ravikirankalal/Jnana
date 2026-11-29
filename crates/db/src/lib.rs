@@ -274,6 +274,21 @@ pub struct StatementResult {
     pub outcome: Outcome,
     /// Server round-trip time, including fetching the rows.
     pub elapsed: Duration,
+    /// Why the statement failed, when `outcome` is an error.
+    pub error_kind: Option<ErrorKind>,
+}
+
+const SESSION_LOST: &str = "The connection to the server was lost. Reconnect to continue; the statement was not retried.";
+
+/// Classification of a failed statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    /// The server rejected or aborted the statement; the session is fine.
+    Server,
+    /// The session connection is gone (dropped, killed, network). The
+    /// statement may or may not have run; Jnana never retries it. Offer
+    /// [`Connection::reconnect`] and let the user run it again.
+    SessionLost,
 }
 
 // ---------------------------------------------------------------------------
@@ -476,7 +491,8 @@ pub struct Connection {
     pub profile: ConnectionProfile,
     pub info: ServerInfo,
     pub tracer: Tracer,
-    backend: Backend,
+    backend: parking_lot::RwLock<Arc<Backend>>,
+    current_info: parking_lot::RwLock<ServerInfo>,
     in_txn: AtomicBool,
     alive: AtomicBool,
     history: Mutex<Option<Arc<History>>>,
@@ -491,23 +507,51 @@ const _: () = {
 impl Connection {
     pub async fn open(profile: ConnectionProfile, log: ActivityLog) -> Result<Arc<Self>> {
         let tracer = Tracer { log, connection: profile.display_name(), connection_id: Some(profile.id) };
-        let started = Instant::now();
-        let opened = match profile.engine {
-            Engine::Postgres => postgres::PgBackend::connect(&profile, &tracer).await.map(|(b, i)| (Backend::Postgres(b), i)),
-            Engine::MySql => mysql::MyBackend::connect(&profile, &tracer).await.map(|(b, i)| (Backend::MySql(b), i)),
-            Engine::Oracle => oracle::OraBackend::connect(&profile, &tracer).await.map(|(b, i)| (Backend::Oracle(b), i)),
-        };
         let label = format!("-- connect {} {}", profile.engine.label(), profile.target());
-        match opened {
-            Ok((backend, info)) => {
-                tracer.record(Origin::Internal, &label, started, Ok(format!("connected · {}", info.version)));
-                Ok(Arc::new(Self { profile, info, tracer, backend, in_txn: AtomicBool::new(false), alive: AtomicBool::new(true), history: Mutex::new(None) }))
+        let (backend, info) = open_backend(&profile, &tracer, &label).await?;
+        Ok(Arc::new(Self {
+            profile,
+            current_info: parking_lot::RwLock::new(info.clone()),
+            info,
+            tracer,
+            backend: parking_lot::RwLock::new(Arc::new(backend)),
+            in_txn: AtomicBool::new(false),
+            alive: AtomicBool::new(true),
+            history: Mutex::new(None),
+        }))
+    }
+
+    fn backend(&self) -> Arc<Backend> {
+        self.backend.read().clone()
+    }
+
+    /// Server details of the current session. `info` is the snapshot taken
+    /// when the connection was opened; after [`Connection::reconnect`] the
+    /// session id (and possibly the version) can differ.
+    pub fn server_info(&self) -> ServerInfo {
+        self.current_info.read().clone()
+    }
+
+    /// Opens a fresh session (and metadata side) with the same profile and
+    /// swaps it in; the activity log and history hooks stay. Any transaction of
+    /// the old session is gone. Statements are never re-run.
+    pub async fn reconnect(&self) -> Result<()> {
+        let label = format!("-- reconnect {} {}", self.engine().label(), self.profile.target());
+        let (backend, info) = open_backend(&self.profile, &self.tracer, &label).await?;
+        let old = std::mem::replace(&mut *self.backend.write(), Arc::new(backend));
+        *self.current_info.write() = info;
+        self.in_txn.store(false, Ordering::Relaxed);
+        self.alive.store(true, Ordering::Relaxed);
+        // Release the old side's pools/sockets; it is dead or about to be.
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            match &*old {
+                Backend::Postgres(b) => b.close().await,
+                Backend::MySql(b) => b.close().await,
+                Backend::Oracle(b) => b.close().await,
             }
-            Err(e) => {
-                tracer.record(Origin::Internal, &label, started, Err(format!("{e:#}")));
-                Err(e)
-            }
-        }
+        })
+        .await;
+        Ok(())
     }
 
     pub fn engine(&self) -> Engine {
@@ -536,7 +580,7 @@ impl Connection {
     /// Pings the session connection and updates [`Connection::is_alive`].
     /// Waits for a running statement to finish first.
     pub async fn check_alive(&self) -> bool {
-        let alive = match &self.backend {
+        let alive = match &*self.backend() {
             Backend::Postgres(b) => b.ping().await,
             Backend::MySql(b) => b.ping().await,
             Backend::Oracle(b) => b.ping().await,
@@ -547,20 +591,39 @@ impl Connection {
 
     /// Runs one statement on the session connection, feeding rows to `sink`,
     /// updates transaction state and liveness, and logs it with `origin`.
-    async fn exec(&self, stmt: &str, sink: &mut stream::Sink<'_>, origin: Origin) -> (StreamOutcome, Duration) {
+    async fn exec(
+        &self,
+        stmt: &str,
+        sink: &mut stream::Sink<'_>,
+        origin: Origin,
+    ) -> (StreamOutcome, Duration, Option<ErrorKind>) {
         let started = Instant::now();
         let in_txn = self.in_transaction();
-        let exec = match &self.backend {
-            Backend::Postgres(b) => b.execute(stmt, sink, in_txn).await,
-            Backend::MySql(b) => b.execute(stmt, sink).await,
-            Backend::Oracle(b) => b.execute(stmt, sink).await,
-        };
-        sink.flush().await;
-        let outcome = match exec {
-            Ok(Exec::Rows) => StreamOutcome::Rows { count: sink.row_count(), truncated: sink.truncated() },
-            Ok(Exec::Affected(n)) => StreamOutcome::Affected(n),
-            Ok(Exec::Error(e)) => StreamOutcome::Error(e),
-            Err(e) => StreamOutcome::Error(format!("{e:#}")),
+        let (outcome, kind) = if !self.is_alive() {
+            // Known dead: do not send anything (and never retry implicitly).
+            (StreamOutcome::Error(SESSION_LOST.into()), Some(ErrorKind::SessionLost))
+        } else {
+            let exec = match &*self.backend() {
+                Backend::Postgres(b) => b.execute(stmt, sink, in_txn).await,
+                Backend::MySql(b) => b.execute(stmt, sink).await,
+                Backend::Oracle(b) => b.execute(stmt, sink).await,
+            };
+            sink.flush().await;
+            let outcome = match exec {
+                Ok(Exec::Rows) => StreamOutcome::Rows { count: sink.row_count(), truncated: sink.truncated() },
+                Ok(Exec::Affected(n)) => StreamOutcome::Affected(n),
+                Ok(Exec::Error(e)) => StreamOutcome::Error(e),
+                Err(e) => StreamOutcome::Error(format!("{e:#}")),
+            };
+            let lost = matches!(outcome, StreamOutcome::Error(_)) && !self.check_alive().await;
+            match outcome {
+                StreamOutcome::Error(e) if lost => {
+                    self.in_txn.store(false, Ordering::Relaxed);
+                    (StreamOutcome::Error(format!("{e}\n{SESSION_LOST}")), Some(ErrorKind::SessionLost))
+                }
+                StreamOutcome::Error(e) => (StreamOutcome::Error(e), Some(ErrorKind::Server)),
+                ok => (ok, None),
+            }
         };
         let elapsed = started.elapsed();
         let status = match &outcome {
@@ -599,22 +662,19 @@ impl Connection {
             }
         }
         self.tracer.record(origin, stmt, started, status);
-        if matches!(outcome, StreamOutcome::Error(_)) && !self.check_alive().await {
-            self.in_txn.store(false, Ordering::Relaxed);
-        }
-        (outcome, elapsed)
+        (outcome, elapsed, kind)
     }
 
     /// Runs one statement, collecting its rows.
     async fn run_one(&self, stmt: &str, row_limit: usize, origin: Origin) -> StatementResult {
         let mut sink = stream::Sink::collect(row_limit);
-        let (outcome, elapsed) = self.exec(stmt, &mut sink, origin).await;
+        let (outcome, elapsed, error_kind) = self.exec(stmt, &mut sink, origin).await;
         let outcome = match outcome {
             StreamOutcome::Rows { .. } => Outcome::Rows(sink.into_result_set()),
             StreamOutcome::Affected(n) => Outcome::Affected(n),
             StreamOutcome::Error(e) => Outcome::Error(e),
         };
-        StatementResult { sql: stmt.to_string(), outcome, elapsed }
+        StatementResult { sql: stmt.to_string(), outcome, elapsed, error_kind }
     }
 
     /// Runs a script like [`Connection::run_script`], but delivers results as
@@ -629,9 +689,10 @@ impl Connection {
                 return;
             }
             let mut sink = stream::Sink::stream(row_limit, &tx, i);
-            let (outcome, elapsed) = self.exec(&stmt, &mut sink, Origin::User).await;
+            let (outcome, elapsed, error_kind) = self.exec(&stmt, &mut sink, Origin::User).await;
             let failed = matches!(outcome, StreamOutcome::Error(_));
-            let summary = StreamSummary { sql: stmt, outcome, elapsed, first_rows_after: sink.first_rows_after() };
+            let summary =
+                StreamSummary { sql: stmt, outcome, elapsed, first_rows_after: sink.first_rows_after(), error_kind };
             if tx.send(StreamEvent::Done { stmt: i, summary }).await.is_err() || failed {
                 return;
             }
@@ -693,7 +754,7 @@ impl Connection {
                  access. The estimated plan works without it."
             ),
             (Engine::Oracle, false) => {
-                return match &self.backend {
+                return match &*self.backend() {
                     Backend::Oracle(b) => b.explain(&stmt, &self.tracer).await,
                     _ => unreachable!(),
                 };
@@ -741,7 +802,7 @@ impl Connection {
     /// Asks the server to cancel whatever the session connection is running.
     /// Uses a separate connection, so it can be called while a statement runs.
     pub async fn cancel(&self) -> Result<()> {
-        match &self.backend {
+        match &*self.backend() {
             Backend::Postgres(b) => b.cancel(&self.tracer).await,
             Backend::MySql(b) => b.cancel(&self.tracer).await,
             Backend::Oracle(b) => b.cancel(&self.tracer).await,
@@ -751,7 +812,7 @@ impl Connection {
     /// Tables, views and materialized views outside system schemas. Runs on the
     /// metadata connection, so it works while a user statement is running.
     pub async fn list_objects(&self) -> Result<Vec<DbObject>> {
-        match &self.backend {
+        match &*self.backend() {
             Backend::Postgres(b) => b.list_objects(&self.tracer).await,
             Backend::MySql(b) => b.list_objects(&self.tracer).await,
             Backend::Oracle(b) => b.list_objects(&self.tracer).await,
@@ -764,7 +825,7 @@ impl Connection {
     }
 
     pub async fn list_columns(&self, schema: &str, table: &str) -> Result<Vec<ColumnInfo>> {
-        match &self.backend {
+        match &*self.backend() {
             Backend::Postgres(b) => b.list_columns(schema, table, &self.tracer).await,
             Backend::MySql(b) => b.list_columns(schema, table, &self.tracer).await,
             Backend::Oracle(b) => b.list_columns(schema, table, &self.tracer).await,
@@ -775,7 +836,7 @@ impl Connection {
     /// connection of PostgreSQL / MySQL closes when the last `Arc` is dropped.
     pub async fn close(&self) {
         let started = Instant::now();
-        match &self.backend {
+        match &*self.backend() {
             Backend::Postgres(b) => b.close().await,
             Backend::MySql(b) => b.close().await,
             Backend::Oracle(b) => b.close().await,
@@ -788,6 +849,20 @@ impl Connection {
     pub fn preview_sql(&self, obj: &DbObject, limit: usize) -> String {
         preview_sql(self.engine(), obj, limit)
     }
+}
+
+async fn open_backend(profile: &ConnectionProfile, tracer: &Tracer, label: &str) -> Result<(Backend, ServerInfo)> {
+    let started = Instant::now();
+    let opened = match profile.engine {
+        Engine::Postgres => postgres::PgBackend::connect(profile, tracer).await.map(|(b, i)| (Backend::Postgres(b), i)),
+        Engine::MySql => mysql::MyBackend::connect(profile, tracer).await.map(|(b, i)| (Backend::MySql(b), i)),
+        Engine::Oracle => oracle::OraBackend::connect(profile, tracer).await.map(|(b, i)| (Backend::Oracle(b), i)),
+    };
+    match &opened {
+        Ok((_, info)) => tracer.record(Origin::Internal, label, started, Ok(format!("connected · {}", info.version))),
+        Err(e) => tracer.record(Origin::Internal, label, started, Err(format!("{e:#}"))),
+    }
+    opened
 }
 
 /// A ready-to-run preview query for a table, in `engine`'s dialect.

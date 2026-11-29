@@ -406,7 +406,23 @@ async fn detects_dropped_session(engine: Engine, kill: impl Fn(&str) -> String) 
     tokio::time::sleep(Duration::from_millis(300)).await;
     let r = one(&victim, "SELECT 1", 10).await;
     error(&r);
+    assert_eq!(r.error_kind, Some(jnana_db::ErrorKind::SessionLost), "{r:?}");
     assert!(!victim.is_alive(), "dropped session must be detected");
+    // Known dead: fails fast without sending anything.
+    let r = one(&victim, "SELECT 2", 10).await;
+    assert_eq!(r.error_kind, Some(jnana_db::ErrorKind::SessionLost));
+    // Reconnect in place; the same Arc works again, with a new session.
+    let old_session = victim.server_info().session_id;
+    step("reconnect", victim.reconnect()).await.expect("reconnect");
+    assert!(victim.is_alive());
+    assert_ne!(victim.server_info().session_id, old_session);
+    let r = one(&victim, "SELECT 3", 10).await;
+    assert_eq!(rows(&r).cell(0, 0), Some("3"));
+    assert!(victim.tracer.log.snapshot().iter().any(|e| e.sql.starts_with("-- reconnect")));
+    // An ordinary server error is classified as such.
+    let r = one(&victim, "SELECT * FROM no_such_table", 10).await;
+    assert_eq!(r.error_kind, Some(jnana_db::ErrorKind::Server));
+    assert!(victim.is_alive());
     step("close", killer.close()).await;
 }
 

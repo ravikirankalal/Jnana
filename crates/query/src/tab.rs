@@ -28,15 +28,15 @@ use gpui_kit::{
 };
 use jnana_activity::ActivityView;
 use jnana_connections::{ConnStatus, Connections, ConnectionsEvent};
-use jnana_db::{Connection, Engine, ResultSet, StreamEvent, StreamOutcome, fmt};
+use jnana_db::{Connection, Engine, Plan, ResultSet, StreamEvent, StreamOutcome, fmt};
 use jnana_ui::{AppPrefs, Shortcut};
-use jnana_ui::actions::{CancelRun, CopyCell, CopyRow, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement};
+use jnana_ui::actions::{CancelRun, ExplainAnalyze, ExplainStatement, CopyCell, CopyRow, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement};
 use uuid::Uuid;
 
 use crate::grid::ResultsGrid;
 use crate::complete::SqlCompletions;
 use crate::export::ExportFormat;
-use crate::plan::{PlanGrid, PlanNode};
+use crate::plan::PlanGrid;
 use crate::logic::{derive_title, extra_keyword_ranges, first_table_name, unbounded_write};
 use crate::messages::{self, Message, Tone};
 
@@ -94,6 +94,16 @@ struct Running {
     _ticker: Task<()>,
 }
 
+/// The last explained plan.
+struct PlanView {
+    table: Entity<TableState<PlanGrid>>,
+    raw: SharedString,
+    analyzed: bool,
+    planning_ms: Option<f64>,
+    execution_ms: Option<f64>,
+    show_raw: bool,
+}
+
 struct OpenMenu {
     menu: Entity<PopupMenu>,
     position: Point<Pixels>,
@@ -124,7 +134,9 @@ pub struct QueryTab {
     ran_range: RangeDecorationCollection,
     /// Keyword colour for clauses the SQL grammar misses (Oracle FETCH FIRST…).
     keyword_marks: TextDecorationCollection,
-    plan: Option<Entity<TableState<PlanGrid>>>,
+    plan: Option<PlanView>,
+    /// An EXPLAIN in flight.
+    explaining: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -196,6 +208,7 @@ impl QueryTab {
             ran_range,
             keyword_marks,
             plan: None,
+            explaining: None,
             _subscriptions: subscriptions,
         };
         this.title = this.compute_title(cx);
@@ -242,11 +255,156 @@ impl QueryTab {
 
     /// Shows an execution plan in the Plan output (Explain / Explain analyze
     /// call this once `Connection::explain` lands).
-    pub fn show_plan(&mut self, root: &PlanNode, window: &mut Window, cx: &mut Context<Self>) {
-        let grid = PlanGrid::new(root);
-        self.plan = Some(cx.new(|cx| TableState::new(grid, window, cx).row_selectable(true).col_movable(false).sortable(false)));
+    pub fn show_plan(&mut self, plan: Plan, window: &mut Window, cx: &mut Context<Self>) {
+        let grid = PlanGrid::new(&plan.root);
+        let table = cx.new(|cx| TableState::new(grid, window, cx).row_selectable(true).col_movable(false).sortable(false));
+        self.plan = Some(PlanView {
+            table,
+            raw: plan.raw.into(),
+            analyzed: plan.analyzed,
+            planning_ms: plan.planning_ms,
+            execution_ms: plan.execution_ms,
+            show_raw: false,
+        });
         self.output_kind = OutputKind::Plan;
         cx.notify();
+    }
+
+    /// Explains the selection, else the statement at the cursor. With
+    /// `analyze` the server runs it; a statement that may write asks first
+    /// (the server also refuses writes outside a transaction).
+    pub fn explain(&mut self, analyze: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.explain_checked(analyze, false, window, cx);
+    }
+
+    fn explain_checked(&mut self, analyze: bool, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_completions(cx);
+        if self.running.is_some() || self.explaining.is_some() {
+            return;
+        }
+        let Some(id) = self.connection(cx) else {
+            self.show_problem("Choose a connection first", Some("Pick one in the sidebar, or add one with “New connection…”.".into()), cx);
+            return;
+        };
+        let connections = Connections::global(cx);
+        let Some(connection) = connections.read(cx).connection(id) else {
+            self.show_problem("Not connected", Some("Connect, then explain again.".into()), cx);
+            if !matches!(connections.read(cx).status(id), ConnStatus::Connecting) {
+                connections.update(cx, |c, cx| c.connect(id, cx));
+            }
+            return;
+        };
+        let editor = self.editor.read(cx);
+        let text = editor.value().to_string();
+        let selection = editor.selected_range();
+        let range = if selection.is_empty() {
+            jnana_db::sql::statement_at(&text, editor.cursor(), connection.engine())
+        } else {
+            Some(selection)
+        };
+        let Some(range) = range else { return };
+        let stmt = text[range.clone()].trim().to_string();
+        if stmt.is_empty() {
+            return;
+        }
+        let verb = messages::verb(&stmt);
+        let reads = matches!(verb.as_str(), "SELECT" | "WITH" | "VALUES" | "TABLE" | "SHOW");
+        if analyze && !reads && !confirmed {
+            let this = cx.entity().downgrade();
+            let title = format!("Run {verb} to measure its plan?");
+            window.open_alert_dialog(cx, move |dialog, _, _| {
+                let this = this.clone();
+                dialog
+                    .confirm()
+                    .title(SharedString::from(title.clone()))
+                    .description("Explain analyze executes the statement on the server, with its effects.")
+                    .ok_text("Explain analyze")
+                    .ok_variant(ButtonVariant::Danger)
+                    .cancel_text("Cancel")
+                    .on_ok(move |_, window, cx| {
+                        _ = this.update(cx, |this, cx| this.explain_checked(true, true, window, cx));
+                        true
+                    })
+            });
+            return;
+        }
+        let color = cx.theme().primary.opacity(0.1);
+        self.ran_range.set(vec![RangeDecoration::new(range).with_style(RangeDecorationStyle::Fill).with_color(color)], cx);
+        let sql = stmt.clone();
+        let work = jnana_ui::on_tokio(cx, async move { connection.explain(&sql, analyze).await });
+        self.explaining = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = work.await;
+            _ = this.update_in(cx, |this, window, cx| {
+                this.explaining = None;
+                match result {
+                    Ok(plan) => this.show_plan(plan, window, cx),
+                    Err(e) => {
+                        let what = if analyze { "Explain analyze failed" } else { "Explain failed" };
+                        this.show_problem(what, Some(format!("{e:#}")), cx);
+                    }
+                }
+                Connections::global(cx).update(cx, |c, cx| c.notify_activity(cx));
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn on_explain(&mut self, _: &ExplainStatement, window: &mut Window, cx: &mut Context<Self>) {
+        self.explain(false, window, cx);
+    }
+
+    fn on_explain_analyze(&mut self, _: &ExplainAnalyze, window: &mut Window, cx: &mut Context<Self>) {
+        self.explain(true, window, cx);
+    }
+
+    fn toggle_raw_plan(&mut self, cx: &mut Context<Self>) {
+        if let Some(plan) = self.plan.as_mut() {
+            plan.show_raw = !plan.show_raw;
+            cx.notify();
+        }
+    }
+
+    /// "Planning 0.12 ms | Execution 3.40 ms" and the Tree/Raw switch.
+    fn render_plan_receipt(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let plan = self.plan.as_ref()?;
+        let theme = cx.theme().clone();
+        let figure = |label: &'static str, ms: f64| {
+            let (value, unit) = split_duration(&fmt::duration(Duration::from_secs_f64(ms.max(0.0) / 1000.0)));
+            h_flex()
+                .gap_1()
+                .child(label)
+                .child(div().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(value))
+                .child(unit)
+        };
+        let divider = || div().w(px(1.)).h(rems(0.875)).bg(theme.border);
+        let mut row = h_flex().gap_3().text_xs().text_color(theme.muted_foreground);
+        let mut first = true;
+        for (label, ms) in [("Planning", plan.planning_ms), ("Execution", plan.execution_ms)] {
+            if let Some(ms) = ms {
+                if !first {
+                    row = row.child(divider());
+                }
+                row = row.child(figure(label, ms));
+                first = false;
+            }
+        }
+        if !plan.analyzed {
+            if !first {
+                row = row.child(divider());
+            }
+            row = row.child("Estimated, not run");
+        }
+        Some(
+            row.child(
+                Button::new("plan-raw")
+                    .small()
+                    .outline()
+                    .label(if plan.show_raw { "Tree" } else { "Raw" })
+                    .tooltip(if plan.show_raw { "Show the plan as a tree" } else { "Show the plan as the server returned it" })
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_raw_plan(cx))),
+            ),
+        )
     }
 
     /// Runs the selection when there is one, else the statement at the cursor.
@@ -767,7 +925,11 @@ impl QueryTab {
             .child(div().flex_1())
             .map(|this| match &self.running {
                 Some(running) => this.child(self.render_running(running, window, cx)),
+                None if self.explaining.is_some() => this.child(
+                    div().text_xs().text_color(cx.theme().muted_foreground).child("Explaining…"),
+                ),
                 None if self.output_kind == OutputKind::Results => this.children(self.render_receipt(cx)),
+                None if self.output_kind == OutputKind::Plan => this.children(self.render_plan_receipt(cx)),
                 None => this,
             })
     }
@@ -1103,7 +1265,17 @@ impl Render for QueryTab {
             OutputKind::Messages => self.render_messages(cx).into_any_element(),
             OutputKind::Activity => self.activity.clone().into_any_element(),
             OutputKind::Plan => match &self.plan {
-                Some(plan) => DataTable::new(plan)
+                Some(plan) if plan.show_raw => div()
+                    .id("plan-raw")
+                    .size_full()
+                    .overflow_scroll()
+                    .px_4()
+                    .py_3()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_xs()
+                    .child(SelectableText::new("plan-raw-text", plan.raw.clone()))
+                    .into_any_element(),
+                Some(plan) => DataTable::new(&plan.table)
                     .small()
                     .stripe(true)
                     .bordered(false)
@@ -1142,6 +1314,8 @@ impl Render for QueryTab {
             .on_action(cx.listener(Self::on_run_statement))
             .on_action(cx.listener(Self::on_run_script))
             .on_action(cx.listener(Self::on_cancel))
+            .on_action(cx.listener(Self::on_explain))
+            .on_action(cx.listener(Self::on_explain_analyze))
             .size_full()
             .bg(theme.background)
             .child(

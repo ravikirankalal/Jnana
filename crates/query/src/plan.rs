@@ -1,9 +1,7 @@
 //! The Plan output: a statement's execution plan as an indented tree in a
 //! table (operation, estimated vs actual rows, cost, time).
 //!
-//! Built against the D11 contract (`jnana_db::Plan { raw, root: PlanNode }`);
-//! until that lands, [`PlanNode`] here mirrors it, and the conversion from
-//! the database type is a field-for-field copy.
+//! Renders [`jnana_db::Plan::root`]; the raw text is shown by the tab.
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::table::{Column, TableDelegate, TableState};
@@ -14,17 +12,7 @@ use gpui_kit::{
 use gpui_kit::component::h_flex;
 use jnana_db::fmt;
 
-/// One plan operation, as the contract defines it.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct PlanNode {
-    pub op: String,
-    pub detail: String,
-    pub est_rows: Option<f64>,
-    pub actual_rows: Option<f64>,
-    pub cost: Option<f64>,
-    pub time_ms: Option<f64>,
-    pub children: Vec<PlanNode>,
-}
+pub use jnana_db::PlanNode;
 
 /// An estimate this many times off the actual row count is flagged.
 const MISESTIMATE_FACTOR: f64 = 10.0;

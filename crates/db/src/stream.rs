@@ -36,6 +36,8 @@ pub struct StreamSummary {
     pub elapsed: Duration,
     /// Time until the first rows were sent, if any were.
     pub first_rows_after: Option<Duration>,
+    /// Why the statement failed, when `outcome` is an error.
+    pub error_kind: Option<crate::ErrorKind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
