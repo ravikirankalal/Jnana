@@ -32,6 +32,11 @@ on:
 permissions:
   contents: write
 
+env:
+  # gpui-pre-macos 0.3.14 needs Rust >= 1.98 (Option::map_or_default). Zed builds
+  # with 1.98.1; the repo-wide rust-toolchain.toml moves there separately.
+  RUSTUP_TOOLCHAIN: "1.98.1"
+
 jobs:
   build:
     strategy:
@@ -51,10 +56,10 @@ jobs:
         with:
           ref: ${{ inputs.commit || github.sha }}
 
-      - name: Install Rust (toolchain pinned in rust-toolchain.toml)
+      - name: Install Rust
         run: |
-          rustup show active-toolchain || rustup toolchain install
-          rustup target add ${{ matrix.target }}
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target ${{ matrix.target }}
+          rustc --version
 
       - uses: Swatinem/rust-cache@v2
         with:
