@@ -72,3 +72,5 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 | O1 | orchestrator | Repo-wide toolchain 1.97.0 → 1.98.1 (macOS GPUI needs it; CI already overrides). Do at a quiet point: invalidates the local build cache (~20 min rebuild) | queued |
 | D12 | db | Oracle `list_objects` misses views; Oracle estimates need gathered stats in dev seed | in progress |
 | E10 | explorer | Auto-refresh schema after successful DDL | in progress |
+| D13 | db | `ConnectionProfile::from_url / from_url_for / to_url` (PG, MySQL/MariaDB, Oracle + EZConnect, TLS params) — user request | queued (after D12) |
+| S10 | shell | New/Edit connection: Host / URL toggle using D13 — user request | queued (after S8, before S9) |

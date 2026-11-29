@@ -2790,7 +2790,9 @@ impl Connection {
 
                 // RowHeader (6) - header info for rows
                 x if x == MessageType::RowHeader as u8 => {
-                    self.parse_row_header(&mut buf)?;
+                    if let Some(bv) = self.parse_row_header(&mut buf)? {
+                        bit_vector = Some(bv);
+                    }
                 }
 
                 // RowData (7) - actual row values
@@ -2920,7 +2922,8 @@ impl Connection {
 
                 // RowHeader (6)
                 x if x == MessageType::RowHeader as u8 => {
-                    self.parse_row_header(&mut buf)?;
+                    // PL/SQL OUT binds are a single row; no duplicates to resolve.
+                    let _ = self.parse_row_header(&mut buf)?;
                 }
 
                 // RowData (7) - OUT parameter values
@@ -3118,22 +3121,27 @@ impl Connection {
     }
 
     /// Parse row header (TNS_MSG_TYPE_ROW_HEADER = 6)
-    fn parse_row_header(&self, buf: &mut ReadBuffer) -> Result<()> {
+    /// Returns the row header's bit vector, which (like python-oracledb's
+    /// `_process_row_header`) marks the following row's duplicate columns.
+    /// jnana patch: it used to be skipped, so a row repeating a value of the
+    /// previous row (e.g. the same OWNER) was misparsed and ended the result.
+    fn parse_row_header(&self, buf: &mut ReadBuffer) -> Result<Option<Vec<u8>>> {
         buf.skip_ub1()?;  // flags
         buf.skip_ub2()?;  // num requests
         buf.skip_ub4()?;  // iteration number
         buf.skip_ub4()?;  // num iters
         buf.skip_ub2()?;  // buffer length
         let num_bytes = buf.read_ub4()? as usize;
+        let mut bit_vector = None;
         if num_bytes > 0 {
             buf.skip_ub1()?;  // skip repeated length
-            buf.skip(num_bytes)?;  // bit vector
+            bit_vector = Some(buf.read_bytes_vec(num_bytes)?);
         }
         let num_bytes = buf.read_ub4()? as usize;
         if num_bytes > 0 {
             buf.skip_raw_bytes_chunked()?;  // rxhrid
         }
-        Ok(())
+        Ok(bit_vector)
     }
 
     /// Parse return parameters (TNS_MSG_TYPE_PARAMETER = 8)

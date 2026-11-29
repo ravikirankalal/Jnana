@@ -46,3 +46,9 @@ marked `jnana patch` in `src/connection.rs`. All were found against Oracle Free
    Oracle calls only with `ALTER SYSTEM CANCEL SQL` (needs ALTER SYSTEM and
    SELECT on v$session; without them `cancel()` returns a clear error). A real
    fix needs OOB negotiation plus the break/reset handshake on the reading side.
+7. **Row-header bit vector** (`parse_row_header`, query path). The bit vector in
+   a RowHeader message marks which columns of the next row repeat the previous
+   row's value; it was skipped, so such a row was parsed as if every column were
+   sent, the stream went out of step and the result ended early (e.g. a second
+   object of the same OWNER disappeared from a catalog query). It is now applied
+   to the next row, as in python-oracledb and the fetch path already did.

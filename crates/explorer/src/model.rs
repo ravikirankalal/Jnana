@@ -3,7 +3,7 @@
 //! tested directly.
 
 use gpui_kit::SharedString;
-use jnana_db::{DbObject, Engine, ServerInfo};
+use jnana_db::{ActivityEntry, DbObject, Engine, Origin, ServerInfo, sql};
 
 /// One schema and its objects, as indices into the snapshot's object list,
 /// sorted by name (case-insensitive).
@@ -95,6 +95,32 @@ pub(crate) fn preferred_schema(engine: Engine, info: &ServerInfo, groups: &[Sche
         .into_iter()
         .find(|c| !c.is_empty() && has(c))
         .or_else(|| (groups.len() == 1).then(|| groups[0].name.clone()))
+}
+
+/// Whether a statement can change which tables, views or columns exist.
+pub(crate) fn is_schema_change(stmt: &str) -> bool {
+    matches!(
+        sql::first_keyword(stmt).as_str(),
+        "CREATE" | "DROP" | "ALTER" | "RENAME" | "TRUNCATE" | "COMMENT"
+    )
+}
+
+/// Whether any user statement logged after `since` for `connection` changed
+/// the schema successfully, and the newest timestamp seen.
+pub(crate) fn schema_changed_since(
+    entries: &[ActivityEntry],
+    since: chrono::DateTime<chrono::Local>,
+    connection: &str,
+) -> (bool, chrono::DateTime<chrono::Local>) {
+    let mut newest = since;
+    let mut changed = false;
+    for e in entries.iter().rev().take_while(|e| e.at > since) {
+        newest = newest.max(e.at);
+        if e.origin == Origin::User && e.status.is_ok() && e.connection == connection && is_schema_change(&e.sql) {
+            changed = true;
+        }
+    }
+    (changed, newest)
 }
 
 /// Separator inside node ids; never appears in identifiers users type.
@@ -192,6 +218,47 @@ mod tests {
         assert_ne!(schema_id("a"), object_id("a", ""));
         assert_ne!(object_id("a.b", "c"), object_id("a", "b.c"));
         assert_ne!(column_id("s", "t", "c"), placeholder_id(&object_id("s", "t")));
+    }
+
+    #[test]
+    fn detects_ddl() {
+        for s in ["CREATE TABLE demo(id int)", "  drop table demo", "ALTER TABLE t ADD c int", "-- note\nTRUNCATE t",
+                  "comment on table t is 'x'", "RENAME TABLE a TO b", "create or replace view v as select 1"] {
+            assert!(is_schema_change(s), "{s}");
+        }
+        for s in ["SELECT 1", "INSERT INTO t VALUES (1)", "UPDATE t SET a = 1", "EXPLAIN SELECT 1", ""] {
+            assert!(!is_schema_change(s), "{s}");
+        }
+    }
+
+    #[test]
+    fn schema_change_needs_new_successful_user_ddl_on_the_connection() {
+        use std::time::Duration;
+        let t0 = chrono::Local::now();
+        let entry = |secs: i64, origin, sql: &str, ok: bool, conn: &str| ActivityEntry {
+            at: t0 + chrono::Duration::seconds(secs),
+            connection: conn.into(),
+            origin,
+            sql: sql.into(),
+            elapsed: Duration::ZERO,
+            status: if ok { Ok("done".into()) } else { Err("boom".into()) },
+        };
+        let log = vec![
+            entry(-5, Origin::User, "DROP TABLE old", true, "shop"),
+            entry(1, Origin::Internal, "CREATE TEMP TABLE x(i int)", true, "shop"),
+            entry(2, Origin::User, "DROP TABLE nope", false, "shop"),
+            entry(3, Origin::User, "CREATE TABLE y(i int)", true, "other"),
+            entry(4, Origin::User, "SELECT 1", true, "shop"),
+        ];
+        let (changed, newest) = schema_changed_since(&log, t0, "shop");
+        assert!(!changed);
+        assert_eq!(newest, t0 + chrono::Duration::seconds(4));
+
+        let mut log = log;
+        log.push(entry(5, Origin::User, "create table demo(id int)", true, "shop"));
+        assert!(schema_changed_since(&log, newest, "shop").0);
+        // Already seen: nothing new.
+        assert!(!schema_changed_since(&log, t0 + chrono::Duration::seconds(5), "shop").0);
     }
 
     #[test]

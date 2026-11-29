@@ -117,8 +117,16 @@ pub struct Explorer {
     nodes: HashMap<SharedString, Node>,
     /// Objects shown in the tree under the current filter.
     shown_objects: usize,
+    /// Newest activity entry already inspected for schema changes.
+    activity_seen: chrono::DateTime<chrono::Local>,
+    /// Debounced reload after DDL ran on the active connection.
+    pending_reload: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// How long to wait after a schema change before reloading, so a script of
+/// DDL statements causes one reload.
+const DDL_RELOAD_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 
 impl EventEmitter<ExplorerEvent> for Explorer {}
 
@@ -151,6 +159,8 @@ impl Explorer {
             views: HashMap::new(),
             nodes: HashMap::new(),
             shown_objects: 0,
+            activity_seen: chrono::Local::now(),
+            pending_reload: None,
             _subscriptions: subscriptions,
         };
         this.ensure_loaded(cx);
@@ -207,7 +217,7 @@ impl Explorer {
                     self.rebuild(cx);
                 }
             }
-            ConnectionsEvent::ActivityChanged => {}
+            ConnectionsEvent::ActivityChanged => self.check_for_ddl(cx),
         }
     }
 
@@ -248,6 +258,7 @@ impl Explorer {
                     Err(e) => view.error = Some(format!("{e:#}").into()),
                 }
                 this.rebuild(cx);
+                this.reload_expanded_columns(id, cx);
             });
         }));
         cx.notify();
@@ -264,6 +275,47 @@ impl Explorer {
             view.expanded.insert(model::schema_id(&p));
         }
         view.snapshot = Some(snapshot);
+    }
+
+    /// After a reload, tables that were open fetch their columns again.
+    fn reload_expanded_columns(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let Some(view) = self.views.get(&id) else { return };
+        let open: Vec<SharedString> = view
+            .expanded
+            .iter()
+            .filter(|node| matches!(self.nodes.get(*node), Some(Node::Object { .. })))
+            .filter(|node| !view.columns.contains_key(*node))
+            .cloned()
+            .collect();
+        for node in open {
+            self.load_columns(node, cx);
+        }
+        if self.views.get(&id).is_some_and(|v| v.columns.values().any(|c| matches!(c, Columns::Loading(_)))) {
+            self.rebuild(cx);
+        }
+    }
+
+    /// Looks at statements logged since the last check; DDL that succeeded on
+    /// the active connection schedules a debounced reload of its tables.
+    fn check_for_ddl(&mut self, cx: &mut Context<Self>) {
+        let connections = self.connections.read(cx);
+        let Some(id) = connections.active() else { return };
+        let Some(name) = connections.profile(id).map(|p| p.display_name()) else { return };
+        let entries = connections.activity().snapshot();
+        let (changed, newest) = model::schema_changed_since(&entries, self.activity_seen, &name);
+        self.activity_seen = newest.max(self.activity_seen);
+        if !changed || !self.views.get(&id).is_some_and(|v| v.snapshot.is_some()) {
+            return;
+        }
+        self.pending_reload = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DDL_RELOAD_DELAY).await;
+            _ = this.update(cx, |this, cx| {
+                this.pending_reload = None;
+                if this.active(cx) == Some(id) {
+                    this.refresh(cx);
+                }
+            });
+        }));
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
