@@ -26,7 +26,7 @@
 //! }
 //! ```
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::Arc;
 use bytes::Bytes;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -752,6 +752,10 @@ pub struct Connection {
     /// Second handle on the socket for interrupting a running call without the
     /// connection lock (jnana patch). Only for plain TCP connections.
     break_handle: std::sync::OnceLock<BreakHandle>,
+    /// TTC field version agreed with the server, copied from the capabilities
+    /// after protocol negotiation so the synchronous response parsers can
+    /// read it without the connection lock (jnana patch).
+    ttc_field_version: AtomicU8,
 }
 
 /// Sends an in-band INTERRUPT marker on a connection's socket, like
@@ -876,6 +880,7 @@ impl Connection {
             closed: AtomicBool::new(false),
             id,
             break_handle: std::sync::OnceLock::new(),
+            ttc_field_version: AtomicU8::new(crate::constants::ccap_value::FIELD_VERSION_MAX),
         };
 
         // Perform connection handshake
@@ -947,10 +952,13 @@ impl Connection {
 
         // Step 2: OOB check (required for protocol version >= 318 AND server supports OOB)
         // Both conditions must be met - server must have indicated OOB support in ACCEPT
+        // jnana patch: and only when the client advertised OOB in CONNECT, which
+        // it no longer does (see ConnectMessage::from_config).
         let needs_oob_check = {
             let inner = self.inner.lock().await;
             inner.server_info.protocol_version >= crate::constants::version::MIN_OOB_CHECK
                 && inner.server_info.supports_oob
+                && ConnectMessage::from_config(&self.config).supports_oob
         };
         if needs_oob_check {
             self.send_oob_check().await?;
@@ -1059,15 +1067,16 @@ impl Connection {
                     return Ok(());
                 }
                 4 => {
-                    // REFUSE
-                    let mut buf = ReadBuffer::new(response.slice(PACKET_HEADER_SIZE..));
-                    let _reason = buf.read_u8()?;
-                    let _user_reason = buf.read_u8()?;
-
-                    return Err(Error::ConnectionRefused {
-                        error_code: None,
-                        message: Some("Connection refused by server".to_string()),
-                    });
+                    // REFUSE. jnana patch: report the listener's reason (e.g.
+                    // ERR=12514, unknown service) instead of a bare
+                    // "Connection refused by server" with no code.
+                    let packet = Packet::from_bytes(response)?;
+                    let refuse = crate::messages::RefuseMessage::parse(&packet)?;
+                    let target = match &self.config.service {
+                        ServiceMethod::ServiceName(name) => name.as_str(),
+                        ServiceMethod::Sid(sid) => sid.as_str(),
+                    };
+                    return Err(refuse.into_error(Some(target)));
                 }
                 5 => {
                     // REDIRECT
@@ -1124,6 +1133,8 @@ impl Connection {
         let payload = &response[PACKET_HEADER_SIZE..];
         let mut protocol_msg = ProtocolMessage::new();
         protocol_msg.parse_response(payload, &mut inner.capabilities)?;
+        // jnana patch: remember the agreed field version for the parsers.
+        self.ttc_field_version.store(inner.capabilities.ttc_field_version, Ordering::Relaxed);
 
         // Update server info with banner
         if let Some(banner) = &protocol_msg.server_banner {
@@ -3665,8 +3676,7 @@ impl Connection {
 
         // Fields added in Oracle Database 20c, as in parse_error_info_with_rowcount
         // (jnana patch: without these the message text was read from the wrong offset).
-        buf.skip_ub4()?; // sql_type
-        buf.skip_ub4()?; // server_checksum
+        self.skip_20c_error_fields(buf)?;
 
         // Error message
         let error_msg = if error_code != 0 {
@@ -3765,8 +3775,7 @@ impl Connection {
             let _row_count = buf.read_ub8()?;  // row number (extended)
             // Fields added in Oracle Database 20c (jnana patch, as in
             // parse_error_info_with_rowcount).
-            buf.skip_ub4()?; // sql_type
-            buf.skip_ub4()?; // server_checksum
+            self.skip_20c_error_fields(&mut buf)?;
 
             // Read error message
             let error_msg = if error_num != 0 {
@@ -3950,10 +3959,8 @@ impl Connection {
         // Row count (UB8) - this is the rows affected!
         let row_count = buf.read_ub8()?;
 
-        // Fields added in Oracle Database 20c (TTC field version >= 16)
-        // We always skip these since we support Oracle 20c+
-        buf.skip_ub4()?; // sql_type
-        buf.skip_ub4()?; // server_checksum
+        // Fields added in Oracle Database 20c
+        self.skip_20c_error_fields(buf)?;
 
         // Error message
         let error_msg = if error_code != 0 {
@@ -3963,6 +3970,23 @@ impl Connection {
         };
 
         Ok((error_code, error_msg, cursor_id, row_count))
+    }
+
+    /// Skip the two error-info fields added in Oracle Database 20c (sql type,
+    /// server checksum), which only servers with TTC field version >= 20.1
+    /// send (jnana patch). They were skipped unconditionally, so on 19c and
+    /// earlier every response was read 2 bytes too far: the parser ran out of
+    /// data ("buffer underflow") and the multi-packet reader then waited
+    /// forever for a packet the server never sends. Same rule as
+    /// python-oracledb's `_process_error_info`.
+    fn skip_20c_error_fields(&self, buf: &mut ReadBuffer) -> Result<()> {
+        if self.ttc_field_version.load(Ordering::Relaxed)
+            >= crate::constants::ccap_value::FIELD_VERSION_20_1
+        {
+            buf.skip_ub4()?; // sql_type
+            buf.skip_ub4()?; // server_checksum
+        }
+        Ok(())
     }
 
     /// Parse describe info from response to extract column metadata

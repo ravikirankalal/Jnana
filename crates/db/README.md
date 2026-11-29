@@ -108,6 +108,10 @@ in [`vendor/oracle-rs/JNANA-PATCHES.md`](vendor/oracle-rs/JNANA-PATCHES.md):
    (23ai), so every `fetch_more` dropped the connection.
 6. `BreakHandle` (experimental, unused): in-band INTERRUPT marker on a duplicated
    socket.
+7. Oracle 19c (patches 9 to 11): the client no longer offers out-of-band
+   breaks (the handshake hung), the 20c error fields are skipped only on 20c+
+   servers (every call hit a buffer underflow and then waited forever), and a
+   listener refusal keeps its ORA code (unknown service or SID).
 
 ## Performance
 

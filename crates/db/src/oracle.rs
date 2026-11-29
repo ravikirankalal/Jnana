@@ -75,6 +75,18 @@ fn describe_error(e: &oracle_rs::Error) -> String {
             let message = message.trim();
             if message.starts_with("ORA-") { message.to_string() } else { format!("ORA-{code:05}: {message}") }
         }
+        // The listener refused the connection: say why, as Oracle would,
+        // rather than echoing its raw `(DESCRIPTION=(ERR=…))` reply.
+        oracle_rs::Error::InvalidServiceName { service_name, .. } => format!(
+            "ORA-12514: the listener does not know the service \"{}\". Check the database field: it takes a service name (such as ORCLPDB1 or FREEPDB1), not a SID.",
+            service_name.as_deref().unwrap_or_default()
+        ),
+        oracle_rs::Error::InvalidSid { sid, .. } => {
+            format!("ORA-12505: the listener does not know the SID \"{}\".", sid.as_deref().unwrap_or_default())
+        }
+        oracle_rs::Error::ConnectionRefused { error_code: Some(code), .. } => {
+            format!("ORA-{code:05}: the listener refused the connection.")
+        }
         other => other.to_string(),
     }
 }
