@@ -65,7 +65,9 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 | E9 | explorer | MySQL + Oracle in the running app | in progress |
 | D10 | db | `fmt::estimate(0)` → "0" | done |
 | D11 | db | `Connection::explain(sql, analyze) -> Plan` per engine, with analyze safety | done (live green) |
-| D15 | db | `reconnect()` + `SessionLost` error kind | in progress |
+| D15 | db | `reconnect()` + `SessionLost` error kind, no auto-retry | done (live green) |
+| Q12 | query | SessionLost → "Reconnect" / "Reconnect and run again" in Messages | queued (with Q11) |
+| S13 | shell | Status bar from `server_info()`; "Connection lost" status + `Connections::reconnect` | queued (after S12) |
 | S9 | shell | History wired + ⌘Y History dialog | done (verified in app) |
 | S11 | shell | Wrap test result; D13 parser swap; Preferences → About | done (verified in app) |
 | S12 | shell | Explain / Explain analyze… controls + actions | in progress |
