@@ -35,28 +35,34 @@ pub const QUERY_CONTEXT: &str = "QueryTab";
 /// Key context of a result grid.
 pub const RESULTS_CONTEXT: &str = "QueryResults";
 
-fn bind(keys: &str, action: Box<dyn Action>, context: Option<&str>, cx: &App) -> KeyBinding {
+/// Builds a key binding from a key string that may use `secondary-` (⌘ on macOS,
+/// Ctrl elsewhere). `KeyBinding::new` does not accept `secondary-` and panics.
+///
+/// ```ignore
+/// cx.bind_keys([key_binding("secondary-c", Box::new(CopyName), Some("ExplorerTree"), cx)]);
+/// ```
+pub fn key_binding(keys: &str, action: Box<dyn Action>, context: Option<&str>, cx: &App) -> KeyBinding {
     let predicate = context.map(|c| Rc::new(KeyBindingContextPredicate::parse(c).expect("valid key context")));
     KeyBinding::load(keys, action, predicate, false, None, cx).expect("valid keystroke")
 }
 
 pub(crate) fn bind_keys(cx: &mut App) {
     let bindings = vec![
-        bind("secondary-k", Box::new(OpenPalette), None, cx),
-        bind("secondary-;", Box::new(OpenPreferences), None, cx),
-        bind("secondary-,", Box::new(OpenPreferences), None, cx),
-        bind("secondary-t", Box::new(NewTab), None, cx),
-        bind("secondary-w", Box::new(CloseTab), None, cx),
-        bind("secondary-n", Box::new(NewConnection), None, cx),
-        bind("secondary-b", Box::new(ToggleSidebar), None, cx),
-        bind("secondary-j", Box::new(ToggleActivity), None, cx),
-        bind("secondary-q", Box::new(Quit), None, cx),
-        bind("secondary-shift-w", Box::new(CloseWindow), None, cx),
-        bind("secondary-enter", Box::new(RunStatement), Some(QUERY_CONTEXT), cx),
-        bind("secondary-shift-enter", Box::new(RunScript), Some(QUERY_CONTEXT), cx),
-        bind("escape", Box::new(CancelRun), Some(QUERY_CONTEXT), cx),
-        bind("secondary-c", Box::new(CopyCell), Some(RESULTS_CONTEXT), cx),
-        bind("secondary-shift-c", Box::new(CopyRow), Some(RESULTS_CONTEXT), cx),
+        key_binding("secondary-k", Box::new(OpenPalette), None, cx),
+        key_binding("secondary-;", Box::new(OpenPreferences), None, cx),
+        key_binding("secondary-,", Box::new(OpenPreferences), None, cx),
+        key_binding("secondary-t", Box::new(NewTab), None, cx),
+        key_binding("secondary-w", Box::new(CloseTab), None, cx),
+        key_binding("secondary-n", Box::new(NewConnection), None, cx),
+        key_binding("secondary-b", Box::new(ToggleSidebar), None, cx),
+        key_binding("secondary-j", Box::new(ToggleActivity), None, cx),
+        key_binding("secondary-q", Box::new(Quit), None, cx),
+        key_binding("secondary-shift-w", Box::new(CloseWindow), None, cx),
+        key_binding("secondary-enter", Box::new(RunStatement), Some(QUERY_CONTEXT), cx),
+        key_binding("secondary-shift-enter", Box::new(RunScript), Some(QUERY_CONTEXT), cx),
+        key_binding("escape", Box::new(CancelRun), Some(QUERY_CONTEXT), cx),
+        key_binding("secondary-c", Box::new(CopyCell), Some(RESULTS_CONTEXT), cx),
+        key_binding("secondary-shift-c", Box::new(CopyRow), Some(RESULTS_CONTEXT), cx),
     ];
     cx.bind_keys(bindings);
 }
