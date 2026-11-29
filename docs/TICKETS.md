@@ -8,8 +8,8 @@ Ticket rules: one deliverable, ~5–10 minutes, one build request
 
 | # | Owner | Ticket | Status |
 |---|---|---|---|
-| S1 | shell | Host real `QueryTab`, `ActivityView`, `Explorer` in the shell (replace stubs); re-export `jnana_db::SchemaSnapshot` | in progress |
-| S2 | shell | Full binary + first run against Postgres under Xvfb, 1 screenshot | queued |
+| S1 | shell | Host real `QueryTab`, `ActivityView`, `Explorer` in the shell (replace stubs); re-export `jnana_db::SchemaSnapshot` | done (re-export in progress) |
+| S2 | shell | Full binary + first run against Postgres under Xvfb, 1 screenshot | next (binary queued) |
 | S3 | explorer | ⌘K palette lists tables from `Connections::schema` + commands (`crates/app/src/palette.rs` moved to explorer-owner) | in progress |
 | S4 | shell | Preferences (⌘; ⌘,) persists via `jnana_db::Store` | queued |
 | S5 | shell | Status bar: version, db, user, pid, transaction state, Ln/Col | queued |
@@ -18,6 +18,7 @@ Ticket rules: one deliverable, ~5–10 minutes, one build request
 | D3 | db | `run_streaming` with `StreamEvent` chunks | queued |
 | D4 | db | `is_alive()` | queued |
 | D5 | db | 100k-row timing example per engine | queued |
+| D6 | db | `Preferences`: `show_internal_activity: bool = true`, `confirm_unbounded_writes: bool = true` (serde default) | queued |
 | Q1 | query | Export… CSV | in progress |
 | Q2 | query | Export… JSON + SQL INSERT | queued |
 | Q3 | query | SQL completions from schema + keywords | queued |

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString, Task};
-use jnana_db::{ActivityLog, Connection, ConnectionProfile, Engine, Store};
+use jnana_db::{ActivityLog, Connection, ConnectionProfile, Engine, SchemaSnapshot, Store};
 use jnana_ui::{AppPrefs, on_tokio};
 use uuid::Uuid;
 
@@ -28,17 +28,6 @@ impl ConnStatus {
     }
 }
 
-/// The objects of one connection, shared by the explorer, the ⌘K palette and
-/// editor completions.
-///
-/// Local stand-in until `jnana_db::SchemaSnapshot` lands; then this alias will
-/// point at it.
-#[derive(Debug, Clone, Default)]
-pub struct LocalSchemaSnapshot {
-    pub objects: Vec<jnana_db::DbObject>,
-}
-
-pub type SchemaSnapshot = LocalSchemaSnapshot;
 
 enum Session {
     Connecting,
@@ -187,7 +176,8 @@ impl Connections {
         self.active.and_then(|id| self.connection(id))
     }
 
-    /// The cached schema of a connection, if someone has loaded it.
+    /// The cached schema of a connection, if someone has loaded it. Shared by the
+    /// explorer, the ⌘K palette and editor completions.
     pub fn schema(&self, id: Uuid) -> Option<Arc<SchemaSnapshot>> {
         self.schemas.get(&id).cloned()
     }
