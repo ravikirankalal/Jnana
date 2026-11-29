@@ -59,3 +59,25 @@ marked `jnana patch` in `src/connection.rs`. All were found against Oracle Free
    LONG RAW, UROWID, cursors, objects, JSON and vectors (python-oracledb's
    `_process_column_data` rule). `ColumnInfo::buffer_size` is never filled in by
    the describe parser, so the check uses `data_size`.
+
+Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
+(19.19, protocol 318, TTC field version 12), where no connection worked.
+
+9. **No out-of-band (OOB) support advertised** (`ConnectMessage::from_config`,
+   `perform_handshake`). CONNECT offered OOB, and when the server accepted it
+   (19c on Linux does; Oracle Free 23ai does not) `send_oob_check` wrote the
+   `!` byte in-band instead of as TCP urgent data. The server took it for the
+   start of a packet and the handshake hung. The client no longer offers OOB,
+   as python-oracledb's asyncio mode, so the check is never requested.
+10. **20c error-info fields only on 20c+ servers** (`skip_20c_error_fields`,
+    used by `parse_error_info`, `parse_error_response`,
+    `parse_error_info_with_rowcount`; new `Connection::ttc_field_version`).
+    Patch 2 skipped the sql type and server checksum unconditionally. Servers
+    with TTC field version < 20.1 (14) do not send them, so every response was
+    read 2 bytes too far: `BufferUnderflow`, which patch 3 treats as "more
+    packets follow", so the call then waited forever. The skip now depends on
+    the agreed field version, as in python-oracledb's `_process_error_info`.
+11. **Listener refusals keep their reason** (`send_connect_packet`). A REFUSE
+    packet was reported as "Connection refused by server" without the code. It
+    is now parsed with `RefuseMessage`, giving `InvalidServiceName`
+    (ERR=12514), `InvalidSid` (ERR=12505) or `ConnectionRefused` with the code.

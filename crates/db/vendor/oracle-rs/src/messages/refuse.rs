@@ -175,6 +175,28 @@ mod tests {
         assert!(refuse.is_invalid_sid());
     }
 
+    // jnana patch: the reply of an Oracle 19c listener to an unknown service.
+    #[test]
+    fn test_parse_refuse_oracle_19c_unknown_service() {
+        let error_data = b"(DESCRIPTION=(TMP=)(VSNNUM=0)(ERR=12514)(ERROR_STACK=(ERROR=(CODE=12514)(EMFI=4))))";
+        let data_len = error_data.len() as u16;
+
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&[0x22, 0x00]); // reason, user reason
+        payload.extend_from_slice(&data_len.to_be_bytes());
+        payload.extend_from_slice(error_data);
+
+        let packet = make_refuse_packet(&payload);
+        let refuse = RefuseMessage::parse(&packet).unwrap();
+        assert_eq!(refuse.error_code, Some(12514));
+
+        let error = refuse.into_error(Some("NOPE"));
+        assert!(matches!(
+            error,
+            Error::InvalidServiceName { service_name: Some(ref s), .. } if s == "NOPE"
+        ));
+    }
+
     #[test]
     fn test_parse_refuse_no_data() {
         let payload = [
