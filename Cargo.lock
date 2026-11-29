@@ -3935,6 +3935,7 @@ dependencies = [
  "jnana-connections",
  "jnana-db",
  "jnana-ui",
+ "serde_json",
  "uuid",
 ]
 

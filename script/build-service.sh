@@ -52,11 +52,11 @@ while true; do
   #   live  -> jnana-db live integration tests against the local servers
   extra=""
   if echo "$owners" | grep -qw tests; then
-    cargo test --workspace --lib --no-fail-fast --message-format=short > "$B/tests.log" 2>&1
+    timeout --kill-after=10 ${TEST_TIMEOUT:-600} cargo test --workspace --lib --no-fail-fast --message-format=short > "$B/tests.log" 2>&1
     extra="$extra tests=$([ $? -eq 0 ] && echo ok || echo fail)"
   fi
   if echo "$owners" | grep -qw live; then
-    JNANA_LIVE_TESTS=1 cargo test -p jnana-db --test live -- --test-threads=1 --nocapture > "$B/live.log" 2>&1
+    JNANA_LIVE_TESTS=1 timeout --kill-after=10 ${LIVE_TIMEOUT:-180} cargo test -p jnana-db --test live -- --test-threads=1 --nocapture > "$B/live.log" 2>&1
     extra="$extra live=$([ $? -eq 0 ] && echo ok || echo fail)"
   fi
 

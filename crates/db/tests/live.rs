@@ -137,10 +137,6 @@ async fn exercise(case: Case) -> Arc<Connection> {
     let cancelled = conn.cancel().await;
     let results = tokio::time::timeout(Duration::from_secs(30), task).await.expect("query hung").unwrap();
     match cancelled {
-        Ok(()) if case.engine == Engine::Oracle && !matches!(results[0].outcome, Outcome::Error(_)) => {
-            // The break marker is best effort; record it loudly but do not fail.
-            eprintln!("ORACLE CANCEL INEFFECTIVE: {results:?} after {:?}", started.elapsed());
-        }
         Ok(()) => {
             assert!(matches!(results[0].outcome, Outcome::Error(_)), "cancelled query must fail: {results:?}");
             assert!(started.elapsed() < Duration::from_secs(8), "cancel took {:?}", started.elapsed());

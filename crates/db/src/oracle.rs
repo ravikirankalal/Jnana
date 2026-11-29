@@ -215,21 +215,17 @@ FROM dual";
         !self.session.is_closed() && self.session.ping().await.is_ok()
     }
 
-    /// Interrupts the running call with a TNS break marker on the session socket
-    /// (no privileges needed; the call fails with ORA-01013). Falls back to
-    /// `ALTER SYSTEM CANCEL SQL` (needs ALTER SYSTEM and SELECT on v$session)
-    /// for TLS connections.
+    /// Cancels the running call with `ALTER SYSTEM CANCEL SQL` on the metadata
+    /// session (needs ALTER SYSTEM and SELECT on v$session).
+    ///
+    /// The vendored driver's `BreakHandle` (TNS break marker) is not used: on
+    /// Oracle Free 23ai the server ignored the in-band INTERRUPT marker during
+    /// DBMS_SESSION.SLEEP, and with an urgent byte added the session hung on
+    /// the next call.
     pub async fn cancel(&self, tracer: &Tracer) -> Result<()> {
-        if let Some(handle) = self.session.break_handle() {
-            let label = "-- cancel: TNS break marker";
-            let started = Instant::now();
-            if !self.running.load(Ordering::SeqCst) {
-                tracer.record(Origin::Internal, label, started, Ok("nothing running".into()));
-                return Ok(());
-            }
-            let r = handle.send_break();
-            tracer.record(Origin::Internal, label, started, r.as_ref().map(|_| "cancel requested".into()).map_err(|e| e.to_string()));
-            return r.map_err(|e| anyhow!("sending break: {e}"));
+        if !self.running.load(Ordering::SeqCst) {
+            tracer.record(Origin::Internal, "-- cancel", Instant::now(), Ok("nothing running".into()));
+            return Ok(());
         }
         if self.sid_serial.is_empty() {
             return Err(anyhow!("cancel needs SELECT on v$session to identify this session"));

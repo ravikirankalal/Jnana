@@ -13,7 +13,7 @@ use uuid::Uuid;
 pub(crate) type Snapshot = SchemaSnapshot;
 
 pub(crate) fn snapshot_from(objects: Vec<DbObject>) -> Arc<Snapshot> {
-    Arc::new(SchemaSnapshot { objects })
+    Arc::new(SchemaSnapshot::new(objects))
 }
 
 pub(crate) fn objects(snapshot: &Snapshot) -> &[DbObject] {
