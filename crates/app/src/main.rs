@@ -16,6 +16,7 @@ fn main() {
             gpui_kit::init(cx);
             jnana_ui::init(cx);
             jnana_connections::init(cx);
+            jnana_explorer::init(cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
 
             // Window geometry is a physical boundary: the default size matches the

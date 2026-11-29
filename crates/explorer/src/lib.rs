@@ -63,7 +63,9 @@ pub enum ExplorerEvent {
 struct KeysBound;
 impl Global for KeysBound {}
 
-fn bind_keys_once(cx: &mut App) {
+/// Registers the explorer's key bindings. Call once at startup, after
+/// `jnana_ui::init`; calling it again is harmless.
+pub fn init(cx: &mut App) {
     if cx.has_global::<KeysBound>() {
         return;
     }
@@ -121,7 +123,6 @@ impl EventEmitter<ExplorerEvent> for Explorer {}
 
 impl Explorer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        bind_keys_once(cx);
         let connections = Connections::global(cx);
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter tables"));
         let tree = cx.new(|cx| TreeState::new(cx));
@@ -298,6 +299,38 @@ impl Explorer {
         }
     }
 
+    /// Expands or collapses a node through the model (the tree's own toggle
+    /// is private), loading columns when a table opens.
+    fn toggle(&mut self, node: &SharedString, cx: &mut Context<Self>) {
+        let filtering = !self.query.is_empty();
+        let kind = self.nodes.get(node).cloned();
+        let is_schema = matches!(kind, Some(Node::Schema { .. }));
+        let Some(id) = self.active(cx) else { return };
+        let Some(view) = self.views.get_mut(&id) else { return };
+        let filtered_schema = filtering && is_schema;
+        let expanded = if filtered_schema {
+            !view.collapsed_while_filtering.contains(node)
+        } else {
+            view.expanded.contains(node)
+        };
+        let mut load = false;
+        if expanded {
+            if filtered_schema {
+                view.collapsed_while_filtering.insert(node.clone());
+            } else {
+                view.expanded.remove(node);
+            }
+        } else {
+            view.expanded.insert(node.clone());
+            view.collapsed_while_filtering.remove(node);
+            load = matches!(kind, Some(Node::Object { .. }));
+        }
+        if load {
+            self.load_columns(node.clone(), cx);
+        }
+        self.rebuild(cx);
+    }
+
     fn object(&self, node: &SharedString, cx: &App) -> Option<(Uuid, DbObject)> {
         let Some(Node::Object { index, .. }) = self.nodes.get(node) else { return None };
         let id = self.active(cx)?;
@@ -405,10 +438,10 @@ impl Explorer {
 
     fn on_preview_rows(&mut self, _: &PreviewRows, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(node) = self.selected_node(cx) {
-            if matches!(self.nodes.get(&node), Some(Node::Object { .. })) {
-                self.preview(&node, cx);
-            } else {
-                cx.propagate();
+            match self.nodes.get(&node) {
+                Some(Node::Object { .. }) => self.preview(&node, cx),
+                Some(Node::Schema { .. }) => self.toggle(&node, cx),
+                _ => cx.propagate(),
             }
         }
     }
@@ -628,6 +661,7 @@ impl Explorer {
 
     fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.weak_entity();
+        let tree = self.tree.clone();
         let menu_weak = weak.clone();
         div()
             .key_context(TREE_CONTEXT)
@@ -637,7 +671,7 @@ impl Explorer {
             .on_action(cx.listener(Self::on_copy_qualified))
             .on_action(cx.listener(Self::on_refresh))
             .child(
-                Tree::new(&self.tree, move |_, entry, selected, _, cx| render_row(&weak, entry, selected, cx))
+                Tree::new(&self.tree, move |ix, entry, selected, _, cx| render_row(&weak, &tree, ix, entry, selected, cx))
                     .context_menu(move |_, entry, menu, _, cx| tree_menu(&menu_weak, entry, menu, cx))
                     .size_full(),
             )
@@ -734,14 +768,32 @@ fn node_label(node: &SharedString) -> Option<String> {
     node.rsplit('\u{1f}').next().map(str::to_string)
 }
 
-fn render_row(explorer: &WeakEntity<Explorer>, entry: &TreeEntry, selected: bool, cx: &mut App) -> ListItem {
+fn render_row(explorer: &WeakEntity<Explorer>, tree: &Entity<TreeState>, ix: usize, entry: &TreeEntry, selected: bool, cx: &mut App) -> ListItem {
     let item = entry.item();
     let node = explorer.upgrade().and_then(|e| e.read(cx).nodes.get(&item.id).cloned());
     let theme = cx.theme();
     let mono = theme.mono_font_family.clone();
     let muted = theme.muted_foreground;
     let depth = entry.depth() as f32;
-    let caret = div().flex_none().w(rems(0.75)).flex().items_center().justify_center().when(entry.is_folder(), |this| {
+    let is_object = matches!(node, Some(Node::Object { .. }));
+    let toggle = explorer.clone();
+    let toggle_id = item.id.clone();
+    let caret = div()
+        .id(ElementId::Name(format!("explorer-caret-{}", item.id).into()))
+        .flex_none()
+        .w(rems(0.75))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(is_object, |this| {
+            // Tables expand from the caret (or the arrow keys); a click on the
+            // row only selects, so a double-click can preview without toggling.
+            this.on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                _ = toggle.update(cx, |this, cx| this.toggle(&toggle_id, cx));
+            })
+        })
+        .when(entry.is_folder(), |this| {
         this.child(
             Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight })
                 .xsmall()
@@ -754,9 +806,9 @@ fn render_row(explorer: &WeakEntity<Explorer>, entry: &TreeEntry, selected: bool
         Some(Node::Note { error }) => (None, false, *error),
         None => (None, false, false),
     };
-    let is_object = matches!(node, Some(Node::Object { .. }));
     let id = item.id.clone();
     let open = explorer.clone();
+    let tree = tree.clone();
     ListItem::new(ElementId::Name(format!("explorer-row-{}", item.id).into()))
         .selected(selected)
         .h(rems(1.5))
@@ -793,7 +845,14 @@ fn render_row(explorer: &WeakEntity<Explorer>, entry: &TreeEntry, selected: bool
                 }),
         )
         .when(is_object, |this| {
-            this.on_click(move |event: &ClickEvent, _, cx| {
+            this.on_click(move |event: &ClickEvent, window, cx| {
+                // Handled here instead of by the tree, which would toggle on
+                // every click of a double-click.
+                cx.stop_propagation();
+                tree.update(cx, |tree, cx| {
+                    tree.set_selected_index(Some(ix), cx);
+                    tree.focus(window, cx);
+                });
                 if event.click_count() == 2 {
                     _ = open.update(cx, |this, cx| this.preview(&id, cx));
                 }
