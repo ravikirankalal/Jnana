@@ -10,3 +10,5 @@ Lightweight GPU-accelerated SQL client (PostgreSQL, MySQL, Oracle) in Rust on **
 - Layout: capability crates under `crates/` (`db` = engines, no UI; `app` = shell).
 - Shortcuts (secondary = ⌘ on macOS, Ctrl elsewhere): ⌘K palette, ⌘; and ⌘, preferences, ⌘↵ run statement, ⌘⇧↵ run script, Esc cancel, ⌘T new tab, ⌘W close tab, ⌘N new connection, ⌘B sidebar, ⌘J activity. ⌘/ intentionally unbound for now.
 - Local test DBs: Postgres `postgres/jnana@localhost:5432/shop`, MariaDB `jnana/jnana@localhost:3306/shop`, Oracle Free (docker `oracle`) `jnana/jnana@localhost:1521/FREEPDB1`. Seeds in `dev/`.
+- Ownership: see `docs/OWNERSHIP.md`. Each agent edits only the paths it owns and implements the contracts there; the orchestrator owns root Cargo.toml, docs, git.
+- Visual target (approved by the user): `docs/prototype/Main.dc.html` (layout, copy, exact light/dark token values in `renderVals()`).
