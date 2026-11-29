@@ -205,7 +205,7 @@ impl Explorer {
                     self.rebuild(cx);
                 }
             }
-            _ => {}
+            ConnectionsEvent::ActivityChanged => {}
         }
     }
 
@@ -436,7 +436,7 @@ impl Explorer {
     fn render_connections(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let connections = self.connections.read(cx);
         let active = connections.active();
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let rows: Vec<AnyElement> = connections
             .profiles()
             .iter()
@@ -545,10 +545,9 @@ impl Explorer {
     }
 
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let message = |text: SharedString| {
-            div().px_2().py_2().text_sm().text_color(theme.muted_foreground).child(text)
-        };
+        let muted = cx.theme().muted_foreground;
+        let danger = cx.theme().danger;
+        let message = |text: SharedString| div().px_2().py_2().text_sm().text_color(muted).child(text);
         let connections = self.connections.read(cx);
         let Some(id) = connections.active() else {
             return message("Choose a connection to see its tables".into()).into_any_element();
@@ -577,7 +576,7 @@ impl Explorer {
                     .py_2()
                     .gap_2()
                     .child(Spinner::new().xsmall())
-                    .child(div().text_sm().text_color(theme.muted_foreground).child("Connecting…"))
+                    .child(div().text_sm().text_color(muted).child("Connecting…"))
                     .into_any_element();
             }
             ConnStatus::Failed(_) => {
@@ -593,7 +592,7 @@ impl Explorer {
                 .gap_2()
                 .items_start()
                 .child(div().text_sm().child("Couldn’t load tables"))
-                .child(div().text_xs().text_color(theme.danger).child(error))
+                .child(div().text_xs().text_color(danger).child(error))
                 .child(
                     Button::new("explorer-retry-load")
                         .outline()
@@ -609,7 +608,7 @@ impl Explorer {
                 .py_2()
                 .gap_2()
                 .child(Spinner::new().xsmall())
-                .child(div().text_sm().text_color(theme.muted_foreground).child("Loading tables…"))
+                .child(div().text_sm().text_color(muted).child("Loading tables…"))
                 .into_any_element();
         }
         if self.shown_objects == 0 {

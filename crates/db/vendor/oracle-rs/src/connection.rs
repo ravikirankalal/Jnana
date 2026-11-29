@@ -2080,6 +2080,7 @@ impl Connection {
     }
 
     /// Parse error message info including cursor_id and row counts
+    #[allow(dead_code)] // jnana patch: superseded by parse_error_info_with_rowcount
     fn parse_error_message_info(&self, buf: &mut ReadBuffer) -> Result<(u32, String, bool)> {
         let _call_status = buf.read_ub4()?; // end of call status
         buf.skip_ub2()?; // end to end seq#
@@ -2510,12 +2511,19 @@ impl Connection {
             }
 
             // Parse the response with LOB data, using the columns we already know
-            let payload = &define_response[PACKET_HEADER_SIZE..];
-            result = self.parse_query_response_with_columns(
-                payload,
-                &inner.capabilities,
-                &stmt_with_define.columns(),
-            )?;
+            // jnana patch: read more packets until the response parses.
+            let mut define_response = define_response.to_vec();
+            let define_columns = stmt_with_define.columns().to_vec();
+            result = loop {
+                match self.parse_query_response_with_columns(
+                    &define_response[PACKET_HEADER_SIZE..],
+                    &inner.capabilities,
+                    &define_columns,
+                ) {
+                    Err(Error::BufferUnderflow { .. }) => inner.append_next_packet(&mut define_response).await?,
+                    other => break other?,
+                }
+            };
         }
 
         Ok(result)

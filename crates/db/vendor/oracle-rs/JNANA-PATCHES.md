@@ -14,9 +14,24 @@ marked `jnana patch` in `src/connection.rs`. All were found against Oracle Free
    The two UB4 fields added in 20c (sql type, server checksum) were not skipped,
    so the message text was read from the wrong offset (`"ORA-00942: \u{3}"`).
    `parse_error_info_with_rowcount` already skipped them; now all three agree.
-   (`parse_error_message_info`, used by scrollable cursors, is still unpatched.)
-3. **Multi-packet responses** (`execute_query_with_params` initial and define
-   receives, `execute_dml_with_params`, `fetch_more`). These read a single TNS
-   packet; a prefetch batch larger than one SDU left the rest in the socket,
-   desynchronising the next call ("early eof"). They now use the existing
-   `receive_response`, which accumulates packets until END_OF_RESPONSE.
+   (`parse_error_message_info` is now unused; see 4.)
+3. **Multi-packet responses** (`execute_query_with_params` initial and LOB
+   define responses, `fetch_more`). These parsed a single TNS packet; a batch
+   larger than one packet left the rest in the socket and desynchronised the
+   next call ("early eof"). The server neither flags the last packet nor fills
+   packets to the SDU, so the parsers now report `BufferUnderflow` when the data
+   ends before the terminal message, and the callers append the next packet
+   (`append_next_packet`) and parse again.
+4. **"More rows" detection** (`parse_query_response_with_columns`,
+   `parse_fetch_response`). `has_more_rows` was hard-coded to false after the
+   prefetch, and fetch used `parse_error_message_info`, which misread the rowid
+   and 20c fields and treated the cumulative row count as "more rows". Both now
+   use `parse_error_info_with_rowcount` and, like python-oracledb, report more
+   rows unless the server returned ORA-01403. (`parse_error_message_info` is
+   left in place, unused.) Note `fetch_more` returns `cursor_id: 0`; callers
+   keep the id from the execute.
+5. **Fetch request packet** (`messages/fetch.rs`, new `build_request_with`).
+   It wrote a 2-byte length under large SDU, excluded the data flags from the
+   length, sent sequence number 0 and omitted the token number required with
+   TTC field version >= 18 (23ai); the server dropped the connection on every
+   `fetch_more`.
