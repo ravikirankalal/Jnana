@@ -21,3 +21,16 @@ futures.workspace = true
 parking_lot.workspace = true
 serde_json.workspace = true
 dirs.workspace = true
+
+# OS keychain for connection passwords. Platform stores are opt-in features in
+# keyring 3 (without them it silently uses an in-memory mock), so enable the
+# native one per target. Linux uses the pure-Rust zbus Secret Service client on
+# its own async-io executor (no system libdbus, no tokio runtime needed).
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", features = ["apple-native"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6.3", features = ["windows-native"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+keyring = { version = "3.6.3", features = ["async-secret-service", "async-io", "crypto-rust"] }

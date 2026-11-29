@@ -9,7 +9,7 @@ pub mod sql;
 pub mod store;
 pub mod stream;
 
-pub use store::{Preferences, Store, ThemeMode};
+pub use store::{PasswordStorage, Preferences, Store, ThemeMode};
 pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, StreamEvent, StreamOutcome, StreamSummary};
 
 use std::ops::Range;

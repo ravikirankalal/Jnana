@@ -1,7 +1,7 @@
 //! Preferences (⌘; and ⌘,): General, Editor, Results, Keyboard shortcuts, About.
 
 use gpui_kit::component::{
-    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     form::{Field, Form},
@@ -105,7 +105,6 @@ impl PreferencesView {
                         this.section = section;
                         cx.notify();
                     }))
-            }))
             }))
     }
 

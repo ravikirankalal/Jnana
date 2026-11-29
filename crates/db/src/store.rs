@@ -1,8 +1,14 @@
 //! Persistence of connection profiles and preferences as JSON files in the OS
 //! config directory (`<config_dir>/jnana/`), overridable with `JNANA_CONFIG_DIR`.
 //!
+//! Connection passwords live in the OS keychain (macOS Keychain, Secret Service
+//! on Linux, Windows Credential Manager), keyed by profile id, and
+//! `connections.json` stores them empty. Without a usable keychain (e.g. a
+//! headless Linux box without a Secret Service) they stay in the file, which
+//! [`Store::password_storage`] reports so the UI can say so.
+//!
 //! Files are written atomically (temp file + rename) and, on Unix, with mode
-//! 0600 because profiles may contain passwords.
+//! 0600 because they may contain passwords.
 
 use std::fs;
 use std::io::Write as _;
@@ -14,6 +20,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use super::ConnectionProfile;
 
 const CONNECTIONS_FILE: &str = "connections.json";
+/// Keychain service name; the account is the profile id.
+const KEYCHAIN_SERVICE: &str = "dev.jnana.connections";
 const PREFERENCES_FILE: &str = "preferences.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -52,10 +60,29 @@ impl Default for Preferences {
     }
 }
 
+/// Where connection passwords are kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordStorage {
+    /// The OS keychain; `connections.json` holds no passwords.
+    Keychain,
+    /// `connections.json` itself (mode 0600 on Unix): no keychain available.
+    File,
+}
+
+impl PasswordStorage {
+    pub fn label(self) -> &'static str {
+        match self {
+            PasswordStorage::Keychain => keychain::NAME,
+            PasswordStorage::File => "the settings file",
+        }
+    }
+}
+
 /// A directory holding Jnana's settings files.
 #[derive(Debug, Clone)]
 pub struct Store {
     dir: PathBuf,
+    passwords: std::sync::OnceLock<PasswordStorage>,
 }
 
 impl Store {
@@ -74,7 +101,28 @@ impl Store {
 
     /// A store at an explicit directory (created on first save).
     pub fn at(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self { dir: dir.into(), passwords: std::sync::OnceLock::new() }
+    }
+
+    /// Forces where passwords go instead of probing the keychain (tests, or a
+    /// user preference). `JNANA_NO_KEYCHAIN=1` forces [`PasswordStorage::File`].
+    pub fn with_password_storage(self, storage: PasswordStorage) -> Self {
+        let passwords = std::sync::OnceLock::new();
+        let _ = passwords.set(storage);
+        Self { passwords, ..self }
+    }
+
+    /// Where passwords are kept, probing the keychain on first use.
+    pub fn password_storage(&self) -> PasswordStorage {
+        *self.passwords.get_or_init(|| {
+            if std::env::var_os("JNANA_NO_KEYCHAIN").is_some_and(|v| v == "1") {
+                PasswordStorage::File
+            } else if keychain::available() {
+                PasswordStorage::Keychain
+            } else {
+                PasswordStorage::File
+            }
+        })
     }
 
     pub fn dir(&self) -> &Path {
@@ -91,12 +139,49 @@ impl Store {
 
     /// All saved profiles; empty when the file does not exist yet. A file that
     /// exists but cannot be parsed is an error, so it is never silently overwritten.
+    ///
+    /// With the keychain, passwords are filled in from it; plaintext passwords
+    /// still in the file (older versions, or saved while no keychain was
+    /// available) are moved into the keychain and removed from the file.
     pub fn load_profiles(&self) -> Result<Vec<ConnectionProfile>> {
-        Ok(read_json(&self.connections_path())?.unwrap_or_default())
+        let mut profiles: Vec<ConnectionProfile> = read_json(&self.connections_path())?.unwrap_or_default();
+        if self.password_storage() == PasswordStorage::Keychain {
+            let mut migrate = false;
+            for p in &mut profiles {
+                if p.password.is_empty() {
+                    if let Some(pw) = keychain::get(p.id) {
+                        p.password = pw;
+                    }
+                } else {
+                    migrate = true;
+                }
+            }
+            if migrate {
+                // Best effort: on failure the passwords simply stay in the file.
+                let _ = self.save_profiles(&profiles);
+            }
+        }
+        Ok(profiles)
     }
 
+    /// Writes all profiles. With the keychain, each password goes there and the
+    /// file gets an empty one; a password the keychain refuses stays in the file.
     pub fn save_profiles(&self, profiles: &[ConnectionProfile]) -> Result<()> {
-        write_json(&self.dir, CONNECTIONS_FILE, &profiles)
+        if self.password_storage() == PasswordStorage::File {
+            return write_json(&self.dir, CONNECTIONS_FILE, &profiles);
+        }
+        let stored: Vec<ConnectionProfile> = profiles
+            .iter()
+            .map(|p| {
+                let mut p = p.clone();
+                let in_keychain = if p.password.is_empty() { keychain::delete(p.id) } else { keychain::set(p.id, &p.password) };
+                if in_keychain {
+                    p.password.clear();
+                }
+                p
+            })
+            .collect();
+        write_json(&self.dir, CONNECTIONS_FILE, &stored)
     }
 
     /// Inserts `profile`, or replaces the saved profile with the same id in place.
@@ -119,6 +204,9 @@ impl Store {
         if all.len() != before {
             self.save_profiles(&all)?;
         }
+        if self.password_storage() == PasswordStorage::Keychain {
+            keychain::delete(id);
+        }
         Ok(all)
     }
 
@@ -130,6 +218,64 @@ impl Store {
 
     pub fn save_preferences(&self, prefs: &Preferences) -> Result<()> {
         write_json(&self.dir, PREFERENCES_FILE, prefs)
+    }
+}
+
+/// Thin wrapper over the `keyring` crate; every failure means "not stored there".
+#[cfg(any(unix, windows))]
+mod keychain {
+    use super::KEYCHAIN_SERVICE;
+
+    #[cfg(target_os = "macos")]
+    pub const NAME: &str = "the macOS Keychain";
+    #[cfg(windows)]
+    pub const NAME: &str = "Windows Credential Manager";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub const NAME: &str = "the Secret Service keyring";
+
+    fn entry(account: &str) -> Option<keyring::Entry> {
+        keyring::Entry::new(KEYCHAIN_SERVICE, account).ok()
+    }
+
+    /// Whether the platform store answers at all (a missing entry is an answer).
+    pub fn available() -> bool {
+        match entry("availability-probe").map(|e| e.get_password()) {
+            Some(Ok(_)) | Some(Err(keyring::Error::NoEntry)) => true,
+            _ => false,
+        }
+    }
+
+    pub fn get(id: uuid::Uuid) -> Option<String> {
+        entry(&id.to_string())?.get_password().ok()
+    }
+
+    pub fn set(id: uuid::Uuid, password: &str) -> bool {
+        entry(&id.to_string()).is_some_and(|e| e.set_password(password).is_ok())
+    }
+
+    /// True when no entry is left.
+    pub fn delete(id: uuid::Uuid) -> bool {
+        match entry(&id.to_string()).map(|e| e.delete_credential()) {
+            Some(Ok(())) | Some(Err(keyring::Error::NoEntry)) => true,
+            _ => false,
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+mod keychain {
+    pub const NAME: &str = "no keychain";
+    pub fn available() -> bool {
+        false
+    }
+    pub fn get(_: uuid::Uuid) -> Option<String> {
+        None
+    }
+    pub fn set(_: uuid::Uuid, _: &str) -> bool {
+        false
+    }
+    pub fn delete(_: uuid::Uuid) -> bool {
+        false
     }
 }
 
@@ -189,6 +335,7 @@ mod tests {
 
     fn temp_store() -> Store {
         Store::at(std::env::temp_dir().join(format!("jnana-store-test-{}", uuid::Uuid::new_v4().simple())))
+            .with_password_storage(PasswordStorage::File)
     }
 
     #[test]
@@ -254,6 +401,28 @@ mod tests {
         assert_eq!(p.row_limit, 10_000);
         assert!(p.show_internal_activity && p.confirm_unbounded_writes);
         fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    #[test]
+    fn file_fallback_keeps_passwords_in_the_file() {
+        let store = temp_store();
+        assert_eq!(store.password_storage(), PasswordStorage::File);
+        let mut p = ConnectionProfile::new(Engine::MySql);
+        p.password = "pw".into();
+        store.upsert_profile(p.clone()).unwrap();
+        let text = fs::read_to_string(store.connections_path()).unwrap();
+        assert!(text.contains("\"password\": \"pw\""), "{text}");
+        assert_eq!(store.load_profiles().unwrap()[0].password, "pw");
+        store.delete_profile(p.id).unwrap();
+        assert!(store.load_profiles().unwrap().is_empty());
+        fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    #[test]
+    fn keychain_probe_never_panics() {
+        // Headless CI has no keychain; either answer is fine, it must not hang or panic.
+        let s = Store::at(std::env::temp_dir()).password_storage();
+        assert!(matches!(s, PasswordStorage::Keychain | PasswordStorage::File));
     }
 
     #[test]
