@@ -1,6 +1,6 @@
 name: Release (macOS)
 
-# Builds Jnana for Apple Silicon and Intel Macs and attaches the .app bundles
+# Builds Jnana for Apple Silicon Macs and attaches the .app bundles
 # to a GitHub release. Three ways to start it:
 #  1. Publish a release in the GitHub UI (Releases → Draft a new release,
 #     tag e.g. v0.1.0-alpha.1, tick "Set as a pre-release") — the builds are
@@ -40,8 +40,9 @@ jobs:
         include:
           - runner: macos-15        # Apple Silicon
             target: aarch64-apple-darwin
-          - runner: macos-15-intel  # Intel
-            target: x86_64-apple-darwin
+          # Intel (x86_64) builds are not needed yet; add back:
+          #   - runner: macos-15-intel
+          #     target: x86_64-apple-darwin
     runs-on: ${{ matrix.runner }}
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -107,7 +108,7 @@ jobs:
             **Alpha build — expect rough edges.** Jnana is a lightweight, GPU-accelerated SQL client for PostgreSQL, MySQL/MariaDB and Oracle.
 
             ### Install (macOS 11+)
-            1. Download the zip for your Mac: `arm64` for Apple Silicon (M1 and later), `x86_64` for Intel.
+            1. Download the `arm64` zip (Apple Silicon: M1 and later). Intel Macs are not supported in this alpha.
             2. Unzip and move **Jnana.app** to Applications.
             3. This alpha is not notarized by Apple, so macOS blocks the first launch. Right-click Jnana.app → **Open** → **Open**, or run:
                `xattr -dr com.apple.quarantine /Applications/Jnana.app`
