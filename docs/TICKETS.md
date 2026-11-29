@@ -94,3 +94,13 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 
 ### R1 status (3)
 - The owner published pre-release `0.1.0-alpha.1` targeting the branch head → tag at `d64125b` (newer code, user's choice). Workflow now attaches builds to an existing tag (tag creation by the token is refused). Run 8 builds `d64125b` and attaches to `0.1.0-alpha.1`.
+
+## Milestone alpha.2
+
+| # | Owner | Ticket | Status |
+|---|---|---|---|
+| D16 | db | Object details: indexes, constraints (PK/FK/unique/check), and the server's own DDL (`pg_get_*`, `SHOW CREATE TABLE`, `DBMS_METADATA.GET_DDL`) | in progress |
+| D17 | db | Safe edits: `Connection::apply_edits(table, key, changes) -> Result<…>` generating parameter-free, engine-quoted UPDATE/INSERT/DELETE by primary key, run in one transaction, returning the exact SQL for display | queued |
+| E15 | explorer | "Table details" tab: Columns · Indexes · Constraints · DDL (read-only editor), opened from the tree (context menu + ⌘I) | queued (after D16) |
+| Q13 | query | Inline cell editing for single-table results with a primary key: pending changes highlighted, "Review changes" shows the generated SQL, Apply / Discard (after D17) | queued |
+| S14 | shell | Restore workspace on restart: open tabs, their SQL, connection per tab, active tab, sidebar width, window size | in progress |
