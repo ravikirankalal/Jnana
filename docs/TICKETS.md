@@ -74,7 +74,7 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 | D7 | db | `crates/db/README.md` | done |
 | D8 | db | Passwords in the OS keychain via `keyring` (file fallback, migration) | done (alpha.2) |
 | D9 | db | Persistent query history (`history.jsonl`, cap 5k, recent/search, auto-record hook) | done |
-| O1 | orchestrator | Repo-wide toolchain 1.97.0 → 1.98.1 (macOS GPUI needs it; CI already overrides). Do at a quiet point: invalidates the local build cache (~20 min rebuild) | queued |
+| O1 | orchestrator | Repo-wide toolchain 1.97.0 → 1.98.1 | done (rebuilding cache) |
 | D12 | db | Oracle views missing (vendor patch 8) + seed gathers stats; connect regression fixed | done (live green) |
 | E10 | explorer | Auto-refresh schema after successful DDL | done (verified in app) |
 | E11 | explorer | Stale-mark inactive connections; D14 matching; palette "Query history…" | done |
