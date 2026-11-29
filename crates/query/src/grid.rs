@@ -32,6 +32,18 @@ const WIDTH_MAX_CHARS: usize = 48;
 /// The key of the row-number column, which is always table column 0.
 const ROW_NUMBER_KEY: &str = "#";
 
+/// Rows to export, in the grid's current order.
+pub struct ExportSnapshot {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<Option<Box<str>>>>,
+}
+
+impl ExportSnapshot {
+    pub fn to_csv(&self) -> String {
+        crate::logic::to_csv(&self.columns, self.rows.iter().map(|r| r.iter().map(|c| c.as_deref())))
+    }
+}
+
 pub struct ResultsGrid {
     columns: Vec<jnana_db::Column>,
     /// Row-major cells, as in [`ResultSet::cells`]; `None` is SQL NULL.
@@ -106,6 +118,15 @@ impl ResultsGrid {
     /// The column names as tab-separated text.
     pub fn header_tsv(&self) -> String {
         tsv_row(self.columns.iter().map(|c| Some(c.name.as_str())))
+    }
+
+    /// A copy of the rows in the order shown, for writing off the UI thread.
+    pub fn export_snapshot(&self) -> ExportSnapshot {
+        let n = self.columns.len();
+        ExportSnapshot {
+            columns: self.columns.iter().map(|c| c.name.clone()).collect(),
+            rows: self.order.iter().map(|&r| self.cells[r * n..r * n + n].to_vec()).collect(),
+        }
     }
 
     fn apply_sort(&mut self, col: usize, sort: ColumnSort) {
@@ -357,6 +378,13 @@ mod tests {
         g.append_rows(vec![Some("2".into()), Some("x".into())], true);
         assert_eq!((0..3).map(|r| g.value(r, 0)).collect::<Vec<_>>(), [Some("1"), Some("2"), Some("3")]);
         assert!(g.truncated());
+    }
+
+    #[test]
+    fn export_follows_the_sort() {
+        let mut g = grid(&[[Some("2"), Some("b")], [Some("1"), None]]);
+        g.apply_sort(0, ColumnSort::Ascending);
+        assert_eq!(g.export_snapshot().to_csv(), "id,note\r\n1,\r\n2,b\r\n");
     }
 
     #[test]

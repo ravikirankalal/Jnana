@@ -3861,7 +3861,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "gpui-kit",
- "jnana-activity",
  "jnana-connections",
  "jnana-db",
  "jnana-explorer",

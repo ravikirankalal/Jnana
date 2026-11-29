@@ -2,6 +2,7 @@
 //! activity), running statements on the tab's connection.
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -10,11 +11,12 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     FontWeight,
     App, AppContext as _, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
@@ -107,6 +109,7 @@ pub struct QueryTab {
     /// grid handles it), to place the cell menu.
     right_click_at: Rc<Cell<Point<Pixels>>>,
     table_subscription: Option<Subscription>,
+    exporting: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -156,6 +159,7 @@ impl QueryTab {
             context_menu: None,
             right_click_at: Rc::new(Cell::new(Point::default())),
             table_subscription: None,
+            exporting: false,
             _subscriptions: subscriptions,
         };
         this.title = this.compute_title(cx);
@@ -444,6 +448,51 @@ impl QueryTab {
         cx.notify();
     }
 
+    /// Asks where to save, then writes the shown result as CSV off the UI thread.
+    fn export_csv(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(table) = self.selected_table() else { return };
+        if self.exporting {
+            return;
+        }
+        let snapshot = table.read(cx).delegate().export_snapshot();
+        let directory = std::env::var_os("HOME").map(PathBuf::from).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
+        let name = format!("{}.csv", file_stem(&self.title));
+        let path = cx.prompt_for_new_path(&directory, Some(&name));
+        self.exporting = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = match path.await {
+                Ok(Ok(Some(path))) => {
+                    let rows = snapshot.rows.len();
+                    let written = cx
+                        .background_spawn(async move {
+                            std::fs::write(&path, snapshot.to_csv()).map(|()| path)
+                        })
+                        .await;
+                    Some(match written {
+                        Ok(path) => Notification::success(format!(
+                            "Exported {} row{} to {}",
+                            fmt::count(rows as u64),
+                            if rows == 1 { "" } else { "s" },
+                            path.display()
+                        )),
+                        Err(e) => Notification::error(format!("Couldn’t export: {e}")),
+                    })
+                }
+                Ok(Err(e)) => Some(Notification::error(format!("Couldn’t open the save dialog: {e:#}"))),
+                _ => None, // cancelled
+            };
+            _ = this.update_in(cx, |this, window, cx| {
+                this.exporting = false;
+                if let Some(note) = outcome {
+                    window.push_notification(note, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn copy_cell(&mut self, _: &CopyCell, _: &mut Window, cx: &mut Context<Self>) {
         let Some(table) = self.selected_table() else { return };
         let state = table.read(cx);
@@ -609,6 +658,14 @@ impl QueryTab {
                             .child(SharedString::from(format!("Stopped at the {}-row limit", fmt::count(n as u64)))),
                     );
                 }
+                row = row.child(
+                    Button::new("export")
+                        .small()
+                        .outline()
+                        .label("Export…")
+                        .disabled(self.exporting)
+                        .on_click(cx.listener(|this, _, window, cx| this.export_csv(window, cx))),
+                );
             }
             OutputBody::Affected(n) => {
                 row = row.child(figure(fmt::count(*n), if *n == 1 { "row affected" } else { "rows affected" }));
@@ -717,6 +774,16 @@ impl QueryTab {
             }))
             .into_any_element()
     }
+}
+
+/// A file name from a tab title: characters file systems reject become "-".
+fn file_stem(title: &str) -> String {
+    let stem: String = title
+        .chars()
+        .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '-' } else { c })
+        .collect();
+    let stem = stem.trim().trim_matches('.').to_string();
+    if stem.is_empty() { "results".into() } else { stem }
 }
 
 /// "12.4 ms" → ("12.4", "ms").
@@ -842,6 +909,13 @@ mod tests {
         assert_eq!(split_duration("12.4 ms"), ("12.4".to_string(), "ms"));
         assert_eq!(split_duration("1.82 s"), ("1.82".to_string(), "s"));
         assert_eq!(split_duration("2 min 05 s"), ("2 min 05 s".to_string(), ""));
+    }
+
+    #[test]
+    fn file_stems_are_safe() {
+        assert_eq!(file_stem("public.customers"), "public.customers");
+        assert_eq!(file_stem("a/b: c?"), "a-b- c-");
+        assert_eq!(file_stem("  "), "results");
     }
 
     #[test]
