@@ -27,3 +27,13 @@ Ticket rules: one deliverable, ~5–10 minutes, one build request
 | E1 | explorer | `init(cx)` + key bindings moved there | done |
 | E2 | explorer | Double-click previews without toggling; Enter toggles schema | done (compiled) |
 | E3 | explorer | Use `jnana_db::SchemaSnapshot` (blocked on S1 re-export) | blocked |
+
+## Milestone M1: create `main`
+
+Approved by the user: when the app runs end to end, create `main` from a clean
+building point and open a pull request from the session branch into it.
+
+Gate (all must hold):
+- S2 done: the real app launches against Postgres and shows a result grid (screenshot in `docs/screenshots/`).
+- Build service: `cargo check --workspace --all-targets` ok with 0 errors; `tests=ok`.
+- WIP commits squashed into a few readable commits before the PR.
