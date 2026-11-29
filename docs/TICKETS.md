@@ -56,7 +56,9 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 ## Next tickets (after release freeze)
 | # | Owner | Ticket | Status |
 |---|---|---|---|
-| S7 | shell | Preferences nav left-aligned; shortcut list shows ⌘; and ⌘,; New connection: empty Name placeholder + engine default DB; wire D6 prefs | in progress |
+| S7 | shell | Prefs nav, shortcut list, connect dialog defaults, D6 prefs wired | done (verified in app) |
+| S8 | shell | Password storage hint + saved-password state in connection dialog | in progress |
+| Q9 | query | Confirm UPDATE/DELETE without WHERE (AlertDialog) + close popup when any overlay opens | queued |
 | Q8 | query | Make the workspace unit-test batch green for query/activity | in progress |
 | E7 | explorer | Explorer + palette unit tests green (6 + 3) | done |
 | E8 | explorer | Verify sidebar + palette in the running app; fixes: column-type truncation, palette shortcut lookup | done |

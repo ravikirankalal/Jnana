@@ -139,6 +139,13 @@ fn json_value(value: Option<&str>, kind: ValueKind) -> String {
     match value {
         None => "null".into(),
         Some(v) if kind == ValueKind::Number && is_json_number(v) => v.to_string(),
+        Some(v) if kind == ValueKind::Bool => match v.to_ascii_lowercase().as_str() {
+            "true" | "t" | "1" => "true".into(),
+            "false" | "f" | "0" => "false".into(),
+            _ => json_string(v),
+        },
+        // JSON columns are embedded as values, not as strings holding JSON.
+        Some(v) if kind == ValueKind::Json && serde_json::from_str::<serde_json::Value>(v).is_ok() => v.to_string(),
         Some(v) => json_string(v),
     }
 }
@@ -218,6 +225,14 @@ mod tests {
         );
         let empty = ExportRows::new(vec![Column::new("a", "int4")], Arc::new(vec![]), Arc::new(vec![]));
         assert_eq!(empty.to_json(), "[]\n");
+    }
+
+    #[test]
+    fn json_bools_and_documents() {
+        assert_eq!(json_value(Some("t"), ValueKind::Bool), "true");
+        assert_eq!(json_value(Some("false"), ValueKind::Bool), "false");
+        assert_eq!(json_value(Some("{\"a\": 1}"), ValueKind::Json), "{\"a\": 1}");
+        assert_eq!(json_value(Some("{bad"), ValueKind::Json), "\"{bad\"");
     }
 
     #[test]

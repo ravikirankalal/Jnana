@@ -65,10 +65,15 @@ pub fn bytes(n: i64) -> String {
 }
 
 /// Approximate row count from planner statistics: `"≈ 950"`, `"≈ 4.2k"`,
-/// `"≈ 50k"`, `"≈ 1.3M"`, `"≈ 2.1B"`. Negative (unknown) renders as `"—"`.
+/// `"≈ 50k"`, `"≈ 1.3M"`, `"≈ 2.1B"`. Zero renders as `"0"`, negative
+/// (unknown) as `"—"`.
 pub fn estimate(n: i64) -> String {
     if n < 0 {
         return "—".into();
+    }
+    if n == 0 {
+        // Statistics say empty; show it plainly rather than as an estimate.
+        return "0".into();
     }
     let v = n as f64;
     let short = |v: f64, suffix: &str| {
@@ -120,6 +125,8 @@ mod tests {
 
     #[test]
     fn estimates() {
+        assert_eq!(estimate(0), "0");
+        assert_eq!(estimate(-1), "—");
         assert_eq!(estimate(950), "≈ 950");
         assert_eq!(estimate(4_200), "≈ 4.2k");
         assert_eq!(estimate(50_123), "≈ 50k");
