@@ -108,6 +108,10 @@ jobs:
         with:
           # Attach to the release that triggered the run, or to an existing tag given
           # as input; only fall back to creating v<version>.
+          # A fine-grained PAT (Contents: read & write) in the RELEASE_TOKEN secret is
+          # used when present; GITHUB_TOKEN can be refused for runs started through
+          # some integrations.
+          token: ${{ secrets.RELEASE_TOKEN || github.token }}
           tag_name: ${{ github.event.release.tag_name || inputs.tag || format('v{0}', needs.build.outputs.version) }}
           target_commitish: ${{ inputs.commit || github.sha }}
           name: Jnana ${{ needs.build.outputs.version }}
