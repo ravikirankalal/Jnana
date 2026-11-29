@@ -121,6 +121,9 @@ pub struct Explorer {
     activity_seen: chrono::DateTime<chrono::Local>,
     /// Debounced reload after DDL ran on the active connection.
     pending_reload: Option<Task<()>>,
+    /// Connections whose shared snapshot predates DDL run on them; they load
+    /// from the server, not the cache, when they next become active.
+    stale: HashSet<Uuid>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -161,6 +164,7 @@ impl Explorer {
             shown_objects: 0,
             activity_seen: chrono::Local::now(),
             pending_reload: None,
+            stale: HashSet::new(),
             _subscriptions: subscriptions,
         };
         this.ensure_loaded(cx);
@@ -228,6 +232,10 @@ impl Explorer {
         let Some(conn) = self.connections.read(cx).connection(id) else { return };
         let view = self.views.entry(id).or_default();
         if view.snapshot.is_some() || view.loading.is_some() || view.error.is_some() {
+            return;
+        }
+        if self.stale.remove(&id) {
+            self.load_objects(id, cx);
             return;
         }
         if let Some(snapshot) = schema::cached(&self.connections, id, cx) {
@@ -299,12 +307,32 @@ impl Explorer {
     /// the active connection schedules a debounced reload of its tables.
     fn check_for_ddl(&mut self, cx: &mut Context<Self>) {
         let connections = self.connections.read(cx);
-        let Some(id) = connections.active() else { return };
-        let Some(name) = connections.profile(id).map(|p| p.display_name()) else { return };
+        let active = connections.active();
         let entries = connections.activity().snapshot();
-        let (changed, newest) = model::schema_changed_since(&entries, self.activity_seen, &name);
+        let (changed, newest) = model::schema_changes_since(&entries, self.activity_seen);
         self.activity_seen = newest.max(self.activity_seen);
-        if !changed || !self.views.get(&id).is_some_and(|v| v.snapshot.is_some()) {
+        if changed.is_empty() {
+            return;
+        }
+        let affected: Vec<Uuid> = connections
+            .profiles()
+            .iter()
+            .filter(|p| changed.contains(&p.display_name()))
+            .map(|p| p.id)
+            .collect();
+        for id in &affected {
+            if Some(*id) != active {
+                // Reload when it becomes active again, keeping its expansion.
+                self.stale.insert(*id);
+                if let Some(view) = self.views.get_mut(id) {
+                    view.snapshot = None;
+                    view.groups.clear();
+                    view.columns.clear();
+                }
+            }
+        }
+        let Some(id) = active.filter(|id| affected.contains(id)) else { return };
+        if !self.views.get(&id).is_some_and(|v| v.snapshot.is_some()) {
             return;
         }
         self.pending_reload = Some(cx.spawn(async move |this, cx| {

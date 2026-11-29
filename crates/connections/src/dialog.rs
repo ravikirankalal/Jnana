@@ -355,11 +355,10 @@ impl ConnectionForm {
                 .text_color(theme.foreground)
                 .child(Icon::new(IconName::Check).small().text_color(theme.success))
                 .child(
-                    h_flex()
-                        .gap_1()
-                        .child("Connected in")
-                        .child(div().font_family(theme.mono_font_family.clone()).child(fmt::duration(*elapsed)))
-                        .child(format!("to {version}")),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(format!("Connected in {} to {version}", fmt::duration(*elapsed))),
                 ),
             TestState::Failed(message) => row
                 .text_color(theme.danger)

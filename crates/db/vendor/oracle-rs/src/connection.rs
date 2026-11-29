@@ -3255,6 +3255,13 @@ impl Connection {
                     // No previous row (shouldn't happen for duplicate), fallback to null
                     values.push(Value::Null);
                 }
+            } else if col.buffer_size == 0
+                && !matches!(col.oracle_type, OracleType::Long | OracleType::LongRaw | OracleType::Urowid)
+            {
+                // jnana patch: a column with no buffer (e.g. a bare NULL literal)
+                // sends no data; reading a value here consumed the next row's
+                // bytes. Same rule as python-oracledb's _process_column_data.
+                values.push(Value::Null);
             } else {
                 // Read actual value from buffer
                 let value = self.parse_column_value(buf, col, caps)?;

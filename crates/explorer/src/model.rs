@@ -105,19 +105,18 @@ pub(crate) fn is_schema_change(stmt: &str) -> bool {
     )
 }
 
-/// Whether any user statement logged after `since` for `connection` changed
-/// the schema successfully, and the newest timestamp seen.
-pub(crate) fn schema_changed_since(
+/// The connections (by activity-log name) on which a user statement logged
+/// after `since` changed the schema successfully, and the newest timestamp seen.
+pub(crate) fn schema_changes_since(
     entries: &[ActivityEntry],
     since: chrono::DateTime<chrono::Local>,
-    connection: &str,
-) -> (bool, chrono::DateTime<chrono::Local>) {
+) -> (std::collections::HashSet<String>, chrono::DateTime<chrono::Local>) {
     let mut newest = since;
-    let mut changed = false;
+    let mut changed = std::collections::HashSet::new();
     for e in entries.iter().rev().take_while(|e| e.at > since) {
         newest = newest.max(e.at);
-        if e.origin == Origin::User && e.status.is_ok() && e.connection == connection && is_schema_change(&e.sql) {
-            changed = true;
+        if e.origin == Origin::User && e.status.is_ok() && is_schema_change(&e.sql) {
+            changed.insert(e.connection.clone());
         }
     }
     (changed, newest)
@@ -250,15 +249,15 @@ mod tests {
             entry(3, Origin::User, "CREATE TABLE y(i int)", true, "other"),
             entry(4, Origin::User, "SELECT 1", true, "shop"),
         ];
-        let (changed, newest) = schema_changed_since(&log, t0, "shop");
-        assert!(!changed);
+        let (changed, newest) = schema_changes_since(&log, t0);
+        assert_eq!(changed.into_iter().collect::<Vec<_>>(), vec!["other".to_string()]);
         assert_eq!(newest, t0 + chrono::Duration::seconds(4));
 
         let mut log = log;
         log.push(entry(5, Origin::User, "create table demo(id int)", true, "shop"));
-        assert!(schema_changed_since(&log, newest, "shop").0);
+        assert!(schema_changes_since(&log, newest).0.contains("shop"));
         // Already seen: nothing new.
-        assert!(!schema_changed_since(&log, t0 + chrono::Duration::seconds(5), "shop").0);
+        assert!(schema_changes_since(&log, t0 + chrono::Duration::seconds(5)).0.is_empty());
     }
 
     #[test]

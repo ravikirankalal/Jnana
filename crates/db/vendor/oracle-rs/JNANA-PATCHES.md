@@ -48,7 +48,12 @@ marked `jnana patch` in `src/connection.rs`. All were found against Oracle Free
    fix needs OOB negotiation plus the break/reset handshake on the reading side.
 7. **Row-header bit vector** (`parse_row_header`, query path). The bit vector in
    a RowHeader message marks which columns of the next row repeat the previous
-   row's value; it was skipped, so such a row was parsed as if every column were
-   sent, the stream went out of step and the result ended early (e.g. a second
-   object of the same OWNER disappeared from a catalog query). It is now applied
-   to the next row, as in python-oracledb and the fetch path already did.
+   row's value; it was skipped on the query path (the fetch path applied it).
+   It is now applied to the next row, as in python-oracledb.
+8. **Columns without a buffer** (`parse_row_data_with_bitvector`). A column
+   with buffer size 0 (e.g. a bare `NULL` literal in a select list) sends no
+   data, but a value was read for it anyway, swallowing the next row's bytes:
+   `SELECT 'A', NULL FROM dual UNION ALL SELECT 'B', NULL FROM dual` returned
+   one row with garbage, and catalog queries lost rows (views missing from the
+   object list). Such columns are now NULL without reading, except LONG,
+   LONG RAW and UROWID, matching python-oracledb's `_process_column_data`.

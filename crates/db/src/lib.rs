@@ -369,37 +369,68 @@ pub enum Origin {
 #[derive(Debug, Clone)]
 pub struct ActivityEntry {
     pub at: chrono::DateTime<chrono::Local>,
+    /// Display name of the connection.
     pub connection: String,
+    /// `ConnectionProfile::id` of the connection, when known.
+    pub connection_id: Option<uuid::Uuid>,
+    /// Position in the log, assigned by [`ActivityLog::push`]: starts at 1 and
+    /// only grows, also across `clear` and trimming.
+    pub seq: u64,
     pub origin: Origin,
     pub sql: String,
     pub elapsed: Duration,
     pub status: Result<String, String>,
 }
 
+#[derive(Default)]
+struct LogInner {
+    entries: std::collections::VecDeque<ActivityEntry>,
+    last_seq: u64,
+}
+
 #[derive(Clone, Default)]
-pub struct ActivityLog(Arc<Mutex<Vec<ActivityEntry>>>);
+pub struct ActivityLog(Arc<Mutex<LogInner>>);
 
 impl ActivityLog {
     const CAP: usize = 5_000;
 
-    pub fn push(&self, entry: ActivityEntry) {
-        let mut v = self.0.lock();
-        if v.len() >= Self::CAP {
-            v.drain(..Self::CAP / 10);
+    /// Appends `entry`, overwriting its `seq` with the next sequence number.
+    pub fn push(&self, mut entry: ActivityEntry) {
+        let mut log = self.0.lock();
+        if log.entries.len() >= Self::CAP {
+            log.entries.drain(..Self::CAP / 10);
         }
-        v.push(entry);
+        log.last_seq += 1;
+        entry.seq = log.last_seq;
+        log.entries.push_back(entry);
     }
 
     pub fn snapshot(&self) -> Vec<ActivityEntry> {
-        self.0.lock().clone()
+        self.0.lock().entries.iter().cloned().collect()
+    }
+
+    /// Entries with `seq > seq`, oldest first; clones only those.
+    pub fn since(&self, seq: u64) -> Vec<ActivityEntry> {
+        let log = self.0.lock();
+        let start = log.entries.partition_point(|e| e.seq <= seq);
+        log.entries.range(start..).cloned().collect()
+    }
+
+    /// Sequence number of the newest entry ever pushed (0 if none).
+    pub fn last_seq(&self) -> u64 {
+        self.0.lock().last_seq
     }
 
     pub fn len(&self) -> usize {
-        self.0.lock().len()
+        self.0.lock().entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     pub fn clear(&self) {
-        self.0.lock().clear()
+        self.0.lock().entries.clear()
     }
 }
 
@@ -408,6 +439,7 @@ impl ActivityLog {
 pub struct Tracer {
     pub log: ActivityLog,
     pub connection: String,
+    pub connection_id: Option<uuid::Uuid>,
 }
 
 impl Tracer {
@@ -415,6 +447,8 @@ impl Tracer {
         self.log.push(ActivityEntry {
             at: chrono::Local::now(),
             connection: self.connection.clone(),
+            connection_id: self.connection_id,
+            seq: 0,
             origin,
             sql: sql.trim().to_string(),
             elapsed: started.elapsed(),
@@ -454,7 +488,7 @@ const _: () = {
 
 impl Connection {
     pub async fn open(profile: ConnectionProfile, log: ActivityLog) -> Result<Arc<Self>> {
-        let tracer = Tracer { log, connection: profile.display_name() };
+        let tracer = Tracer { log, connection: profile.display_name(), connection_id: Some(profile.id) };
         let started = Instant::now();
         let opened = match profile.engine {
             Engine::Postgres => postgres::PgBackend::connect(&profile, &tracer).await.map(|(b, i)| (Backend::Postgres(b), i)),
@@ -715,4 +749,48 @@ pub(crate) fn returns_rows(stmt: &str) -> bool {
         kw.as_str(),
         "SELECT" | "WITH" | "SHOW" | "VALUES" | "TABLE" | "EXPLAIN" | "DESCRIBE" | "DESC" | "PRAGMA"
     ) || stmt.to_ascii_uppercase().contains(" RETURNING ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(sql: &str) -> ActivityEntry {
+        ActivityEntry {
+            at: chrono::Local::now(),
+            connection: "c".into(),
+            connection_id: None,
+            seq: 0,
+            origin: Origin::User,
+            sql: sql.into(),
+            elapsed: Duration::ZERO,
+            status: Ok(String::new()),
+        }
+    }
+
+    #[test]
+    fn activity_log_sequence() {
+        let log = ActivityLog::default();
+        assert_eq!(log.last_seq(), 0);
+        log.push(entry("a"));
+        log.push(entry("b"));
+        let seen = log.last_seq();
+        assert_eq!(seen, 2);
+        log.push(entry("c"));
+        let new = log.since(seen);
+        assert_eq!(new.len(), 1);
+        assert_eq!((new[0].sql.as_str(), new[0].seq), ("c", 3));
+        assert_eq!(log.since(0).len(), 3);
+        log.clear();
+        log.push(entry("d"));
+        assert_eq!(log.since(seen).iter().map(|e| e.seq).collect::<Vec<_>>(), [4]);
+        // Trimming keeps sequence numbers monotonic.
+        for i in 0..ActivityLog::CAP + 10 {
+            log.push(entry(&i.to_string()));
+        }
+        assert!(log.len() <= ActivityLog::CAP);
+        let all = log.snapshot();
+        assert!(all.windows(2).all(|w| w[0].seq < w[1].seq));
+        assert_eq!(all.last().unwrap().seq, log.last_seq());
+    }
 }

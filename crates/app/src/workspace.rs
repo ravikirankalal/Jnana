@@ -135,6 +135,7 @@ impl Workspace {
         }));
         self.tabs.push(tab.clone());
         self.active_tab = self.tabs.len() - 1;
+        self.cursor = (1, 1);
         tab.focus_handle(cx).focus(window, cx);
         cx.notify();
     }

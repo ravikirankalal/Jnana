@@ -19,3 +19,4 @@ jnana-explorer = { path = "../explorer" }
 jnana-query = { path = "../query" }
 anyhow.workspace = true
 uuid.workspace = true
+chrono.workspace = true

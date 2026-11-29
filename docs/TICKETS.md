@@ -76,3 +76,7 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 | D14 | db | `ActivityEntry.connection_id` + `seq`, `ActivityLog::since(seq)` | queued (after D13) |
 | D13 | db | `ConnectionProfile::from_url / from_url_for / to_url` (PG, MySQL/MariaDB, Oracle + EZConnect, TLS params) — user request | queued (after D12) |
 | S10 | shell | New/Edit connection: Host / URL toggle using D13 — user request | queued (after S8, before S9) |
+| Q8 | query | Unit tests green (query 28/28) | done |
+| Q9 | query | Confirm UPDATE/DELETE without WHERE; popup closes on focus loss | done (verified in app) |
+| Q10 | query | Oracle/PG multi-word keyword highlighting (FETCH FIRST, OFFSET … ROWS, CONNECT BY) | in progress |
+| Q11 | query | Plan output tab rendering `jnana_db::Plan` (after D11) | queued |
