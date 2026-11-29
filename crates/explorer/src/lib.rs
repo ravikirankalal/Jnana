@@ -621,7 +621,7 @@ impl Explorer {
                                     .flex_none()
                                     .text_xs()
                                     .text_color(if lost { danger } else { muted })
-                                    .child(if lost { "Connection lost" } else { status.label() }),
+                                    .child(if lost { "connection lost" } else { status.label() }),
                             )
                             .child(EngineBadge::new(profile.engine).short()),
                     )
@@ -668,7 +668,7 @@ impl Explorer {
                                         .truncate()
                                         .text_xs()
                                         .text_color(muted)
-                                        .child("The server closed this session"),
+                                        .child("Session ended by the server"),
                                 )
                                 .child(
                                     Button::new(ElementId::Name(format!("connection-reconnect-{id}").into()))
