@@ -82,6 +82,7 @@ pub fn open_connection_dialog(edit: Option<Uuid>, window: &mut Window, cx: &mut 
 ```rust
 pub struct QueryTab;                          // Entity, Focusable, EventEmitter<QueryTabEvent>
 impl QueryTab {
+    // also: connection(cx), set_connection, editor(), output_kind()/set_output_kind(OutputKind)
     pub fn new(connection: Option<Uuid>, sql: String, run_now: bool, window: &mut Window, cx: &mut Context<Self>) -> Self;
     pub fn title(&self) -> SharedString;
     pub fn is_running(&self) -> bool;
@@ -106,8 +107,11 @@ impl ActivityView { pub fn new(window: &mut Window, cx: &mut Context<Self>) -> S
 
 ```rust
 pub struct Explorer;                          // Entity, EventEmitter<ExplorerEvent>
+pub fn init(cx: &mut App);                    // binds explorer key bindings; app calls at startup
 impl Explorer { pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self; }
 pub enum ExplorerEvent { OpenQuery { connection: Uuid, sql: String, run: bool } }
+pub mod actions { PreviewRows, CopyName, CopyQualifiedName, RefreshSchema }   // palette may reuse
+pub const TREE_CONTEXT: &str = "ExplorerTree";
 ```
 
 The explorer calls `jnana_connections::open_connection_dialog` for “+”, and

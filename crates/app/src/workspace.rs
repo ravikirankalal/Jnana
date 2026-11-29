@@ -1,4 +1,4 @@
-//! The window shell: title bar, sidebar slot, document tabs, activity panel and
+//! The window shell: title bar, sidebar slot, document tabs and
 //! status bar. Feature behavior stays in the feature crates; this view only
 //! routes commands to them.
 
@@ -7,7 +7,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
-    resizable::{h_resizable, resizable_panel, v_resizable},
+    resizable::{h_resizable, resizable_panel},
     separator::Separator,
     status_bar::StatusBar,
     tab::{Tab, TabBar},
@@ -27,9 +27,8 @@ use jnana_ui::actions::{
 use jnana_ui::{AppPrefs, EngineBadge, Shortcut, icon_path};
 use uuid::Uuid;
 
-use jnana_activity::ActivityView;
 use jnana_explorer::{Explorer, ExplorerEvent};
-use jnana_query::{QueryTab, QueryTabEvent};
+use jnana_query::{OutputKind, QueryTab, QueryTabEvent};
 
 /// A command the shell can run from a button, a key binding or the palette.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,12 +46,10 @@ pub enum ShellCommand {
 pub struct Workspace {
     focus_handle: FocusHandle,
     explorer: Entity<Explorer>,
-    activity: Entity<ActivityView>,
     tabs: Vec<Entity<QueryTab>>,
     active_tab: usize,
     next_tab_number: usize,
     show_sidebar: bool,
-    show_activity: bool,
     cursor: (usize, usize),
     _subscriptions: Vec<Subscription>,
     tab_subscriptions: Vec<Subscription>,
@@ -61,7 +58,6 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let explorer = cx.new(|cx| Explorer::new(window, cx));
-        let activity = cx.new(|cx| ActivityView::new(window, cx));
         let connections = Connections::global(cx);
         let subscriptions = vec![
             cx.subscribe_in(&explorer, window, |this, _, event: &ExplorerEvent, window, cx| match event {
@@ -94,12 +90,10 @@ impl Workspace {
         let mut this = Self {
             focus_handle: cx.focus_handle(),
             explorer,
-            activity,
             tabs: Vec::new(),
             active_tab: 0,
             next_tab_number: 1,
             show_sidebar: true,
-            show_activity: false,
             cursor: (1, 1),
             _subscriptions: subscriptions,
             tab_subscriptions: Vec::new(),
@@ -196,8 +190,16 @@ impl Workspace {
                 cx.notify();
             }
             ShellCommand::ToggleActivity => {
-                self.show_activity = !self.show_activity;
-                cx.notify();
+                if let Some(tab) = self.active_tab().cloned() {
+                    tab.update(cx, |tab, cx| {
+                        let next = if tab.output_kind() == OutputKind::Activity {
+                            OutputKind::Results
+                        } else {
+                            OutputKind::Activity
+                        };
+                        tab.set_output_kind(next, cx);
+                    });
+                }
             }
         }
     }
@@ -379,7 +381,7 @@ impl Workspace {
         .into_any_element()
     }
 
-    fn render_documents(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_documents(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let has_profiles = !Connections::global(cx).read(cx).profiles().is_empty();
         if !has_profiles {
             return self.render_first_run(cx).into_any_element();
@@ -400,18 +402,7 @@ impl Workspace {
                 )
                 .into_any_element(),
         };
-        let body: AnyElement = if self.show_activity {
-            v_resizable("documents-split")
-                .child(resizable_panel().child(content))
-                .child(
-                    resizable_panel()
-                        .size(rems(16.).to_pixels(window.rem_size()))
-                        .child(v_flex().size_full().border_t_1().border_color(cx.theme().border).child(self.activity.clone())),
-                )
-                .into_any_element()
-        } else {
-            content
-        };
+        let body = content;
         v_flex()
             .size_full()
             .min_w_0()
