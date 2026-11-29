@@ -2,6 +2,7 @@
 //! and the activity log that records every statement Jnana sends to a server.
 
 pub mod fmt;
+pub mod history;
 mod mysql;
 mod oracle;
 mod postgres;
@@ -9,6 +10,7 @@ pub mod sql;
 pub mod store;
 pub mod stream;
 
+pub use history::{History, HistoryEntry};
 pub use store::{PasswordStorage, Preferences, Store, ThemeMode};
 pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, StreamEvent, StreamOutcome, StreamSummary};
 
@@ -440,6 +442,7 @@ pub struct Connection {
     backend: Backend,
     in_txn: AtomicBool,
     alive: AtomicBool,
+    history: Mutex<Option<Arc<History>>>,
 }
 
 const _: () = {
@@ -461,7 +464,7 @@ impl Connection {
         match opened {
             Ok((backend, info)) => {
                 tracer.record(Origin::Internal, &label, started, Ok(format!("connected · {}", info.version)));
-                Ok(Arc::new(Self { profile, info, tracer, backend, in_txn: AtomicBool::new(false), alive: AtomicBool::new(true) }))
+                Ok(Arc::new(Self { profile, info, tracer, backend, in_txn: AtomicBool::new(false), alive: AtomicBool::new(true), history: Mutex::new(None) }))
             }
             Err(e) => {
                 tracer.record(Origin::Internal, &label, started, Err(format!("{e:#}")));
@@ -478,6 +481,12 @@ impl Connection {
     /// from the statements it ran (see [`sql::txn_effect`]).
     pub fn in_transaction(&self) -> bool {
         self.in_txn.load(Ordering::Relaxed)
+    }
+
+    /// Records every user statement run on this connection (`run_script`,
+    /// `run_statement_at`, `run_streaming`, `commit`, `rollback`) in `history`.
+    pub fn set_history(&self, history: Option<Arc<History>>) {
+        *self.history.lock() = history;
     }
 
     /// False once the session connection was found dead (checked with a ping
@@ -531,6 +540,25 @@ impl Connection {
                 sql::TxnEffect::Opens => self.in_txn.store(true, Ordering::Relaxed),
                 sql::TxnEffect::Closes => self.in_txn.store(false, Ordering::Relaxed),
                 sql::TxnEffect::None => {}
+            }
+        }
+        if origin == Origin::User {
+            let history = self.history.lock().clone();
+            if let Some(history) = history {
+                let (ok, summary) = match &status {
+                    Ok(s) => (true, s.clone()),
+                    Err(e) => (false, e.lines().next().unwrap_or_default().to_string()),
+                };
+                let entry = HistoryEntry {
+                    at: chrono::Local::now(),
+                    connection: self.profile.id,
+                    sql: stmt.trim().to_string(),
+                    elapsed,
+                    summary,
+                    ok,
+                };
+                // History is a convenience; a full disk must not fail the statement.
+                let _ = history.record(entry);
             }
         }
         self.tracer.record(origin, stmt, started, status);

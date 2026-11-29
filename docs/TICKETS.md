@@ -58,7 +58,10 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 |---|---|---|---|
 | S7 | shell | Preferences nav left-aligned; shortcut list shows ⌘; and ⌘,; New connection: empty Name placeholder + engine default DB; wire D6 prefs | in progress |
 | Q8 | query | Make the workspace unit-test batch green for query/activity | in progress |
-| E7 | explorer | Make the workspace unit-test batch green for explorer/palette | in progress |
+| E7 | explorer | Explorer + palette unit tests green (6 + 3) | done |
+| E8 | explorer | Verify sidebar + palette in the running app; fixes: column-type truncation, palette shortcut lookup | done |
+| E9 | explorer | MySQL + Oracle in the running app | in progress |
+| D10 | db | `fmt::estimate(0)` → "0" | queued |
 | D7 | db | `crates/db/README.md` | done |
 | D8 | db | Passwords in the OS keychain via `keyring` (file fallback, migration) | done (alpha.2) |
 | D9 | db | Persistent query history (`history.jsonl`, cap 5k, recent/search) | in progress |

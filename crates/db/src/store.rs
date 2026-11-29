@@ -23,6 +23,7 @@ const CONNECTIONS_FILE: &str = "connections.json";
 /// Keychain service name; the account is the profile id.
 const KEYCHAIN_SERVICE: &str = "dev.jnana.connections";
 const PREFERENCES_FILE: &str = "preferences.json";
+pub(crate) const HISTORY_FILE: &str = "history.jsonl";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -135,6 +136,15 @@ impl Store {
 
     pub fn preferences_path(&self) -> PathBuf {
         self.dir.join(PREFERENCES_FILE)
+    }
+
+    pub fn history_path(&self) -> PathBuf {
+        self.dir.join(HISTORY_FILE)
+    }
+
+    /// Opens (and compacts) the query history in this store's directory.
+    pub fn open_history(&self) -> Result<std::sync::Arc<crate::History>> {
+        crate::History::open(&self.dir, crate::history::DEFAULT_CAP).map(std::sync::Arc::new)
     }
 
     /// All saved profiles; empty when the file does not exist yet. A file that
@@ -288,10 +298,17 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
 }
 
 fn write_json<T: Serialize + ?Sized>(dir: &Path, name: &str, value: &T) -> Result<()> {
+    let mut json = serde_json::to_vec_pretty(value)?;
+    json.push(b'\n');
+    write_atomic(dir, name, &json)
+}
+
+/// Replaces `dir/name` with `bytes` atomically (temp file, fsync, rename),
+/// creating it 0600 on Unix.
+pub(crate) fn write_atomic(dir: &Path, name: &str, json: &[u8]) -> Result<()> {
     create_private_dir(dir)?;
     let path = dir.join(name);
     let tmp = dir.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
-    let json = serde_json::to_vec_pretty(value)?;
     let result = (|| -> Result<()> {
         let mut opts = fs::OpenOptions::new();
         opts.write(true).create_new(true);
@@ -301,8 +318,7 @@ fn write_json<T: Serialize + ?Sized>(dir: &Path, name: &str, value: &T) -> Resul
             opts.mode(0o600);
         }
         let mut file = opts.open(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
-        file.write_all(&json)?;
-        file.write_all(b"\n")?;
+        file.write_all(json)?;
         file.sync_all()?;
         drop(file);
         fs::rename(&tmp, &path).with_context(|| format!("replacing {}", path.display()))?;
@@ -314,7 +330,7 @@ fn write_json<T: Serialize + ?Sized>(dir: &Path, name: &str, value: &T) -> Resul
     result
 }
 
-fn create_private_dir(dir: &Path) -> Result<()> {
+pub(crate) fn create_private_dir(dir: &Path) -> Result<()> {
     if dir.is_dir() {
         return Ok(());
     }

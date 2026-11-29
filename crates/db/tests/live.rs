@@ -248,6 +248,19 @@ fn live_postgres() {
         })
         .await;
 
+        // History hook records user statements.
+        let dir = std::env::temp_dir().join(format!("jnana-live-history-{}", std::process::id()));
+        let history = jnana_db::Store::at(&dir).open_history().expect("history");
+        conn.set_history(Some(history.clone()));
+        one(&conn, "SELECT 42", 10).await;
+        one(&conn, "SELECT * FROM no_such_table", 10).await;
+        let recent = history.recent(Some(conn.profile.id), 10);
+        assert_eq!(recent.len(), 2, "{recent:?}");
+        assert!(!recent[0].ok && recent[0].summary.contains("42P01"));
+        assert!(recent[1].ok && recent[1].sql == "SELECT 42");
+        conn.set_history(None);
+        std::fs::remove_dir_all(&dir).ok();
+
         let r = one(&conn, "SELECT is_active FROM customers ORDER BY id LIMIT 1", 10).await;
         assert!(matches!(rows(&r).cell(0, 0), Some("true" | "false")));
 
