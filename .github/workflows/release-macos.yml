@@ -24,6 +24,10 @@ on:
         description: "Create the tag and pre-release"
         type: boolean
         default: false
+      commit:
+        description: "Commit to build and tag (default: the selected branch's head)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -43,6 +47,8 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit || github.sha }}
 
       - name: Install Rust (toolchain pinned in rust-toolchain.toml)
         run: |
@@ -91,7 +97,7 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ needs.build.outputs.version }}
-          target_commitish: ${{ github.sha }}
+          target_commitish: ${{ inputs.commit || github.sha }}
           name: Jnana ${{ needs.build.outputs.version }}
           files: dist/*
           prerelease: ${{ contains(needs.build.outputs.version, '-') }}
