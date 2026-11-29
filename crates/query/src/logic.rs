@@ -45,7 +45,7 @@ fn leading_comment(sql: &str) -> Option<String> {
 
 /// The first (possibly qualified) name after FROM, INTO, UPDATE, JOIN or TABLE.
 pub(crate) fn first_table_name(sql: &str) -> Option<String> {
-    let tokens: Vec<_> = tokenize(sql, jnana_db::Engine::Postgres)
+    let tokens: Vec<_> = tokenize(sql, dialect_hint(sql))
         .into_iter()
         .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
         .collect();
@@ -78,6 +78,12 @@ pub(crate) fn first_table_name(sql: &str) -> Option<String> {
         return Some(name);
     }
     None
+}
+
+/// The dialect to tokenize with when the engine is unknown: backticks mean
+/// MySQL quoting, otherwise standard double quotes.
+pub(crate) fn dialect_hint(sql: &str) -> jnana_db::Engine {
+    if sql.contains('`') { jnana_db::Engine::MySql } else { jnana_db::Engine::Postgres }
 }
 
 fn unquote(ident: &str) -> String {

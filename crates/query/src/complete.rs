@@ -68,7 +68,7 @@ pub struct TableRef {
 
 /// Tables after FROM, JOIN, UPDATE and INTO, with `AS alias` or a bare alias.
 pub fn referenced_tables(stmt: &str) -> Vec<TableRef> {
-    let tokens: Vec<_> = tokenize(stmt, Engine::Postgres)
+    let tokens: Vec<_> = tokenize(stmt, crate::logic::dialect_hint(stmt))
         .into_iter()
         .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
         .collect();
@@ -76,13 +76,22 @@ pub fn referenced_tables(stmt: &str) -> Vec<TableRef> {
     let is_name = |i: usize| i < tokens.len() && matches!(tokens[i].kind, TokenKind::Ident | TokenKind::QuotedIdent);
     let unquote = |s: String| s.trim_matches(|c| c == '"' || c == '`').to_string();
     let mut out = Vec::new();
-    let mut last_ref_end = usize::MAX;
+    // Inside a FROM clause, `a, b` lists more tables.
+    let mut in_from = false;
     let mut i = 0;
     while i < tokens.len() {
+        if tokens[i].kind == TokenKind::Keyword {
+            match text(i).to_ascii_uppercase().as_str() {
+                "FROM" | "JOIN" => in_from = true,
+                "WHERE" | "GROUP" | "ORDER" | "HAVING" | "LIMIT" | "UNION" | "EXCEPT" | "INTERSECT" | "SET"
+                | "VALUES" | "RETURNING" | "WINDOW" | "FETCH" | "OFFSET" | "SELECT" => in_from = false,
+                _ => {}
+            }
+        }
         let after_table_kw = tokens[i].kind == TokenKind::Keyword
             && matches!(text(i).to_ascii_uppercase().as_str(), "FROM" | "JOIN" | "UPDATE" | "INTO");
         // `FROM a, b`
-        let after_comma = i == last_ref_end && text(i) == ",";
+        let after_comma = in_from && text(i) == ",";
         if (after_table_kw || after_comma) && is_name(i + 1) {
             let mut parts = vec![unquote(text(i + 1))];
             let mut j = i + 2;
@@ -94,11 +103,9 @@ pub fn referenced_tables(stmt: &str) -> Vec<TableRef> {
                 j += 1;
             }
             let alias = is_name(j).then(|| unquote(text(j)));
-            let alias_taken = alias.is_some();
             let table = parts.pop().unwrap_or_default();
             let schema = parts.pop();
             out.push(TableRef { schema, table, alias });
-            last_ref_end = if alias_taken { j + 1 } else { j };
             i = j;
             continue;
         }
