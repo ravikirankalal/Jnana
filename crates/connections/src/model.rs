@@ -192,6 +192,11 @@ impl Connections {
         &self.log
     }
 
+    /// Where saved passwords go: the system keychain, or the settings file.
+    pub fn password_storage(&self) -> Option<jnana_db::store::PasswordStorage> {
+        self.store.as_ref().map(|s| s.password_storage())
+    }
+
     pub fn store_error(&self) -> Option<&SharedString> {
         self.store_error.as_ref()
     }

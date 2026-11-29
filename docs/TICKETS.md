@@ -63,7 +63,9 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 | E7 | explorer | Explorer + palette unit tests green (6 + 3) | done |
 | E8 | explorer | Verify sidebar + palette in the running app; fixes: column-type truncation, palette shortcut lookup | done |
 | E9 | explorer | MySQL + Oracle in the running app | in progress |
-| D10 | db | `fmt::estimate(0)` → "0" | queued |
+| D10 | db | `fmt::estimate(0)` → "0" | done |
+| D11 | db | `Connection::explain(sql) -> Plan` per engine (PG EXPLAIN (FORMAT JSON), MySQL EXPLAIN FORMAT=JSON, Oracle DBMS_XPLAN) | in progress |
+| S9 | shell | Wire `Connection::set_history` on connect; History dialog (⌘Y): recent + search, Enter inserts into editor | queued (after S8) |
 | D7 | db | `crates/db/README.md` | done |
 | D8 | db | Passwords in the OS keychain via `keyring` (file fallback, migration) | done (alpha.2) |
-| D9 | db | Persistent query history (`history.jsonl`, cap 5k, recent/search) | in progress |
+| D9 | db | Persistent query history (`history.jsonl`, cap 5k, recent/search, auto-record hook) | done |

@@ -161,6 +161,10 @@ impl QueryTab {
                 }
             }),
             cx.subscribe_in(&connections, window, Self::on_connections_event),
+            // The editor keeps its completion list open across a blur (it
+            // emits no Blur while a menu is open), so close it here: a dialog
+            // or the palette taking focus must not have the list float above it.
+            cx.on_blur(&editor.focus_handle(cx), window, |this, _, cx| this.dismiss_completions(cx)),
             cx.observe(&activity, |_, _, cx| cx.notify()),
         ];
         let number = NEXT_QUERY_NUMBER.fetch_add(1, Ordering::Relaxed);

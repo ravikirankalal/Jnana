@@ -17,7 +17,7 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render,
     SharedString, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, rems,
 };
-use jnana_db::{ConnectionProfile, Engine, fmt};
+use jnana_db::{ConnectionProfile, Engine, fmt, store::PasswordStorage};
 use uuid::Uuid;
 
 use crate::Connections;
@@ -40,6 +40,8 @@ struct ConnectionForm {
     user: Entity<InputState>,
     password: Entity<InputState>,
     tls: bool,
+    /// The password already saved for this profile, kept unless the user replaces it.
+    saved_password: Option<String>,
     test: TestState,
     validation: Option<SharedString>,
     _test_task: Option<Task<()>>,
@@ -88,7 +90,8 @@ impl ConnectionForm {
         let port = input(profile.port.to_string(), "", window, cx);
         let database = input(profile.database.clone(), "", window, cx);
         let user = input(profile.user.clone(), "", window, cx);
-        let password = cx.new(|cx| InputState::new(window, cx).masked(true).default_value(profile.password.clone()));
+        let saved_password = (!is_new && !profile.password.is_empty()).then(|| profile.password.clone());
+        let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let mut subscriptions = Vec::new();
         for field in [&name, &host, &port, &database, &user, &password] {
             subscriptions.push(cx.subscribe_in(field, window, |this, _, event, window, cx| match event {
@@ -113,6 +116,7 @@ impl ConnectionForm {
             user,
             password,
             tls: profile.tls,
+            saved_password,
             test: TestState::Idle,
             validation: None,
             _test_task: None,
@@ -164,7 +168,10 @@ impl ConnectionForm {
             port,
             database: Self::value(&self.database, cx),
             user: Self::value(&self.user, cx),
-            password: self.password.read(cx).value().to_string(),
+            password: match &self.saved_password {
+                Some(saved) => saved.clone(),
+                None => self.password.read(cx).value().to_string(),
+            },
             tls: self.tls,
         })
     }
@@ -233,11 +240,47 @@ impl ConnectionForm {
     }
 }
 
+impl ConnectionForm {
+    /// A saved password is never shown: the field reads "•••• saved" until the
+    /// user chooses to replace it.
+    fn render_password(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        if self.saved_password.is_none() {
+            return Input::new(&self.password).mask_toggle().into_any_element();
+        }
+        h_flex()
+            .gap_2()
+            .h_full()
+            .child(
+                div()
+                    .flex_1()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .child("•••• saved"),
+            )
+            .child(
+                Button::new("replace-password")
+                    .small()
+                    .label("Replace")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.saved_password = None;
+                        this.password.focus_handle(cx).focus(window, cx);
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+}
+
 impl Render for ConnectionForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let engine_ix = Engine::ALL.iter().position(|e| *e == self.engine).unwrap_or(0);
         let testing = matches!(self.test, TestState::Testing);
         let _ = window;
+        let storage_note = Connections::global(cx).read(cx).password_storage().map(|storage| match storage {
+            PasswordStorage::Keychain => "Saved in your system keychain",
+            PasswordStorage::File => "Saved in a file only your user can read (no system keychain found)",
+        });
         v_flex()
             .gap_4()
             .child(
@@ -270,8 +313,14 @@ impl Render for ConnectionForm {
                         Field::new()
                             .label("Password")
                             .col_span(2)
-                            .child(Input::new(&self.password).mask_toggle()),
+                            .child(self.render_password(cx)),
                     )
+                    .children(storage_note.map(|note| {
+                        Field::new()
+                            .col_span(4)
+                            .label_indent(false)
+                            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(note))
+                    }))
                     .child(
                         Field::new().col_span(4).label_indent(false).child(
                             Checkbox::new("tls")
