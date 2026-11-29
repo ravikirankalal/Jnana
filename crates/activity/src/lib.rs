@@ -5,9 +5,10 @@
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::{
+    FontWeight,
     App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription, Window,
-    div, prelude::FluentBuilder as _, rems,
+    div, prelude::FluentBuilder as _,
 };
 use jnana_connections::{Connections, ConnectionsEvent};
 use jnana_db::{ActivityEntry, Origin};
@@ -219,7 +220,7 @@ impl TableDelegate for ActivityGrid {
         div()
             .w_full()
             .text_xs()
-            .font_semibold()
+            .font_weight(FontWeight::SEMIBOLD)
             .when(col_ix == 4, |this| this.text_right())
             .child(COLUMNS[col_ix].0)
     }

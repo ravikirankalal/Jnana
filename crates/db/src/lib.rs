@@ -7,8 +7,10 @@ mod oracle;
 mod postgres;
 pub mod sql;
 pub mod store;
+pub mod stream;
 
 pub use store::{Preferences, Store, ThemeMode};
+pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, StreamEvent, StreamOutcome, StreamSummary};
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -246,6 +248,13 @@ impl ResultSet {
     }
 }
 
+/// What a backend's `execute` produced; rows went to the [`stream::Sink`].
+pub(crate) enum Exec {
+    Rows,
+    Affected(u64),
+    Error(String),
+}
+
 #[derive(Debug)]
 pub enum Outcome {
     Rows(ResultSet),
@@ -415,7 +424,7 @@ impl Tracer {
 // Backend dispatch
 // ---------------------------------------------------------------------------
 
-pub enum Backend {
+pub(crate) enum Backend {
     Postgres(postgres::PgBackend),
     MySql(mysql::MyBackend),
     Oracle(oracle::OraBackend),
@@ -430,6 +439,7 @@ pub struct Connection {
     pub tracer: Tracer,
     backend: Backend,
     in_txn: AtomicBool,
+    alive: AtomicBool,
 }
 
 const _: () = {
@@ -451,7 +461,7 @@ impl Connection {
         match opened {
             Ok((backend, info)) => {
                 tracer.record(Origin::Internal, &label, started, Ok(format!("connected · {}", info.version)));
-                Ok(Arc::new(Self { profile, info, tracer, backend, in_txn: AtomicBool::new(false) }))
+                Ok(Arc::new(Self { profile, info, tracer, backend, in_txn: AtomicBool::new(false), alive: AtomicBool::new(true) }))
             }
             Err(e) => {
                 tracer.record(Origin::Internal, &label, started, Err(format!("{e:#}")));
@@ -470,26 +480,51 @@ impl Connection {
         self.in_txn.load(Ordering::Relaxed)
     }
 
-    /// Runs one statement on the session connection and logs it with `origin`.
-    async fn run_one(&self, stmt: &str, row_limit: usize, origin: Origin) -> StatementResult {
+    /// False once the session connection was found dead (checked with a ping
+    /// after every failed statement, and by [`Connection::check_alive`]). A dead
+    /// connection should be closed and reopened.
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
+    }
+
+    /// Pings the session connection and updates [`Connection::is_alive`].
+    /// Waits for a running statement to finish first.
+    pub async fn check_alive(&self) -> bool {
+        let alive = match &self.backend {
+            Backend::Postgres(b) => b.ping().await,
+            Backend::MySql(b) => b.ping().await,
+            Backend::Oracle(b) => b.ping().await,
+        };
+        self.alive.store(alive, Ordering::Relaxed);
+        alive
+    }
+
+    /// Runs one statement on the session connection, feeding rows to `sink`,
+    /// updates transaction state and liveness, and logs it with `origin`.
+    async fn exec(&self, stmt: &str, sink: &mut stream::Sink<'_>, origin: Origin) -> (StreamOutcome, Duration) {
         let started = Instant::now();
         let in_txn = self.in_transaction();
-        let outcome = match &self.backend {
-            Backend::Postgres(b) => b.execute(stmt, row_limit, in_txn).await,
-            Backend::MySql(b) => b.execute(stmt, row_limit).await,
-            Backend::Oracle(b) => b.execute(stmt, row_limit).await,
+        let exec = match &self.backend {
+            Backend::Postgres(b) => b.execute(stmt, sink, in_txn).await,
+            Backend::MySql(b) => b.execute(stmt, sink).await,
+            Backend::Oracle(b) => b.execute(stmt, sink).await,
         };
-        let outcome = outcome.unwrap_or_else(|e| Outcome::Error(format!("{e:#}")));
+        sink.flush().await;
+        let outcome = match exec {
+            Ok(Exec::Rows) => StreamOutcome::Rows { count: sink.row_count(), truncated: sink.truncated() },
+            Ok(Exec::Affected(n)) => StreamOutcome::Affected(n),
+            Ok(Exec::Error(e)) => StreamOutcome::Error(e),
+            Err(e) => StreamOutcome::Error(format!("{e:#}")),
+        };
         let elapsed = started.elapsed();
         let status = match &outcome {
-            Outcome::Rows(rs) => Ok(format!(
-                "{} row{}{}",
-                rs.row_count(),
-                if rs.row_count() == 1 { "" } else { "s" },
-                if rs.truncated { " (limit reached)" } else { "" }
+            StreamOutcome::Rows { count, truncated } => Ok(format!(
+                "{count} row{}{}",
+                if *count == 1 { "" } else { "s" },
+                if *truncated { " (limit reached)" } else { "" }
             )),
-            Outcome::Affected(n) => Ok(format!("{n} affected")),
-            Outcome::Error(e) => Err(e.clone()),
+            StreamOutcome::Affected(n) => Ok(format!("{n} affected")),
+            StreamOutcome::Error(e) => Err(e.clone()),
         };
         if status.is_ok() {
             match sql::txn_effect(stmt, self.engine()) {
@@ -499,7 +534,43 @@ impl Connection {
             }
         }
         self.tracer.record(origin, stmt, started, status);
+        if matches!(outcome, StreamOutcome::Error(_)) && !self.check_alive().await {
+            self.in_txn.store(false, Ordering::Relaxed);
+        }
+        (outcome, elapsed)
+    }
+
+    /// Runs one statement, collecting its rows.
+    async fn run_one(&self, stmt: &str, row_limit: usize, origin: Origin) -> StatementResult {
+        let mut sink = stream::Sink::collect(row_limit);
+        let (outcome, elapsed) = self.exec(stmt, &mut sink, origin).await;
+        let outcome = match outcome {
+            StreamOutcome::Rows { .. } => Outcome::Rows(sink.into_result_set()),
+            StreamOutcome::Affected(n) => Outcome::Affected(n),
+            StreamOutcome::Error(e) => Outcome::Error(e),
+        };
         StatementResult { sql: stmt.to_string(), outcome, elapsed }
+    }
+
+    /// Runs a script like [`Connection::run_script`], but delivers results as
+    /// they arrive: for each statement `Started`, then `Columns` and `Rows`
+    /// chunks (the first [`FIRST_CHUNK_ROWS`] rows as soon as they are fetched,
+    /// then [`CHUNK_ROWS`] at a time, or whatever arrived within 100 ms), then
+    /// `Done`. Stops at the first error. If the receiver is dropped the
+    /// current fetch stops early, like hitting the row limit.
+    pub async fn run_streaming(&self, script: &str, row_limit: usize, tx: tokio::sync::mpsc::Sender<StreamEvent>) {
+        for (i, stmt) in sql::split_statements(script, self.engine()).into_iter().enumerate() {
+            if tx.send(StreamEvent::Started { stmt: i, sql: stmt.clone() }).await.is_err() {
+                return;
+            }
+            let mut sink = stream::Sink::stream(row_limit, &tx, i);
+            let (outcome, elapsed) = self.exec(&stmt, &mut sink, Origin::User).await;
+            let failed = matches!(outcome, StreamOutcome::Error(_));
+            let summary = StreamSummary { sql: stmt, outcome, elapsed, first_rows_after: sink.first_rows_after() };
+            if tx.send(StreamEvent::Done { stmt: i, summary }).await.is_err() || failed {
+                return;
+            }
+        }
     }
 
     /// Runs a script statement by statement on the session connection. Stops at

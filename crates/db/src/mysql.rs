@@ -7,8 +7,8 @@ use sqlx::{AssertSqlSafe, Column as _, ConnectOptions, Either, Executor, Row, Sq
 use tokio::sync::Mutex;
 
 use super::{
-    Column, ColumnInfo, ConnectionProfile, DbObject, Engine, ObjectKind, Origin, Outcome, ResultSet,
-    ServerInfo, Tracer, returns_rows, sql::quote_literal,
+    Column, ColumnInfo, ConnectionProfile, DbObject, Engine, Exec, ObjectKind, Origin, ServerInfo, Tracer,
+    returns_rows, sql::quote_literal, stream::Sink,
 };
 
 pub struct MyBackend {
@@ -73,29 +73,30 @@ impl MyBackend {
         Ok((Self { session: Mutex::new(session), meta, connection_id }, info))
     }
 
-    pub async fn execute(&self, stmt: &str, limit: usize) -> Result<Outcome> {
+    pub async fn execute(&self, stmt: &str, sink: &mut Sink<'_>) -> Result<Exec> {
         let mut conn = self.session.lock().await;
-        let mut rs: Option<ResultSet> = None;
         let mut affected = 0u64;
+        let mut ncols = 0;
         let mut stream = sqlx::raw_sql(AssertSqlSafe(stmt.to_string())).fetch_many(&mut *conn);
         loop {
             let item = match stream.try_next().await {
                 Ok(Some(item)) => item,
                 Ok(None) => break,
-                Err(e) => return Ok(Outcome::Error(describe_error(&e))),
+                Err(e) => return Ok(Exec::Error(describe_error(&e))),
             };
             match item {
                 Either::Left(done) => affected += done.rows_affected(),
                 Either::Right(row) => {
-                    let set = rs.get_or_insert_with(|| ResultSet {
-                        columns: row.columns().iter().map(|c| Column::new(c.name(), c.type_info().name())).collect(),
-                        ..Default::default()
-                    });
-                    if set.row_count() >= limit {
-                        set.truncated = true;
+                    if !sink.has_columns() {
+                        let columns: Vec<Column> =
+                            row.columns().iter().map(|c| Column::new(c.name(), c.type_info().name())).collect();
+                        ncols = columns.len();
+                        sink.set_columns(columns).await;
+                    }
+                    if !sink.accept() {
                         break;
                     }
-                    for i in 0..set.columns.len() {
+                    for i in 0..ncols {
                         let raw = row.try_get_raw(i)?;
                         let cell = if raw.is_null() {
                             None
@@ -107,27 +108,34 @@ impl MyBackend {
                                 ),
                             }
                         };
-                        set.cells.push(cell);
+                        sink.push(cell);
                     }
+                    sink.end_row().await;
                 }
             }
         }
         drop(stream);
-        if let Some(set) = rs {
-            if set.truncated {
+        if sink.has_columns() {
+            if sink.stopped_early() {
                 self.kill_query(None).await.ok();
                 // Drain the rest of the result (or the kill error) now.
                 sqlx::Connection::ping(&mut *conn).await.ok();
             }
-            return Ok(Outcome::Rows(set));
+            return Ok(Exec::Rows);
         }
         if returns_rows(stmt) {
             if let Ok(desc) = (&mut *conn).prepare(AssertSqlSafe(stmt.to_string()).into_sql_str()).await {
                 let columns = desc.columns().iter().map(|c| Column::new(c.name(), c.type_info().name())).collect();
-                return Ok(Outcome::Rows(ResultSet { columns, ..Default::default() }));
+                sink.set_columns(columns).await;
+                return Ok(Exec::Rows);
             }
         }
-        Ok(Outcome::Affected(affected))
+        Ok(Exec::Affected(affected))
+    }
+
+    /// Whether the session connection still answers.
+    pub async fn ping(&self) -> bool {
+        sqlx::Connection::ping(&mut *self.session.lock().await).await.is_ok()
     }
 
     async fn kill_query(&self, tracer: Option<&Tracer>) -> Result<()> {

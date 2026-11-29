@@ -17,5 +17,6 @@ jnana-ui = { path = "../ui" }
 jnana-connections = { path = "../connections" }
 jnana-explorer = { path = "../explorer" }
 jnana-activity = { path = "../activity" }
+jnana-query = { path = "../query" }
 anyhow.workspace = true
 uuid.workspace = true

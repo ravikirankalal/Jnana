@@ -29,8 +29,7 @@ use uuid::Uuid;
 
 use jnana_activity::ActivityView;
 use jnana_explorer::{Explorer, ExplorerEvent};
-
-use crate::slots::{QueryTab, QueryTabEvent};
+use jnana_query::{QueryTab, QueryTabEvent};
 
 /// A command the shell can run from a button, a key binding or the palette.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +70,13 @@ impl Workspace {
                 }
             }),
             cx.subscribe_in(&connections, window, |this, _, event: &ConnectionsEvent, window, cx| {
+                // The title-bar selector picks the connection of the tab in front.
+                if let ConnectionsEvent::ActiveChanged(Some(id)) = event
+                    && let Some(tab) = this.active_tab().cloned()
+                    && !tab.read(cx).is_running()
+                {
+                    tab.update(cx, |tab, cx| tab.set_connection(Some(*id), cx));
+                }
                 if let ConnectionsEvent::ProfilesChanged | ConnectionsEvent::ActiveChanged(_) = event
                     && this.tabs.is_empty()
                     && Connections::global(cx).read(cx).active().is_some()
@@ -157,8 +163,12 @@ impl Workspace {
     }
 
     fn select_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.get(ix) {
+        if let Some(tab) = self.tabs.get(ix).cloned() {
             self.active_tab = ix;
+            // Keep the title bar and status bar on the tab's own connection.
+            if let Some(id) = tab.read(cx).connection(cx) {
+                Connections::global(cx).update(cx, |c, cx| c.set_active(id, cx));
+            }
             tab.focus_handle(cx).focus(window, cx);
             cx.notify();
         }

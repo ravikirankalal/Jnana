@@ -433,7 +433,7 @@ impl Explorer {
     // Rendering
     // ---------------------------------------------------------------------
 
-    fn render_connections(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_connections(&self, cx: &App) -> AnyElement {
         let connections = self.connections.read(cx);
         let active = connections.active();
         let (radius, list_active, list_hover, muted, danger) = {
@@ -545,6 +545,7 @@ impl Explorer {
             )
         })
         .children(rows)
+        .into_any_element()
     }
 
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {

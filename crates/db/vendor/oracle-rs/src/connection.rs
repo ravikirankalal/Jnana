@@ -749,6 +749,58 @@ pub struct Connection {
     config: Config,
     closed: AtomicBool,
     id: u32,
+    /// Second handle on the socket for interrupting a running call without the
+    /// connection lock (jnana patch). Only for plain TCP connections.
+    break_handle: std::sync::OnceLock<BreakHandle>,
+}
+
+/// Sends an in-band INTERRUPT marker on a connection's socket, like
+/// python-oracledb's `_break_external` when out-of-band breaks are not
+/// supported. The call running on the connection then fails with ORA-01013
+/// and the connection stays usable (jnana patch).
+#[derive(Debug)]
+pub struct BreakHandle {
+    socket: socket2::Socket,
+    large_sdu: bool,
+}
+
+impl BreakHandle {
+    /// Asks the server to interrupt the current call. Harmless-ish when idle:
+    /// the server then answers the next call with ORA-01013, so only send it
+    /// while a call is in flight.
+    pub fn send_break(&self) -> std::io::Result<()> {
+        use std::io::Write as _;
+        const MARKER_TYPE_INTERRUPT: u8 = 3;
+        let len = PACKET_HEADER_SIZE + 3;
+        let mut packet = Vec::with_capacity(len);
+        if self.large_sdu {
+            packet.extend_from_slice(&(len as u32).to_be_bytes());
+        } else {
+            packet.extend_from_slice(&(len as u16).to_be_bytes());
+            packet.extend_from_slice(&[0, 0]);
+        }
+        packet.extend_from_slice(&[PacketType::Marker as u8, 0, 0, 0, 1, 0, MARKER_TYPE_INTERRUPT]);
+        // Urgent byte first, as the client libraries do with out-of-band breaks:
+        // it makes the server notice the break even while it is not reading the
+        // socket (e.g. in DBMS_SESSION.SLEEP). Without SO_OOBINLINE on the
+        // server it never enters the normal stream, so it is harmless otherwise.
+        let _ = self.socket.send_out_of_band(b"!");
+        // The socket is in non-blocking mode (shared with tokio); the packet is
+        // tiny, so retry briefly on WouldBlock.
+        let mut written = 0;
+        let mut spins = 0;
+        while written < packet.len() {
+            match (&self.socket).write(&packet[written..]) {
+                Ok(n) => written += n,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && spins < 100 => {
+                    spins += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
 }
 
 // Connection ID counter
@@ -824,12 +876,29 @@ impl Connection {
             config,
             closed: AtomicBool::new(false),
             id,
+            break_handle: std::sync::OnceLock::new(),
         };
 
         // Perform connection handshake
         conn.perform_handshake().await?;
 
+        // jnana patch: keep a duplicate of the socket for send_break().
+        {
+            let inner = conn.inner.lock().await;
+            if let Some(OracleStream::Plain(tcp)) = &inner.stream {
+                if let Ok(socket) = socket2::SockRef::from(tcp).try_clone() {
+                    let _ = conn.break_handle.set(BreakHandle { socket, large_sdu: inner.large_sdu });
+                }
+            }
+        }
+
         Ok(conn)
+    }
+
+    /// A handle that can interrupt the call running on this connection without
+    /// waiting for it; `None` for TLS connections (jnana patch).
+    pub fn break_handle(&self) -> Option<&BreakHandle> {
+        self.break_handle.get()
     }
 
     /// Get the connection ID

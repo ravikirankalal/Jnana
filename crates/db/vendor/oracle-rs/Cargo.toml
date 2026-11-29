@@ -127,6 +127,9 @@ version = "0.10"
 [dependencies.thiserror]
 version = "1"
 
+[dependencies.socket2]
+version = "0.6"
+
 [dependencies.tokio]
 version = "1"
 features = [

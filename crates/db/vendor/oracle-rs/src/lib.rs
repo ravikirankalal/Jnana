@@ -222,7 +222,7 @@ pub mod types;
 pub use batch::{BatchBinds, BatchBuilder, BatchError, BatchOptions, BatchResult};
 pub use capabilities::Capabilities;
 pub use config::{Config, TlsMode};
-pub use connection::{Connection, ConnectionState, PlsqlResult, QueryOptions, QueryResult, ServerInfo};
+pub use connection::{BreakHandle, Connection, ConnectionState, PlsqlResult, QueryOptions, QueryResult, ServerInfo};
 pub use transport::{Protocol, TlsConfig};
 pub use constants::FetchOrientation;
 pub use cursor::{ScrollableCursor, ScrollableCursorOptions, ScrollMode, ScrollResult};

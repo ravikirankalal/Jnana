@@ -10,6 +10,7 @@ use std::ops::Range;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::{
+    FontWeight,
     App, Context, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, Window, div,
     font, prelude::FluentBuilder as _, px, rems,
 };
@@ -250,7 +251,7 @@ impl TableDelegate for ResultsGrid {
             .w_full()
             .min_w_0()
             .when(col.kind.right_aligned(), |this| this.items_end())
-            .child(div().text_xs().font_semibold().truncate().child(SharedString::from(col.name.clone())))
+            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).truncate().child(SharedString::from(col.name.clone())))
             .child(
                 div()
                     .text_xs()

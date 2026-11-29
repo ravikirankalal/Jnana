@@ -1,21 +1,38 @@
 //! Oracle via `oracle-rs`, a pure-Rust implementation of the TNS wire protocol —
 //! no Instant Client needed.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use anyhow::{Context as _, Result, anyhow};
 use oracle_rs::{Config, Connection, LobValue, OracleType, Value};
 
 use super::{
-    Column, ColumnInfo, ConnectionProfile, DbObject, Engine, ObjectKind, Origin, Outcome, ResultSet,
-    ServerInfo, Tracer, sql::quote_literal,
+    Column, ColumnInfo, ConnectionProfile, DbObject, Engine, Exec, ObjectKind, Origin, ServerInfo, Tracer,
+    sql::quote_literal, stream::Sink,
 };
 
 pub struct OraBackend {
     session: Connection,
-    /// Second session for schema browsing and cancel requests.
+    /// Second session for schema browsing and the ALTER SYSTEM cancel fallback.
     meta: Connection,
     sid_serial: String,
+    /// A call is in flight on `session` (a break is only sent then).
+    running: AtomicBool,
+}
+
+/// Clears `running` when a call ends, however it ends.
+struct Running<'a>(&'a AtomicBool);
+impl<'a> Running<'a> {
+    fn start(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Self(flag)
+    }
+}
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 const FETCH_BATCH: u32 = 500;
@@ -117,7 +134,7 @@ FROM dual";
             current_user: user,
             session_id: if sid_serial.is_empty() { sid } else { sid_serial.clone() },
         };
-        Ok((Self { session, meta, sid_serial }, info))
+        Ok((Self { session, meta, sid_serial, running: AtomicBool::new(false) }, info))
     }
 
     async fn render(&self, v: &Value, t: OracleType) -> Option<Box<str>> {
@@ -138,13 +155,16 @@ FROM dual";
         })
     }
 
-    pub async fn execute(&self, stmt: &str, limit: usize) -> Result<Outcome> {
-        let mut result = match self.session.execute(stmt, &[]).await {
-            Ok(r) => r,
-            Err(e) => return Ok(Outcome::Error(describe_error(&e))),
+    pub async fn execute(&self, stmt: &str, sink: &mut Sink<'_>) -> Result<Exec> {
+        let mut result = {
+            let _running = Running::start(&self.running);
+            match self.session.execute(stmt, &[]).await {
+                Ok(r) => r,
+                Err(e) => return Ok(Exec::Error(describe_error(&e))),
+            }
         };
         if result.columns.is_empty() {
-            return Ok(Outcome::Affected(result.rows_affected));
+            return Ok(Exec::Affected(result.rows_affected));
         }
         let columns: Vec<Column> = result
             .columns
@@ -154,37 +174,63 @@ FROM dual";
         let types: Vec<OracleType> = result.columns.iter().map(|c| c.oracle_type).collect();
         // fetch_more does not echo the cursor id; keep the one from the execute.
         let cursor_id = result.cursor_id;
-        let mut set = ResultSet { columns, ..Default::default() };
-        loop {
+        sink.set_columns(columns).await;
+        'fetch: loop {
             for row in &result.rows {
-                if set.row_count() >= limit {
-                    set.truncated = true;
-                    break;
+                if !sink.accept() {
+                    break 'fetch;
                 }
                 for (i, t) in types.iter().enumerate() {
                     let cell = match row.get(i) {
                         Some(v) => self.render(v, *t).await,
                         None => None,
                     };
-                    set.cells.push(cell);
+                    sink.push(cell);
                 }
+                sink.end_row().await;
             }
-            if set.truncated || !result.has_more_rows || cursor_id == 0 {
+            if !result.has_more_rows || cursor_id == 0 {
                 break;
             }
             let cols = result.columns.clone();
-            match self.session.fetch_more(cursor_id, &cols, FETCH_BATCH).await {
+            let next = {
+                let _running = Running::start(&self.running);
+                self.session.fetch_more(cursor_id, &cols, FETCH_BATCH).await
+            };
+            match next {
                 Ok(mut next) => {
                     next.columns = cols;
                     result = next;
                 }
-                Err(e) => return Ok(Outcome::Error(format!("{} (after {} rows)", describe_error(&e), set.row_count()))),
+                Err(e) => {
+                    return Ok(Exec::Error(format!("{} (after {} rows)", describe_error(&e), sink.row_count())));
+                }
             }
         }
-        Ok(Outcome::Rows(set))
+        Ok(Exec::Rows)
     }
 
+    /// Whether the session connection still answers.
+    pub async fn ping(&self) -> bool {
+        !self.session.is_closed() && self.session.ping().await.is_ok()
+    }
+
+    /// Interrupts the running call with a TNS break marker on the session socket
+    /// (no privileges needed; the call fails with ORA-01013). Falls back to
+    /// `ALTER SYSTEM CANCEL SQL` (needs ALTER SYSTEM and SELECT on v$session)
+    /// for TLS connections.
     pub async fn cancel(&self, tracer: &Tracer) -> Result<()> {
+        if let Some(handle) = self.session.break_handle() {
+            let label = "-- cancel: TNS break marker";
+            let started = Instant::now();
+            if !self.running.load(Ordering::SeqCst) {
+                tracer.record(Origin::Internal, label, started, Ok("nothing running".into()));
+                return Ok(());
+            }
+            let r = handle.send_break();
+            tracer.record(Origin::Internal, label, started, r.as_ref().map(|_| "cancel requested".into()).map_err(|e| e.to_string()));
+            return r.map_err(|e| anyhow!("sending break: {e}"));
+        }
         if self.sid_serial.is_empty() {
             return Err(anyhow!("cancel needs SELECT on v$session to identify this session"));
         }

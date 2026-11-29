@@ -14,12 +14,13 @@ use gpui_kit::component::progress::Progress;
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
+    FontWeight,
     App, AppContext as _, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, anchored,
-    deferred, div, prelude::FluentBuilder as _, px, rems,
+    deferred, div, prelude::FluentBuilder as _, px, relative, rems,
 };
 use jnana_activity::ActivityView;
 use jnana_connections::{ConnStatus, Connections, ConnectionsEvent};
@@ -488,7 +489,7 @@ impl QueryTab {
     // -----------------------------------------------------------------------
 
     fn render_output_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let count = |text: String| div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.muted_foreground).child(text);
         let activity_count = self.activity.read(cx).count(cx);
         let selected = match self.output_kind {
@@ -557,7 +558,7 @@ impl QueryTab {
     }
 
     fn render_running(&self, running: &Running, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let label = if running.cancelling { "Cancelling…" } else { "Running…" };
         h_flex()
             .gap_3()
@@ -582,7 +583,7 @@ impl QueryTab {
 
     /// "1,000 rows | 12.4 ms | Stopped at the 1,000-row limit".
     fn render_receipt(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let output = self.outputs.get(self.selected_output)?;
         let figure = |value: String, unit: &'static str| {
             h_flex()
@@ -621,7 +622,7 @@ impl QueryTab {
     }
 
     fn render_results(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let Some(output) = self.outputs.get(self.selected_output) else {
             return empty_state(
                 h_flex()
@@ -668,7 +669,7 @@ impl QueryTab {
     }
 
     fn render_messages(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         if self.messages.is_empty() {
             return empty_state("Each statement you run reports its outcome here.", cx).into_any_element();
         }
@@ -696,7 +697,7 @@ impl QueryTab {
                             .flex_1()
                             .min_w_0()
                             .gap_1()
-                            .child(div().font_medium().child(SharedString::from(m.title.clone())))
+                            .child(div().font_weight(FontWeight::MEDIUM).child(SharedString::from(m.title.clone())))
                             .children(m.body.as_ref().map(|body| {
                                 div()
                                     .font_family(theme.mono_font_family.clone())
@@ -777,7 +778,7 @@ impl Focusable for QueryTab {
 
 impl Render for QueryTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let rem = window.rem_size();
         let output = match self.output_kind {
             OutputKind::Results => self.render_results(cx).into_any_element(),
@@ -822,7 +823,7 @@ impl Render for QueryTab {
                         resizable_panel()
                             .size(rems(15.5).to_pixels(rem))
                             .size_range(rems(4.).to_pixels(rem)..Pixels::MAX)
-                            .child(Editor::new(&self.editor).bordered(false).h_full()),
+                            .child(Editor::new(&self.editor).bordered(false).h(relative(1.))),
                     )
                     .child(resizable_panel().size_range(rems(6.).to_pixels(rem)..Pixels::MAX).child(lower)),
             )

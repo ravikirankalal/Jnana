@@ -3,7 +3,6 @@
 
 mod palette;
 mod preferences;
-mod slots;
 mod workspace;
 
 use gpui_kit::component::TitleBar;

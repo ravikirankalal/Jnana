@@ -1,0 +1,228 @@
+//! Row delivery shared by the backends: either collected into a [`ResultSet`]
+//! (`run_script`) or streamed to the UI in chunks (`run_streaming`).
+
+use std::time::{Duration, Instant};
+
+use tokio::sync::mpsc;
+
+use super::{Column, ResultSet};
+
+/// Rows in the first chunk: enough to fill a screen, sent as soon as they arrive.
+pub const FIRST_CHUNK_ROWS: usize = 100;
+/// Rows per later chunk.
+pub const CHUNK_ROWS: usize = 2_000;
+/// A partial chunk is flushed once it is this old, so slow fetches still paint.
+const FLUSH_AFTER: Duration = Duration::from_millis(100);
+
+/// One event of [`crate::Connection::run_streaming`]. `stmt` is the index of the
+/// statement in the script.
+#[derive(Debug)]
+pub enum StreamEvent {
+    /// A statement started.
+    Started { stmt: usize, sql: String },
+    /// The result columns; sent before the first `Rows`, also for zero rows.
+    Columns { stmt: usize, columns: Vec<Column> },
+    /// Row-major cells, `cells.len()` a multiple of the column count.
+    Rows { stmt: usize, cells: Vec<Option<Box<str>>> },
+    /// The statement finished.
+    Done { stmt: usize, summary: StreamSummary },
+}
+
+#[derive(Debug, Clone)]
+pub struct StreamSummary {
+    pub sql: String,
+    pub outcome: StreamOutcome,
+    /// Server round-trip time, including fetching all delivered rows.
+    pub elapsed: Duration,
+    /// Time until the first rows were sent, if any were.
+    pub first_rows_after: Option<Duration>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamOutcome {
+    Rows { count: usize, truncated: bool },
+    Affected(u64),
+    Error(String),
+}
+
+pub(crate) struct Sink<'a> {
+    limit: usize,
+    columns: Option<Vec<Column>>,
+    rows: usize,
+    truncated: bool,
+    /// Collect mode: every cell. Stream mode: cells not yet sent.
+    cells: Vec<Option<Box<str>>>,
+    stream: Option<(&'a mpsc::Sender<StreamEvent>, usize)>,
+    started: Instant,
+    last_flush: Instant,
+    first_rows_after: Option<Duration>,
+    receiver_gone: bool,
+}
+
+impl<'a> Sink<'a> {
+    pub fn collect(limit: usize) -> Self {
+        Self::new(limit, None)
+    }
+
+    pub fn stream(limit: usize, tx: &'a mpsc::Sender<StreamEvent>, stmt: usize) -> Self {
+        Self::new(limit, Some((tx, stmt)))
+    }
+
+    fn new(limit: usize, stream: Option<(&'a mpsc::Sender<StreamEvent>, usize)>) -> Self {
+        let now = Instant::now();
+        Self {
+            limit,
+            columns: None,
+            rows: 0,
+            truncated: false,
+            cells: Vec::new(),
+            stream,
+            started: now,
+            last_flush: now,
+            first_rows_after: None,
+            receiver_gone: false,
+        }
+    }
+
+    pub fn has_columns(&self) -> bool {
+        self.columns.is_some()
+    }
+
+    pub fn columns(&self) -> &[Column] {
+        self.columns.as_deref().unwrap_or_default()
+    }
+
+    pub async fn set_columns(&mut self, columns: Vec<Column>) {
+        if let Some((tx, stmt)) = self.stream {
+            if tx.send(StreamEvent::Columns { stmt, columns: columns.clone() }).await.is_err() {
+                self.receiver_gone = true;
+            }
+        }
+        self.columns = Some(columns);
+        // Age partial chunks from the first row, not from the start of the call.
+        self.last_flush = Instant::now();
+    }
+
+    /// Whether another row may be added. Returns false (and marks the result
+    /// truncated) once the limit is reached, or when the receiver went away.
+    pub fn accept(&mut self) -> bool {
+        if self.receiver_gone {
+            return false;
+        }
+        if self.rows >= self.limit {
+            self.truncated = true;
+            return false;
+        }
+        true
+    }
+
+    /// The fetch stopped before the server ran out of rows.
+    pub fn stopped_early(&self) -> bool {
+        self.truncated || self.receiver_gone
+    }
+
+    pub fn push(&mut self, cell: Option<Box<str>>) {
+        self.cells.push(cell);
+    }
+
+    pub async fn end_row(&mut self) {
+        self.rows += 1;
+        if self.stream.is_some() {
+            let due = if self.first_rows_after.is_none() { FIRST_CHUNK_ROWS } else { CHUNK_ROWS };
+            let ncols = self.columns().len().max(1);
+            if self.cells.len() / ncols >= due || self.last_flush.elapsed() >= FLUSH_AFTER {
+                self.flush().await;
+            }
+        }
+    }
+
+    /// Sends pending rows (stream mode).
+    pub async fn flush(&mut self) {
+        let Some((tx, stmt)) = self.stream else { return };
+        if self.cells.is_empty() {
+            return;
+        }
+        let cells = std::mem::take(&mut self.cells);
+        self.first_rows_after.get_or_insert_with(|| self.started.elapsed());
+        self.last_flush = Instant::now();
+        if tx.send(StreamEvent::Rows { stmt, cells }).await.is_err() {
+            self.receiver_gone = true;
+        }
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.rows
+    }
+
+    pub fn truncated(&self) -> bool {
+        self.truncated
+    }
+
+    pub fn first_rows_after(&self) -> Option<Duration> {
+        self.first_rows_after
+    }
+
+    /// Collect mode: the gathered result.
+    pub fn into_result_set(self) -> ResultSet {
+        ResultSet { columns: self.columns.unwrap_or_default(), cells: self.cells, truncated: self.truncated }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn feed(sink: &mut Sink<'_>, n: usize) {
+        sink.set_columns(vec![Column::new("a", "INT4")]).await;
+        for i in 0..n {
+            if !sink.accept() {
+                break;
+            }
+            sink.push(Some(i.to_string().into()));
+            sink.end_row().await;
+        }
+        sink.flush().await;
+    }
+
+    #[test]
+    fn collects_and_truncates() {
+        crate::runtime().block_on(async {
+            let mut sink = Sink::collect(10);
+            feed(&mut sink, 25).await;
+            assert!(sink.truncated());
+            let rs = sink.into_result_set();
+            assert_eq!(rs.row_count(), 10);
+            assert_eq!(rs.cell(9, 0), Some("9"));
+        });
+    }
+
+    #[test]
+    fn streams_first_chunk_then_big_chunks() {
+        crate::runtime().block_on(async {
+            let (tx, mut rx) = mpsc::channel(64);
+            let producer = async {
+                let mut sink = Sink::stream(5_000, &tx, 0);
+                feed(&mut sink, 4_500).await;
+                assert!(!sink.truncated());
+                assert!(sink.first_rows_after().is_some());
+                drop(sink);
+                drop(tx);
+            };
+            let consumer = async {
+                let mut sizes = Vec::new();
+                while let Some(ev) = rx.recv().await {
+                    match ev {
+                        StreamEvent::Columns { columns, .. } => assert_eq!(columns.len(), 1),
+                        StreamEvent::Rows { cells, .. } => sizes.push(cells.len()),
+                        other => panic!("{other:?}"),
+                    }
+                }
+                sizes
+            };
+            let ((), sizes) = tokio::join!(producer, consumer);
+            assert_eq!(sizes.iter().sum::<usize>(), 4_500);
+            assert_eq!(sizes[0], FIRST_CHUNK_ROWS);
+            assert!(sizes.iter().all(|&n| n <= CHUNK_ROWS));
+        });
+    }
+}
