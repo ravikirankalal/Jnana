@@ -1,0 +1,305 @@
+//! Integration tests against the local development servers (see CLAUDE.md).
+//! Run with `JNANA_LIVE_TESTS=1 cargo test -p jnana-db --test live`.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use jnana_db::{
+    ActivityLog, Connection, ConnectionProfile, Engine, ObjectKind, Origin, Outcome, ResultSet, StatementResult,
+    ValueKind,
+};
+
+fn enabled() -> bool {
+    let on = std::env::var("JNANA_LIVE_TESTS").is_ok_and(|v| v == "1");
+    if !on {
+        eprintln!("skipped: set JNANA_LIVE_TESTS=1 to run live database tests");
+    }
+    on
+}
+
+fn profile(engine: Engine) -> ConnectionProfile {
+    let mut p = ConnectionProfile::new(engine);
+    p.name = format!("live {}", engine.label());
+    match engine {
+        Engine::Postgres => {
+            p.user = "postgres".into();
+            p.database = "shop".into();
+        }
+        Engine::MySql => {
+            p.host = "127.0.0.1".into();
+            p.user = "jnana".into();
+            p.database = "shop".into();
+        }
+        Engine::Oracle => {
+            p.user = "jnana".into();
+            p.database = "FREEPDB1".into();
+        }
+    }
+    p.password = "jnana".into();
+    p
+}
+
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    jnana_db::runtime().block_on(f)
+}
+
+async fn one(conn: &Connection, sql: &str, limit: usize) -> StatementResult {
+    let mut r = conn.run_script(sql, limit).await;
+    assert_eq!(r.len(), 1, "{sql}: {r:?}");
+    r.pop().unwrap()
+}
+
+fn rows(r: &StatementResult) -> &ResultSet {
+    match &r.outcome {
+        Outcome::Rows(rs) => rs,
+        other => panic!("{}: expected rows, got {other:?}", r.sql),
+    }
+}
+
+fn affected(r: &StatementResult) -> u64 {
+    match &r.outcome {
+        Outcome::Affected(n) => *n,
+        other => panic!("{}: expected affected count, got {other:?}", r.sql),
+    }
+}
+
+fn error(r: &StatementResult) -> &str {
+    match &r.outcome {
+        Outcome::Error(e) => e,
+        other => panic!("{}: expected an error, got {other:?}", r.sql),
+    }
+}
+
+struct Case {
+    engine: Engine,
+    typed_select: &'static str,
+    expected_kinds: &'static [ValueKind],
+    zero_rows: &'static str,
+    missing_table: &'static str,
+    error_code: &'static str,
+    big_select: &'static str,
+    sleep: &'static str,
+    ping: &'static str,
+    schema: &'static str,
+    table: &'static str,
+}
+
+async fn exercise(case: Case) -> Arc<Connection> {
+    let log = ActivityLog::default();
+    let conn = Connection::open(profile(case.engine), log.clone()).await.expect("connect");
+
+    // ServerInfo
+    let info = &conn.info;
+    assert!(!info.version.is_empty(), "{info:?}");
+    assert!(!info.current_user.is_empty(), "{info:?}");
+    assert!(!info.session_id.is_empty(), "{info:?}");
+    eprintln!("{}: {info:?}", case.engine.label());
+
+    // SELECT with rows and typed columns
+    let r = one(&conn, case.typed_select, 100).await;
+    let rs = rows(&r);
+    assert_eq!(rs.row_count(), 3);
+    assert!(!rs.truncated);
+    let kinds: Vec<ValueKind> = rs.columns.iter().map(|c| c.kind).collect();
+    assert_eq!(kinds, case.expected_kinds, "{:?}", rs.columns);
+    assert!(rs.cell(0, 0).is_some());
+
+    // Zero-row SELECT keeps its columns
+    let r = one(&conn, case.zero_rows, 100).await;
+    let rs = rows(&r);
+    assert_eq!(rs.row_count(), 0);
+    let names: Vec<String> = rs.columns.iter().map(|c| c.name.to_ascii_lowercase()).collect();
+    assert_eq!(names, ["id", "email"], "{:?}", rs.columns);
+
+    // Error includes the server's code; the script stops at the error.
+    let script = format!("{};\n{}", case.missing_table, case.ping);
+    let results = conn.run_script(&script, 100).await;
+    assert_eq!(results.len(), 1, "script must stop at the first error");
+    let msg = error(&results[0]);
+    assert!(msg.contains(case.error_code), "{msg}");
+
+    // Row-limit truncation, and the session stays usable.
+    let started = Instant::now();
+    let r = one(&conn, case.big_select, 100).await;
+    let rs = rows(&r);
+    assert_eq!(rs.row_count(), 100);
+    assert!(rs.truncated);
+    eprintln!("{}: truncated fetch took {:?}", case.engine.label(), started.elapsed());
+    let r = one(&conn, case.ping, 100).await;
+    assert_eq!(rows(&r).row_count(), 1);
+
+    // Cancel a long statement.
+    let runner = conn.clone();
+    let sleep = case.sleep.to_string();
+    let started = Instant::now();
+    let task = jnana_db::spawn(async move { runner.run_script(&sleep, 100).await });
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let cancelled = conn.cancel().await;
+    let results = tokio::time::timeout(Duration::from_secs(30), task).await.expect("query hung").unwrap();
+    match cancelled {
+        Ok(()) => {
+            assert!(matches!(results[0].outcome, Outcome::Error(_)), "cancelled query must fail: {results:?}");
+            assert!(started.elapsed() < Duration::from_secs(8), "cancel took {:?}", started.elapsed());
+            eprintln!("{}: cancelled: {}", case.engine.label(), error(&results[0]));
+        }
+        Err(e) => {
+            // Allowed only for Oracle (needs ALTER SYSTEM); it must report, not hang.
+            assert_eq!(case.engine, Engine::Oracle, "cancel failed: {e:#}");
+            eprintln!("{}: cancel reported: {e:#}", case.engine.label());
+        }
+    }
+    let r = one(&conn, case.ping, 100).await;
+    assert_eq!(rows(&r).row_count(), 1, "usable after cancel");
+
+    // Schema browsing
+    let objects = conn.list_objects().await.expect("list_objects");
+    let obj = objects
+        .iter()
+        .find(|o| o.schema.eq_ignore_ascii_case(case.schema) && o.name.eq_ignore_ascii_case(case.table))
+        .unwrap_or_else(|| panic!("{}.{} not in {objects:?}", case.schema, case.table));
+    assert_eq!(obj.kind, ObjectKind::Table);
+    let cols = conn.list_columns(&obj.schema, &obj.name).await.expect("list_columns");
+    let id = cols.iter().find(|c| c.name.eq_ignore_ascii_case("id")).expect("id column");
+    assert!(id.primary_key && !id.nullable, "{id:?}");
+    assert!(cols.iter().any(|c| c.name.eq_ignore_ascii_case("email")));
+
+    // The preview query runs.
+    let r = one(&conn, &conn.preview_sql(obj, 5), 100).await;
+    assert_eq!(rows(&r).row_count(), 5);
+
+    // Activity log has both origins.
+    let entries = log.snapshot();
+    assert!(entries.iter().any(|e| e.origin == Origin::User && e.status.is_ok()));
+    assert!(entries.iter().any(|e| e.origin == Origin::User && e.status.is_err()));
+    assert!(entries.iter().any(|e| e.origin == Origin::Internal && e.sql.starts_with("-- connect")));
+    assert!(entries.iter().any(|e| e.origin == Origin::Internal && e.status.is_ok() && !e.sql.starts_with("--")));
+    conn
+}
+
+#[test]
+fn live_postgres() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = exercise(Case {
+            engine: Engine::Postgres,
+            typed_select: "SELECT id, email, is_active, created_at, metadata FROM customers ORDER BY id LIMIT 3",
+            expected_kinds: &[ValueKind::Number, ValueKind::Text, ValueKind::Bool, ValueKind::Temporal, ValueKind::Json],
+            zero_rows: "SELECT id, email FROM customers WHERE false",
+            missing_table: "SELECT * FROM no_such_table",
+            error_code: "42P01",
+            big_select: "SELECT * FROM orders",
+            sleep: "SELECT pg_sleep(30)",
+            ping: "SELECT 1",
+            schema: "public",
+            table: "customers",
+        })
+        .await;
+
+        let r = one(&conn, "SELECT is_active FROM customers ORDER BY id LIMIT 1", 10).await;
+        assert!(matches!(rows(&r).cell(0, 0), Some("true" | "false")));
+
+        // DML affected count
+        one(&conn, "CREATE TEMP TABLE jnana_t (a int)", 10).await;
+        let r = one(&conn, "INSERT INTO jnana_t SELECT generate_series(1, 5)", 10).await;
+        assert_eq!(affected(&r), 5);
+
+        // Transactions: BEGIN opens, rollback() closes and undoes.
+        assert!(!conn.in_transaction());
+        one(&conn, "BEGIN", 10).await;
+        assert!(conn.in_transaction());
+        let r = one(&conn, "DELETE FROM jnana_t WHERE a <= 2", 10).await;
+        assert_eq!(affected(&r), 2);
+        // A truncated fetch inside a transaction must not abort it.
+        let r = one(&conn, "SELECT * FROM orders", 10).await;
+        assert!(rows(&r).truncated);
+        conn.rollback().await.expect("rollback");
+        assert!(!conn.in_transaction());
+        let r = one(&conn, "SELECT count(*) FROM jnana_t", 10).await;
+        assert_eq!(rows(&r).cell(0, 0), Some("5"));
+        one(&conn, "START TRANSACTION", 10).await;
+        assert!(conn.in_transaction());
+        conn.commit().await.expect("commit");
+        assert!(!conn.in_transaction());
+
+        // Statement at cursor
+        let src = "SELECT 1 AS a;\nSELECT 2 AS b;";
+        let (range, r) = conn.run_statement_at(src, 18, 10).await.expect("statement");
+        assert_eq!(&src[range], "SELECT 2 AS b");
+        assert_eq!(rows(&r).cell(0, 0), Some("2"));
+        conn.close().await;
+    });
+}
+
+#[test]
+fn live_mysql() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = exercise(Case {
+            engine: Engine::MySql,
+            typed_select: "SELECT id, email, created_at FROM customers ORDER BY id LIMIT 3",
+            expected_kinds: &[ValueKind::Number, ValueKind::Text, ValueKind::Temporal],
+            zero_rows: "SELECT id, email FROM customers WHERE 1 = 0",
+            missing_table: "SELECT * FROM no_such_table",
+            error_code: "1146",
+            big_select: "SELECT * FROM orders",
+            sleep: "SELECT SLEEP(30)",
+            ping: "SELECT 1",
+            schema: "shop",
+            table: "customers",
+        })
+        .await;
+
+        one(&conn, "CREATE TEMPORARY TABLE jnana_t (a int)", 10).await;
+        let r = one(&conn, "INSERT INTO jnana_t VALUES (1), (2), (3), (4), (5)", 10).await;
+        assert_eq!(affected(&r), 5);
+
+        assert!(!conn.in_transaction());
+        one(&conn, "START TRANSACTION", 10).await;
+        assert!(conn.in_transaction());
+        let r = one(&conn, "DELETE FROM jnana_t WHERE a <= 2", 10).await;
+        assert_eq!(affected(&r), 2);
+        conn.rollback().await.expect("rollback");
+        assert!(!conn.in_transaction());
+        let r = one(&conn, "SELECT count(*) FROM jnana_t", 10).await;
+        assert_eq!(rows(&r).cell(0, 0), Some("5"));
+        conn.close().await;
+    });
+}
+
+#[test]
+fn live_oracle() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let conn = exercise(Case {
+            engine: Engine::Oracle,
+            typed_select: "SELECT id, email, created_at FROM customers ORDER BY id FETCH FIRST 3 ROWS ONLY",
+            expected_kinds: &[ValueKind::Number, ValueKind::Text, ValueKind::Temporal],
+            zero_rows: "SELECT id, email FROM customers WHERE 1 = 0",
+            missing_table: "SELECT * FROM no_such_table",
+            error_code: "ORA-00942",
+            big_select: "SELECT * FROM customers",
+            sleep: "BEGIN DBMS_SESSION.SLEEP(6); END;",
+            ping: "SELECT 1 FROM dual",
+            schema: "JNANA",
+            table: "CUSTOMERS",
+        })
+        .await;
+
+        // DML opens a transaction; rollback() closes it and undoes the change.
+        assert!(!conn.in_transaction());
+        let r = one(&conn, "UPDATE customers SET balance = -1 WHERE id <= 5", 10).await;
+        assert_eq!(affected(&r), 5);
+        assert!(conn.in_transaction());
+        conn.rollback().await.expect("rollback");
+        assert!(!conn.in_transaction());
+        let r = one(&conn, "SELECT count(*) FROM customers WHERE balance = -1", 10).await;
+        assert_eq!(rows(&r).cell(0, 0), Some("0"));
+        conn.close().await;
+    });
+}
