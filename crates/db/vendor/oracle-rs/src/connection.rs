@@ -1788,7 +1788,7 @@ impl Connection {
         inner.send(&request).await?;
 
         // Receive and parse response
-        let response = inner.receive().await?;
+        let response = inner.receive_response().await?; // jnana patch: rows may span packets
         if response.len() <= PACKET_HEADER_SIZE {
             return Err(Error::Protocol("Empty fetch response".to_string()));
         }
@@ -2416,7 +2416,7 @@ impl Connection {
         inner.send(&request).await?;
 
         // Receive and parse response
-        let response = inner.receive().await?;
+        let response = inner.receive_response().await?; // jnana patch: rows may span packets
         if response.len() <= PACKET_HEADER_SIZE {
             return Err(Error::Protocol("Empty query response".to_string()));
         }
@@ -2457,7 +2457,7 @@ impl Connection {
             inner.send(&define_request).await?;
 
             // Receive the re-execute response
-            let define_response = inner.receive().await?;
+            let define_response = inner.receive_response().await?; // jnana patch: rows may span packets
             if define_response.len() <= PACKET_HEADER_SIZE {
                 return Err(Error::Protocol("Empty define response".to_string()));
             }
@@ -2501,7 +2501,7 @@ impl Connection {
         inner.send(&request).await?;
 
         // Receive response
-        let mut response = inner.receive().await?;
+        let mut response = inner.receive_response().await?; // jnana patch: response may span packets
         if response.len() <= PACKET_HEADER_SIZE {
             return Err(Error::Protocol("Empty DML response".to_string()));
         }

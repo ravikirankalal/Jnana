@@ -1,0 +1,46 @@
+//! App-wide UI foundations for Jnana: the Jnana Light/Dark themes, shared actions
+//! and their key bindings, the preferences global, the bridge from GPUI tasks to
+//! the database runtime, and small domain components.
+
+pub mod actions;
+mod assets;
+mod components;
+mod prefs;
+mod theme;
+
+use std::future::Future;
+
+use gpui_kit::App;
+
+pub use assets::JnanaAssets;
+pub use components::{EngineBadge, Shortcut, icon_path};
+pub use prefs::AppPrefs;
+pub use theme::apply_theme_mode;
+
+/// Initializes the themes, preferences and key bindings. Call after `gpui_kit::init`.
+pub fn init(cx: &mut App) {
+    // Start the database runtime eagerly so the first query does not pay for it.
+    let _ = jnana_db::runtime();
+    prefs::init(cx);
+    theme::init(cx);
+    actions::bind_keys(cx);
+}
+
+/// Runs `fut` on the database (tokio) runtime and returns a future that any
+/// executor can await, typically a GPUI `cx.spawn` task. The UI thread never
+/// blocks on the network: it only polls the join handle.
+///
+/// ```ignore
+/// cx.spawn(async move |this, cx| {
+///     let objects = on_tokio(cx, async move { conn.list_objects().await }).await;
+///     this.update(cx, |this, cx| { /* apply */ })
+/// })
+/// ```
+pub fn on_tokio<F>(_cx: &App, fut: F) -> impl Future<Output = F::Output> + 'static
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let handle = jnana_db::spawn(fut);
+    async move { handle.await.expect("database task panicked") }
+}

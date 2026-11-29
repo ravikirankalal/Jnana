@@ -1,0 +1,16 @@
+[package]
+name = "jnana-explorer"
+description = "Sidebar: connections list and the schema tree of the active connection."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+jnana-db.workspace = true
+jnana-ui = { path = "../ui" }
+anyhow.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+jnana-connections = { path = "../connections" }

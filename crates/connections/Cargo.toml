@@ -1,0 +1,16 @@
+[package]
+name = "jnana-connections"
+description = "Saved connection profiles, live sessions and their status, the shared activity log, and the New/Edit connection dialog."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+jnana-db.workspace = true
+jnana-ui = { path = "../ui" }
+anyhow.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+

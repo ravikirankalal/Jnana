@@ -3866,6 +3866,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "jnana-activity"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "gpui-kit",
+ "jnana-connections",
+ "jnana-db",
+ "jnana-ui",
+ "uuid",
+]
+
+[[package]]
+name = "jnana-connections"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "gpui-kit",
+ "jnana-db",
+ "jnana-ui",
+ "uuid",
+]
+
+[[package]]
 name = "jnana-db"
 version = "0.1.0"
 dependencies = [
@@ -3880,6 +3905,42 @@ dependencies = [
  "sqlx",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "jnana-explorer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "gpui-kit",
+ "jnana-connections",
+ "jnana-db",
+ "jnana-ui",
+ "uuid",
+]
+
+[[package]]
+name = "jnana-query"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "gpui-kit",
+ "jnana-activity",
+ "jnana-connections",
+ "jnana-db",
+ "jnana-ui",
+ "uuid",
+]
+
+[[package]]
+name = "jnana-ui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui-kit",
+ "jnana-db",
 ]
 
 [[package]]

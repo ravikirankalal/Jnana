@@ -1,0 +1,17 @@
+[package]
+name = "jnana-query"
+description = "Query tabs: SQL editor, run/cancel, results grid, messages."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+jnana-db.workspace = true
+jnana-ui = { path = "../ui" }
+anyhow.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+jnana-connections = { path = "../connections" }
+jnana-activity = { path = "../activity" }
