@@ -1,0 +1,214 @@
+//! Pure schema-tree logic: grouping objects by schema, filtering, and the
+//! stable ids of tree nodes. No UI types beyond `SharedString`, so it is unit
+//! tested directly.
+
+use gpui_kit::SharedString;
+use jnana_db::{DbObject, Engine, ServerInfo};
+
+/// One schema and its objects, as indices into the snapshot's object list,
+/// sorted by name (case-insensitive).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SchemaGroup {
+    pub name: String,
+    pub objects: Vec<usize>,
+}
+
+/// Groups `objects` by schema. Schemas are sorted case-insensitively, except
+/// that `preferred` (the user's current schema) comes first when present.
+pub(crate) fn group_by_schema(objects: &[DbObject], preferred: Option<&str>) -> Vec<SchemaGroup> {
+    let mut order: Vec<usize> = (0..objects.len()).collect();
+    order.sort_by(|&a, &b| {
+        let (a, b) = (&objects[a], &objects[b]);
+        cmp_ci(&a.schema, &b.schema).then_with(|| cmp_ci(&a.name, &b.name))
+    });
+    let mut groups: Vec<SchemaGroup> = Vec::new();
+    for ix in order {
+        let schema = &objects[ix].schema;
+        match groups.last_mut() {
+            Some(g) if &g.name == schema => g.objects.push(ix),
+            _ => groups.push(SchemaGroup { name: schema.clone(), objects: vec![ix] }),
+        }
+    }
+    if let Some(p) = preferred
+        && let Some(pos) = groups.iter().position(|g| g.name == p)
+    {
+        let g = groups.remove(pos);
+        groups.insert(0, g);
+    }
+    groups
+}
+
+fn cmp_ci(a: &str, b: &str) -> std::cmp::Ordering {
+    let ka = a.chars().flat_map(char::to_lowercase);
+    let kb = b.chars().flat_map(char::to_lowercase);
+    ka.cmp(kb).then_with(|| a.cmp(b))
+}
+
+/// A lowercased filter query; empty means "show everything".
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Query(String);
+
+impl Query {
+    pub fn new(text: &str) -> Self {
+        Self(text.trim().to_lowercase())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn matches(&self, name: &str) -> bool {
+        self.0.is_empty() || name.to_lowercase().contains(&self.0)
+    }
+}
+
+/// The groups that have matching objects under `query`, each with its matching
+/// object indices. With an empty query every group is returned whole.
+pub(crate) fn filter_groups<'a>(
+    groups: &'a [SchemaGroup],
+    objects: &[DbObject],
+    query: &Query,
+) -> Vec<(&'a SchemaGroup, Vec<usize>)> {
+    groups
+        .iter()
+        .filter_map(|g| {
+            let hits: Vec<usize> = if query.is_empty() {
+                g.objects.clone()
+            } else {
+                g.objects.iter().copied().filter(|&ix| query.matches(&objects[ix].name)).collect()
+            };
+            (!hits.is_empty()).then_some((g, hits))
+        })
+        .collect()
+}
+
+/// The schema a session lands in, so it can be listed first and expanded.
+pub(crate) fn preferred_schema(engine: Engine, info: &ServerInfo, groups: &[SchemaGroup]) -> Option<String> {
+    let has = |s: &str| groups.iter().any(|g| g.name == s);
+    let candidates: Vec<String> = match engine {
+        // search_path is "$user", public by default.
+        Engine::Postgres => vec![info.current_user.clone(), "public".into()],
+        Engine::MySql => vec![info.current_database.clone()],
+        Engine::Oracle => vec![info.current_user.to_uppercase(), info.current_user.clone()],
+    };
+    candidates
+        .into_iter()
+        .find(|c| !c.is_empty() && has(c))
+        .or_else(|| (groups.len() == 1).then(|| groups[0].name.clone()))
+}
+
+/// Separator inside node ids; never appears in identifiers users type.
+const SEP: char = '\u{1f}';
+
+/// Stable tree-node ids, derived from the object's identity (never an index).
+pub(crate) fn schema_id(schema: &str) -> SharedString {
+    format!("s{SEP}{schema}").into()
+}
+
+pub(crate) fn object_id(schema: &str, name: &str) -> SharedString {
+    format!("o{SEP}{schema}{SEP}{name}").into()
+}
+
+pub(crate) fn column_id(schema: &str, table: &str, column: &str) -> SharedString {
+    format!("c{SEP}{schema}{SEP}{table}{SEP}{column}").into()
+}
+
+pub(crate) fn placeholder_id(parent: &str) -> SharedString {
+    format!("p{SEP}{parent}").into()
+}
+
+/// "1 object", "6 objects"; while filtering "2 of 6".
+pub(crate) fn object_count(shown: usize, total: usize, filtering: bool) -> String {
+    if filtering && shown != total {
+        format!("{shown} of {total}")
+    } else if total == 1 {
+        "1 object".into()
+    } else {
+        format!("{total} objects")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jnana_db::ObjectKind;
+
+    fn obj(schema: &str, name: &str) -> DbObject {
+        DbObject { schema: schema.into(), name: name.into(), kind: ObjectKind::Table, row_estimate: None, size_bytes: None }
+    }
+
+    fn names(groups: &[SchemaGroup], objects: &[DbObject]) -> Vec<(String, Vec<String>)> {
+        groups
+            .iter()
+            .map(|g| (g.name.clone(), g.objects.iter().map(|&i| objects[i].name.clone()).collect()))
+            .collect()
+    }
+
+    #[test]
+    fn groups_sorted_case_insensitively_with_preferred_first() {
+        let objects = vec![obj("public", "orders"), obj("audit", "log"), obj("public", "Customers"), obj("Billing", "x")];
+        let g = group_by_schema(&objects, None);
+        assert_eq!(
+            names(&g, &objects),
+            vec![
+                ("audit".into(), vec!["log".into()]),
+                ("Billing".into(), vec!["x".into()]),
+                ("public".into(), vec!["Customers".into(), "orders".into()]),
+            ]
+        );
+        let g = group_by_schema(&objects, Some("public"));
+        assert_eq!(g[0].name, "public");
+        assert_eq!(g[1].name, "audit");
+        // Unknown preferred schema leaves the order alone.
+        assert_eq!(group_by_schema(&objects, Some("nope"))[0].name, "audit");
+    }
+
+    #[test]
+    fn filter_is_case_insensitive_substring_and_drops_empty_schemas() {
+        let objects = vec![obj("public", "Orders"), obj("public", "order_items"), obj("public", "products"), obj("audit", "log")];
+        let groups = group_by_schema(&objects, None);
+        let hits = filter_groups(&groups, &objects, &Query::new("  ORDER "));
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0.name, "public");
+        let hit_names: Vec<_> = hits[0].1.iter().map(|&i| objects[i].name.as_str()).collect();
+        assert_eq!(hit_names, vec!["order_items", "Orders"]);
+
+        assert_eq!(filter_groups(&groups, &objects, &Query::new("")).len(), 2);
+        assert!(filter_groups(&groups, &objects, &Query::new("zzz")).is_empty());
+    }
+
+    #[test]
+    fn preferred_schema_per_engine() {
+        let objects = vec![obj("public", "a"), obj("shop", "b"), obj("JNANA", "c")];
+        let groups = group_by_schema(&objects, None);
+        let info = ServerInfo { current_user: "jnana".into(), current_database: "shop".into(), ..Default::default() };
+        assert_eq!(preferred_schema(Engine::Postgres, &info, &groups).as_deref(), Some("public"));
+        assert_eq!(preferred_schema(Engine::MySql, &info, &groups).as_deref(), Some("shop"));
+        assert_eq!(preferred_schema(Engine::Oracle, &info, &groups).as_deref(), Some("JNANA"));
+    }
+
+    #[test]
+    fn ids_are_distinct_per_kind_and_identity() {
+        assert_ne!(schema_id("a"), object_id("a", ""));
+        assert_ne!(object_id("a.b", "c"), object_id("a", "b.c"));
+        assert_ne!(column_id("s", "t", "c"), placeholder_id(&object_id("s", "t")));
+    }
+
+    #[test]
+    fn counts() {
+        assert_eq!(object_count(1, 1, false), "1 object");
+        assert_eq!(object_count(6, 6, false), "6 objects");
+        assert_eq!(object_count(2, 6, true), "2 of 6");
+        assert_eq!(object_count(6, 6, true), "6 objects");
+    }
+
+    #[test]
+    fn grouping_many_objects_is_fast() {
+        let objects: Vec<_> = (0..20_000).map(|i| obj(&format!("s{}", i % 40), &format!("t{i}"))).collect();
+        let started = std::time::Instant::now();
+        let groups = group_by_schema(&objects, Some("s3"));
+        let _ = filter_groups(&groups, &objects, &Query::new("t19"));
+        assert_eq!(groups.len(), 40);
+        assert!(started.elapsed().as_millis() < 500, "took {:?}", started.elapsed());
+    }
+}

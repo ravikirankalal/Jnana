@@ -6,5 +6,5 @@ mod model;
 mod status;
 
 pub use dialog::open_connection_dialog;
-pub use model::{ConnStatus, Connections, ConnectionsEvent, init};
+pub use model::{ConnStatus, Connections, ConnectionsEvent, LocalSchemaSnapshot, SchemaSnapshot, init};
 pub use status::StatusIndicator;

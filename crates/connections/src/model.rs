@@ -28,6 +28,18 @@ impl ConnStatus {
     }
 }
 
+/// The objects of one connection, shared by the explorer, the ⌘K palette and
+/// editor completions.
+///
+/// Local stand-in until `jnana_db::SchemaSnapshot` lands; then this alias will
+/// point at it.
+#[derive(Debug, Clone, Default)]
+pub struct LocalSchemaSnapshot {
+    pub objects: Vec<jnana_db::DbObject>,
+}
+
+pub type SchemaSnapshot = LocalSchemaSnapshot;
+
 enum Session {
     Connecting,
     Connected(Arc<Connection>),
@@ -41,12 +53,15 @@ pub enum ConnectionsEvent {
     ActiveChanged(Option<Uuid>),
     /// New entries may be in the activity log.
     ActivityChanged,
+    /// The cached schema of a connection was replaced.
+    SchemaChanged(Uuid),
 }
 
 /// The application's connections. One entity, stored as a global.
 pub struct Connections {
     profiles: Vec<ConnectionProfile>,
     sessions: HashMap<Uuid, Session>,
+    schemas: HashMap<Uuid, Arc<SchemaSnapshot>>,
     active: Option<Uuid>,
     log: ActivityLog,
     store: Option<Store>,
@@ -73,6 +88,7 @@ pub fn init(cx: &mut App) {
         active: profiles.first().map(|p| p.id),
         profiles,
         sessions: HashMap::new(),
+        schemas: HashMap::new(),
         log: ActivityLog::default(),
         store,
         store_error,
@@ -171,6 +187,17 @@ impl Connections {
         self.active.and_then(|id| self.connection(id))
     }
 
+    /// The cached schema of a connection, if someone has loaded it.
+    pub fn schema(&self, id: Uuid) -> Option<Arc<SchemaSnapshot>> {
+        self.schemas.get(&id).cloned()
+    }
+
+    pub fn set_schema(&mut self, id: Uuid, snapshot: Arc<SchemaSnapshot>, cx: &mut Context<Self>) {
+        self.schemas.insert(id, snapshot);
+        cx.emit(ConnectionsEvent::SchemaChanged(id));
+        cx.notify();
+    }
+
     pub fn activity(&self) -> &ActivityLog {
         &self.log
     }
@@ -256,6 +283,9 @@ impl Connections {
     pub fn disconnect(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.tasks.remove(&id);
         let had_session = self.sessions.contains_key(&id);
+        if self.schemas.remove(&id).is_some() {
+            cx.emit(ConnectionsEvent::SchemaChanged(id));
+        }
         if let Some(Session::Connected(conn)) = self.sessions.remove(&id) {
             cx.spawn(async move |this, cx| {
                 on_tokio(cx, async move { conn.close().await }).await;

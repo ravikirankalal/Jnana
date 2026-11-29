@@ -50,13 +50,30 @@ impl FetchMessage {
     }
 
     /// Build the fetch request packet
-    pub fn build_request(&self, _caps: &Capabilities) -> Result<Bytes> {
+    ///
+    /// jnana patch: the original wrote a 2-byte length even under large SDU, left
+    /// the data flags out of the length, sent sequence number 0 and omitted the
+    /// token number required with TTC field version >= 18 (23ai), so the server
+    /// dropped the connection on every fetch.
+    pub fn build_request(&self, caps: &Capabilities) -> Result<Bytes> {
+        self.build_request_with(caps, 0, false)
+    }
+
+    /// Build the fetch request packet with the connection's sequence number and
+    /// SDU mode (jnana patch).
+    pub fn build_request_with(&self, caps: &Capabilities, sequence_number: u8, large_sdu: bool) -> Result<Bytes> {
         let mut buf = WriteBuffer::new();
+
+        // Data flags
+        buf.write_u16_be(0)?;
 
         // Write message header
         buf.write_u8(MessageType::Function as u8)?;
         buf.write_u8(FunctionCode::Fetch as u8)?;
-        buf.write_u8(0)?; // Sequence number
+        buf.write_u8(sequence_number)?;
+        if caps.ttc_field_version >= 18 {
+            buf.write_ub8(0)?; // token number
+        }
 
         // Write fetch body
         buf.write_ub4(self.cursor_id as u32)?;
@@ -75,16 +92,17 @@ impl FetchMessage {
         let mut packet = BytesMut::with_capacity(packet_len);
 
         // Packet header
-        packet.put_u16(packet_len as u16); // Length
-        packet.put_u16(0); // Checksum
+        if large_sdu {
+            packet.put_u32(packet_len as u32);
+        } else {
+            packet.put_u16(packet_len as u16); // Length
+            packet.put_u16(0); // Checksum
+        }
         packet.put_u8(PacketType::Data as u8);
         packet.put_u8(0); // Flags
         packet.put_u16(0); // Header checksum
 
-        // Data flags (2 bytes)
-        packet.put_u16(0);
-
-        // Payload
+        // Payload (data flags included)
         packet.extend_from_slice(&payload);
 
         Ok(packet.freeze())

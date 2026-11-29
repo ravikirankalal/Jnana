@@ -425,6 +425,7 @@ impl ConnectionInner {
     /// returned as-is (jnana patch).
     async fn receive_data_response(&mut self) -> Result<bytes::Bytes> {
         let first = self.receive().await?;
+        if std::env::var_os("ORA_DEBUG").is_some() { eprintln!("first len={} type={} flags={:?} sdu={}", first.len(), first[4], &first[8..10.min(first.len())], self.sdu_size); }
         if first.len() < PACKET_HEADER_SIZE + 2
             || first[4] != PacketType::Data as u8
             || first.len() < self.sdu_size as usize
@@ -437,6 +438,7 @@ impl ConnectionInner {
             if packet.len() < PACKET_HEADER_SIZE + 2 || packet[4] != PacketType::Data as u8 {
                 return Err(Error::Protocol("unexpected packet inside a multi-packet response".to_string()));
             }
+            if std::env::var_os("ORA_DEBUG").is_some() { eprintln!("next len={} type={} flags={:?}", packet.len(), packet[4], &packet[8..10]); }
             // Continuation packets repeat the 2-byte data flags.
             payload.extend_from_slice(&packet[PACKET_HEADER_SIZE + 2..]);
             if packet.len() < self.sdu_size as usize {
@@ -1818,7 +1820,9 @@ impl Connection {
         let fetch_msg = FetchMessage::new(cursor_id, fetch_size);
 
         let mut inner = self.inner.lock().await;
-        let request = fetch_msg.build_request(&inner.capabilities)?;
+        let seq_num = inner.next_sequence_number();
+        let large_sdu = inner.large_sdu;
+        let request = fetch_msg.build_request_with(&inner.capabilities, seq_num, large_sdu)?; // jnana patch
         inner.send(&request).await?;
 
         // Receive and parse response

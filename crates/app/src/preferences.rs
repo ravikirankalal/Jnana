@@ -1,0 +1,261 @@
+//! Preferences (⌘; and ⌘,): General, Editor, Results, Keyboard shortcuts, About.
+
+use gpui_kit::component::{
+    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _,
+    button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
+    form::{Field, Form},
+    h_flex,
+    input::{InputEvent, InputState, NumberInput},
+    kbd::Kbd,
+    tab::{Tab, TabBar},
+    v_flex,
+};
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    InteractiveElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, rems,
+};
+use jnana_db::ThemeMode;
+use jnana_ui::{AppPrefs, actions::shortcut_reference};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    General,
+    Editor,
+    Results,
+    Shortcuts,
+    About,
+}
+
+const SECTIONS: [(Section, &str); 5] = [
+    (Section::General, "General"),
+    (Section::Editor, "Editor"),
+    (Section::Results, "Results"),
+    (Section::Shortcuts, "Keyboard shortcuts"),
+    (Section::About, "About"),
+];
+
+struct PreferencesView {
+    section: Section,
+    row_limit: Entity<InputState>,
+    font_size: Entity<InputState>,
+    _subscriptions: Vec<Subscription>,
+}
+
+pub fn open_preferences(window: &mut Window, cx: &mut App) {
+    let view = cx.new(|cx| PreferencesView::new(window, cx));
+    let width = rems(47.5).to_pixels(window.rem_size());
+    window.open_dialog(cx, move |dialog, _, _| dialog.w(width).p_0().close_button(false).child(view.clone()));
+}
+
+impl PreferencesView {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let prefs = AppPrefs::global(cx).prefs().clone();
+        let row_limit = cx.new(|cx| InputState::new(window, cx).default_value(prefs.row_limit.to_string()));
+        let font_size = cx.new(|cx| InputState::new(window, cx).default_value(format!("{}", prefs.editor_font_size)));
+        let subscriptions = vec![
+            cx.subscribe(&row_limit, |_, state, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change)
+                    && let Ok(n) = state.read(cx).value().replace([',', '_', ' '], "").parse::<usize>()
+                    && n > 0
+                {
+                    AppPrefs::update(cx, |p| p.row_limit = n);
+                }
+            }),
+            cx.subscribe(&font_size, |_, state, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change)
+                    && let Ok(n) = state.read(cx).value().trim().parse::<f32>()
+                    && (8.0..=32.0).contains(&n)
+                {
+                    AppPrefs::update(cx, |p| p.editor_font_size = n);
+                }
+            }),
+        ];
+        Self { section: Section::Shortcuts, row_limit, font_size, _subscriptions: subscriptions }
+    }
+
+    fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .w(rems(12.5))
+            .flex_none()
+            .gap_1()
+            .p_3()
+            .bg(cx.theme().sidebar)
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .px_2()
+                    .pb_2()
+                    .text_sm()
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child("Preferences"),
+            )
+            .children(SECTIONS.iter().map(|(section, label)| {
+                let section = *section;
+                Button::new(SharedString::from(format!("pref-{label}")))
+                    .ghost()
+                    .small()
+                    .w_full()
+                    .justify_start()
+                    .label(*label)
+                    .selected(self.section == section)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.section = section;
+                        cx.notify();
+                    }))
+            }))
+    }
+
+    fn heading(text: &'static str) -> impl IntoElement {
+        div().text_base().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(text)
+    }
+
+    fn render_general(&self, cx: &mut Context<Self>) -> AnyElement {
+        let prefs = AppPrefs::global(cx);
+        let theme_ix = match prefs.prefs().theme {
+            ThemeMode::System => 0,
+            ThemeMode::Light => 1,
+            ThemeMode::Dark => 2,
+        };
+        let show_internal = prefs.is_show_internal();
+        let confirm = prefs.is_confirm_unsafe_dml();
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .gap_5()
+            .child(Self::heading("General"))
+            .child(
+                Form::new()
+                    .child(
+                        Field::new()
+                            .label("Row limit")
+                            .description(
+                                "Jnana stops fetching here and asks the server to cancel the rest, so a big SELECT never floods memory.",
+                            )
+                            .child(div().w(rems(10.)).child(NumberInput::new(&self.row_limit))),
+                    )
+                    .child(
+                        Field::new().label("Appearance").child(
+                            TabBar::new("appearance")
+                                .segmented()
+                                .selected_index(theme_ix)
+                                .on_click(cx.listener(|_, ix: &usize, window, cx| {
+                                    let mode = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark][*ix];
+                                    AppPrefs::update(cx, |p| p.theme = mode);
+                                    jnana_ui::apply_theme_mode(mode, Some(window), cx);
+                                }))
+                                .children(["System", "Light", "Dark"].map(|l| Tab::new().label(l))),
+                        ),
+                    )
+                    .child(
+                        Field::new().label_indent(false).child(
+                            Checkbox::new("show-internal")
+                                .label("Show statements Jnana runs for itself in Activity")
+                                .checked(show_internal)
+                                .on_change(|v: &bool, _, cx| AppPrefs::set_show_internal(cx, *v)),
+                        ),
+                    )
+                    .child(
+                        Field::new().label_indent(false).child(
+                            Checkbox::new("confirm-dml")
+                                .label("Ask before running UPDATE or DELETE without WHERE")
+                                .checked(confirm)
+                                .on_change(|v: &bool, _, cx| AppPrefs::set_confirm_unsafe_dml(cx, *v)),
+                        ),
+                    ),
+            )
+            .child(div().text_xs().text_color(muted).children(prefs.load_error().map(String::from)))
+            .into_any_element()
+    }
+
+    fn render_editor(&self) -> AnyElement {
+        v_flex()
+            .gap_5()
+            .child(Self::heading("Editor"))
+            .child(Form::new().child(
+                Field::new()
+                    .label("Font size")
+                    .description("Size of SQL text in the editor, in points.")
+                    .child(div().w(rems(10.)).child(NumberInput::new(&self.font_size))),
+            ))
+            .into_any_element()
+    }
+
+    fn render_results(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .gap_3()
+            .child(Self::heading("Results"))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child("Column headers show the server’s type name. NULL is shown in italics, distinct from an empty string. Numbers are right-aligned."),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child("The row limit is under General."),
+            )
+            .into_any_element()
+    }
+
+    fn render_shortcuts(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let border = cx.theme().border;
+        v_flex()
+            .gap_3()
+            .child(Self::heading("Keyboard shortcuts"))
+            .child(v_flex().children(shortcut_reference().into_iter().map(|(label, action, context)| {
+                h_flex()
+                    .py_1p5()
+                    .border_b_1()
+                    .border_color(border)
+                    .justify_between()
+                    .child(div().text_sm().child(label))
+                    .children(Kbd::binding_for_action(action.as_ref(), context, window))
+            })))
+            .into_any_element()
+    }
+
+    fn render_about(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let dir = jnana_db::Store::default_dir().map(|d| d.display().to_string()).unwrap_or_default();
+        v_flex()
+            .gap_2()
+            .child(Self::heading("About"))
+            .child(div().text_sm().child(format!("Jnana {}", env!("CARGO_PKG_VERSION"))))
+            .child(div().text_sm().text_color(muted).child("ज्ञान, “knowledge”. A SQL client for PostgreSQL, MySQL and Oracle."))
+            .child(div().text_sm().text_color(muted).child(format!("Settings are stored in {dir}")))
+            .into_any_element()
+    }
+}
+
+impl Render for PreferencesView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = match self.section {
+            Section::General => self.render_general(cx),
+            Section::Editor => self.render_editor(),
+            Section::Results => self.render_results(cx),
+            Section::Shortcuts => self.render_shortcuts(window, cx),
+            Section::About => self.render_about(cx),
+        };
+        h_flex()
+            .items_stretch()
+            .h(rems(33.75))
+            .child(self.render_nav(cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().id("pref-content").flex_1().min_h_0().p_5().overflow_y_scroll().child(content))
+                    .child(
+                        h_flex().justify_end().p_3().border_t_1().border_color(cx.theme().border).child(
+                            Button::new("pref-done").primary().small().label("Done").on_click(|_, window, cx| {
+                                window.close_dialog(cx)
+                            }),
+                        ),
+                    ),
+            )
+    }
+}
