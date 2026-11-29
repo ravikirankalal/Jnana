@@ -66,7 +66,7 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 | D10 | db | `fmt::estimate(0)` → "0" | done |
 | D11 | db | `Connection::explain(sql, analyze) -> Plan` per engine, with analyze safety | done (live green) |
 | D15 | db | `reconnect()` + `SessionLost` error kind, no auto-retry | done (live green) |
-| Q12 | query | SessionLost → "Reconnect" / "Reconnect and run again" in Messages | queued (with Q11) |
+| Q12 | query | SessionLost → "Reconnect" / "Reconnect and run again" | done (verified in app) |
 | S13 | shell | Status bar from `server_info()`; "Connection lost" status + `Connections::reconnect` | queued (after S12) |
 | S9 | shell | History wired + ⌘Y History dialog | done (verified in app) |
 | S11 | shell | Wrap test result; D13 parser swap; Preferences → About | done (verified in app) |
@@ -87,7 +87,7 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 | Q8 | query | Unit tests green (query 28/28) | done |
 | Q9 | query | Confirm UPDATE/DELETE without WHERE; popup closes on focus loss | done (verified in app) |
 | Q10 | query | Oracle/PG multi-word keyword highlighting | done (verified in app) |
-| Q11 | query | Plan output tab wired to `Connection::explain` | in progress |
+| Q11 | query | Plan tab (tree, est vs actual, cost, time, Raw) wired to `Connection::explain` | done (verified in app) |
 
 ### R1 status (2)
 - Run 4: macOS arm64 build + bundle succeeded (8 min, Rust 1.98.1). Publishing failed: HTTP 403 "Resource not accessible by integration" — the repository limits GITHUB_TOKEN to read-only. Needs the owner to allow read and write workflow permissions, then re-run the failed release job.

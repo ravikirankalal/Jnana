@@ -584,7 +584,7 @@ impl Explorer {
                 let id = profile.id;
                 let status = connections.status(id);
                 // A dropped session still reads as Connected until reconnected.
-                let lost = connections.is_lost(id);
+                let lost = connections.is_lost(id) && status != ConnStatus::Connecting;
                 let is_active = active == Some(id);
                 let conns = self.connections.clone();
                 let failed = match &status {
