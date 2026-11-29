@@ -23,13 +23,13 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, ElementId, Entity,
-    EventEmitter, Global, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
+    EventEmitter, Global, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     WeakEntity, Window, actions, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::{ConnStatus, Connections, ConnectionsEvent, StatusIndicator};
 use jnana_db::{ColumnInfo, DbObject, ObjectKind, fmt, sql::quote_ident};
-use jnana_ui::{EngineBadge, on_tokio};
+use jnana_ui::{EngineBadge, actions::key_binding, on_tokio};
 use uuid::Uuid;
 
 use model::{Query, SchemaGroup};
@@ -70,12 +70,13 @@ pub fn init(cx: &mut App) {
         return;
     }
     cx.set_global(KeysBound);
-    cx.bind_keys([
-        KeyBinding::new("enter", PreviewRows, Some(TREE_CONTEXT)),
-        KeyBinding::new("secondary-c", CopyName, Some(TREE_CONTEXT)),
-        KeyBinding::new("secondary-shift-c", CopyQualifiedName, Some(TREE_CONTEXT)),
-        KeyBinding::new("f5", RefreshSchema, Some(TREE_CONTEXT)),
-    ]);
+    let bindings = [
+        key_binding("enter", Box::new(PreviewRows), Some(TREE_CONTEXT), cx),
+        key_binding("secondary-c", Box::new(CopyName), Some(TREE_CONTEXT), cx),
+        key_binding("secondary-shift-c", Box::new(CopyQualifiedName), Some(TREE_CONTEXT), cx),
+        key_binding("f5", Box::new(RefreshSchema), Some(TREE_CONTEXT), cx),
+    ];
+    cx.bind_keys(bindings);
 }
 
 enum Columns {

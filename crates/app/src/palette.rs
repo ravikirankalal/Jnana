@@ -15,7 +15,7 @@ use gpui_kit::component::{
     kbd::Kbd,
 };
 use gpui_kit::{
-    Action, App, AppContext as _, InteractiveElement as _, KeyBinding, ParentElement as _,
+    Action, App, AppContext as _, InteractiveElement as _, ParentElement as _,
     Styled as _, WeakEntity, Window, actions, div, rems,
 };
 use jnana_connections::Connections;
@@ -23,7 +23,7 @@ use jnana_db::{DbObject, ObjectKind, fmt};
 use jnana_ui::actions::{
     NewConnection, NewTab, OpenPreferences, RunScript, RunStatement, ToggleActivity, ToggleSidebar,
 };
-use jnana_ui::icon_path;
+use jnana_ui::{actions::key_binding, icon_path};
 
 use crate::workspace::{ShellCommand, Workspace};
 
@@ -45,7 +45,8 @@ const TABLE_CAP: usize = 200;
 /// palette opens and runs; it outranks the global Run statement binding
 /// because it is bound in the palette's own key context.
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("secondary-enter", OpenAndRun, Some(COMMAND_CONTEXT))]);
+    let binding = key_binding("secondary-enter", Box::new(OpenAndRun), Some(COMMAND_CONTEXT), cx);
+    cx.bind_keys([binding]);
 }
 
 fn commands() -> Vec<(&'static str, IconName, ShellCommand, Box<dyn Action>)> {

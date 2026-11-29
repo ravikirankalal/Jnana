@@ -27,8 +27,9 @@ Ticket rules: one deliverable, ~5–10 minutes, one build request
 | E1 | explorer | `init(cx)` + key bindings moved there | done |
 | E2 | explorer | Double-click previews without toggling; Enter toggles schema | done (compiled) |
 | E3 | explorer | Use `jnana_db::SchemaSnapshot` | done |
-| E4 | explorer | `palette::init(cx)` for the OpenAndRun binding | in progress |
-| E5 | explorer | Palette: own filtering, cap 200 items, 20k-table test | queued |
+| E4 | explorer | `palette::init(cx)` for the OpenAndRun binding | done (shell wires call) |
+| E5 | explorer | Palette: own filtering, cap 200 items, 20k-table test | done (compiled) |
+| E6 | explorer | Fix startup panic: `secondary-` keys via `jnana_ui::actions::key_binding` | in progress (urgent) |
 
 ## Milestone M1: create `main`
 
