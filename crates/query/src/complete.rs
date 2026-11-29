@@ -12,7 +12,7 @@ use gpui_kit::{App, Task, WeakEntity, Window};
 use jnana_connections::Connections;
 use jnana_db::sql::{TokenKind, completion_keywords, quote_ident, statement_at, tokenize};
 use jnana_db::{ColumnInfo, Engine};
-use lsp_types::{CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit, TextEdit};
+use lsp_types::{CompletionContext, CompletionTriggerKind, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit, TextEdit};
 
 use crate::tab::QueryTab;
 
@@ -135,7 +135,7 @@ impl CompletionProvider for SqlCompletions {
         &self,
         text: &Rope,
         offset: usize,
-        _: CompletionContext,
+        context: CompletionContext,
         _: &mut Window,
         cx: &mut App,
     ) -> Task<Result<CompletionResponse>> {
@@ -143,6 +143,11 @@ impl CompletionProvider for SqlCompletions {
         let Some(tab) = self.tab.upgrade() else { return empty() };
         let source = text.to_string();
         let site = site(&source, offset);
+        // While typing, offer names only after two characters or a dot; an
+        // explicit request (ShowCompletions) always lists.
+        if context.trigger_kind != CompletionTriggerKind::INVOKED && site.qualifier.is_none() && site.prefix.chars().count() < 2 {
+            return empty();
+        }
         let connections = Connections::global(cx);
         let connection_id = tab.read(cx).connection(cx);
         let state = connections.read(cx);

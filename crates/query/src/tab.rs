@@ -141,6 +141,11 @@ impl QueryTab {
         let connections = Connections::global(cx);
         let subscriptions = vec![
             cx.subscribe_in(&editor, window, |this, _, event: &InputEvent, _, cx| {
+                // A completion list must not outlive focus: it would float
+                // over dialogs and the palette.
+                if matches!(event, InputEvent::Blur) {
+                    this.dismiss_completions(cx);
+                }
                 if matches!(event, InputEvent::Change) {
                     this.update_title(cx);
                     // The highlight marks text as it was run; edits make it stale.
@@ -298,7 +303,12 @@ impl QueryTab {
         cx.notify();
     }
 
+    fn dismiss_completions(&self, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| editor.dismiss_completion_overlay(cx));
+    }
+
     fn start(&mut self, kind: RunKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_completions(cx);
         if self.running.is_some() {
             return;
         }
@@ -606,6 +616,7 @@ impl QueryTab {
     }
 
     fn on_cancel(&mut self, _: &CancelRun, _: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_completions(cx);
         if self.running.is_some() || self.pending.is_some() {
             self.cancel(cx);
         } else {
