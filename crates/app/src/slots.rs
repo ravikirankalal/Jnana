@@ -48,7 +48,7 @@ impl Render for QueryTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .size_full()
-            .child(div().h_2_5().child(Editor::new(&self.editor).bordered(false).h_full()))
+            .child(div().h(gpui_kit::relative(0.4)).child(Editor::new(&self.editor).bordered(false).h_full()))
             .child(div().flex_1().p_4().text_color(cx.theme().muted_foreground).child("Results appear here."))
     }
 }

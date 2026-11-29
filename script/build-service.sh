@@ -15,6 +15,7 @@
 #   .build/done/<owner>      written when that owner's request was built
 #
 # A full `cargo build` (binary) runs only on request: touch .build/queue/full
+# Unit tests: touch .build/queue/tests   Live DB tests: touch .build/queue/live
 set -u
 cd "$(dirname "$0")/.."
 B=.build
@@ -44,6 +45,21 @@ while true; do
   "${cmd[@]}" > "$B/last.log" 2>&1
   rc=$?
 
+  # Test requests run after the check, in the same (already warm) cache, and
+  # independently of the check's result (another crate's error must not block
+  # the db tests). Their outcome is written to tests.log / live.log + status.
+  #   tests -> unit tests of every crate that compiles
+  #   live  -> jnana-db live integration tests against the local servers
+  extra=""
+  if echo "$owners" | grep -qw tests; then
+    cargo test --workspace --lib --no-fail-fast --message-format=short > "$B/tests.log" 2>&1
+    extra="$extra tests=$([ $? -eq 0 ] && echo ok || echo fail)"
+  fi
+  if echo "$owners" | grep -qw live; then
+    JNANA_LIVE_TESTS=1 cargo test -p jnana-db --test live -- --test-threads=1 --nocapture > "$B/live.log" 2>&1
+    extra="$extra live=$([ $? -eq 0 ] && echo ok || echo fail)"
+  fi
+
   # Split diagnostics per crate (by source path).
   for dir in crates/*/; do
     crate=$(basename "$dir")
@@ -52,7 +68,7 @@ while true; do
   errors=$(grep -cE '^(crates/.*: )?error' "$B/last.log" || true)
   warnings=$(grep -cE ': warning' "$B/last.log" || true)
   state=$([ $rc -eq 0 ] && echo ok || echo fail)
-  echo "$state $(date -Is) $(( $(date +%s) - start ))s errors=$errors warnings=$warnings cmd='${cmd[*]}' owners: $owners" > "$B/status"
+  echo "$state $(date -Is) $(( $(date +%s) - start ))s errors=$errors warnings=$warnings cmd='${cmd[*]}'$extra owners: $owners" > "$B/status"
   for o in $owners; do cp "$B/status" "$B/done/$o"; done
   echo "$(cat "$B/status")"
 done
