@@ -68,9 +68,12 @@ impl Connections {
     pub fn activity(&self) -> &jnana_db::ActivityLog;
     pub fn row_limit(&self) -> usize;
     pub fn notify_activity(&mut self, cx: &mut Context<Self>);     // after any statement ran
+    // Shared schema cache: explorer fills it; ⌘K palette and editor completions read it.
+    pub fn schema(&self, id: Uuid) -> Option<Arc<jnana_db::SchemaSnapshot>>;
+    pub fn set_schema(&mut self, id: Uuid, snapshot: jnana_db::SchemaSnapshot, cx: &mut Context<Self>);
 }
 pub enum ConnStatus { Idle, Connecting, Connected, Failed(String) }
-pub enum ConnectionsEvent { ProfilesChanged, StatusChanged(Uuid), ActiveChanged(Option<Uuid>), ActivityChanged }
+pub enum ConnectionsEvent { ProfilesChanged, StatusChanged(Uuid), ActiveChanged(Option<Uuid>), ActivityChanged, SchemaChanged(Uuid) }
 pub fn open_connection_dialog(edit: Option<Uuid>, window: &mut Window, cx: &mut App);
 ```
 
@@ -109,3 +112,14 @@ pub enum ExplorerEvent { OpenQuery { connection: Uuid, sql: String, run: bool } 
 
 The explorer calls `jnana_connections::open_connection_dialog` for “+”, and
 `Connections::set_active` when a connection row is chosen.
+
+## Pipeline
+
+| Stage | db-owner | shell-owner | query-owner | explorer-owner |
+|---|---|---|---|---|
+| 1 (now) | sqlx/Oracle fixes, store, live tests | `ui` + `connections` contracts (unblocks all) | QueryTab + ActivityView | Explorer sidebar |
+| 2 | streaming fetch, `SchemaSnapshot`, Oracle break-marker cancel, `is_alive` | app shell hosting all views, palette, preferences, dialog | streaming grid, export, completions | shared schema cache via `Connections` |
+| 3 | perf benchmarks per engine | integration runs + screenshots vs prototype | polish from screenshot review | polish from screenshot review |
+
+Build discipline: one shared `target/` and cargo lock. Owners iterate with
+`cargo check -p <own crate>`; only shell-owner runs full builds and the app.
