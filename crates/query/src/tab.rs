@@ -1049,6 +1049,13 @@ impl Focusable for QueryTab {
 
 impl Render for QueryTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Safety net for the focus listener: a completion list never stays
+        // open while focus is elsewhere (a dialog, the palette, a sheet).
+        if self.editor.read(cx).completion_menu_state().open
+            && !self.editor.focus_handle(cx).contains_focused(window, cx)
+        {
+            cx.defer_in(window, |this, _, cx| this.dismiss_completions(cx));
+        }
         let theme = cx.theme().clone();
         let rem = window.rem_size();
         let output = match self.output_kind {
