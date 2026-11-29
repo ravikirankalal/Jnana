@@ -408,7 +408,9 @@ mod tests {
     #[test]
     fn header_clicks_cycle_the_sort() {
         let mut g = grid(&[[Some("2"), None], [Some("10"), None], [Some("1"), None]]);
-        let col = |g: &ResultsGrid| (0..3).map(|r| g.value(r, 0)).collect::<Vec<_>>();
+        fn col(g: &ResultsGrid) -> Vec<Option<&str>> {
+            (0..3).map(|r| g.value(r, 0)).collect()
+        }
         g.cycle_sort(0);
         assert_eq!(col(&g), [Some("1"), Some("2"), Some("10")]);
         g.cycle_sort(0);

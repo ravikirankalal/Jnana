@@ -18,8 +18,8 @@ Ticket rules: one deliverable, ~5–10 minutes, one build request
 | D2 | db | Oracle cancel: break marker unsupported by server; ALTER SYSTEM path only, documented | done |
 | D3 | db | `run_streaming` with `StreamEvent` chunks (first rows ~1.5 ms) | done |
 | D4 | db | `is_alive()` | done |
-| D5 | db | 100k-row timing example per engine | queued |
-| D6 | db | `Preferences`: `show_internal_activity: bool = true`, `confirm_unbounded_writes: bool = true` (serde default) | queued |
+| D5 | db | 100k-row timing per engine (PG 477 ms, MySQL 452 ms, Oracle 1.20 s; first rows 1.5–4.7 ms) | done |
+| D6 | db | `Preferences`: `show_internal_activity`, `confirm_unbounded_writes` | done |
 | Q1 | query | Export… CSV | done (compiled) |
 | Q2 | query | Export… JSON + SQL INSERT; snapshot copy off the UI thread | done (compiled) |
 | Q3 | query | SQL completions from schema + keywords | in progress |
@@ -42,3 +42,10 @@ Gate (all must hold):
 - S2 done: the real app launches against Postgres and shows a result grid (screenshot in `docs/screenshots/`).
 - Build service: `cargo check --workspace --all-targets` ok with 0 errors; `tests=ok`.
 - WIP commits squashed into a few readable commits before the PR.
+
+## Release R1: v0.1.0-alpha.1 (macOS)
+
+Requested by the user. `.github/workflows/release-macos.yml` builds arm64 and
+x86_64 `.app` bundles on GitHub's macOS runners and publishes a pre-release
+when a `v*` tag is pushed. Procedure: release freeze → build service `full`
+ok on the frozen tree → commit → tag that commit → watch the workflow.
