@@ -2,6 +2,8 @@
 //! stable ids of tree nodes. No UI types beyond `SharedString`, so it is unit
 //! tested directly.
 
+use std::collections::HashSet;
+
 use gpui_kit::SharedString;
 use jnana_db::{ActivityEntry, DbObject, Engine, Origin, ServerInfo, sql};
 
@@ -105,18 +107,19 @@ pub(crate) fn is_schema_change(stmt: &str) -> bool {
     )
 }
 
-/// The connections (by activity-log name) on which a user statement logged
-/// after `since` changed the schema successfully, and the newest timestamp seen.
-pub(crate) fn schema_changes_since(
-    entries: &[ActivityEntry],
-    since: chrono::DateTime<chrono::Local>,
-) -> (std::collections::HashSet<String>, chrono::DateTime<chrono::Local>) {
+/// The connections on which a user statement in `entries` (the log since the
+/// last check) changed the schema successfully, and the newest `seq` seen.
+pub(crate) fn schema_changes(entries: &[ActivityEntry], since: u64) -> (HashSet<uuid::Uuid>, u64) {
     let mut newest = since;
-    let mut changed = std::collections::HashSet::new();
-    for e in entries.iter().rev().take_while(|e| e.at > since) {
-        newest = newest.max(e.at);
-        if e.origin == Origin::User && e.status.is_ok() && is_schema_change(&e.sql) {
-            changed.insert(e.connection.clone());
+    let mut changed = HashSet::new();
+    for e in entries.iter().filter(|e| e.seq > since) {
+        newest = newest.max(e.seq);
+        if e.origin == Origin::User
+            && e.status.is_ok()
+            && is_schema_change(&e.sql)
+            && let Some(id) = e.connection_id
+        {
+            changed.insert(id);
         }
     }
     (changed, newest)
@@ -231,33 +234,35 @@ mod tests {
     }
 
     #[test]
-    fn schema_change_needs_new_successful_user_ddl_on_the_connection() {
+    fn schema_change_needs_new_successful_user_ddl() {
         use std::time::Duration;
-        let t0 = chrono::Local::now();
-        let entry = |secs: i64, origin, sql: &str, ok: bool, conn: &str| ActivityEntry {
-            at: t0 + chrono::Duration::seconds(secs),
-            connection: conn.into(),
+        let (shop, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let entry = |seq: u64, origin, sql: &str, ok: bool, conn: Option<uuid::Uuid>| ActivityEntry {
+            at: chrono::Local::now(),
+            connection: String::new(),
+            connection_id: conn,
+            seq,
             origin,
             sql: sql.into(),
             elapsed: Duration::ZERO,
             status: if ok { Ok("done".into()) } else { Err("boom".into()) },
         };
-        let log = vec![
-            entry(-5, Origin::User, "DROP TABLE old", true, "shop"),
-            entry(1, Origin::Internal, "CREATE TEMP TABLE x(i int)", true, "shop"),
-            entry(2, Origin::User, "DROP TABLE nope", false, "shop"),
-            entry(3, Origin::User, "CREATE TABLE y(i int)", true, "other"),
-            entry(4, Origin::User, "SELECT 1", true, "shop"),
+        let mut log = vec![
+            entry(1, Origin::User, "DROP TABLE old", true, Some(shop)),
+            entry(2, Origin::Internal, "CREATE TEMP TABLE x(i int)", true, Some(shop)),
+            entry(3, Origin::User, "DROP TABLE nope", false, Some(shop)),
+            entry(4, Origin::User, "CREATE TABLE y(i int)", true, Some(other)),
+            entry(5, Origin::User, "SELECT 1", true, Some(shop)),
+            entry(6, Origin::User, "CREATE TABLE z(i int)", true, None),
         ];
-        let (changed, newest) = schema_changes_since(&log, t0);
-        assert_eq!(changed.into_iter().collect::<Vec<_>>(), vec!["other".to_string()]);
-        assert_eq!(newest, t0 + chrono::Duration::seconds(4));
+        let (changed, newest) = schema_changes(&log, 1);
+        assert_eq!(changed.into_iter().collect::<Vec<_>>(), vec![other]);
+        assert_eq!(newest, 6);
 
-        let mut log = log;
-        log.push(entry(5, Origin::User, "create table demo(id int)", true, "shop"));
-        assert!(schema_changes_since(&log, newest).0.contains("shop"));
+        log.push(entry(7, Origin::User, "create table demo(id int)", true, Some(shop)));
+        assert!(schema_changes(&log, newest).0.contains(&shop));
         // Already seen: nothing new.
-        assert!(schema_changes_since(&log, t0 + chrono::Duration::seconds(5)).0.is_empty());
+        assert!(schema_changes(&log, 7).0.is_empty());
     }
 
     #[test]

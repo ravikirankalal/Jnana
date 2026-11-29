@@ -3255,8 +3255,18 @@ impl Connection {
                     // No previous row (shouldn't happen for duplicate), fallback to null
                     values.push(Value::Null);
                 }
-            } else if col.buffer_size == 0
-                && !matches!(col.oracle_type, OracleType::Long | OracleType::LongRaw | OracleType::Urowid)
+            } else if col.data_size == 0
+                && !col.is_lob()
+                && !matches!(
+                    col.oracle_type,
+                    OracleType::Long
+                        | OracleType::LongRaw
+                        | OracleType::Urowid
+                        | OracleType::Cursor
+                        | OracleType::Object
+                        | OracleType::Json
+                        | OracleType::Vector
+                )
             {
                 // jnana patch: a column with no buffer (e.g. a bare NULL literal)
                 // sends no data; reading a value here consumed the next row's

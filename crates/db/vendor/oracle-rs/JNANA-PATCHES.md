@@ -51,9 +51,11 @@ marked `jnana patch` in `src/connection.rs`. All were found against Oracle Free
    row's value; it was skipped on the query path (the fetch path applied it).
    It is now applied to the next row, as in python-oracledb.
 8. **Columns without a buffer** (`parse_row_data_with_bitvector`). A column
-   with buffer size 0 (e.g. a bare `NULL` literal in a select list) sends no
+   with size 0 in the describe info (e.g. a bare `NULL` literal) sends no
    data, but a value was read for it anyway, swallowing the next row's bytes:
    `SELECT 'A', NULL FROM dual UNION ALL SELECT 'B', NULL FROM dual` returned
    one row with garbage, and catalog queries lost rows (views missing from the
-   object list). Such columns are now NULL without reading, except LONG,
-   LONG RAW and UROWID, matching python-oracledb's `_process_column_data`.
+   object list). Such columns are now NULL without reading, except LOBs, LONG,
+   LONG RAW, UROWID, cursors, objects, JSON and vectors (python-oracledb's
+   `_process_column_data` rule). `ColumnInfo::buffer_size` is never filled in by
+   the describe parser, so the check uses `data_size`.

@@ -57,7 +57,7 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 | # | Owner | Ticket | Status |
 |---|---|---|---|
 | S7 | shell | Prefs nav, shortcut list, connect dialog defaults, D6 prefs wired | done (verified in app) |
-| S8 | shell | Password storage hint + saved-password state in connection dialog | in progress |
+| S8 | shell | Password storage hint + saved-password state | done (verified in app) |
 | Q9 | query | Confirm UPDATE/DELETE without WHERE (AlertDialog) + close popup when any overlay opens | queued |
 | Q8 | query | Make the workspace unit-test batch green for query/activity | in progress |
 | E7 | explorer | Explorer + palette unit tests green (6 + 3) | done |
@@ -65,7 +65,8 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 | E9 | explorer | MySQL + Oracle in the running app | in progress |
 | D10 | db | `fmt::estimate(0)` → "0" | done |
 | D11 | db | `Connection::explain(sql) -> Plan` per engine (PG EXPLAIN (FORMAT JSON), MySQL EXPLAIN FORMAT=JSON, Oracle DBMS_XPLAN) | in progress |
-| S9 | shell | Wire `Connection::set_history` on connect; History dialog (⌘Y): recent + search, Enter inserts into editor | queued (after S8) |
+| S9 | shell | History wired + ⌘Y History dialog | done (verified in app) |
+| S11 | shell | Wrap test result; swap to D13 parser; Preferences → About (version, commit, data locations) | in progress |
 | D7 | db | `crates/db/README.md` | done |
 | D8 | db | Passwords in the OS keychain via `keyring` (file fallback, migration) | done (alpha.2) |
 | D9 | db | Persistent query history (`history.jsonl`, cap 5k, recent/search, auto-record hook) | done |
@@ -75,7 +76,7 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 | E11 | explorer | Stale-mark inactive connections after DDL; adopt D14 ids | in progress |
 | D14 | db | `ActivityEntry.connection_id` + `seq`, `ActivityLog::since(seq)` | queued (after D13) |
 | D13 | db | `ConnectionProfile::from_url / from_url_for / to_url` (PG, MySQL/MariaDB, Oracle + EZConnect, TLS params) — user request | queued (after D12) |
-| S10 | shell | New/Edit connection: Host / URL toggle using D13 — user request | queued (after S8, before S9) |
+| S10 | shell | Host / URL toggle in connection dialog — user request | done (verified in app; parser swap to D13 pending) |
 | Q8 | query | Unit tests green (query 28/28) | done |
 | Q9 | query | Confirm UPDATE/DELETE without WHERE; popup closes on focus loss | done (verified in app) |
 | Q10 | query | Oracle/PG multi-word keyword highlighting (FETCH FIRST, OFFSET … ROWS, CONNECT BY) | in progress |

@@ -117,8 +117,8 @@ pub struct Explorer {
     nodes: HashMap<SharedString, Node>,
     /// Objects shown in the tree under the current filter.
     shown_objects: usize,
-    /// Newest activity entry already inspected for schema changes.
-    activity_seen: chrono::DateTime<chrono::Local>,
+    /// `seq` of the newest activity entry already inspected for schema changes.
+    activity_seen: u64,
     /// Debounced reload after DDL ran on the active connection.
     pending_reload: Option<Task<()>>,
     /// Connections whose shared snapshot predates DDL run on them; they load
@@ -136,6 +136,7 @@ impl EventEmitter<ExplorerEvent> for Explorer {}
 impl Explorer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let connections = Connections::global(cx);
+        let connections_seq = connections.read(cx).activity().last_seq();
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter tables"));
         let tree = cx.new(|cx| TreeState::new(cx));
         let subscriptions = vec![
@@ -162,7 +163,7 @@ impl Explorer {
             views: HashMap::new(),
             nodes: HashMap::new(),
             shown_objects: 0,
-            activity_seen: chrono::Local::now(),
+            activity_seen: connections_seq,
             pending_reload: None,
             stale: HashSet::new(),
             _subscriptions: subscriptions,
@@ -308,18 +309,13 @@ impl Explorer {
     fn check_for_ddl(&mut self, cx: &mut Context<Self>) {
         let connections = self.connections.read(cx);
         let active = connections.active();
-        let entries = connections.activity().snapshot();
-        let (changed, newest) = model::schema_changes_since(&entries, self.activity_seen);
-        self.activity_seen = newest.max(self.activity_seen);
+        let entries = connections.activity().since(self.activity_seen);
+        let (changed, newest) = model::schema_changes(&entries, self.activity_seen);
+        self.activity_seen = newest;
         if changed.is_empty() {
             return;
         }
-        let affected: Vec<Uuid> = connections
-            .profiles()
-            .iter()
-            .filter(|p| changed.contains(&p.display_name()))
-            .map(|p| p.id)
-            .collect();
+        let affected: Vec<Uuid> = changed.into_iter().collect();
         for id in &affected {
             if Some(*id) != active {
                 // Reload when it becomes active again, keeping its expansion.
