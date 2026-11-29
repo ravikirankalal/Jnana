@@ -69,3 +69,6 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 | D7 | db | `crates/db/README.md` | done |
 | D8 | db | Passwords in the OS keychain via `keyring` (file fallback, migration) | done (alpha.2) |
 | D9 | db | Persistent query history (`history.jsonl`, cap 5k, recent/search, auto-record hook) | done |
+| O1 | orchestrator | Repo-wide toolchain 1.97.0 → 1.98.1 (macOS GPUI needs it; CI already overrides). Do at a quiet point: invalidates the local build cache (~20 min rebuild) | queued |
+| D12 | db | Oracle `list_objects` misses views; Oracle estimates need gathered stats in dev seed | in progress |
+| E10 | explorer | Auto-refresh schema after successful DDL | in progress |

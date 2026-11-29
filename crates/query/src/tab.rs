@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle};
@@ -29,14 +29,14 @@ use gpui_kit::{
 use jnana_activity::ActivityView;
 use jnana_connections::{ConnStatus, Connections, ConnectionsEvent};
 use jnana_db::{Connection, Engine, ResultSet, StreamEvent, StreamOutcome, fmt};
-use jnana_ui::Shortcut;
+use jnana_ui::{AppPrefs, Shortcut};
 use jnana_ui::actions::{CancelRun, CopyCell, CopyRow, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement};
 use uuid::Uuid;
 
 use crate::grid::ResultsGrid;
 use crate::complete::SqlCompletions;
 use crate::export::ExportFormat;
-use crate::logic::{derive_title, first_table_name};
+use crate::logic::{derive_title, first_table_name, unbounded_write};
 use crate::messages::{self, Message, Tone};
 
 /// Numbers "Query N" titles across the app's tabs.
@@ -312,6 +312,11 @@ impl QueryTab {
     }
 
     fn start(&mut self, kind: RunKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_checked(kind, false, window, cx);
+    }
+
+    /// Starts a run; `confirmed` skips the check for writes without WHERE.
+    fn start_checked(&mut self, kind: RunKind, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_completions(cx);
         if self.running.is_some() {
             return;
@@ -366,11 +371,18 @@ impl QueryTab {
             },
             RunKind::Script => text,
         };
-        let total = jnana_db::sql::split_statements(&script, connection.engine()).len();
+        let statements = jnana_db::sql::split_statements(&script, connection.engine());
+        let total = statements.len();
         if total == 0 {
             self.messages = vec![Message::new(Tone::Info, "Nothing to run", Some("The editor holds no statement at the cursor.".into()))];
             self.output_kind = OutputKind::Messages;
             cx.notify();
+            return;
+        }
+        if !confirmed && AppPrefs::global(cx).is_confirm_unsafe_dml()
+            && let Some((verb, table)) = statements.iter().find_map(|s| unbounded_write(s))
+        {
+            self.confirm_unbounded_write(kind, &verb, table.as_deref(), window, cx);
             return;
         }
 
@@ -413,6 +425,29 @@ impl QueryTab {
         self.context_menu = None;
         cx.emit(QueryTabEvent::RunningChanged);
         cx.notify();
+    }
+
+    /// Asks before an UPDATE or DELETE that has no WHERE clause.
+    fn confirm_unbounded_write(&mut self, kind: RunKind, verb: &str, table: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let title = match table {
+            Some(t) => format!("Run {verb} on every row of {t}?"),
+            None => format!("Run {verb} on every row?"),
+        };
+        let this = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let this = this.clone();
+            dialog
+                .confirm()
+                .title(SharedString::from(title.clone()))
+                .description("The statement has no WHERE clause, so it changes the whole table.")
+                .ok_text("Run anyway")
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text("Cancel")
+                .on_ok(move |_, window, cx| {
+                    _ = this.update(cx, |this, cx| this.start_checked(kind, true, window, cx));
+                    true
+                })
+        });
     }
 
     fn on_stream_event(&mut self, event: StreamEvent, row_limit: usize, window: &mut Window, cx: &mut Context<Self>) {

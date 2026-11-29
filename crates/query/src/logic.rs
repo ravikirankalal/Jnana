@@ -96,6 +96,31 @@ fn unquote(ident: &str) -> String {
     }
 }
 
+/// `Some((verb, table))` for an UPDATE or DELETE with no WHERE at the top
+/// level (a WHERE inside a subquery does not count).
+pub fn unbounded_write(stmt: &str) -> Option<(String, Option<String>)> {
+    let tokens: Vec<_> = tokenize(stmt, dialect_hint(stmt))
+        .into_iter()
+        .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
+        .collect();
+    let first = tokens.first()?;
+    let verb = stmt[first.start..first.end].to_ascii_uppercase();
+    if first.kind != TokenKind::Keyword || !matches!(verb.as_str(), "UPDATE" | "DELETE") {
+        return None;
+    }
+    let mut depth = 0i32;
+    for t in &tokens {
+        let text = &stmt[t.start..t.end];
+        match text {
+            "(" => depth += 1,
+            ")" => depth -= 1,
+            _ if depth == 0 && t.kind == TokenKind::Keyword && text.eq_ignore_ascii_case("WHERE") => return None,
+            _ => {}
+        }
+    }
+    Some((verb, first_table_name(stmt)))
+}
+
 // ---------------------------------------------------------------------------
 // Sorting
 // ---------------------------------------------------------------------------
@@ -305,6 +330,16 @@ mod tests {
         let t = derive_title(&format!("-- {}", "word ".repeat(20))).unwrap();
         assert!(t.ends_with('…'));
         assert!(t.chars().count() <= TITLE_MAX_CHARS);
+    }
+
+    #[test]
+    fn writes_without_where() {
+        assert_eq!(unbounded_write("DELETE FROM orders"), Some(("DELETE".into(), Some("orders".into()))));
+        assert_eq!(unbounded_write("update shop.t set a = (select 1 where true)"), Some(("UPDATE".into(), Some("shop.t".into()))));
+        assert_eq!(unbounded_write("DELETE FROM orders WHERE id = 1"), None);
+        assert_eq!(unbounded_write("-- note\nupdate t set a = 1 where b"), None);
+        assert_eq!(unbounded_write("SELECT * FROM t"), None);
+        assert_eq!(unbounded_write("INSERT INTO t VALUES (1)"), None);
     }
 
     #[test]
