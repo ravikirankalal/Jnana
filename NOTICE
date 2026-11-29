@@ -1,0 +1,14 @@
+Jnana
+Copyright 2026 The Jnana authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It includes third-party material under its own license:
+
+- crates/db/vendor/oracle-rs: oracle-rs 0.1.7 by Stian Grytøyr and contributors,
+  MIT OR Apache-2.0, with modifications marked "jnana patch".
+- docs/reference/gpui: documentation and examples from GPUI (Zed Industries),
+  Apache-2.0.
+- docs/reference/gpui-kit and .claude/skills/gpui-kit*: documentation from
+  GPUI Kit (Longbridge), Apache-2.0; documentation license in
+  docs/reference/gpui-kit/LICENSE-DOCS.md.

@@ -119,5 +119,5 @@ docs/
 
 ## License
 
-Apache-2.0. Vendored and reference material keeps its own license
+Apache-2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). Vendored and reference material keeps its own license
 (see the `LICENSE*` files in each folder).
