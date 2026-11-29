@@ -216,7 +216,6 @@ impl TableDelegate for ResultsGrid {
         };
         Column::new(SharedString::from(format!("c{c}")), SharedString::from(col.name.clone()))
             .width(self.widths[c])
-            .max_width(self.widths[c].max(px(1200.)))
             .sort(sort)
             .movable(false)
             .when(col.kind.right_aligned(), |c| c.text_right())

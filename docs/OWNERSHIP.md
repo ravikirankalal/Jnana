@@ -121,5 +121,6 @@ The explorer calls `jnana_connections::open_connection_dialog` for “+”, and
 | 2 | streaming fetch, `SchemaSnapshot`, Oracle break-marker cancel, `is_alive` | app shell hosting all views, palette, preferences, dialog | streaming grid, export, completions | shared schema cache via `Connections` |
 | 3 | perf benchmarks per engine | integration runs + screenshots vs prototype | polish from screenshot review | polish from screenshot review |
 
-Build discipline: one shared `target/` and cargo lock. Owners iterate with
-`cargo check -p <own crate>`; only shell-owner runs full builds and the app.
+Build discipline: owners never run cargo. `script/build-service.sh` is the single builder:
+request with `touch .build/queue/<owner>` (batched, 20 s debounce), read `.build/done/<owner>` and
+`.build/out/<crate>.txt`; `touch .build/queue/full` for a binary build.
