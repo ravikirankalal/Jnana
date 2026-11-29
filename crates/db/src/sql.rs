@@ -257,6 +257,69 @@ pub fn first_keyword(stmt: &str) -> String {
     String::new()
 }
 
+/// The first `n` words of a statement, upper-cased, skipping comments and punctuation.
+pub fn leading_keywords(stmt: &str, n: usize) -> Vec<String> {
+    let mut out = Vec::with_capacity(n);
+    for t in tokenize(stmt, Engine::Postgres) {
+        if out.len() >= n {
+            break;
+        }
+        match t.kind {
+            TokenKind::Whitespace | TokenKind::Comment | TokenKind::Punct => continue,
+            TokenKind::Keyword | TokenKind::Ident | TokenKind::Type | TokenKind::Function => {
+                out.push(stmt[t.start..t.end].to_ascii_uppercase());
+            }
+            _ => break,
+        }
+    }
+    out
+}
+
+/// How a successfully executed statement changes the session's transaction state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TxnEffect {
+    Opens,
+    Closes,
+    None,
+}
+
+/// Classifies `stmt` for transaction tracking.
+///
+/// PostgreSQL / MySQL run in autocommit mode: only `BEGIN` / `START TRANSACTION`
+/// open a transaction; `COMMIT`, `ROLLBACK`, `END`, `ABORT` close it (MySQL DDL
+/// commits implicitly). Oracle never autocommits: any DML opens one, and
+/// `COMMIT`, `ROLLBACK` or DDL (implicit commit) close it. `ROLLBACK TO
+/// [SAVEPOINT]` never closes.
+pub fn txn_effect(stmt: &str, engine: Engine) -> TxnEffect {
+    let w = leading_keywords(stmt, 2);
+    let first = w.first().map(String::as_str).unwrap_or("");
+    let second = w.get(1).map(String::as_str).unwrap_or("");
+    match first {
+        "COMMIT" => return TxnEffect::Closes,
+        "ROLLBACK" if second == "TO" => return TxnEffect::None,
+        "ROLLBACK" => return TxnEffect::Closes,
+        _ => {}
+    }
+    match engine {
+        Engine::Postgres | Engine::MySql => match first {
+            "BEGIN" => TxnEffect::Opens,
+            "START" if second == "TRANSACTION" => TxnEffect::Opens,
+            "END" | "ABORT" if engine == Engine::Postgres => TxnEffect::Closes,
+            "CREATE" | "ALTER" | "DROP" | "TRUNCATE" | "RENAME" | "LOCK" if engine == Engine::MySql => {
+                TxnEffect::Closes
+            }
+            _ => TxnEffect::None,
+        },
+        Engine::Oracle => match first {
+            "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "LOCK" => TxnEffect::Opens,
+            "CREATE" | "ALTER" | "DROP" | "TRUNCATE" | "RENAME" | "GRANT" | "REVOKE" | "COMMENT" => {
+                TxnEffect::Closes
+            }
+            _ => TxnEffect::None,
+        },
+    }
+}
+
 /// Does this Oracle statement open a PL/SQL block (terminated by `/`, not `;`)?
 fn is_plsql_block(words: &[String]) -> bool {
     let w: Vec<&str> = words.iter().map(String::as_str).collect();
@@ -270,8 +333,8 @@ fn is_plsql_block(words: &[String]) -> bool {
     }
 }
 
-/// Splits a script into executable statements, dropping empty ones and the
-/// trailing `;` (which Oracle rejects outside PL/SQL).
+/// Splits a script into executable statements, dropping empty ones, comments
+/// before a statement and the trailing `;` (which Oracle rejects outside PL/SQL).
 pub fn split_statements(src: &str, engine: Engine) -> Vec<String> {
     split_with_ranges(src, engine).into_iter().map(|r| src[r].trim().to_string()).collect()
 }
@@ -285,7 +348,7 @@ pub fn split_with_ranges(src: &str, engine: Engine) -> Vec<std::ops::Range<usize
     let mut lead_words: Vec<String> = Vec::new();
     let mut plsql = false;
     let mut last_end = 0;
-    let mut flush = |start: &mut Option<usize>, end: usize, out: &mut Vec<std::ops::Range<usize>>| {
+    let flush = |start: &mut Option<usize>, end: usize, out: &mut Vec<std::ops::Range<usize>>| {
         if let Some(s) = start.take() {
             out.push(s..end);
         }
@@ -372,7 +435,7 @@ mod tests {
     #[test]
     fn splits_simple() {
         let s = "select 1; select 'a;b';\n-- c;\nselect 2";
-        assert_eq!(split_statements(s, Engine::Postgres), vec!["select 1", "select 'a;b'", "-- c;\nselect 2"]);
+        assert_eq!(split_statements(s, Engine::Postgres), vec!["select 1", "select 'a;b'", "select 2"]);
     }
 
     #[test]
@@ -395,7 +458,7 @@ mod tests {
     fn mysql_backticks_and_hash_comments() {
         let s = "select `a;b` from t; # note;\nselect 2";
         let v = split_statements(s, Engine::MySql);
-        assert_eq!(v, vec!["select `a;b` from t", "# note;\nselect 2"]);
+        assert_eq!(v, vec!["select `a;b` from t", "select 2"]);
     }
 
     #[test]
@@ -412,5 +475,20 @@ mod tests {
         assert_eq!(quote_ident("ORDERS", Engine::Oracle), "ORDERS");
         assert_eq!(quote_ident("x`y", Engine::MySql), "`x``y`");
         assert_eq!(quote_literal("it's", Engine::Postgres), "'it''s'");
+    }
+
+    #[test]
+    fn transaction_effects() {
+        use TxnEffect::*;
+        assert_eq!(txn_effect("begin", Engine::Postgres), Opens);
+        assert_eq!(txn_effect("START TRANSACTION READ ONLY", Engine::MySql), Opens);
+        assert_eq!(txn_effect("-- x\ncommit", Engine::MySql), Closes);
+        assert_eq!(txn_effect("end", Engine::Postgres), Closes);
+        assert_eq!(txn_effect("rollback to savepoint a", Engine::Postgres), None);
+        assert_eq!(txn_effect("update t set a = 1", Engine::Postgres), None);
+        assert_eq!(txn_effect("update t set a = 1", Engine::Oracle), Opens);
+        assert_eq!(txn_effect("begin null; end;", Engine::Oracle), None);
+        assert_eq!(txn_effect("create table t (a int)", Engine::Oracle), Closes);
+        assert_eq!(txn_effect("select 1 from dual", Engine::Oracle), None);
     }
 }

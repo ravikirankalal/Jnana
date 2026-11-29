@@ -1,17 +1,52 @@
 //! Database layer: one enum-dispatched backend per engine, a shared result model,
 //! and the activity log that records every statement Jnana sends to a server.
 
+pub mod fmt;
 mod mysql;
 mod oracle;
 mod postgres;
 pub mod sql;
+pub mod store;
 
-use std::sync::Arc;
+pub use store::{Preferences, Store, ThemeMode};
+
+use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+
+// ---------------------------------------------------------------------------
+// Runtime
+// ---------------------------------------------------------------------------
+
+/// The process-wide tokio runtime all database I/O runs on. The drivers need a
+/// tokio reactor, which GPUI's executor does not provide.
+pub fn runtime() -> &'static tokio::runtime::Runtime {
+    static RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("jnana-db")
+            .enable_all()
+            .build()
+            .expect("starting the database runtime")
+    })
+}
+
+/// Runs `fut` on [`runtime`]. The returned handle is a plain future, so it can be
+/// awaited from any executor (e.g. a GPUI background or foreground task);
+/// it resolves to `Err` only if the task panicked.
+pub fn spawn<F>(fut: F) -> tokio::task::JoinHandle<F::Output>
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    runtime().spawn(fut)
+}
 
 // ---------------------------------------------------------------------------
 // Connection profiles
@@ -357,13 +392,21 @@ pub enum Backend {
 }
 
 /// A live connection: a dedicated session for user statements plus whatever the
-/// engine needs for metadata and cancellation.
+/// engine needs for metadata and cancellation. `Send + Sync`; share it as
+/// `Arc<Connection>` and call its async methods on [`runtime`] (see [`spawn`]).
 pub struct Connection {
     pub profile: ConnectionProfile,
     pub info: ServerInfo,
     pub tracer: Tracer,
     backend: Backend,
+    in_txn: AtomicBool,
 }
+
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Connection>();
+    assert_send_sync::<ActivityLog>();
+};
 
 impl Connection {
     pub async fn open(profile: ConnectionProfile, log: ActivityLog) -> Result<Arc<Self>> {
@@ -378,7 +421,7 @@ impl Connection {
         match opened {
             Ok((backend, info)) => {
                 tracer.record(Origin::Internal, &label, started, Ok(format!("connected · {}", info.version)));
-                Ok(Arc::new(Self { profile, info, tracer, backend }))
+                Ok(Arc::new(Self { profile, info, tracer, backend, in_txn: AtomicBool::new(false) }))
             }
             Err(e) => {
                 tracer.record(Origin::Internal, &label, started, Err(format!("{e:#}")));
@@ -391,27 +434,53 @@ impl Connection {
         self.profile.engine
     }
 
+    /// Whether the session has an open transaction, as far as Jnana can tell
+    /// from the statements it ran (see [`sql::txn_effect`]).
+    pub fn in_transaction(&self) -> bool {
+        self.in_txn.load(Ordering::Relaxed)
+    }
+
+    /// Runs one statement on the session connection and logs it with `origin`.
+    async fn run_one(&self, stmt: &str, row_limit: usize, origin: Origin) -> StatementResult {
+        let started = Instant::now();
+        let in_txn = self.in_transaction();
+        let outcome = match &self.backend {
+            Backend::Postgres(b) => b.execute(stmt, row_limit, in_txn).await,
+            Backend::MySql(b) => b.execute(stmt, row_limit).await,
+            Backend::Oracle(b) => b.execute(stmt, row_limit).await,
+        };
+        let outcome = outcome.unwrap_or_else(|e| Outcome::Error(format!("{e:#}")));
+        let elapsed = started.elapsed();
+        let status = match &outcome {
+            Outcome::Rows(rs) => Ok(format!(
+                "{} row{}{}",
+                rs.row_count(),
+                if rs.row_count() == 1 { "" } else { "s" },
+                if rs.truncated { " (limit reached)" } else { "" }
+            )),
+            Outcome::Affected(n) => Ok(format!("{n} affected")),
+            Outcome::Error(e) => Err(e.clone()),
+        };
+        if status.is_ok() {
+            match sql::txn_effect(stmt, self.engine()) {
+                sql::TxnEffect::Opens => self.in_txn.store(true, Ordering::Relaxed),
+                sql::TxnEffect::Closes => self.in_txn.store(false, Ordering::Relaxed),
+                sql::TxnEffect::None => {}
+            }
+        }
+        self.tracer.record(origin, stmt, started, status);
+        StatementResult { sql: stmt.to_string(), outcome, elapsed }
+    }
+
     /// Runs a script statement by statement on the session connection. Stops at
     /// the first error, like psql with ON_ERROR_STOP.
     pub async fn run_script(&self, script: &str, row_limit: usize) -> Vec<StatementResult> {
         let statements = sql::split_statements(script, self.engine());
         let mut results = Vec::with_capacity(statements.len());
         for stmt in statements {
-            let started = Instant::now();
-            let outcome = match &self.backend {
-                Backend::Postgres(b) => b.execute(&stmt, row_limit).await,
-                Backend::MySql(b) => b.execute(&stmt, row_limit).await,
-                Backend::Oracle(b) => b.execute(&stmt, row_limit).await,
-            };
-            let outcome = outcome.unwrap_or_else(|e| Outcome::Error(format!("{e:#}")));
-            let status = match &outcome {
-                Outcome::Rows(rs) => Ok(format!("{} row{}{}", rs.row_count(), if rs.row_count() == 1 { "" } else { "s" }, if rs.truncated { " (limit reached)" } else { "" })),
-                Outcome::Affected(n) => Ok(format!("{n} affected")),
-                Outcome::Error(e) => Err(e.clone()),
-            };
-            let failed = status.is_err();
-            self.tracer.record(Origin::User, &stmt, started, status);
-            results.push(StatementResult { sql: stmt, outcome, elapsed: started.elapsed() });
+            let r = self.run_one(&stmt, row_limit, Origin::User).await;
+            let failed = matches!(r.outcome, Outcome::Error(_));
+            results.push(r);
             if failed {
                 break;
             }
@@ -419,7 +488,35 @@ impl Connection {
         results
     }
 
+    /// Runs the statement of `src` under byte offset `cursor` (see
+    /// [`sql::statement_at`]). Returns its byte range in `src`, for highlighting,
+    /// with the result; `None` when `src` holds no statement.
+    pub async fn run_statement_at(&self, src: &str, cursor: usize, row_limit: usize) -> Option<(Range<usize>, StatementResult)> {
+        let range = sql::statement_at(src, cursor, self.engine())?;
+        let stmt = src[range.clone()].trim().to_string();
+        let result = self.run_one(&stmt, row_limit, Origin::User).await;
+        Some((range, result))
+    }
+
+    /// Commits the session's transaction (`COMMIT`, logged as a user statement).
+    pub async fn commit(&self) -> Result<()> {
+        self.end_transaction("COMMIT").await
+    }
+
+    /// Rolls back the session's transaction (`ROLLBACK`, logged as a user statement).
+    pub async fn rollback(&self) -> Result<()> {
+        self.end_transaction("ROLLBACK").await
+    }
+
+    async fn end_transaction(&self, stmt: &str) -> Result<()> {
+        match self.run_one(stmt, 0, Origin::User).await.outcome {
+            Outcome::Error(e) => Err(anyhow::anyhow!(e)),
+            _ => Ok(()),
+        }
+    }
+
     /// Asks the server to cancel whatever the session connection is running.
+    /// Uses a separate connection, so it can be called while a statement runs.
     pub async fn cancel(&self) -> Result<()> {
         match &self.backend {
             Backend::Postgres(b) => b.cancel(&self.tracer).await,
@@ -428,6 +525,8 @@ impl Connection {
         }
     }
 
+    /// Tables, views and materialized views outside system schemas. Runs on the
+    /// metadata connection, so it works while a user statement is running.
     pub async fn list_objects(&self) -> Result<Vec<DbObject>> {
         match &self.backend {
             Backend::Postgres(b) => b.list_objects(&self.tracer).await,
@@ -444,22 +543,32 @@ impl Connection {
         }
     }
 
+    /// Closes the metadata connections (and the Oracle session); the session
+    /// connection of PostgreSQL / MySQL closes when the last `Arc` is dropped.
     pub async fn close(&self) {
+        let started = Instant::now();
         match &self.backend {
             Backend::Postgres(b) => b.close().await,
             Backend::MySql(b) => b.close().await,
             Backend::Oracle(b) => b.close().await,
         }
+        self.in_txn.store(false, Ordering::Relaxed);
+        self.tracer.record(Origin::Internal, "-- disconnect", started, Ok("closed".into()));
     }
 
     /// A ready-to-run preview query for a table, in this engine's dialect.
     pub fn preview_sql(&self, obj: &DbObject, limit: usize) -> String {
-        let q = |s: &str| sql::quote_ident(s, self.engine());
-        let name = format!("{}.{}", q(&obj.schema), q(&obj.name));
-        match self.engine() {
-            Engine::Oracle => format!("SELECT *\nFROM {name}\nFETCH FIRST {limit} ROWS ONLY"),
-            _ => format!("SELECT *\nFROM {name}\nLIMIT {limit}"),
-        }
+        preview_sql(self.engine(), obj, limit)
+    }
+}
+
+/// A ready-to-run preview query for a table, in `engine`'s dialect.
+pub fn preview_sql(engine: Engine, obj: &DbObject, limit: usize) -> String {
+    let q = |s: &str| sql::quote_ident(s, engine);
+    let name = format!("{}.{}", q(&obj.schema), q(&obj.name));
+    match engine {
+        Engine::Oracle => format!("SELECT *\nFROM {name}\nFETCH FIRST {limit} ROWS ONLY"),
+        _ => format!("SELECT *\nFROM {name}\nLIMIT {limit}"),
     }
 }
 

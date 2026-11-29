@@ -3,7 +3,7 @@ use std::time::Instant;
 use anyhow::{Context as _, Result};
 use futures::TryStreamExt;
 use sqlx::postgres::{PgConnectOptions, PgConnection, PgDatabaseError, PgPool, PgPoolOptions, PgSslMode};
-use sqlx::{AssertSqlSafe, Column as _, ConnectOptions, Either, Executor, Row, TypeInfo, ValueRef};
+use sqlx::{AssertSqlSafe, Column as _, ConnectOptions, Either, Executor, Row, SqlSafeStr, Statement as _, TypeInfo, ValueRef};
 use tokio::sync::Mutex;
 
 use super::{
@@ -90,7 +90,9 @@ impl PgBackend {
         Ok((Self { session: Mutex::new(session), meta, backend_pid }, info))
     }
 
-    pub async fn execute(&self, stmt: &str, limit: usize) -> Result<Outcome> {
+    /// `in_txn`: the session has an open transaction, so a truncated fetch must not
+    /// be cancelled (that would abort the transaction); the rest is drained instead.
+    pub async fn execute(&self, stmt: &str, limit: usize, in_txn: bool) -> Result<Outcome> {
         let mut conn = self.session.lock().await;
         let mut rs: Option<ResultSet> = None;
         let mut affected = 0u64;
@@ -132,14 +134,19 @@ impl PgBackend {
         drop(stream);
         if let Some(set) = rs {
             if set.truncated {
-                // Stop the server from streaming rows nobody will look at.
-                self.cancel_backend(None).await.ok();
+                if !in_txn {
+                    // Stop the server from streaming rows nobody will look at.
+                    self.cancel_backend(None).await.ok();
+                }
+                // Read up to ReadyForQuery now (discarding the remaining rows or
+                // the cancellation error), so the next statement starts clean.
+                sqlx::Connection::ping(&mut *conn).await.ok();
             }
             return Ok(Outcome::Rows(set));
         }
         if returns_rows(stmt) {
             // Zero rows: the text protocol gave us no row to read columns from.
-            if let Ok(desc) = (&mut *conn).describe(AssertSqlSafe(stmt.to_string())).await {
+            if let Ok(desc) = (&mut *conn).prepare(AssertSqlSafe(stmt.to_string()).into_sql_str()).await {
                 let columns = desc.columns().iter().map(|c| Column::new(c.name(), c.type_info().name())).collect();
                 return Ok(Outcome::Rows(ResultSet { columns, ..Default::default() }));
             }

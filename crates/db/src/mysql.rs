@@ -3,7 +3,7 @@ use std::time::Instant;
 use anyhow::{Context as _, Result};
 use futures::TryStreamExt;
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlPool, MySqlPoolOptions, MySqlSslMode};
-use sqlx::{AssertSqlSafe, Column as _, ConnectOptions, Either, Executor, Row, TypeInfo, ValueRef};
+use sqlx::{AssertSqlSafe, Column as _, ConnectOptions, Either, Executor, Row, SqlSafeStr, Statement as _, TypeInfo, ValueRef};
 use tokio::sync::Mutex;
 
 use super::{
@@ -112,11 +112,13 @@ impl MyBackend {
         if let Some(set) = rs {
             if set.truncated {
                 self.kill_query(None).await.ok();
+                // Drain the rest of the result (or the kill error) now.
+                sqlx::Connection::ping(&mut *conn).await.ok();
             }
             return Ok(Outcome::Rows(set));
         }
         if returns_rows(stmt) {
-            if let Ok(desc) = (&mut *conn).describe(AssertSqlSafe(stmt.to_string())).await {
+            if let Ok(desc) = (&mut *conn).prepare(AssertSqlSafe(stmt.to_string()).into_sql_str()).await {
                 let columns = desc.columns().iter().map(|c| Column::new(c.name(), c.type_info().name())).collect();
                 return Ok(Outcome::Rows(ResultSet { columns, ..Default::default() }));
             }
