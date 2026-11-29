@@ -50,21 +50,31 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([binding]);
 }
 
-/// Palette commands: label, icon, the shell command to run (`None`: dispatch
-/// the action itself, for actions the workspace root handles), and the action
-/// whose shortcut is shown.
-fn commands() -> Vec<(&'static str, IconName, Option<ShellCommand>, Box<dyn Action>)> {
+/// How a palette command runs.
+enum Route {
+    /// A workspace command.
+    Shell(ShellCommand),
+    /// Dispatch the action from the focused element (focus is back where the
+    /// palette was opened); for actions the workspace root handles.
+    Dispatch,
+    /// Dispatch the action to the active query tab.
+    Tab,
+}
+
+/// Palette commands: label, icon, how it runs, and the action whose shortcut
+/// is shown (and that `Route::Dispatch` / `Route::Tab` send).
+fn commands() -> Vec<(&'static str, IconName, Route, Box<dyn Action>)> {
     vec![
-        ("Run statement", IconName::Play, Some(ShellCommand::RunStatement), Box::new(RunStatement)),
-        ("Run script", IconName::Play, Some(ShellCommand::RunScript), Box::new(RunScript)),
-        ("Explain", IconName::FileText, None, Box::new(ExplainStatement)),
-        ("Explain analyze…", IconName::FileText, None, Box::new(ExplainAnalyze)),
-        ("New query tab", IconName::Plus, Some(ShellCommand::NewTab), Box::new(NewTab)),
-        ("New connection…", IconName::Plus, Some(ShellCommand::NewConnection), Box::new(NewConnection)),
-        ("Query history…", IconName::BookOpen, None, Box::new(ShowHistory)),
-        ("Preferences…", IconName::Settings, Some(ShellCommand::Preferences), Box::new(OpenPreferences)),
-        ("Toggle sidebar", IconName::PanelLeft, Some(ShellCommand::ToggleSidebar), Box::new(ToggleSidebar)),
-        ("Toggle activity", IconName::PanelBottom, Some(ShellCommand::ToggleActivity), Box::new(ToggleActivity)),
+        ("Run statement", IconName::Play, Route::Shell(ShellCommand::RunStatement), Box::new(RunStatement)),
+        ("Run script", IconName::Play, Route::Shell(ShellCommand::RunScript), Box::new(RunScript)),
+        ("Explain", IconName::FileText, Route::Tab, Box::new(ExplainStatement)),
+        ("Explain analyze…", IconName::FileText, Route::Tab, Box::new(ExplainAnalyze)),
+        ("New query tab", IconName::Plus, Route::Shell(ShellCommand::NewTab), Box::new(NewTab)),
+        ("New connection…", IconName::Plus, Route::Shell(ShellCommand::NewConnection), Box::new(NewConnection)),
+        ("Query history…", IconName::BookOpen, Route::Dispatch, Box::new(ShowHistory)),
+        ("Preferences…", IconName::Settings, Route::Shell(ShellCommand::Preferences), Box::new(OpenPreferences)),
+        ("Toggle sidebar", IconName::PanelLeft, Route::Shell(ShellCommand::ToggleSidebar), Box::new(ToggleSidebar)),
+        ("Toggle activity", IconName::PanelBottom, Route::Shell(ShellCommand::ToggleActivity), Box::new(ToggleActivity)),
     ]
 }
 
@@ -250,9 +260,12 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &
                     let Some((_, _, cmd, action)) = commands().into_iter().nth(ix) else { return };
                     window.close_dialog(cx);
                     match cmd {
-                        Some(cmd) => _ = workspace.update(cx, |ws, cx| ws.run_command(cmd, window, cx)),
+                        Route::Shell(cmd) => _ = workspace.update(cx, |ws, cx| ws.run_command(cmd, window, cx)),
                         // Closing the dialog gave focus back, so this reaches the workspace.
-                        None => window.dispatch_action(action, cx),
+                        Route::Dispatch => window.dispatch_action(action, cx),
+                        Route::Tab => {
+                            _ = workspace.update(cx, |ws, cx| ws.dispatch_to_tab(action.as_ref(), window, cx));
+                        }
                     }
                 }
             })
