@@ -458,7 +458,6 @@ impl ConnectionInner {
             // Check for end of response - Python checks both flags and message type
             let has_end_flag = (data_flags_value & data_flags::END_OF_RESPONSE) != 0;
             let has_eof_flag = (data_flags_value & data_flags::EOF) != 0;
-            if std::env::var_os("ORA_DEBUG").is_some() { eprintln!("pkt len={} flags={:#06x} sdu={} first={:?}", packet.len(), data_flags_value, self.sdu_size, &payload[..payload.len().min(4)]); }
 
             // Also check for EndOfResponse message type (header + 3 bytes with msg type 29)
             let has_end_message = payload.len() == 3
@@ -1789,7 +1788,7 @@ impl Connection {
         inner.send(&request).await?;
 
         // Receive and parse response
-        let response = inner.receive_response().await?; // jnana patch: rows may span packets
+        let response = inner.receive().await?;
         if response.len() <= PACKET_HEADER_SIZE {
             return Err(Error::Protocol("Empty fetch response".to_string()));
         }
@@ -2417,7 +2416,7 @@ impl Connection {
         inner.send(&request).await?;
 
         // Receive and parse response
-        let response = inner.receive_response().await?; // jnana patch: rows may span packets
+        let response = inner.receive().await?;
         if response.len() <= PACKET_HEADER_SIZE {
             return Err(Error::Protocol("Empty query response".to_string()));
         }
@@ -2458,7 +2457,7 @@ impl Connection {
             inner.send(&define_request).await?;
 
             // Receive the re-execute response
-            let define_response = inner.receive_response().await?; // jnana patch: rows may span packets
+            let define_response = inner.receive().await?;
             if define_response.len() <= PACKET_HEADER_SIZE {
                 return Err(Error::Protocol("Empty define response".to_string()));
             }
@@ -2502,7 +2501,7 @@ impl Connection {
         inner.send(&request).await?;
 
         // Receive response
-        let mut response = inner.receive_response().await?; // jnana patch: response may span packets
+        let mut response = inner.receive().await?;
         if response.len() <= PACKET_HEADER_SIZE {
             return Err(Error::Protocol("Empty DML response".to_string()));
         }
