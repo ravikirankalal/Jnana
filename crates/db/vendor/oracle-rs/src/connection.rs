@@ -418,40 +418,17 @@ impl ConnectionInner {
         }
     }
 
-    /// Receive a DATA response that may span several packets, without relying on
-    /// the END_OF_RESPONSE flag (Oracle Free 23ai does not set it here): the
-    /// server fills packets up to the SDU, so a packet shorter than the SDU is
-    /// the last one. Returns a synthetic single packet; MARKER packets are
-    /// returned as-is (jnana patch).
-    async fn receive_data_response(&mut self) -> Result<bytes::Bytes> {
-        let first = self.receive().await?;
-        if std::env::var_os("ORA_DEBUG").is_some() { eprintln!("first len={} type={} flags={:?} sdu={}", first.len(), first[4], &first[8..10.min(first.len())], self.sdu_size); }
-        if first.len() < PACKET_HEADER_SIZE + 2
-            || first[4] != PacketType::Data as u8
-            || first.len() < self.sdu_size as usize
-        {
-            return Ok(first);
+    /// Appends the payload of the next DATA packet to `response` (a packet as
+    /// returned by `receive`), for responses that span several packets
+    /// (jnana patch).
+    async fn append_next_packet(&mut self, response: &mut Vec<u8>) -> Result<()> {
+        let packet = self.receive().await?;
+        if packet.len() < PACKET_HEADER_SIZE + 2 || packet[4] != PacketType::Data as u8 {
+            return Err(Error::Protocol("unexpected packet inside a multi-packet response".to_string()));
         }
-        let mut payload = first[PACKET_HEADER_SIZE..].to_vec();
-        loop {
-            let packet = self.receive().await?;
-            if packet.len() < PACKET_HEADER_SIZE + 2 || packet[4] != PacketType::Data as u8 {
-                return Err(Error::Protocol("unexpected packet inside a multi-packet response".to_string()));
-            }
-            if std::env::var_os("ORA_DEBUG").is_some() { eprintln!("next len={} type={} flags={:?}", packet.len(), packet[4], &packet[8..10]); }
-            // Continuation packets repeat the 2-byte data flags.
-            payload.extend_from_slice(&packet[PACKET_HEADER_SIZE + 2..]);
-            if packet.len() < self.sdu_size as usize {
-                break;
-            }
-        }
-        let total_len = PACKET_HEADER_SIZE + payload.len();
-        let mut result = Vec::with_capacity(total_len);
-        result.extend_from_slice(&(total_len as u32).to_be_bytes());
-        result.push(PacketType::Data as u8);
-        result.extend_from_slice(&[0, 0, 0]);
-        result.extend_from_slice(&payload);
-        Ok(bytes::Bytes::from(result))
+        // Continuation packets repeat the 2-byte data flags.
+        response.extend_from_slice(&packet[PACKET_HEADER_SIZE + 2..]);
+        Ok(())
     }
 
     /// Receive a complete response that may span multiple packets
@@ -1826,16 +1803,21 @@ impl Connection {
         inner.send(&request).await?;
 
         // Receive and parse response
-        let response = inner.receive_data_response().await?; // jnana patch: multi-packet
+        let response = inner.receive().await?;
         if response.len() <= PACKET_HEADER_SIZE {
             return Err(Error::Protocol("Empty fetch response".to_string()));
         }
 
-        // Parse row data from response
-        let payload = &response[PACKET_HEADER_SIZE..];
+        // jnana patch: a fetch of many rows spans several packets and the server
+        // does not flag the last one, so read more until the response parses.
         let caps = inner.capabilities.clone();
-        drop(inner); // Release lock before parsing
-        self.parse_fetch_response(payload, columns, &caps)
+        let mut response = response.to_vec();
+        loop {
+            match self.parse_fetch_response(&response[PACKET_HEADER_SIZE..], columns, &caps) {
+                Err(Error::BufferUnderflow { .. }) => inner.append_next_packet(&mut response).await?,
+                other => return other,
+            }
+        }
     }
 
     /// Fetch rows from a REF CURSOR
@@ -1994,6 +1976,7 @@ impl Connection {
         let mut buf = ReadBuffer::from_slice(payload);
         let mut rows = Vec::new();
         let mut has_more_rows = false;
+        let mut complete = false;
 
         // Bit vector for duplicate column optimization
         let mut bit_vector: Option<Vec<u8>> = None;
@@ -2063,20 +2046,28 @@ impl Connection {
                             message: error_msg.unwrap_or_default(),
                         });
                     }
+                    complete = true;
                     break; // Error message marks end of response
                 }
                 x if x == MessageType::Status as u8 => {
                     // Status message - usually marks end
+                    complete = true;
                     break;
                 }
                 x if x == MessageType::EndOfResponse as u8 => {
+                    complete = true;
                     break;
                 }
                 _ => {
                     // Unknown message type - stop processing
+                    complete = true;
                     break;
                 }
             }
+        }
+        if !complete {
+            // Ran out of data at a message boundary: more packets follow (jnana patch).
+            return Err(Error::BufferUnderflow { needed: 1, available: 0 });
         }
 
         Ok(QueryResult {
@@ -2458,7 +2449,7 @@ impl Connection {
         inner.send(&request).await?;
 
         // Receive and parse response
-        let response = inner.receive_data_response().await?; // jnana patch: multi-packet
+        let response = inner.receive().await?;
         if response.len() <= PACKET_HEADER_SIZE {
             return Err(Error::Protocol("Empty query response".to_string()));
         }
@@ -2472,9 +2463,15 @@ impl Connection {
             return self.parse_error_response(payload);
         }
 
-        // Parse the response to extract columns and rows
-        let payload = &response[PACKET_HEADER_SIZE..];
-        let mut result = self.parse_query_response(payload, &inner.capabilities)?;
+        // Parse the response to extract columns and rows. jnana patch: the
+        // prefetch can span several packets; read more until it parses.
+        let mut response = response.to_vec();
+        let mut result = loop {
+            match self.parse_query_response(&response[PACKET_HEADER_SIZE..], &inner.capabilities) {
+                Err(Error::BufferUnderflow { .. }) => inner.append_next_packet(&mut response).await?,
+                other => break other?,
+            }
+        };
 
         // Check if any columns are LOB types that require defines
         let has_lob_columns = result.columns.iter().any(|col| col.is_lob());
@@ -2499,7 +2496,7 @@ impl Connection {
             inner.send(&define_request).await?;
 
             // Receive the re-execute response
-            let define_response = inner.receive_data_response().await?; // jnana patch: multi-packet
+            let define_response = inner.receive().await?;
             if define_response.len() <= PACKET_HEADER_SIZE {
                 return Err(Error::Protocol("Empty define response".to_string()));
             }
@@ -2543,7 +2540,7 @@ impl Connection {
         inner.send(&request).await?;
 
         // Receive response
-        let mut response = inner.receive_data_response().await?; // jnana patch: multi-packet
+        let mut response = inner.receive().await?;
         if response.len() <= PACKET_HEADER_SIZE {
             return Err(Error::Protocol("Empty DML response".to_string()));
         }
@@ -2783,9 +2780,14 @@ impl Connection {
 
                 _ => {
                     // Unknown message type - break to avoid parsing errors
+                    end_of_response = true;
                     break;
                 }
             }
+        }
+        if !end_of_response {
+            // Ran out of data at a message boundary: more packets follow (jnana patch).
+            return Err(Error::BufferUnderflow { needed: 1, available: 0 });
         }
 
         Ok(QueryResult {
@@ -5469,3 +5471,4 @@ mod tests {
         assert_eq!(collected.len(), 2);
     }
 }
+
