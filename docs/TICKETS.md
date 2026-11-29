@@ -49,3 +49,14 @@ Requested by the user. `.github/workflows/release-macos.yml` builds arm64 and
 x86_64 `.app` bundles on GitHub's macOS runners and publishes a pre-release
 when a `v*` tag is pushed. Procedure: release freeze → build service `full`
 ok on the frozen tree → commit → tag that commit → watch the workflow.
+
+### R1 status
+- Built from `c6e0486` by workflow run 1 (manual dispatch with publish=true; tag pushes from the agent session are refused by policy).
+
+## Next tickets (after release freeze)
+| # | Owner | Ticket | Status |
+|---|---|---|---|
+| S7 | shell | Preferences nav left-aligned; shortcut list shows ⌘; and ⌘,; New connection: empty Name placeholder + engine default DB; wire D6 prefs | in progress |
+| Q8 | query | Make the workspace unit-test batch green for query/activity | in progress |
+| E7 | explorer | Make the workspace unit-test batch green for explorer/palette | in progress |
+| D7 | db | `crates/db/README.md`: architecture, cancel per engine, streaming, Oracle patches, timings | in progress |
