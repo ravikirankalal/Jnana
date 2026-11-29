@@ -66,14 +66,16 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 | D10 | db | `fmt::estimate(0)` → "0" | done |
 | D11 | db | `Connection::explain(sql) -> Plan` per engine (PG EXPLAIN (FORMAT JSON), MySQL EXPLAIN FORMAT=JSON, Oracle DBMS_XPLAN) | in progress |
 | S9 | shell | History wired + ⌘Y History dialog | done (verified in app) |
-| S11 | shell | Wrap test result; swap to D13 parser; Preferences → About (version, commit, data locations) | in progress |
+| S11 | shell | Wrap test result; D13 parser swap; Preferences → About | done (verified in app) |
+| S12 | shell | Explain / Explain analyze… controls + actions | in progress |
 | D7 | db | `crates/db/README.md` | done |
 | D8 | db | Passwords in the OS keychain via `keyring` (file fallback, migration) | done (alpha.2) |
 | D9 | db | Persistent query history (`history.jsonl`, cap 5k, recent/search, auto-record hook) | done |
 | O1 | orchestrator | Repo-wide toolchain 1.97.0 → 1.98.1 (macOS GPUI needs it; CI already overrides). Do at a quiet point: invalidates the local build cache (~20 min rebuild) | queued |
 | D12 | db | Oracle views missing (vendor patch 8) + seed gathers stats; connect regression fixed | done (live green) |
 | E10 | explorer | Auto-refresh schema after successful DDL | done (verified in app) |
-| E11 | explorer | Stale-mark inactive connections after DDL; adopt D14 ids | in progress |
+| E11 | explorer | Stale-mark inactive connections; D14 matching; palette "Query history…" | done |
+| E12 | explorer | Verify palette history, DDL refresh, Oracle view + estimates in app | in progress |
 | D14 | db | `ActivityEntry.connection_id` + `seq`, `ActivityLog::since(seq)` | done |
 | D13 | db | `ConnectionProfile::from_url / from_url_for / to_url` | done |
 | S10 | shell | Host / URL toggle in connection dialog — user request | done (verified in app; parser swap to D13 pending) |
@@ -81,3 +83,6 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 | Q9 | query | Confirm UPDATE/DELETE without WHERE; popup closes on focus loss | done (verified in app) |
 | Q10 | query | Oracle/PG multi-word keyword highlighting (FETCH FIRST, OFFSET … ROWS, CONNECT BY) | in progress |
 | Q11 | query | Plan output tab rendering `jnana_db::Plan` (after D11) | queued |
+
+### R1 status (2)
+- Run 4: macOS arm64 build + bundle succeeded (8 min, Rust 1.98.1). Publishing failed: HTTP 403 "Resource not accessible by integration" — the repository limits GITHUB_TOKEN to read-only. Needs the owner to allow read and write workflow permissions, then re-run the failed release job.
