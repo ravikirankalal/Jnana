@@ -35,3 +35,14 @@ marked `jnana patch` in `src/connection.rs`. All were found against Oracle Free
    length, sent sequence number 0 and omitted the token number required with
    TTC field version >= 18 (23ai); the server dropped the connection on every
    `fetch_more`.
+6. **`BreakHandle` (experimental, unused)** (`Connection::break_handle`,
+   `BreakHandle::send_break`, new `socket2` dependency). After the handshake a
+   duplicate of the plain-TCP socket is kept, so an in-band INTERRUPT marker
+   can be sent without the connection lock (like python-oracledb's
+   `_break_external` without OOB). Against Oracle Free 23ai (the server reports
+   no OOB support in ACCEPT) the server ignored the marker during
+   `DBMS_SESSION.SLEEP`. With an urgent `!` byte (MSG_OOB) added the sleep still
+   completed, and the session then hung on its next call. Jnana therefore cancels
+   Oracle calls only with `ALTER SYSTEM CANCEL SQL` (needs ALTER SYSTEM and
+   SELECT on v$session; without them `cancel()` returns a clear error). A real
+   fix needs OOB negotiation plus the break/reset handshake on the reading side.
