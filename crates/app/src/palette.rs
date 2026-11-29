@@ -5,8 +5,10 @@ use gpui_kit::component::{
     command::{Command, CommandGroup, CommandItem, CommandState},
     h_flex, kbd::Kbd,
 };
+use gpui_kit::component::{button::{Button, ButtonVariants as _}, Sizable as _, IndexPath};
 use gpui_kit::{
-    Action, App, AppContext as _, ParentElement as _, Styled as _, WeakEntity, Window, div, rems,
+    Action, App, AppContext as _, Global, InteractiveElement as _, KeyBinding, ParentElement as _,
+    Styled as _, WeakEntity, Window, actions, div, rems,
 };
 use jnana_connections::Connections;
 use jnana_db::{DbObject, ObjectKind, fmt};
@@ -16,6 +18,38 @@ use jnana_ui::actions::{
 use jnana_ui::icon_path;
 
 use crate::workspace::{ShellCommand, Workspace};
+
+actions!(palette, [
+    /// Open the highlighted table and run its preview at once.
+    OpenAndRun,
+]);
+
+/// Rows a table preview fetches, the same as the explorer's preview.
+const PREVIEW_LIMIT: usize = 100;
+
+struct KeysBound;
+impl Global for KeysBound {}
+
+/// ⌘↵ inside the palette opens and runs; it outranks the global Run statement
+/// binding because it is bound in the palette's own key context.
+fn bind_keys_once(cx: &mut App) {
+    if !cx.has_global::<KeysBound>() {
+        cx.set_global(KeysBound);
+        cx.bind_keys([KeyBinding::new("secondary-enter", OpenAndRun, Some("Command"))]);
+    }
+}
+
+/// Opens a preview tab for `obj` on the active connection.
+fn open_table(workspace: &WeakEntity<Workspace>, obj: &DbObject, run: bool, window: &mut Window, cx: &mut App) {
+    let conns = Connections::global(cx).read(cx);
+    let Some(engine) = conns.active().and_then(|id| conns.profile(id)).map(|p| p.engine) else { return };
+    let sql = jnana_db::preview_sql(engine, obj, PREVIEW_LIMIT);
+    _ = workspace.update(cx, |ws, cx| ws.open_query(sql, run, window, cx));
+}
+
+fn mod_key() -> &'static str {
+    if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" }
+}
 
 fn commands() -> Vec<(&'static str, IconName, ShellCommand, Box<dyn Action>)> {
     vec![
@@ -30,13 +64,14 @@ fn commands() -> Vec<(&'static str, IconName, ShellCommand, Box<dyn Action>)> {
 }
 
 pub fn open_palette(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut App) {
+    bind_keys_once(cx);
     let state = cx.new(|cx| CommandState::new(window, cx));
     let connections = Connections::global(cx).read(cx);
     let active = connections.active();
-    let tables: Vec<DbObject> = active
-        .and_then(|id| connections.schema(id))
-        .map(|s| s.objects.clone())
-        .unwrap_or_default();
+    // Copied once per opening, shared by every render of the dialog.
+    let tables: std::rc::Rc<Vec<DbObject>> = std::rc::Rc::new(
+        active.and_then(|id| connections.schema(id)).map(|s| s.objects.clone()).unwrap_or_default(),
+    );
     let width = rems(38.75).to_pixels(window.rem_size());
     let focus_state = state.clone();
     let first = std::cell::Cell::new(true);
@@ -53,7 +88,8 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &
         if has_tables {
             let items = tables.iter().map(|obj| {
                 let meta = match (obj.kind, obj.row_estimate) {
-                    (ObjectKind::Table, Some(n)) => format!("{} rows", fmt::estimate(n)),
+                    (ObjectKind::Table, Some(n)) if n >= 0 => format!("{} rows", fmt::estimate(n)),
+                    (ObjectKind::Table, Some(_)) => String::new(),
                     (ObjectKind::Table, None) => String::new(),
                     (kind, _) => kind.label().to_string(),
                 };
@@ -81,52 +117,78 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &
                     .gap_2()
                                 .child(Icon::new(icon.clone()).text_color(cx.theme().muted_foreground))
                     .child(div().flex_1().child(label))
-                    .children(Kbd::binding_for_action(action.as_ref(), None, window))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .children(Kbd::binding_for_action(action.as_ref(), None, window)),
+                    )
             })
         });
         command = command.group(CommandGroup::new().label("Commands").items(command_items));
 
-        let workspace = workspace.clone();
-        let tables = tables.clone();
         let commands_section = if has_tables { 1 } else { 0 };
-        command = command
-            .on_confirm(move |path, window, cx| {
+        // Enter opens the table's preview without running it; ⌘↵ opens and runs.
+        let confirm = {
+            let workspace = workspace.clone();
+            let tables = tables.clone();
+            move |path: IndexPath, run: bool, window: &mut Window, cx: &mut App| {
                 window.close_dialog(cx);
                 if has_tables && path.section == 0 {
-                    let Some(obj) = tables.get(path.row).cloned() else { return };
-                    let conns = Connections::global(cx).read(cx);
-                    let Some(engine) = conns.active().and_then(|id| conns.profile(id)).map(|p| p.engine) else {
-                        return;
-                    };
-                    let limit = jnana_ui::AppPrefs::global(cx).row_limit().min(1000);
-                    let sql = jnana_db::preview_sql(engine, &obj, limit);
-                    _ = workspace.update(cx, |ws, cx| ws.open_query(sql, true, window, cx));
+                    if let Some(obj) = tables.get(path.row) {
+                        open_table(&workspace, obj, run, window, cx);
+                    }
                 } else if path.section == commands_section
                     && let Some((_, _, cmd, _)) = commands().into_iter().nth(path.row)
                 {
                     _ = workspace.update(cx, |ws, cx| ws.run_command(cmd, window, cx));
                 }
-            })
-            .empty(|_, _, cx| {
+            }
+        };
+        let confirm = std::rc::Rc::new(confirm);
+        let on_enter = confirm.clone();
+        command = command
+            .on_confirm(move |path, window, cx| on_enter(path, false, window, cx))
+            .empty(|state, _, cx| {
                 div()
                     .py_6()
+                    .w_full()
+                    .flex()
+                    .justify_center()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("No tables or commands match.")
+                    .child(format!("No tables or commands match “{}”.", state.query(cx).trim()))
             })
             .footer(|_, _, cx| {
                 h_flex()
                     .gap_4()
                     .px_3()
-                    .py_2()
+                    .py_1()
                     .border_t_1()
                     .border_color(cx.theme().border)
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child("↑↓ to move")
                     .child("↵ to open")
-                    .child("Esc to close")
+                    .child(format!("{}↵ to open and run", mod_key()))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("palette-close")
+                            .ghost()
+                            .xsmall()
+                            .label("Close")
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
             });
-        dialog.w(width).p_0().close_button(false).child(command)
+        let run_state = state.clone();
+        let on_run = confirm.clone();
+        let body = div()
+            .on_action(move |_: &OpenAndRun, window, cx| {
+                if let Some(path) = run_state.read(cx).selected_index() {
+                    on_run(path, true, window, cx);
+                }
+            })
+            .child(command);
+        dialog.w(width).p_0().close_button(false).child(body)
     });
 }

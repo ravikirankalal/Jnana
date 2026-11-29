@@ -44,7 +44,7 @@ fn leading_comment(sql: &str) -> Option<String> {
 }
 
 /// The first (possibly qualified) name after FROM, INTO, UPDATE, JOIN or TABLE.
-fn first_table_name(sql: &str) -> Option<String> {
+pub(crate) fn first_table_name(sql: &str) -> Option<String> {
     let tokens: Vec<_> = tokenize(sql, jnana_db::Engine::Postgres)
         .into_iter()
         .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
@@ -236,24 +236,6 @@ pub fn csv_field(value: Option<&str>) -> String {
     }
 }
 
-/// A whole CSV document: the header line, then one line per row, each ending
-/// in CRLF as RFC 4180 specifies.
-pub fn to_csv<'a, R>(header: &[String], rows: impl IntoIterator<Item = R>) -> String
-where
-    R: IntoIterator<Item = Option<&'a str>>,
-{
-    let mut out = String::new();
-    let line = |out: &mut String, fields: Vec<String>| {
-        out.push_str(&fields.join(","));
-        out.push_str("\r\n");
-    };
-    line(&mut out, header.iter().map(|h| csv_field(Some(h))).collect());
-    for row in rows {
-        line(&mut out, row.into_iter().map(csv_field).collect());
-    }
-    out
-}
-
 /// The text a cell is drawn with: its first line, with tabs as spaces, cut to
 /// `max_chars`. Returns `None` when the value needs no change.
 pub fn display_text(value: &str, max_chars: usize) -> Option<String> {
@@ -367,15 +349,13 @@ mod tests {
     }
 
     #[test]
-    fn csv_document() {
-        let header = vec!["id".to_string(), "note, with comma".to_string()];
-        let rows = vec![vec![Some("1"), Some("say \"hi\"")], vec![Some("2"), None], vec![Some("3"), Some("a\nb")]];
-        assert_eq!(
-            to_csv(&header, rows),
-            "id,\"note, with comma\"\r\n1,\"say \"\"hi\"\"\"\r\n2,\r\n3,\"a\nb\"\r\n"
-        );
+    fn csv_fields() {
         assert_eq!(csv_field(Some("")), "");
+        assert_eq!(csv_field(None), "");
         assert_eq!(csv_field(Some("plain")), "plain");
+        assert_eq!(csv_field(Some("a,b")), "\"a,b\"");
+        assert_eq!(csv_field(Some("say \"hi\"")), "\"say \"\"hi\"\"\"");
+        assert_eq!(csv_field(Some("a\nb")), "\"a\nb\"");
     }
 
     #[test]

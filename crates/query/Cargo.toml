@@ -13,5 +13,6 @@ jnana-ui = { path = "../ui" }
 anyhow.workspace = true
 uuid.workspace = true
 chrono.workspace = true
+serde_json.workspace = true
 jnana-connections = { path = "../connections" }
 jnana-activity = { path = "../activity" }

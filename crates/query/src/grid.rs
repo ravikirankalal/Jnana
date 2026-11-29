@@ -6,6 +6,7 @@
 //! without copying the data.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
@@ -17,6 +18,7 @@ use gpui_kit::{
 use gpui_kit::component::{h_flex, v_flex};
 use jnana_db::{ResultSet, ValueKind};
 
+use crate::export::ExportRows;
 use crate::logic::{compare_cells, display_text, tsv_row};
 
 /// Characters drawn per cell; longer values end with an ellipsis (the full
@@ -32,24 +34,12 @@ const WIDTH_MAX_CHARS: usize = 48;
 /// The key of the row-number column, which is always table column 0.
 const ROW_NUMBER_KEY: &str = "#";
 
-/// Rows to export, in the grid's current order.
-pub struct ExportSnapshot {
-    pub columns: Vec<String>,
-    pub rows: Vec<Vec<Option<Box<str>>>>,
-}
-
-impl ExportSnapshot {
-    pub fn to_csv(&self) -> String {
-        crate::logic::to_csv(&self.columns, self.rows.iter().map(|r| r.iter().map(|c| c.as_deref())))
-    }
-}
-
 pub struct ResultsGrid {
     columns: Vec<jnana_db::Column>,
     /// Row-major cells, as in [`ResultSet::cells`]; `None` is SQL NULL.
-    cells: Vec<Option<Box<str>>>,
+    cells: Arc<Vec<Option<Box<str>>>>,
     /// View row → data row.
-    order: Vec<usize>,
+    order: Arc<Vec<usize>>,
     sort: Option<(usize, ColumnSort)>,
     widths: Vec<Pixels>,
     row_number_width: Pixels,
@@ -61,8 +51,8 @@ impl ResultsGrid {
         let rows = rs.row_count();
         let mut grid = Self {
             columns: rs.columns,
-            cells: rs.cells,
-            order: (0..rows).collect(),
+            cells: Arc::new(rs.cells),
+            order: Arc::new((0..rows).collect()),
             sort: None,
             widths: Vec::new(),
             row_number_width: px(0.),
@@ -90,9 +80,9 @@ impl ResultsGrid {
     pub fn append_rows(&mut self, cells: Vec<Option<Box<str>>>, truncated: bool) {
         let n = self.columns.len().max(1);
         let first = self.cells.len() / n;
-        self.cells.extend(cells);
+        Arc::make_mut(&mut self.cells).extend(cells);
         let last = self.cells.len() / n;
-        self.order.extend(first..last);
+        Arc::make_mut(&mut self.order).extend(first..last);
         self.truncated = truncated;
         if let Some((col, sort)) = self.sort {
             self.apply_sort(col, sort);
@@ -120,13 +110,10 @@ impl ResultsGrid {
         tsv_row(self.columns.iter().map(|c| Some(c.name.as_str())))
     }
 
-    /// A copy of the rows in the order shown, for writing off the UI thread.
-    pub fn export_snapshot(&self) -> ExportSnapshot {
-        let n = self.columns.len();
-        ExportSnapshot {
-            columns: self.columns.iter().map(|c| c.name.clone()).collect(),
-            rows: self.order.iter().map(|&r| self.cells[r * n..r * n + n].to_vec()).collect(),
-        }
+    /// The rows in the order shown, shared rather than copied, so an export
+    /// can be written off the UI thread. A later sort or append copies on write.
+    pub fn export_rows(&self) -> ExportRows {
+        ExportRows::new(self.columns.clone(), self.cells.clone(), self.order.clone())
     }
 
     fn apply_sort(&mut self, col: usize, sort: ColumnSort) {
@@ -134,10 +121,11 @@ impl ResultsGrid {
         let kind = self.columns[col].kind;
         let cells = &self.cells;
         let at = |row: usize| cells[row * n + col].as_deref();
+        let order = Arc::make_mut(&mut self.order);
         match sort {
-            ColumnSort::Default => self.order.sort_unstable(),
-            ColumnSort::Ascending => self.order.sort_by(|a, b| compare_cells(at(*a), at(*b), kind)),
-            ColumnSort::Descending => self.order.sort_by(|a, b| compare_cells(at(*b), at(*a), kind)),
+            ColumnSort::Default => order.sort_unstable(),
+            ColumnSort::Ascending => order.sort_by(|a, b| compare_cells(at(*a), at(*b), kind)),
+            ColumnSort::Descending => order.sort_by(|a, b| compare_cells(at(*b), at(*a), kind)),
         }
     }
 
@@ -348,9 +336,9 @@ mod tests {
         let columns = vec![jnana_db::Column::new("id", "int4"), jnana_db::Column::new("note", "text")];
         let cells = rows.iter().flatten().map(|c| c.map(Box::from)).collect::<Vec<_>>();
         ResultsGrid {
-            order: (0..rows.len()).collect(),
+            order: Arc::new((0..rows.len()).collect()),
             columns,
-            cells,
+            cells: Arc::new(cells),
             sort: None,
             widths: vec![px(10.), px(10.)],
             row_number_width: px(10.),
@@ -384,7 +372,7 @@ mod tests {
     fn export_follows_the_sort() {
         let mut g = grid(&[[Some("2"), Some("b")], [Some("1"), None]]);
         g.apply_sort(0, ColumnSort::Ascending);
-        assert_eq!(g.export_snapshot().to_csv(), "id,note\r\n1,\r\n2,b\r\n");
+        assert_eq!(g.export_rows().to_csv(), "id,note\r\n1,\r\n2,b\r\n");
     }
 
     #[test]

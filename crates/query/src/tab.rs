@@ -26,13 +26,14 @@ use gpui_kit::{
 };
 use jnana_activity::ActivityView;
 use jnana_connections::{ConnStatus, Connections, ConnectionsEvent};
-use jnana_db::{Connection, Outcome, StatementResult, fmt};
+use jnana_db::{Connection, Engine, Outcome, StatementResult, fmt};
 use jnana_ui::Shortcut;
 use jnana_ui::actions::{CancelRun, CopyCell, CopyRow, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement};
 use uuid::Uuid;
 
 use crate::grid::ResultsGrid;
-use crate::logic::derive_title;
+use crate::export::ExportFormat;
+use crate::logic::{derive_title, first_table_name};
 use crate::messages::{self, Message, Tone};
 
 /// Numbers "Query N" titles across the app's tabs.
@@ -66,6 +67,7 @@ enum RunKind {
 /// One statement's output.
 struct StatementOutput {
     sql: String,
+    engine: Engine,
     elapsed: Duration,
     body: OutputBody,
 }
@@ -362,7 +364,8 @@ impl QueryTab {
     }
 
     fn finish(&mut self, results: Vec<StatementResult>, total: usize, row_limit: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.running = None;
+        let Some(running) = self.running.take() else { return };
+        let engine = running.connection.engine();
         let cancelled = self.messages.iter().any(|m| m.title == "Cancel requested");
         let mut messages: Vec<Message> = results.iter().map(|r| messages::for_result(r, row_limit)).collect();
         if results.is_empty() {
@@ -395,7 +398,7 @@ impl QueryTab {
                     Outcome::Affected(n) => OutputBody::Affected(n),
                     Outcome::Error(_) => OutputBody::Error,
                 };
-                StatementOutput { sql: r.sql, elapsed: r.elapsed, body }
+                StatementOutput { sql: r.sql, engine, elapsed: r.elapsed, body }
             })
             .collect();
         // Show the last result with rows: in a script that is usually the one asked for.
@@ -448,26 +451,36 @@ impl QueryTab {
         cx.notify();
     }
 
-    /// Asks where to save, then writes the shown result as CSV off the UI thread.
-    fn export_csv(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks where to save, then formats and writes the shown result off the
+    /// UI thread. The rows are shared with the grid, not copied.
+    pub fn export(&mut self, format: ExportFormat, window: &mut Window, cx: &mut Context<Self>) {
         let Some(table) = self.selected_table() else { return };
         if self.exporting {
             return;
         }
-        let snapshot = table.read(cx).delegate().export_snapshot();
+        let Some(output) = self.outputs.get(self.selected_output) else { return };
+        let engine = output.engine;
+        let target = first_table_name(&output.sql).unwrap_or_else(|| "exported_rows".into());
+        let rows = table.read(cx).delegate().export_rows();
         let directory = std::env::var_os("HOME").map(PathBuf::from).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
-        let name = format!("{}.csv", file_stem(&self.title));
+        let name = format!("{}.{}", file_stem(&self.title), format.extension());
         let path = cx.prompt_for_new_path(&directory, Some(&name));
         self.exporting = true;
         cx.spawn_in(window, async move |this, cx| {
             let outcome = match path.await {
                 Ok(Ok(Some(path))) => {
-                    let rows = snapshot.rows.len();
+                    let count = rows.len();
                     let written = cx
                         .background_spawn(async move {
-                            std::fs::write(&path, snapshot.to_csv()).map(|()| path)
+                            let text = match format {
+                                ExportFormat::Csv => rows.to_csv(),
+                                ExportFormat::Json => rows.to_json(),
+                                ExportFormat::SqlInsert => rows.to_inserts(&target, engine),
+                            };
+                            std::fs::write(&path, text).map(|()| path)
                         })
                         .await;
+                    let rows = count;
                     Some(match written {
                         Ok(path) => Notification::success(format!(
                             "Exported {} row{} to {}",
@@ -658,13 +671,22 @@ impl QueryTab {
                             .child(SharedString::from(format!("Stopped at the {}-row limit", fmt::count(n as u64)))),
                     );
                 }
+                let entity = cx.entity().downgrade();
                 row = row.child(
                     Button::new("export")
                         .small()
                         .outline()
                         .label("Export…")
                         .disabled(self.exporting)
-                        .on_click(cx.listener(|this, _, window, cx| this.export_csv(window, cx))),
+                        .dropdown_menu(move |mut menu, _, _| {
+                            for format in ExportFormat::ALL {
+                                let entity = entity.clone();
+                                menu = menu.item(PopupMenuItem::new(format.menu_label()).on_click(move |_, window, cx| {
+                                    _ = entity.update(cx, |this, cx| this.export(format, window, cx));
+                                }));
+                            }
+                            menu
+                        }),
                 );
             }
             OutputBody::Affected(n) => {
