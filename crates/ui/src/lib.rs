@@ -30,13 +30,16 @@ pub fn init(cx: &mut App) {
 /// executor can await, typically a GPUI `cx.spawn` task. The UI thread never
 /// blocks on the network: it only polls the join handle.
 ///
+/// `cx` may be any GPUI context (`App`, `Context<T>`, `AsyncApp`, …); it only
+/// documents that the call happens on the UI side.
+///
 /// ```ignore
 /// cx.spawn(async move |this, cx| {
 ///     let objects = on_tokio(cx, async move { conn.list_objects().await }).await;
 ///     this.update(cx, |this, cx| { /* apply */ })
 /// })
 /// ```
-pub fn on_tokio<F>(_cx: &App, fut: F) -> impl Future<Output = F::Output> + 'static
+pub fn on_tokio<C: ?Sized, F>(_cx: &C, fut: F) -> impl Future<Output = F::Output> + 'static
 where
     F: Future + Send + 'static,
     F::Output: Send + 'static,

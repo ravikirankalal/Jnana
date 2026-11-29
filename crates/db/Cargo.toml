@@ -10,7 +10,7 @@ license.workspace = true
 sqlx.workspace = true
 # Vendored 0.1.7 with a fix for MARKER packets under large SDU (every server
 # error used to drop the connection) and for error-message parsing on 20c+
-# servers. Changes are marked "jnana patch" in vendor/oracle-rs/src/connection.rs.
+# servers. Changes are marked "jnana patch"; see vendor/oracle-rs/JNANA-PATCHES.md.
 oracle-rs = { path = "vendor/oracle-rs" }
 tokio.workspace = true
 anyhow.workspace = true

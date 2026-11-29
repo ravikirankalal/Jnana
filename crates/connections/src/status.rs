@@ -1,29 +1,19 @@
 use gpui_kit::component::{ActiveTheme as _, spinner::Spinner, Sizable as _};
 use gpui_kit::{App, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div, prelude::FluentBuilder as _};
 
-use crate::SessionStatus;
+use crate::ConnStatus;
 
 /// A fixed-width status slot: filled dot when connected, ring when idle,
 /// spinner while connecting, hollow danger ring when failed. Always paired with
 /// a text label by the caller, so status never depends on colour alone.
 #[derive(IntoElement)]
 pub struct StatusIndicator {
-    status: Option<SessionStatus>,
+    status: ConnStatus,
 }
 
 impl StatusIndicator {
-    pub fn new(status: Option<&SessionStatus>) -> Self {
-        Self { status: status.cloned() }
-    }
-
-    /// Short state text for the same status ("connected", "connecting…", "failed", "").
-    pub fn label(status: Option<&SessionStatus>) -> &'static str {
-        match status {
-            Some(SessionStatus::Connected(_)) => "connected",
-            Some(SessionStatus::Connecting) => "connecting…",
-            Some(SessionStatus::Failed(_)) => "failed",
-            None => "",
-        }
+    pub fn new(status: ConnStatus) -> Self {
+        Self { status }
     }
 }
 
@@ -37,14 +27,14 @@ impl RenderOnce for StatusIndicator {
             .items_center()
             .justify_center()
             .map(|this| match &self.status {
-                Some(SessionStatus::Connecting) => this.child(Spinner::new().xsmall()),
-                Some(SessionStatus::Connected(_)) => {
+                ConnStatus::Connecting => this.child(Spinner::new().xsmall()),
+                ConnStatus::Connected => {
                     this.child(div().size_2().rounded_full().bg(theme.success))
                 }
-                Some(SessionStatus::Failed(_)) => {
+                ConnStatus::Failed(_) => {
                     this.child(div().size_2().rounded_full().border_1().border_color(theme.danger))
                 }
-                None => this.child(div().size_2().rounded_full().border_1().border_color(theme.muted_foreground)),
+                ConnStatus::Idle => this.child(div().size_2().rounded_full().border_1().border_color(theme.muted_foreground)),
             })
     }
 }

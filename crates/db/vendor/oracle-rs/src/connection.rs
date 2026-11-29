@@ -458,6 +458,7 @@ impl ConnectionInner {
             // Check for end of response - Python checks both flags and message type
             let has_end_flag = (data_flags_value & data_flags::END_OF_RESPONSE) != 0;
             let has_eof_flag = (data_flags_value & data_flags::EOF) != 0;
+            if std::env::var_os("ORA_DEBUG").is_some() { eprintln!("pkt len={} flags={:#06x} sdu={} first={:?}", packet.len(), data_flags_value, self.sdu_size, &payload[..payload.len().min(4)]); }
 
             // Also check for EndOfResponse message type (header + 3 bytes with msg type 29)
             let has_end_message = payload.len() == 3

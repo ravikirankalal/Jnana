@@ -3,21 +3,42 @@ use std::sync::Arc;
 
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString, Task};
 use jnana_db::{ActivityLog, Connection, ConnectionProfile, Engine, Store};
-use jnana_ui::run_db;
+use jnana_ui::{AppPrefs, on_tokio};
 use uuid::Uuid;
 
-/// Where a profile's session stands.
-#[derive(Clone)]
-pub enum SessionStatus {
+/// Where a profile's session stands, as shown to the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnStatus {
+    Idle,
+    Connecting,
+    Connected,
+    /// Connecting failed; the server's message, verbatim.
+    Failed(String),
+}
+
+impl ConnStatus {
+    /// Short state text ("connected", "connecting…", "failed", "").
+    pub fn label(&self) -> &'static str {
+        match self {
+            ConnStatus::Idle => "",
+            ConnStatus::Connecting => "connecting…",
+            ConnStatus::Connected => "connected",
+            ConnStatus::Failed(_) => "failed",
+        }
+    }
+}
+
+enum Session {
     Connecting,
     Connected(Arc<Connection>),
-    Failed(SharedString),
+    Failed(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionsEvent {
-    /// Profiles, sessions or the active connection changed.
-    Changed,
+    ProfilesChanged,
+    StatusChanged(Uuid),
+    ActiveChanged(Option<Uuid>),
     /// New entries may be in the activity log.
     ActivityChanged,
 }
@@ -25,7 +46,7 @@ pub enum ConnectionsEvent {
 /// The application's connections. One entity, stored as a global.
 pub struct Connections {
     profiles: Vec<ConnectionProfile>,
-    sessions: HashMap<Uuid, SessionStatus>,
+    sessions: HashMap<Uuid, Session>,
     active: Option<Uuid>,
     log: ActivityLog,
     store: Option<Store>,
@@ -58,6 +79,12 @@ pub fn init(cx: &mut App) {
         tasks: HashMap::new(),
     });
     cx.set_global(GlobalConnections(entity.clone()));
+    // Pick up where the user left off: open the first saved connection.
+    entity.update(cx, |this, cx| {
+        if let Some(id) = this.active {
+            this.connect(id, cx);
+        }
+    });
 
     if let Ok(url) = std::env::var("JNANA_DEV_CONNECT")
         && let Some(profile) = parse_dev_url(&url)
@@ -115,26 +142,36 @@ impl Connections {
         self.profiles.iter().find(|p| p.id == id)
     }
 
-    pub fn status(&self, id: Uuid) -> Option<&SessionStatus> {
-        self.sessions.get(&id)
+    pub fn status(&self, id: Uuid) -> ConnStatus {
+        match self.sessions.get(&id) {
+            None => ConnStatus::Idle,
+            Some(Session::Connecting) => ConnStatus::Connecting,
+            Some(Session::Connected(_)) => ConnStatus::Connected,
+            Some(Session::Failed(e)) => ConnStatus::Failed(e.clone()),
+        }
     }
 
     pub fn connection(&self, id: Uuid) -> Option<Arc<Connection>> {
         match self.sessions.get(&id) {
-            Some(SessionStatus::Connected(c)) => Some(c.clone()),
+            Some(Session::Connected(c)) => Some(c.clone()),
             _ => None,
         }
     }
 
-    pub fn active_id(&self) -> Option<Uuid> {
+    pub fn active(&self) -> Option<Uuid> {
         self.active
+    }
+
+    /// The row limit from Preferences, for every fetch.
+    pub fn row_limit(&self, cx: &App) -> usize {
+        AppPrefs::global(cx).row_limit()
     }
 
     pub fn active_connection(&self) -> Option<Arc<Connection>> {
         self.active.and_then(|id| self.connection(id))
     }
 
-    pub fn log(&self) -> &ActivityLog {
+    pub fn activity(&self) -> &ActivityLog {
         &self.log
     }
 
@@ -143,12 +180,17 @@ impl Connections {
     }
 
     /// Makes `id` the active connection, connecting it when it has no session.
-    pub fn activate(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        self.active = Some(id);
-        if !matches!(self.sessions.get(&id), Some(SessionStatus::Connected(_) | SessionStatus::Connecting)) {
+    pub fn set_active(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if self.profile(id).is_none() {
+            return;
+        }
+        if !matches!(self.sessions.get(&id), Some(Session::Connected(_) | Session::Connecting)) {
             self.connect(id, cx);
         }
-        cx.emit(ConnectionsEvent::Changed);
+        if self.active != Some(id) {
+            self.active = Some(id);
+            cx.emit(ConnectionsEvent::ActiveChanged(Some(id)));
+        }
         cx.notify();
     }
 
@@ -159,7 +201,7 @@ impl Connections {
             None => self.profiles.push(profile),
         }
         self.persist();
-        cx.emit(ConnectionsEvent::Changed);
+        cx.emit(ConnectionsEvent::ProfilesChanged);
         cx.notify();
     }
 
@@ -168,9 +210,10 @@ impl Connections {
         self.profiles.retain(|p| p.id != id);
         if self.active == Some(id) {
             self.active = self.profiles.first().map(|p| p.id);
+            cx.emit(ConnectionsEvent::ActiveChanged(self.active));
         }
         self.persist();
-        cx.emit(ConnectionsEvent::Changed);
+        cx.emit(ConnectionsEvent::ProfilesChanged);
         cx.notify();
     }
 
@@ -186,54 +229,66 @@ impl Connections {
     /// Opens a session for the profile on the database runtime.
     pub fn connect(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let Some(profile) = self.profile(id).cloned() else { return };
-        self.sessions.insert(id, SessionStatus::Connecting);
+        if matches!(self.sessions.get(&id), Some(Session::Connecting)) {
+            return;
+        }
+        self.sessions.insert(id, Session::Connecting);
         let log = self.log.clone();
         let task = cx.spawn(async move |this, cx| {
-            let opened = run_db(async move { Connection::open(profile, log).await }).await;
+            let opened = on_tokio(cx, async move { Connection::open(profile, log).await }).await;
             _ = this.update(cx, |this, cx| {
                 let status = match opened {
-                    Ok(conn) => SessionStatus::Connected(conn),
-                    Err(e) => SessionStatus::Failed(format!("{e:#}").into()),
+                    Ok(conn) => Session::Connected(conn),
+                    Err(e) => Session::Failed(format!("{e:#}")),
                 };
                 this.sessions.insert(id, status);
                 this.tasks.remove(&id);
-                cx.emit(ConnectionsEvent::Changed);
+                cx.emit(ConnectionsEvent::StatusChanged(id));
                 cx.emit(ConnectionsEvent::ActivityChanged);
                 cx.notify();
             });
         });
         self.tasks.insert(id, task);
-        cx.emit(ConnectionsEvent::Changed);
+        cx.emit(ConnectionsEvent::StatusChanged(id));
         cx.notify();
     }
 
     pub fn disconnect(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.tasks.remove(&id);
-        if let Some(SessionStatus::Connected(conn)) = self.sessions.remove(&id) {
+        let had_session = self.sessions.contains_key(&id);
+        if let Some(Session::Connected(conn)) = self.sessions.remove(&id) {
             cx.spawn(async move |this, cx| {
-                run_db(async move { conn.close().await }).await;
+                on_tokio(cx, async move { conn.close().await }).await;
                 _ = this.update(cx, |_, cx| cx.emit(ConnectionsEvent::ActivityChanged));
             })
             .detach();
         }
-        cx.emit(ConnectionsEvent::Changed);
+        if had_session {
+            cx.emit(ConnectionsEvent::StatusChanged(id));
+        }
         cx.notify();
     }
 
     /// Tells observers that statements were sent; call after any database work.
-    pub fn note_activity(&mut self, cx: &mut Context<Self>) {
+    pub fn notify_activity(&mut self, cx: &mut Context<Self>) {
         cx.emit(ConnectionsEvent::ActivityChanged);
     }
-}
 
-/// Convenience: notify the global connections that activity was logged.
-pub fn note_activity(cx: &mut App) {
-    Connections::global(cx).update(cx, |this, cx| this.note_activity(cx));
-}
-
-impl Connections {
-    /// See [`note_activity`].
-    pub fn note_activity_global(cx: &mut App) {
-        note_activity(cx);
+    /// Opens a short-lived session to check a profile, without saving it.
+    /// Resolves to the time it took and the server version.
+    pub fn test_profile(
+        &self,
+        profile: ConnectionProfile,
+        cx: &App,
+    ) -> impl std::future::Future<Output = Result<(std::time::Duration, String), String>> + 'static {
+        let log = self.log.clone();
+        on_tokio(cx, async move {
+            let started = std::time::Instant::now();
+            let conn = Connection::open(profile, log).await.map_err(|e| format!("{e:#}"))?;
+            let elapsed = started.elapsed();
+            let version = conn.info.version.clone();
+            conn.close().await;
+            Ok((elapsed, version))
+        })
     }
 }
