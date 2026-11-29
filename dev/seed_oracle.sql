@@ -16,4 +16,6 @@ SELECT 'user' || LEVEL || '@example.com',
 FROM dual CONNECT BY LEVEL <= 20000;
 COMMIT;
 CREATE VIEW customers_by_country AS SELECT country, COUNT(*) AS n, SUM(balance) AS balance FROM customers GROUP BY country;
+-- Planner statistics, so row estimates (all_tables.num_rows) are not empty.
+EXEC DBMS_STATS.GATHER_SCHEMA_STATS(USER);
 EXIT;
