@@ -83,7 +83,7 @@ impl ConnectionForm {
             let placeholder = placeholder.to_string();
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
         };
-        let name = input(profile.name.clone(), "shop", window, cx);
+        let name = input(profile.name.clone(), "Production replica", window, cx);
         let host = input(profile.host.clone(), "localhost", window, cx);
         let port = input(profile.port.to_string(), "", window, cx);
         let database = input(profile.database.clone(), "", window, cx);

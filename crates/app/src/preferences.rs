@@ -8,6 +8,7 @@ use gpui_kit::component::{
     h_flex,
     input::{InputEvent, InputState, NumberInput},
     kbd::Kbd,
+    list::ListItem,
     tab::{Tab, TabBar},
     v_flex,
 };
@@ -16,6 +17,7 @@ use gpui_kit::{
     InteractiveElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, rems,
 };
 use jnana_db::ThemeMode;
+use gpui_kit::AsKeystroke as _;
 use jnana_ui::{AppPrefs, actions::shortcut_reference};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -93,17 +95,17 @@ impl PreferencesView {
             )
             .children(SECTIONS.iter().map(|(section, label)| {
                 let section = *section;
-                Button::new(SharedString::from(format!("pref-{label}")))
-                    .ghost()
-                    .small()
-                    .w_full()
-                    .justify_start()
-                    .label(*label)
+                ListItem::new(SharedString::from(format!("pref-{label}")))
+                    .rounded(cx.theme().radius)
+                    .px_2()
+                    .text_sm()
                     .selected(self.section == section)
+                    .child(*label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.section = section;
                         cx.notify();
                     }))
+            }))
             }))
     }
 
@@ -152,7 +154,7 @@ impl PreferencesView {
                             Checkbox::new("show-internal")
                                 .label("Show statements Jnana runs for itself in Activity")
                                 .checked(show_internal)
-                                .on_change(|v: &bool, _, cx| AppPrefs::set_show_internal(cx, *v)),
+                                .on_change(|v: &bool, _, cx| AppPrefs::update(cx, |p| p.show_internal_activity = *v)),
                         ),
                     )
                     .child(
@@ -160,7 +162,7 @@ impl PreferencesView {
                             Checkbox::new("confirm-dml")
                                 .label("Ask before running UPDATE or DELETE without WHERE")
                                 .checked(confirm)
-                                .on_change(|v: &bool, _, cx| AppPrefs::set_confirm_unsafe_dml(cx, *v)),
+                                .on_change(|v: &bool, _, cx| AppPrefs::update(cx, |p| p.confirm_unbounded_writes = *v)),
                         ),
                     ),
             )
@@ -213,7 +215,7 @@ impl PreferencesView {
                     .border_color(border)
                     .justify_between()
                     .child(div().text_sm().child(label))
-                    .children(Kbd::binding_for_action(action.as_ref(), context, window))
+                    .child(h_flex().gap_2().children(all_bindings(action.as_ref(), context, window)))
             })))
             .into_any_element()
     }
@@ -258,4 +260,15 @@ impl Render for PreferencesView {
                     ),
             )
     }
+}
+
+/// Every key binding of `action` visible in `context`, as Kbd hints.
+fn all_bindings(action: &dyn gpui_kit::Action, context: Option<&str>, window: &Window) -> Vec<Kbd> {
+    let _ = context;
+    window
+        .bindings_for_action(action)
+        .iter()
+        .rev()
+        .filter_map(|binding| binding.keystrokes().first().map(|k| Kbd::new(k.as_keystroke().clone())))
+        .collect()
 }

@@ -59,4 +59,5 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 | S7 | shell | Preferences nav left-aligned; shortcut list shows ⌘; and ⌘,; New connection: empty Name placeholder + engine default DB; wire D6 prefs | in progress |
 | Q8 | query | Make the workspace unit-test batch green for query/activity | in progress |
 | E7 | explorer | Make the workspace unit-test batch green for explorer/palette | in progress |
-| D7 | db | `crates/db/README.md`: architecture, cancel per engine, streaming, Oracle patches, timings | in progress |
+| D7 | db | `crates/db/README.md` | done |
+| D8 | db | Passwords in the OS keychain (macOS Keychain, Secret Service, Windows Credential Manager) via `keyring`; file only as fallback, migrate existing | in progress |

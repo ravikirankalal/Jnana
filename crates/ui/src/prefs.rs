@@ -1,12 +1,9 @@
 use gpui_kit::{App, Global};
 use jnana_db::{Preferences, Store};
 
-/// Application preferences: the persisted [`Preferences`] from the database
-/// crate's store, plus a few UI-only switches that are not persisted yet.
+/// Application preferences, persisted through the database crate's [`Store`].
 pub struct AppPrefs {
     prefs: Preferences,
-    show_internal: bool,
-    confirm_unsafe_dml: bool,
     store: Option<Store>,
     load_error: Option<String>,
 }
@@ -20,7 +17,7 @@ pub(crate) fn init(cx: &mut App) {
         Some(Err(e)) => (Preferences::default(), Some(format!("{e:#}"))),
         None => (Preferences::default(), None),
     };
-    cx.set_global(AppPrefs { prefs, show_internal: true, confirm_unsafe_dml: true, store, load_error });
+    cx.set_global(AppPrefs { prefs, store, load_error });
 }
 
 impl AppPrefs {
@@ -36,12 +33,14 @@ impl AppPrefs {
         self.prefs.row_limit.max(1)
     }
 
+    /// Show statements Jnana runs for itself in Activity.
     pub fn is_show_internal(&self) -> bool {
-        self.show_internal
+        self.prefs.show_internal_activity
     }
 
+    /// Ask before running UPDATE or DELETE without WHERE.
     pub fn is_confirm_unsafe_dml(&self) -> bool {
-        self.confirm_unsafe_dml
+        self.prefs.confirm_unbounded_writes
     }
 
     pub fn store(&self) -> Option<&Store> {
@@ -61,16 +60,6 @@ impl AppPrefs {
         {
             this.load_error = Some(format!("Couldn’t save preferences: {e:#}"));
         }
-        cx.refresh_windows();
-    }
-
-    pub fn set_show_internal(cx: &mut App, value: bool) {
-        cx.global_mut::<Self>().show_internal = value;
-        cx.refresh_windows();
-    }
-
-    pub fn set_confirm_unsafe_dml(cx: &mut App, value: bool) {
-        cx.global_mut::<Self>().confirm_unsafe_dml = value;
         cx.refresh_windows();
     }
 }
