@@ -1,0 +1,851 @@
+//! A query tab: the SQL editor over the output (results grid, messages,
+//! activity), running statements on the tab's connection.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Editor, EditorState, InputEvent};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::resizable::{resizable_panel, v_resizable};
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::table::{DataTable, TableEvent, TableState};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::{
+    App, AppContext as _, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, anchored,
+    deferred, div, prelude::FluentBuilder as _, px, rems,
+};
+use jnana_activity::ActivityView;
+use jnana_connections::{ConnStatus, Connections, ConnectionsEvent};
+use jnana_db::{Connection, Outcome, StatementResult, fmt};
+use jnana_ui::Shortcut;
+use jnana_ui::actions::{CancelRun, CopyCell, CopyRow, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement};
+use uuid::Uuid;
+
+use crate::grid::ResultsGrid;
+use crate::logic::derive_title;
+use crate::messages::{self, Message, Tone};
+
+/// Numbers "Query N" titles across the app's tabs.
+static NEXT_QUERY_NUMBER: AtomicUsize = AtomicUsize::new(1);
+
+/// How often the elapsed time of a running statement is redrawn.
+const TICK: Duration = Duration::from_millis(100);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueryTabEvent {
+    TitleChanged,
+    RunningChanged,
+    /// 1-based line and column of the editor's cursor.
+    CursorMoved { line: usize, col: usize },
+}
+
+/// Which output the lower pane shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputKind {
+    Results,
+    Messages,
+    Activity,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunKind {
+    Statement,
+    Script,
+}
+
+/// One statement's output.
+struct StatementOutput {
+    sql: String,
+    elapsed: Duration,
+    body: OutputBody,
+}
+
+enum OutputBody {
+    Rows(Entity<TableState<ResultsGrid>>),
+    Affected(u64),
+    Error,
+}
+
+struct Running {
+    started: Instant,
+    connection: Arc<Connection>,
+    cancelling: bool,
+    _task: Task<()>,
+    _ticker: Task<()>,
+}
+
+struct OpenMenu {
+    menu: Entity<PopupMenu>,
+    position: Point<Pixels>,
+    _subscription: Subscription,
+}
+
+pub struct QueryTab {
+    connection: Option<Uuid>,
+    number: usize,
+    title: SharedString,
+    editor: Entity<EditorState>,
+    cursor: (usize, usize),
+    output_kind: OutputKind,
+    outputs: Vec<StatementOutput>,
+    selected_output: usize,
+    messages: Vec<Message>,
+    activity: Entity<ActivityView>,
+    running: Option<Running>,
+    /// A run asked for before the connection was open; starts once it is.
+    pending: Option<RunKind>,
+    context_menu: Option<OpenMenu>,
+    /// Where the last right-click in the results landed (captured before the
+    /// grid handles it), to place the cell menu.
+    right_click_at: Rc<Cell<Point<Pixels>>>,
+    table_subscription: Option<Subscription>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<QueryTabEvent> for QueryTab {}
+
+impl QueryTab {
+    pub fn new(connection: Option<Uuid>, sql: String, run_now: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language("sql")
+                .line_number(true)
+                .default_value(sql.clone())
+        });
+        let activity = cx.new(|cx| ActivityView::new(window, cx));
+        let connections = Connections::global(cx);
+        let subscriptions = vec![
+            cx.subscribe_in(&editor, window, |this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.update_title(cx);
+                }
+            }),
+            cx.observe(&editor, |this, editor, cx| {
+                let p = editor.read(cx).cursor_position();
+                let cursor = (p.line as usize + 1, p.character as usize + 1);
+                if cursor != this.cursor {
+                    this.cursor = cursor;
+                    cx.emit(QueryTabEvent::CursorMoved { line: cursor.0, col: cursor.1 });
+                }
+            }),
+            cx.subscribe_in(&connections, window, Self::on_connections_event),
+            cx.observe(&activity, |_, _, cx| cx.notify()),
+        ];
+        let number = NEXT_QUERY_NUMBER.fetch_add(1, Ordering::Relaxed);
+        let mut this = Self {
+            connection,
+            number,
+            title: SharedString::default(),
+            editor,
+            cursor: (1, 1),
+            output_kind: OutputKind::Results,
+            outputs: Vec::new(),
+            selected_output: 0,
+            messages: Vec::new(),
+            activity,
+            running: None,
+            pending: None,
+            context_menu: None,
+            right_click_at: Rc::new(Cell::new(Point::default())),
+            table_subscription: None,
+            _subscriptions: subscriptions,
+        };
+        this.title = this.compute_title(cx);
+        if run_now {
+            cx.defer_in(window, |this, window, cx| this.run_script(window, cx));
+        }
+        this
+    }
+
+    pub fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// The connection this tab runs on: its own, else the active one.
+    pub fn connection(&self, cx: &App) -> Option<Uuid> {
+        self.connection.or_else(|| Connections::global(cx).read(cx).active())
+    }
+
+    /// Binds the tab to a connection (`None` follows the active connection).
+    pub fn set_connection(&mut self, connection: Option<Uuid>, cx: &mut Context<Self>) {
+        self.connection = connection;
+        cx.notify();
+    }
+
+    pub fn editor(&self) -> &Entity<EditorState> {
+        &self.editor
+    }
+
+    pub fn output_kind(&self) -> OutputKind {
+        self.output_kind
+    }
+
+    /// Shows one of the outputs (the shell's ⌘J shows Activity).
+    pub fn set_output_kind(&mut self, kind: OutputKind, cx: &mut Context<Self>) {
+        self.output_kind = kind;
+        cx.notify();
+    }
+
+    /// Runs the selection when there is one, else the statement at the cursor.
+    pub fn run_statement(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start(RunKind::Statement, window, cx);
+    }
+
+    pub fn run_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start(RunKind::Script, window, cx);
+    }
+
+    /// Asks the server to cancel the running statement. The run ends when the
+    /// server answers the statement with its cancellation error.
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.pending = None;
+        let Some(running) = self.running.as_mut() else { return };
+        if running.cancelling {
+            return;
+        }
+        running.cancelling = true;
+        let connection = running.connection.clone();
+        let request = jnana_ui::on_tokio(cx, async move { connection.cancel().await });
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => this.messages.push(Message::new(Tone::Info, "Cancel requested", None)),
+                    Err(e) => {
+                        if let Some(r) = this.running.as_mut() {
+                            r.cancelling = false;
+                        }
+                        this.messages.push(Message::new(Tone::Error, "Couldn’t cancel the statement", Some(format!("{e:#}"))));
+                    }
+                }
+                Connections::global(cx).update(cx, |c, cx| c.notify_activity(cx));
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn compute_title(&self, cx: &App) -> SharedString {
+        derive_title(&self.editor.read(cx).value())
+            .unwrap_or_else(|| format!("Query {}", self.number))
+            .into()
+    }
+
+    fn update_title(&mut self, cx: &mut Context<Self>) {
+        let title = self.compute_title(cx);
+        if title != self.title {
+            self.title = title;
+            cx.emit(QueryTabEvent::TitleChanged);
+        }
+    }
+
+    fn on_connections_event(&mut self, _: &Entity<Connections>, event: &ConnectionsEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let ConnectionsEvent::StatusChanged(id) = event else { return };
+        let Some(kind) = self.pending else { return };
+        if self.connection(cx) != Some(*id) {
+            return;
+        }
+        match Connections::global(cx).read(cx).status(*id) {
+            ConnStatus::Connected => {
+                self.pending = None;
+                self.start(kind, window, cx);
+            }
+            ConnStatus::Failed(e) => {
+                self.pending = None;
+                self.show_problem("Couldn’t connect", Some(e), cx);
+            }
+            _ => {}
+        }
+    }
+
+    fn show_problem(&mut self, title: &str, body: Option<String>, cx: &mut Context<Self>) {
+        self.messages = vec![Message::new(Tone::Error, title, body)];
+        self.output_kind = OutputKind::Messages;
+        cx.notify();
+    }
+
+    fn start(&mut self, kind: RunKind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.running.is_some() {
+            return;
+        }
+        let Some(id) = self.connection(cx) else {
+            self.show_problem("Choose a connection first", Some("Pick one in the sidebar, or add one with “New connection…”.".into()), cx);
+            return;
+        };
+        let connections = Connections::global(cx);
+        let Some(connection) = connections.read(cx).connection(id) else {
+            match connections.read(cx).status(id) {
+                ConnStatus::Connecting => self.pending = Some(kind),
+                ConnStatus::Failed(e) => {
+                    self.pending = Some(kind);
+                    self.messages = vec![Message::new(Tone::Info, "Reconnecting…", Some(e))];
+                    connections.update(cx, |c, cx| c.connect(id, cx));
+                }
+                _ => {
+                    self.pending = Some(kind);
+                    connections.update(cx, |c, cx| c.connect(id, cx));
+                }
+            }
+            cx.notify();
+            return;
+        };
+        let row_limit = connections.read(cx).row_limit(cx);
+        let editor = self.editor.read(cx);
+        let text = editor.value().to_string();
+        let selection = editor.selected_range();
+        let cursor = editor.cursor();
+        if text.trim().is_empty() {
+            return;
+        }
+
+        let conn = connection.clone();
+        let work = jnana_ui::on_tokio(cx, async move {
+            match kind {
+                RunKind::Statement if !selection.is_empty() => {
+                    let script = text.get(selection).unwrap_or_default();
+                    let total = jnana_db::sql::split_statements(script, conn.engine()).len();
+                    (conn.run_script(script, row_limit).await, total)
+                }
+                RunKind::Statement => match conn.run_statement_at(&text, cursor, row_limit).await {
+                    Some((_, result)) => (vec![result], 1),
+                    None => (Vec::new(), 0),
+                },
+                RunKind::Script => {
+                    let total = jnana_db::sql::split_statements(&text, conn.engine()).len();
+                    (conn.run_script(&text, row_limit).await, total)
+                }
+            }
+        });
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let (results, total) = work.await;
+            _ = this.update_in(cx, |this, window, cx| this.finish(results, total, row_limit, window, cx));
+        });
+        let ticker = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                let running = this.update(cx, |this, cx| {
+                    cx.notify();
+                    this.running.is_some()
+                });
+                if !matches!(running, Ok(true)) {
+                    break;
+                }
+            }
+        });
+        self.running = Some(Running {
+            started: Instant::now(),
+            connection,
+            cancelling: false,
+            _task: task,
+            _ticker: ticker,
+        });
+        self.context_menu = None;
+        cx.emit(QueryTabEvent::RunningChanged);
+        cx.notify();
+    }
+
+    fn finish(&mut self, results: Vec<StatementResult>, total: usize, row_limit: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.running = None;
+        let cancelled = self.messages.iter().any(|m| m.title == "Cancel requested");
+        let mut messages: Vec<Message> = results.iter().map(|r| messages::for_result(r, row_limit)).collect();
+        if results.is_empty() {
+            messages.push(Message::new(Tone::Info, "Nothing to run", Some("The editor holds no statement at the cursor.".into())));
+        }
+        if cancelled {
+            messages.insert(0, Message::new(Tone::Info, "Cancel requested", None));
+        }
+        let failed = results.iter().any(|r| matches!(r.outcome, Outcome::Error(_)));
+        if failed && let Some(note) = messages::script_stopped(results.len(), total) {
+            messages.push(note);
+        }
+        self.messages = messages;
+
+        self.outputs = results
+            .into_iter()
+            .map(|r| {
+                let body = match r.outcome {
+                    Outcome::Rows(rs) => {
+                        let grid = ResultsGrid::new(rs, window, cx);
+                        OutputBody::Rows(cx.new(|cx| {
+                            TableState::new(grid, window, cx)
+                                .cell_selectable(true)
+                                .row_selectable(true)
+                                .row_header(false)
+                                .col_movable(false)
+                                .sortable(true)
+                        }))
+                    }
+                    Outcome::Affected(n) => OutputBody::Affected(n),
+                    Outcome::Error(_) => OutputBody::Error,
+                };
+                StatementOutput { sql: r.sql, elapsed: r.elapsed, body }
+            })
+            .collect();
+        // Show the last result with rows: in a script that is usually the one asked for.
+        let last_rows = self.outputs.iter().rposition(|o| matches!(o.body, OutputBody::Rows(_)));
+        self.select_output(last_rows.unwrap_or(self.outputs.len().saturating_sub(1)), window, cx);
+        self.output_kind = if failed || last_rows.is_none() { OutputKind::Messages } else { OutputKind::Results };
+
+        Connections::global(cx).update(cx, |c, cx| c.notify_activity(cx));
+        cx.emit(QueryTabEvent::RunningChanged);
+        cx.notify();
+    }
+
+    fn select_output(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected_output = ix;
+        self.context_menu = None;
+        self.table_subscription = self.selected_table().map(|table| {
+            cx.subscribe_in(&table, window, |this, table, event: &TableEvent, window, cx| {
+                if let TableEvent::RightClickedCell(_, _) = event {
+                    this.open_cell_menu(table.clone(), window, cx);
+                }
+            })
+        });
+        cx.notify();
+    }
+
+    fn selected_table(&self) -> Option<Entity<TableState<ResultsGrid>>> {
+        match &self.outputs.get(self.selected_output)?.body {
+            OutputBody::Rows(t) => Some(t.clone()),
+            _ => None,
+        }
+    }
+
+    fn open_cell_menu(&mut self, table: Entity<TableState<ResultsGrid>>, window: &mut Window, cx: &mut Context<Self>) {
+        // The grid selects what was right-clicked, so the copy actions act on it.
+        if let Some((row, col)) = table.read(cx).right_clicked_cell() {
+            table.update(cx, |t, cx| t.set_selected_cell(row, col, cx));
+        }
+        let focus = table.focus_handle(cx);
+        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+            menu.action_context(focus)
+                .menu("Copy cell", Box::new(CopyCell))
+                .menu("Copy row", Box::new(CopyRow))
+        });
+        menu.focus_handle(cx).focus(window, cx);
+        let subscription = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, _, cx| {
+            this.context_menu = None;
+            cx.notify();
+        });
+        self.context_menu = Some(OpenMenu { menu, position: self.right_click_at.get(), _subscription: subscription });
+        cx.notify();
+    }
+
+    fn copy_cell(&mut self, _: &CopyCell, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(table) = self.selected_table() else { return };
+        let state = table.read(cx);
+        let grid = state.delegate();
+        let text = match state.selected_cell() {
+            Some((row, col)) => match grid.data_col(col) {
+                Some(c) => grid.value(row, c).unwrap_or_default().to_string(),
+                None => grid.row_tsv(row),
+            },
+            None => match state.selected_row() {
+                Some(row) => grid.row_tsv(row),
+                None => return,
+            },
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+
+    fn copy_row(&mut self, _: &CopyRow, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(table) = self.selected_table() else { return };
+        let state = table.read(cx);
+        let Some(row) = state.selected_cell().map(|(r, _)| r).or(state.selected_row()) else { return };
+        cx.write_to_clipboard(ClipboardItem::new_string(state.delegate().row_tsv(row)));
+    }
+
+    fn on_run_statement(&mut self, _: &RunStatement, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_statement(window, cx);
+    }
+
+    fn on_run_script(&mut self, _: &RunScript, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_script(window, cx);
+    }
+
+    fn on_cancel(&mut self, _: &CancelRun, _: &mut Window, cx: &mut Context<Self>) {
+        if self.running.is_some() || self.pending.is_some() {
+            self.cancel(cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Rendering
+    // -----------------------------------------------------------------------
+
+    fn render_output_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let count = |text: String| div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.muted_foreground).child(text);
+        let activity_count = self.activity.read(cx).count(cx);
+        let selected = match self.output_kind {
+            OutputKind::Results => 0,
+            OutputKind::Messages => 1,
+            OutputKind::Activity => 2,
+        };
+        let entity = cx.entity().downgrade();
+        let tabs = TabBar::new("output-kind")
+            .segmented()
+            .small()
+            .selected_index(selected)
+            .child(Tab::new().label("Results"))
+            .child(Tab::new().label("Messages").when(!self.messages.is_empty(), |t| t.suffix(count(self.messages.len().to_string()))))
+            .child(Tab::new().label("Activity").when(activity_count > 0, |t| t.suffix(count(fmt::count(activity_count as u64)))))
+            .on_click(move |ix, _, cx| {
+                let kind = match ix {
+                    0 => OutputKind::Results,
+                    1 => OutputKind::Messages,
+                    _ => OutputKind::Activity,
+                };
+                _ = entity.update(cx, |this, cx| this.set_output_kind(kind, cx));
+            });
+
+        h_flex()
+            .flex_none()
+            .h(rems(2.25))
+            .px_3()
+            .gap_3()
+            .child(tabs)
+            .when(self.outputs.len() > 1, |this| this.child(self.render_output_picker(cx)))
+            .child(div().flex_1())
+            .map(|this| match &self.running {
+                Some(running) => this.child(self.render_running(running, window, cx)),
+                None if self.output_kind == OutputKind::Results => this.children(self.render_receipt(cx)),
+                None => this,
+            })
+    }
+
+    fn render_output_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = &self.outputs[self.selected_output];
+        let label = format!("Statement {} of {}", self.selected_output + 1, self.outputs.len());
+        let items: Vec<(usize, String)> = self
+            .outputs
+            .iter()
+            .enumerate()
+            .map(|(i, o)| (i, format!("{}  {}", i + 1, output_summary(o, cx))))
+            .collect();
+        let entity = cx.entity().downgrade();
+        Button::new("output-picker")
+            .small()
+            .ghost()
+            .label(label)
+            .icon(IconName::ChevronDown)
+            .tooltip(SharedString::from(single_line(&current.sql, 120)))
+            .dropdown_menu(move |mut menu, _, _| {
+                for (i, text) in &items {
+                    let i = *i;
+                    let entity = entity.clone();
+                    menu = menu.item(PopupMenuItem::new(text.clone()).on_click(move |_, window, cx| {
+                        _ = entity.update(cx, |this, cx| this.select_output(i, window, cx));
+                    }));
+                }
+                menu
+            })
+    }
+
+    fn render_running(&self, running: &Running, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let label = if running.cancelling { "Cancelling…" } else { "Running…" };
+        h_flex()
+            .gap_3()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(label)
+            .child(
+                div()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_color(theme.foreground)
+                    .child(SharedString::from(fmt::duration(running.started.elapsed()))),
+            )
+            .child(
+                Button::new("cancel-run")
+                    .small()
+                    .outline()
+                    .label("Cancel")
+                    .disabled(running.cancelling)
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+            )
+    }
+
+    /// "1,000 rows | 12.4 ms | Stopped at the 1,000-row limit".
+    fn render_receipt(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let theme = cx.theme();
+        let output = self.outputs.get(self.selected_output)?;
+        let figure = |value: String, unit: &'static str| {
+            h_flex()
+                .gap_1()
+                .child(div().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(value))
+                .child(unit)
+        };
+        let divider = || div().w(px(1.)).h(rems(0.875)).bg(theme.border);
+        let (value, unit) = split_duration(&fmt::duration(output.elapsed));
+        let mut row = h_flex().gap_3().text_xs().text_color(theme.muted_foreground);
+        match &output.body {
+            OutputBody::Rows(table) => {
+                let grid = table.read(cx).delegate();
+                let n = grid.row_count();
+                row = row.child(figure(fmt::count(n as u64), if n == 1 { "row" } else { "rows" }));
+                row = row.child(divider()).child(figure(value, unit));
+                if grid.truncated() {
+                    row = row.child(divider()).child(
+                        h_flex()
+                            .gap_1()
+                            .text_color(theme.warning)
+                            .child(Icon::new(IconName::Square).xsmall())
+                            .child(SharedString::from(format!("Stopped at the {}-row limit", fmt::count(n as u64)))),
+                    );
+                }
+            }
+            OutputBody::Affected(n) => {
+                row = row.child(figure(fmt::count(*n), if *n == 1 { "row affected" } else { "rows affected" }));
+                row = row.child(divider()).child(figure(value, unit));
+            }
+            OutputBody::Error => {
+                row = row.child(div().text_color(theme.danger).child("Failed")).child(divider()).child(figure(value, unit));
+            }
+        }
+        Some(row)
+    }
+
+    fn render_results(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let Some(output) = self.outputs.get(self.selected_output) else {
+            return empty_state(
+                h_flex()
+                    .gap_1()
+                    .child("Run the statement at the cursor with")
+                    .child(Shortcut::new(Box::new(RunStatement), Some(QUERY_CONTEXT)))
+                    .child(", or the whole script with")
+                    .child(Shortcut::new(Box::new(RunScript), Some(QUERY_CONTEXT))),
+                cx,
+            )
+            .into_any_element();
+        };
+        match &output.body {
+            OutputBody::Rows(table) => {
+                let at = self.right_click_at.clone();
+                div()
+                    .id("results-grid")
+                    .key_context(RESULTS_CONTEXT)
+                    .on_action(cx.listener(Self::copy_cell))
+                    .on_action(cx.listener(Self::copy_row))
+                    .size_full()
+                    .capture_any_mouse_down(move |e, _, _| at.set(e.position))
+                    .child(
+                        DataTable::new(table)
+                            .small()
+                            .stripe(true)
+                            .bordered(false)
+                            .header_row_height(rems(2.5).to_pixels(theme.font_size))
+                            .accessibility_label("Query results"),
+                    )
+                    .into_any_element()
+            }
+            OutputBody::Affected(n) => empty_state(
+                SharedString::from(format!(
+                    "{} {}. It returned no rows.",
+                    messages::verb(&output.sql),
+                    if *n == 0 { "completed".to_string() } else { format!("affected {} row{}", fmt::count(*n), if *n == 1 { "" } else { "s" }) },
+                )),
+                cx,
+            )
+            .into_any_element(),
+            OutputBody::Error => empty_state("The statement failed. The error is in Messages.", cx).into_any_element(),
+        }
+    }
+
+    fn render_messages(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        if self.messages.is_empty() {
+            return empty_state("Each statement you run reports its outcome here.", cx).into_any_element();
+        }
+        v_flex()
+            .id("messages")
+            .size_full()
+            .overflow_y_scroll()
+            .px_4()
+            .py_3()
+            .gap_3()
+            .text_sm()
+            .children(self.messages.iter().enumerate().map(|(i, m)| {
+                let (icon, color) = match m.tone {
+                    Tone::Success => (IconName::CircleCheck, theme.success),
+                    Tone::Error => (IconName::CircleX, theme.danger),
+                    Tone::Info => (IconName::Info, theme.muted_foreground),
+                };
+                h_flex()
+                    .id(("message", i))
+                    .items_start()
+                    .gap_3()
+                    .child(div().pt_0p5().text_color(color).child(Icon::new(icon).small()))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(div().font_medium().child(SharedString::from(m.title.clone())))
+                            .children(m.body.as_ref().map(|body| {
+                                div()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_xs()
+                                    .text_color(if m.tone == Tone::Error { theme.foreground } else { theme.muted_foreground })
+                                    .child(SharedString::from(body.clone()))
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(SharedString::from(m.at.format("%H:%M:%S").to_string())),
+                    )
+            }))
+            .into_any_element()
+    }
+}
+
+/// "12.4 ms" → ("12.4", "ms").
+fn split_duration(s: &str) -> (String, &'static str) {
+    for unit in ["ms", "min", "s", "h"] {
+        if let Some(v) = s.strip_suffix(unit).map(str::trim_end)
+            && !v.contains(' ')
+        {
+            let unit = match unit {
+                "ms" => "ms",
+                "min" => "min",
+                "s" => "s",
+                _ => "h",
+            };
+            return (v.to_string(), unit);
+        }
+    }
+    (s.to_string(), "")
+}
+
+fn single_line(s: &str, max: usize) -> String {
+    let joined = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if joined.chars().count() > max {
+        let mut t: String = joined.chars().take(max - 1).collect();
+        t.push('…');
+        t
+    } else {
+        joined
+    }
+}
+
+fn output_summary(o: &StatementOutput, cx: &App) -> String {
+    let what = match &o.body {
+        OutputBody::Rows(t) => {
+            let n = t.read(cx).delegate().row_count();
+            format!("{} row{}", fmt::count(n as u64), if n == 1 { "" } else { "s" })
+        }
+        OutputBody::Affected(n) => format!("{} affected", fmt::count(*n)),
+        OutputBody::Error => "failed".into(),
+    };
+    format!("{} · {what}", single_line(&o.sql, 60))
+}
+
+fn empty_state(content: impl IntoElement, cx: &App) -> impl IntoElement {
+    h_flex()
+        .size_full()
+        .justify_center()
+        .px_4()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(content)
+}
+
+impl Focusable for QueryTab {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.editor.focus_handle(cx)
+    }
+}
+
+impl Render for QueryTab {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let rem = window.rem_size();
+        let output = match self.output_kind {
+            OutputKind::Results => self.render_results(cx).into_any_element(),
+            OutputKind::Messages => self.render_messages(cx).into_any_element(),
+            OutputKind::Activity => self.activity.clone().into_any_element(),
+        };
+        let running = self.running.is_some();
+        let lower = v_flex()
+            .size_full()
+            .bg(theme.background)
+            .child(self.render_output_bar(window, cx))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(output)
+                    .when(running, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .child(Progress::new("run-progress").loading(true).xsmall().accessibility_label("Running")),
+                        )
+                    }),
+            );
+
+        v_flex()
+            .key_context(QUERY_CONTEXT)
+            .on_action(cx.listener(Self::on_run_statement))
+            .on_action(cx.listener(Self::on_run_script))
+            .on_action(cx.listener(Self::on_cancel))
+            .size_full()
+            .bg(theme.background)
+            .child(
+                v_resizable("query-split")
+                    .child(
+                        resizable_panel()
+                            .size(rems(15.5).to_pixels(rem))
+                            .size_range(rems(4.).to_pixels(rem)..Pixels::MAX)
+                            .child(Editor::new(&self.editor).bordered(false).h_full()),
+                    )
+                    .child(resizable_panel().size_range(rems(6.).to_pixels(rem)..Pixels::MAX).child(lower)),
+            )
+            .children(self.context_menu.as_ref().map(|m| {
+                deferred(anchored().position(m.position).child(m.menu.clone())).with_priority(1)
+            }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations_split_into_figure_and_unit() {
+        assert_eq!(split_duration("12.4 ms"), ("12.4".to_string(), "ms"));
+        assert_eq!(split_duration("1.82 s"), ("1.82".to_string(), "s"));
+        assert_eq!(split_duration("2 min 05 s"), ("2 min 05 s".to_string(), ""));
+    }
+
+    #[test]
+    fn summaries_fold_whitespace() {
+        assert_eq!(single_line("SELECT *\n  FROM t", 100), "SELECT * FROM t");
+        assert_eq!(single_line("abcdef", 4), "abc…");
+    }
+}

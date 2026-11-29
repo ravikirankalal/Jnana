@@ -293,6 +293,36 @@ pub struct DbObject {
     pub size_bytes: Option<i64>,
 }
 
+/// The objects of one connection as loaded at a point in time, for sharing
+/// between the sidebar, completion and the command palette.
+#[derive(Debug, Clone)]
+pub struct SchemaSnapshot {
+    pub objects: Vec<DbObject>,
+    pub loaded_at: chrono::DateTime<chrono::Local>,
+}
+
+impl SchemaSnapshot {
+    pub fn new(objects: Vec<DbObject>) -> Self {
+        Self { objects, loaded_at: chrono::Local::now() }
+    }
+
+    /// Case-insensitive lookup by schema and name.
+    pub fn find(&self, schema: &str, name: &str) -> Option<&DbObject> {
+        self.objects.iter().find(|o| o.schema.eq_ignore_ascii_case(schema) && o.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Distinct schema names, in object order (objects are sorted by schema).
+    pub fn schemas(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for o in &self.objects {
+            if out.last() != Some(&o.schema.as_str()) {
+                out.push(&o.schema);
+            }
+        }
+        out
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ColumnInfo {
     pub name: String,
@@ -533,6 +563,11 @@ impl Connection {
             Backend::MySql(b) => b.list_objects(&self.tracer).await,
             Backend::Oracle(b) => b.list_objects(&self.tracer).await,
         }
+    }
+
+    /// [`Connection::list_objects`] stamped with the load time.
+    pub async fn load_schema(&self) -> Result<SchemaSnapshot> {
+        self.list_objects().await.map(SchemaSnapshot::new)
     }
 
     pub async fn list_columns(&self, schema: &str, table: &str) -> Result<Vec<ColumnInfo>> {
