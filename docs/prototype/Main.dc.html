@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jnana workspace</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 100%; height: 900px; box-sizing: border-box; display: flex; flex-direction: column; position: relative; overflow: hidden; background: {{t.bg}}; color: {{t.fg}}; font-family: Inter, system-ui, sans-serif; font-size: 13px; line-height: 1.4;">
+
+  <!-- Title bar -->
+  <header style="height: 40px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 12px; background: {{t.chrome}}; border-bottom: 1px solid {{t.border}};">
+    <div style="display: flex; align-items: center; gap: 8px; font-weight: 600; letter-spacing: -0.01em;">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="{{t.primary}}" stroke-width="2" stroke-linecap="round" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"></ellipse><path d="M4.5 5.5v6.5c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8V5.5"></path><path d="M4.5 12v6.5c0 1.6 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8V12"></path></svg>
+      <span>Jnana</span>
+    </div>
+    <button type="button" aria-label="Active connection: shop, PostgreSQL" style="display: flex; align-items: center; gap: 8px; height: 26px; padding: 0 10px; border-radius: 6px; border: 1px solid {{t.border}}; background: {{t.bg}}; color: {{t.fg}}; font: inherit; cursor: default;">
+      <span style="width: 7px; height: 7px; border-radius: 50%; background: {{t.green}};" aria-hidden="true"></span>
+      <span style="font-weight: 500;">shop</span>
+      <span style="font-size: 11px; padding: 0 5px; border-radius: 4px; background: {{t.muted}}; color: {{t.mutedFg}};">PostgreSQL</span>
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="{{t.mutedFg}}" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+    </button>
+    <div style="flex: 1;"></div>
+    <button type="button" onClick="{{openPalette}}" style="display: flex; align-items: center; gap: 10px; height: 26px; width: 300px; padding: 0 8px 0 10px; border-radius: 6px; border: 1px solid {{t.border}}; background: {{t.bg}}; color: {{t.mutedFg}}; font: inherit; cursor: default;">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+      <span style="flex: 1; text-align: left;">Search tables and commands</span>
+      <span style="font-family: 'JetBrains Mono', monospace; font-size: 11px; padding: 1px 5px; border-radius: 4px; border: 1px solid {{t.border}};">{{k.mod}}K</span>
+    </button>
+    <div style="flex: 1;"></div>
+    <button type="button" style="display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 12px; border-radius: 6px; border: none; background: {{t.primary}}; color: {{t.onPrimary}}; font: inherit; font-weight: 500; cursor: default;">
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l12-7.5z"></path></svg>
+      Run
+      <span style="font-family: 'JetBrains Mono', monospace; font-size: 11px; opacity: 0.8;">{{k.mod}}↵</span>
+    </button>
+    <button type="button" disabled="disabled" style="height: 26px; padding: 0 10px; border-radius: 6px; border: 1px solid {{t.border}}; background: transparent; color: {{t.mutedFg}}; font: inherit; opacity: 0.6; cursor: default;">Cancel</button>
+    <button type="button" aria-label="Preferences" onClick="{{openPrefs}}" style="width: 28px; height: 26px; display: flex; align-items: center; justify-content: center; border-radius: 6px; border: none; background: transparent; color: {{t.mutedFg}}; cursor: default;">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"></path></svg>
+    </button>
+  </header>
+
+  <div style="flex: 1; min-height: 0; display: flex; flex-wrap: wrap;">
+
+    <!-- Sidebar -->
+    <aside aria-label="Connections and schema" style="flex: 0 0 264px; box-sizing: border-box; display: flex; flex-direction: column; background: {{t.sidebar}}; border-right: 1px solid {{t.border}}; min-height: 0; height: 100%;">
+      <div style="display: flex; align-items: center; height: 34px; padding: 0 8px 0 14px;">
+        <span style="flex: 1; font-weight: 600; font-size: 12px; color: {{t.mutedFg}};">Connections</span>
+        <button type="button" aria-label="Add connection" onClick="{{openConnect}}" style="width: 24px; height: 22px; display: flex; align-items: center; justify-content: center; border: none; border-radius: 5px; background: transparent; color: {{t.mutedFg}}; cursor: default;">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
+        </button>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 1px; padding: 0 6px;">
+        <sc-for list="{{conns}}" as="c" hint-placeholder-count="3">
+          <div style="display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: 6px; background: {{c.bg}};">
+            <span style="width: 7px; height: 7px; border-radius: 50%; flex: none; box-sizing: border-box; background: {{c.dot}}; border: 1.5px solid {{c.ring}};" aria-hidden="true"></span>
+            <span style="flex: 1; font-weight: {{c.weight}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{c.name}}</span>
+            <span style="font-size: 11px; color: {{t.mutedFg}};">{{c.state}}</span>
+            <span style="font-family: 'JetBrains Mono', monospace; font-size: 10px; padding: 0 4px; border-radius: 3px; border: 1px solid {{t.border}}; color: {{t.mutedFg}};">{{c.engine}}</span>
+          </div>
+        </sc-for>
+      </div>
+      <div style="height: 1px; background: {{t.border}}; margin: 10px 0 8px;"></div>
+      <div style="padding: 0 10px 6px;">
+        <label for="filter" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0);">Filter tables</label>
+        <input id="filter" placeholder="Filter tables" style="width: 100%; box-sizing: border-box; height: 26px; padding: 0 8px; border-radius: 6px; border: 1px solid {{t.border}}; background: {{t.bg}}; color: {{t.fg}}; font: inherit; font-size: 12px; outline: none;">
+      </div>
+      <div style="flex: 1; min-height: 0; overflow: hidden; padding: 0 6px; font-size: 12.5px;">
+        <sc-for list="{{tree}}" as="n" hint-placeholder-count="12">
+          <div style="display: flex; align-items: center; gap: 6px; height: 24px; padding-left: {{n.indent}}; padding-right: 8px; border-radius: 5px; background: {{n.bg}}; color: {{n.color}};">
+            <span style="width: 12px; flex: none; text-align: center; color: {{t.mutedFg}}; font-size: 10px;">{{n.caret}}</span>
+            <span style="flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: {{n.font}};">{{n.label}}</span>
+            <span style="font-size: 11px; color: {{t.mutedFg}}; font-family: {{n.metaFont}}; white-space: nowrap;">{{n.meta}}</span>
+          </div>
+        </sc-for>
+      </div>
+    </aside>
+
+    <!-- Main area -->
+    <main style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; height: 100%;">
+      <!-- Document tabs -->
+      <div role="tablist" aria-label="Query tabs" style="height: 34px; flex: none; display: flex; align-items: stretch; gap: 2px; padding: 0 8px; background: {{t.chrome}}; border-bottom: 1px solid {{t.border}};">
+        <div role="tab" aria-selected="true" style="display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; margin-top: 5px; border-radius: 6px 6px 0 0; background: {{t.bg}}; border: 1px solid {{t.border}}; border-bottom-color: {{t.bg}}; margin-bottom: -1px; font-weight: 500;">
+          Orders by status
+          <button type="button" aria-label="Close tab" style="width: 18px; height: 18px; display: flex; align-items: center; justify-content: center; border: none; border-radius: 4px; background: transparent; color: {{t.mutedFg}}; cursor: default;"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button>
+        </div>
+        <div role="tab" aria-selected="false" style="display: flex; align-items: center; gap: 8px; padding: 0 8px 0 12px; color: {{t.mutedFg}};">
+          public.customers
+          <span style="width: 18px;"></span>
+        </div>
+        <button type="button" aria-label="New query tab" style="align-self: center; width: 24px; height: 22px; display: flex; align-items: center; justify-content: center; border: none; border-radius: 5px; background: transparent; color: {{t.mutedFg}}; cursor: default;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button>
+      </div>
+
+      <!-- Editor -->
+      <div style="height: 250px; flex: none; display: flex; font-family: 'JetBrains Mono', monospace; font-size: 13px; line-height: 21px; padding-top: 10px; box-sizing: border-box; background: {{t.bg}};">
+        <div style="width: 52px; flex: none; text-align: right; padding-right: 14px; box-sizing: border-box; color: {{t.lineNo}}; user-select: none;">
+          <sc-for list="{{lines}}" as="l" hint-placeholder-count="9"><div style="color: {{l.noColor}};">{{l.n}}</div></sc-for>
+        </div>
+        <div style="flex: 1; min-width: 0; white-space: pre;">
+          <sc-for list="{{lines}}" as="l" hint-placeholder-count="9">
+            <div style="background: {{l.bg}}; padding-left: 2px;"><sc-for list="{{l.toks}}" as="tk"><span style="color: {{tk.color}}; font-style: {{tk.style}}; font-weight: {{tk.weight}};">{{tk.text}}</span></sc-for><sc-if value="{{l.caret}}" hint-placeholder-val="{{false}}"><span style="display: inline-block; width: 2px; height: 16px; vertical-align: -3px; background: {{t.primary}};"></span></sc-if></div>
+          </sc-for>
+        </div>
+      </div>
+
+      <!-- Split handle -->
+      <div style="height: 1px; flex: none; background: {{t.border}};"></div>
+
+      <!-- Results header -->
+      <div style="height: 36px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 12px; background: {{t.bg}};">
+        <div role="tablist" aria-label="Output" style="display: flex; padding: 2px; gap: 2px; border-radius: 7px; background: {{t.muted}};">
+          <sc-for list="{{outTabs}}" as="o" hint-placeholder-count="3">
+            <button type="button" role="tab" aria-selected="{{o.selected}}" onClick="{{o.pick}}" style="height: 22px; padding: 0 10px; border: none; border-radius: 5px; background: {{o.bg}}; color: {{o.color}}; font: inherit; font-size: 12px; font-weight: 500; box-shadow: {{o.shadow}}; cursor: default; display: flex; align-items: center; gap: 6px;">{{o.label}}<sc-if value="{{o.hasCount}}" hint-placeholder-val="{{false}}"><span style="font-family: 'JetBrains Mono', monospace; font-size: 10.5px; color: {{t.mutedFg}};">{{o.count}}</span></sc-if></button>
+          </sc-for>
+        </div>
+        <div style="flex: 1;"></div>
+        <sc-if value="{{isResults}}" hint-placeholder-val="{{true}}">
+          <div style="display: flex; align-items: center; gap: 14px; font-size: 12px; color: {{t.mutedFg}};">
+            <span><span style="font-family: 'JetBrains Mono', monospace; color: {{t.fg}};">1,000</span> rows</span>
+            <span style="width: 1px; height: 14px; background: {{t.border}};"></span>
+            <span><span style="font-family: 'JetBrains Mono', monospace; color: {{t.fg}};">12.4</span> ms</span>
+            <span style="width: 1px; height: 14px; background: {{t.border}};"></span>
+            <span style="display: flex; align-items: center; gap: 5px; color: {{t.ochre}};">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5"></rect></svg>
+              Stopped at the 1,000-row limit
+            </span>
+            <button type="button" style="height: 24px; padding: 0 10px; border-radius: 6px; border: 1px solid {{t.border}}; background: transparent; color: {{t.fg}}; font: inherit; font-size: 12px; cursor: default;">Export…</button>
+          </div>
+        </sc-if>
+      </div>
+
+      <!-- Results body -->
+      <div style="flex: 1; min-height: 0; position: relative; border-top: 1px solid {{t.border}}; background: {{t.bg}};">
+        <sc-if value="{{isResults}}" hint-placeholder-val="{{true}}">
+          <div role="table" aria-label="Query results" style="position: absolute; inset: 0; overflow: hidden; font-size: 12.5px;">
+            <div role="row" style="display: grid; grid-template-columns: 56px 90px 120px 120px 130px 230px minmax(320px, 1fr); height: 40px; align-items: center; background: {{t.chrome}}; border-bottom: 1px solid {{t.border}}; position: sticky; top: 0;">
+              <div role="columnheader" style="padding: 0 10px; text-align: right; color: {{t.mutedFg}}; font-size: 11px;">#</div>
+              <sc-for list="{{cols}}" as="col" hint-placeholder-count="6">
+                <div role="columnheader" style="padding: 0 10px; border-left: 1px solid {{t.border}}; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: {{col.align}};">
+                  <span style="font-weight: 600; font-size: 12px; display: flex; align-items: center; gap: 4px;">{{col.name}}<sc-if value="{{col.sorted}}" hint-placeholder-val="{{false}}"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-label="sorted descending" role="img"><path d="M12 5v14M6 13l6 6 6-6"></path></svg></sc-if></span>
+                  <span style="font-family: 'JetBrains Mono', monospace; font-size: 10.5px; color: {{t.mutedFg}};">{{col.type}}</span>
+                </div>
+              </sc-for>
+            </div>
+            <sc-for list="{{rows}}" as="r" hint-placeholder-count="18">
+              <div role="row" style="display: grid; grid-template-columns: 56px 90px 120px 120px 130px 230px minmax(320px, 1fr); height: 28px; align-items: center; background: {{r.bg}}; font-family: 'JetBrains Mono', monospace; font-size: 12px;">
+                <div role="cell" style="padding: 0 10px; text-align: right; color: {{t.lineNo}}; font-size: 11px;">{{r.n}}</div>
+                <div role="cell" style="padding: 0 10px; text-align: right;">{{r.id}}</div>
+                <div role="cell" style="padding: 0 10px; text-align: right;">{{r.cust}}</div>
+                <div role="cell" style="padding: 0 10px; font-family: Inter, sans-serif; font-size: 12.5px;">{{r.status}}</div>
+                <div role="cell" style="padding: 0 10px; text-align: right; color: {{t.ochreText}};">{{r.total}}</div>
+                <div role="cell" style="padding: 0 10px; color: {{t.mutedFg}};">{{r.placed}}</div>
+                <div role="cell" style="padding: 0 10px; height: 100%; display: flex; align-items: center; box-sizing: border-box; outline: {{r.noteOutline}}; outline-offset: -2px; font-style: {{r.noteStyle}}; color: {{r.noteColor}};">{{r.note}}</div>
+              </div>
+            </sc-for>
+          </div>
+        </sc-if>
+
+        <sc-if value="{{isMessages}}" hint-placeholder-val="{{false}}">
+          <div style="padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; font-size: 12.5px; max-width: 880px;">
+            <sc-for list="{{messages}}" as="m" hint-placeholder-count="3">
+              <div style="display: grid; grid-template-columns: 18px 1fr auto; gap: 10px; align-items: start;">
+                <span style="color: {{m.color}}; font-weight: 600;" aria-hidden="true">{{m.icon}}</span>
+                <div style="display: flex; flex-direction: column; gap: 3px;">
+                  <span style="font-weight: 500;">{{m.title}}</span>
+                  <span style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: {{t.mutedFg}}; white-space: pre-wrap;">{{m.body}}</span>
+                </div>
+                <span style="font-family: 'JetBrains Mono', monospace; font-size: 11px; color: {{t.mutedFg}};">{{m.time}}</span>
+              </div>
+            </sc-for>
+          </div>
+        </sc-if>
+
+        <sc-if value="{{isActivity}}" hint-placeholder-val="{{false}}">
+          <div role="table" aria-label="Activity" style="position: absolute; inset: 0; overflow: hidden; font-size: 12.5px;">
+            <div role="row" style="display: grid; grid-template-columns: 96px 72px 90px minmax(300px, 1fr) 90px 170px; height: 30px; align-items: center; background: {{t.chrome}}; border-bottom: 1px solid {{t.border}}; font-size: 12px; font-weight: 600;">
+              <div role="columnheader" style="padding: 0 12px;">Time</div>
+              <div role="columnheader" style="padding: 0 10px;">Origin</div>
+              <div role="columnheader" style="padding: 0 10px;">Connection</div>
+              <div role="columnheader" style="padding: 0 10px;">Statement</div>
+              <div role="columnheader" style="padding: 0 10px; text-align: right;">Duration</div>
+              <div role="columnheader" style="padding: 0 12px;">Result</div>
+            </div>
+            <sc-for list="{{activity}}" as="a" hint-placeholder-count="10">
+              <div role="row" style="display: grid; grid-template-columns: 96px 72px 90px minmax(300px, 1fr) 90px 170px; height: 28px; align-items: center; background: {{a.bg}};">
+                <div role="cell" style="padding: 0 12px; font-family: 'JetBrains Mono', monospace; font-size: 11.5px; color: {{t.mutedFg}};">{{a.time}}</div>
+                <div role="cell" style="padding: 0 10px;"><span style="font-size: 11px; padding: 1px 6px; border-radius: 4px; border: 1px solid {{t.border}}; color: {{a.originColor}}; background: {{a.originBg}};">{{a.origin}}</span></div>
+                <div role="cell" style="padding: 0 10px; color: {{t.mutedFg}};">shop</div>
+                <div role="cell" style="padding: 0 10px; font-family: 'JetBrains Mono', monospace; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{a.sql}}</div>
+                <div role="cell" style="padding: 0 10px; text-align: right; font-family: 'JetBrains Mono', monospace; font-size: 12px;">{{a.ms}}</div>
+                <div role="cell" style="padding: 0 12px; color: {{a.resColor}}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{a.res}}</div>
+              </div>
+            </sc-for>
+          </div>
+        </sc-if>
+      </div>
+    </main>
+  </div>
+
+  <!-- Status bar -->
+  <footer style="height: 26px; flex: none; display: flex; align-items: center; padding: 0 4px; font-size: 11.5px; color: {{t.mutedFg}}; background: {{t.chrome}}; border-top: 1px solid {{t.border}};">
+    <sc-for list="{{status}}" as="s" hint-placeholder-count="5">
+      <span style="display: flex; align-items: center; gap: 6px; padding: 0 10px; height: 14px; border-right: 1px solid {{t.border}}; color: {{s.color}};">{{s.label}}</span>
+    </sc-for>
+    <span style="flex: 1;"></span>
+    <span style="padding: 0 10px; font-family: 'JetBrains Mono', monospace;">Ln 4, Col 18</span>
+    <span style="padding: 0 10px; border-left: 1px solid {{t.border}};">Limit 1,000 rows</span>
+  </footer>
+
+  <!-- Overlay: command palette -->
+  <sc-if value="{{showPalette}}" hint-placeholder-val="{{false}}">
+    <div style="position: absolute; inset: 0; background: {{t.scrim}}; display: flex; justify-content: center; align-items: flex-start; padding-top: 88px;">
+      <div role="dialog" aria-label="Command palette" style="width: 620px; max-width: calc(100% - 32px); border-radius: 10px; border: 1px solid {{t.border}}; background: {{t.popover}}; box-shadow: 0 18px 50px rgba(0,0,0,0.35); overflow: hidden;">
+        <div style="display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 14px; border-bottom: 1px solid {{t.border}};">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="{{t.mutedFg}}" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+          <label for="pal" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0);">Search tables and commands</label>
+          <input id="pal" value="{{query}}" onChange="{{setQuery}}" placeholder="Search tables and commands" style="flex: 1; height: 30px; border: none; background: transparent; color: {{t.fg}}; font: inherit; font-size: 14px; outline: none;">
+          <span style="font-family: 'JetBrains Mono', monospace; font-size: 11px; padding: 1px 5px; border-radius: 4px; border: 1px solid {{t.border}}; color: {{t.mutedFg}};">esc</span>
+        </div>
+        <div style="padding: 6px; max-height: 420px; overflow: hidden;">
+          <sc-for list="{{palGroups}}" as="g" hint-placeholder-count="2">
+            <div style="padding: 8px 10px 4px; font-size: 11.5px; font-weight: 600; color: {{t.mutedFg}};">{{g.title}}</div>
+            <sc-for list="{{g.items}}" as="it" hint-placeholder-count="4">
+              <div style="display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: 6px; background: {{it.bg}};">
+                <span style="width: 16px; text-align: center; color: {{t.mutedFg}}; font-family: 'JetBrains Mono', monospace; font-size: 12px;" aria-hidden="true">{{it.icon}}</span>
+                <span style="flex: 1;">{{it.label}}</span>
+                <span style="font-size: 11.5px; color: {{t.mutedFg}}; font-family: {{it.metaFont}};">{{it.meta}}</span>
+              </div>
+            </sc-for>
+          </sc-for>
+          <sc-if value="{{palEmpty}}" hint-placeholder-val="{{false}}">
+            <div style="padding: 28px 12px; text-align: center; color: {{t.mutedFg}};">No tables or commands match “{{query}}”.</div>
+          </sc-if>
+        </div>
+        <div style="display: flex; gap: 16px; padding: 8px 14px; border-top: 1px solid {{t.border}}; font-size: 11.5px; color: {{t.mutedFg}};">
+          <span>↑↓ to move</span><span>↵ to open</span><span>{{k.mod}}↵ to open and run</span>
+          <span style="flex: 1;"></span>
+          <button type="button" onClick="{{close}}" style="border: none; background: transparent; color: {{t.mutedFg}}; font: inherit; cursor: default;">Close</button>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- Overlay: new connection -->
+  <sc-if value="{{showConnect}}" hint-placeholder-val="{{false}}">
+    <div style="position: absolute; inset: 0; background: {{t.scrim}}; display: flex; justify-content: center; align-items: center;">
+      <div role="dialog" aria-label="New connection" style="width: 520px; max-width: calc(100% - 32px); border-radius: 12px; border: 1px solid {{t.border}}; background: {{t.popover}}; box-shadow: 0 24px 60px rgba(0,0,0,0.4); display: flex; flex-direction: column;">
+        <div style="padding: 18px 20px 6px; display: flex; flex-direction: column; gap: 4px;">
+          <span style="font-size: 15px; font-weight: 600;">New connection</span>
+          <span style="color: {{t.mutedFg}}; font-size: 12.5px;">Jnana talks to the server directly. No client libraries needed, Oracle included.</span>
+        </div>
+        <div style="padding: 12px 20px; display: flex; flex-direction: column; gap: 14px;">
+          <div style="display: flex; flex-direction: column; gap: 6px;">
+            <span style="font-size: 12px; font-weight: 500;">Engine</span>
+            <div role="radiogroup" aria-label="Engine" style="display: flex; padding: 2px; gap: 2px; border-radius: 7px; background: {{t.muted}};">
+              <sc-for list="{{engines}}" as="e" hint-placeholder-count="3">
+                <button type="button" role="radio" aria-checked="{{e.selected}}" onClick="{{e.pick}}" style="flex: 1; height: 26px; border: none; border-radius: 5px; background: {{e.bg}}; color: {{e.color}}; box-shadow: {{e.shadow}}; font: inherit; font-weight: 500; cursor: default;">{{e.label}}</button>
+              </sc-for>
+            </div>
+          </div>
+          <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px;">
+            <div style="grid-column: span 4; display: flex; flex-direction: column; gap: 6px;">
+              <label for="cn-name" style="font-size: 12px; font-weight: 500;">Name</label>
+              <input id="cn-name" value="shop" style="height: 30px; padding: 0 10px; border-radius: 6px; border: 1px solid {{t.border}}; background: {{t.bg}}; color: {{t.fg}}; font: inherit; outline: none;">
+            </div>
+            <div style="grid-column: span 3; display: flex; flex-direction: column; gap: 6px;">
+              <label for="cn-host" style="font-size: 12px; font-weight: 500;">Host</label>
+              <input id="cn-host" value="localhost" style="height: 30px; padding: 0 10px; border-radius: 6px; border: 2px solid {{t.primary}}; background: {{t.bg}}; color: {{t.fg}}; font: inherit; outline: none;">
+            </div>
+            <div style="display: flex; flex-direction: column; gap: 6px;">
+              <label for="cn-port" style="font-size: 12px; font-weight: 500;">Port</label>
+              <input id="cn-port" value="{{enginePort}}" style="height: 30px; padding: 0 10px; border-radius: 6px; border: 1px solid {{t.border}}; background: {{t.bg}}; color: {{t.fg}}; font-family: 'JetBrains Mono', monospace; font-size: 12.5px; outline: none;">
+            </div>
+            <div style="grid-column: span 4; display: flex; flex-direction: column; gap: 6px;">
+              <label for="cn-db" style="font-size: 12px; font-weight: 500;">{{dbLabel}}</label>
+              <input id="cn-db" value="{{dbValue}}" style="height: 30px; padding: 0 10px; border-radius: 6px; border: 1px solid {{t.border}}; background: {{t.bg}}; color: {{t.fg}}; font: inherit; outline: none;">
+            </div>
+            <div style="grid-column: span 2; display: flex; flex-direction: column; gap: 6px;">
+              <label for="cn-user" style="font-size: 12px; font-weight: 500;">User</label>
+              <input id="cn-user" value="{{engineUser}}" style="height: 30px; padding: 0 10px; border-radius: 6px; border: 1px solid {{t.border}}; background: {{t.bg}}; color: {{t.fg}}; font: inherit; outline: none;">
+            </div>
+            <div style="grid-column: span 2; display: flex; flex-direction: column; gap: 6px;">
+              <label for="cn-pass" style="font-size: 12px; font-weight: 500;">Password</label>
+              <input id="cn-pass" type="password" value="secretpass" style="height: 30px; padding: 0 10px; border-radius: 6px; border: 1px solid {{t.border}}; background: {{t.bg}}; color: {{t.fg}}; font: inherit; outline: none;">
+            </div>
+          </div>
+          <label style="display: flex; align-items: center; gap: 10px; font-size: 12.5px;">
+            <input type="checkbox" style="width: 15px; height: 15px; margin: 0; accent-color: {{t.primary}};">
+            Require TLS
+          </label>
+          <div style="display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-radius: 7px; background: {{t.muted}}; font-size: 12.5px;">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="{{t.green}}" stroke-width="2.4" aria-hidden="true"><path d="m5 12 5 5 9-10"></path></svg>
+            <span>Connected in <span style="font-family: 'JetBrains Mono', monospace;">38 ms</span> to {{engineVersion}}</span>
+          </div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px; padding: 12px 20px 16px;">
+          <button type="button" style="height: 30px; padding: 0 12px; border-radius: 6px; border: 1px solid {{t.border}}; background: transparent; color: {{t.fg}}; font: inherit; cursor: default;">Test connection</button>
+          <span style="flex: 1;"></span>
+          <button type="button" onClick="{{close}}" style="height: 30px; padding: 0 12px; border-radius: 6px; border: 1px solid {{t.border}}; background: transparent; color: {{t.fg}}; font: inherit; cursor: default;">Cancel</button>
+          <button type="button" onClick="{{close}}" style="height: 30px; padding: 0 14px; border-radius: 6px; border: none; background: {{t.primary}}; color: {{t.onPrimary}}; font: inherit; font-weight: 500; cursor: default;">Save and connect</button>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- Overlay: preferences -->
+  <sc-if value="{{showPrefs}}" hint-placeholder-val="{{false}}">
+    <div style="position: absolute; inset: 0; background: {{t.scrim}}; display: flex; justify-content: center; align-items: center;">
+      <div role="dialog" aria-label="Preferences" style="width: 760px; height: 540px; max-width: calc(100% - 32px); border-radius: 12px; border: 1px solid {{t.border}}; background: {{t.popover}}; box-shadow: 0 24px 60px rgba(0,0,0,0.4); display: flex; overflow: hidden;">
+        <nav aria-label="Preference sections" style="width: 190px; flex: none; padding: 14px 8px; background: {{t.sidebar}}; border-right: 1px solid {{t.border}}; display: flex; flex-direction: column; gap: 2px;">
+          <span style="padding: 4px 10px 10px; font-size: 15px; font-weight: 600;">Preferences</span>
+          <sc-for list="{{prefNav}}" as="p" hint-placeholder-count="5">
+            <button type="button" onClick="{{p.pick}}" style="height: 28px; padding: 0 10px; text-align: left; border: none; border-radius: 6px; background: {{p.bg}}; color: {{t.fg}}; font: inherit; font-weight: {{p.weight}}; cursor: default;">{{p.label}}</button>
+          </sc-for>
+        </nav>
+        <div style="flex: 1; min-width: 0; padding: 18px 22px; display: flex; flex-direction: column; gap: 12px; overflow: hidden;">
+          <sc-if value="{{prefIsKeys}}" hint-placeholder-val="{{true}}">
+            <span style="font-size: 14px; font-weight: 600;">Keyboard shortcuts</span>
+            <div style="display: flex; flex-direction: column;">
+              <sc-for list="{{shortcuts}}" as="s" hint-placeholder-count="12">
+                <div style="display: flex; align-items: center; height: 30px; border-bottom: 1px solid {{t.border}};">
+                  <span style="flex: 1;">{{s.label}}</span>
+                  <span style="display: flex; gap: 4px;"><sc-for list="{{s.keys}}" as="key"><span style="min-width: 14px; text-align: center; font-family: 'JetBrains Mono', monospace; font-size: 11px; padding: 1px 6px; border-radius: 4px; border: 1px solid {{t.border}}; background: {{t.bg}};">{{key}}</span></sc-for></span>
+                </div>
+              </sc-for>
+            </div>
+          </sc-if>
+          <sc-if value="{{prefIsGeneral}}" hint-placeholder-val="{{false}}">
+            <span style="font-size: 14px; font-weight: 600;">General</span>
+            <div style="display: flex; flex-direction: column; gap: 16px;">
+              <div style="display: flex; flex-direction: column; gap: 6px;">
+                <label for="pf-limit" style="font-size: 12px; font-weight: 500;">Row limit</label>
+                <input id="pf-limit" value="10,000" style="width: 140px; height: 30px; padding: 0 10px; border-radius: 6px; border: 1px solid {{t.border}}; background: {{t.bg}}; color: {{t.fg}}; font-family: 'JetBrains Mono', monospace; font-size: 12.5px; outline: none;">
+                <span style="font-size: 12px; color: {{t.mutedFg}};">Jnana stops fetching here and asks the server to cancel the rest, so a big SELECT never floods memory.</span>
+              </div>
+              <div style="display: flex; flex-direction: column; gap: 6px;">
+                <span style="font-size: 12px; font-weight: 500;">Appearance</span>
+                <div role="radiogroup" aria-label="Appearance" style="display: flex; width: 280px; padding: 2px; gap: 2px; border-radius: 7px; background: {{t.muted}};">
+                  <button type="button" role="radio" aria-checked="true" style="flex: 1; height: 26px; border: none; border-radius: 5px; background: {{t.bg}}; color: {{t.fg}}; font: inherit; font-weight: 500;">System</button>
+                  <button type="button" role="radio" aria-checked="false" style="flex: 1; height: 26px; border: none; border-radius: 5px; background: transparent; color: {{t.mutedFg}}; font: inherit;">Light</button>
+                  <button type="button" role="radio" aria-checked="false" style="flex: 1; height: 26px; border: none; border-radius: 5px; background: transparent; color: {{t.mutedFg}}; font: inherit;">Dark</button>
+                </div>
+              </div>
+              <label style="display: flex; align-items: center; gap: 10px; font-size: 12.5px;"><input type="checkbox" checked="checked" style="width: 15px; height: 15px; margin: 0; accent-color: {{t.primary}};">Show statements Jnana runs for itself in Activity</label>
+              <label style="display: flex; align-items: center; gap: 10px; font-size: 12.5px;"><input type="checkbox" checked="checked" style="width: 15px; height: 15px; margin: 0; accent-color: {{t.primary}};">Ask before running UPDATE or DELETE without WHERE</label>
+            </div>
+          </sc-if>
+          <span style="flex: 1;"></span>
+          <div style="display: flex; justify-content: flex-end;"><button type="button" onClick="{{close}}" style="height: 30px; padding: 0 14px; border-radius: 6px; border: 1px solid {{t.border}}; background: transparent; color: {{t.fg}}; font: inherit; cursor: default;">Done</button></div>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"platform":{"editor":"enum","options":["macOS","Linux / Windows"],"default":"macOS"},"overlay":{"editor":"enum","options":["none","palette","connect","prefs"],"default":"none"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { out: 'results', overlay: null, query: 'ord', engine: 'Postgres', pref: 'keys' };
+  }
+  renderVals() {
+    const dark = (this.props.theme ?? 'dark') !== 'light';
+    const t = dark ? {
+      bg: '#17191E', chrome: '#1B1E24', sidebar: '#1B1E24', muted: '#262A32', border: '#2C3039',
+      fg: '#E4E2DC', mutedFg: '#9AA0AB', lineNo: '#5C6370', primary: '#7D9BF0', onPrimary: '#10131A',
+      selBg: 'rgba(125,155,240,0.16)', activeLine: '#1E2128', stripe: '#1A1D22',
+      green: '#6CC3A9', ochre: '#E0AE5C', ochreText: '#E0AE5C', red: '#F07C72', popover: '#1E2128', scrim: 'rgba(8,9,12,0.55)',
+      kw: '#8EA8F5', str: '#6CC3A9', num: '#E0AE5C', com: '#6B7280', fn: '#E4E2DC', op: '#9AA0AB'
+    } : {
+      bg: '#F7F7F4', chrome: '#EFEFEA', sidebar: '#EFEFEA', muted: '#E5E5DF', border: '#DADAD2',
+      fg: '#1E222B', mutedFg: '#5B616C', lineNo: '#9A9EA6', primary: '#2D56C8', onPrimary: '#FFFFFF',
+      selBg: 'rgba(45,86,200,0.12)', activeLine: '#EFEFE9', stripe: '#F1F1EC',
+      green: '#2E8070', ochre: '#8F5A0D', ochreText: '#8F5A0D', red: '#B3362F', popover: '#FBFBF9', scrim: 'rgba(30,34,43,0.28)',
+      kw: '#2D56C8', str: '#2E7A6B', num: '#8F5A0D', com: '#80858E', fn: '#1E222B', op: '#5B616C'
+    };
+    const mac = (this.props.platform ?? 'macOS') === 'macOS';
+    const k = { mod: mac ? '⌘' : 'Ctrl+', shift: mac ? '⇧' : 'Shift+' };
+    const overlay = this.state.overlay ?? (this.props.overlay ?? 'none');
+    const set = (o) => () => this.setState({ overlay: o });
+
+    // Sidebar
+    const conns = [
+      { name: 'shop', engine: 'PG', state: 'connected', live: true, active: true },
+      { name: 'legacy-crm', engine: 'MY', state: '', live: false },
+      { name: 'hr', engine: 'OR', state: '', live: false }
+    ].map((c) => ({ ...c, bg: c.active ? t.selBg : 'transparent', weight: c.active ? 600 : 400, dot: c.live ? t.green : 'transparent', ring: c.live ? t.green : t.mutedFg }));
+    const mono = "'JetBrains Mono', monospace";
+    const sans = 'Inter, sans-serif';
+    const tree = [
+      { d: 0, caret: '▾', label: 'public', meta: '6 objects' },
+      { d: 1, caret: '▸', label: 'customers', meta: '≈ 50k' },
+      { d: 1, caret: '▸', label: 'order_items', meta: '0' },
+      { d: 1, caret: '▾', label: 'orders', meta: '≈ 200k', sel: true },
+      { d: 2, caret: '', label: 'id', meta: 'int8 · PK', col: true },
+      { d: 2, caret: '', label: 'customer_id', meta: 'int8', col: true },
+      { d: 2, caret: '', label: 'status', meta: 'text', col: true },
+      { d: 2, caret: '', label: 'total', meta: 'numeric(12,2)', col: true },
+      { d: 2, caret: '', label: 'placed_at', meta: 'timestamptz', col: true },
+      { d: 2, caret: '', label: 'ref', meta: 'uuid', col: true },
+      { d: 1, caret: '▸', label: 'products', meta: '≈ 2k' },
+      { d: 1, caret: '▸', label: 'revenue_by_country', meta: 'view' },
+      { d: 0, caret: '▸', label: 'audit', meta: '3 objects' }
+    ].map((n) => ({ ...n, indent: (8 + n.d * 14) + 'px', bg: n.sel ? t.selBg : 'transparent', color: n.col ? t.mutedFg : t.fg, font: n.col ? mono : sans, metaFont: n.col ? mono : sans }));
+
+    // Editor with lightweight SQL highlighting
+    const src = [
+      '-- Paid and shipped orders, newest first',
+      'SELECT o.id, o.customer_id, o.status, o.total,',
+      '       o.placed_at, c.metadata ->> \'tier\' AS note',
+      'FROM orders o',
+      'LEFT JOIN customers c ON c.id = o.customer_id',
+      'WHERE o.status IN (\'paid\', \'shipped\')',
+      '  AND o.total > 250.00',
+      'ORDER BY o.placed_at DESC',
+      'LIMIT 1000;'
+    ];
+    const KW = /^(SELECT|FROM|WHERE|AND|OR|IN|AS|ON|LEFT|JOIN|ORDER|BY|DESC|LIMIT)$/i;
+    const tok = (line) => {
+      if (line.trim().startsWith('--')) return [{ text: line, color: t.com, style: 'italic', weight: 400 }];
+      const parts = line.match(/('[^']*'|\d+(?:\.\d+)?|[A-Za-z_][A-Za-z0-9_]*|\s+|->>|[^\sA-Za-z0-9_'])/g) || [];
+      return parts.map((p) => {
+        if (p.startsWith("'")) return { text: p, color: t.str, style: 'normal', weight: 400 };
+        if (/^\d/.test(p)) return { text: p, color: t.num, style: 'normal', weight: 400 };
+        if (KW.test(p)) return { text: p, color: t.kw, style: 'normal', weight: 500 };
+        if (/^[^\sA-Za-z0-9_]+$/.test(p)) return { text: p, color: t.op, style: 'normal', weight: 400 };
+        return { text: p, color: t.fg, style: 'normal', weight: 400 };
+      });
+    };
+    const lines = src.map((s, i) => ({ n: i + 1, toks: tok(s), bg: i === 3 ? t.activeLine : 'transparent', noColor: i === 3 ? t.fg : t.lineNo, caret: i === 3 }));
+
+    // Output tabs
+    const out = this.state.out;
+    const outTabs = [
+      { id: 'results', label: 'Results', count: '' },
+      { id: 'messages', label: 'Messages', count: '1' },
+      { id: 'activity', label: 'Activity', count: '14' }
+    ].map((o) => ({ ...o, hasCount: o.count !== '', selected: out === o.id ? 'true' : 'false', bg: out === o.id ? t.bg : 'transparent', color: out === o.id ? t.fg : t.mutedFg, shadow: out === o.id ? '0 1px 2px rgba(0,0,0,0.18)' : 'none', pick: () => this.setState({ out: o.id }) }));
+
+    const cols = [
+      { name: 'id', type: 'int8', align: 'flex-end' },
+      { name: 'customer_id', type: 'int8', align: 'flex-end' },
+      { name: 'status', type: 'text', align: 'flex-start' },
+      { name: 'total', type: 'numeric', align: 'flex-end' },
+      { name: 'placed_at', type: 'timestamptz', align: 'flex-start', sorted: true },
+      { name: 'note', type: 'text', align: 'flex-start' }
+    ];
+    const statuses = ['paid', 'shipped'];
+    const rows = Array.from({ length: 20 }, (_, i) => {
+      const id = 199994 - i * 3;
+      const tier = i % 3 === 0 ? 'gold' : (i % 5 === 1 ? '' : null);
+      const sec = 6 + i * 3;
+      const ts = '2026-11-29 19:' + String(58 - Math.floor(sec / 60)).padStart(2, '0') + ':' + String(59 - (sec % 60)).padStart(2, '0') + '.41+00';
+      const isNull = tier === null;
+      const isEmpty = tier === '';
+      return {
+        n: i + 1, id: id.toLocaleString('en-US').replace(/,/g, ''), cust: String(1 + (id * 7919) % 50000),
+        status: statuses[i % 2], total: (250 + ((id * 37) % 1750) + (i * 0.37) % 1).toFixed(2), placed: ts,
+        note: isNull ? 'NULL' : (isEmpty ? '' : tier),
+        noteStyle: isNull ? 'italic' : 'normal', noteColor: isNull ? t.lineNo : t.fg,
+        noteOutline: i === 2 ? '2px solid ' + t.primary : 'none',
+        bg: i === 2 ? t.selBg : (i % 2 ? t.stripe : 'transparent')
+      };
+    });
+
+    const messages = [
+      { icon: '✓', color: t.green, title: 'SELECT returned 1,000 rows in 12.4 ms', body: 'Fetch stopped at the 1,000-row limit.\nSent SELECT pg_cancel_backend(48213) so the server stops streaming the rest.', time: '19:59:07' },
+      { icon: 'i', color: t.primary, title: 'Session', body: 'PostgreSQL 16.4 · backend pid 48213 · auto-commit on', time: '19:58:41' }
+    ];
+    const acts = [
+      ['19:59:07', 'Jnana', 'SELECT pg_cancel_backend(48213)', '0.9 ms', 'cancel requested', false],
+      ['19:59:07', 'You', "SELECT o.id, o.customer_id, o.status, o.total, o.placed_at, c.metadata ->> 'tier' AS note FROM orders o …", '12.4 ms', '1,000 rows (limit reached)', false],
+      ['19:58:52', 'Jnana', "SELECT a.attname, format_type(a.atttypid, a.atttypmod), … WHERE n.nspname = 'public' AND c.relname = 'orders'", '3.1 ms', '6 rows', false],
+      ['19:58:50', 'You', 'SELECT count(*) FROM orderz', '1.2 ms', 'ERROR 42P01: relation "orderz" does not exist', true],
+      ['19:58:44', 'Jnana', 'SELECT n.nspname, c.relname, c.relkind::text, c.reltuples::bigint::text, … FROM pg_class c …', '8.7 ms', '9 rows', false],
+      ['19:58:41', 'Jnana', 'SELECT version(), current_database(), current_user, pg_backend_pid()::text', '1.4 ms', '1 row', false],
+      ['19:58:41', 'Jnana', '-- connect PostgreSQL localhost:5432/shop', '21.6 ms', 'connected · PostgreSQL 16.4', false]
+    ];
+    const activity = acts.map((a, i) => ({ time: a[0], origin: a[1], sql: a[2], ms: a[3], res: a[4], resColor: a[5] ? t.red : t.mutedFg, originColor: a[1] === 'You' ? t.fg : t.mutedFg, originBg: a[1] === 'You' ? t.muted : 'transparent', bg: i % 2 ? t.stripe : 'transparent' }));
+
+    const status = [
+      { label: 'PostgreSQL 16.4', color: t.fg },
+      { label: 'shop', color: t.mutedFg },
+      { label: 'postgres', color: t.mutedFg },
+      { label: 'pid 48213', color: t.mutedFg },
+      { label: 'Auto-commit', color: t.mutedFg }
+    ];
+
+    // Palette
+    const q = (this.state.query || '').toLowerCase();
+    const cmds = [
+      { icon: '▶', label: 'Run statement', meta: k.mod + '↵' },
+      { icon: '▶', label: 'Run script', meta: k.mod + k.shift + '↵' },
+      { icon: '+', label: 'New query tab', meta: k.mod + 'T' },
+      { icon: '+', label: 'New connection…', meta: k.mod + 'N' },
+      { icon: '⚙', label: 'Preferences…', meta: k.mod + ';' },
+      { icon: '▤', label: 'Toggle sidebar', meta: k.mod + 'B' },
+      { icon: '≡', label: 'Toggle activity', meta: k.mod + 'J' }
+    ];
+    const tables = [
+      { icon: '▦', label: 'public.orders', meta: '≈ 200k rows' },
+      { icon: '▦', label: 'public.order_items', meta: '0 rows' },
+      { icon: '▦', label: 'public.customers', meta: '≈ 50k rows' },
+      { icon: '◫', label: 'public.revenue_by_country', meta: 'view' },
+      { icon: '▦', label: 'public.products', meta: '≈ 2k rows' }
+    ];
+    const match = (x) => x.label.toLowerCase().includes(q);
+    let first = true;
+    const deco = (list, font) => list.filter(match).map((x) => { const sel = first; first = false; return { ...x, bg: sel ? t.selBg : 'transparent', metaFont: font }; });
+    const tablesM = deco(tables, sans);
+    const cmdsM = deco(cmds, mono);
+    const palGroups = [];
+    if (tablesM.length) palGroups.push({ title: 'Tables', items: tablesM });
+    if (cmdsM.length) palGroups.push({ title: 'Commands', items: cmdsM });
+
+    // Connect dialog
+    const eng = this.state.engine;
+    const engDefs = { Postgres: { label: 'PostgreSQL', port: '5432', db: 'shop', dbl: 'Database', user: 'postgres', ver: 'PostgreSQL 16.4' }, MySQL: { label: 'MySQL', port: '3306', db: 'shop', dbl: 'Database', user: 'root', ver: 'MariaDB 10.11.8' }, Oracle: { label: 'Oracle', port: '1521', db: 'FREEPDB1', dbl: 'Service name', user: 'system', ver: 'Oracle Database 23ai Free' } };
+    const engines = Object.keys(engDefs).map((key) => ({ label: engDefs[key].label, selected: eng === key ? 'true' : 'false', bg: eng === key ? t.bg : 'transparent', color: eng === key ? t.fg : t.mutedFg, shadow: eng === key ? '0 1px 2px rgba(0,0,0,0.18)' : 'none', pick: () => this.setState({ engine: key }) }));
+    const ed = engDefs[eng];
+
+    // Preferences
+    const pref = this.state.pref;
+    const prefNav = [['general', 'General'], ['editor', 'Editor'], ['results', 'Results'], ['keys', 'Keyboard shortcuts'], ['about', 'About']].map(([id, label]) => ({ label, bg: pref === id ? t.selBg : 'transparent', weight: pref === id ? 600 : 400, pick: () => this.setState({ pref: id }) }));
+    const sc = (label, keys) => ({ label, keys });
+    const m = mac ? '⌘' : 'Ctrl';
+    const sh = mac ? '⇧' : 'Shift';
+    const shortcuts = [
+      sc('Command palette', [m, 'K']), sc('Preferences', [m, ';']), sc('Preferences (alternative)', [m, ',']),
+      sc('Run statement at cursor', [m, '↵']), sc('Run script', [m, sh, '↵']), sc('Cancel running statement', ['Esc']),
+      sc('New query tab', [m, 'T']), sc('Close tab', [m, 'W']), sc('New connection', [m, 'N']),
+      sc('Toggle sidebar', [m, 'B']), sc('Toggle activity', [m, 'J']), sc('Find in editor', [m, 'F'])
+    ];
+
+    return {
+      t, k, conns, tree, lines, outTabs, cols, rows, messages, activity, status,
+      isResults: out === 'results', isMessages: out === 'messages', isActivity: out === 'activity',
+      showPalette: overlay === 'palette', showConnect: overlay === 'connect', showPrefs: overlay === 'prefs',
+      openPalette: set('palette'), openConnect: set('connect'), openPrefs: set('prefs'), close: set('none'),
+      query: this.state.query, setQuery: (e) => this.setState({ query: e.target.value }), palGroups, palEmpty: palGroups.length === 0,
+      engines, enginePort: ed.port, dbLabel: ed.dbl, dbValue: ed.db, engineUser: ed.user, engineVersion: ed.ver,
+      prefNav, shortcuts, prefIsKeys: pref === 'keys', prefIsGeneral: pref !== 'keys'
+    };
+  }
+}
+</script>
+</body>
+</html>
