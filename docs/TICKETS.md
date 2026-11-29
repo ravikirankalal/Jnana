@@ -67,7 +67,7 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 | D11 | db | `Connection::explain(sql, analyze) -> Plan` per engine, with analyze safety | done (live green) |
 | D15 | db | `reconnect()` + `SessionLost` error kind, no auto-retry | done (live green) |
 | Q12 | query | SessionLost → "Reconnect" / "Reconnect and run again" | done (verified in app) |
-| S13 | shell | Status bar from `server_info()`; "Connection lost" status + `Connections::reconnect` | queued (after S12) |
+| S13 | shell | Status bar from `server_info()`; "Connection lost" + `Connections::reconnect` | done (verified in app) |
 | S9 | shell | History wired + ⌘Y History dialog | done (verified in app) |
 | S11 | shell | Wrap test result; D13 parser swap; Preferences → About | done (verified in app) |
 | S12 | shell | Explain / Explain analyze… controls + actions | done (verified in app) |
@@ -80,7 +80,7 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 | E11 | explorer | Stale-mark inactive connections; D14 matching; palette "Query history…" | done |
 | E12 | explorer | Verify palette history, DDL refresh, Oracle view + estimates in app | done (verified in app) |
 | E13 | explorer | Tooltips; palette Explain via dispatch_to_tab | done (verified in app) |
-| E14 | explorer | "Connection lost" + Reconnect on explorer rows (after S13) | queued |
+| E14 | explorer | "Connection lost" + Reconnect on explorer rows | in progress |
 | D14 | db | `ActivityEntry.connection_id` + `seq`, `ActivityLog::since(seq)` | done |
 | D13 | db | `ConnectionProfile::from_url / from_url_for / to_url` | done |
 | S10 | shell | Host / URL toggle in connection dialog — user request | done (verified in app; parser swap to D13 pending) |
@@ -91,3 +91,6 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 
 ### R1 status (2)
 - Run 4: macOS arm64 build + bundle succeeded (8 min, Rust 1.98.1). Publishing failed: HTTP 403 "Resource not accessible by integration" — the repository limits GITHUB_TOKEN to read-only. Needs the owner to allow read and write workflow permissions, then re-run the failed release job.
+
+### R1 status (3)
+- The owner published pre-release `0.1.0-alpha.1` targeting the branch head → tag at `d64125b` (newer code, user's choice). Workflow now attaches builds to an existing tag (tag creation by the token is refused). Run 8 builds `d64125b` and attaches to `0.1.0-alpha.1`.
