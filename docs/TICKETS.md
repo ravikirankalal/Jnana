@@ -9,10 +9,10 @@ Ticket rules: one deliverable, ~5–10 minutes, one build request
 | # | Owner | Ticket | Status |
 |---|---|---|---|
 | S1 | shell | Host real `QueryTab`, `ActivityView`, `Explorer` in the shell (replace stubs); re-export `jnana_db::SchemaSnapshot` | done (re-export in progress) |
-| S2 | shell | Full binary + first run against Postgres under Xvfb, 1 screenshot | next (binary queued) |
+| S2 | shell | Full binary + first run against Postgres under Xvfb, 1 screenshot | blocked: startup panic (secondary- in KeyBinding::new, explorer fixing) |
 | S3 | explorer | ⌘K palette lists tables from `Connections::schema` + commands (`crates/app/src/palette.rs` moved to explorer-owner) | done (compiled) |
-| S4 | shell | Preferences (⌘; ⌘,) persists via `jnana_db::Store` | queued |
-| S5 | shell | Status bar: version, db, user, pid, transaction state, Ln/Col | queued |
+| S4 | shell | Preferences (⌘; ⌘,) persists via `jnana_db::Store` | in progress |
+| S5 | shell | Status bar: version, db, user, pid, transaction state, Ln/Col | done (compiled) |
 | D1 | db | `SchemaSnapshot` type | done |
 | D2 | db | Oracle break-marker cancel (live test green) | in progress |
 | D3 | db | `run_streaming` with `StreamEvent` chunks | queued |

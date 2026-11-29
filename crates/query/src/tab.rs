@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Editor, EditorState, InputEvent};
+use gpui_kit::base::SelectableText;
+use gpui_kit::component::clipboard::Clipboard;
+use gpui_kit::component::input::{Editor, EditorState, InputEvent, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::progress::Progress;
@@ -32,6 +34,7 @@ use jnana_ui::actions::{CancelRun, CopyCell, CopyRow, QUERY_CONTEXT, RESULTS_CON
 use uuid::Uuid;
 
 use crate::grid::ResultsGrid;
+use crate::complete::SqlCompletions;
 use crate::export::ExportFormat;
 use crate::logic::{derive_title, first_table_name};
 use crate::messages::{self, Message, Tone};
@@ -112,6 +115,8 @@ pub struct QueryTab {
     right_click_at: Rc<Cell<Point<Pixels>>>,
     table_subscription: Option<Subscription>,
     exporting: bool,
+    /// Marks the statement (or selection) last sent to the server.
+    ran_range: RangeDecorationCollection,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -125,12 +130,19 @@ impl QueryTab {
                 .line_number(true)
                 .default_value(sql.clone())
         });
+        let completions = SqlCompletions::new(cx.weak_entity());
+        let ran_range = editor.update(cx, |editor, cx| {
+            editor.lsp_mut().completion_provider = Some(Rc::new(completions));
+            editor.create_range_decorations_collection(Vec::new(), cx)
+        });
         let activity = cx.new(|cx| ActivityView::new(window, cx));
         let connections = Connections::global(cx);
         let subscriptions = vec![
             cx.subscribe_in(&editor, window, |this, _, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.update_title(cx);
+                    // The highlight marks text as it was run; edits make it stale.
+                    this.ran_range.clear(cx);
                 }
             }),
             cx.observe(&editor, |this, editor, cx| {
@@ -162,6 +174,7 @@ impl QueryTab {
             right_click_at: Rc::new(Cell::new(Point::default())),
             table_subscription: None,
             exporting: false,
+            ran_range,
             _subscriptions: subscriptions,
         };
         this.title = this.compute_title(cx);
@@ -315,6 +328,18 @@ impl QueryTab {
         let cursor = editor.cursor();
         if text.trim().is_empty() {
             return;
+        }
+        let ran = match kind {
+            RunKind::Statement if !selection.is_empty() => Some(selection.clone()),
+            RunKind::Statement => jnana_db::sql::statement_at(&text, cursor, connection.engine()),
+            RunKind::Script => None,
+        };
+        match ran {
+            Some(range) => {
+                let color = cx.theme().primary.opacity(0.1);
+                self.ran_range.set(vec![RangeDecoration::new(range).with_style(RangeDecorationStyle::Fill).with_color(color)], cx);
+            }
+            None => self.ran_range.clear(cx),
         }
 
         let conn = connection.clone();
@@ -776,15 +801,26 @@ impl QueryTab {
                             .flex_1()
                             .min_w_0()
                             .gap_1()
-                            .child(div().font_weight(FontWeight::MEDIUM).child(SharedString::from(m.title.clone())))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(SelectableText::new(("message-title", i), SharedString::from(m.title.clone()))),
+                            )
                             .children(m.body.as_ref().map(|body| {
                                 div()
                                     .font_family(theme.mono_font_family.clone())
                                     .text_xs()
                                     .text_color(if m.tone == Tone::Error { theme.foreground } else { theme.muted_foreground })
-                                    .child(SharedString::from(body.clone()))
+                                    .child(SelectableText::new(("message-body", i), SharedString::from(body.clone())))
                             })),
                     )
+                    .children((m.tone == Tone::Error).then(|| {
+                        let text = match &m.body {
+                            Some(body) => format!("{}\n{body}", m.title),
+                            None => m.title.clone(),
+                        };
+                        Clipboard::new(("copy-message", i)).value(SharedString::from(text)).accessibility_label("Copy message")
+                    }))
                     .child(
                         div()
                             .flex_none()

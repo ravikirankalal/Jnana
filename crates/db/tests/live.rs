@@ -207,7 +207,7 @@ async fn exercise(case: Case) -> Arc<Connection> {
         .unwrap_or_else(|| panic!("{}.{} not in {objects:?}", case.schema, case.table));
     assert_eq!(obj.kind, ObjectKind::Table);
     let cols = step("list_columns", conn.list_columns(&obj.schema, &obj.name)).await.expect("list_columns");
-    let id = cols.iter().find(|c| c.name.eq_ignore_ascii_case("id")).expect("id column");
+    let id = cols.iter().find(|c| c.name.eq_ignore_ascii_case("id")).unwrap_or_else(|| panic!("no id column in {cols:?}"));
     assert!(id.primary_key && !id.nullable, "{id:?}");
     assert!(cols.iter().any(|c| c.name.eq_ignore_ascii_case("email")));
 

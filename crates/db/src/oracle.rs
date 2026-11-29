@@ -92,7 +92,10 @@ fn hex(bytes: &[u8]) -> String {
 
 impl OraBackend {
     async fn open(p: &ConnectionProfile) -> Result<Connection> {
-        let mut cfg = Config::new(&p.host, p.port, &p.database, &p.user, &p.password);
+        // No statement cache: re-running a cached query whose cursor was left
+        // open (row limit reached) came back without columns, i.e. as
+        // "0 affected". Interactive SQL gains little from the cache anyway.
+        let mut cfg = Config::new(&p.host, p.port, &p.database, &p.user, &p.password).stmtcachesize(0);
         if p.tls {
             cfg = cfg.with_tls().map_err(|e| anyhow!("{e}"))?;
         }
@@ -313,7 +316,7 @@ ORDER BY 1, 2";
           ON kc.owner = k.owner AND kc.constraint_name = k.constraint_name
         WHERE k.owner = c.owner AND k.table_name = c.table_name AND k.constraint_type = 'P'
           AND kc.column_name = c.column_name AND ROWNUM = 1),
-       c.data_default
+       c.data_default_vc
 FROM all_tab_columns c
 WHERE c.owner = {s} AND c.table_name = {t}
 ORDER BY c.column_id"
