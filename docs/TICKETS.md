@@ -75,7 +75,8 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 | D12 | db | Oracle views missing (vendor patch 8) + seed gathers stats; connect regression fixed | done (live green) |
 | E10 | explorer | Auto-refresh schema after successful DDL | done (verified in app) |
 | E11 | explorer | Stale-mark inactive connections; D14 matching; palette "Query history…" | done |
-| E12 | explorer | Verify palette history, DDL refresh, Oracle view + estimates in app | in progress |
+| E12 | explorer | Verify palette history, DDL refresh, Oracle view + estimates in app | done (verified in app) |
+| E13 | explorer | Tooltips for truncated tree labels; palette Explain via dispatch_to_tab | in progress |
 | D14 | db | `ActivityEntry.connection_id` + `seq`, `ActivityLog::since(seq)` | done |
 | D13 | db | `ConnectionProfile::from_url / from_url_for / to_url` | done |
 | S10 | shell | Host / URL toggle in connection dialog — user request | done (verified in app; parser swap to D13 pending) |

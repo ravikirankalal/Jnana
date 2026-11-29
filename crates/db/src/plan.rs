@@ -200,8 +200,7 @@ fn my_fill(node: &mut PlanNode, v: &Value) {
         .or_else(|| {
             let t = num(v.get("r_table_time_ms"))?;
             Some(t + num(v.get("r_other_time_ms")).unwrap_or(0.0))
-        })
-        .map(|t| if v.get("r_total_time_ms").is_some() { t } else { t * 1.0 });
+        });
     if let Some(r) = num(v.get("r_rows")) {
         node.actual_rows = Some(r * loops);
     }
@@ -384,7 +383,7 @@ pub(crate) fn is_read_only(stmt: &str, engine: Engine) -> bool {
         && !words.iter().any(|w| {
             matches!(
                 w.as_str(),
-                "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "UPSERT" | "REPLACE" | "CREATE" | "DROP" | "ALTER" | "TRUNCATE"
+                "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "UPSERT" | "CREATE" | "DROP" | "ALTER" | "TRUNCATE"
                     | "CALL" | "INTO" | "LOCK" | "GRANT" | "REVOKE"
             )
         })

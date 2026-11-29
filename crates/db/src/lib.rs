@@ -3,6 +3,7 @@
 
 pub mod fmt;
 pub mod history;
+pub mod plan;
 mod mysql;
 mod oracle;
 mod postgres;
@@ -12,6 +13,7 @@ pub mod stream;
 mod url;
 
 pub use history::{History, HistoryEntry};
+pub use plan::{Plan, PlanNode};
 pub use store::{PasswordStorage, Preferences, Store, ThemeMode};
 pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, StreamEvent, StreamOutcome, StreamSummary};
 
@@ -660,6 +662,63 @@ impl Connection {
         let stmt = src[range.clone()].trim().to_string();
         let result = self.run_one(&stmt, row_limit, Origin::User).await;
         Some((range, result))
+    }
+
+    /// The server's plan for one statement, logged as Internal activity.
+    ///
+    /// - PostgreSQL: `EXPLAIN (FORMAT JSON[, ANALYZE, BUFFERS])` on the session.
+    /// - MariaDB: `EXPLAIN FORMAT=JSON` / `ANALYZE FORMAT=JSON`; MySQL:
+    ///   `EXPLAIN FORMAT=JSON` / `EXPLAIN ANALYZE` (8.0.18+), on the session.
+    /// - Oracle: `EXPLAIN PLAN` + `PLAN_TABLE` / `DBMS_XPLAN.DISPLAY` on the
+    ///   metadata session; `analyze` is refused.
+    ///
+    /// `analyze` executes the statement, so it is refused for statements that
+    /// may change data unless an explicit transaction is open (which the
+    /// caller can roll back).
+    pub async fn explain(&self, sql_text: &str, analyze: bool) -> Result<Plan> {
+        let mut stmts = sql::split_statements(sql_text, self.engine());
+        if stmts.len() != 1 {
+            anyhow::bail!("Explain needs exactly one statement, got {}.", stmts.len());
+        }
+        let stmt = stmts.remove(0);
+        if analyze && !plan::is_read_only(&stmt, self.engine()) && !self.in_transaction() {
+            anyhow::bail!(
+                "EXPLAIN ANALYZE runs the statement, and this one may change data. Run BEGIN first \
+                 (and ROLLBACK afterwards) to analyze it inside a transaction."
+            );
+        }
+        let explain_sql = match (self.engine(), analyze) {
+            (Engine::Oracle, true) => anyhow::bail!(
+                "EXPLAIN ANALYZE is not available for Oracle: measured plans need V$SQL_PLAN_STATISTICS_ALL \
+                 access. The estimated plan works without it."
+            ),
+            (Engine::Oracle, false) => {
+                return match &self.backend {
+                    Backend::Oracle(b) => b.explain(&stmt, &self.tracer).await,
+                    _ => unreachable!(),
+                };
+            }
+            (Engine::Postgres, false) => format!("EXPLAIN (FORMAT JSON) {stmt}"),
+            (Engine::Postgres, true) => format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {stmt}"),
+            (Engine::MySql, false) => format!("EXPLAIN FORMAT=JSON {stmt}"),
+            (Engine::MySql, true) if self.is_mariadb() => format!("ANALYZE FORMAT=JSON {stmt}"),
+            (Engine::MySql, true) => format!("EXPLAIN ANALYZE {stmt}"),
+        };
+        let r = self.run_one(&explain_sql, 10_000, Origin::Internal).await;
+        let raw = match r.outcome {
+            Outcome::Rows(rs) => (0..rs.row_count()).filter_map(|i| rs.cell(i, 0)).collect::<Vec<_>>().join("\n"),
+            Outcome::Affected(_) => anyhow::bail!("The server returned no plan."),
+            Outcome::Error(e) => anyhow::bail!(e),
+        };
+        match (self.engine(), analyze) {
+            (Engine::Postgres, _) => plan::parse_postgres(&raw, analyze),
+            (Engine::MySql, true) if !self.is_mariadb() => plan::parse_mysql_tree(&raw),
+            _ => plan::parse_mysql_json(&raw, analyze),
+        }
+    }
+
+    fn is_mariadb(&self) -> bool {
+        self.info.version.starts_with("MariaDB")
     }
 
     /// Commits the session's transaction (`COMMIT`, logged as a user statement).

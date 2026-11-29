@@ -9,7 +9,7 @@ use oracle_rs::{Config, Connection, LobValue, OracleType, Value};
 
 use super::{
     Column, ColumnInfo, ConnectionProfile, DbObject, Engine, Exec, ObjectKind, Origin, ServerInfo, Tracer,
-    sql::quote_literal, stream::Sink,
+    plan::Plan, sql::quote_literal, stream::Sink,
 };
 
 pub struct OraBackend {
@@ -270,6 +270,46 @@ FROM dual";
         }
         tracer.record(Origin::Internal, sql, started, Ok(format!("{} rows", out.len())));
         Ok(out)
+    }
+
+    async fn meta_exec(&self, sql: &str, tracer: &Tracer) -> Result<()> {
+        let started = Instant::now();
+        let r = self.meta.execute(sql, &[]).await;
+        tracer.record(Origin::Internal, sql, started, r.as_ref().map(|_| "done".into()).map_err(describe_error));
+        r.map(|_| ()).map_err(|e| anyhow!(describe_error(&e)))
+    }
+
+    /// `EXPLAIN PLAN` on the metadata session (it inserts into PLAN_TABLE,
+    /// which must not open a transaction on the user's session), then reads
+    /// the rows for the tree and `DBMS_XPLAN.DISPLAY` for the raw text.
+    pub async fn explain(&self, stmt: &str, tracer: &Tracer) -> Result<Plan> {
+        let id = format!("jnana_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        self.meta_exec(&format!("EXPLAIN PLAN SET STATEMENT_ID = '{id}' FOR {stmt}"), tracer).await?;
+        let result = async {
+            let rows = self
+                .meta_query(
+                    &format!(
+                        "SELECT id, parent_id, operation, options, object_owner, object_name, cardinality, cost,
+       access_predicates, filter_predicates
+FROM plan_table WHERE statement_id = '{id}' ORDER BY id"
+                    ),
+                    tracer,
+                )
+                .await?;
+            let raw = self
+                .meta_query(&format!("SELECT plan_table_output FROM TABLE(DBMS_XPLAN.DISPLAY('PLAN_TABLE', '{id}', 'TYPICAL'))"), tracer)
+                .await?
+                .into_iter()
+                .map(|r| r.into_iter().next().flatten().unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join("\n");
+            crate::plan::parse_oracle(&rows, raw)
+        }
+        .await;
+        // Always clean up, also when reading failed.
+        let _ = self.meta_exec(&format!("DELETE FROM plan_table WHERE statement_id = '{id}'"), tracer).await;
+        let _ = self.meta_exec("COMMIT", tracer).await;
+        result
     }
 
     pub async fn list_objects(&self, tracer: &Tracer) -> Result<Vec<DbObject>> {

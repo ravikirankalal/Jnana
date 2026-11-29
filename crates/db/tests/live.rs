@@ -223,11 +223,30 @@ async fn exercise(case: Case) -> Arc<Connection> {
     let r = one(&conn, &conn.preview_sql(obj, 5), 100).await;
     assert_eq!(rows(&r).row_count(), 5);
 
+    // Query plans.
+    let plan = step("explain", conn.explain(case.typed_select, false)).await.expect("explain");
+    eprintln!("{}: plan root {:?} ({} nodes)", case.engine.label(), plan.root.op, plan.root.iter().len());
+    assert!(!plan.raw.is_empty() && !plan.root.op.is_empty() && !plan.analyzed);
+    assert!(plan.root.iter().iter().any(|n| n.est_rows.is_some()), "{plan:#?}");
+    let analyzed = step("explain analyze", conn.explain(case.typed_select, true)).await;
+    if case.engine == Engine::Oracle {
+        let e = analyzed.expect_err("Oracle analyze must be refused").to_string();
+        assert!(e.contains("not available for Oracle"), "{e}");
+    } else {
+        let plan = analyzed.expect("explain analyze");
+        assert!(plan.analyzed);
+        assert!(plan.root.iter().iter().any(|n| n.actual_rows.is_some()), "{plan:#?}");
+    }
+    let e = step("explain analyze dml", conn.explain("DELETE FROM customers WHERE 1 = 0", true)).await;
+    assert!(e.expect_err("must refuse DML analyze outside a transaction").to_string().contains("BEGIN"));
+    assert!(step("explain two", conn.explain("SELECT 1; SELECT 2", false)).await.is_err());
+
     // Activity log has both origins.
     let entries = log.snapshot();
     assert!(entries.iter().any(|e| e.origin == Origin::User && e.status.is_ok()));
     assert!(entries.iter().any(|e| e.origin == Origin::User && e.status.is_err()));
     assert!(entries.iter().any(|e| e.origin == Origin::Internal && e.sql.starts_with("-- connect")));
+    assert!(entries.iter().any(|e| e.origin == Origin::Internal && e.sql.to_ascii_uppercase().contains("EXPLAIN")));
     assert!(entries.iter().any(|e| e.origin == Origin::Internal && e.status.is_ok() && !e.sql.starts_with("--")));
     conn
 }
@@ -283,6 +302,9 @@ fn live_postgres() {
         // A truncated fetch inside a transaction must not abort it.
         let r = one(&conn, "SELECT * FROM orders", 10).await;
         assert!(rows(&r).truncated);
+        // Inside the transaction, EXPLAIN ANALYZE of DML is allowed (and rolled back below).
+        let plan = step("analyze dml", conn.explain("DELETE FROM jnana_t WHERE a = 3", true)).await.expect("analyze in txn");
+        assert!(plan.analyzed && plan.root.op == "ModifyTable", "{:?}", plan.root.op);
         step("rollback", conn.rollback()).await.expect("rollback");
         assert!(!conn.in_transaction());
         let r = one(&conn, "SELECT count(*) FROM jnana_t", 10).await;
