@@ -19,8 +19,8 @@ Ticket rules: one deliverable, ~5–10 minutes, one build request
 | D4 | db | `is_alive()` | queued |
 | D5 | db | 100k-row timing example per engine | queued |
 | D6 | db | `Preferences`: `show_internal_activity: bool = true`, `confirm_unbounded_writes: bool = true` (serde default) | queued |
-| Q1 | query | Export… CSV | in progress |
-| Q2 | query | Export… JSON + SQL INSERT | queued |
+| Q1 | query | Export… CSV | done (compiled) |
+| Q2 | query | Export… JSON + SQL INSERT; snapshot copy off the UI thread | in progress |
 | Q3 | query | SQL completions from schema + keywords | queued |
 | Q4 | query | Streaming: append chunks, live receipt (after D3) | queued |
 | Q5 | query | Highlight executed statement; selectable Messages | queued |
