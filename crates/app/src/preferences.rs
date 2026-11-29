@@ -16,7 +16,8 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
     InteractiveElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, rems,
 };
-use jnana_db::ThemeMode;
+use jnana_connections::Connections;
+use jnana_db::{ThemeMode, fmt, store::PasswordStorage};
 use gpui_kit::AsKeystroke as _;
 use jnana_ui::{AppPrefs, actions::shortcut_reference};
 
@@ -220,14 +221,80 @@ impl PreferencesView {
     }
 
     fn render_about(&self, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        let dir = jnana_db::Store::default_dir().map(|d| d.display().to_string()).unwrap_or_default();
+        let theme = cx.theme().clone();
+        let connections = Connections::global(cx).read(cx);
+        let store = AppPrefs::global(cx).store().cloned();
+        let commit = env!("JNANA_GIT_COMMIT");
+        let version = if commit.is_empty() {
+            format!("Jnana {}", env!("CARGO_PKG_VERSION"))
+        } else {
+            format!("Jnana {} ({commit})", env!("CARGO_PKG_VERSION"))
+        };
+        let passwords = match connections.password_storage() {
+            Some(PasswordStorage::Keychain) => format!("In {}", PasswordStorage::Keychain.label()),
+            Some(PasswordStorage::File) => "In the connections file, readable only by your user".to_string(),
+            None => "Not saved: the settings folder is unavailable".to_string(),
+        };
+        let history = match (&store, connections.history()) {
+            (Some(store), Some(history)) => format!(
+                "{} · {} statements",
+                store.history_path().display(),
+                fmt::count(history.len() as u64)
+            ),
+            _ => "Unavailable".to_string(),
+        };
+        let dir = store.as_ref().map(|s| s.dir().to_path_buf());
+        let row = |label: &'static str, value: String| {
+            v_flex()
+                .gap_0p5()
+                .child(div().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).child(label))
+                .child(div().text_sm().text_color(theme.muted_foreground).child(value))
+        };
+        let mono_row = |label: &'static str, value: String| {
+            v_flex()
+                .gap_0p5()
+                .child(div().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).child(label))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_color(theme.muted_foreground)
+                        .child(value),
+                )
+        };
         v_flex()
-            .gap_2()
-            .child(Self::heading("About"))
-            .child(div().text_sm().child(format!("Jnana {}", env!("CARGO_PKG_VERSION"))))
-            .child(div().text_sm().text_color(muted).child("ज्ञान, “knowledge”. A SQL client for PostgreSQL, MySQL and Oracle."))
-            .child(div().text_sm().text_color(muted).child(format!("Settings are stored in {dir}")))
+            .gap_5()
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(Self::heading("About"))
+                    .child(div().text_sm().child(version))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child("ज्ञान, “knowledge”. A SQL client for PostgreSQL, MySQL and Oracle."),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_3()
+                    .child(div().text_base().font_weight(gpui_kit::FontWeight::SEMIBOLD).child("Where your data lives"))
+                    .child(mono_row(
+                        "Settings and connections",
+                        dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "Unavailable".into()),
+                    ))
+                    .child(row("Passwords", passwords))
+                    .child(mono_row("Query history", history))
+                    .children(dir.map(|dir| {
+                        h_flex().child(
+                            Button::new("show-in-folder")
+                                .small()
+                                .label("Show in folder")
+                                .on_click(move |_, _, cx| cx.open_with_system(&dir)),
+                        )
+                    })),
+            )
             .into_any_element()
     }
 }

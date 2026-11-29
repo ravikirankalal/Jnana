@@ -71,11 +71,11 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 | D8 | db | Passwords in the OS keychain via `keyring` (file fallback, migration) | done (alpha.2) |
 | D9 | db | Persistent query history (`history.jsonl`, cap 5k, recent/search, auto-record hook) | done |
 | O1 | orchestrator | Repo-wide toolchain 1.97.0 → 1.98.1 (macOS GPUI needs it; CI already overrides). Do at a quiet point: invalidates the local build cache (~20 min rebuild) | queued |
-| D12 | db | Oracle `list_objects` misses views; Oracle estimates need gathered stats in dev seed | in progress |
+| D12 | db | Oracle views missing (vendor patch 8) + seed gathers stats; connect regression fixed | done (live green) |
 | E10 | explorer | Auto-refresh schema after successful DDL | done (verified in app) |
 | E11 | explorer | Stale-mark inactive connections after DDL; adopt D14 ids | in progress |
-| D14 | db | `ActivityEntry.connection_id` + `seq`, `ActivityLog::since(seq)` | queued (after D13) |
-| D13 | db | `ConnectionProfile::from_url / from_url_for / to_url` (PG, MySQL/MariaDB, Oracle + EZConnect, TLS params) — user request | queued (after D12) |
+| D14 | db | `ActivityEntry.connection_id` + `seq`, `ActivityLog::since(seq)` | done |
+| D13 | db | `ConnectionProfile::from_url / from_url_for / to_url` | done |
 | S10 | shell | Host / URL toggle in connection dialog — user request | done (verified in app; parser swap to D13 pending) |
 | Q8 | query | Unit tests green (query 28/28) | done |
 | Q9 | query | Confirm UPDATE/DELETE without WHERE; popup closes on focus loss | done (verified in app) |
