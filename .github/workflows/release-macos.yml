@@ -124,7 +124,14 @@ jobs:
             3. This alpha is not notarized by Apple, so macOS blocks the first launch. Right-click Jnana.app → **Open** → **Open**, or run:
                `xattr -dr com.apple.quarantine /Applications/Jnana.app`
 
+            ### What's in this alpha
+            - PostgreSQL, MySQL/MariaDB and Oracle with pure-Rust drivers (no Oracle Instant Client).
+            - SQL editor with highlighting and completion; streaming, virtualised results grid with typed headers; Export to CSV, JSON or SQL INSERTs.
+            - Query plans (Explain / Explain analyze), query history (⌘Y), ⌘K palette, schema browser that refreshes after DDL.
+            - Activity log of every statement sent, including Jnana's own; server errors shown verbatim; reconnect after a lost session (never auto-retried).
+            - Connections by host or URL; passwords stored in the macOS Keychain.
+
             ### Known limitations
+            - First macOS release: the Keychain round trip and the save dialog have not been tested on a Mac yet — please report problems.
             - Oracle cancel needs the `ALTER SYSTEM` privilege; without it a running Oracle statement completes before you regain control.
-            - Saved connection passwords are stored in a local file readable only by your user (`~/Library/Application Support/jnana/`), not in the Keychain yet.
-            - Cosmetic issues tracked for alpha.2: Preferences navigation alignment, connection-name placeholder.
+            - Intel Macs are not supported in this alpha.
