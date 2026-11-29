@@ -324,8 +324,11 @@ impl Workspace {
                         _ = explain.update(cx, |ws, cx| ws.dispatch_to_tab(&ExplainStatement, window, cx));
                     },
                 ))
-                .item(PopupMenuItem::new("Explain analyze…").action(Box::new(ExplainAnalyze)).on_click(
-                    move |_, window, cx| confirm_explain_analyze(analyze.clone(), window, cx),
+                // The tab asks before measuring a statement that writes.
+                .item(PopupMenuItem::new("Explain analyze").action(Box::new(ExplainAnalyze)).on_click(
+                    move |_, window, cx| {
+                        _ = analyze.update(cx, |ws, cx| ws.dispatch_to_tab(&ExplainAnalyze, window, cx));
+                    },
                 ))
             })
             .into_any_element()
@@ -556,38 +559,6 @@ impl Workspace {
             .right(segment(format!("Limit {} rows", fmt::count(limit as u64)).into()).text_color(muted))
         .into_any_element()
     }
-}
-
-/// EXPLAIN ANALYZE executes the statement, so ask before an UPDATE runs for real.
-fn confirm_explain_analyze(workspace: gpui_kit::WeakEntity<Workspace>, window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let workspace = workspace.clone();
-        dialog
-            .title("Run EXPLAIN ANALYZE?")
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("EXPLAIN ANALYZE executes the statement to measure it. An INSERT, UPDATE or DELETE changes data, and a slow query takes its full time."),
-            )
-            .footer(
-                h_flex()
-                    .w_full()
-                    .justify_end()
-                    .gap_2()
-                    .child(Button::new("explain-cancel").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                    .child(Button::new("explain-confirm").primary().label("Explain analyze").on_click(
-                        move |_, window, cx| {
-                            window.close_dialog(cx);
-                            let workspace = workspace.clone();
-                            // Let focus return from the dialog before dispatching to the tab.
-                            window.defer(cx, move |window, cx| {
-                                _ = workspace.update(cx, |ws, cx| ws.dispatch_to_tab(&ExplainAnalyze, window, cx));
-                            });
-                        },
-                    )),
-            )
-    });
 }
 
 fn session_label(engine: jnana_db::Engine, session_id: &str) -> SharedString {
