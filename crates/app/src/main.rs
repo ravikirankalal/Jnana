@@ -17,6 +17,7 @@ fn main() {
             jnana_ui::init(cx);
             jnana_connections::init(cx);
             jnana_explorer::init(cx);
+            palette::init(cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
 
             // Window geometry is a physical boundary: the default size matches the
