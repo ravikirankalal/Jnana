@@ -23,7 +23,7 @@ use jnana_connections::{ConnStatus, Connections, ConnectionsEvent, StatusIndicat
 use jnana_db::fmt;
 use jnana_ui::actions::{
     CancelRun, CloseTab, CloseWindow, NewConnection, NewTab, OpenPalette, OpenPreferences, RunScript,
-    RunStatement, ShowHistory, ToggleActivity, ToggleSidebar,
+    RunStatement, ShowHistory, ToggleActivity, ToggleSidebar, ExplainAnalyze, ExplainStatement,
 };
 use jnana_ui::{AppPrefs, EngineBadge, Shortcut, icon_path};
 use uuid::Uuid;
@@ -279,6 +279,7 @@ impl Workspace {
                             .disabled(!can_run)
                             .on_click(self.listener_for(ShellCommand::RunStatement, cx)),
                     )
+                    .child(self.render_explain_button(can_run, cx))
                     .child(
                         Button::new("cancel-run")
                             .small()
@@ -296,6 +297,38 @@ impl Workspace {
                     ),
             )
         .into_any_element()
+    }
+
+    /// Sends a query command to the tab in front, as if pressed there.
+    fn dispatch_to_tab(&self, action: &dyn gpui_kit::Action, window: &mut Window, cx: &mut App) {
+        if let Some(tab) = self.active_tab() {
+            let focus = tab.focus_handle(cx);
+            focus.focus(window, cx);
+            focus.dispatch_action(action, window, cx);
+        }
+    }
+
+    fn render_explain_button(&self, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
+        let workspace = cx.entity().downgrade();
+        Button::new("explain")
+            .ghost()
+            .small()
+            .label("Explain")
+            .dropdown_caret(true)
+            .disabled(!enabled)
+            .dropdown_menu(move |menu, _, _| {
+                let explain = workspace.clone();
+                let analyze = workspace.clone();
+                menu.item(PopupMenuItem::new("Explain").action(Box::new(ExplainStatement)).on_click(
+                    move |_, window, cx| {
+                        _ = explain.update(cx, |ws, cx| ws.dispatch_to_tab(&ExplainStatement, window, cx));
+                    },
+                ))
+                .item(PopupMenuItem::new("Explain analyze…").action(Box::new(ExplainAnalyze)).on_click(
+                    move |_, window, cx| confirm_explain_analyze(analyze.clone(), window, cx),
+                ))
+            })
+            .into_any_element()
     }
 
     fn render_connection_selector(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -503,6 +536,38 @@ impl Workspace {
             .right(segment(format!("Limit {} rows", fmt::count(limit as u64)).into()).text_color(muted))
         .into_any_element()
     }
+}
+
+/// EXPLAIN ANALYZE executes the statement, so ask before an UPDATE runs for real.
+fn confirm_explain_analyze(workspace: gpui_kit::WeakEntity<Workspace>, window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let workspace = workspace.clone();
+        dialog
+            .title("Run EXPLAIN ANALYZE?")
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("EXPLAIN ANALYZE executes the statement to measure it. An INSERT, UPDATE or DELETE changes data, and a slow query takes its full time."),
+            )
+            .footer(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap_2()
+                    .child(Button::new("explain-cancel").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("explain-confirm").primary().label("Explain analyze").on_click(
+                        move |_, window, cx| {
+                            window.close_dialog(cx);
+                            let workspace = workspace.clone();
+                            // Let focus return from the dialog before dispatching to the tab.
+                            window.defer(cx, move |window, cx| {
+                                _ = workspace.update(cx, |ws, cx| ws.dispatch_to_tab(&ExplainAnalyze, window, cx));
+                            });
+                        },
+                    )),
+            )
+    });
 }
 
 fn session_label(engine: jnana_db::Engine, session_id: &str) -> SharedString {

@@ -20,7 +20,12 @@ set -u
 cd "$(dirname "$0")/.."
 B=.build
 mkdir -p "$B/queue" "$B/out" "$B/done"
-DEBOUNCE=${DEBOUNCE:-20}
+DEBOUNCE=${DEBOUNCE:-45}
+# Minimum gap between two consecutive builds. Requests that arrive in the
+# meantime are batched into the next build, so frequent small requests cannot
+# turn into a build per edit. `full`, `tests` and `live` are not delayed by it.
+MIN_GAP=${MIN_GAP:-180}
+last_build=0
 
 while true; do
   # Wait for at least one request.
@@ -31,6 +36,15 @@ while true; do
     [ $(( $(date +%s) - ${newest:-0} )) -ge "$DEBOUNCE" ] && break
     sleep 3
   done
+
+  # Rate limit plain checks: wait until MIN_GAP has passed since the last build
+  # unless a full build or a test run was requested.
+  if ! ls "$B/queue" | grep -qwE 'full|tests|live'; then
+    while [ $(( $(date +%s) - last_build )) -lt "$MIN_GAP" ]; do
+      ls "$B/queue" | grep -qwE 'full|tests|live' && break
+      sleep 3
+    done
+  fi
 
   owners=$(ls "$B/queue" | tr '\n' ' ')
   rm -f "$B"/queue/*
@@ -71,4 +85,5 @@ while true; do
   echo "$state $(date -Is) $(( $(date +%s) - start ))s errors=$errors warnings=$warnings cmd='${cmd[*]}'$extra owners: $owners" > "$B/status"
   for o in $owners; do cp "$B/status" "$B/done/$o"; done
   echo "$(cat "$B/status")"
+  last_build=$(date +%s)
 done

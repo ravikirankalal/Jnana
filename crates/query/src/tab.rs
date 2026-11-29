@@ -36,6 +36,7 @@ use uuid::Uuid;
 use crate::grid::ResultsGrid;
 use crate::complete::SqlCompletions;
 use crate::export::ExportFormat;
+use crate::plan::{PlanGrid, PlanNode};
 use crate::logic::{derive_title, extra_keyword_ranges, first_table_name, unbounded_write};
 use crate::messages::{self, Message, Tone};
 
@@ -59,6 +60,8 @@ pub enum OutputKind {
     Results,
     Messages,
     Activity,
+    /// Shown once a plan has been explained.
+    Plan,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -121,6 +124,7 @@ pub struct QueryTab {
     ran_range: RangeDecorationCollection,
     /// Keyword colour for clauses the SQL grammar misses (Oracle FETCH FIRST…).
     keyword_marks: TextDecorationCollection,
+    plan: Option<Entity<TableState<PlanGrid>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -191,6 +195,7 @@ impl QueryTab {
             exporting: false,
             ran_range,
             keyword_marks,
+            plan: None,
             _subscriptions: subscriptions,
         };
         this.title = this.compute_title(cx);
@@ -232,6 +237,15 @@ impl QueryTab {
     /// Shows one of the outputs (the shell's ⌘J shows Activity).
     pub fn set_output_kind(&mut self, kind: OutputKind, cx: &mut Context<Self>) {
         self.output_kind = kind;
+        cx.notify();
+    }
+
+    /// Shows an execution plan in the Plan output (Explain / Explain analyze
+    /// call this once `Connection::explain` lands).
+    pub fn show_plan(&mut self, root: &PlanNode, window: &mut Window, cx: &mut Context<Self>) {
+        let grid = PlanGrid::new(root);
+        self.plan = Some(cx.new(|cx| TableState::new(grid, window, cx).row_selectable(true).col_movable(false).sortable(false)));
+        self.output_kind = OutputKind::Plan;
         cx.notify();
     }
 
@@ -722,6 +736,7 @@ impl QueryTab {
             OutputKind::Results => 0,
             OutputKind::Messages => 1,
             OutputKind::Activity => 2,
+            OutputKind::Plan => 3,
         };
         let entity = cx.entity().downgrade();
         let tabs = TabBar::new("output-kind")
@@ -731,11 +746,13 @@ impl QueryTab {
             .child(Tab::new().label("Results"))
             .child(Tab::new().label("Messages").when(!self.messages.is_empty(), |t| t.suffix(count(self.messages.len().to_string()))))
             .child(Tab::new().label("Activity").when(activity_count > 0, |t| t.suffix(count(fmt::count(activity_count as u64)))))
+            .when(self.plan.is_some(), |bar| bar.child(Tab::new().label("Plan")))
             .on_click(move |ix, _, cx| {
                 let kind = match ix {
                     0 => OutputKind::Results,
                     1 => OutputKind::Messages,
-                    _ => OutputKind::Activity,
+                    2 => OutputKind::Activity,
+                    _ => OutputKind::Plan,
                 };
                 _ = entity.update(cx, |this, cx| this.set_output_kind(kind, cx));
             });
@@ -1085,6 +1102,15 @@ impl Render for QueryTab {
             OutputKind::Results => self.render_results(cx).into_any_element(),
             OutputKind::Messages => self.render_messages(cx).into_any_element(),
             OutputKind::Activity => self.activity.clone().into_any_element(),
+            OutputKind::Plan => match &self.plan {
+                Some(plan) => DataTable::new(plan)
+                    .small()
+                    .stripe(true)
+                    .bordered(false)
+                    .accessibility_label("Execution plan")
+                    .into_any_element(),
+                None => empty_state("Explain a statement to see its plan here.", cx).into_any_element(),
+            },
         };
         let running = self.running.is_some();
         let lower = v_flex()

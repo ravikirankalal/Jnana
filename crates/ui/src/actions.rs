@@ -28,6 +28,8 @@ actions!(
         CopyCell,
         CopyRow,
         ShowHistory,
+        ExplainStatement,
+        ExplainAnalyze,
     ]
 );
 
@@ -63,6 +65,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-enter", Box::new(RunStatement), Some(QUERY_CONTEXT), cx),
         key_binding("secondary-shift-enter", Box::new(RunScript), Some(QUERY_CONTEXT), cx),
         key_binding("escape", Box::new(CancelRun), Some(QUERY_CONTEXT), cx),
+        key_binding("secondary-e", Box::new(ExplainStatement), Some(QUERY_CONTEXT), cx),
+        key_binding("secondary-shift-e", Box::new(ExplainAnalyze), Some(QUERY_CONTEXT), cx),
         key_binding("secondary-c", Box::new(CopyCell), Some(RESULTS_CONTEXT), cx),
         key_binding("secondary-shift-c", Box::new(CopyRow), Some(RESULTS_CONTEXT), cx),
     ];
@@ -78,6 +82,8 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Run statement at cursor", Box::new(RunStatement), Some(QUERY_CONTEXT)),
         ("Run script", Box::new(RunScript), Some(QUERY_CONTEXT)),
         ("Cancel running statement", Box::new(CancelRun), Some(QUERY_CONTEXT)),
+        ("Explain statement", Box::new(ExplainStatement), Some(QUERY_CONTEXT)),
+        ("Explain analyze (runs the statement)", Box::new(ExplainAnalyze), Some(QUERY_CONTEXT)),
         ("New query tab", Box::new(NewTab), None),
         ("Close tab", Box::new(CloseTab), None),
         ("New connection", Box::new(NewConnection), None),
