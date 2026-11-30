@@ -6,6 +6,7 @@ pub mod actions;
 mod assets;
 mod components;
 mod icons;
+mod layout;
 mod prefs;
 mod theme;
 
@@ -16,6 +17,7 @@ use gpui_kit::App;
 pub use assets::JnanaAssets;
 pub use components::{EngineBadge, Shortcut};
 pub use icons::AppIcon;
+pub use layout::{OutputDock, PaneLayout};
 pub use prefs::AppPrefs;
 pub use theme::apply_theme_mode;
 
@@ -24,6 +26,7 @@ pub fn init(cx: &mut App) {
     // Start the database runtime eagerly so the first query does not pay for it.
     let _ = jnana_db::runtime();
     prefs::init(cx);
+    layout::init(cx);
     theme::init(cx);
     actions::bind_keys(cx);
 }

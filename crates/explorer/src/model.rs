@@ -5,14 +5,84 @@
 use std::collections::HashSet;
 
 use gpui_kit::SharedString;
-use jnana_db::{ActivityEntry, DbObject, Engine, Origin, ServerInfo, sql};
+use jnana_db::{ActivityEntry, DbObject, Engine, HistoryEntry, ObjectKind, Origin, ServerInfo, SidebarGroup, SidebarSort, sql};
 
-/// One schema and its objects, as indices into the snapshot's object list,
-/// sorted by name (case-insensitive).
+/// One section of the tree and its objects, as indices into the snapshot's
+/// object list: a schema, or (grouped by object type) the tables, views or
+/// materialized views of every schema.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SchemaGroup {
     pub name: String,
     pub objects: Vec<usize>,
+    /// Grouped by object type: the kind every object of the group has.
+    pub kind: Option<ObjectKind>,
+}
+
+impl SchemaGroup {
+    /// The group's tree-node id.
+    pub fn id(&self) -> SharedString {
+        match self.kind {
+            Some(kind) => kind_id(kind),
+            None => schema_id(&self.name),
+        }
+    }
+}
+
+/// The sections of the tree for the Group and sort menu's choice. By schema,
+/// `preferred` (the session's current schema) comes first; by object type
+/// the order is tables, views, materialized views. Within a group objects are
+/// sorted by name, or by size largest first (row estimate where the engine
+/// reports no size; unknown last, then by name).
+pub(crate) fn build_groups(
+    objects: &[DbObject],
+    group: SidebarGroup,
+    sort: SidebarSort,
+    preferred: Option<&str>,
+) -> Vec<SchemaGroup> {
+    let mut groups = match group {
+        SidebarGroup::Schema => group_by_schema(objects, preferred),
+        SidebarGroup::ObjectType => group_by_kind(objects),
+    };
+    if sort == SidebarSort::Size {
+        for g in &mut groups {
+            sort_by_size(&mut g.objects, objects);
+        }
+    }
+    groups
+}
+
+fn group_by_kind(objects: &[DbObject]) -> Vec<SchemaGroup> {
+    [ObjectKind::Table, ObjectKind::View, ObjectKind::MaterializedView]
+        .into_iter()
+        .filter_map(|kind| {
+            let mut ixs: Vec<usize> = (0..objects.len()).filter(|&i| objects[i].kind == kind).collect();
+            ixs.sort_by(|&a, &b| {
+                let (a, b) = (&objects[a], &objects[b]);
+                cmp_ci(&a.name, &b.name).then_with(|| cmp_ci(&a.schema, &b.schema))
+            });
+            (!ixs.is_empty()).then(|| SchemaGroup { name: kind_title(kind).into(), objects: ixs, kind: Some(kind) })
+        })
+        .collect()
+}
+
+/// The section title of an object-type group.
+pub(crate) fn kind_title(kind: ObjectKind) -> &'static str {
+    match kind {
+        ObjectKind::Table => "Tables",
+        ObjectKind::View => "Views",
+        ObjectKind::MaterializedView => "Materialized views",
+    }
+}
+
+/// Largest first; the stable sort keeps name order among equals.
+fn sort_by_size(ixs: &mut [usize], objects: &[DbObject]) {
+    let weight = |o: &DbObject| o.size_bytes.or(o.row_estimate);
+    ixs.sort_by(|&a, &b| match (weight(&objects[a]), weight(&objects[b])) {
+        (Some(x), Some(y)) => y.cmp(&x),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => std::cmp::Ordering::Equal,
+    });
 }
 
 /// Groups `objects` by schema. Schemas are sorted case-insensitively, except
@@ -28,7 +98,7 @@ pub(crate) fn group_by_schema(objects: &[DbObject], preferred: Option<&str>) -> 
         let schema = &objects[ix].schema;
         match groups.last_mut() {
             Some(g) if &g.name == schema => g.objects.push(ix),
-            _ => groups.push(SchemaGroup { name: schema.clone(), objects: vec![ix] }),
+            _ => groups.push(SchemaGroup { name: schema.clone(), objects: vec![ix], kind: None }),
         }
     }
     if let Some(p) = preferred
@@ -84,9 +154,18 @@ pub(crate) fn filter_groups<'a>(
         .collect()
 }
 
-/// The schema a session lands in, so it can be listed first and expanded.
-pub(crate) fn preferred_schema(engine: Engine, info: &ServerInfo, groups: &[SchemaGroup]) -> Option<String> {
+/// The schema a session is in, so it can be listed first and expanded: the
+/// current schema the server reported, else the one it lands in by default.
+pub(crate) fn preferred_schema(
+    engine: Engine,
+    info: &ServerInfo,
+    current: Option<&str>,
+    groups: &[SchemaGroup],
+) -> Option<String> {
     let has = |s: &str| groups.iter().any(|g| g.name == s);
+    if let Some(current) = current.filter(|c| has(c)) {
+        return Some(current.to_string());
+    }
     let candidates: Vec<String> = match engine {
         // search_path is "$user", public by default.
         Engine::Postgres => vec![info.current_user.clone(), "public".into()],
@@ -148,6 +227,62 @@ pub(crate) fn placeholder_id(parent: &str) -> SharedString {
 /// The Favorites folder.
 pub(crate) fn favorites_id() -> SharedString {
     format!("F{SEP}").into()
+}
+
+/// The Recent section.
+pub(crate) fn recent_folder_id() -> SharedString {
+    format!("R{SEP}").into()
+}
+
+/// A statement under Recent, by when it ran.
+pub(crate) fn recent_id(at_millis: i64, ordinal: usize) -> SharedString {
+    format!("r{SEP}{at_millis}{SEP}{ordinal}").into()
+}
+
+/// An object-type group (grouped by object type).
+pub(crate) fn kind_id(kind: ObjectKind) -> SharedString {
+    format!("k{SEP}{}", kind.label()).into()
+}
+
+/// How many statements the Recent section lists.
+pub(crate) const RECENT_LIMIT: usize = 5;
+
+/// The connection's last distinct statements (newest first, at most
+/// `limit`) from its history, newest first.
+pub(crate) fn recent_statements(history: &[HistoryEntry], limit: usize) -> Vec<&HistoryEntry> {
+    let mut out: Vec<&HistoryEntry> = Vec::new();
+    for e in history {
+        if out.len() >= limit {
+            break;
+        }
+        if !e.sql.trim().is_empty() && !out.iter().any(|o| o.sql == e.sql) {
+            out.push(e);
+        }
+    }
+    out
+}
+
+/// A statement on one line, whitespace runs collapsed, for a sidebar row.
+pub(crate) fn one_line(sql: &str, max_chars: usize) -> String {
+    let mut s = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+    if s.chars().count() > max_chars {
+        s = s.chars().take(max_chars).collect::<String>() + "…";
+    }
+    s
+}
+
+/// How long ago, as the sidebar abbreviates it: `now`, `4m`, `2h`, `3d`,
+/// `5w`, then the date.
+pub(crate) fn relative_time(now: chrono::DateTime<chrono::Local>, at: chrono::DateTime<chrono::Local>) -> String {
+    let secs = (now - at).num_seconds().max(0);
+    match secs {
+        0..60 => "now".into(),
+        60..3600 => format!("{}m", secs / 60),
+        3600..86_400 => format!("{}h", secs / 3600),
+        86_400..604_800 => format!("{}d", secs / 86_400),
+        604_800..5_184_000 => format!("{}w", secs / 604_800),
+        _ => at.format("%Y-%m-%d").to_string(),
+    }
 }
 
 /// A node under the Favorites folder: the id of the same node under its
@@ -238,9 +373,74 @@ mod tests {
         let objects = vec![obj("public", "a"), obj("shop", "b"), obj("JNANA", "c")];
         let groups = group_by_schema(&objects, None);
         let info = ServerInfo { current_user: "jnana".into(), current_database: "shop".into(), ..Default::default() };
-        assert_eq!(preferred_schema(Engine::Postgres, &info, &groups).as_deref(), Some("public"));
-        assert_eq!(preferred_schema(Engine::MySql, &info, &groups).as_deref(), Some("shop"));
-        assert_eq!(preferred_schema(Engine::Oracle, &info, &groups).as_deref(), Some("JNANA"));
+        assert_eq!(preferred_schema(Engine::Postgres, &info, None, &groups).as_deref(), Some("public"));
+        assert_eq!(preferred_schema(Engine::MySql, &info, None, &groups).as_deref(), Some("shop"));
+        assert_eq!(preferred_schema(Engine::Oracle, &info, None, &groups).as_deref(), Some("JNANA"));
+        // The session's current schema wins when it has objects.
+        assert_eq!(preferred_schema(Engine::Postgres, &info, Some("shop"), &groups).as_deref(), Some("shop"));
+        assert_eq!(preferred_schema(Engine::Postgres, &info, Some("empty"), &groups).as_deref(), Some("public"));
+    }
+
+    fn sized(schema: &str, name: &str, kind: ObjectKind, size: Option<i64>, rows: Option<i64>) -> DbObject {
+        DbObject { schema: schema.into(), name: name.into(), kind, row_estimate: rows, size_bytes: size }
+    }
+
+    #[test]
+    fn groups_by_object_type_and_sorts_by_size() {
+        let objects = vec![
+            sized("public", "orders", ObjectKind::Table, Some(24_000_000), None),
+            sized("public", "customers", ObjectKind::Table, Some(5_000_000), None),
+            sized("audit", "log", ObjectKind::Table, None, Some(900)),
+            sized("audit", "Big", ObjectKind::Table, None, None),
+            sized("public", "revenue", ObjectKind::View, None, None),
+            sized("public", "mv", ObjectKind::MaterializedView, Some(10), None),
+        ];
+        let by_kind = build_groups(&objects, SidebarGroup::ObjectType, SidebarSort::Name, None);
+        let titles: Vec<_> = by_kind.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(titles, ["Tables", "Views", "Materialized views"]);
+        assert_eq!(names(&by_kind, &objects)[0].1, ["Big", "customers", "log", "orders"]);
+        assert_eq!(by_kind[0].id(), kind_id(ObjectKind::Table));
+        assert_ne!(by_kind[0].id(), schema_id("Tables"));
+
+        let by_size = build_groups(&objects, SidebarGroup::ObjectType, SidebarSort::Size, None);
+        // Size, then row estimate where there is no size, unknown last.
+        assert_eq!(names(&by_size, &objects)[0].1, ["orders", "customers", "log", "Big"]);
+
+        let schemas = build_groups(&objects, SidebarGroup::Schema, SidebarSort::Size, Some("public"));
+        assert_eq!(schemas[0].name, "public");
+        assert_eq!(names(&schemas, &objects)[0].1, ["orders", "customers", "mv", "revenue"]);
+        assert_eq!(schemas[0].id(), schema_id("public"));
+        // No views: no empty group.
+        let tables_only = build_groups(&objects[..2], SidebarGroup::ObjectType, SidebarSort::Name, None);
+        assert_eq!(tables_only.len(), 1);
+    }
+
+    #[test]
+    fn recent_statements_are_distinct_and_dated() {
+        use chrono::TimeZone as _;
+        let at = |m: i64| chrono::Local.timestamp_opt(1_700_000_000 + m * 60, 0).unwrap();
+        let entry = |sql: &str, m: i64| HistoryEntry {
+            at: at(m),
+            connection: uuid::Uuid::nil(),
+            sql: sql.into(),
+            elapsed: std::time::Duration::ZERO,
+            summary: String::new(),
+            ok: true,
+        };
+        let history = vec![entry("SELECT 1", 9), entry("SELECT 1", 8), entry(" ", 7), entry("UPDATE t", 6), entry("SELECT 2", 5)];
+        let recent = recent_statements(&history, 2);
+        assert_eq!(recent.iter().map(|e| e.sql.as_str()).collect::<Vec<_>>(), ["SELECT 1", "UPDATE t"]);
+        assert_eq!(one_line("SELECT id,\n   status\tFROM orders", 100), "SELECT id, status FROM orders");
+        assert_eq!(one_line("SELECT abcdef", 6), "SELECT…");
+        let now = at(0);
+        assert_eq!(relative_time(now, now), "now");
+        assert_eq!(relative_time(now, at(-2)), "2m");
+        assert_eq!(relative_time(now, at(-61)), "1h");
+        assert_eq!(relative_time(now, at(-60 * 24 * 3)), "3d");
+        assert_eq!(relative_time(now, at(-60 * 24 * 15)), "2w");
+        assert_eq!(relative_time(now, at(1)), "now");
+        assert_ne!(recent_id(1, 0), recent_id(1, 1));
+        assert_ne!(recent_folder_id(), favorites_id());
     }
 
     #[test]

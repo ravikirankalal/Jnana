@@ -54,6 +54,41 @@ pub struct Preferences {
     /// Show each result column's server type under its name. Off by default:
     /// the header's tooltip has it.
     pub show_column_types: bool,
+    /// How the sidebar groups and sorts the schema tree.
+    pub sidebar: SidebarPrefs,
+}
+
+/// The sidebar's Group and sort menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SidebarPrefs {
+    pub group_by: SidebarGroup,
+    pub sort_by: SidebarSort,
+    /// Show the Recent section (this connection's last statements).
+    pub show_recent: bool,
+}
+
+impl Default for SidebarPrefs {
+    fn default() -> Self {
+        Self { group_by: SidebarGroup::Schema, sort_by: SidebarSort::Name, show_recent: true }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarGroup {
+    #[default]
+    Schema,
+    ObjectType,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarSort {
+    #[default]
+    Name,
+    /// Largest first.
+    Size,
 }
 
 impl Default for Preferences {
@@ -65,6 +100,7 @@ impl Default for Preferences {
             show_internal_activity: true,
             confirm_unbounded_writes: true,
             show_column_types: false,
+            sidebar: SidebarPrefs::default(),
         }
     }
 }
@@ -579,6 +615,8 @@ mod tests {
             editor_font_size: 16.0,
             show_internal_activity: false,
             confirm_unbounded_writes: false,
+            show_column_types: true,
+            sidebar: SidebarPrefs { group_by: SidebarGroup::ObjectType, sort_by: SidebarSort::Size, show_recent: false },
         };
         store.save_preferences(&prefs).unwrap();
         assert_eq!(store.load_preferences().unwrap(), prefs);
@@ -591,6 +629,8 @@ mod tests {
         assert_eq!(p.theme, ThemeMode::Light);
         assert_eq!(p.row_limit, 10_000);
         assert!(p.show_internal_activity && p.confirm_unbounded_writes);
+        assert_eq!(p.sidebar, SidebarPrefs::default());
+        assert!(p.sidebar.show_recent);
         fs::remove_dir_all(store.dir()).unwrap();
     }
 

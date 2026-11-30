@@ -1,5 +1,7 @@
-//! The sidebar: the schema tree of the active connection (a Favorites folder
-//! when it has favorites, then schemas → tables and views → columns).
+//! The sidebar: the schema tree of the active connection in sections —
+//! Favorites (when it has favorites), Recent (the connection's last
+//! statements), then the schemas (or object types, per Group and sort) →
+//! tables and views → columns.
 //! Connections are tabs in the window's title bar; with none open the sidebar
 //! says where to open one.
 //!
@@ -18,27 +20,27 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex,
-    button::Button,
+    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, h_flex, v_flex,
+    button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
     list::ListItem,
-    menu::{PopupMenu, PopupMenuItem},
+    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
     spinner::Spinner,
     tooltip::Tooltip,
     tree::{Tree, TreeEntry, TreeEvent, TreeItem, TreeState},
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, ElementId, Entity,
+    Anchor, AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, ElementId, Entity,
     EventEmitter, Global, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, SharedString, StyledText, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    WeakEntity, Window, actions, div, prelude::FluentBuilder as _, relative, rems,
+    WeakEntity, Window, WindowId, actions, div, prelude::FluentBuilder as _, relative, rems,
 };
 use jnana_connections::{ConnStatus, Connections, ConnectionsEvent};
-use jnana_db::{ColumnInfo, DbObject, ObjectKind, fmt, sql::quote_ident};
-use jnana_ui::{AppIcon, Shortcut, actions::{OpenPalette, key_binding}, on_tokio};
+use jnana_db::{ColumnInfo, DbObject, ObjectKind, SidebarGroup, SidebarPrefs, SidebarSort, fmt, sql::quote_ident};
+use jnana_ui::{AppIcon, AppPrefs, Shortcut, actions::{OpenPalette, ToggleDetails, key_binding}, on_tokio};
 use uuid::Uuid;
 
-pub use inspector::{InspectedObject, Inspector};
+pub use inspector::{InspectedObject, Inspector, InspectorEvent};
 use model::{Query, SchemaGroup};
 use schema::Snapshot;
 
@@ -105,6 +107,11 @@ struct SchemaView {
     error: Option<SharedString>,
     columns: HashMap<SharedString, Columns>,
     expanded: HashSet<SharedString>,
+    /// The session's current schema `groups` were built with (listed first).
+    current_schema: Option<String>,
+    /// Whether the Recent section was there at the last rebuild, so it opens
+    /// when it first appears.
+    recent_shown: bool,
     /// Schemas the user collapsed while a filter auto-expands the rest.
     collapsed_while_filtering: HashSet<SharedString>,
     /// Whether the Favorites folder was there at the last rebuild, so it
@@ -116,8 +123,14 @@ struct SchemaView {
 #[derive(Clone)]
 enum Node {
     Schema { meta: SharedString },
+    /// An object-type section (Group by › Object type).
+    KindGroup { meta: SharedString },
     /// The Favorites folder, first in the tree.
     Favorites { meta: SharedString },
+    /// The Recent section, after Favorites.
+    RecentFolder,
+    /// A statement under Recent: its full SQL, and how long ago it ran.
+    Recent { sql: SharedString, meta: SharedString },
     Object { index: usize, kind: ObjectKind, meta: SharedString },
     /// A favorite the loaded schema lacks: flagged `missing` once loaded,
     /// not judged while loading.
@@ -147,6 +160,14 @@ pub struct Explorer {
     /// Tables open in a query tab of the connection in front, lower-case,
     /// both bare ("orders") and qualified ("public.orders").
     open_tables: HashSet<String>,
+    /// The row whose "⋯" menu is open, so its button stays visible.
+    menu_open: Option<SharedString>,
+    /// The table or view last handed to the inspector, so a selection is
+    /// followed once.
+    followed: Option<SharedString>,
+    window: WindowId,
+    /// Rebuilds once a minute while Recent is shown, so "2m" keeps counting.
+    _clock: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -185,7 +206,20 @@ impl Explorer {
                 }
             }),
             favorites::observe(cx),
+            cx.observe(&tree, |this, _, cx| this.follow_selection(cx)),
         ];
+        let clock = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(60)).await;
+                let Ok(()) = this.update(cx, |this, cx| {
+                    if this.nodes.values().any(|n| matches!(n, Node::Recent { .. })) {
+                        this.rebuild(cx);
+                    }
+                }) else {
+                    break;
+                };
+            }
+        });
         let mut this = Self {
             connections,
             filter,
@@ -199,6 +233,10 @@ impl Explorer {
             stale: HashSet::new(),
             lost: HashSet::new(),
             open_tables: HashSet::new(),
+            menu_open: None,
+            followed: None,
+            window: window.window_handle().window_id(),
+            _clock: clock,
             _subscriptions: subscriptions,
         };
         this.ensure_loaded(cx);
@@ -213,6 +251,63 @@ impl Explorer {
     fn active_view_mut(&mut self, cx: &App) -> Option<&mut SchemaView> {
         let id = self.active(cx)?;
         self.views.get_mut(&id)
+    }
+
+    /// The table or view selected in the tree (under its schema or
+    /// Favorites), for ⌘I and the inspector.
+    pub fn selected_object(&self, cx: &App) -> Option<InspectedObject> {
+        let node = self.selected_node(cx)?;
+        let (id, obj) = self.any_object(&node, cx)?;
+        Some((id, obj.schema.into(), obj.name.into()))
+    }
+
+    /// The inspector of this window follows the selected table or view.
+    fn follow_selection(&mut self, cx: &mut Context<Self>) {
+        let node = self.selected_node(cx).filter(|n| matches!(self.nodes.get(n), Some(Node::Object { .. })));
+        let Some(node) = node else { return };
+        let canonical = model::canonical_id(&node);
+        if self.followed.as_ref() == Some(&canonical) {
+            return;
+        }
+        let Some(object) = self.selected_object(cx) else { return };
+        self.followed = Some(canonical);
+        inspector::follow(self.window, object, cx);
+    }
+
+    /// Table details (row menu): shows `node` in the inspector, opening it.
+    fn show_details(&mut self, node: &SharedString, cx: &mut Context<Self>) {
+        let Some((connection, obj)) = self.any_object(node, cx) else { return };
+        self.followed = Some(model::canonical_id(node));
+        cx.emit(ExplorerEvent::ShowDetails { connection, schema: obj.schema.into(), name: obj.name.into() });
+    }
+
+    /// The Group and sort choices (saved with the preferences).
+    fn sidebar_prefs(cx: &App) -> SidebarPrefs {
+        cx.try_global::<AppPrefs>().map(|p| p.prefs().sidebar).unwrap_or_default()
+    }
+
+    fn set_sidebar_prefs(&mut self, edit: impl FnOnce(&mut SidebarPrefs), cx: &mut Context<Self>) {
+        if cx.try_global::<AppPrefs>().is_none() {
+            return;
+        }
+        AppPrefs::update(cx, |p| edit(&mut p.sidebar));
+        self.regroup_all(cx);
+    }
+
+    /// Rebuilds every view's sections from its snapshot (grouping, sorting or
+    /// the current schema changed).
+    fn regroup_all(&mut self, cx: &mut Context<Self>) {
+        let prefs = Self::sidebar_prefs(cx);
+        let ids: Vec<Uuid> = self.views.keys().copied().collect();
+        for id in ids {
+            let Some(conn) = self.connections.read(cx).connection(id) else { continue };
+            if let Some(view) = self.views.get_mut(&id)
+                && let Some(snapshot) = view.snapshot.clone()
+            {
+                Self::apply_snapshot(view, snapshot, &conn, prefs);
+            }
+        }
+        self.rebuild(cx);
     }
 
     fn on_connections_event(&mut self, _: Entity<Connections>, event: &ConnectionsEvent, cx: &mut Context<Self>) {
@@ -280,8 +375,19 @@ impl Explorer {
                 }
             }
             ConnectionsEvent::ActivityChanged => self.check_for_ddl(cx),
-            // v2: the data-side owner reacts (schema section follows the session).
-            ConnectionsEvent::SessionSchemaChanged(_) => {}
+            // The session's schema leads the tree and opens.
+            ConnectionsEvent::SessionSchemaChanged(id) => {
+                let prefs = Self::sidebar_prefs(cx);
+                let Some(conn) = self.connections.read(cx).connection(*id) else { return };
+                if let Some(view) = self.views.get_mut(id)
+                    && let Some(snapshot) = view.snapshot.clone()
+                {
+                    Self::apply_snapshot(view, snapshot, &conn, prefs);
+                    if self.active(cx) == Some(*id) {
+                        self.rebuild(cx);
+                    }
+                }
+            }
         }
     }
 
@@ -299,7 +405,7 @@ impl Explorer {
             return;
         }
         if let Some(snapshot) = schema::cached(&self.connections, id, cx) {
-            Self::apply_snapshot(view, snapshot, &conn);
+            Self::apply_snapshot(view, snapshot, &conn, Self::sidebar_prefs(cx));
             return;
         }
         self.load_objects(id, cx);
@@ -319,7 +425,7 @@ impl Explorer {
                 match result {
                     Ok(objects) => {
                         let snapshot = schema::snapshot_from(objects);
-                        Self::apply_snapshot(view, snapshot.clone(), &conn);
+                        Self::apply_snapshot(view, snapshot.clone(), &conn, Self::sidebar_prefs(cx));
                         // Emits SchemaChanged, which finds the view already current.
                         schema::store(&this.connections, id, snapshot, cx);
                     }
@@ -332,16 +438,29 @@ impl Explorer {
         cx.notify();
     }
 
-    fn apply_snapshot(view: &mut SchemaView, snapshot: Arc<Snapshot>, conn: &jnana_db::Connection) {
+    fn apply_snapshot(view: &mut SchemaView, snapshot: Arc<Snapshot>, conn: &jnana_db::Connection, prefs: SidebarPrefs) {
         let objects = schema::objects(&snapshot);
-        let groups = model::group_by_schema(objects, None);
-        let preferred = model::preferred_schema(conn.engine(), &conn.info, &groups);
-        view.groups = model::group_by_schema(objects, preferred.as_deref());
-        if view.expanded.is_empty()
-            && let Some(p) = preferred
-        {
-            view.expanded.insert(model::schema_id(&p));
+        let by_schema = model::group_by_schema(objects, None);
+        let current = conn.current_schema();
+        let preferred = model::preferred_schema(conn.engine(), &conn.info, current.as_deref(), &by_schema);
+        view.groups = model::build_groups(objects, prefs.group_by, prefs.sort_by, preferred.as_deref());
+        // Something opens: the session's schema on first load and when the
+        // session moves to another; the first section when none is open
+        // (after switching the grouping).
+        let none_open = !view.groups.iter().any(|g| view.expanded.contains(&g.id()));
+        let schema_moved = view.current_schema.is_some() && view.current_schema != current;
+        match (prefs.group_by, &preferred) {
+            (SidebarGroup::Schema, Some(p)) if none_open || schema_moved => {
+                view.expanded.insert(model::schema_id(p));
+            }
+            (_, _) if none_open => {
+                if let Some(g) = view.groups.first() {
+                    view.expanded.insert(g.id());
+                }
+            }
+            _ => {}
         }
+        view.current_schema = current;
         view.snapshot = Some(snapshot);
     }
 
@@ -371,6 +490,11 @@ impl Explorer {
         let entries = connections.activity().since(self.activity_seen);
         let (changed, newest) = model::schema_changes(&entries, self.activity_seen);
         self.activity_seen = newest;
+        // A statement the user ran is new history: Recent lists it.
+        let ran = active.is_some() && entries.iter().any(|e| e.origin == jnana_db::Origin::User && e.connection_id == active);
+        if ran && Self::sidebar_prefs(cx).show_recent {
+            self.rebuild(cx);
+        }
         if changed.is_empty() {
             return;
         }
@@ -426,7 +550,7 @@ impl Explorer {
                 self.rebuild(cx);
             }
             TreeEvent::Collapsed(node) => {
-                if filtering && matches!(self.nodes.get(node), Some(Node::Schema { .. } | Node::Favorites { .. })) {
+                if filtering && self.nodes.get(node).is_some_and(Node::is_section) {
                     view.collapsed_while_filtering.insert(node.clone());
                 } else {
                     view.expanded.remove(node);
@@ -440,7 +564,7 @@ impl Explorer {
     fn toggle(&mut self, node: &SharedString, cx: &mut Context<Self>) {
         let filtering = !self.query.is_empty();
         let kind = self.nodes.get(node).cloned();
-        let is_schema = matches!(kind, Some(Node::Schema { .. } | Node::Favorites { .. }));
+        let is_schema = kind.as_ref().is_some_and(Node::is_section);
         let Some(id) = self.active(cx) else { return };
         let Some(view) = self.views.get_mut(&id) else { return };
         let filtered_schema = filtering && is_schema;
@@ -508,6 +632,8 @@ impl Explorer {
         let mut items = Vec::new();
         let mut shown = 0;
         self.open_new_favorites(cx);
+        let recent = self.recent_statements(cx);
+        self.open_new_recent(!recent.is_empty(), cx);
         let active = self.active(cx);
         let engine = active.and_then(|id| self.connections.read(cx).profile(id)).map(|p| p.engine);
         if let Some(id) = active
@@ -522,16 +648,19 @@ impl Explorer {
                 shown += hits;
                 items.push(folder);
             }
+            if let Some(folder) = recent_item(&recent, view, &self.query, &mut nodes) {
+                items.push(folder);
+            }
             for (group, hits) in model::filter_groups(&view.groups, objects, &self.query) {
                 shown += hits.len();
-                let sid = model::schema_id(&group.name);
+                let sid = group.id();
                 let expanded = if filtering {
                     !view.collapsed_while_filtering.contains(&sid)
                 } else {
                     view.expanded.contains(&sid)
                 };
-                let meta = model::object_count(hits.len(), group.objects.len(), filtering);
-                nodes.insert(sid.clone(), Node::Schema { meta: meta.into() });
+                let meta: SharedString = model::object_count(hits.len(), group.objects.len(), filtering).into();
+                nodes.insert(sid.clone(), if group.kind.is_some() { Node::KindGroup { meta } } else { Node::Schema { meta } });
                 let children: Vec<TreeItem> = if expanded {
                     hits.iter().map(|&ix| object_item(view, &objects[ix], ix, false, &mut nodes)).collect()
                 } else {
@@ -550,6 +679,49 @@ impl Explorer {
             }
         });
         cx.notify();
+    }
+
+    /// The active connection's last statements for the Recent section (none
+    /// when it is hidden).
+    fn recent_statements(&self, cx: &App) -> Vec<jnana_db::HistoryEntry> {
+        if !Self::sidebar_prefs(cx).show_recent {
+            return Vec::new();
+        }
+        let connections = self.connections.read(cx);
+        let (Some(id), Some(history)) = (connections.active(), connections.history()) else { return Vec::new() };
+        let entries = history.recent(Some(id), 50);
+        model::recent_statements(&entries, model::RECENT_LIMIT).into_iter().cloned().collect()
+    }
+
+    /// Opens the Recent section the first time it has statements.
+    fn open_new_recent(&mut self, has: bool, cx: &App) {
+        let Some(view) = self.active_view_mut(cx).filter(|v| v.snapshot.is_some()) else { return };
+        if has && !view.recent_shown {
+            view.expanded.insert(model::recent_folder_id());
+        }
+        view.recent_shown = has;
+    }
+
+    /// A new, empty query tab on the active connection (schema header "+").
+    fn new_query(&mut self, cx: &mut Context<Self>) {
+        if let Some(connection) = self.active(cx) {
+            cx.emit(ExplorerEvent::OpenQuery { connection, sql: String::new(), run: false });
+        }
+    }
+
+    /// "New query on orders": a query tab with the table's preview query, not run.
+    fn new_query_on(&mut self, node: &SharedString, cx: &mut Context<Self>) {
+        let Some((connection, obj)) = self.any_object(node, cx) else { return };
+        let Some(engine) = self.connections.read(cx).profile(connection).map(|p| p.engine) else { return };
+        let sql = jnana_db::preview_sql(engine, &obj, PREVIEW_LIMIT);
+        cx.emit(ExplorerEvent::OpenQuery { connection, sql, run: false });
+    }
+
+    /// A statement under Recent opens in a new tab, not run.
+    fn open_recent(&mut self, node: &SharedString, cx: &mut Context<Self>) {
+        let Some(Node::Recent { sql, .. }) = self.nodes.get(node) else { return };
+        let Some(connection) = self.active(cx) else { return };
+        cx.emit(ExplorerEvent::OpenQuery { connection, sql: sql.to_string(), run: false });
     }
 
     fn selected_node(&self, cx: &App) -> Option<SharedString> {
@@ -575,6 +747,7 @@ impl Explorer {
                 }
             }
             Some(Node::Schema { .. } | Node::Column { .. }) => node_label(node).unwrap_or_default(),
+            Some(Node::Recent { sql, .. }) => sql.to_string(),
             _ => return,
         };
         if !text.is_empty() {
@@ -586,7 +759,8 @@ impl Explorer {
         if let Some(node) = self.selected_node(cx) {
             match self.nodes.get(&node) {
                 Some(Node::Object { .. }) => self.preview(&node, cx),
-                Some(Node::Schema { .. } | Node::Favorites { .. }) => self.toggle(&node, cx),
+                Some(Node::Recent { .. }) => self.open_recent(&node, cx),
+                Some(n) if n.is_section() => self.toggle(&node, cx),
                 _ => cx.propagate(),
             }
         }
@@ -806,13 +980,40 @@ impl Explorer {
             .on_action(cx.listener(Self::on_refresh))
             .on_action(cx.listener(Self::on_toggle_favorite))
             .child(
-                Tree::new(&self.tree, move |ix, entry, selected, _, cx| {
-                    let star = favorites::tree_star(&weak, entry, cx);
-                    render_row(&weak, &tree, ix, entry, selected, star, cx)
-                })
+                Tree::new(&self.tree, move |ix, entry, selected, _, cx| render_row(&weak, &tree, ix, entry, selected, cx))
                     .context_menu(move |_, entry, menu, _, cx| tree_menu(&menu_weak, entry, menu, cx))
                     .size_full(),
             )
+    }
+
+    /// The Group and sort menu beside the filter.
+    fn render_group_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let prefs = Self::sidebar_prefs(cx);
+        let weak = cx.weak_entity();
+        Button::new("explorer-group-sort")
+            .ghost()
+            .small()
+            .icon(AppIcon::GroupSort)
+            .tooltip("Group and sort")
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let choice = |label: &'static str, checked: bool, edit: fn(&mut SidebarPrefs)| {
+                    let weak = weak.clone();
+                    PopupMenuItem::new(label).checked(checked).on_click(move |_, _, cx| {
+                        _ = weak.update(cx, |this, cx| this.set_sidebar_prefs(edit, cx));
+                    })
+                };
+                menu.label("Group by")
+                    .item(choice("Schema", prefs.group_by == SidebarGroup::Schema, |p| p.group_by = SidebarGroup::Schema))
+                    .item(choice("Object type", prefs.group_by == SidebarGroup::ObjectType, |p| {
+                        p.group_by = SidebarGroup::ObjectType
+                    }))
+                    .separator()
+                    .label("Sort by")
+                    .item(choice("Name", prefs.sort_by == SidebarSort::Name, |p| p.sort_by = SidebarSort::Name))
+                    .item(choice("Size (largest first)", prefs.sort_by == SidebarSort::Size, |p| p.sort_by = SidebarSort::Size))
+                    .separator()
+                    .item(choice("Show Recent", prefs.show_recent, |p| p.show_recent = !p.show_recent))
+            })
     }
 }
 
@@ -824,6 +1025,7 @@ impl Render for Explorer {
         let body = self.render_body(cx);
         // Lost, or reconnecting after being lost, until the session is back.
         let notice = active.filter(|id| self.lost.contains(id)).map(|id| self.render_lost_notice(id, cx));
+        let group_menu = active.is_some().then(|| self.render_group_menu(cx).into_any_element());
         let theme = cx.theme();
         v_flex()
             .size_full()
@@ -834,25 +1036,71 @@ impl Render for Explorer {
                 this.child(
                     // The height of the query-tab row beside it, with the same
                     // hairline, so the two read as one header band.
-                    div()
+                    h_flex()
                         .flex_none()
                         .h(rems(2.))
-                        .flex()
-                        .items_center()
-                        .px(rems(0.625))
+                        .gap_1()
+                        .pl(rems(0.5))
+                        .pr(rems(0.375))
                         .border_b_1()
                         .border_color(theme.border)
                         .child(
-                        Input::new(&self.filter)
-                            .small()
-                            .cleanable(true)
-                            .prefix(Icon::new(AppIcon::Filter).small().text_color(theme.muted_foreground)),
-                    ),
+                            div().flex_1().min_w_0().child(
+                                Input::new(&self.filter)
+                                    .small()
+                                    .cleanable(true)
+                                    .prefix(Icon::new(AppIcon::Filter).small().text_color(theme.muted_foreground)),
+                            ),
+                        )
+                        .children(group_menu),
                 )
             })
             .children(notice)
             .child(div().flex_1().min_h_0().pt(rems(0.375)).px(rems(0.375)).child(body))
     }
+}
+
+impl Node {
+    /// A top-level section of the tree: it folds, and its row is a header.
+    fn is_section(&self) -> bool {
+        matches!(self, Node::Schema { .. } | Node::KindGroup { .. } | Node::Favorites { .. } | Node::RecentFolder)
+    }
+}
+
+/// The Recent section: the connection's last statements, newest first,
+/// narrowed by the filter; `None` when there are none (or it is hidden).
+fn recent_item(
+    recent: &[jnana_db::HistoryEntry],
+    view: &SchemaView,
+    query: &model::Query,
+    nodes: &mut HashMap<SharedString, Node>,
+) -> Option<TreeItem> {
+    let hits: Vec<(usize, &jnana_db::HistoryEntry)> =
+        recent.iter().enumerate().filter(|(_, e)| query.matches(&e.sql)).collect();
+    if hits.is_empty() {
+        return None;
+    }
+    let fid = model::recent_folder_id();
+    let expanded = if query.is_empty() {
+        view.expanded.contains(&fid)
+    } else {
+        !view.collapsed_while_filtering.contains(&fid)
+    };
+    nodes.insert(fid.clone(), Node::RecentFolder);
+    let children: Vec<TreeItem> = if expanded {
+        let now = chrono::Local::now();
+        hits.into_iter()
+            .map(|(i, e)| {
+                let id = model::recent_id(e.at.timestamp_millis(), i);
+                let meta = model::relative_time(now, e.at);
+                nodes.insert(id.clone(), Node::Recent { sql: e.sql.clone().into(), meta: meta.into() });
+                TreeItem::new(id, model::one_line(&e.sql, 200))
+            })
+            .collect()
+    } else {
+        vec![collapsed_child(&fid)]
+    };
+    Some(TreeItem::new(fid, "Recent").expanded(expanded).children(children))
 }
 
 // -------------------------------------------------------------------------
@@ -915,20 +1163,88 @@ fn node_label(node: &SharedString) -> Option<String> {
     node.rsplit('\u{1f}').next().map(str::to_string)
 }
 
-/// `star` is the favorite toggle of a table or view row and the hover group
-/// the row joins for it (see `favorites::tree_star`).
+/// The header row of a section (Favorites, Recent, a schema or object type):
+/// its title with a fold chevron, its count, and for a schema a "+" on hover
+/// that opens a new query tab on the connection.
+fn render_section(
+    explorer: &WeakEntity<Explorer>,
+    entry: &TreeEntry,
+    node: &Node,
+    selected: bool,
+    cx: &mut App,
+) -> ListItem {
+    let item = entry.item();
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let meta = match node {
+        Node::Schema { meta } | Node::KindGroup { meta } => meta.clone(),
+        // Favorites shows how many; the meta reads "2 objects".
+        Node::Favorites { meta } => meta.split(' ').next().unwrap_or_default().to_string().into(),
+        _ => SharedString::default(),
+    };
+    let group = SharedString::from(format!("explorer-section-{}", item.id));
+    let plus = matches!(node, Node::Schema { .. }).then(|| {
+        let weak = explorer.clone();
+        div()
+            .id(ElementId::Name(format!("explorer-new-query-{}", item.id).into()))
+            .flex_none()
+            .size(rems(1.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(theme.radius)
+            .role(gpui_kit::Role::Button)
+            .aria_label(SharedString::from(format!("New query in {}", item.label)))
+            .opacity(0.)
+            .group_hover(group.clone(), |s| s.opacity(1.))
+            .hover(|s| s.bg(theme.muted).text_color(theme.foreground))
+            .tooltip(|window, cx| Tooltip::new("New query").build(window, cx))
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                _ = weak.update(cx, |this, cx| this.new_query(cx));
+            })
+            .child(Icon::new(AppIcon::Add).xsmall())
+    });
+    ListItem::new(ElementId::Name(format!("explorer-row-{}", item.id).into()))
+        .selected(selected)
+        .group(group)
+        .h(rems(1.625))
+        .py_0()
+        .pl(rems(0.5))
+        .pr(rems(0.375))
+        .rounded(theme.radius)
+        .text_xs()
+        .font_weight(gpui_kit::FontWeight::MEDIUM)
+        .text_color(muted)
+        .child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap_1()
+                .child(div().min_w_0().truncate().child(item.label.clone()))
+                .child(
+                    Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight })
+                        .xsmall()
+                        .text_color(muted),
+                )
+                .child(div().flex_1())
+                .when(!meta.is_empty(), |this| this.child(div().flex_none().font_weight(gpui_kit::FontWeight::NORMAL).child(meta)))
+                .children(plus),
+        )
+}
+
+/// One row of the tree: a section header, a table or view (with its "⋯"
+/// menu on hover), a column, a statement under Recent, or a note.
 fn render_row(
     explorer: &WeakEntity<Explorer>,
     tree: &Entity<TreeState>,
     ix: usize,
     entry: &TreeEntry,
     selected: bool,
-    star: Option<(SharedString, AnyElement)>,
     cx: &mut App,
 ) -> ListItem {
-    let (star_group, star) = star.unzip();
     let item = entry.item();
-    let (node, several_schemas, open_in_tab) = explorer
+    let (node, several_schemas, open_in_tab, menu_open) = explorer
         .upgrade()
         .map(|e| {
             let e = e.read(cx);
@@ -938,19 +1254,27 @@ fn render_row(
                     e.open_tables.contains(&format!("{}.{name}", schema.to_lowercase()))
                         || e.open_tables.contains(&name)
                 });
-            (e.nodes.get(&item.id).cloned(), e.several_schemas(cx), open)
+            (e.nodes.get(&item.id).cloned(), e.several_schemas(cx), open, e.menu_open.as_ref() == Some(&item.id))
         })
         .unwrap_or_default();
+    if let Some(section) = node.as_ref().filter(|n| n.is_section() && entry.depth() == 0) {
+        return render_section(explorer, entry, section, selected, cx);
+    }
     let theme = cx.theme();
     let mono = theme.mono_font_family.clone();
     let muted = theme.muted_foreground;
-    let depth = entry.depth() as f32;
+    // Rows sit under their section header; columns one step further in.
+    let depth = entry.depth().saturating_sub(1) as f32;
     let is_object = matches!(node, Some(Node::Object { .. }));
     // A favorite the loaded schema lacks: selectable, but nothing to open.
     let is_absent = matches!(node, Some(Node::Absent { .. }));
     let missing = matches!(node, Some(Node::Absent { missing: true, .. }));
-    // Under Favorites a table names its schema, muted, when there are several.
-    let schema_hint = (is_object || is_absent) && several_schemas && model::is_favorite_node(&item.id);
+    let is_recent = matches!(node, Some(Node::Recent { .. }));
+    // Under Favorites (or grouped by type) a table names its schema, muted,
+    // when there are several.
+    let schema_hint = (is_object || is_absent)
+        && several_schemas
+        && (model::is_favorite_node(&item.id) || Explorer::sidebar_prefs(cx).group_by == SidebarGroup::ObjectType);
     let toggle = explorer.clone();
     let toggle_id = item.id.clone();
     let caret = div()
@@ -969,17 +1293,20 @@ fn render_row(
             })
         })
         .when(entry.is_folder(), |this| {
-        this.child(
-            Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight })
-                .xsmall()
-                .text_color(muted),
-        )
-    });
+            this.child(
+                Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight })
+                    .xsmall()
+                    .text_color(muted),
+            )
+        });
     let (meta, is_column, error) = match &node {
-        Some(Node::Schema { meta } | Node::Favorites { meta } | Node::Object { meta, .. }) => (Some(meta.clone()), false, false),
+        Some(Node::Schema { meta } | Node::KindGroup { meta } | Node::Favorites { meta } | Node::Object { meta, .. }) => {
+            (Some(meta.clone()), false, false)
+        }
+        Some(Node::Recent { meta, .. }) => (Some(meta.clone()), false, false),
         Some(Node::Column { meta, .. }) => (Some(meta.clone()), true, false),
         Some(Node::Note { error }) => (None, false, *error),
-        Some(Node::Absent { .. }) | None => (None, false, false),
+        Some(Node::Absent { .. } | Node::RecentFolder) | None => (None, false, false),
     };
     // What the row is, at a glance. Columns carry a type name instead of an
     // icon, so the only mark at that level is the key of a primary key.
@@ -988,6 +1315,7 @@ fn render_row(
         Some(Node::Schema { .. }) => Some(AppIcon::Schema),
         Some(Node::Favorites { .. }) => Some(AppIcon::Favorited),
         Some(Node::Object { kind, .. } | Node::Absent { kind, .. }) => Some(AppIcon::for_object(*kind)),
+        Some(Node::Recent { .. }) => Some(AppIcon::History),
         Some(Node::Column { primary_key: true, .. }) => Some(AppIcon::PrimaryKey),
         Some(Node::Note { error: true }) => Some(AppIcon::Error),
         _ => None,
@@ -1002,7 +1330,6 @@ fn render_row(
     // and what the row's trailing text abbreviates.
     let label = item.label.clone();
     let tip: Option<SharedString> = match &node {
-        Some(Node::Schema { meta } | Node::Favorites { meta }) => Some(format!("{label} · {meta}").into()),
         Some(Node::Absent { missing: true, .. }) => Some(format!("{label} · Not found in this connection").into()),
         Some(Node::Absent { kind, .. }) => Some(format!("{label} · {}", kind.label()).into()),
         Some(Node::Object { kind: ObjectKind::Table, meta, .. }) if !meta.is_empty() => {
@@ -1010,25 +1337,66 @@ fn render_row(
         }
         Some(Node::Object { kind, .. }) => Some(format!("{label} · {}", kind.label()).into()),
         Some(Node::Column { meta, .. }) => Some(format!("{label} · {meta}").into()),
+        Some(Node::Recent { sql, .. }) => Some(model::one_line(sql, 600).into()),
         _ => None,
+    };
+    let group = SharedString::from(format!("explorer-row-{}", item.id));
+    // The "⋯" menu takes the place of the row's trailing text on hover (and
+    // while it is open).
+    let more = (is_object || is_absent).then(|| row_more_button(explorer, &item.id, group.clone(), menu_open));
+    let meta = meta.filter(|m| !m.is_empty()).map(|meta| {
+        div()
+            .text_xs()
+            .text_color(muted)
+            .map(|this| {
+                if is_column {
+                    this.flex_1().min_w_0().truncate().text_right().font_family(mono.clone())
+                } else {
+                    this.flex_none()
+                }
+            })
+            .when(more.is_some(), |this| {
+                this.when(menu_open, |this| this.opacity(0.)).group_hover(group.clone(), |s| s.opacity(0.))
+            })
+            .child(meta)
+    });
+    let trailing = match more {
+        // One slot for the estimate and the button over it, at least the
+        // button's width so it never covers the name.
+        Some(more) => Some(
+            div()
+                .flex_none()
+                .relative()
+                .min_w(rems(1.25))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_end()
+                .children(meta)
+                .child(div().absolute().top_0().bottom_0().right_0().flex().items_center().child(more))
+                .into_any_element(),
+        ),
+        None => meta.map(|m| m.into_any_element()),
     };
     let id = item.id.clone();
     let open = explorer.clone();
     let tree = tree.clone();
     ListItem::new(ElementId::Name(format!("explorer-row-{}", item.id).into()))
         .selected(selected)
+        .group(group)
         .h(rems(1.5))
         .py_0()
         .pl(rems(0.5 + depth * 0.875))
-        .pr_2()
+        .pr(rems(0.375))
         .rounded(theme.radius)
         .text_sm()
         .child(
             h_flex()
                 .gap(rems(0.375))
                 .w_full()
+                .h_full()
                 .min_w_0()
-                .child(caret)
+                .when(!is_recent, |this| this.child(caret))
                 .child(kind_slot)
                 .child(
                     div()
@@ -1041,7 +1409,7 @@ fn render_row(
                         // A column keeps its name and lets a long type truncate
                         // instead; tables and schemas truncate their name.
                         .map(|this| if is_column { this.flex_none().max_w(relative(0.7)) } else { this.flex_1() })
-                        .when(is_column, |this| this.font_family(mono.clone()).text_xs().text_color(muted))
+                        .when(is_column || is_recent, |this| this.font_family(mono.clone()).text_xs().text_color(muted))
                         .when(error, |this| this.text_color(theme.danger))
                         .when(missing || matches!(node, Some(Node::Note { error: false })), |this| this.text_color(muted))
                         .map(|this| {
@@ -1058,32 +1426,14 @@ fn render_row(
                             }
                         }),
                 )
-                .when_some(meta.filter(|m| !m.is_empty()), |this, meta| {
-                    this.child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .map(|this| {
-                                if is_column {
-                                    this.flex_1().min_w_0().truncate().text_right().font_family(mono.clone())
-                                } else {
-                                    this.flex_none()
-                                }
-                            })
-                            .child(meta),
-                    )
-                })
-                // Inside the row's content, after the name and estimate, so the
-                // name truncates to make room for it.
-                .children(star)
+                .children(trailing)
                 // A table with a query tab open, as the Claude app marks a
                 // live session in its sidebar.
                 .when(open_in_tab, |this| {
                     this.child(div().flex_none().size_1p5().rounded_full().bg(theme.primary))
                 }),
         )
-        .when_some(star_group, |this, group| this.group(group))
-        .when(is_object || is_absent, |this| {
+        .when(is_object || is_absent || is_recent, |this| {
             this.on_click(move |event: &ClickEvent, window, cx| {
                 // Handled here instead of by the tree, which would toggle on
                 // every click of a double-click.
@@ -1092,11 +1442,69 @@ fn render_row(
                     tree.set_selected_index(Some(ix), cx);
                     tree.focus(window, cx);
                 });
-                if event.click_count() == 2 {
+                if is_recent && event.click_count() == 1 {
+                    _ = open.update(cx, |this, cx| this.open_recent(&id, cx));
+                } else if !is_recent && event.click_count() == 2 {
                     _ = open.update(cx, |this, cx| this.preview(&id, cx));
                 }
             })
         })
+}
+
+/// The "⋯" button of a table or view row and its menu (the same as the
+/// row's context menu).
+fn row_more_button(explorer: &WeakEntity<Explorer>, node: &SharedString, group: SharedString, open: bool) -> AnyElement {
+    let weak = explorer.clone();
+    let menu_node = node.clone();
+    let open_weak = explorer.clone();
+    let open_node = node.clone();
+    Button::new(ElementId::Name(format!("explorer-more-{node}").into()))
+        .ghost()
+        .xsmall()
+        .icon(IconName::Ellipsis)
+        .tooltip("More actions")
+        .selected(open)
+        .when(!open, |this| this.opacity(0.).group_hover(group, |s| s.opacity(1.)))
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+            let Some(this) = weak.upgrade() else { return menu };
+            object_menu(&this, &menu_node, menu, cx)
+        })
+        .on_open_change(move |open, _, cx| {
+            let node = open_node.clone();
+            let open = *open;
+            _ = open_weak.update(cx, |this, cx| {
+                this.menu_open = open.then_some(node);
+                cx.notify();
+            });
+        })
+        .into_any_element()
+}
+
+/// The commands of a table or view (or a favorite the schema lacks), for its
+/// "⋯" button and its context menu. Shortcuts show where they are bound.
+fn object_menu(this: &Entity<Explorer>, node: &SharedString, menu: PopupMenu, cx: &App) -> PopupMenu {
+    let explorer = this.read(cx);
+    let absent = matches!(explorer.nodes.get(node), Some(Node::Absent { .. }));
+    let name = explorer.any_object(node, cx).map(|(_, o)| o.name).unwrap_or_default();
+    let item = |label: SharedString, f: fn(&mut Explorer, &SharedString, &mut Context<Explorer>)| {
+        let this = this.downgrade();
+        let node = node.clone();
+        PopupMenuItem::new(label).on_click(move |_, _, cx| {
+            _ = this.update(cx, |this, cx| f(this, &node, cx));
+        })
+    };
+    menu.item(item("Preview rows".into(), |this, node, cx| this.preview(node, cx)).action(Box::new(PreviewRows)).disabled(absent))
+        .item(
+            item("Table details".into(), |this, node, cx| this.show_details(node, cx))
+                .action(Box::new(ToggleDetails))
+                .disabled(absent),
+        )
+        .item(item(format!("New query on {name}").into(), |this, node, cx| this.new_query_on(node, cx)).disabled(absent))
+        .separator()
+        .item(item("Copy name".into(), |this, node, cx| this.copy(node, false, cx)).action(Box::new(CopyName)))
+        .item(item("Copy qualified name".into(), |this, node, cx| this.copy(node, true, cx)).action(Box::new(CopyQualifiedName)))
+        .separator()
+        .when_some(favorites::menu_item(this, node, cx), |menu, star| menu.item(star))
 }
 
 fn tree_menu(explorer: &WeakEntity<Explorer>, entry: &TreeEntry, menu: PopupMenu, cx: &mut Context<TreeState>) -> PopupMenu {
@@ -1111,28 +1519,19 @@ fn tree_menu(explorer: &WeakEntity<Explorer>, entry: &TreeEntry, menu: PopupMenu
         })
     };
     match kind {
-        Some(Node::Object { .. }) => menu
-            .item(item("Preview rows", |this, node, cx| this.preview(node, cx)))
-            .when_some(favorites::menu_item(&this, &node, cx), |menu, star| menu.item(star))
-            .separator()
-            .item(item("Copy name", |this, node, cx| this.copy(node, false, cx)))
-            .item(item("Copy qualified name", |this, node, cx| this.copy(node, true, cx)))
-            .separator()
-            .item(item("Refresh", |this, _, cx| this.refresh(cx))),
-        // The same menu, with nothing to preview.
-        Some(Node::Absent { .. }) => menu
-            .item(item("Preview rows", |_, _, _| {}).disabled(true))
-            .when_some(favorites::menu_item(&this, &node, cx), |menu, star| menu.item(star))
-            .separator()
-            .item(item("Copy name", |this, node, cx| this.copy(node, false, cx)))
-            .item(item("Copy qualified name", |this, node, cx| this.copy(node, true, cx)))
-            .separator()
-            .item(item("Refresh", |this, _, cx| this.refresh(cx))),
-        Some(Node::Favorites { .. }) => menu.item(item("Refresh", |this, _, cx| this.refresh(cx))),
+        Some(Node::Object { .. } | Node::Absent { .. }) => object_menu(&this, &node, menu, cx),
+        Some(Node::Favorites { .. } | Node::KindGroup { .. }) => menu.item(item("Refresh", |this, _, cx| this.refresh(cx))),
         Some(Node::Schema { .. }) => menu
+            .item(item("New query", |this, _, cx| this.new_query(cx)))
             .item(item("Copy name", |this, node, cx| this.copy(node, false, cx)))
             .separator()
             .item(item("Refresh", |this, _, cx| this.refresh(cx))),
+        Some(Node::Recent { .. }) => menu
+            .item(item("Open in new tab", |this, node, cx| this.open_recent(node, cx)))
+            .item(item("Copy SQL", |this, node, cx| this.copy(node, false, cx))),
+        Some(Node::RecentFolder) => menu.item(item("Hide Recent", |this, _, cx| {
+            this.set_sidebar_prefs(|p| p.show_recent = false, cx)
+        })),
         Some(Node::Column { .. }) => menu.item(item("Copy name", |this, node, cx| this.copy(node, false, cx))),
         _ => menu,
     }

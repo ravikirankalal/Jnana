@@ -428,9 +428,184 @@ pub fn quote_literal(s: &str, engine: Engine) -> String {
     format!("'{v}'")
 }
 
+// ---------------------------------------------------------------------------
+// Session schema
+// ---------------------------------------------------------------------------
+
+/// The statement that makes `schema` the session's current schema, exactly as
+/// Jnana runs it (and as the schema menu shows it beforehand):
+///
+/// - PostgreSQL: `SET search_path TO <schema>[, <rest>]`. `search_path` is the
+///   session's current path as `current_setting('search_path')` reports it;
+///   its other entries are kept after the new head (minus `schema` itself), so
+///   functions and types from `public` or extensions still resolve. Without a
+///   known path the statement names `schema` alone.
+/// - MySQL: ``USE `db` ``.
+/// - Oracle: `ALTER SESSION SET CURRENT_SCHEMA = <schema>`.
+///
+/// Identifiers are quoted with [`quote_ident`] (always backticks for MySQL).
+pub fn schema_switch_sql(engine: Engine, schema: &str, search_path: Option<&str>) -> String {
+    match engine {
+        Engine::Postgres => {
+            let head = quote_ident(schema, engine);
+            let mut parts = vec![head];
+            if let Some(path) = search_path {
+                parts.extend(split_search_path(path).into_iter().filter(|entry| !search_path_names(entry, schema)));
+            }
+            format!("SET search_path TO {}", parts.join(", "))
+        }
+        Engine::MySql => format!("USE {}", quote_ident(schema, engine)),
+        Engine::Oracle => format!("ALTER SESSION SET CURRENT_SCHEMA = {}", quote_ident(schema, engine)),
+    }
+}
+
+/// The entries of a PostgreSQL `search_path` value (`"$user", public`), as
+/// written (quotes kept), in order.
+pub fn split_search_path(path: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut chars = path.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                cur.push_str("\"\"");
+                chars.next();
+            }
+            '"' => {
+                quoted = !quoted;
+                cur.push('"');
+            }
+            ',' if !quoted => {
+                let entry = cur.trim().to_string();
+                if !entry.is_empty() {
+                    out.push(entry);
+                }
+                cur.clear();
+            }
+            c => cur.push(c),
+        }
+    }
+    let entry = cur.trim().to_string();
+    if !entry.is_empty() {
+        out.push(entry);
+    }
+    out
+}
+
+/// Whether a `search_path` entry as written names `schema`: a quoted entry
+/// verbatim, an unquoted one case-folded as PostgreSQL folds it.
+fn search_path_names(entry: &str, schema: &str) -> bool {
+    match entry.strip_prefix('"').and_then(|e| e.strip_suffix('"')) {
+        Some(inner) => inner.replace("\"\"", "\"") == schema,
+        None => entry.to_lowercase() == schema,
+    }
+}
+
+/// Whether a successful statement may have changed the session's current
+/// schema, so Jnana reads it again afterwards.
+///
+/// - PostgreSQL: `SET`/`RESET` of `search_path` (or `SET SCHEMA`), `RESET ALL`,
+///   `DISCARD ALL`, `set_config('search_path', …)`, and `ROLLBACK`/`ABORT`
+///   (which undo a `SET` made inside the transaction).
+/// - MySQL: `USE`, and `DROP DATABASE`/`DROP SCHEMA` (of the current one).
+/// - Oracle: `ALTER SESSION SET CURRENT_SCHEMA`.
+pub fn may_change_session_schema(stmt: &str, engine: Engine) -> bool {
+    let w = leading_keywords(stmt, 3);
+    let word = |i: usize| w.get(i).map(String::as_str).unwrap_or("");
+    let lower = stmt.to_lowercase();
+    match engine {
+        Engine::Postgres => match word(0) {
+            "SET" | "RESET" => {
+                lower.contains("search_path") || word(1) == "SCHEMA" || (word(0) == "RESET" && word(1) == "ALL")
+            }
+            "DISCARD" => word(1) == "ALL",
+            "ROLLBACK" | "ABORT" => true,
+            "SELECT" => lower.contains("set_config") && lower.contains("search_path"),
+            _ => false,
+        },
+        Engine::MySql => match word(0) {
+            "USE" => true,
+            "DROP" => matches!(word(1), "DATABASE" | "SCHEMA"),
+            _ => false,
+        },
+        Engine::Oracle => word(0) == "ALTER" && word(1) == "SESSION" && lower.contains("current_schema"),
+    }
+}
+
+/// The query that reads the session's current schema: one row, the schema
+/// first; for PostgreSQL the `search_path` second.
+pub fn current_schema_sql(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Postgres => "SELECT current_schema(), current_setting('search_path')",
+        Engine::MySql => "SELECT DATABASE()",
+        Engine::Oracle => "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn schema_switch_statements() {
+        assert_eq!(schema_switch_sql(Engine::Postgres, "analytics", None), "SET search_path TO analytics");
+        assert_eq!(
+            schema_switch_sql(Engine::Postgres, "analytics", Some("\"$user\", public")),
+            "SET search_path TO analytics, \"$user\", public"
+        );
+        // The new head is not repeated further down the path.
+        assert_eq!(
+            schema_switch_sql(Engine::Postgres, "public", Some("analytics, \"$user\", public")),
+            "SET search_path TO public, analytics, \"$user\""
+        );
+        assert_eq!(
+            schema_switch_sql(Engine::Postgres, "Sales", Some("\"Sales\", sales")),
+            "SET search_path TO \"Sales\", sales"
+        );
+        assert_eq!(schema_switch_sql(Engine::MySql, "shop", None), "USE `shop`");
+        assert_eq!(schema_switch_sql(Engine::MySql, "my`db", None), "USE `my``db`");
+        assert_eq!(schema_switch_sql(Engine::Oracle, "JNANA", None), "ALTER SESSION SET CURRENT_SCHEMA = JNANA");
+        assert_eq!(schema_switch_sql(Engine::Oracle, "mixed", None), "ALTER SESSION SET CURRENT_SCHEMA = \"mixed\"");
+    }
+
+    #[test]
+    fn search_path_entries() {
+        assert_eq!(split_search_path("\"$user\", public"), ["\"$user\"", "public"]);
+        assert_eq!(split_search_path("\"a,b\" , c"), ["\"a,b\"", "c"]);
+        assert_eq!(split_search_path("\"x\"\"y\",z"), ["\"x\"\"y\"", "z"]);
+        assert!(split_search_path("").is_empty());
+        assert!(search_path_names("PUBLIC", "public"));
+        assert!(!search_path_names("\"PUBLIC\"", "public"));
+        assert!(search_path_names("\"x\"\"y\"", "x\"y"));
+    }
+
+    #[test]
+    fn statements_that_may_change_the_schema() {
+        for (s, e) in [
+            ("SET search_path TO analytics", Engine::Postgres),
+            ("set local search_path = x", Engine::Postgres),
+            ("SET SCHEMA 'x'", Engine::Postgres),
+            ("reset all", Engine::Postgres),
+            ("DISCARD ALL", Engine::Postgres),
+            ("rollback", Engine::Postgres),
+            ("select set_config('search_path', 'x', false)", Engine::Postgres),
+            ("use shop", Engine::MySql),
+            ("DROP DATABASE scratch", Engine::MySql),
+            ("alter session set current_schema = HR", Engine::Oracle),
+        ] {
+            assert!(may_change_session_schema(s, e), "{s}");
+        }
+        for (s, e) in [
+            ("SET statement_timeout = '1s'", Engine::Postgres),
+            ("SELECT 1", Engine::Postgres),
+            ("use shop", Engine::Postgres),
+            ("DROP TABLE t", Engine::MySql),
+            ("alter session set nls_date_format = 'YYYY'", Engine::Oracle),
+        ] {
+            assert!(!may_change_session_schema(s, e), "{s}");
+        }
+    }
 
     #[test]
     fn splits_simple() {

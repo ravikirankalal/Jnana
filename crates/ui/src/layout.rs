@@ -1,0 +1,248 @@
+//! The window's pane layout, remembered across restarts: the sidebar and the
+//! inspector (shown or not, and their widths) and where the output panel is
+//! docked, with its size. Layout only; which tabs were open is not kept here.
+//!
+//! Kept in `layout.json` next to the preferences, written whenever the layout
+//! changes. A missing or unreadable file means the default layout.
+
+use std::path::PathBuf;
+
+use gpui_kit::{App, Global, Pixels, px};
+use serde::{Deserialize, Serialize};
+
+use crate::AppPrefs;
+
+const LAYOUT_FILE: &str = "layout.json";
+
+/// Where the output panel (Results, Messages, Activity, Plan) sits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OutputDock {
+    /// Under the editor.
+    #[default]
+    Bottom,
+    /// Beside the editor, at its right.
+    Right,
+}
+
+impl OutputDock {
+    /// The other side: what Dock output (⇧⌘\) switches to.
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Bottom => Self::Right,
+            Self::Right => Self::Bottom,
+        }
+    }
+}
+
+/// The pane layout of the window. Sizes are logical pixels; `None` means the
+/// pane's default size.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PaneLayout {
+    sidebar_visible: bool,
+    sidebar_width: Option<f32>,
+    inspector_visible: bool,
+    inspector_width: Option<f32>,
+    output_dock: OutputDock,
+    /// The editor's height over an output panel docked at the bottom.
+    editor_height: Option<f32>,
+    /// The width of an output panel docked at the right.
+    output_width: Option<f32>,
+}
+
+impl Default for PaneLayout {
+    fn default() -> Self {
+        Self {
+            sidebar_visible: true,
+            sidebar_width: None,
+            inspector_visible: false,
+            inspector_width: None,
+            output_dock: OutputDock::Bottom,
+            editor_height: None,
+            output_width: None,
+        }
+    }
+}
+
+struct LayoutGlobal {
+    layout: PaneLayout,
+    path: Option<PathBuf>,
+}
+
+impl Global for LayoutGlobal {}
+
+pub(crate) fn init(cx: &mut App) {
+    let path = AppPrefs::global(cx).store().map(|s| s.dir().join(LAYOUT_FILE));
+    let layout = path
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|text| PaneLayout::from_json(&text))
+        .unwrap_or_default();
+    cx.set_global(LayoutGlobal { layout, path });
+}
+
+fn size(value: Option<f32>) -> Option<Pixels> {
+    value.filter(|v| v.is_finite() && *v > 0.).map(px)
+}
+
+/// A size worth keeping: drawn, and not a collapsed panel.
+fn keep(size: Pixels) -> Option<f32> {
+    let v = f32::from(size);
+    (v.is_finite() && v >= 1.).then_some(v.round())
+}
+
+impl PaneLayout {
+    /// The layout of the window, as last left.
+    pub fn global(cx: &App) -> &Self {
+        &cx.global::<LayoutGlobal>().layout
+    }
+
+    /// Changes the layout and saves it when something changed. Does not
+    /// redraw: the caller that changed the layout notifies its own view.
+    pub fn update(cx: &mut App, edit: impl FnOnce(&mut PaneLayout)) {
+        let global = cx.global_mut::<LayoutGlobal>();
+        let before = global.layout.clone();
+        edit(&mut global.layout);
+        if global.layout == before {
+            return;
+        }
+        if let Some(path) = &global.path
+            && let Err(e) = write_atomically(path, &global.layout.to_json())
+        {
+            log::warn!("couldn't save the pane layout to {}: {e}", path.display());
+        }
+    }
+
+    fn from_json(text: &str) -> Option<Self> {
+        serde_json::from_str(text).ok()
+    }
+
+    fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).unwrap_or_default()
+    }
+
+    pub fn is_sidebar_visible(&self) -> bool {
+        self.sidebar_visible
+    }
+
+    pub fn set_sidebar_visible(&mut self, visible: bool) {
+        self.sidebar_visible = visible;
+    }
+
+    pub fn sidebar_width(&self) -> Option<Pixels> {
+        size(self.sidebar_width)
+    }
+
+    pub fn set_sidebar_width(&mut self, width: Pixels) {
+        if let Some(w) = keep(width) {
+            self.sidebar_width = Some(w);
+        }
+    }
+
+    pub fn is_inspector_visible(&self) -> bool {
+        self.inspector_visible
+    }
+
+    pub fn set_inspector_visible(&mut self, visible: bool) {
+        self.inspector_visible = visible;
+    }
+
+    pub fn inspector_width(&self) -> Option<Pixels> {
+        size(self.inspector_width)
+    }
+
+    pub fn set_inspector_width(&mut self, width: Pixels) {
+        if let Some(w) = keep(width) {
+            self.inspector_width = Some(w);
+        }
+    }
+
+    pub fn output_dock(&self) -> OutputDock {
+        self.output_dock
+    }
+
+    pub fn set_output_dock(&mut self, dock: OutputDock) {
+        self.output_dock = dock;
+    }
+
+    /// The editor's height over an output panel docked at the bottom.
+    pub fn editor_height(&self) -> Option<Pixels> {
+        size(self.editor_height)
+    }
+
+    pub fn set_editor_height(&mut self, height: Pixels) {
+        if let Some(h) = keep(height) {
+            self.editor_height = Some(h);
+        }
+    }
+
+    /// The width of an output panel docked at the right.
+    pub fn output_width(&self) -> Option<Pixels> {
+        size(self.output_width)
+    }
+
+    pub fn set_output_width(&mut self, width: Pixels) {
+        if let Some(w) = keep(width) {
+            self.output_width = Some(w);
+        }
+    }
+}
+
+/// Writes through a temporary file and a rename, so a crash never leaves a
+/// half-written layout behind.
+fn write_atomically(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_show_the_sidebar_and_dock_the_output_at_the_bottom() {
+        let layout = PaneLayout::default();
+        assert!(layout.is_sidebar_visible());
+        assert!(!layout.is_inspector_visible());
+        assert_eq!(layout.output_dock(), OutputDock::Bottom);
+        assert_eq!(layout.sidebar_width(), None);
+    }
+
+    #[test]
+    fn round_trips_and_tolerates_missing_or_unknown_fields() {
+        let mut layout = PaneLayout::default();
+        layout.set_sidebar_visible(false);
+        layout.set_sidebar_width(px(301.4));
+        layout.set_inspector_visible(true);
+        layout.set_output_dock(OutputDock::Right);
+        layout.set_output_width(px(520.));
+        let back = PaneLayout::from_json(&layout.to_json()).unwrap();
+        assert_eq!(back, layout);
+        assert_eq!(back.sidebar_width(), Some(px(301.)));
+        assert!(layout.to_json().contains("\"right\""));
+
+        let partial = PaneLayout::from_json(r#"{ "output_dock": "right", "future_field": 1 }"#).unwrap();
+        assert_eq!(partial.output_dock(), OutputDock::Right);
+        assert!(partial.is_sidebar_visible());
+        assert!(PaneLayout::from_json("not json").is_none());
+    }
+
+    #[test]
+    fn collapsed_sizes_are_not_kept() {
+        let mut layout = PaneLayout::default();
+        layout.set_inspector_width(px(280.));
+        layout.set_inspector_width(px(0.));
+        assert_eq!(layout.inspector_width(), Some(px(280.)));
+    }
+
+    #[test]
+    fn dock_toggles_between_its_two_sides() {
+        assert_eq!(OutputDock::Bottom.toggled(), OutputDock::Right);
+        assert_eq!(OutputDock::Right.toggled(), OutputDock::Bottom);
+    }
+}

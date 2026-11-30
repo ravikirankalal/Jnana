@@ -1,4 +1,4 @@
-//! Favorite tables: tables and views the user starred, listed per connection
+//! Favorite tables: tables and views the user added (row menu or ⌘D), listed per connection
 //! as the first folder of the schema tree, "Favorites".
 //!
 //! A favorite is kept by connection profile id, schema and name (and the kind
@@ -10,20 +10,16 @@
 //!
 //! Under the folder a favorite is the same tree node as under its schema, with
 //! its own id ([`model::favorite_id`]) so the two expand and select on their
-//! own; actions, the columns cache and the star resolve both to one object.
+//! own; actions and the columns cache resolve both to one object.
 //! One whose object the loaded schema lacks (dropped, renamed) stays listed,
 //! muted, so it can be removed; nothing is flagged while the schema is loading.
 
 use std::collections::HashMap;
 
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, menu::PopupMenuItem, tooltip::Tooltip, tree::{TreeEntry, TreeItem}};
-use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, ElementId, Entity, Global, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity,
-    Window, actions, div, prelude::FluentBuilder as _,
-};
+use gpui_kit::component::{menu::PopupMenuItem, tree::TreeItem};
+use gpui_kit::{App, Context, Entity, Global, SharedString, Subscription, Window, actions};
 use jnana_db::{DbObject, FavoriteTable, FavoriteTables, Store};
-use jnana_ui::{AppIcon, AppPrefs};
+use jnana_ui::AppPrefs;
 use uuid::Uuid;
 
 use crate::model::{self, Query};
@@ -222,7 +218,10 @@ impl Explorer {
     /// Whether the active connection's tree has several schemas, so a
     /// favorite names its schema after its own name.
     pub(crate) fn several_schemas(&self, cx: &App) -> bool {
-        self.active(cx).and_then(|id| self.views.get(&id)).is_some_and(|v| v.groups.len() > 1)
+        self.active(cx)
+            .and_then(|id| self.views.get(&id))
+            .and_then(|v| v.snapshot.as_ref())
+            .is_some_and(|s| s.schemas().len() > 1)
     }
 
     /// The object of a table or view node, under its schema or Favorites,
@@ -255,74 +254,14 @@ impl Explorer {
     }
 }
 
-/// The trailing star of a table row: always shown on a favorite, on the
-/// others while the row is hovered. A click toggles it and nothing else.
-fn star(
-    id: ElementId,
-    group: SharedString,
-    favorite: bool,
-    name: &str,
-    toggle: impl Fn(&mut App) + 'static,
-    cx: &App,
-) -> impl IntoElement {
-    let theme = cx.theme();
-    let tip: &'static str = if favorite { "Remove from favorites" } else { "Add to favorites" };
-    div()
-        .id(id)
-        .flex_none()
-        .flex()
-        .items_center()
-        .role(gpui_kit::Role::Button)
-        .aria_label(SharedString::from(format!("{tip}: {name}")))
-        .text_color(theme.muted_foreground)
-        .hover(|s| s.text_color(theme.foreground))
-        .when(!favorite, |this| this.opacity(0.).group_hover(group, |s| s.opacity(0.6)))
-        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
-        .on_click(move |event: &ClickEvent, _, cx| {
-            // Neither select nor open the row; a double-click toggles once.
-            cx.stop_propagation();
-            if event.click_count() == 1 {
-                toggle(cx);
-            }
-        })
-        .child(Icon::new(if favorite { AppIcon::Favorited } else { AppIcon::Favorite }).xsmall())
-}
-
-/// The star for a tree row of a table or view (under its schema or
-/// Favorites), with the hover group the row must join; `None` for other rows.
-/// The row draws it last in its own content: as a `ListItem` suffix it came
-/// after the row's full-width content and was pushed outside the sidebar.
-pub(crate) fn tree_star(
-    explorer: &WeakEntity<Explorer>,
-    entry: &TreeEntry,
-    cx: &mut App,
-) -> Option<(SharedString, AnyElement)> {
-    let node = entry.item().id.clone();
-    let this = explorer.upgrade()?;
-    let (id, obj) = this.read(cx).any_object(&node, cx)?;
-    let favorite = is_favorite(id, &obj.schema, &obj.name, cx);
-    let group = SharedString::from(format!("explorer-row-{node}"));
-    let weak = explorer.clone();
-    let star_id = ElementId::Name(format!("explorer-star-{node}").into());
-    let toggle_node = node.clone();
-    let star = star(
-        star_id,
-        group.clone(),
-        favorite,
-        &obj.name,
-        move |cx| _ = weak.update(cx, |this, cx| this.toggle_tree_favorite(&toggle_node, cx)),
-        cx,
-    );
-    Some((group, star.into_any_element()))
-}
-
-/// "Add to favorites" / "Remove from favorites" for a tree row's menu.
+/// "Add to Favorites" / "Remove from Favorites" (⌘D) for a row's menu; the
+/// section is named, so it is capitalised like a name.
 pub(crate) fn menu_item(explorer: &Entity<Explorer>, node: &SharedString, cx: &App) -> Option<PopupMenuItem> {
     let (id, obj) = explorer.read(cx).any_object(node, cx)?;
-    let label = if is_favorite(id, &obj.schema, &obj.name, cx) { "Remove from favorites" } else { "Add to favorites" };
+    let label = if is_favorite(id, &obj.schema, &obj.name, cx) { "Remove from Favorites" } else { "Add to Favorites" };
     let weak = explorer.downgrade();
     let node = node.clone();
-    Some(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+    Some(PopupMenuItem::new(label).action(Box::new(ToggleFavorite)).on_click(move |_, _, cx| {
         _ = weak.update(cx, |this, cx| this.toggle_tree_favorite(&node, cx));
     }))
 }

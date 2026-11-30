@@ -3982,6 +3982,9 @@ dependencies = [
  "anyhow",
  "gpui-kit",
  "jnana-db",
+ "log",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

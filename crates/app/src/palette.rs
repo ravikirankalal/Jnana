@@ -1,5 +1,6 @@
-//! The ⌘K palette: tables of the active connection, shell commands, then the
-//! saved connections (picking one opens its tab, or switches to it).
+//! The ⌘K palette: tables of the active connection, shell commands, the pane
+//! commands, then the saved connections (picking one opens its tab, or
+//! switches to it). Typing puts matching pane commands first.
 //!
 //! The palette filters itself instead of letting `Command` do it, and hands
 //! `Command` at most [`TABLE_CAP`] tables, so a schema with thousands of tables
@@ -21,11 +22,13 @@ use gpui_kit::{
 };
 use jnana_connections::{ConnStatus, Connections, StatusIndicator};
 use jnana_db::{DbObject, Engine, ObjectKind, fmt};
+use gpui_kit::component::input::Search;
 use jnana_ui::actions::{
-    CloseTab, ExplainAnalyze, ExplainStatement, NewConnection, NewTab, OpenPreferences, RunScript, RunStatement, ShowHistory,
-    ToggleActivity, ToggleSidebar,
+    CloseTab, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput, NavigateBack, NavigateForward,
+    NewConnection, NewTab, OpenPreferences, RenameTab, RunScript, RunStatement, ShowHistory, ToggleActivity,
+    ToggleDetails, ToggleOutput, ToggleSidebar,
 };
-use jnana_ui::{AppIcon, EngineBadge, actions::{QUERY_CONTEXT, key_binding}};
+use jnana_ui::{AppIcon, EngineBadge, OutputDock, PaneLayout, actions::{QUERY_CONTEXT, key_binding}};
 use uuid::Uuid;
 
 use crate::workspace::{ShellCommand, Workspace};
@@ -63,24 +66,61 @@ enum Route {
     Tab,
 }
 
-/// Palette commands: label, icon, how it runs, and the action whose shortcut
-/// is shown (and that `Route::Dispatch` / `Route::Tab` send); `None` for a
-/// command with no binding.
-fn commands() -> Vec<(&'static str, AppIcon, Route, Option<Box<dyn Action>>)> {
+/// One palette command: label, icon, how it runs, and the action whose
+/// shortcut is shown (and that `Route::Dispatch` / `Route::Tab` send), with
+/// the key context its binding lives in; `None` for a command with no binding.
+struct PaletteCommand {
+    label: &'static str,
+    icon: AppIcon,
+    route: Route,
+    action: Option<Box<dyn Action>>,
+    context: Option<&'static str>,
+}
+
+fn command(label: &'static str, icon: AppIcon, route: Route, action: Option<Box<dyn Action>>) -> PaletteCommand {
+    PaletteCommand { label, icon, route, action, context: None }
+}
+
+/// The "Commands" group.
+fn commands() -> Vec<PaletteCommand> {
+    use ShellCommand as C;
     vec![
-        ("Run statement", AppIcon::Run, Route::Shell(ShellCommand::RunStatement), Some(Box::new(RunStatement))),
-        ("Run script", AppIcon::RunScript, Route::Shell(ShellCommand::RunScript), Some(Box::new(RunScript))),
+        command("Run statement", AppIcon::Run, Route::Shell(C::RunStatement), Some(Box::new(RunStatement))),
+        command("Run script", AppIcon::RunScript, Route::Shell(C::RunScript), Some(Box::new(RunScript))),
         // Both produce a plan; the label says which one also runs the statement.
-        ("Explain", AppIcon::Explain, Route::Tab, Some(Box::new(ExplainStatement))),
-        ("Explain analyze…", AppIcon::Explain, Route::Tab, Some(Box::new(ExplainAnalyze))),
-        ("New query tab", AppIcon::Add, Route::Shell(ShellCommand::NewTab), Some(Box::new(NewTab))),
-        ("Close query tab", AppIcon::Close, Route::Shell(ShellCommand::CloseTab), Some(Box::new(CloseTab))),
-        ("New connection…", AppIcon::Add, Route::Shell(ShellCommand::NewConnection), Some(Box::new(NewConnection))),
-        ("Close connection…", AppIcon::Close, Route::Shell(ShellCommand::CloseConnection), None),
-        ("Query history…", AppIcon::History, Route::Dispatch, Some(Box::new(ShowHistory))),
-        ("Preferences…", AppIcon::Preferences, Route::Shell(ShellCommand::Preferences), Some(Box::new(OpenPreferences))),
-        ("Toggle sidebar", AppIcon::Sidebar, Route::Shell(ShellCommand::ToggleSidebar), Some(Box::new(ToggleSidebar))),
-        ("Toggle activity", AppIcon::Activity, Route::Shell(ShellCommand::ToggleActivity), Some(Box::new(ToggleActivity))),
+        command("Explain", AppIcon::Explain, Route::Tab, Some(Box::new(ExplainStatement))),
+        command("Explain analyze…", AppIcon::Explain, Route::Tab, Some(Box::new(ExplainAnalyze))),
+        command("Format SQL", AppIcon::Format, Route::Shell(C::FormatSql), Some(Box::new(FormatSql))),
+        command("Toggle word wrap", AppIcon::WordWrap, Route::Shell(C::ToggleWordWrap), None),
+        PaletteCommand { context: Some("Input"), ..command("Find in SQL", AppIcon::Find, Route::Shell(C::Find), Some(Box::new(Search))) },
+        command("New query tab", AppIcon::Add, Route::Shell(C::NewTab), Some(Box::new(NewTab))),
+        command("Rename tab…", AppIcon::Query, Route::Shell(C::RenameTab), Some(Box::new(RenameTab))),
+        command("Duplicate tab", AppIcon::Query, Route::Shell(C::DuplicateTab), None),
+        command("Close query tab", AppIcon::Close, Route::Shell(C::CloseTab), Some(Box::new(CloseTab))),
+        command("Back to previous tab", AppIcon::Back, Route::Shell(C::NavigateBack), Some(Box::new(NavigateBack))),
+        command("Forward to next tab", AppIcon::Forward, Route::Shell(C::NavigateForward), Some(Box::new(NavigateForward))),
+        command("New connection…", AppIcon::Add, Route::Shell(C::NewConnection), Some(Box::new(NewConnection))),
+        command("Close connection…", AppIcon::Close, Route::Shell(C::CloseConnection), None),
+        command("Query history…", AppIcon::History, Route::Dispatch, Some(Box::new(ShowHistory))),
+        command("Preferences…", AppIcon::Preferences, Route::Shell(C::Preferences), Some(Box::new(OpenPreferences))),
+    ]
+}
+
+/// The "Panes" group: every pane command with its shortcut. The dock
+/// command names the side it moves the output panel to.
+fn pane_commands(dock: OutputDock) -> Vec<PaletteCommand> {
+    use ShellCommand as C;
+    let dock_label = match dock {
+        OutputDock::Bottom => "Dock output panel right",
+        OutputDock::Right => "Dock output panel at the bottom",
+    };
+    vec![
+        command("Toggle output panel", AppIcon::OutputPanel, Route::Shell(C::ToggleOutput), Some(Box::new(ToggleOutput))),
+        command("Maximize output panel", AppIcon::Maximize, Route::Shell(C::MaximizeOutput), Some(Box::new(MaximizeOutput))),
+        command(dock_label, AppIcon::DockRight, Route::Shell(C::DockOutput), Some(Box::new(DockOutput))),
+        command("Toggle table details", AppIcon::Inspector, Route::Shell(C::ToggleDetails), Some(Box::new(ToggleDetails))),
+        command("Toggle sidebar", AppIcon::Sidebar, Route::Shell(C::ToggleSidebar), Some(Box::new(ToggleSidebar))),
+        command("Toggle activity", AppIcon::Activity, Route::Shell(C::ToggleActivity), Some(Box::new(ToggleActivity))),
     ]
 }
 
@@ -129,27 +169,49 @@ fn filter_commands(labels: &[impl AsRef<str>], query: &str) -> Vec<usize> {
     (0..labels.len()).filter(|&ix| q.is_empty() || labels[ix].as_ref().to_lowercase().contains(&q)).collect()
 }
 
+/// The palette's groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Group {
+    Tables,
+    Panes,
+    Commands,
+    Connections,
+}
+
 /// What the palette shows for one query.
 struct Matches {
     query: String,
     tables: Vec<usize>,
     total_tables: usize,
+    panes: Vec<usize>,
     commands: Vec<usize>,
     connections: Vec<usize>,
 }
 
 impl Matches {
-    fn tables_section(&self) -> Option<usize> {
-        (!self.tables.is_empty()).then_some(0)
+    /// The groups with matches, in the order they show: tables first while
+    /// browsing; matching pane commands first once something is typed.
+    fn groups(&self) -> Vec<Group> {
+        let order = if self.query.trim().is_empty() {
+            [Group::Tables, Group::Commands, Group::Panes, Group::Connections]
+        } else {
+            [Group::Panes, Group::Tables, Group::Commands, Group::Connections]
+        };
+        order.into_iter().filter(|g| !self.rows(*g).is_empty()).collect()
     }
 
-    fn commands_section(&self) -> Option<usize> {
-        (!self.commands.is_empty()).then_some(usize::from(!self.tables.is_empty()))
+    fn rows(&self, group: Group) -> &[usize] {
+        match group {
+            Group::Tables => &self.tables,
+            Group::Panes => &self.panes,
+            Group::Commands => &self.commands,
+            Group::Connections => &self.connections,
+        }
     }
 
-    fn connections_section(&self) -> Option<usize> {
-        (!self.connections.is_empty())
-            .then_some(usize::from(!self.tables.is_empty()) + usize::from(!self.commands.is_empty()))
+    /// The group shown as `section`.
+    fn group_at(&self, section: usize) -> Option<Group> {
+        self.groups().get(section).copied()
     }
 }
 
@@ -209,7 +271,9 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
     };
     let tables: Rc<Vec<DbObject>> = Rc::new(objects);
     let keys: Rc<Vec<String>> = Rc::new(table_keys(&tables));
-    let command_labels: Rc<Vec<&'static str>> = Rc::new(commands().iter().map(|c| c.0).collect());
+    let command_labels: Rc<Vec<&'static str>> = Rc::new(commands().iter().map(|c| c.label).collect());
+    let dock = PaneLayout::global(cx).output_dock();
+    let pane_labels: Rc<Vec<&'static str>> = Rc::new(pane_commands(dock).iter().map(|c| c.label).collect());
     let connection_keys: Rc<Vec<String>> = Rc::new(saved.iter().map(ConnectionEntry::key).collect());
     let matches: Rc<RefCell<Option<Rc<Matches>>>> = Rc::default();
     let width = rems(38.75).to_pixels(window.rem_size());
@@ -230,6 +294,7 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
                     let (shown, total_tables) = filter_tables(&keys, &query, TABLE_CAP);
                     let m = Rc::new(Matches {
                         commands: filter_commands(&command_labels, &query),
+                        panes: filter_commands(&pane_labels, &query),
                         connections: filter_commands(&connection_keys, &query),
                         query,
                         tables: shown,
@@ -248,7 +313,7 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
             .max_h(rems(25.))
             .on_query(|_, window, _| window.refresh());
 
-        if current.tables_section().is_some() {
+        let tables_group = |command: Command| {
             let mut items: Vec<CommandItem> = current
                 .tables
                 .iter()
@@ -278,37 +343,9 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
                     div().text_xs().text_color(cx.theme().muted_foreground).child(note.clone())
                 }));
             }
-            command = command.group(CommandGroup::new().label("Tables").items(items));
-        }
-        if current.commands_section().is_some() {
-            let all = commands();
-            let command_items = all
-                .into_iter()
-                .enumerate()
-                .filter(|(ix, _)| current.commands.contains(ix))
-                .map(|(_, (label, icon, _, action))| {
-                    CommandItem::new().label(label).child(move |window, cx| {
-                        h_flex()
-                            .w_full()
-                            .gap_2()
-                            .child(Icon::new(icon).text_color(cx.theme().muted_foreground))
-                            .child(div().flex_1().child(label))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    // Run commands are bound in the query tab's context.
-                                    .children(action.as_ref().and_then(|action| {
-                                        Kbd::binding_for_action(action.as_ref(), None, window).or_else(|| {
-                                            Kbd::binding_for_action(action.as_ref(), Some(QUERY_CONTEXT), window)
-                                        })
-                                    })),
-                            )
-                    })
-                });
-            command = command.group(CommandGroup::new().label("Commands").items(command_items));
-        }
-        if current.connections_section().is_some() {
+            command.group(CommandGroup::new().label("Tables").items(items))
+        };
+        let connections_group = |command: Command| {
             let items = current.connections.iter().map(|&ix| {
                 let entry = &saved[ix];
                 let (name, engine, status, lost, open) =
@@ -325,7 +362,39 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
                         .child(EngineBadge::new(engine).short())
                 })
             });
-            command = command.group(CommandGroup::new().label("Connections").items(items));
+            command.group(CommandGroup::new().label("Connections").items(items))
+        };
+        let command_group = |command: Command, label: &'static str, all: Vec<PaletteCommand>, rows: &[usize]| {
+            let items = all.into_iter().enumerate().filter(|(ix, _)| rows.contains(ix)).map(|(_, entry)| {
+                let PaletteCommand { label, icon, action, context, .. } = entry;
+                CommandItem::new().label(label).child(move |window, cx| {
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .child(Icon::new(icon).text_color(cx.theme().muted_foreground))
+                        .child(div().flex_1().child(label))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                // Run commands are bound in the query tab's context.
+                                .children(action.as_ref().and_then(|action| {
+                                    Kbd::binding_for_action(action.as_ref(), context, window)
+                                        .or_else(|| Kbd::binding_for_action(action.as_ref(), None, window))
+                                        .or_else(|| Kbd::binding_for_action(action.as_ref(), Some(QUERY_CONTEXT), window))
+                                })),
+                        )
+                })
+            });
+            command.group(CommandGroup::new().label(label).items(items))
+        };
+        for group in current.groups() {
+            command = match group {
+                Group::Tables => tables_group(command),
+                Group::Panes => command_group(command, "Panes", pane_commands(dock), &current.panes),
+                Group::Commands => command_group(command, "Commands", commands(), &current.commands),
+                Group::Connections => connections_group(command),
+            };
         }
 
         // Enter opens the table's preview without running it; ⌘↵ opens and runs.
@@ -335,28 +404,33 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
             let saved = saved.clone();
             let current = current.clone();
             Rc::new(move |path: IndexPath, run: bool, window: &mut Window, cx: &mut App| {
-                if current.tables_section() == Some(path.section) {
-                    let Some(&ix) = current.tables.get(path.row) else { return };
-                    let Some(connection) = active else { return };
-                    window.close_dialog(cx);
-                    open_table(&workspace, connection, &tables[ix], run, window, cx);
-                } else if current.commands_section() == Some(path.section) {
-                    let Some(&ix) = current.commands.get(path.row) else { return };
-                    let Some((_, _, cmd, action)) = commands().into_iter().nth(ix) else { return };
-                    window.close_dialog(cx);
-                    match (cmd, action) {
-                        (Route::Shell(cmd), _) => _ = workspace.update(cx, |ws, cx| ws.run_command(cmd, window, cx)),
-                        // Closing the dialog gave focus back, so this reaches the workspace.
-                        (Route::Dispatch, Some(action)) => window.dispatch_action(action, cx),
-                        (Route::Tab, Some(action)) => {
-                            _ = workspace.update(cx, |ws, cx| ws.dispatch_to_tab(action.as_ref(), window, cx));
-                        }
-                        (_, None) => {}
+                let Some(group) = current.group_at(path.section) else { return };
+                let Some(&ix) = current.rows(group).get(path.row) else { return };
+                match group {
+                    Group::Tables => {
+                        let Some(connection) = active else { return };
+                        window.close_dialog(cx);
+                        open_table(&workspace, connection, &tables[ix], run, window, cx);
                     }
-                } else if current.connections_section() == Some(path.section) {
-                    let Some(id) = current.connections.get(path.row).map(|&ix| saved[ix].id) else { return };
-                    window.close_dialog(cx);
-                    _ = workspace.update(cx, |ws, cx| ws.open_connection(id, window, cx));
+                    Group::Panes | Group::Commands => {
+                        let all = if group == Group::Panes { pane_commands(dock) } else { commands() };
+                        let Some(entry) = all.into_iter().nth(ix) else { return };
+                        window.close_dialog(cx);
+                        match (entry.route, entry.action) {
+                            (Route::Shell(cmd), _) => _ = workspace.update(cx, |ws, cx| ws.run_command(cmd, window, cx)),
+                            // Closing the dialog gave focus back, so this reaches the workspace.
+                            (Route::Dispatch, Some(action)) => window.dispatch_action(action, cx),
+                            (Route::Tab, Some(action)) => {
+                                _ = workspace.update(cx, |ws, cx| ws.dispatch_to_tab(action.as_ref(), window, cx));
+                            }
+                            (_, None) => {}
+                        }
+                    }
+                    Group::Connections => {
+                        let id = saved[ix].id;
+                        window.close_dialog(cx);
+                        _ = workspace.update(cx, |ws, cx| ws.open_connection(id, window, cx));
+                    }
                 }
             })
         };
@@ -441,30 +515,44 @@ mod tests {
     }
 
     #[test]
-    fn commands_filter_and_sections() {
-        let labels: Vec<&str> = commands().iter().map(|c| c.0).collect();
-        assert_eq!(filter_commands(&labels, "toggle"), vec![10, 11]);
+    fn commands_filter_and_groups() {
+        let labels: Vec<&str> = commands().iter().map(|c| c.label).collect();
         assert_eq!(filter_commands(&labels, "explain"), vec![2, 3]);
-        let matches = |tables: Vec<usize>, commands: Vec<usize>, connections: Vec<usize>| Matches {
-            query: String::new(),
+        let panes: Vec<&str> = pane_commands(OutputDock::Bottom).iter().map(|c| c.label).collect();
+        assert_eq!(filter_commands(&panes, "toggle"), vec![0, 3, 4, 5]);
+        assert_eq!(panes[2], "Dock output panel right");
+        assert_eq!(pane_commands(OutputDock::Right)[2].label, "Dock output panel at the bottom");
+        let matches = |query: &str, tables: Vec<usize>, panes: Vec<usize>, commands: Vec<usize>, connections: Vec<usize>| Matches {
+            query: query.into(),
             total_tables: tables.len(),
             tables,
+            panes,
             commands,
             connections,
         };
-        let m = matches(vec![], vec![0], vec![]);
-        assert_eq!((m.tables_section(), m.commands_section(), m.connections_section()), (None, Some(0), None));
-        let m = matches(vec![1], vec![0], vec![]);
-        assert_eq!((m.tables_section(), m.commands_section()), (Some(0), Some(1)));
-        let m = matches(vec![1], vec![0], vec![0]);
-        assert_eq!(m.connections_section(), Some(2));
-        let m = matches(vec![], vec![], vec![0]);
-        assert_eq!(m.connections_section(), Some(0));
+        let m = matches("", vec![], vec![], vec![0], vec![]);
+        assert_eq!(m.groups(), vec![Group::Commands]);
+        let m = matches("", vec![1], vec![0], vec![0], vec![0]);
+        assert_eq!(m.groups(), vec![Group::Tables, Group::Commands, Group::Panes, Group::Connections]);
+        assert_eq!(m.group_at(2), Some(Group::Panes));
+        // Typing puts matching pane commands first.
+        let m = matches("panel", vec![1], vec![0, 1], vec![], vec![]);
+        assert_eq!(m.groups(), vec![Group::Panes, Group::Tables]);
+        assert_eq!(m.rows(Group::Panes), &[0, 1]);
+        assert_eq!(m.group_at(5), None);
+    }
+
+    #[test]
+    fn every_pane_command_has_a_shortcut_and_a_route() {
+        for entry in pane_commands(OutputDock::Bottom) {
+            assert!(entry.action.is_some(), "{} has no shortcut", entry.label);
+            assert!(matches!(entry.route, Route::Shell(_)), "{}", entry.label);
+        }
     }
 
     #[test]
     fn palette_offers_new_and_saved_connections() {
-        let labels: Vec<&str> = commands().iter().map(|c| c.0).collect();
+        let labels: Vec<&str> = commands().iter().map(|c| c.label).collect();
         assert!(labels.contains(&"New connection…"));
         let entry = |name: &str, engine| ConnectionEntry {
             id: Uuid::new_v4(),

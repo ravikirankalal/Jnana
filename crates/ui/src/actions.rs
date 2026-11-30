@@ -40,6 +40,8 @@ actions!(
         ToggleWordWrap,
         NavigateBack,
         NavigateForward,
+        // Query tab title menu.
+        RenameTab,
     ]
 );
 
@@ -47,6 +49,9 @@ actions!(
 pub const QUERY_CONTEXT: &str = "QueryTab";
 /// Key context of a result grid.
 pub const RESULTS_CONTEXT: &str = "QueryResults";
+/// The SQL editor inside a query tab. Bindings here outrank the editor's own
+/// (``cmd-shift-f`` is the editor's Replace on macOS; Format SQL wins).
+const EDITOR_IN_QUERY: &str = "QueryTab > Input";
 
 /// Builds a key binding from a key string that may use `secondary-` (⌘ on macOS,
 /// Ctrl elsewhere). `KeyBinding::new` does not accept `secondary-` and panics.
@@ -81,8 +86,28 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-shift-c", Box::new(CopyRow), Some(RESULTS_CONTEXT), cx),
         // Pins (or unpins) the selected cell's column.
         key_binding("secondary-shift-p", Box::new(TogglePinColumn), Some(RESULTS_CONTEXT), cx),
+        // Panes. ⌘J stays Activity; the output panel hides and shows with ⇧⌘J.
+        key_binding("secondary-i", Box::new(ToggleDetails), None, cx),
+        key_binding("secondary-shift-j", Box::new(ToggleOutput), None, cx),
+        key_binding("secondary-shift-m", Box::new(MaximizeOutput), None, cx),
+        // X11 and Wayland report ⇧\ as "|"; the last binding is the one menus show.
+        key_binding("secondary-|", Box::new(DockOutput), None, cx),
+        key_binding("secondary-shift-\\", Box::new(DockOutput), None, cx),
+        key_binding("secondary-shift-f", Box::new(FormatSql), Some(QUERY_CONTEXT), cx),
+        key_binding("secondary-shift-f", Box::new(FormatSql), Some(EDITOR_IN_QUERY), cx),
+        key_binding("f2", Box::new(RenameTab), None, cx),
     ];
     cx.bind_keys(bindings);
+    // Back and forward through the query tabs you visited. ⌘[ and ⌘] belong
+    // to the editor (outdent, indent), so: ⌃- and ⌃⇧- on macOS, as in Xcode
+    // and VS Code; Alt+← and Alt+→ elsewhere, as in browsers and file managers.
+    let (back, forward) =
+        if cfg!(target_os = "macos") { ("ctrl--", "ctrl-shift--") } else { ("alt-left", "alt-right") };
+    let navigation = vec![
+        key_binding(back, Box::new(NavigateBack), None, cx),
+        key_binding(forward, Box::new(NavigateForward), None, cx),
+    ];
+    cx.bind_keys(navigation);
 }
 
 /// The keyboard reference shown in Preferences: label, action and the key
@@ -100,7 +125,15 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Close tab", Box::new(CloseTab), None),
         ("New connection", Box::new(NewConnection), None),
         ("Query history", Box::new(ShowHistory), None),
+        ("Rename tab", Box::new(RenameTab), None),
+        ("Back to previous tab", Box::new(NavigateBack), None),
+        ("Forward to next tab", Box::new(NavigateForward), None),
+        ("Format SQL", Box::new(FormatSql), Some(QUERY_CONTEXT)),
         ("Toggle sidebar", Box::new(ToggleSidebar), None),
+        ("Toggle table details", Box::new(ToggleDetails), None),
+        ("Toggle output panel", Box::new(ToggleOutput), None),
+        ("Maximize output panel", Box::new(MaximizeOutput), None),
+        ("Dock output panel right or bottom", Box::new(DockOutput), None),
         ("Toggle activity", Box::new(ToggleActivity), None),
         ("Copy cell", Box::new(CopyCell), Some(RESULTS_CONTEXT)),
         ("Copy row", Box::new(CopyRow), Some(RESULTS_CONTEXT)),

@@ -15,7 +15,7 @@ use gpui_kit::component::input::{Editor, EditorState, InputEvent, RangeDecoratio
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::resizable::{resizable_panel, v_resizable};
+use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
@@ -29,15 +29,18 @@ use gpui_kit::{
 use jnana_activity::ActivityView;
 use jnana_connections::{ConnStatus, Connections, ConnectionsEvent};
 use jnana_db::{Connection, Engine, ErrorKind, Plan, ResultSet, StreamEvent, StreamOutcome, fmt};
-use jnana_ui::{AppIcon, AppPrefs, Shortcut};
-use jnana_ui::actions::{CancelRun, ExplainAnalyze, ExplainStatement, CopyCell, CopyRow, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement, TogglePinColumn};
+use jnana_ui::{AppIcon, AppPrefs, OutputDock, PaneLayout, Shortcut};
+use jnana_ui::actions::{
+    CancelRun, CopyCell, CopyRow, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput, NewConnection,
+    OpenPalette, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement, ShowHistory, TogglePinColumn, ToggleOutput,
+};
 use uuid::Uuid;
 
 use crate::grid::ResultsGrid;
 use crate::complete::SqlCompletions;
 use crate::export::ExportFormat;
 use crate::plan::PlanGrid;
-use crate::logic::{derive_title, extra_keyword_ranges, first_table_name, unbounded_write};
+use crate::logic::{RunTally, StepMark, derive_title, extra_keyword_ranges, first_table_name, format_sql, unbounded_write};
 use crate::messages::{self, Message, Tone};
 use crate::pins;
 
@@ -152,6 +155,14 @@ pub struct QueryTab {
     /// The text last sent, for "Reconnect and run again".
     last_script: Option<String>,
     reconnecting: Option<Task<()>>,
+    /// A name the user gave the tab; replaces the title derived from its SQL.
+    custom_title: Option<SharedString>,
+    /// Long lines wrap in the editor.
+    word_wrap: bool,
+    /// The status row over the output is open to its statements.
+    steps_open: bool,
+    /// Statements the last run was asked to send.
+    run_total: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -163,6 +174,8 @@ impl QueryTab {
             EditorState::new(window, cx)
                 .language("sql")
                 .line_number(true)
+                // SQL reads by its lines; Word wrap in the location row turns it on.
+                .soft_wrap(false)
                 .default_value(sql.clone())
         });
         let completions = SqlCompletions::new(cx.weak_entity());
@@ -227,6 +240,10 @@ impl QueryTab {
             explaining: None,
             last_script: None,
             reconnecting: None,
+            custom_title: None,
+            word_wrap: false,
+            steps_open: false,
+            run_total: 0,
             _subscriptions: subscriptions,
         };
         this.title = this.compute_title(cx);
@@ -265,6 +282,108 @@ impl QueryTab {
 
     pub fn editor(&self) -> &Entity<EditorState> {
         &self.editor
+    }
+
+    /// The SQL in the editor.
+    pub fn sql(&self, cx: &App) -> String {
+        self.editor.read(cx).value().to_string()
+    }
+
+    /// The name the user gave the tab, if any.
+    pub fn custom_title(&self) -> Option<&SharedString> {
+        self.custom_title.as_ref()
+    }
+
+    /// Names the tab; `None` or a blank name goes back to the title derived
+    /// from its SQL.
+    pub fn set_custom_title(&mut self, title: Option<SharedString>, cx: &mut Context<Self>) {
+        self.custom_title = title.map(|t| SharedString::from(t.trim().to_string())).filter(|t| !t.is_empty());
+        self.update_title(cx);
+        cx.notify();
+    }
+
+    /// Lays out the selection, else the whole editor, with `sqlformat`. The
+    /// change is one undo step.
+    pub fn format_sql(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx);
+        let text = editor.value().to_string();
+        let selection = editor.selected_range();
+        if selection.is_empty() {
+            if text.trim().is_empty() {
+                return;
+            }
+            let formatted = format_sql(&text);
+            if formatted == text {
+                return;
+            }
+            self.editor.update(cx, |editor, cx| editor.replace_all(formatted, window, cx));
+        } else {
+            let Some(part) = text.get(selection) else { return };
+            let formatted = format_sql(part);
+            self.editor.update(cx, |editor, cx| editor.replace(formatted, window, cx));
+        }
+        self.ran_range.clear(cx);
+        self.update_title(cx);
+        self.mark_extra_keywords(cx);
+        cx.notify();
+    }
+
+    pub fn is_word_wrap(&self) -> bool {
+        self.word_wrap
+    }
+
+    /// Wraps long lines in the editor, or stops wrapping them.
+    pub fn toggle_word_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.word_wrap = !self.word_wrap;
+        let wrap = self.word_wrap;
+        self.editor.update(cx, |editor, cx| editor.set_soft_wrap(wrap, window, cx));
+        cx.notify();
+    }
+
+    /// Opens the editor's find bar (⌘F in the editor does the same).
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.focus_handle(cx).focus(window, cx);
+        self.editor.update(cx, |editor, cx| editor.open_search(false, cx));
+        cx.notify();
+    }
+
+    pub fn is_find_open(&self, cx: &App) -> bool {
+        self.editor.read(cx).search_session().open
+    }
+
+    /// Only the output panel's tab row shows.
+    pub fn is_output_hidden(&self) -> bool {
+        self.panel == PanelSize::Collapsed
+    }
+
+    pub fn is_output_maximized(&self) -> bool {
+        self.panel == PanelSize::Maximized
+    }
+
+    /// Hides the output panel down to its tab row, or shows it again (⇧⌘J).
+    pub fn toggle_output(&mut self, cx: &mut Context<Self>) {
+        let next = if self.panel == PanelSize::Collapsed { PanelSize::Normal } else { PanelSize::Collapsed };
+        self.set_panel(next, cx);
+    }
+
+    /// Gives the output panel the whole tab, or gives the editor back (⇧⌘M).
+    pub fn toggle_maximize_output(&mut self, cx: &mut Context<Self>) {
+        let next = if self.panel == PanelSize::Maximized { PanelSize::Normal } else { PanelSize::Maximized };
+        self.set_panel(next, cx);
+    }
+
+    /// Docks the output panel under the editor or beside it, for every tab;
+    /// the panel shows at its normal size there.
+    pub fn dock_output(&mut self, dock: OutputDock, window: &mut Window, cx: &mut Context<Self>) {
+        PaneLayout::update(cx, |layout| layout.set_output_dock(dock));
+        self.set_panel(PanelSize::Normal, cx);
+        window.refresh();
+    }
+
+    /// Moves the output panel to the other side (⇧⌘\).
+    pub fn toggle_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dock = PaneLayout::global(cx).output_dock().toggled();
+        self.dock_output(dock, window, cx);
     }
 
     pub fn output_kind(&self) -> OutputKind {
@@ -516,6 +635,9 @@ impl QueryTab {
     }
 
     fn compute_title(&self, cx: &App) -> SharedString {
+        if let Some(title) = &self.custom_title {
+            return title.clone();
+        }
         derive_title(&self.editor.read(cx).value())
             .unwrap_or_else(|| format!("Query {}", self.number))
             .into()
@@ -683,6 +805,8 @@ impl QueryTab {
         self.selected_output = 0;
         self.table_subscription = None;
         self.messages.clear();
+        self.run_total = total;
+        self.steps_open = false;
         // A run's output is the next thing to read.
         if self.panel == PanelSize::Collapsed {
             self.panel = PanelSize::Normal;
@@ -1030,34 +1154,73 @@ impl QueryTab {
                     .gap_3()
                     .px_3()
                     .items_center()
-                    .when(self.outputs.len() > 1, |this| this.child(self.render_output_picker(cx)))
+                    // Docked beside the editor the row is narrow: the status row
+                    // lists the statements instead.
+                    .when(self.outputs.len() > 1 && !self.is_narrow(cx), |this| this.child(self.render_output_picker(cx)))
                     .children(status)
                     .child(self.render_panel_controls(cx)),
             )
     }
 
-    /// Maximize (or restore) and collapse (or reopen) the output panel, at
-    /// the end of its tab row as on the Claude desktop app's panes.
+    /// The panel's options ("⋯": where it docks), then maximize (or restore)
+    /// and hide (or show), at the end of its tab row as on the Claude desktop
+    /// app's panes.
     fn render_panel_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let panel = self.panel;
-        let (size_icon, size_label, size_to) = match panel {
-            PanelSize::Maximized => (AppIcon::Restore, "Restore panel", PanelSize::Normal),
-            _ => (AppIcon::Maximize, "Maximize panel", PanelSize::Maximized),
+        let (size_icon, size_label) = match panel {
+            PanelSize::Maximized => (AppIcon::Restore, "Restore panel"),
+            _ => (AppIcon::Maximize, "Maximize panel"),
         };
-        let (fold_icon, fold_label, fold_to) = match panel {
-            PanelSize::Collapsed => (IconName::ChevronUp, "Show panel", PanelSize::Normal),
-            _ => (IconName::ChevronDown, "Hide panel", PanelSize::Collapsed),
+        let (fold_icon, fold_label) = match panel {
+            PanelSize::Collapsed => (IconName::ChevronUp, "Show panel"),
+            _ => (IconName::ChevronDown, "Hide panel"),
         };
+        let dock = PaneLayout::global(cx).output_dock();
+        let entity = cx.entity().downgrade();
         h_flex()
             .gap_0p5()
+            .child(
+                Button::new("panel-options")
+                    .ghost()
+                    .xsmall()
+                    .icon(AppIcon::More)
+                    .accessibility_label("Panel options")
+                    .tooltip("Panel options")
+                    .dropdown_menu(move |menu, _, _| {
+                        let maximized = panel == PanelSize::Maximized;
+                        let (bottom, right, fill) = (entity.clone(), entity.clone(), entity.clone());
+                        menu.label("Dock panel")
+                            .item(PopupMenuItem::new("Bottom").checked(!maximized && dock == OutputDock::Bottom).on_click(
+                                move |_, window, cx| {
+                                    _ = bottom.update(cx, |this, cx| this.dock_output(OutputDock::Bottom, window, cx));
+                                },
+                            ))
+                            .item(
+                                PopupMenuItem::new("Right")
+                                    .checked(!maximized && dock == OutputDock::Right)
+                                    .action(Box::new(DockOutput))
+                                    .on_click(move |_, window, cx| {
+                                        _ = right.update(cx, |this, cx| this.dock_output(OutputDock::Right, window, cx));
+                                    }),
+                            )
+                            .item(
+                                PopupMenuItem::new("Fill (maximize)")
+                                    .checked(maximized)
+                                    .action(Box::new(MaximizeOutput))
+                                    .on_click(move |_, _, cx| {
+                                        _ = fill.update(cx, |this, cx| this.toggle_maximize_output(cx));
+                                    }),
+                            )
+                    }),
+            )
             .child(
                 Button::new("panel-size")
                     .ghost()
                     .xsmall()
                     .icon(size_icon)
                     .accessibility_label(size_label)
-                    .tooltip(size_label)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_panel(size_to, cx))),
+                    .tooltip_with_action(size_label, &MaximizeOutput, None)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_maximize_output(cx))),
             )
             .child(
                 Button::new("panel-fold")
@@ -1065,9 +1228,14 @@ impl QueryTab {
                     .xsmall()
                     .icon(fold_icon)
                     .accessibility_label(fold_label)
-                    .tooltip(fold_label)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_panel(fold_to, cx))),
+                    .tooltip_with_action(fold_label, &ToggleOutput, None)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_output(cx))),
             )
+    }
+
+    /// The output panel sits beside the editor, at its normal width.
+    fn is_narrow(&self, cx: &App) -> bool {
+        self.panel == PanelSize::Normal && PaneLayout::global(cx).output_dock() == OutputDock::Right
     }
 
     fn set_panel(&mut self, panel: PanelSize, cx: &mut Context<Self>) {
@@ -1168,7 +1336,7 @@ impl QueryTab {
                     );
                 }
                 let entity = cx.entity().downgrade();
-                row = row.child(
+                row = row.when(!self.is_narrow(cx), |row| row.child(
                     Button::new("export")
                         .small()
                         .outline()
@@ -1184,7 +1352,7 @@ impl QueryTab {
                             }
                             menu
                         }),
-                );
+                ));
             }
             OutputBody::Affected(n) => {
                 row = row.child(figure(fmt::count(*n), if *n == 1 { "row affected" } else { "rows affected" }));
@@ -1204,16 +1372,10 @@ impl QueryTab {
     fn render_results(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let Some(output) = self.outputs.get(self.selected_output) else {
-            return empty_state(
-                h_flex()
-                    .gap_1()
-                    .child("Run the statement at the cursor with")
-                    .child(Shortcut::new(Box::new(RunStatement), Some(QUERY_CONTEXT)))
-                    .child(", or the whole script with")
-                    .child(Shortcut::new(Box::new(RunScript), Some(QUERY_CONTEXT))),
-                cx,
-            )
-            .into_any_element();
+            if self.running.is_some() {
+                return empty_state("Waiting for the server…", cx).into_any_element();
+            }
+            return self.render_start_commands(cx).into_any_element();
         };
         match &output.body {
             OutputBody::Rows(table) => {
@@ -1253,6 +1415,163 @@ impl QueryTab {
             }
             OutputBody::Pending => empty_state("Waiting for the server…", cx).into_any_element(),
         }
+    }
+
+    /// A fresh tab's output: what to do next, each with its shortcut, as the
+    /// Claude desktop app lists its panes.
+    fn render_start_commands(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        struct Entry {
+            id: &'static str,
+            icon: AppIcon,
+            label: &'static str,
+            action: Box<dyn gpui_kit::Action>,
+            context: Option<&'static str>,
+        }
+        let entries = [
+            Entry { id: "start-run", icon: AppIcon::Run, label: "Run a statement", action: Box::new(RunStatement), context: Some(QUERY_CONTEXT) },
+            Entry { id: "start-palette", icon: AppIcon::Search, label: "Open a table or command", action: Box::new(OpenPalette), context: None },
+            Entry { id: "start-history", icon: AppIcon::History, label: "Query history", action: Box::new(ShowHistory), context: None },
+            Entry { id: "start-explain", icon: AppIcon::Explain, label: "Explain a statement", action: Box::new(ExplainStatement), context: Some(QUERY_CONTEXT) },
+            Entry { id: "start-connection", icon: AppIcon::Add, label: "New connection", action: Box::new(NewConnection), context: None },
+        ];
+        let focus = self.editor.focus_handle(cx);
+        let muted = cx.theme().muted_foreground;
+        div().id("start-commands").size_full().overflow_y_scroll().child(
+            v_flex().min_h_full().items_center().justify_center().py_4().child(
+                v_flex().w(rems(25.)).gap_0p5().children(entries.into_iter().map(|entry| {
+                    let action = entry.action.boxed_clone();
+                    let focus = focus.clone();
+                    Button::new(entry.id)
+                        .ghost()
+                        .w_full()
+                        .h(rems(2.125))
+                        .justify_start()
+                        .icon(Icon::new(entry.icon).text_color(muted))
+                        .label(entry.label)
+                        .child(div().flex_1())
+                        .child(div().text_xs().text_color(muted).child(Shortcut::new(entry.action, entry.context).plain()))
+                        // From the editor, so query commands reach this tab and
+                        // the rest bubble up to the window.
+                        .on_click(move |_, window, cx| {
+                            focus.focus(window, cx);
+                            focus.dispatch_action(action.as_ref(), window, cx);
+                        })
+                })),
+            ),
+        )
+    }
+
+    /// How each statement of the last run came out.
+    fn step_marks(&self, cx: &App) -> Vec<StepMark> {
+        self.outputs.iter().map(|o| step_mark(o, cx)).collect()
+    }
+
+    /// "✓ Ran 3 statements · 1 warning ›" between the output's tab row and the
+    /// grid, after a run of several statements or one that warned. It opens to
+    /// one line per statement; picking one shows its result.
+    fn render_status_row(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        if self.running.is_some() || self.output_kind != OutputKind::Results {
+            return None;
+        }
+        let marks = self.step_marks(cx);
+        let tally = RunTally::new(&marks, self.run_total);
+        if !tally.is_worth_showing() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let open = self.steps_open;
+        let (icon, color) = if tally.failed() > 0 { (AppIcon::Error, theme.danger) } else { (AppIcon::Success, theme.success) };
+        let separator = || div().text_color(theme.muted_foreground).child("·");
+        let row = h_flex()
+            .id("run-status")
+            .flex_none()
+            .w_full()
+            .h(rems(1.75))
+            .px_3()
+            .gap_1p5()
+            .items_center()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .border_b_1()
+            .border_color(if open { theme.transparent } else { theme.border })
+            .when(open, |row| row.bg(theme.title_bar))
+            .hover(|style| style.bg(theme.accent))
+            .active(|style| style.bg(theme.secondary_active))
+            .cursor_default()
+            .child(Icon::new(icon).xsmall().text_color(color))
+            .child(tally.headline())
+            .when_some(tally.failed_label(), |row, text| row.child(separator()).child(div().text_color(theme.danger).child(text)))
+            .when_some(tally.warnings_label(), |row, text| row.child(separator()).child(div().text_color(theme.warning).child(text)))
+            .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).xsmall())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.steps_open = !this.steps_open;
+                cx.notify();
+            }));
+        let steps = open.then(|| {
+            v_flex()
+                .flex_none()
+                .pt_1()
+                .pb_1p5()
+                .bg(theme.title_bar)
+                .border_b_1()
+                .border_color(theme.border)
+                .children(self.outputs.iter().zip(marks.iter()).enumerate().map(|(ix, (output, mark))| {
+                    let (icon, color) = match mark {
+                        StepMark::Ok => (AppIcon::Success, theme.success),
+                        StepMark::Warning => (AppIcon::Warning, theme.warning),
+                        StepMark::Failed => (AppIcon::Error, theme.danger),
+                        StepMark::Pending => (AppIcon::Info, theme.muted_foreground),
+                    };
+                    let selected = ix == self.selected_output;
+                    h_flex()
+                        .id(("run-step", ix))
+                        .h(rems(1.625))
+                        .pl(rems(0.875))
+                        .pr_3()
+                        .gap_2p5()
+                        .items_center()
+                        .text_xs()
+                        .when(selected, |row| row.bg(theme.muted))
+                        .hover(|style| style.bg(theme.accent))
+                        .cursor_default()
+                        .child(Icon::new(icon).xsmall().flex_none().text_color(color))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(theme.mono_font_family.clone())
+                                .child(SharedString::from(single_line(&output.sql, 200))),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(if *mark == StepMark::Ok { theme.muted_foreground } else { color })
+                                .child(SharedString::from(step_result(output, cx))),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(rems(4.))
+                                .text_right()
+                                .text_color(theme.muted_foreground)
+                                .child(SharedString::from(fmt::duration(output.elapsed))),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| this.select_output(ix, window, cx)))
+                }))
+                .child(
+                    div()
+                        .pt_1()
+                        .pl(rems(2.375))
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(SharedString::from(format!(
+                            "{} and what the server said about them are in Messages.",
+                            if self.outputs.len() == 1 { "The statement".to_string() } else { format!("All {} statements", self.outputs.len()) }
+                        ))),
+                )
+        });
+        Some(v_flex().flex_none().child(row).children(steps).into_any_element())
     }
 
     fn render_messages(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1409,6 +1728,30 @@ fn output_summary(o: &StatementOutput, cx: &App) -> String {
     format!("{} · {what}", single_line(&o.sql, 60))
 }
 
+fn step_mark(output: &StatementOutput, cx: &App) -> StepMark {
+    match &output.body {
+        OutputBody::Rows(t) if t.read(cx).delegate().truncated() => StepMark::Warning,
+        OutputBody::Rows(_) | OutputBody::Affected(_) => StepMark::Ok,
+        OutputBody::Error => StepMark::Failed,
+        OutputBody::Pending => StepMark::Pending,
+    }
+}
+
+/// "20 rows", "1 row affected", "1,000 rows · stopped at the limit", "failed".
+fn step_result(output: &StatementOutput, cx: &App) -> String {
+    match &output.body {
+        OutputBody::Rows(t) => {
+            let grid = t.read(cx).delegate();
+            let n = grid.row_count();
+            let rows = format!("{} row{}", fmt::count(n as u64), if n == 1 { "" } else { "s" });
+            if grid.truncated() { format!("{rows} · stopped at the row limit") } else { rows }
+        }
+        OutputBody::Affected(n) => format!("{} row{} affected", fmt::count(*n), if *n == 1 { "" } else { "s" }),
+        OutputBody::Error => "failed".into(),
+        OutputBody::Pending => "no answer".into(),
+    }
+}
+
 fn empty_state(content: impl IntoElement, cx: &App) -> impl IntoElement {
     h_flex()
         .size_full()
@@ -1475,30 +1818,38 @@ impl Render for QueryTab {
         };
         let running = self.running.is_some();
         let panel = self.panel;
+        let status_row = self.render_status_row(cx);
         let lower = v_flex()
             .size_full()
             .bg(theme.background)
             .child(self.render_output_bar(window, cx))
-            .when(panel != PanelSize::Collapsed, |this| this.child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .child(output)
-                    .when(running, |this| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .right_0()
-                                .child(Progress::new("run-progress").loading(true).xsmall().accessibility_label("Running")),
-                        )
-                    }),
-            ));
+            .when(panel != PanelSize::Collapsed, |this| {
+                this.child(
+                    v_flex()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .children(status_row)
+                        .child(div().flex_1().min_h_0().child(output))
+                        .when(running, |this| {
+                            this.child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .right_0()
+                                    .child(Progress::new("run-progress").loading(true).xsmall().accessibility_label("Running")),
+                            )
+                        }),
+                )
+            });
         let editor = Editor::new(&self.editor).bordered(false).h(relative(1.));
+        let layout = PaneLayout::global(cx);
+        let dock = layout.output_dock();
+        let editor_height = layout.editor_height().unwrap_or(rems(15.5).to_pixels(rem));
+        let output_width = layout.output_width().unwrap_or(rems(32.5).to_pixels(rem));
 
         v_flex()
             .key_context(QUERY_CONTEXT)
@@ -1507,23 +1858,46 @@ impl Render for QueryTab {
             .on_action(cx.listener(Self::on_cancel))
             .on_action(cx.listener(Self::on_explain))
             .on_action(cx.listener(Self::on_explain_analyze))
+            .on_action(cx.listener(|this, _: &FormatSql, window, cx| this.format_sql(window, cx)))
             .size_full()
             .bg(theme.background)
-            .map(|this| match panel {
-                PanelSize::Normal => this.child(
+            .map(|this| match (panel, dock) {
+                (PanelSize::Normal, OutputDock::Bottom) => this.child(
                     v_resizable("query-split")
+                        .on_resize(|state, _, cx| {
+                            if let Some(height) = state.read(cx).sizes().first().copied() {
+                                PaneLayout::update(cx, |layout| layout.set_editor_height(height));
+                            }
+                        })
                         .child(
                             resizable_panel()
-                                .size(rems(15.5).to_pixels(rem))
+                                .size(editor_height)
                                 .size_range(rems(4.).to_pixels(rem)..Pixels::MAX)
                                 .child(editor),
                         )
                         .child(resizable_panel().size_range(rems(6.).to_pixels(rem)..Pixels::MAX).child(lower)),
                 ),
+                // Beside the editor: the output keeps its width as the window resizes.
+                (PanelSize::Normal, OutputDock::Right) => this.child(
+                    h_resizable("query-split-right")
+                        .on_resize(|state, _, cx| {
+                            if let Some(width) = state.read(cx).sizes().get(1).copied() {
+                                PaneLayout::update(cx, |layout| layout.set_output_width(width));
+                            }
+                        })
+                        .child(resizable_panel().size_range(rems(12.).to_pixels(rem)..Pixels::MAX).child(editor))
+                        .child(
+                            resizable_panel()
+                                .size(output_width)
+                                .size_range(rems(16.).to_pixels(rem)..Pixels::MAX)
+                                .fixed()
+                                .child(lower),
+                        ),
+                ),
                 // The output takes the whole tab; the editor waits behind it.
-                PanelSize::Maximized => this.child(div().flex_1().min_h_0().child(lower)),
+                (PanelSize::Maximized, _) => this.child(div().flex_1().min_h_0().child(lower)),
                 // Only the panel's tab row stays, docked at the bottom.
-                PanelSize::Collapsed => this
+                (PanelSize::Collapsed, _) => this
                     .child(div().flex_1().min_h_0().child(editor))
                     .child(div().flex_none().child(lower)),
             })

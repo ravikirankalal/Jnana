@@ -9,7 +9,10 @@ use oracle_rs::{Config, Connection, LobValue, OracleType, Value};
 
 use super::{
     Column, ColumnInfo, ConnectionProfile, DbObject, Engine, Exec, ObjectKind, Origin, ServerInfo, Tracer,
-    plan::Plan, sql::quote_literal, stream::Sink,
+    inspect::{self, ConstraintInfo, ConstraintKind, IndexInfo, TableDetails},
+    plan::Plan,
+    sql::{quote_ident, quote_literal},
+    stream::Sink,
 };
 
 /// Limit for opening one session (TCP, TLS, handshake, logon). Longer than the
@@ -27,6 +30,8 @@ pub struct OraBackend {
     /// Whether `ALL_TAB_COLUMNS.DATA_DEFAULT_VC` exists (23ai); looked up once.
     /// Older servers only have the LONG column `DATA_DEFAULT`.
     has_default_vc: tokio::sync::OnceCell<bool>,
+    /// `DBMS_METADATA` transform parameters set on `meta` (once per session).
+    ddl_transforms: tokio::sync::OnceCell<()>,
 }
 
 /// Clears `running` when a call ends, however it ends.
@@ -103,6 +108,12 @@ fn describe_error(e: &oracle_rs::Error) -> String {
     }
 }
 
+/// A generated `"COL" IS NOT NULL` check: Oracle's way of storing NOT NULL.
+fn is_not_null_check(condition: &str) -> bool {
+    let c = condition.trim();
+    c.ends_with(" IS NOT NULL") && !c.contains(" AND ") && !c.contains(" OR ") && c.matches('"').count() <= 2
+}
+
 fn hex(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len().min(512) * 2 + 3);
     for b in bytes.iter().take(512) {
@@ -174,6 +185,7 @@ FROM dual";
             sid_serial,
             running: AtomicBool::new(false),
             has_default_vc: tokio::sync::OnceCell::new(),
+            ddl_transforms: tokio::sync::OnceCell::new(),
         };
         Ok((backend, info))
     }
@@ -440,6 +452,170 @@ ORDER BY c.column_id"
                 default: r[4].clone().map(|d| d.trim().to_string()),
             })
             .collect())
+    }
+
+    /// Columns, indexes and constraints from the `ALL_*` views, the DDL from
+    /// `DBMS_METADATA.GET_DDL`. Sizes come from `USER_SEGMENTS`, so only for
+    /// the user's own tables; row counts are the optimizer statistics.
+    pub async fn table_details(&self, schema: &str, name: &str, kind: ObjectKind, tracer: &Tracer) -> Result<TableDetails> {
+        let (s, t) = (quote_literal(schema, Engine::Oracle), quote_literal(name, Engine::Oracle));
+        let rel = self
+            .meta_query(
+                &format!(
+                    "SELECT (SELECT num_rows FROM all_tables WHERE owner = {s} AND table_name = {t}),
+       CASE WHEN {s} = USER THEN (SELECT SUM(bytes) FROM user_segments
+         WHERE segment_name = {t}
+            OR segment_name IN (SELECT index_name FROM user_indexes WHERE table_name = {t})) END
+FROM dual"
+                ),
+                tracer,
+            )
+            .await?;
+        let rel = rel.into_iter().next().unwrap_or_default();
+        let field = |i: usize| rel.get(i).cloned().flatten();
+        let columns = self.list_columns(schema, name, tracer).await?;
+
+        let idx = self
+            .meta_query(
+                &format!(
+                    "SELECT i.index_name, i.uniqueness, i.index_type,
+       (SELECT LISTAGG(ic.column_name || CASE WHEN ic.descend = 'DESC' THEN ' DESC' END, ', ')
+               WITHIN GROUP (ORDER BY ic.column_position)
+          FROM all_ind_columns ic WHERE ic.index_owner = i.owner AND ic.index_name = i.index_name),
+       (SELECT 'Y' FROM all_constraints c
+         WHERE c.owner = i.table_owner AND c.table_name = i.table_name AND c.constraint_type = 'P'
+           AND c.index_name = i.index_name AND ROWNUM = 1),
+       CASE WHEN i.owner = USER THEN (SELECT SUM(g.bytes) FROM user_segments g WHERE g.segment_name = i.index_name) END
+FROM all_indexes i
+WHERE i.table_owner = {s} AND i.table_name = {t} AND i.index_type <> 'LOB'
+ORDER BY i.index_name"
+                ),
+                tracer,
+            )
+            .await?;
+        let mut indexes: Vec<IndexInfo> = idx
+            .into_iter()
+            .map(|r| IndexInfo {
+                name: r[0].clone().unwrap_or_default(),
+                unique: r[1].as_deref() == Some("UNIQUE"),
+                method: r[2].clone(),
+                columns: r[3].clone().unwrap_or_default(),
+                primary: r[4].as_deref() == Some("Y"),
+                size_bytes: r[5].as_deref().and_then(|v| v.parse().ok()),
+            })
+            .collect();
+        indexes.sort_by_key(|i| !i.primary);
+
+        // SEARCH_CONDITION_VC is 12.2+; earlier servers only have the LONG column.
+        let constraints_sql = |condition: &str| {
+            format!(
+                "SELECT c.constraint_name, c.constraint_type,
+       (SELECT LISTAGG(cc.column_name, ',') WITHIN GROUP (ORDER BY cc.position)
+          FROM all_cons_columns cc WHERE cc.owner = c.owner AND cc.constraint_name = c.constraint_name),
+       r.owner, r.table_name,
+       (SELECT LISTAGG(rc.column_name, ', ') WITHIN GROUP (ORDER BY rc.position)
+          FROM all_cons_columns rc WHERE rc.owner = r.owner AND rc.constraint_name = r.constraint_name),
+       c.delete_rule, {condition}
+FROM all_constraints c
+LEFT JOIN all_constraints r ON r.owner = c.r_owner AND r.constraint_name = c.r_constraint_name
+WHERE c.owner = {s} AND c.table_name = {t} AND c.constraint_type IN ('P', 'U', 'R', 'C')
+ORDER BY DECODE(c.constraint_type, 'P', 0, 'U', 1, 'R', 2, 3), c.constraint_name"
+            )
+        };
+        let cons = match self.meta_query(&constraints_sql("c.search_condition_vc"), tracer).await {
+            Ok(rows) => rows,
+            Err(_) => self.meta_query(&constraints_sql("NULL"), tracer).await?,
+        };
+        let q = |s: &str| quote_ident(s, Engine::Oracle);
+        let constraints = cons
+            .into_iter()
+            .filter_map(|r| {
+                let name = r[0].clone().unwrap_or_default();
+                let columns: Vec<String> =
+                    r[2].as_deref().map(|c| c.split(',').map(str::to_string).collect()).unwrap_or_default();
+                let quoted = columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(", ");
+                let condition = r[7].clone().unwrap_or_default();
+                let (kind, references, on_delete, definition) = match r[1].as_deref() {
+                    Some("P") => (ConstraintKind::PrimaryKey, None, None, format!("PRIMARY KEY ({quoted})")),
+                    Some("U") => (ConstraintKind::Unique, None, None, format!("UNIQUE ({quoted})")),
+                    Some("R") => {
+                        let table = r[4].clone().unwrap_or_default();
+                        let table = match r[3].as_deref() {
+                            Some(owner) if owner != schema => format!("{}.{}", q(owner), q(&table)),
+                            _ => q(&table),
+                        };
+                        let references = format!("{table}({})", r[5].clone().unwrap_or_default());
+                        let rule = r[6].clone();
+                        let cols: Vec<String> = columns.iter().map(|c| q(c)).collect();
+                        let def = inspect::foreign_key_definition(&cols, &references, rule.as_deref());
+                        (ConstraintKind::ForeignKey, Some(references), rule, def)
+                    }
+                    // NOT NULL is shown on the column, not as a constraint.
+                    Some("C") if is_not_null_check(&condition) => return None,
+                    Some("C") => (ConstraintKind::Check, None, None, format!("CHECK ({condition})")),
+                    _ => (ConstraintKind::Other, None, None, String::new()),
+                };
+                Some(ConstraintInfo { name, kind, columns, definition, references, on_delete })
+            })
+            .collect();
+
+        let ddl = self.ddl(schema, name, kind, tracer).await.map_err(|e| format!("{e:#}"));
+        Ok(TableDetails {
+            schema: schema.to_string(),
+            name: name.to_string(),
+            kind,
+            columns,
+            indexes,
+            constraints,
+            ddl,
+            row_estimate: field(0).and_then(|v| v.parse().ok()),
+            size_bytes: field(1).and_then(|v| v.parse().ok()),
+        })
+    }
+
+    /// `DBMS_METADATA.GET_DDL` without storage clauses, with terminators.
+    async fn ddl(&self, schema: &str, name: &str, kind: ObjectKind, tracer: &Tracer) -> Result<String> {
+        self.ddl_transforms
+            .get_or_try_init(|| async {
+                self.meta_exec(
+                    "BEGIN
+  DBMS_METADATA.SET_TRANSFORM_PARAM(DBMS_METADATA.SESSION_TRANSFORM, 'SEGMENT_ATTRIBUTES', FALSE);
+  DBMS_METADATA.SET_TRANSFORM_PARAM(DBMS_METADATA.SESSION_TRANSFORM, 'SQLTERMINATOR', TRUE);
+END;",
+                    tracer,
+                )
+                .await
+            })
+            .await?;
+        let object_type = match kind {
+            ObjectKind::Table => "TABLE",
+            ObjectKind::View => "VIEW",
+            ObjectKind::MaterializedView => "MATERIALIZED_VIEW",
+        };
+        let sql = format!(
+            "SELECT DBMS_METADATA.GET_DDL('{object_type}', {}, {}) FROM dual",
+            quote_literal(name, Engine::Oracle),
+            quote_literal(schema, Engine::Oracle)
+        );
+        let started = Instant::now();
+        let result = match self.meta.query(&sql, &[]).await {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = describe_error(&e);
+                tracer.record(Origin::Internal, &sql, started, Err(msg.clone()));
+                return Err(anyhow!(msg));
+            }
+        };
+        let value = result.rows.first().and_then(|r| r.get(0)).cloned();
+        let text = match value {
+            Some(Value::Lob(LobValue::Locator(loc))) => self.meta.read_clob(&loc).await.map_err(|e| anyhow!(describe_error(&e)))?,
+            Some(Value::Lob(LobValue::Inline(b))) => String::from_utf8_lossy(&b).into_owned(),
+            Some(Value::String(s)) => s,
+            Some(v) if !v.is_null() => v.to_string(),
+            _ => String::new(),
+        };
+        tracer.record(Origin::Internal, &sql, started, Ok("1 row".into()));
+        Ok(text.trim().to_string())
     }
 
     pub async fn close(&self) {

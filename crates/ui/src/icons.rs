@@ -59,11 +59,30 @@ pub enum AppIcon {
     Reconnect,
     Preferences,
     Sidebar,
-    /// The Activity log pane.
+    /// The inspector pane at the window's right edge (table details).
+    Inspector,
+    /// The output panel under (or beside) the editor.
+    OutputPanel,
+    /// The output panel docked beside the editor.
+    DockRight,
+    /// The Activity log.
     Activity,
     /// Give a pane the whole area; and its way back.
     Maximize,
     Restore,
+    /// Back and forward through the query tabs visited.
+    Back,
+    Forward,
+    /// Reformat the SQL in the editor.
+    Format,
+    /// Wrap long lines in the editor.
+    WordWrap,
+    /// Find in the editor's SQL.
+    Find,
+    /// More commands for a region, in a menu.
+    More,
+    /// How a list is grouped and sorted (the sidebar's Group and sort menu).
+    GroupSort,
 
     // Status. Always next to text: colour and glyph never carry it alone.
     Success,
@@ -73,7 +92,7 @@ pub enum AppIcon {
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 31] = [
+    pub const ALL: [AppIcon; 41] = [
         Self::Brand,
         Self::Schema,
         Self::SchemaOpen,
@@ -98,9 +117,19 @@ impl AppIcon {
         Self::Reconnect,
         Self::Preferences,
         Self::Sidebar,
+        Self::Inspector,
+        Self::OutputPanel,
+        Self::DockRight,
         Self::Activity,
         Self::Maximize,
         Self::Restore,
+        Self::Back,
+        Self::Forward,
+        Self::Format,
+        Self::WordWrap,
+        Self::Find,
+        Self::More,
+        Self::GroupSort,
         Self::Success,
         Self::Warning,
         Self::Error,
@@ -145,9 +174,19 @@ impl IconNamed for AppIcon {
             Self::Reconnect => Lucide::RefreshCw,
             Self::Preferences => Lucide::Settings,
             Self::Sidebar => Lucide::PanelLeft,
-            Self::Activity => Lucide::PanelBottom,
+            Self::Inspector => Lucide::PanelRight,
+            Self::OutputPanel => Lucide::PanelBottom,
+            Self::DockRight => Lucide::Columns2,
+            Self::Activity => Lucide::Activity,
             Self::Maximize => Lucide::Maximize2,
             Self::Restore => Lucide::Minimize2,
+            Self::Back => Lucide::ChevronLeft,
+            Self::Forward => Lucide::ChevronRight,
+            Self::Format => Lucide::ListIndentIncrease,
+            Self::WordWrap => Lucide::TextWrap,
+            Self::Find => Lucide::TextSearch,
+            Self::More => Lucide::Ellipsis,
+            Self::GroupSort => Lucide::ArrowDownWideNarrow,
             Self::Success => Lucide::CircleCheck,
             Self::Warning => Lucide::TriangleAlert,
             Self::Error => Lucide::CircleX,

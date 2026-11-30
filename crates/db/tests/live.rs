@@ -211,6 +211,23 @@ async fn exercise(case: Case) -> Arc<Connection> {
     assert!(id.primary_key && !id.nullable, "{id:?}");
     assert!(cols.iter().any(|c| c.name.eq_ignore_ascii_case("email")));
 
+    // Inspector details.
+    let details = step("table_details", conn.table_details(&obj.schema, &obj.name, obj.kind)).await.expect("table_details");
+    eprintln!("{}: {} columns, indexes {:?}", case.engine.label(), details.columns.len(), details.indexes);
+    assert!(details.columns.iter().any(|c| c.name.eq_ignore_ascii_case("id") && c.primary_key), "{details:?}");
+    assert!(details.indexes.iter().any(|i| i.primary && i.unique), "{:?}", details.indexes);
+    let ddl = details.ddl.as_ref().expect("ddl");
+    assert!(ddl.to_ascii_uppercase().contains("CREATE TABLE"), "{ddl}");
+    assert!(ddl.to_ascii_uppercase().contains(&case.table.to_ascii_uppercase()), "{ddl}");
+
+    // Session schema: read at connect, switched with the engine's statement.
+    let current = conn.current_schema().expect("current schema after connect");
+    assert!(current.eq_ignore_ascii_case(case.schema), "{current}");
+    let switch = conn.schema_switch_sql(&current);
+    step("set_current_schema", conn.set_current_schema(&current)).await.expect("switch schema");
+    assert_eq!(conn.current_schema().as_deref(), Some(current.as_str()));
+    assert!(log.snapshot().iter().any(|e| e.origin == Origin::Internal && e.sql == switch && e.status.is_ok()), "{switch}");
+
     let snapshot = step("load_schema", conn.load_schema()).await.expect("load_schema");
     assert!(snapshot.find(case.schema, case.table).is_some());
     if case.engine == Engine::Oracle {
@@ -287,6 +304,26 @@ fn live_postgres() {
 
         let r = one(&conn, "SELECT is_active FROM customers ORDER BY id LIMIT 1", 10).await;
         assert!(matches!(rows(&r).cell(0, 0), Some("true" | "false")));
+
+        // A foreign key, and the composed DDL.
+        let orders = step("orders details", conn.table_details("public", "orders", ObjectKind::Table)).await.expect("orders");
+        assert!(orders.is_foreign_key("customer_id"), "{:?}", orders.constraints);
+        assert_eq!(orders.references(), ["customers(id)"]);
+        let fk = orders.listed_constraints().next().expect("fk listed");
+        assert!(fk.definition.contains("\n  REFERENCES customers(id) ON DELETE"), "{}", fk.definition);
+        assert!(orders.size_bytes.is_some() && orders.indexes.iter().all(|i| i.size_bytes.is_some()));
+        eprintln!("{}", orders.ddl.as_ref().unwrap());
+
+        // A statement that moves the session's schema is noticed; switching
+        // back keeps the rest of the search_path.
+        one(&conn, "CREATE SCHEMA IF NOT EXISTS jnana_live_schema", 10).await;
+        one(&conn, "SET search_path TO jnana_live_schema, public", 10).await;
+        assert_eq!(conn.current_schema().as_deref(), Some("jnana_live_schema"));
+        assert_eq!(conn.schema_switch_sql("public"), "SET search_path TO public, jnana_live_schema");
+        step("switch back", conn.set_current_schema("public")).await.expect("switch back");
+        assert_eq!(conn.current_schema().as_deref(), Some("public"));
+        assert_eq!(conn.search_path().as_deref(), Some("public, jnana_live_schema"));
+        one(&conn, "DROP SCHEMA jnana_live_schema", 10).await;
 
         // DML affected count
         one(&conn, "CREATE TEMP TABLE jnana_t (a int)", 10).await;

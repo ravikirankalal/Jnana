@@ -62,6 +62,9 @@ pub struct Connections {
     history: Option<Arc<History>>,
     store_error: Option<SharedString>,
     tasks: HashMap<Uuid, Task<()>>,
+    /// Each session's current schema as last announced, so a change found
+    /// after a statement is announced once (`SessionSchemaChanged`).
+    session_schemas: HashMap<Uuid, Option<String>>,
 }
 
 struct GlobalConnections(Entity<Connections>);
@@ -92,6 +95,7 @@ pub fn init(cx: &mut App) {
         store,
         store_error,
         tasks: HashMap::new(),
+        session_schemas: HashMap::new(),
     });
     cx.set_global(GlobalConnections(entity.clone()));
     // Pick up where the user left off: open the first saved connection.
@@ -146,21 +150,80 @@ impl Connections {
     }
 
     /// The session's current schema: the head of `search_path` (PostgreSQL),
-    /// `DATABASE()` (MySQL) or `CURRENT_SCHEMA` (Oracle), once known.
-    /// v2 contract; the data-side owner implements it.
-    pub fn current_schema(&self, _id: Uuid) -> Option<SharedString> {
-        None
+    /// `DATABASE()` (MySQL) or `CURRENT_SCHEMA` (Oracle), once known. Read
+    /// after connecting and after any statement that may change it.
+    pub fn current_schema(&self, id: Uuid) -> Option<SharedString> {
+        self.connection(id)?.current_schema().map(Into::into)
     }
 
     /// The exact statement switching the session to `schema` runs, for the
-    /// menu to show before it is chosen. v2 contract.
-    pub fn schema_switch_sql(&self, _id: Uuid, _schema: &str) -> Option<String> {
-        None
+    /// menu to show before it is chosen: `SET search_path TO analytics,
+    /// "$user", public` (the rest of the path is kept), ``USE `shop` ``,
+    /// `ALTER SESSION SET CURRENT_SCHEMA = HR`. `None` without a session.
+    pub fn schema_switch_sql(&self, id: Uuid, schema: &str) -> Option<String> {
+        Some(self.connection(id)?.schema_switch_sql(schema))
     }
 
-    /// Switches the session to `schema`; emits `SessionSchemaChanged` when
-    /// done (errors go to the activity log). v2 contract.
-    pub fn set_current_schema(&mut self, _id: Uuid, _schema: SharedString, _cx: &mut Context<Self>) {}
+    /// Switches the session to `schema` with [`Self::schema_switch_sql`]
+    /// (logged in the activity log, like errors); emits
+    /// `SessionSchemaChanged` and `ActivityChanged` when done.
+    pub fn set_current_schema(&mut self, id: Uuid, schema: SharedString, cx: &mut Context<Self>) {
+        let Some(conn) = self.connection(id) else { return };
+        let fut = on_tokio(cx, async move { conn.set_current_schema(&schema).await });
+        cx.spawn(async move |this, cx| {
+            let _ = fut.await;
+            _ = this.update(cx, |this, cx| {
+                // Announced even when the server kept the old schema, so the
+                // menu shows what really happened.
+                let current = this.connection(id).and_then(|c| c.current_schema());
+                this.session_schemas.insert(id, current);
+                cx.emit(ConnectionsEvent::SessionSchemaChanged(id));
+                this.notify_activity(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The schemas of the cached snapshot with their object counts, in the
+    /// snapshot's order, for the location row's schema menu. The session's
+    /// current schema is listed (with 0) even when it holds no tables. Empty
+    /// until the explorer has loaded the schema.
+    pub fn schema_names(&self, id: Uuid) -> Vec<(SharedString, usize)> {
+        let mut out: Vec<(SharedString, usize)> = Vec::new();
+        if let Some(snapshot) = self.schema(id) {
+            for o in &snapshot.objects {
+                match out.last_mut() {
+                    Some((name, n)) if name.as_ref() == o.schema => *n += 1,
+                    _ => out.push((o.schema.clone().into(), 1)),
+                }
+            }
+        }
+        if let Some(current) = self.current_schema(id)
+            && !out.iter().any(|(name, _)| *name == current)
+        {
+            out.push((current, 0));
+        }
+        out
+    }
+
+    /// Announces sessions whose current schema changed since last announced.
+    fn check_session_schemas(&mut self, cx: &mut Context<Self>) {
+        let changed: Vec<(Uuid, Option<String>)> = self
+            .sessions
+            .iter()
+            .filter_map(|(id, s)| match s {
+                Session::Connected(c) => {
+                    let current = c.current_schema();
+                    (self.session_schemas.get(id) != Some(&current)).then_some((*id, current))
+                }
+                _ => None,
+            })
+            .collect();
+        for (id, current) in changed {
+            self.session_schemas.insert(id, current);
+            cx.emit(ConnectionsEvent::SessionSchemaChanged(id));
+        }
+    }
 
     pub fn connection(&self, id: Uuid) -> Option<Arc<Connection>> {
         match self.sessions.get(&id) {
@@ -292,6 +355,7 @@ impl Connections {
                 this.sessions.insert(id, status);
                 this.tasks.remove(&id);
                 cx.emit(ConnectionsEvent::StatusChanged(id));
+                this.check_session_schemas(cx);
                 cx.emit(ConnectionsEvent::ActivityChanged);
                 cx.notify();
             });
@@ -303,6 +367,7 @@ impl Connections {
 
     pub fn disconnect(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.tasks.remove(&id);
+        self.session_schemas.remove(&id);
         let had_session = self.sessions.contains_key(&id);
         if self.schemas.remove(&id).is_some() {
             cx.emit(ConnectionsEvent::SchemaChanged(id));
@@ -335,6 +400,7 @@ impl Connections {
             self.lost.insert(id);
             cx.emit(ConnectionsEvent::StatusChanged(id));
         }
+        self.check_session_schemas(cx);
         cx.emit(ConnectionsEvent::ActivityChanged);
         cx.notify();
     }
@@ -372,6 +438,7 @@ impl Connections {
                     }
                 }
                 cx.emit(ConnectionsEvent::StatusChanged(id));
+                this.check_session_schemas(cx);
                 cx.emit(ConnectionsEvent::ActivityChanged);
                 cx.notify();
             });

@@ -8,7 +8,10 @@ use tokio::sync::Mutex;
 
 use super::{
     Column, ColumnInfo, ConnectionProfile, DbObject, Engine, Exec, ObjectKind, Origin, ServerInfo, Tracer,
-    returns_rows, sql::quote_literal, stream::Sink,
+    inspect::{self, ConstraintInfo, ConstraintKind, IndexInfo, TableDetails},
+    returns_rows,
+    sql::{quote_ident, quote_literal},
+    stream::Sink,
 };
 
 pub struct MyBackend {
@@ -211,6 +214,149 @@ ORDER BY ORDINAL_POSITION"
                 default: r[4].clone(),
             })
             .collect())
+    }
+
+    /// Columns, indexes and constraints from `information_schema`, the DDL
+    /// from `SHOW CREATE TABLE`. Index sizes are not reported (they need read
+    /// access to `mysql.innodb_index_stats`).
+    pub async fn table_details(&self, schema: &str, name: &str, tracer: &Tracer) -> Result<TableDetails> {
+        let (s, t) = (quote_literal(schema, Engine::MySql), quote_literal(name, Engine::MySql));
+        let rel = self
+            .meta_query(
+                &format!(
+                    "SELECT TABLE_TYPE, TABLE_ROWS, DATA_LENGTH + INDEX_LENGTH
+FROM information_schema.TABLES
+WHERE TABLE_SCHEMA = {s} AND TABLE_NAME = {t}"
+                ),
+                tracer,
+            )
+            .await?;
+        let Some(rel) = rel.into_iter().next() else {
+            anyhow::bail!("{schema}.{name} no longer exists");
+        };
+        let kind = if rel[0].as_deref() == Some("VIEW") { ObjectKind::View } else { ObjectKind::Table };
+        let columns = self.list_columns(schema, name, tracer).await?;
+
+        let idx = self
+            .meta_query(
+                &format!(
+                    "SELECT INDEX_NAME, MIN(NON_UNIQUE), MIN(INDEX_TYPE),
+       GROUP_CONCAT(CONCAT(COALESCE(COLUMN_NAME, '(expression)'),
+                           IF(SUB_PART IS NULL, '', CONCAT('(', SUB_PART, ')')),
+                           IF(COLLATION = 'D', ' DESC', ''))
+                    ORDER BY SEQ_IN_INDEX SEPARATOR ', ')
+FROM information_schema.STATISTICS
+WHERE TABLE_SCHEMA = {s} AND TABLE_NAME = {t}
+GROUP BY INDEX_NAME
+ORDER BY INDEX_NAME = 'PRIMARY' DESC, INDEX_NAME"
+                ),
+                tracer,
+            )
+            .await?;
+        let indexes = idx
+            .into_iter()
+            .map(|r| {
+                let name = r[0].clone().unwrap_or_default();
+                IndexInfo {
+                    primary: name == "PRIMARY",
+                    unique: r[1].as_deref() == Some("0"),
+                    method: r[2].clone(),
+                    columns: r[3].clone().unwrap_or_default(),
+                    size_bytes: None,
+                    name,
+                }
+            })
+            .collect();
+
+        let cons = self
+            .meta_query(
+                &format!(
+                    "SELECT tc.CONSTRAINT_NAME, tc.CONSTRAINT_TYPE,
+       GROUP_CONCAT(k.COLUMN_NAME ORDER BY k.ORDINAL_POSITION SEPARATOR '\x1f'),
+       MAX(k.REFERENCED_TABLE_SCHEMA), MAX(k.REFERENCED_TABLE_NAME),
+       GROUP_CONCAT(k.REFERENCED_COLUMN_NAME ORDER BY k.ORDINAL_POSITION SEPARATOR ', '),
+       MAX(rc.DELETE_RULE)
+FROM information_schema.TABLE_CONSTRAINTS tc
+LEFT JOIN information_schema.KEY_COLUMN_USAGE k
+  ON k.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND k.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
+ AND k.TABLE_SCHEMA = tc.TABLE_SCHEMA AND k.TABLE_NAME = tc.TABLE_NAME
+LEFT JOIN information_schema.REFERENTIAL_CONSTRAINTS rc
+  ON rc.CONSTRAINT_SCHEMA = tc.CONSTRAINT_SCHEMA AND rc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
+ AND rc.TABLE_NAME = tc.TABLE_NAME
+WHERE tc.TABLE_SCHEMA = {s} AND tc.TABLE_NAME = {t}
+GROUP BY tc.CONSTRAINT_NAME, tc.CONSTRAINT_TYPE
+ORDER BY FIELD(tc.CONSTRAINT_TYPE, 'PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY', 'CHECK'), tc.CONSTRAINT_NAME"
+                ),
+                tracer,
+            )
+            .await?;
+        // CHECK_CONSTRAINTS exists from MySQL 8.0.16 / MariaDB 10.2; older
+        // servers simply show checks without their clause.
+        let checks: std::collections::HashMap<String, String> = self
+            .meta_query(
+                &format!(
+                    "SELECT CONSTRAINT_NAME, CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = {s}"
+                ),
+                tracer,
+            )
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|r| Some((r[0].clone()?, r[1].clone()?)))
+            .collect();
+        let constraints = cons
+            .into_iter()
+            .map(|r| {
+                let name = r[0].clone().unwrap_or_default();
+                let columns: Vec<String> =
+                    r[2].as_deref().map(|c| c.split('\u{1f}').map(str::to_string).collect()).unwrap_or_default();
+                let quoted = columns.iter().map(|c| quote_ident(c, Engine::MySql)).collect::<Vec<_>>().join(", ");
+                let (kind, references, on_delete, definition) = match r[1].as_deref() {
+                    Some("PRIMARY KEY") => (ConstraintKind::PrimaryKey, None, None, format!("PRIMARY KEY ({quoted})")),
+                    Some("UNIQUE") => (ConstraintKind::Unique, None, None, format!("UNIQUE ({quoted})")),
+                    Some("FOREIGN KEY") => {
+                        let table = r[4].clone().unwrap_or_default();
+                        let table = match r[3].as_deref() {
+                            Some(rs) if rs != schema => format!("{}.{}", quote_ident(rs, Engine::MySql), quote_ident(&table, Engine::MySql)),
+                            _ => quote_ident(&table, Engine::MySql),
+                        };
+                        let references = format!("{table}({})", r[5].clone().unwrap_or_default());
+                        let rule = r[6].clone();
+                        let quoted_cols: Vec<String> = columns.iter().map(|c| quote_ident(c, Engine::MySql)).collect();
+                        let def = inspect::foreign_key_definition(&quoted_cols, &references, rule.as_deref());
+                        (ConstraintKind::ForeignKey, Some(references), rule, def)
+                    }
+                    Some("CHECK") => {
+                        let clause = checks.get(&name).cloned().unwrap_or_default();
+                        (ConstraintKind::Check, None, None, format!("CHECK ({clause})"))
+                    }
+                    _ => (ConstraintKind::Other, None, None, String::new()),
+                };
+                ConstraintInfo { name, kind, columns, definition, references, on_delete }
+            })
+            .collect();
+
+        let show = format!("SHOW CREATE TABLE {}.{}", quote_ident(schema, Engine::MySql), quote_ident(name, Engine::MySql));
+        let ddl = match self.meta_query(&show, tracer).await {
+            Ok(rows) => rows
+                .into_iter()
+                .next()
+                .and_then(|r| r.get(1).cloned().flatten())
+                .map(|d| format!("{d};"))
+                .ok_or_else(|| "The server returned no definition.".to_string()),
+            Err(e) => Err(format!("{e:#}")),
+        };
+        Ok(TableDetails {
+            schema: schema.to_string(),
+            name: name.to_string(),
+            kind,
+            columns,
+            indexes,
+            constraints,
+            ddl,
+            row_estimate: rel[1].as_deref().and_then(|v| v.parse().ok()),
+            size_bytes: rel[2].as_deref().and_then(|v| v.parse().ok()),
+        })
     }
 
     pub async fn close(&self) {

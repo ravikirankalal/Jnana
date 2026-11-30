@@ -8,9 +8,11 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, TitleBar, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, TitleBar, WindowExt as _,
     button::{Button, ButtonVariant, ButtonVariants as _},
+    dialog::DialogFooter,
     h_flex,
+    input::{Input, InputEvent, InputState, Search},
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     resizable::{h_resizable, resizable_panel},
     separator::Separator,
@@ -20,7 +22,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EntityId, FocusHandle, Focusable,
+    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, ElementId, Entity, EntityId, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px, rems,
@@ -28,16 +30,18 @@ use gpui_kit::{
 use jnana_connections::{ConnStatus, Connections, ConnectionsEvent, StatusIndicator, open_connection_dialog};
 use jnana_db::fmt;
 use jnana_ui::actions::{
-    CancelRun, CloseTab, CloseWindow, NewConnection, NewTab, OpenPalette, OpenPreferences, RunScript,
-    RunStatement, ShowHistory, ToggleActivity, ToggleSidebar, ExplainAnalyze, ExplainStatement,
+    CancelRun, CloseTab, CloseWindow, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput,
+    NavigateBack, NavigateForward, NewConnection, NewTab, OpenPalette, OpenPreferences, QUERY_CONTEXT, RenameTab,
+    RunScript, RunStatement, ShowHistory, ToggleActivity, ToggleDetails, ToggleOutput, ToggleSidebar,
 };
-use jnana_ui::{AppIcon, AppPrefs, Shortcut};
+use jnana_ui::{AppIcon, AppPrefs, PaneLayout, Shortcut};
 use uuid::Uuid;
 
-use jnana_explorer::{Explorer, ExplorerEvent};
+use jnana_explorer::{Explorer, ExplorerEvent, Inspector, InspectorEvent};
 use jnana_query::{OutputKind, QueryTab, QueryTabEvent};
 
 use crate::conn_tabs::ConnTabs;
+use crate::nav::NavHistory;
 
 /// A command the shell can run from a button, a key binding or the palette.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +57,28 @@ pub enum ShellCommand {
     CloseTab,
     /// Closes the connection tab in front, asking first when work would be lost.
     CloseConnection,
+    /// Shows or hides the inspector at the window's right edge (⌘I).
+    ToggleDetails,
+    /// Hides the output panel down to its tab row, or shows it (⇧⌘J).
+    ToggleOutput,
+    /// Gives the output panel the whole tab, or gives the editor back (⇧⌘M).
+    MaximizeOutput,
+    /// Docks the output panel beside the editor or under it (⇧⌘\).
+    DockOutput,
+    /// The query tab visited before (or after) this one, on any connection.
+    NavigateBack,
+    NavigateForward,
+    /// Lays out the SQL of the tab in front (⇧⌘F).
+    FormatSql,
+    ToggleWordWrap,
+    /// Opens the editor's find bar (⌘F in the editor).
+    Find,
+    /// Names the query tab in front (F2).
+    RenameTab,
+    DuplicateTab,
+    CopySql,
+    /// Closes every query tab of the connection in front but the front one.
+    CloseOtherTabs,
 }
 
 /// Connection tabs never get wider than this; a short name keeps its own width.
@@ -61,14 +87,26 @@ const CONN_TAB_MAX_REMS: f32 = 15.;
 const CONN_TAB_MIN_REMS: f32 = 8.;
 /// Title-bar width that is not for tabs: the macOS window buttons, the "+"
 /// and some empty bar left to drag the window by.
-const TITLE_BAR_RESERVED_REMS: f32 = 12.;
+const TITLE_BAR_RESERVED_REMS: f32 = 18.;
 
 pub struct Workspace {
     focus_handle: FocusHandle,
     explorer: Entity<Explorer>,
+    /// Details of one table or view, at the window's right edge.
+    inspector: Entity<Inspector>,
     /// Open connections, each with its own query tabs.
     conns: ConnTabs<Entity<QueryTab>>,
     show_sidebar: bool,
+    show_inspector: bool,
+    /// The query tabs visited, for Back and Forward.
+    nav: NavHistory<EntityId>,
+    /// Query tabs whose run finished while they were not in front; each
+    /// carries a dot (and so does its connection's tab) until it is seen.
+    unseen: HashSet<EntityId>,
+    /// The schema under the pointer in the location row's schema menu, so the
+    /// menu's note shows the statement that choice would run.
+    schema_hover: Rc<std::cell::RefCell<Option<SharedString>>>,
+    rename_subscription: Option<Subscription>,
     cursor: (usize, usize),
     /// The connection tab last right-clicked, for its context menu.
     menu_target: Rc<Cell<Option<Uuid>>>,
@@ -79,14 +117,22 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let explorer = cx.new(|cx| Explorer::new(window, cx));
+        let inspector = cx.new(|cx| Inspector::new(window, cx));
         let connections = Connections::global(cx);
         let subscriptions = vec![
             cx.subscribe_in(&explorer, window, |this, _, event: &ExplorerEvent, window, cx| match event {
                 ExplorerEvent::OpenQuery { connection, sql, run } => {
                     this.open_sql_on(*connection, sql.clone(), *run, window, cx)
                 }
-                // v2: the shell mounts the inspector and shows it here.
-                ExplorerEvent::ShowDetails { .. } => {}
+                ExplorerEvent::ShowDetails { connection, schema, name } => {
+                    let (connection, schema, name) = (*connection, schema.clone(), name.clone());
+                    this.inspector.update(cx, |inspector, cx| inspector.show(connection, schema, name, cx));
+                    this.set_inspector_visible(true, cx);
+                }
+            }),
+            cx.subscribe_in(&inspector, window, |this, _, event: &InspectorEvent, window, cx| match event {
+                InspectorEvent::OpenSql { connection, sql } => this.open_sql_on(*connection, sql.clone(), false, window, cx),
+                InspectorEvent::Close => this.set_inspector_visible(false, cx),
             }),
             cx.subscribe_in(&connections, window, |this, _, event: &ConnectionsEvent, window, cx| {
                 match event {
@@ -116,11 +162,19 @@ impl Workspace {
                 }
             }),
         ];
+        let layout = PaneLayout::global(cx);
+        let (show_sidebar, show_inspector) = (layout.is_sidebar_visible(), layout.is_inspector_visible());
         let mut this = Self {
             focus_handle: cx.focus_handle(),
             explorer,
+            inspector,
             conns: ConnTabs::default(),
-            show_sidebar: true,
+            show_sidebar,
+            show_inspector,
+            nav: NavHistory::default(),
+            unseen: HashSet::new(),
+            schema_hover: Rc::default(),
+            rename_subscription: None,
             cursor: (1, 1),
             menu_target: Rc::default(),
             _subscriptions: subscriptions,
@@ -241,6 +295,13 @@ impl Workspace {
             if matches!(event, QueryTabEvent::TitleChanged) {
                 this.sync_open_tables(cx);
             }
+            // A run that finished out of sight marks its tab until it is seen.
+            if matches!(event, QueryTabEvent::RunningChanged)
+                && !tab.read(cx).is_running()
+                && this.active_tab() != Some(&tab)
+            {
+                this.unseen.insert(tab.entity_id());
+            }
             cx.notify();
         });
         self.query_subscriptions.insert(tab.entity_id(), subscription);
@@ -262,6 +323,8 @@ impl Workspace {
     fn drop_queries(&mut self, queries: &[Entity<QueryTab>]) {
         for q in queries {
             self.query_subscriptions.remove(&q.entity_id());
+            self.nav.remove(q.entity_id());
+            self.unseen.remove(&q.entity_id());
         }
     }
 
@@ -285,6 +348,9 @@ impl Workspace {
     fn focus_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_tab().cloned() {
             Some(tab) => {
+                // Now in front: seen, and the latest place Back returns from.
+                self.unseen.remove(&tab.entity_id());
+                self.nav.visit(tab.entity_id());
                 let p = tab.read(cx).editor().read(cx).cursor_position();
                 self.cursor = (p.line as usize + 1, p.character as usize + 1);
                 tab.focus_handle(cx).focus(window, cx);
@@ -324,7 +390,40 @@ impl Workspace {
             ShellCommand::Preferences => crate::preferences::open_preferences(window, cx),
             ShellCommand::ToggleSidebar => {
                 self.show_sidebar = !self.show_sidebar;
+                let visible = self.show_sidebar;
+                PaneLayout::update(cx, |layout| layout.set_sidebar_visible(visible));
                 cx.notify();
+            }
+            ShellCommand::ToggleDetails => self.toggle_inspector(cx),
+            ShellCommand::ToggleOutput => self.update_front(cx, |tab, _, cx| tab.toggle_output(cx), window),
+            ShellCommand::MaximizeOutput => self.update_front(cx, |tab, _, cx| tab.toggle_maximize_output(cx), window),
+            ShellCommand::DockOutput => self.update_front(cx, |tab, window, cx| tab.toggle_dock(window, cx), window),
+            ShellCommand::FormatSql => self.update_front(cx, |tab, window, cx| tab.format_sql(window, cx), window),
+            ShellCommand::ToggleWordWrap => {
+                self.update_front(cx, |tab, window, cx| tab.toggle_word_wrap(window, cx), window)
+            }
+            ShellCommand::Find => self.update_front(cx, |tab, window, cx| tab.open_find(window, cx), window),
+            ShellCommand::NavigateBack => self.navigate(false, window, cx),
+            ShellCommand::NavigateForward => self.navigate(true, window, cx),
+            ShellCommand::RenameTab => {
+                if let Some(tab) = self.active_tab().cloned() {
+                    self.rename_tab(tab, window, cx);
+                }
+            }
+            ShellCommand::DuplicateTab => {
+                if let Some(tab) = self.active_tab().cloned() {
+                    self.duplicate_tab(&tab, window, cx);
+                }
+            }
+            ShellCommand::CopySql => {
+                if let Some(tab) = self.active_tab() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(tab.read(cx).sql(cx)));
+                }
+            }
+            ShellCommand::CloseOtherTabs => {
+                if let Some(tab) = self.active_tab().cloned() {
+                    self.close_other_tabs(&tab, window, cx);
+                }
             }
             ShellCommand::ToggleActivity => {
                 if let Some(tab) = self.active_tab().cloned() {
@@ -339,6 +438,155 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    /// Runs `f` on the query tab in front, if there is one.
+    fn update_front(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut QueryTab, &mut Window, &mut Context<QueryTab>),
+        window: &mut Window,
+    ) {
+        if let Some(tab) = self.active_tab().cloned() {
+            tab.update(cx, |tab, cx| f(tab, window, cx));
+            cx.notify();
+        }
+    }
+
+    fn set_inspector_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.show_inspector = visible;
+        PaneLayout::update(cx, |layout| layout.set_inspector_visible(visible));
+        cx.notify();
+    }
+
+    /// Shows or hides the inspector (⌘I). Opening it with nothing to show
+    /// shows the table selected in the sidebar.
+    fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
+        let show = !self.show_inspector;
+        if show
+            && self.inspector.read(cx).object().is_none()
+            && let Some((connection, schema, name)) = self.explorer.read(cx).selected_object(cx)
+        {
+            self.inspector.update(cx, |inspector, cx| inspector.show(connection, schema, name, cx));
+        }
+        self.set_inspector_visible(show, cx);
+    }
+
+    /// Back (or forward) to the query tab visited before (or after), bringing
+    /// its connection forward when it is another one.
+    fn navigate(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        loop {
+            let next = if forward { self.nav.forward() } else { self.nav.back() };
+            let Some(id) = next else { return };
+            let Some(tab) = self.find_query(id) else { continue };
+            if self.conns.show_query(&tab) {
+                if let Some(conn) = self.conns.active_id() {
+                    Connections::global(cx).update(cx, |c, cx| c.set_active(conn, cx));
+                }
+                self.sync_open_tables(cx);
+                self.focus_front(window, cx);
+                cx.notify();
+                return;
+            }
+        }
+    }
+
+    fn find_query(&self, id: EntityId) -> Option<Entity<QueryTab>> {
+        self.conns.tabs().iter().flat_map(|t| t.queries.iter()).find(|q| q.entity_id() == id).cloned()
+    }
+
+    /// Asks for the query tab's new name (F2). An empty name goes back to the
+    /// title its SQL gives it.
+    pub fn rename_tab(&mut self, tab: Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        let current = tab.read(cx).title();
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(current.clone()));
+        input.update(cx, |input, cx| input.select_all(window, cx));
+        let apply = {
+            let tab = tab.downgrade();
+            let input = input.clone();
+            move |window: &mut Window, cx: &mut App| {
+                let name: SharedString = input.read(cx).value().to_string().into();
+                _ = tab.update(cx, |tab, cx| tab.set_custom_title(Some(name), cx));
+                window.close_dialog(cx);
+            }
+        };
+        let on_enter = apply.clone();
+        self.rename_subscription = Some(cx.subscribe_in(&input, window, move |_, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                on_enter(window, cx);
+            }
+        }));
+        let first = Cell::new(true);
+        let width = rems(25.).to_pixels(window.rem_size());
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if first.replace(false) {
+                input.read(cx).focus_handle(cx).focus(window, cx);
+            }
+            let apply = apply.clone();
+            dialog
+                .w(width)
+                .title("Rename tab")
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .child(Input::new(&input))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("Leave it empty to name the tab after its SQL again."),
+                        ),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .child(Button::new("rename-cancel").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(
+                            Button::new("rename-ok")
+                                .primary()
+                                .label("Rename")
+                                .on_click(move |_, window, cx| apply(window, cx)),
+                        ),
+                )
+        });
+    }
+
+    /// Opens a copy of the query tab, with its SQL and name, on the same connection.
+    fn duplicate_tab(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((connection, _)) = self.conns.locate(tab) else { return };
+        let (sql, title) = {
+            let tab = tab.read(cx);
+            (tab.sql(cx), tab.custom_title().cloned())
+        };
+        self.add_query_tab(connection, sql, false, window, cx);
+        if let Some(title) = title
+            && let Some(copy) = self.active_tab().cloned()
+        {
+            copy.update(cx, |copy, cx| copy.set_custom_title(Some(title), cx));
+        }
+    }
+
+    /// Moves the query tab to another open connection and follows it there.
+    fn move_tab(&mut self, tab: &Entity<QueryTab>, to: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.conns.move_query(tab, to) {
+            return;
+        }
+        tab.update(cx, |tab, cx| tab.set_connection(Some(to), cx));
+        self.conns.show_query(tab);
+        Connections::global(cx).update(cx, |c, cx| c.set_active(to, cx));
+        self.sync_open_tables(cx);
+        self.focus_front(window, cx);
+        cx.notify();
+    }
+
+    fn close_other_tabs(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        let removed = self.conns.remove_others(tab);
+        if removed.is_empty() {
+            return;
+        }
+        self.drop_queries(&removed);
+        self.sync_open_tables(cx);
+        self.focus_front(window, cx);
+        cx.notify();
     }
 
     fn cancel_run(&mut self, cx: &mut Context<Self>) {
@@ -398,14 +646,51 @@ impl Workspace {
     // Rendering
     // ----------------------------------------------------------------------
 
-    /// The title bar holds only the connection tabs and their "+"; the rest
-    /// of the bar stays empty so it drags the window.
+    /// The title bar: the sidebar toggle and Back / Forward right after the
+    /// window controls, as in the Claude desktop app, then the connection tabs
+    /// and their "+". The rest of the bar stays empty so it drags the window.
     fn render_title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let sidebar_label = if self.show_sidebar { "Hide sidebar" } else { "Show sidebar" };
+        let controls = h_flex()
+            .flex_none()
+            .gap_0p5()
+            .pr_2()
+            .child(
+                Button::new("toggle-sidebar")
+                    .ghost()
+                    .small()
+                    .icon(AppIcon::Sidebar)
+                    .accessibility_label(sidebar_label)
+                    .toggled(self.show_sidebar)
+                    .tooltip_with_action(sidebar_label, &ToggleSidebar, None)
+                    .on_click(self.listener_for(ShellCommand::ToggleSidebar, cx)),
+            )
+            .child(
+                Button::new("navigate-back")
+                    .ghost()
+                    .small()
+                    .icon(AppIcon::Back)
+                    .accessibility_label("Back")
+                    .tooltip_with_action("Back to the previous tab", &NavigateBack, None)
+                    .disabled(!self.nav.can_go_back())
+                    .on_click(self.listener_for(ShellCommand::NavigateBack, cx)),
+            )
+            .child(
+                Button::new("navigate-forward")
+                    .ghost()
+                    .small()
+                    .icon(AppIcon::Forward)
+                    .accessibility_label("Forward")
+                    .tooltip_with_action("Forward to the next tab", &NavigateForward, None)
+                    .disabled(!self.nav.can_go_forward())
+                    .on_click(self.listener_for(ShellCommand::NavigateForward, cx)),
+            );
         h_flex()
             .flex_1()
             .min_w_0()
             .h_full()
             .pr_2()
+            .child(controls)
             .child(self.render_connection_tabs(window, cx))
             .into_any_element()
     }
@@ -455,6 +740,15 @@ impl Workspace {
 
         let theme = cx.theme().clone();
         let active_ix = self.conns.active_index();
+        // Connections behind with a run that finished out of sight.
+        let unseen: HashSet<Uuid> = self
+            .conns
+            .tabs()
+            .iter()
+            .enumerate()
+            .filter(|(ix, t)| *ix != active_ix && t.queries.iter().any(|q| self.unseen.contains(&q.entity_id())))
+            .map(|(_, t)| t.id)
+            .collect();
         let tabs: Vec<Tab> = infos
             .into_iter()
             .enumerate()
@@ -481,6 +775,7 @@ impl Workspace {
                         };
                         tab.child(div().ml_1p5().text_xs().text_color(color).child(env.label()))
                     })
+                    .when(unseen.contains(&id), |tab| tab.child(new_results_dot(ElementId::Name(format!("unseen-{id}").into()), &theme)))
                     // Drawn into the label's leading padding, so the mark sits
                     // close to the name it belongs to.
                     .prefix(div().pl_2().mr(rems(-0.375)).child(StatusIndicator::new(info.status.clone()).lost(info.lost)))
@@ -625,6 +920,19 @@ impl Workspace {
                     .disabled(!running)
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_run(cx))),
             )
+            // 1px: the toolbar's hairline divider between run commands and panes.
+            .child(div().flex_none().w(px(1.)).h(rems(1.)).mx_1().bg(cx.theme().border))
+            .child(
+                Button::new("toggle-details")
+                    .ghost()
+                    .small()
+                    .icon(AppIcon::Inspector)
+                    .accessibility_label("Table details")
+                    .selected(self.show_inspector)
+                    .toggled(self.show_inspector)
+                    .tooltip_with_action("Table details", &ToggleDetails, None)
+                    .on_click(self.listener_for(ShellCommand::ToggleDetails, cx)),
+            )
             .child(
                 Button::new("preferences")
                     .ghost()
@@ -653,9 +961,17 @@ impl Workspace {
                 let group: SharedString = format!("query-tab-{}", tab.entity_id()).into();
                 let running = tab.read(cx).is_running();
                 let close = tab.clone();
+                let front = ix == conn.front;
+                let unseen = self.unseen.contains(&tab.entity_id());
+                let menu_tab = tab.downgrade();
+                let menu_workspace = cx.entity().downgrade();
+                let theme = cx.theme().clone();
                 Tab::new()
                     .group(group.clone())
                     .label(title)
+                    .when(unseen, |t| {
+                        t.child(new_results_dot(ElementId::Name(format!("unseen-tab-{}", tab.entity_id()).into()), &theme))
+                    })
                     // A file mark like an editor's tab; a spinner while it runs.
                     .prefix(div().pl_2().mr(rems(-0.375)).map(|this| {
                         if running {
@@ -664,13 +980,32 @@ impl Workspace {
                             this.child(Icon::new(AppIcon::Query).xsmall().text_color(cx.theme().muted_foreground))
                         }
                     }))
-                    .suffix(tab_close(
-                        group,
-                        ix == conn.front,
-                        Button::new(("close-tab", tab.entity_id().as_u64()))
-                            .accessibility_label("Close tab")
-                            .on_click(cx.listener(move |this, _, window, cx| this.close_query_tab(&close, window, cx))),
-                    ))
+                    .suffix(
+                        h_flex()
+                            .items_center()
+                            // The tab in front has a menu of its own: rename,
+                            // duplicate, move, copy, close others.
+                            .when(front, |row| {
+                                row.child(
+                                    Button::new(("tab-menu", tab.entity_id().as_u64()))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::ChevronDown)
+                                        .accessibility_label("Tab menu")
+                                        .tooltip("Tab menu")
+                                        .dropdown_menu(move |menu, window, cx| {
+                                            query_tab_menu(menu, &menu_workspace, &menu_tab, window, cx)
+                                        }),
+                                )
+                            })
+                            .child(tab_close(
+                                group,
+                                front,
+                                Button::new(("close-tab", tab.entity_id().as_u64()))
+                                    .accessibility_label("Close tab")
+                                    .on_click(cx.listener(move |this, _, window, cx| this.close_query_tab(&close, window, cx))),
+                            )),
+                    )
             })
             .collect();
         TabBar::new(ElementId::Name(format!("documents-{}", conn.id).into()))
@@ -694,35 +1029,103 @@ impl Workspace {
     }
 
     /// Where the tab in front runs its statements, read like a file path:
-    /// connection / database, the last part brightest.
+    /// connection / database / schema, the last part brightest; the schema
+    /// opens a menu that switches the session's schema. The editor's tools
+    /// (Format SQL, Word wrap, Find) sit at the row's right end.
     fn render_location(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let tab = self.active_tab()?;
+        let tab = self.active_tab()?.clone();
         let id = tab.read(cx).connection(cx)?;
         let connections = Connections::global(cx).read(cx);
         let profile = connections.profile(id)?;
+        let connected = connections.connection(id).is_some();
+        let current = connections.current_schema(id);
+        let choices = schema_choices(connections, id, current.as_ref());
         let mut parts: Vec<SharedString> = vec![profile.display_name().into()];
-        if !profile.database.is_empty() && profile.database != profile.display_name() {
+        let database_is_schema = current.as_ref().is_some_and(|s| s.eq_ignore_ascii_case(&profile.database));
+        if !profile.database.is_empty() && profile.database != profile.display_name() && !database_is_schema {
             parts.push(profile.database.clone().into());
         }
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
+        let show_schema = connected && (current.is_some() || !choices.is_empty());
         let last = parts.len() - 1;
-        let mut row = h_flex()
-            .flex_none()
-            .h(rems(2.))
-            .px_3()
-            .gap_1()
-            .items_center()
-            .text_sm()
-            .text_color(theme.muted_foreground)
-            .border_b_1()
-            .border_color(theme.border);
+        let mut path = h_flex().flex_1().min_w_0().gap_1().items_center();
         for (ix, part) in parts.into_iter().enumerate() {
             if ix > 0 {
-                row = row.child("/");
+                path = path.child("/");
             }
-            row = row.child(div().when(ix == last, |d| d.text_color(theme.foreground)).child(part));
+            let brightest = ix == last && !show_schema;
+            path = path.child(div().truncate().when(brightest, |d| d.text_color(theme.foreground)).child(part));
         }
-        Some(row.into_any_element())
+        if show_schema {
+            let label: SharedString = current.clone().unwrap_or_else(|| "Schema".into());
+            let workspace = cx.entity().downgrade();
+            let hover = self.schema_hover.clone();
+            path = path.child("/").child(
+                Button::new("session-schema")
+                    .ghost()
+                    .xsmall()
+                    .label(label)
+                    .dropdown_caret(true)
+                    .accessibility_label("Schema for this session")
+                    .dropdown_menu(move |menu, window, _| {
+                        let menu = menu.min_w(rems(16.25).to_pixels(window.rem_size()));
+                        schema_menu(menu, id, current.clone(), &choices, &hover, &workspace)
+                    }),
+            );
+        }
+        let (wrap, finding) = {
+            let tab = tab.read(cx);
+            (tab.is_word_wrap(), tab.is_find_open(cx))
+        };
+        let tools = h_flex()
+            .flex_none()
+            .gap_0p5()
+            .child(
+                Button::new("format-sql")
+                    .ghost()
+                    .xsmall()
+                    .icon(AppIcon::Format)
+                    .accessibility_label("Format SQL")
+                    .tooltip_with_action("Format SQL", &FormatSql, Some(QUERY_CONTEXT))
+                    .on_click(self.listener_for(ShellCommand::FormatSql, cx)),
+            )
+            .child(
+                Button::new("word-wrap")
+                    .ghost()
+                    .xsmall()
+                    .icon(AppIcon::WordWrap)
+                    .accessibility_label("Word wrap")
+                    .selected(wrap)
+                    .toggled(wrap)
+                    .tooltip(if wrap { "Stop wrapping long lines" } else { "Wrap long lines" })
+                    .on_click(self.listener_for(ShellCommand::ToggleWordWrap, cx)),
+            )
+            .child(
+                Button::new("find-in-sql")
+                    .ghost()
+                    .xsmall()
+                    .icon(AppIcon::Find)
+                    .accessibility_label("Find")
+                    .selected(finding)
+                    .tooltip_with_action("Find in SQL", &Search, Some("Input"))
+                    .on_click(self.listener_for(ShellCommand::Find, cx)),
+            );
+        Some(
+            h_flex()
+                .flex_none()
+                .h(rems(2.))
+                .pl_3()
+                .pr_2()
+                .gap_2()
+                .items_center()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .border_b_1()
+                .border_color(theme.border)
+                .child(path)
+                .child(tools)
+                .into_any_element(),
+        )
     }
 
     fn render_documents(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -756,44 +1159,88 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Saved connections exist but none is open.
+    /// Saved connections exist but none is open: the main area lists them,
+    /// each with its state, environment and engine, then New connection….
     fn render_no_connection(&self, cx: &mut Context<Self>) -> AnyElement {
-        let workspace = cx.entity().downgrade();
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_4()
-            .child(
-                v_flex()
-                    .items_center()
-                    .gap_1()
-                    .child(div().text_lg().font_weight(gpui_kit::FontWeight::SEMIBOLD).child("No connection open"))
+        let theme = cx.theme().clone();
+        let saved: Vec<(Uuid, String, jnana_db::Engine, Option<jnana_db::Environment>, ConnStatus, bool)> = {
+            let connections = Connections::global(cx).read(cx);
+            connections
+                .profiles()
+                .iter()
+                .map(|p| (p.id, p.display_name(), p.engine, p.environment, connections.status(p.id), connections.is_lost(p.id)))
+                .collect()
+        };
+        let rows: Vec<AnyElement> = saved
+            .into_iter()
+            .map(|(id, name, engine, environment, status, lost)| {
+                let environment = environment.filter(|e| e.is_marked());
+                let env_color = match environment {
+                    Some(jnana_db::Environment::Production) => theme.danger,
+                    _ => theme.warning,
+                };
+                Button::new(ElementId::Name(format!("no-connection-open-{id}").into()))
+                    .ghost()
+                    .w_full()
+                    .h(rems(2.125))
+                    .justify_start()
+                    .accessibility_label(format!("Open {name}"))
+                    .child(div().flex_none().w(rems(1.25)).child(StatusIndicator::new(status).lost(lost)))
+                    .child(div().flex_1().min_w_0().truncate().text_left().child(name))
                     .child(
-                        h_flex()
-                            .gap_1()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Open a saved connection, or find one with")
-                            .child(Shortcut::new(Box::new(OpenPalette), None)),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("empty-open-connection")
-                            .primary()
-                            .label("Open connection")
-                            .dropdown_caret(true)
-                            .dropdown_menu(move |menu, _, cx| connection_menu(menu, &workspace, cx)),
+                        div()
+                            .flex_none()
+                            .w(rems(5.))
+                            .text_right()
+                            .text_xs()
+                            .text_color(env_color)
+                            .children(environment.map(|e| e.label())),
                     )
                     .child(
-                        Button::new("empty-new-connection")
-                            .outline()
-                            .label("New connection…")
-                            .on_click(self.listener_for(ShellCommand::NewConnection, cx)),
-                    ),
+                        div()
+                            .flex_none()
+                            .w(rems(5.5))
+                            .text_right()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(engine.label()),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_connection(id, window, cx)))
+                    .into_any_element()
+            })
+            .collect();
+        let new_connection = Button::new("no-connection-new")
+            .ghost()
+            .w_full()
+            .h(rems(2.125))
+            .justify_start()
+            .child(div().flex_none().w(rems(1.25)).child(Icon::new(AppIcon::Add).xsmall().text_color(theme.muted_foreground)))
+            .child(div().flex_1().text_left().child("New connection…"))
+            .child(div().text_xs().text_color(theme.muted_foreground).child(Shortcut::new(Box::new(NewConnection), None).plain()))
+            .on_click(self.listener_for(ShellCommand::NewConnection, cx));
+        div()
+            .id("no-connection")
+            .size_full()
+            .overflow_y_scroll()
+            .child(
+                v_flex().min_h_full().items_center().justify_center().py_6().child(
+                    v_flex()
+                        .w(rems(26.25))
+                        .gap_3p5()
+                        .child(
+                            v_flex()
+                                .px_3()
+                                .gap_1()
+                                .child(div().text_lg().font_weight(gpui_kit::FontWeight::SEMIBOLD).child("No connection open"))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Open a saved connection, or add one. Each opens as a tab above."),
+                                ),
+                        )
+                        .child(v_flex().gap_0p5().children(rows).child(new_connection)),
+                ),
             )
             .into_any_element()
     }
@@ -1012,6 +1459,161 @@ fn connection_tab_menu(menu: PopupMenu, id: Option<Uuid>, workspace: &WeakEntity
     }))
 }
 
+/// The small dot on a tab whose run finished while you were elsewhere.
+fn new_results_dot(id: ElementId, theme: &gpui_kit::component::Theme) -> impl IntoElement {
+    div()
+        .id(id)
+        .ml_1p5()
+        .flex_none()
+        .size_1p5()
+        .rounded_full()
+        .bg(theme.primary)
+        .tooltip(|window, cx| Tooltip::new("A query finished here").build(window, cx))
+}
+
+/// The schemas of a connection with their object counts, from the shared
+/// schema snapshot, in snapshot order; the session's current schema is listed
+/// even when it holds no objects yet.
+fn schema_choices(connections: &Connections, id: Uuid, current: Option<&SharedString>) -> Vec<(SharedString, usize)> {
+    let mut choices = connections.schema_names(id);
+    if let Some(current) = current
+        && !choices.iter().any(|(name, _)| name == current)
+    {
+        choices.insert(0, (current.clone(), 0));
+    }
+    choices
+}
+
+fn objects_label(n: usize) -> String {
+    format!("{} object{}", fmt::count(n as u64), if n == 1 { "" } else { "s" })
+}
+
+/// The location row's schema menu: the session's schemas with their object
+/// counts, the current one checked, and the exact statement a switch runs.
+fn schema_menu(
+    menu: PopupMenu,
+    id: Uuid,
+    current: Option<SharedString>,
+    choices: &[(SharedString, usize)],
+    hover: &Rc<std::cell::RefCell<Option<SharedString>>>,
+    workspace: &WeakEntity<Workspace>,
+) -> PopupMenu {
+    hover.borrow_mut().take();
+    let mut menu = menu.label("Schema for this session");
+    for (name, count) in choices {
+        let is_current = current.as_ref() == Some(name);
+        let (row_name, item_name, hover_name) = (name.clone(), name.clone(), name.clone());
+        let hover = hover.clone();
+        let meta = objects_label(*count);
+        let ws = workspace.clone();
+        menu = menu.item(
+            PopupMenuItem::element(move |_, cx| {
+                let hover = hover.clone();
+                let hover_name = hover_name.clone();
+                h_flex()
+                    .id(ElementId::Name(format!("schema-choice-{hover_name}").into()))
+                    .w_full()
+                    .gap_3()
+                    .on_hover(move |hovered, window, _| {
+                        let mut slot = hover.borrow_mut();
+                        if *hovered {
+                            *slot = Some(hover_name.clone());
+                        } else if slot.as_ref() == Some(&hover_name) {
+                            *slot = None;
+                        }
+                        window.refresh();
+                    })
+                    .child(div().flex_1().child(row_name.clone()))
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(meta.clone()))
+            })
+            .checked(is_current)
+            .on_click(move |_, _, cx| {
+                let name = item_name.clone();
+                Connections::global(cx).update(cx, |c, cx| c.set_current_schema(id, name, cx));
+                _ = ws.update(cx, |_, cx| cx.notify());
+            }),
+        );
+    }
+    // The statement for the schema under the pointer, else for the first one
+    // that is not current.
+    let fallback = choices.iter().map(|(n, _)| n.clone()).find(|n| current.as_ref() != Some(n));
+    let hover = hover.clone();
+    menu.separator().item(
+        PopupMenuItem::element(move |_, cx| {
+            let target = hover.borrow().clone().or_else(|| fallback.clone());
+            let sql = target.and_then(|t| Connections::global(cx).read(cx).schema_switch_sql(id, &t));
+            let theme = cx.theme();
+            // Word by word, so the sentence wraps inside the menu; the
+            // statement in the editor's font.
+            let words = |text: &str| text.split_whitespace().map(|w| div().child(w.to_string())).collect::<Vec<_>>();
+            let note = h_flex().w(rems(15.)).flex_wrap().gap_x_1().text_xs().text_color(theme.muted_foreground);
+            match sql {
+                Some(sql) => note.children(words("Switching runs")).children(
+                    sql.split_whitespace()
+                        .map(|w| div().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(w.to_string()))
+                        .collect::<Vec<_>>(),
+                )
+                .children(words("on this session.")),
+                None => note.children(words("Switching changes the schema of this session only.")),
+            }
+        })
+        .disabled(true),
+    )
+}
+
+/// The menu of the query tab in front (its chevron): Rename…, Duplicate, Move
+/// to connection ›, Copy SQL, then Close other tabs and Close tab.
+fn query_tab_menu(
+    menu: PopupMenu,
+    workspace: &WeakEntity<Workspace>,
+    tab: &WeakEntity<QueryTab>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let (Some(ws), Some(tab)) = (workspace.upgrade(), tab.upgrade()) else { return menu };
+    let here = ws.read(cx).conns.locate(&tab).map(|(id, _)| id);
+    let siblings = here.and_then(|id| ws.read(cx).conns.get(id)).map(|t| t.queries.len()).unwrap_or(0);
+    let others: Vec<(Uuid, String)> = {
+        let connections = Connections::global(cx).read(cx);
+        ws.read(cx)
+            .open_connections()
+            .into_iter()
+            .filter(|id| Some(*id) != here)
+            .filter_map(|id| connections.profile(id).map(|p| (id, p.display_name())))
+            .collect()
+    };
+    let command = |label: &'static str, command: ShellCommand| {
+        let ws = workspace.clone();
+        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            _ = ws.update(cx, |ws, cx| ws.run_command(command, window, cx));
+        })
+    };
+    let menu = menu
+        .item(command("Rename…", ShellCommand::RenameTab).action(Box::new(RenameTab)))
+        .item(command("Duplicate", ShellCommand::DuplicateTab));
+    let menu = if others.is_empty() {
+        menu.item(PopupMenuItem::new("Move to connection").disabled(true))
+    } else {
+        let workspace = workspace.clone();
+        let tab = tab.downgrade();
+        menu.submenu("Move to connection", window, cx, move |mut submenu, _, _| {
+            for (id, name) in &others {
+                let (id, ws, tab) = (*id, workspace.clone(), tab.clone());
+                submenu = submenu.item(PopupMenuItem::new(name.clone()).on_click(move |_, window, cx| {
+                    if let Some(tab) = tab.upgrade() {
+                        _ = ws.update(cx, |ws, cx| ws.move_tab(&tab, id, window, cx));
+                    }
+                }));
+            }
+            submenu
+        })
+    };
+    menu.item(command("Copy SQL", ShellCommand::CopySql))
+        .separator()
+        .item(command("Close other tabs", ShellCommand::CloseOtherTabs).disabled(siblings < 2))
+        .item(command("Close tab", ShellCommand::CloseTab).action(Box::new(CloseTab)))
+}
+
 fn session_label(engine: jnana_db::Engine, session_id: &str) -> SharedString {
     match engine {
         jnana_db::Engine::Oracle => format!("SID {session_id}").into(),
@@ -1041,9 +1643,14 @@ impl Focusable for Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let sidebar_default = rems(16.5).to_pixels(window.rem_size());
-        let sidebar_min = rems(12.5).to_pixels(window.rem_size());
-        let sidebar_max = rems(26.25).to_pixels(window.rem_size());
+        let rem = window.rem_size();
+        let layout = PaneLayout::global(cx);
+        let sidebar_width = layout.sidebar_width().unwrap_or(rems(16.5).to_pixels(rem));
+        let sidebar_min = rems(12.5).to_pixels(rem);
+        let sidebar_max = rems(26.25).to_pixels(rem);
+        let inspector_width = layout.inspector_width().unwrap_or(rems(21.25).to_pixels(rem));
+        let inspector_min = rems(17.5).to_pixels(rem);
+        let inspector_max = rems(37.5).to_pixels(rem);
 
         let title_bar = self.render_title_bar(window, cx);
         let front_is_production = self.conns.active_id().is_some_and(|id| {
@@ -1074,6 +1681,23 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ToggleActivity, window, cx| {
                 this.run_command(ShellCommand::ToggleActivity, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &ToggleDetails, window, cx| {
+                this.run_command(ShellCommand::ToggleDetails, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleOutput, window, cx| {
+                this.run_command(ShellCommand::ToggleOutput, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &MaximizeOutput, window, cx| {
+                this.run_command(ShellCommand::MaximizeOutput, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &DockOutput, window, cx| this.run_command(ShellCommand::DockOutput, window, cx)))
+            .on_action(cx.listener(|this, _: &NavigateBack, window, cx| {
+                this.run_command(ShellCommand::NavigateBack, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NavigateForward, window, cx| {
+                this.run_command(ShellCommand::NavigateForward, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RenameTab, window, cx| this.run_command(ShellCommand::RenameTab, window, cx)))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)))
             .on_action(cx.listener(|_, _: &ShowHistory, window, cx| {
                 crate::history::open_history(cx.entity().downgrade(), window, cx)
@@ -1101,10 +1725,22 @@ impl Render for Workspace {
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("workspace-split")
+                        // Remember the widths the user gives the side panes.
+                        .on_resize(|state, _, cx| {
+                            let sizes = state.read(cx).sizes().clone();
+                            PaneLayout::update(cx, |layout| {
+                                if let Some(width) = sizes.first() {
+                                    layout.set_sidebar_width(*width);
+                                }
+                                if let Some(width) = sizes.get(2) {
+                                    layout.set_inspector_width(*width);
+                                }
+                            });
+                        })
                         .child(
                             resizable_panel()
                                 .visible(self.show_sidebar)
-                                .size(sidebar_default)
+                                .size(sidebar_width)
                                 .size_range(sidebar_min..sidebar_max)
                                 .fixed()
                                 .child(
@@ -1115,7 +1751,23 @@ impl Render for Workspace {
                                         .child(self.explorer.clone()),
                                 ),
                         )
-                        .child(resizable_panel().child(documents)),
+                        .child(resizable_panel().child(documents))
+                        // The inspector, at the window's right edge (⌘I).
+                        .child(
+                            resizable_panel()
+                                // Nothing to inspect without a connection.
+                                .visible(self.show_inspector && !self.conns.is_empty())
+                                .size(inspector_width)
+                                .size_range(inspector_min..inspector_max)
+                                .fixed()
+                                .child(
+                                    v_flex()
+                                        .size_full()
+                                        .bg(theme.sidebar)
+                                        .text_color(theme.sidebar_foreground)
+                                        .child(self.inspector.clone()),
+                                ),
+                        ),
                 ),
             )
             .child(status_bar)
@@ -1156,5 +1808,11 @@ mod tests {
         assert!(txn.starts_with("A transaction is open"), "{txn}");
         let both = close_warning(&["a".into()], true).unwrap();
         assert!(both.contains("still running") && both.contains("transaction"), "{both}");
+    }
+
+    #[test]
+    fn object_counts_read_as_words() {
+        assert_eq!(objects_label(1), "1 object");
+        assert_eq!(objects_label(1200), "1,200 objects");
     }
 }

@@ -4,6 +4,7 @@
 mod conn_tabs;
 mod history;
 mod logging;
+mod nav;
 mod palette;
 mod preferences;
 mod workspace;

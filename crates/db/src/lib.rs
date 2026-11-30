@@ -3,6 +3,7 @@
 
 pub mod fmt;
 pub mod history;
+pub mod inspect;
 pub mod plan;
 mod mysql;
 mod oracle;
@@ -13,8 +14,12 @@ pub mod stream;
 mod url;
 
 pub use history::{History, HistoryEntry};
+pub use inspect::{ConstraintInfo, ConstraintKind, IndexInfo, TableDetails};
 pub use plan::{Plan, PlanNode};
-pub use store::{ColumnPins, FavoriteTable, FavoriteTables, PasswordStorage, Preferences, Store, ThemeMode};
+pub use store::{
+    ColumnPins, FavoriteTable, FavoriteTables, PasswordStorage, Preferences, SidebarGroup, SidebarPrefs, SidebarSort, Store,
+    ThemeMode,
+};
 pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, StreamEvent, StreamOutcome, StreamSummary};
 
 use std::ops::Range;
@@ -538,6 +543,16 @@ pub struct Connection {
     in_txn: AtomicBool,
     alive: AtomicBool,
     history: Mutex<Option<Arc<History>>>,
+    /// The session's current schema and (PostgreSQL) search_path, as last read.
+    session_schema: parking_lot::RwLock<SessionSchema>,
+}
+
+/// The session's current schema as last read from the server.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct SessionSchema {
+    current: Option<String>,
+    /// PostgreSQL only: `current_setting('search_path')`.
+    search_path: Option<String>,
 }
 
 const _: () = {
@@ -551,7 +566,7 @@ impl Connection {
         let tracer = Tracer { log, connection: profile.display_name(), connection_id: Some(profile.id) };
         let label = format!("-- connect {} {}", profile.engine.label(), profile.target());
         let (backend, info) = open_backend(&profile, &tracer, &label).await?;
-        Ok(Arc::new(Self {
+        let conn = Self {
             profile,
             current_info: parking_lot::RwLock::new(info.clone()),
             info,
@@ -560,7 +575,85 @@ impl Connection {
             in_txn: AtomicBool::new(false),
             alive: AtomicBool::new(true),
             history: Mutex::new(None),
-        }))
+            session_schema: Default::default(),
+        };
+        // Best effort: a server that refuses the read leaves it unknown.
+        let _ = conn.refresh_current_schema().await;
+        Ok(Arc::new(conn))
+    }
+
+    /// The session's current schema as last read: the head of `search_path`
+    /// that exists (PostgreSQL `current_schema()`), `DATABASE()` (MySQL) or
+    /// `SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')` (Oracle). Read after
+    /// connecting, after any statement that may change it (see
+    /// [`sql::may_change_session_schema`]) and after
+    /// [`Connection::set_current_schema`]. `None` when unknown or unset
+    /// (MySQL without a database).
+    pub fn current_schema(&self) -> Option<String> {
+        self.session_schema.read().current.clone()
+    }
+
+    /// PostgreSQL: the session's `search_path` as last read.
+    pub fn search_path(&self) -> Option<String> {
+        self.session_schema.read().search_path.clone()
+    }
+
+    /// The exact statement [`Connection::set_current_schema`] runs for
+    /// `schema` (see [`sql::schema_switch_sql`]).
+    pub fn schema_switch_sql(&self, schema: &str) -> String {
+        sql::schema_switch_sql(self.engine(), schema, self.search_path().as_deref())
+    }
+
+    /// Makes `schema` the session's current schema with
+    /// [`Connection::schema_switch_sql`], logged as Internal activity, then
+    /// reads the current schema back. Waits for a running statement first.
+    pub async fn set_current_schema(&self, schema: &str) -> Result<()> {
+        let stmt = self.schema_switch_sql(schema);
+        let result = self.run_one(&stmt, 0, Origin::Internal).await;
+        let _ = self.refresh_current_schema().await;
+        match result.outcome {
+            Outcome::Error(e) => Err(anyhow::anyhow!(e)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Reads the session's current schema from the server (logged as
+    /// Internal activity) and stores it; returns it.
+    pub async fn refresh_current_schema(&self) -> Result<Option<String>> {
+        let sql = sql::current_schema_sql(self.engine());
+        let row = self.session_row(sql).await?;
+        let get = |i: usize| row.get(i).cloned().flatten().filter(|s| !s.is_empty());
+        let read = SessionSchema { current: get(0), search_path: if self.engine() == Engine::Postgres { get(1) } else { None } };
+        let current = read.current.clone();
+        *self.session_schema.write() = read;
+        Ok(current)
+    }
+
+    /// Runs a one-row query on the session connection (whose state it reads)
+    /// directly on the backend, logging it as Internal activity.
+    async fn session_row(&self, sql: &str) -> Result<Vec<Option<String>>> {
+        if !self.is_alive() {
+            anyhow::bail!(SESSION_LOST);
+        }
+        let started = Instant::now();
+        let mut sink = stream::Sink::collect(1);
+        let exec = match &*self.backend() {
+            Backend::Postgres(b) => b.execute(sql, &mut sink, self.in_transaction()).await,
+            Backend::MySql(b) => b.execute(sql, &mut sink).await,
+            Backend::Oracle(b) => b.execute(sql, &mut sink).await,
+        };
+        let result = match exec {
+            Ok(Exec::Rows) => {
+                let rs = sink.into_result_set();
+                Ok((0..rs.columns.len()).map(|i| rs.cell(0, i).map(str::to_string)).collect::<Vec<_>>())
+            }
+            Ok(Exec::Affected(_)) => Err("no rows".to_string()),
+            Ok(Exec::Error(e)) => Err(e),
+            Err(e) => Err(format!("{e:#}")),
+        };
+        let status = result.as_ref().map(|_| "1 row".to_string()).map_err(Clone::clone);
+        self.tracer.record(Origin::Internal, sql, started, status);
+        result.map_err(|e| anyhow::anyhow!(e))
     }
 
     fn backend(&self) -> Arc<Backend> {
@@ -584,6 +677,9 @@ impl Connection {
         *self.current_info.write() = info;
         self.in_txn.store(false, Ordering::Relaxed);
         self.alive.store(true, Ordering::Relaxed);
+        // A fresh session starts from the server's default schema again.
+        *self.session_schema.write() = SessionSchema::default();
+        let _ = self.refresh_current_schema().await;
         // Release the old side's pools/sockets; it is dead or about to be.
         let _ = tokio::time::timeout(Duration::from_secs(2), async {
             match &*old {
@@ -684,6 +780,8 @@ impl Connection {
                 sql::TxnEffect::None => {}
             }
         }
+        let schema_may_have_changed =
+            origin == Origin::User && status.is_ok() && sql::may_change_session_schema(stmt, self.engine());
         if origin == Origin::User {
             let history = self.history.lock().clone();
             if let Some(history) = history {
@@ -704,6 +802,10 @@ impl Connection {
             }
         }
         self.tracer.record(origin, stmt, started, status);
+        if schema_may_have_changed {
+            // Logged after the statement that caused it.
+            let _ = self.refresh_current_schema().await;
+        }
         (outcome, elapsed, kind)
     }
 
@@ -864,6 +966,17 @@ impl Connection {
     /// [`Connection::list_objects`] stamped with the load time.
     pub async fn load_schema(&self) -> Result<SchemaSnapshot> {
         self.list_objects().await.map(SchemaSnapshot::new)
+    }
+
+    /// Everything the inspector shows about one table or view (columns,
+    /// indexes, constraints, DDL, size), on the metadata connection. `kind`
+    /// picks the Oracle `DBMS_METADATA` object type; the others read it.
+    pub async fn table_details(&self, schema: &str, name: &str, kind: ObjectKind) -> Result<TableDetails> {
+        match &*self.backend() {
+            Backend::Postgres(b) => b.table_details(schema, name, &self.tracer).await,
+            Backend::MySql(b) => b.table_details(schema, name, &self.tracer).await,
+            Backend::Oracle(b) => b.table_details(schema, name, kind, &self.tracer).await,
+        }
     }
 
     pub async fn list_columns(&self, schema: &str, table: &str) -> Result<Vec<ColumnInfo>> {

@@ -247,3 +247,17 @@ mistake a SQL client allows, so the bar spends its colour only there.
 - Query tabs carry a file mark (a spinner while running). The sidebar filter
   reads "Filter, or ? to search": "?" opens the palette. A table with a query
   tab open carries a small accent dot in the sidebar.
+
+
+## v2 phase 1 (built from the approved canvas "Jnana v2 phase 1")
+
+- Inspector pane at the right edge (⌘I, toolbar toggle): Columns · Indexes · Constraints · DDL; follows the tree selection while open; resizable, 340px default.
+- Location row: `connection / database / schema ⌄`; the schema menu shows the exact switch statement. Right side: Format SQL (⇧⌘F), word wrap, find.
+- Output panel "⋯": Dock bottom / right / fill (⇧⌘\ dock, ⇧⌘M maximize, ⇧⌘J show/hide). ⌘J stays Toggle activity.
+- Title bar: sidebar toggle, Back / Forward through visited query tabs (Alt+←/→; ⌃- / ⌃⇧- on macOS, since ⌘[ ] indent in the editor).
+- Query tab menu (chevron): Rename… (F2), Duplicate, Move to connection, Copy SQL, Close other tabs, Close tab.
+- A run finishing out of sight puts a primary dot on its query tab (and connection tab) until seen.
+- Status row over results for multi-statement runs or warnings; opens to one line per statement.
+- Empty states are command lists with shortcuts; no connection lists saved connections.
+- Sidebar: Favorites, Recent, schemas; row "⋯" menu; Group and sort (by schema/type, by name/size).
+- Pane layout is remembered in `layout.json` beside the preferences.

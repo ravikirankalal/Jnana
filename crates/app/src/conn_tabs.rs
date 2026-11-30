@@ -148,6 +148,41 @@ impl<Q: PartialEq> ConnTabs<Q> {
         Some(removed)
     }
 
+    /// The connection holding `query`, and its index there.
+    pub fn locate(&self, query: &Q) -> Option<(Uuid, usize)> {
+        self.tabs.iter().find_map(|t| t.queries.iter().position(|q| q == query).map(|ix| (t.id, ix)))
+    }
+
+    /// Brings `query` to the front, with its connection. False when no
+    /// connection holds it.
+    pub fn show_query(&mut self, query: &Q) -> bool {
+        let Some((id, ix)) = self.locate(query) else { return false };
+        self.activate(id);
+        self.select_query(ix)
+    }
+
+    /// Moves `query` to the open connection `to`, in front there. False when
+    /// `to` is not open or already holds it.
+    pub fn move_query(&mut self, query: &Q, to: Uuid) -> bool {
+        match self.locate(query) {
+            Some((from, _)) if from != to && self.position(to).is_some() => {}
+            _ => return false,
+        }
+        let Some(moved) = self.remove_query(query) else { return false };
+        self.add_query(to, moved)
+    }
+
+    /// Removes every query tab of `query`'s connection but `query`, and
+    /// returns them.
+    pub fn remove_others(&mut self, query: &Q) -> Vec<Q> {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.queries.contains(query)) else { return Vec::new() };
+        let all = std::mem::take(&mut tab.queries);
+        let (keep, removed): (Vec<Q>, Vec<Q>) = all.into_iter().partition(|q| q == query);
+        tab.queries = keep;
+        tab.front = 0;
+        removed
+    }
+
     /// Drops the tabs of connections `keep` rejects (deleted profiles) and
     /// returns them.
     pub fn retain(&mut self, mut keep: impl FnMut(Uuid) -> bool) -> Vec<ConnTab<Q>> {
@@ -308,5 +343,41 @@ mod tests {
         assert_eq!(removed.len(), 1);
         assert_eq!(order(&tabs), vec![id[0], id[1]]);
         assert_eq!(tabs.active_id(), Some(id[1]));
+    }
+
+    #[test]
+    fn queries_move_between_connections_and_can_be_shown() {
+        let id = ids(2);
+        let mut tabs = ConnTabs::default();
+        tabs.open(id[0]);
+        tabs.add_query(id[0], 1);
+        tabs.add_query(id[0], 2);
+        tabs.open(id[1]);
+        tabs.add_query(id[1], 3);
+        assert_eq!(tabs.locate(&2), Some((id[0], 1)));
+        assert!(tabs.show_query(&1));
+        assert_eq!(tabs.active_id(), Some(id[0]));
+        assert_eq!(tabs.front_query(), Some(&1));
+        assert!(tabs.move_query(&1, id[1]));
+        assert_eq!(tabs.get(id[1]).unwrap().queries, vec![3, 1]);
+        assert_eq!(tabs.get(id[1]).unwrap().front_query(), Some(&1));
+        assert_eq!(tabs.get(id[0]).unwrap().queries, vec![2]);
+        // Not to itself, not to a connection that is not open.
+        assert!(!tabs.move_query(&1, id[1]));
+        assert!(!tabs.move_query(&2, Uuid::new_v4()));
+        assert!(!tabs.show_query(&9));
+    }
+
+    #[test]
+    fn closing_other_tabs_keeps_only_the_one() {
+        let id = ids(1)[0];
+        let mut tabs = ConnTabs::default();
+        tabs.open(id);
+        for q in 1..=4 {
+            tabs.add_query(id, q);
+        }
+        assert_eq!(tabs.remove_others(&3), vec![1, 2, 4]);
+        assert_eq!(tabs.front_query(), Some(&3));
+        assert!(tabs.remove_others(&9).is_empty());
     }
 }
