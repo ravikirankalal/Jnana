@@ -112,6 +112,9 @@ in [`vendor/oracle-rs/JNANA-PATCHES.md`](vendor/oracle-rs/JNANA-PATCHES.md):
    breaks (the handshake hung), the 20c error fields are skipped only on 20c+
    servers (every call hit a buffer underflow and then waited forever), and a
    listener refusal keeps its ORA code (unknown service or SID).
+8. The connect timeout is applied (patch 12): a server that accepts the socket
+   and then goes quiet ends in a timeout error (30 s per session in Jnana)
+   instead of an endless wait.
 
 ## Performance
 

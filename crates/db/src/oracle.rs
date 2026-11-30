@@ -12,6 +12,11 @@ use super::{
     plan::Plan, sql::quote_literal, stream::Sink,
 };
 
+/// Limit for opening one session (TCP, TLS, handshake, logon). Longer than the
+/// driver's 10 s default, since a busy server can take a while to start the
+/// session's process; without a limit a stalled server left "connecting" forever.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 pub struct OraBackend {
     session: Connection,
     /// Second session for schema browsing and the ALTER SYSTEM cancel fallback.
@@ -87,6 +92,10 @@ fn describe_error(e: &oracle_rs::Error) -> String {
         oracle_rs::Error::ConnectionRefused { error_code: Some(code), .. } => {
             format!("ORA-{code:05}: the listener refused the connection.")
         }
+        oracle_rs::Error::ConnectionTimeout(limit) => format!(
+            "Connecting timed out after {} s: the server did not complete the connection in time. It may be unreachable or overloaded.",
+            limit.as_secs()
+        ),
         other => other.to_string(),
     }
 }
@@ -107,7 +116,9 @@ impl OraBackend {
         // No statement cache: re-running a cached query whose cursor was left
         // open (row limit reached) came back without columns, i.e. as
         // "0 affected". Interactive SQL gains little from the cache anyway.
-        let mut cfg = Config::new(&p.host, p.port, &p.database, &p.user, &p.password).stmtcachesize(0);
+        let mut cfg = Config::new(&p.host, p.port, &p.database, &p.user, &p.password)
+            .stmtcachesize(0)
+            .connect_timeout(CONNECT_TIMEOUT);
         if p.tls {
             cfg = cfg.with_tls().map_err(|e| anyhow!("{e}"))?;
         }

@@ -81,3 +81,11 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     packet was reported as "Connection refused by server" without the code. It
     is now parsed with `RefuseMessage`, giving `InvalidServiceName`
     (ERR=12514), `InvalidSid` (ERR=12505) or `ConnectionRefused` with the code.
+12. **Connect timeout applied** (`Connection::connect_with_config`, new
+    `connect_unbounded`). `Config::connect_timeout` (default 10 s) was only
+    used by the unused `transport::tcp` helper, so a server that accepted the
+    socket and then went quiet (seen with a 19c container starved of memory:
+    the listener froze for 30 to 70 s) made the connect wait forever. The
+    whole connect (TCP, TLS, handshake, authentication) now runs under the
+    limit and fails with `ConnectionTimeout`; a zero duration disables it.
+    Jnana sets 30 s per session.
