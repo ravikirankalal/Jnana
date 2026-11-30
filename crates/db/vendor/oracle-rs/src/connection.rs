@@ -849,6 +849,22 @@ impl Connection {
     /// # }
     /// ```
     pub async fn connect_with_config(config: Config) -> Result<Self> {
+        // jnana patch: apply `Config::connect_timeout` to the whole connect
+        // (TCP, TLS, handshake, authentication). It was only used by the
+        // unused `transport::tcp` helper, so a server that accepted the
+        // socket and then went quiet made this wait forever. A zero duration
+        // disables the limit. On expiry the half-open connection is dropped.
+        let limit = config.connect_timeout;
+        if limit.is_zero() {
+            return Self::connect_unbounded(config).await;
+        }
+        match tokio::time::timeout(limit, Self::connect_unbounded(config)).await {
+            Ok(result) => result,
+            Err(_) => Err(Error::ConnectionTimeout(limit)),
+        }
+    }
+
+    async fn connect_unbounded(config: Config) -> Result<Self> {
         let id = CONNECTION_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
 
         // Create TCP connection
@@ -5507,6 +5523,28 @@ fn oracle_type_from_name(type_name: &str) -> crate::constants::OracleType {
 mod tests {
     use super::*;
     use crate::row::Value;
+
+    // jnana patch: a server that accepts the socket but never answers the
+    // CONNECT packet must end in ConnectionTimeout, not an endless wait.
+    #[tokio::test]
+    async fn test_connect_times_out_when_server_is_silent() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (_socket, _) = listener.accept().await.unwrap();
+            // Hold the socket open without replying.
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        });
+
+        let limit = std::time::Duration::from_millis(200);
+        let config = Config::new("127.0.0.1", port, "SVC", "user", "pass").connect_timeout(limit);
+        let started = std::time::Instant::now();
+        let result = Connection::connect_with_config(config).await;
+
+        assert!(matches!(result, Err(Error::ConnectionTimeout(d)) if d == limit));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        server.abort();
+    }
 
     #[test]
     fn test_query_options_default() {
