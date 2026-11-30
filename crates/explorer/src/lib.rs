@@ -794,12 +794,21 @@ impl Render for Explorer {
         v_flex()
             .size_full()
             .min_h_0()
-            .pt(rems(0.625))
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
             .when(active.is_some(), |this| {
                 this.child(
-                    div().flex_none().px(rems(0.625)).pb(rems(0.375)).child(
+                    // The height of the query-tab row beside it, with the same
+                    // hairline, so the two read as one header band.
+                    div()
+                        .flex_none()
+                        .h(rems(2.))
+                        .flex()
+                        .items_center()
+                        .px(rems(0.625))
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
                         Input::new(&self.filter)
                             .small()
                             .cleanable(true)
@@ -808,7 +817,7 @@ impl Render for Explorer {
                 )
             })
             .children(notice)
-            .child(div().flex_1().min_h_0().px(rems(0.375)).child(body))
+            .child(div().flex_1().min_h_0().pt(rems(0.375)).px(rems(0.375)).child(body))
     }
 }
 

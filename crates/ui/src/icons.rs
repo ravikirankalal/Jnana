@@ -118,7 +118,7 @@ impl IconNamed for AppIcon {
             Self::PrimaryKey => Lucide::KeyRound,
             Self::Run => Lucide::Play,
             Self::RunScript => Lucide::FilePlay,
-            Self::Stop => Lucide::Square,
+            Self::Stop => Lucide::CircleStop,
             Self::Explain => Lucide::ListTree,
             Self::History => Lucide::RotateCcwClock,
             Self::Export => Lucide::Download,

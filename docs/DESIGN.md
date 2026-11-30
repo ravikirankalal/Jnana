@@ -222,4 +222,16 @@ mistake a SQL client allows, so the bar spends its colour only there.
   anywhere: small sets of choices in forms (engine, environment, connect with,
   appearance) are radio groups. The engine and target are in the tab's
   tooltip, not on it.
+- **Same metrics in every row**: default tab size (32px row) in all three bars,
+  each bar full width with one bottom hairline. The sidebar's filter row has
+  the same height and hairline, so the header reads as one band.
+- **Close on demand**: the tab in front always shows its ×; the others show it
+  on hover, in a slot that keeps its width so labels never shift. "+" is the
+  same xsmall ghost button in every row.
+- **Counts and environment words** sit inside the tab's text, right after the
+  label (small, muted or environment colour), never as separate chips.
+- **Toolbar**: shortcut hints inside buttons are plain faint text, not key
+  caps (as in the Claude desktop app's menus); Cancel uses a stop glyph that
+  can't be read as a checkbox. The production line replaces the title bar's
+  hairline instead of adding a second one.
 - The "+" menu names production and staging connections before they are opened.

@@ -53,16 +53,26 @@ impl ShortFont for gpui_kit::Div {
 pub struct Shortcut {
     action: Box<dyn Action>,
     context: Option<&'static str>,
+    plain: bool,
 }
 
 impl Shortcut {
     pub fn new(action: Box<dyn Action>, context: Option<&'static str>) -> Self {
-        Self { action, context }
+        Self { action, context, plain: false }
+    }
+
+    /// The keys as quiet text with no key caps, for inside a button.
+    pub fn plain(mut self) -> Self {
+        self.plain = true;
+        self
     }
 }
 
 impl RenderOnce for Shortcut {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        div().flex_none().children(Kbd::binding_for_action(self.action.as_ref(), self.context, window))
+        let plain = self.plain;
+        div().flex_none().children(
+            Kbd::binding_for_action(self.action.as_ref(), self.context, window).map(|kbd| kbd.appearance(!plain)),
+        )
     }
 }

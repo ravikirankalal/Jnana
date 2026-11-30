@@ -963,7 +963,8 @@ impl QueryTab {
 
     fn render_output_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let count = |text: String| div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.muted_foreground).child(text);
+        // A quiet count right after the label, part of the tab's text.
+        let count = |text: String| div().ml_1p5().text_xs().text_color(theme.muted_foreground).child(text);
         let activity_count = self.activity.read(cx).count(cx);
         let selected = match self.output_kind {
             OutputKind::Results => 0,
@@ -972,12 +973,22 @@ impl QueryTab {
             OutputKind::Plan => 3,
         };
         let entity = cx.entity().downgrade();
-        let tabs = TabBar::new("output-kind")
-            .small()
+        let status = match &self.running {
+            Some(running) => Some(self.render_running(running, window, cx).into_any_element()),
+            None if self.explaining.is_some() => Some(
+                div().text_xs().text_color(theme.muted_foreground).child("Explaining…").into_any_element(),
+            ),
+            None if self.output_kind == OutputKind::Results => self.render_receipt(cx).map(|r| r.into_any_element()),
+            None if self.output_kind == OutputKind::Plan => self.render_plan_receipt(cx).map(|r| r.into_any_element()),
+            None => None,
+        };
+        // The same tab bar as the query tabs above: full width, one hairline.
+        TabBar::new("output-kind")
+            .w_full()
             .selected_index(selected)
             .child(Tab::new().label("Results"))
-            .child(Tab::new().label("Messages").when(!self.messages.is_empty(), |t| t.suffix(count(self.messages.len().to_string()))))
-            .child(Tab::new().label("Activity").when(activity_count > 0, |t| t.suffix(count(fmt::count(activity_count as u64)))))
+            .child(Tab::new().label("Messages").when(!self.messages.is_empty(), |t| t.child(count(self.messages.len().to_string()))))
+            .child(Tab::new().label("Activity").when(activity_count > 0, |t| t.child(count(fmt::count(activity_count as u64)))))
             .when(self.plan.is_some(), |bar| bar.child(Tab::new().label("Plan")))
             .on_click(move |ix, _, cx| {
                 let kind = match ix {
@@ -987,25 +998,15 @@ impl QueryTab {
                     _ => OutputKind::Plan,
                 };
                 _ = entity.update(cx, |this, cx| this.set_output_kind(kind, cx));
-            });
-
-        h_flex()
-            .flex_none()
-            .h(rems(2.25))
-            .px_3()
-            .gap_3()
-            .child(tabs)
-            .when(self.outputs.len() > 1, |this| this.child(self.render_output_picker(cx)))
-            .child(div().flex_1())
-            .map(|this| match &self.running {
-                Some(running) => this.child(self.render_running(running, window, cx)),
-                None if self.explaining.is_some() => this.child(
-                    div().text_xs().text_color(cx.theme().muted_foreground).child("Explaining…"),
-                ),
-                None if self.output_kind == OutputKind::Results => this.children(self.render_receipt(cx)),
-                None if self.output_kind == OutputKind::Plan => this.children(self.render_plan_receipt(cx)),
-                None => this,
             })
+            .suffix(
+                h_flex()
+                    .gap_3()
+                    .px_3()
+                    .items_center()
+                    .when(self.outputs.len() > 1, |this| this.child(self.render_output_picker(cx)))
+                    .children(status),
+            )
     }
 
     fn render_output_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {

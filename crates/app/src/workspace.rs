@@ -435,9 +435,11 @@ impl Workspace {
             .collect();
 
         let theme = cx.theme().clone();
+        let active_ix = self.conns.active_index();
         let tabs: Vec<Tab> = infos
             .into_iter()
-            .map(|info| {
+            .enumerate()
+            .map(|(ix, info)| {
                 let id = info.id;
                 let target = self.menu_target.clone();
                 let tip = info.tip.clone();
@@ -445,36 +447,29 @@ impl Workspace {
                 // connecting, failed and lost do, each with its own shape.
                 let healthy = info.status == ConnStatus::Connected && !info.lost;
                 let marked = info.environment.filter(|e| e.is_marked());
+                let group: SharedString = format!("connection-tab-{id}").into();
                 Tab::new()
+                    .group(group.clone())
                     .label(info.name.clone())
+                    // Production and staging carry their role on the tab itself,
+                    // in words and colour, set right after the name.
+                    .when_some(marked, |tab, env| {
+                        let color = match env {
+                            jnana_db::Environment::Production => theme.danger,
+                            _ => theme.warning,
+                        };
+                        tab.child(div().ml_1p5().text_xs().text_color(color).child(env.label()))
+                    })
                     .when(!healthy, |tab| {
                         tab.prefix(div().pl_2().child(StatusIndicator::new(info.status.clone()).lost(info.lost)))
                     })
-                    .suffix(
-                        h_flex()
-                            .gap_1p5()
-                            .pr_1()
-                            .items_center()
-                            // Production and staging carry their role on the tab
-                            // itself, in words and colour.
-                            .when_some(marked, |this, env| {
-                                let color = match env {
-                                    jnana_db::Environment::Production => theme.danger,
-                                    _ => theme.warning,
-                                };
-                                this.child(div().text_xs().text_color(color).child(env.label()))
-                            })
-                            .child(
-                                    Button::new(ElementId::Name(format!("close-connection-{id}").into()))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(AppIcon::Close)
-                                        .accessibility_label(format!("Close connection {}", info.name))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.request_close_connection(id, window, cx)
-                                        })),
-                            ),
-                    )
+                    .suffix(tab_close(
+                        group,
+                        active_ix == ix,
+                        Button::new(ElementId::Name(format!("close-connection-{id}").into()))
+                            .accessibility_label(format!("Close connection {}", info.name))
+                            .on_click(cx.listener(move |this, _, window, cx| this.request_close_connection(id, window, cx))),
+                    ))
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     // Remember which tab the context menu is for; the strip's
                     // menu reads it when it opens.
@@ -488,7 +483,7 @@ impl Workspace {
         let clear_target = self.menu_target.clone();
         let add = Button::new("open-connection")
             .ghost()
-            .small()
+            .xsmall()
             .icon(AppIcon::Add)
             .accessibility_label("Open connection")
             .tooltip("Open connection")
@@ -570,7 +565,13 @@ impl Workspace {
                     .small()
                     .icon(AppIcon::Run)
                     .label("Run")
-                    .child(Shortcut::new(Box::new(RunStatement), Some(jnana_ui::actions::QUERY_CONTEXT)))
+                    .child(
+                        // The keys as quiet text, not a key cap on the blue.
+                        div()
+                            .ml_1()
+                            .opacity(0.7)
+                            .child(Shortcut::new(Box::new(RunStatement), Some(jnana_ui::actions::QUERY_CONTEXT)).plain()),
+                    )
                     .disabled(!can_run)
                     .on_click(self.listener_for(ShellCommand::RunStatement, cx)),
             )
@@ -606,21 +607,23 @@ impl Workspace {
         let tabs: Vec<Tab> = conn
             .queries
             .iter()
-            .map(|tab| {
+            .enumerate()
+            .map(|(ix, tab)| {
                 let title = tab.read(cx).title();
+                let group: SharedString = format!("query-tab-{}", tab.entity_id()).into();
                 let running = tab.read(cx).is_running();
                 let close = tab.clone();
                 Tab::new()
+                    .group(group.clone())
                     .label(title)
                     .when(running, |t| t.prefix(div().pl_2().child(gpui_kit::component::spinner::Spinner::new().xsmall())))
-                    .suffix(
+                    .suffix(tab_close(
+                        group,
+                        ix == conn.front,
                         Button::new(("close-tab", tab.entity_id().as_u64()))
-                            .ghost()
-                            .xsmall()
-                            .icon(AppIcon::Close)
                             .accessibility_label("Close tab")
                             .on_click(cx.listener(move |this, _, window, cx| this.close_query_tab(&close, window, cx))),
-                    )
+                    ))
             })
             .collect();
         TabBar::new(ElementId::Name(format!("documents-{}", conn.id).into()))
@@ -997,7 +1000,10 @@ impl Render for Workspace {
             // A production database in front draws one line across the whole
             // window, the only place the tab bar spends strong colour.
             // 2px: a physical rule, not layout spacing.
-            .when(front_is_production, |this| this.child(div().w_full().h(px(2.)).flex_none().bg(cx.theme().danger)))
+            .when(front_is_production, |this| {
+                // Drawn over the title bar's own hairline, not under it.
+                this.child(div().w_full().h(px(2.)).mt(px(-1.)).flex_none().bg(cx.theme().danger))
+            })
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("workspace-split")
@@ -1020,6 +1026,16 @@ impl Render for Workspace {
             )
             .child(status_bar)
     }
+}
+
+/// A tab's close button: always on the tab in front, on the others only
+/// while hovered. The slot keeps its width so labels never shift.
+fn tab_close(group: SharedString, selected: bool, button: Button) -> impl IntoElement {
+    div()
+        .flex_none()
+        .pr_1()
+        .when(!selected, |this| this.invisible().group_hover(group, |style| style.visible()))
+        .child(button.ghost().xsmall().icon(AppIcon::Close))
 }
 
 #[cfg(test)]
