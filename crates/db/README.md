@@ -118,6 +118,10 @@ in [`vendor/oracle-rs/JNANA-PATCHES.md`](vendor/oracle-rs/JNANA-PATCHES.md):
 9. Cursors are closed (patch 13): every statement used to leave a server cursor
    open, so a session failed with ORA-01000 after about 300 statements.
 10. Queries selecting a LONG or LONG RAW column returned no rows (patch 14).
+11. Proxy authentication (patch 15): a user written as `proxy[target]` logs in
+    with the proxy account's password and gets a session as `target`.
+12. Values repeated from the row before were lost from the second fetch batch on
+    (patch 16): they came back NULL, e.g. a blank schema for most objects.
 
 ## Performance
 

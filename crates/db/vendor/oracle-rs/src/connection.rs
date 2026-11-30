@@ -285,6 +285,9 @@ struct ConnectionInner {
     /// Server cursors that are finished with and wait to be closed; they are
     /// sent as a piggyback ahead of the next request (jnana patch).
     cursors_to_close: Vec<u16>,
+    /// Last row each open cursor returned, the base for "same as the
+    /// previous row" columns at the start of its next fetch (jnana patch).
+    last_rows: std::collections::HashMap<u16, Vec<Value>>,
 }
 
 /// Most cursor ids sent in one close-cursors piggyback (jnana patch); the rest
@@ -296,6 +299,7 @@ impl ConnectionInner {
     /// cache is off: with the cache on, cursors belong to cached statements,
     /// which re-execute them by id.
     fn queue_cursor_close(&mut self, cursor_id: u16) {
+        self.last_rows.remove(&cursor_id);
         if cursor_id != 0 && self.statement_cache.is_none() && !self.cursors_to_close.contains(&cursor_id) {
             self.cursors_to_close.push(cursor_id);
         }
@@ -379,6 +383,7 @@ impl ConnectionInner {
                 None
             },
             cursors_to_close: Vec::new(),
+            last_rows: std::collections::HashMap::new(),
         }
     }
 
@@ -1301,11 +1306,11 @@ impl Connection {
             ServiceMethod::Sid(sid) => sid.clone(),
         };
 
-        let mut auth = AuthMessage::new(
-            &self.config.username,
-            self.config.password().as_bytes(),
-            &service_name,
-        );
+        // jnana patch: `proxy[target]` logs in as `proxy` and connects into
+        // `target` (proxy authentication), as in SQL*Plus.
+        let (login, proxy_target) = AuthMessage::split_proxy_user(&self.config.username);
+        let mut auth = AuthMessage::new(login, self.config.password().as_bytes(), &service_name)
+            .with_proxy_user(proxy_target);
 
         // Phase one: send username and session info
         {
@@ -2020,8 +2025,9 @@ impl Connection {
         // does not flag the last one, so read more until the response parses.
         let caps = inner.capabilities.clone();
         let mut response = response.to_vec();
+        let previous_row = inner.last_rows.get(&cursor_id).cloned();
         let outcome = loop {
-            match self.parse_fetch_response(&response[PACKET_HEADER_SIZE..], columns, &caps) {
+            match self.parse_fetch_response(&response[PACKET_HEADER_SIZE..], columns, &caps, previous_row.clone()) {
                 Err(Error::BufferUnderflow { .. }) => inner.append_next_packet(&mut response).await?,
                 other => break other,
             }
@@ -2030,6 +2036,11 @@ impl Connection {
         // fetch failed on the server; close it with the next request.
         match &outcome {
             Ok(result) if !result.has_more_rows => inner.queue_cursor_close(cursor_id),
+            Ok(result) => {
+                if let Some(last) = result.rows.last() {
+                    inner.last_rows.insert(cursor_id, last.values().to_vec());
+                }
+            }
             Err(Error::OracleError { .. }) => inner.queue_cursor_close(cursor_id),
             _ => {}
         }
@@ -2143,7 +2154,8 @@ impl Connection {
         let payload = &response[PACKET_HEADER_SIZE..];
         let caps = inner.capabilities.clone();
         drop(inner); // Release lock before parsing
-        self.parse_fetch_response(payload, cursor.columns(), &caps)
+        // REF CURSOR fetches start fresh; no earlier row is known here.
+        self.parse_fetch_response(payload, cursor.columns(), &caps, None)
     }
 
     /// Fetch rows from an implicit result set
@@ -2193,7 +2205,16 @@ impl Connection {
     /// - RowHeader (6): Contains metadata about the following row data
     /// - RowData (7): Contains the actual row values
     /// - Error (4): Contains error info with cursor_id and row counts
-    fn parse_fetch_response(&self, payload: &[u8], columns: &[ColumnInfo], caps: &Capabilities) -> Result<QueryResult> {
+    /// `previous_row` is the last row the cursor returned before this fetch
+    /// (jnana patch): the server marks a column of the batch's first row as
+    /// "same as the previous row" across the batch boundary too.
+    fn parse_fetch_response(
+        &self,
+        payload: &[u8],
+        columns: &[ColumnInfo],
+        caps: &Capabilities,
+        previous_row: Option<Vec<Value>>,
+    ) -> Result<QueryResult> {
         if payload.len() < 3 {
             return Err(Error::Protocol("Fetch response too short".to_string()));
         }
@@ -2205,7 +2226,7 @@ impl Connection {
 
         // Bit vector for duplicate column optimization
         let mut bit_vector: Option<Vec<u8>> = None;
-        let mut previous_row_values: Option<Vec<Value>> = None;
+        let mut previous_row_values: Option<Vec<Value>> = previous_row;
 
         // Skip data flags
         buf.skip(2)?;
@@ -2749,6 +2770,19 @@ impl Connection {
                     other => break other?,
                 }
             };
+        }
+
+        // jnana patch: the first fetch may mark columns of its first row as
+        // repeating the last prefetched row; keep that row for it.
+        if result.has_more_rows && result.cursor_id != 0 {
+            match result.rows.last() {
+                Some(last) => {
+                    inner.last_rows.insert(result.cursor_id, last.values().to_vec());
+                }
+                None => {
+                    inner.last_rows.remove(&result.cursor_id);
+                }
+            }
         }
 
         Ok(result)

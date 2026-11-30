@@ -269,6 +269,14 @@ mod tests {
         roundtrip(&t);
     }
 
+    /// Oracle proxy authentication is written in the user: `proxy[target]`.
+    #[test]
+    fn oracle_proxy_user() {
+        let p = ConnectionProfile::from_url("oracle://app_proxy[app_owner]:secret@db:1521/SVC").unwrap();
+        assert_eq!((p.user.as_str(), p.password.as_str(), p.host.as_str()), ("app_proxy[app_owner]", "secret", "db"));
+        roundtrip(&p);
+    }
+
     #[test]
     fn ipv6_and_special_passwords() {
         let mut p = ConnectionProfile::new(Engine::Postgres);
