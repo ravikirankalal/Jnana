@@ -104,3 +104,22 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 | E15 | explorer | "Table details" tab: Columns · Indexes · Constraints · DDL (read-only editor), opened from the tree (context menu + ⌘I) | queued (after D16) |
 | Q13 | query | Inline cell editing for single-table results with a primary key: pending changes highlighted, "Review changes" shows the generated SQL, Apply / Discard (after D17) | queued |
 | S14 | shell | Restore workspace on restart: open tabs, their SQL, connection per tab, active tab, sidebar width, window size | in progress |
+
+## Version 2 (approved plan)
+
+Phase 1 — panes and context
+
+| # | Owner | Ticket | Status |
+|---|---|---|---|
+| V1 | db + connections | Session schema awareness: current database/schema per session (`search_path`, `DATABASE()`, `CURRENT_SCHEMA`); switch schema | design |
+| V2 | explorer + db | Inspector pane on the right: Columns · Indexes · Constraints · DDL for the selected table, ⌘I (absorbs D16, E15) | design |
+| V3 | query | Output panel dock: bottom / right / fill, from a "⋯" menu on its tab row | design |
+| V4 | explorer | Sidebar sections like Claude's "Pinned ⌄": Favorites, Saved queries, Recent, then the schema tree | design |
+
+Phase 2 — data work: V5 saved queries · V6 safe edits (D17, Q13) · V7 grid filter/sort/find, copy as CSV/JSON/INSERT
+
+Phase 3 — continuity and speed: V8 workspace restore (S14) · V9 ⌘1–9, Ctrl+Tab, ⌘⇧[ ] · V10 performance budget (cold start < 400 ms, 1M-row scroll, typing < 16 ms)
+
+Phase 4 — polish and release: V11 visual + accessibility pass · V12 v0.2.0 release (create `main`, release-asset permission, README screenshots)
+
+Done in v2 so far: column types hidden by default (Preferences › Results, tooltip on hover).

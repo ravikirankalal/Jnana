@@ -51,6 +51,9 @@ pub struct Preferences {
     pub show_internal_activity: bool,
     /// Ask before running UPDATE / DELETE without a WHERE clause.
     pub confirm_unbounded_writes: bool,
+    /// Show each result column's server type under its name. Off by default:
+    /// the header's tooltip has it.
+    pub show_column_types: bool,
 }
 
 impl Default for Preferences {
@@ -61,6 +64,7 @@ impl Default for Preferences {
             editor_font_size: 14.0,
             show_internal_activity: true,
             confirm_unbounded_writes: true,
+            show_column_types: false,
         }
     }
 }

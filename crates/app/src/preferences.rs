@@ -191,7 +191,21 @@ impl PreferencesView {
                 div()
                     .text_sm()
                     .text_color(muted)
-                    .child("Column headers show the server’s type name. NULL is shown in italics, distinct from an empty string. Numbers are right-aligned."),
+                    .child("NULL is shown in italics, distinct from an empty string. Numbers are right-aligned."),
+            )
+            .child(
+                Field::new().label_indent(false).child(
+                    Checkbox::new("show-column-types")
+                        .label("Show column types in result headers")
+                        .checked(AppPrefs::global(cx).is_show_column_types())
+                        .on_change(|v: &bool, _, cx| AppPrefs::update(cx, |p| p.show_column_types = *v)),
+                ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child("When hidden, hover a column’s name to see its type."),
             )
             .child(
                 div()

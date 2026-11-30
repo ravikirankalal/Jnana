@@ -43,6 +43,11 @@ impl AppPrefs {
         self.prefs.confirm_unbounded_writes
     }
 
+    /// Show the server's type name under each result column's name.
+    pub fn is_show_column_types(&self) -> bool {
+        self.prefs.show_column_types
+    }
+
     pub fn store(&self) -> Option<&Store> {
         self.store.as_ref()
     }

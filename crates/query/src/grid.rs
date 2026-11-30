@@ -290,7 +290,8 @@ impl ResultsGrid {
             .max()
             .unwrap_or(0);
         // Header: the name with the sort and pin icons, over the type in mono.
-        let header = (name + m.header_icons).max(m.mono * col.type_name.chars().count() as f32);
+        let type_width = if m.show_types { m.mono * col.type_name.chars().count() as f32 } else { Pixels::ZERO };
+        let header = (name + m.header_icons).max(type_width);
         (char_w * widest as f32).max(header)
     }
 }
@@ -315,6 +316,8 @@ struct Metrics {
     min_width: Pixels,
     /// The sort and pin icons after a header name, with their gaps.
     header_icons: Pixels,
+    /// Whether headers show the type name under the column name.
+    show_types: bool,
 }
 
 impl Metrics {
@@ -331,6 +334,7 @@ impl Metrics {
         // Average proportional glyph is narrower than "0"; ch is a safe upper bound.
         let sans = width_of(cx.theme().font_family.clone(), 0.55) * 0.92;
         Self {
+            show_types: jnana_ui::AppPrefs::global(cx).is_show_column_types(),
             mono,
             sans,
             padding: rems(1.25).to_pixels(rem),
@@ -412,6 +416,12 @@ impl TableDelegate for ResultsGrid {
         if pinned {
             label.push_str(", pinned");
         }
+        let type_name = SharedString::from(col.type_name.to_ascii_lowercase());
+        let show_types = jnana_ui::AppPrefs::global(cx).is_show_column_types();
+        // The type is always in the accessible name; on screen only when the
+        // preference asks for it, else in the header's tooltip.
+        label.push_str(&format!(", {type_name}"));
+        let type_tip = type_name.clone();
         let sort_icon = div()
             .flex_none()
             .text_color(theme.muted_foreground)
@@ -456,6 +466,7 @@ impl TableDelegate for ResultsGrid {
                 table.delegate_mut().cycle_sort(c);
                 cx.notify();
             }))
+            .when(!show_types, |this| this.tooltip(move |window, cx| Tooltip::new(type_tip.clone()).build(window, cx)))
             .context_menu(move |menu, _, _| {
                 let toggle = table.clone();
                 let all = table.clone();
@@ -468,14 +479,20 @@ impl TableDelegate for ResultsGrid {
                 }))
             })
             .child(name)
-            .child(
-                div()
-                    .text_xs()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_color(theme.muted_foreground)
-                    .truncate()
-                    .child(SharedString::from(col.type_name.to_ascii_lowercase())),
-            )
+            .map(|this| {
+                if show_types {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.muted_foreground)
+                            .truncate()
+                            .child(type_name),
+                    )
+                } else {
+                    this
+                }
+            })
             .into_any_element()
     }
 
