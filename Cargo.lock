@@ -3896,6 +3896,7 @@ dependencies = [
  "jnana-explorer",
  "jnana-query",
  "jnana-ui",
+ "log",
  "uuid",
 ]
 
@@ -3933,6 +3934,7 @@ dependencies = [
  "dirs 7.0.0",
  "futures",
  "keyring",
+ "log",
  "oracle-rs",
  "parking_lot",
  "serde",

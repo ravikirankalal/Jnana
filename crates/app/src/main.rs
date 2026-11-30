@@ -2,6 +2,7 @@
 //! this crate composes them into the window shell.
 
 mod history;
+mod logging;
 mod palette;
 mod preferences;
 mod workspace;
@@ -11,6 +12,7 @@ use gpui_kit::{App, AppContext as _, Bounds, WindowBounds, WindowOptions, px, si
 use jnana_ui::actions::Quit;
 
 fn main() {
+    logging::init();
     gpui_kit::application()
         .with_assets(jnana_ui::JnanaAssets)
         .run(|cx: &mut App| {
