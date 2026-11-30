@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, IndexPath, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, IndexPath, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     command::{Command, CommandGroup, CommandItem, CommandState},
     h_flex,
@@ -24,7 +24,7 @@ use jnana_ui::actions::{
     ExplainAnalyze, ExplainStatement, NewConnection, NewTab, OpenPreferences, RunScript, RunStatement, ShowHistory, ToggleActivity,
     ToggleSidebar,
 };
-use jnana_ui::{actions::{QUERY_CONTEXT, key_binding}, icon_path};
+use jnana_ui::{AppIcon, actions::{QUERY_CONTEXT, key_binding}};
 
 use crate::workspace::{ShellCommand, Workspace};
 
@@ -63,18 +63,19 @@ enum Route {
 
 /// Palette commands: label, icon, how it runs, and the action whose shortcut
 /// is shown (and that `Route::Dispatch` / `Route::Tab` send).
-fn commands() -> Vec<(&'static str, IconName, Route, Box<dyn Action>)> {
+fn commands() -> Vec<(&'static str, AppIcon, Route, Box<dyn Action>)> {
     vec![
-        ("Run statement", IconName::Play, Route::Shell(ShellCommand::RunStatement), Box::new(RunStatement)),
-        ("Run script", IconName::Play, Route::Shell(ShellCommand::RunScript), Box::new(RunScript)),
-        ("Explain", IconName::FileText, Route::Tab, Box::new(ExplainStatement)),
-        ("Explain analyze…", IconName::FileText, Route::Tab, Box::new(ExplainAnalyze)),
-        ("New query tab", IconName::Plus, Route::Shell(ShellCommand::NewTab), Box::new(NewTab)),
-        ("New connection…", IconName::Plus, Route::Shell(ShellCommand::NewConnection), Box::new(NewConnection)),
-        ("Query history…", IconName::BookOpen, Route::Dispatch, Box::new(ShowHistory)),
-        ("Preferences…", IconName::Settings, Route::Shell(ShellCommand::Preferences), Box::new(OpenPreferences)),
-        ("Toggle sidebar", IconName::PanelLeft, Route::Shell(ShellCommand::ToggleSidebar), Box::new(ToggleSidebar)),
-        ("Toggle activity", IconName::PanelBottom, Route::Shell(ShellCommand::ToggleActivity), Box::new(ToggleActivity)),
+        ("Run statement", AppIcon::Run, Route::Shell(ShellCommand::RunStatement), Box::new(RunStatement)),
+        ("Run script", AppIcon::RunScript, Route::Shell(ShellCommand::RunScript), Box::new(RunScript)),
+        // Both produce a plan; the label says which one also runs the statement.
+        ("Explain", AppIcon::Explain, Route::Tab, Box::new(ExplainStatement)),
+        ("Explain analyze…", AppIcon::Explain, Route::Tab, Box::new(ExplainAnalyze)),
+        ("New query tab", AppIcon::Add, Route::Shell(ShellCommand::NewTab), Box::new(NewTab)),
+        ("New connection…", AppIcon::Add, Route::Shell(ShellCommand::NewConnection), Box::new(NewConnection)),
+        ("Query history…", AppIcon::History, Route::Dispatch, Box::new(ShowHistory)),
+        ("Preferences…", AppIcon::Preferences, Route::Shell(ShellCommand::Preferences), Box::new(OpenPreferences)),
+        ("Toggle sidebar", AppIcon::Sidebar, Route::Shell(ShellCommand::ToggleSidebar), Box::new(ToggleSidebar)),
+        ("Toggle activity", AppIcon::Activity, Route::Shell(ShellCommand::ToggleActivity), Box::new(ToggleActivity)),
     ]
 }
 
@@ -196,13 +197,13 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &
                     let obj = &tables[ix];
                     let meta = table_meta(obj);
                     let label = format!("{}.{}", obj.schema, obj.name);
-                    let icon = if obj.kind == ObjectKind::Table { "table" } else { "view" };
+                    let icon = AppIcon::for_object(obj.kind);
                     let row_label = label.clone();
                     CommandItem::new().label(label).child(move |_, cx| {
                         h_flex()
                             .w_full()
                             .gap_2()
-                            .child(Icon::empty().path(icon_path(icon)).text_color(cx.theme().muted_foreground))
+                            .child(Icon::new(icon).text_color(cx.theme().muted_foreground))
                             .child(div().flex_1().min_w_0().truncate().child(row_label.clone()))
                             .child(div().text_xs().text_color(cx.theme().muted_foreground).child(meta.clone()))
                     })
@@ -227,7 +228,7 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &
                         h_flex()
                             .w_full()
                             .gap_2()
-                            .child(Icon::new(icon.clone()).text_color(cx.theme().muted_foreground))
+                            .child(Icon::new(icon).text_color(cx.theme().muted_foreground))
                             .child(div().flex_1().child(label))
                             .child(
                                 div()

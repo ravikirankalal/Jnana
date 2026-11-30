@@ -29,7 +29,7 @@ use gpui_kit::{
 };
 use jnana_connections::{ConnStatus, Connections, ConnectionsEvent, StatusIndicator};
 use jnana_db::{ColumnInfo, DbObject, ObjectKind, fmt, sql::quote_ident};
-use jnana_ui::{EngineBadge, actions::key_binding, on_tokio};
+use jnana_ui::{AppIcon, EngineBadge, actions::key_binding, on_tokio};
 use uuid::Uuid;
 
 use model::{Query, SchemaGroup};
@@ -104,7 +104,7 @@ struct SchemaView {
 enum Node {
     Schema { meta: SharedString },
     Object { index: usize, kind: ObjectKind, meta: SharedString },
-    Column { meta: SharedString },
+    Column { meta: SharedString, primary_key: bool },
     Note { error: bool },
 }
 
@@ -780,7 +780,13 @@ impl Explorer {
                 .py_2()
                 .gap_2()
                 .items_start()
-                .child(div().text_sm().child("Couldn’t load tables"))
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .text_sm()
+                        .child(Icon::new(AppIcon::Error).small().text_color(danger))
+                        .child("Couldn’t load tables"),
+                )
                 .child(div().text_xs().text_color(danger).child(error))
                 .child(
                     Button::new("explorer-retry-load")
@@ -858,7 +864,7 @@ impl Render for Explorer {
                         Button::new("explorer-add-connection")
                             .ghost()
                             .xsmall()
-                            .icon(IconName::Plus)
+                            .icon(AppIcon::Add)
                             .accessibility_label("Add connection")
                             .tooltip("Add connection")
                             .on_click(|_, window, cx| jnana_connections::open_connection_dialog(None, window, cx)),
@@ -866,7 +872,14 @@ impl Render for Explorer {
             )
             .child(connections)
             .child(div().flex_none().h_px().mt(rems(0.625)).mb_2().bg(theme.border))
-            .child(div().flex_none().px(rems(0.625)).pb(rems(0.375)).child(Input::new(&self.filter).small().cleanable(true)))
+            .child(
+                div().flex_none().px(rems(0.625)).pb(rems(0.375)).child(
+                    Input::new(&self.filter)
+                        .small()
+                        .cleanable(true)
+                        .prefix(Icon::new(AppIcon::Filter).small().text_color(theme.muted_foreground)),
+                ),
+            )
             .child(div().flex_1().min_h_0().px(rems(0.375)).child(body))
     }
 }
@@ -904,7 +917,7 @@ fn object_item(view: &SchemaView, obj: &DbObject, index: usize, nodes: &mut Hash
                 .map(|c| {
                     let id = model::column_id(&obj.schema, &obj.name, &c.name);
                     let meta = if c.primary_key { format!("{} · PK", c.data_type) } else { c.data_type.clone() };
-                    nodes.insert(id.clone(), Node::Column { meta: meta.into() });
+                    nodes.insert(id.clone(), Node::Column { meta: meta.into(), primary_key: c.primary_key });
                     TreeItem::new(id, c.name.clone())
                 })
                 .collect(),
@@ -954,10 +967,26 @@ fn render_row(explorer: &WeakEntity<Explorer>, tree: &Entity<TreeState>, ix: usi
     });
     let (meta, is_column, error) = match &node {
         Some(Node::Schema { meta } | Node::Object { meta, .. }) => (Some(meta.clone()), false, false),
-        Some(Node::Column { meta }) => (Some(meta.clone()), true, false),
+        Some(Node::Column { meta, .. }) => (Some(meta.clone()), true, false),
         Some(Node::Note { error }) => (None, false, *error),
         None => (None, false, false),
     };
+    // What the row is, at a glance. Columns carry a type name instead of an
+    // icon, so the only mark at that level is the key of a primary key.
+    let kind_icon = match &node {
+        Some(Node::Schema { .. }) if entry.is_expanded() => Some(AppIcon::SchemaOpen),
+        Some(Node::Schema { .. }) => Some(AppIcon::Schema),
+        Some(Node::Object { kind, .. }) => Some(AppIcon::for_object(*kind)),
+        Some(Node::Column { primary_key: true, .. }) => Some(AppIcon::PrimaryKey),
+        Some(Node::Note { error: true }) => Some(AppIcon::Error),
+        _ => None,
+    };
+    // A fixed slot the width of the icon: names stay on one spine per level
+    // whether or not the row has an icon.
+    let kind_slot = div().flex_none().w(rems(0.875)).flex().items_center().justify_center().when_some(
+        kind_icon,
+        |this, icon| this.child(Icon::new(icon).small().text_color(if error { theme.danger } else { muted })),
+    );
     // Names are often cut off at sidebar width: the tooltip has the full name
     // and what the row's trailing text abbreviates.
     let label = item.label.clone();
@@ -967,7 +996,7 @@ fn render_row(explorer: &WeakEntity<Explorer>, tree: &Entity<TreeState>, ix: usi
             Some(format!("{label} · table · {meta} rows").into())
         }
         Some(Node::Object { kind, .. }) => Some(format!("{label} · {}", kind.label()).into()),
-        Some(Node::Column { meta }) => Some(format!("{label} · {meta}").into()),
+        Some(Node::Column { meta, .. }) => Some(format!("{label} · {meta}").into()),
         _ => None,
     };
     let id = item.id.clone();
@@ -987,6 +1016,7 @@ fn render_row(explorer: &WeakEntity<Explorer>, tree: &Entity<TreeState>, ix: usi
                 .w_full()
                 .min_w_0()
                 .child(caret)
+                .child(kind_slot)
                 .child(
                     div()
                         .id(ElementId::Name(format!("explorer-label-{}", item.id).into()))

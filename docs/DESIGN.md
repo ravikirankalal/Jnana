@@ -62,6 +62,51 @@ kit (`text_xs`…`text_lg`); no ad-hoc sizes.
 (`small`) for the result grid, schema tree and activity table. Spacing from the
 kit's rem scale. No raw `px()` except documented hairlines.
 
+## Icons
+
+One family: Lucide, the set GPUI Kit's components already draw. Code names the
+concept, not the glyph (`jnana_ui::AppIcon`), so a concept looks the same on
+every surface and no glyph means two things.
+
+| Concept | Icon | Where |
+|---|---|---|
+| Jnana | own mark (a stored cylinder) | title bar, first run |
+| Schema | `folder` / `folder-open` when expanded | tree |
+| Table | `table` | tree, palette |
+| View | `view` (an eye in an open frame) | tree, palette |
+| Materialized view | own glyph: the eye in a table's closed frame | tree, palette |
+| Primary key | `key-round` | tree column |
+| Run statement | `play` | title bar, palette |
+| Run script | `file-play` | palette |
+| Cancel · stopped at the row limit | `square` | title bar, running receipt, result receipt |
+| Explain · plan | `list-tree` | title bar, palette |
+| Export | `download` | result receipt |
+| History | `rotate-ccw-clock` | palette |
+| Search (everything) | `search` | title bar, history |
+| Filter (this list) | `list-filter` | tree filter |
+| New · add | `plus` | sidebar header, tab strip, palette |
+| Preferences | `settings` | title bar, palette |
+| Success | `circle-check` | messages, connection test, statement outcome, history |
+| Warning | `triangle-alert` | open transaction |
+| Error | `circle-x` | messages, activity, history, status bar, connection status |
+| Info | `info` | messages |
+| Working | the kit's `Spinner` | connecting, running tab, test |
+
+Rules:
+
+* Icons supplement a label; only well-known symbols stand alone (add, close,
+  preferences), and those carry a tooltip or an accessible name.
+* Structural icons are muted ink at the kit's icon sizes (`xsmall` in dense
+  status text, `small` in rows and buttons). Colour is spent only on status,
+  and status always has text beside it.
+* A row whose neighbours have icons keeps an empty slot, so names share a spine.
+* Left as text on purpose: menus, output tabs, document tabs, column headers,
+  the status bar's session segments, Preferences, and the engine (PG / MY / OR
+  badge: vendor logos are trademarks, and an invented pictogram would have to
+  be learned).
+* A glyph Lucide lacks is drawn on its 24-unit grid with a 2-unit round
+  stroke, no fill and `currentColor`, and named `jnana-*`.
+
 ## Layout
 
 Sidebar workspace + document tabs (a "document workspace" shell).

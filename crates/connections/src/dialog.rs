@@ -3,7 +3,7 @@
 use std::cell::Cell;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     form::{Field, Form},
@@ -18,6 +18,7 @@ use gpui_kit::{
     SharedString, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_db::{ConnectionProfile, Engine, fmt, store::PasswordStorage};
+use jnana_ui::AppIcon;
 use uuid::Uuid;
 
 use crate::Connections;
@@ -373,7 +374,7 @@ impl ConnectionForm {
                 .child("Connecting…"),
             TestState::Passed { elapsed, version } => row
                 .text_color(theme.foreground)
-                .child(Icon::new(IconName::Check).small().text_color(theme.success))
+                .child(Icon::new(AppIcon::Success).small().flex_none().text_color(theme.success))
                 .child(
                     div()
                         .flex_1()
@@ -382,7 +383,7 @@ impl ConnectionForm {
                 ),
             TestState::Failed(message) => row
                 .text_color(theme.danger)
-                .child(Icon::new(IconName::CircleX).small().flex_none())
+                .child(Icon::new(AppIcon::Error).small().flex_none())
                 .child(div().flex_1().min_w_0().child(message.clone())),
         })
     }

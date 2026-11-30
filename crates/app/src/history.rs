@@ -4,7 +4,7 @@
 use std::cell::Cell;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
     checkbox::Checkbox,
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -18,6 +18,7 @@ use gpui_kit::{
 };
 use jnana_connections::Connections;
 use jnana_db::{HistoryEntry, fmt};
+use jnana_ui::AppIcon;
 
 use crate::workspace::Workspace;
 
@@ -105,10 +106,12 @@ impl HistoryView {
         let time = if today { entry.at.format("%H:%M:%S").to_string() } else { entry.at.format("%b %d %H:%M").to_string() };
         let sql: SharedString = entry.sql.split_whitespace().collect::<Vec<_>>().join(" ").into();
         let mono = theme.mono_font_family.clone();
+        // A statement that worked is the quiet norm: the same glyph as a
+        // success elsewhere, without its colour.
         let (icon, status_color) = if entry.ok {
-            (IconName::Check, theme.muted_foreground)
+            (AppIcon::Success, theme.muted_foreground)
         } else {
-            (IconName::CircleX, theme.danger)
+            (AppIcon::Error, theme.danger)
         };
         ListItem::new(("history", ix))
             .selected(ix == self.selected)
@@ -170,7 +173,11 @@ impl Render for HistoryView {
             .child(
                 h_flex()
                     .gap_3()
-                    .child(div().flex_1().child(Input::new(&self.search).prefix(Icon::new(IconName::Search).small())))
+                    .child(
+                        div().flex_1().child(
+                            Input::new(&self.search).prefix(Icon::new(AppIcon::Search).small().text_color(muted)),
+                        ),
+                    )
                     .child(
                         Checkbox::new("history-all")
                             .label("All connections")

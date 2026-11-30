@@ -2,14 +2,23 @@ use std::borrow::Cow;
 
 use gpui_kit::{AssetSource, Result, SharedString};
 
-/// Jnana's own icons layered over GPUI Kit's default icon set.
+/// Jnana's icons layered over GPUI Kit's default icon set: the Lucide glyphs
+/// the kit catalogues but does not embed by default, and Jnana's own two.
+/// [`crate::AppIcon`] is the only place that names these paths.
 pub struct JnanaAssets;
 
+// Embedded straight from the kit's Lucide catalogue, so they are the same
+// drawings as every icon the components already show.
+gpui_kit::assets::icon_assets!(
+    Lucide,
+    [Table, View, KeyRound, FilePlay, ListTree, RotateCcwClock, Download, ListFilter]
+);
+
+/// Drawn for Jnana on Lucide's 24-unit grid (2-unit round stroke, no fill,
+/// `currentColor`). Named `jnana-*` so they can never shadow a catalogue icon.
 const OWN: &[(&str, &[u8])] = &[
     ("icons/jnana-mark.svg", include_bytes!("../assets/icons/jnana-mark.svg")),
-    ("icons/table.svg", include_bytes!("../assets/icons/table.svg")),
-    ("icons/view.svg", include_bytes!("../assets/icons/eye-table.svg")),
-    ("icons/key-round.svg", include_bytes!("../assets/icons/key-round.svg")),
+    ("icons/jnana-materialized-view.svg", include_bytes!("../assets/icons/jnana-materialized-view.svg")),
 ];
 
 impl AssetSource for JnanaAssets {
@@ -17,12 +26,18 @@ impl AssetSource for JnanaAssets {
         if let Some((_, bytes)) = OWN.iter().find(|(p, _)| *p == path) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
+        if let Some(bytes) = Lucide.load(path)? {
+            return Ok(Some(bytes));
+        }
         gpui_kit::assets::Assets.load(path)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut all = gpui_kit::assets::Assets.list(path)?;
+        all.extend(Lucide.list(path)?);
         all.extend(OWN.iter().filter(|(p, _)| p.starts_with(path)).map(|(p, _)| SharedString::from(*p)));
+        all.sort();
+        all.dedup();
         Ok(all)
     }
 }

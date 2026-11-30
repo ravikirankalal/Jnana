@@ -3,7 +3,7 @@
 //! routes commands to them.
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, TitleBar,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, TitleBar,
     button::{Button, ButtonVariants as _},
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
@@ -25,7 +25,7 @@ use jnana_ui::actions::{
     CancelRun, CloseTab, CloseWindow, NewConnection, NewTab, OpenPalette, OpenPreferences, RunScript,
     RunStatement, ShowHistory, ToggleActivity, ToggleSidebar, ExplainAnalyze, ExplainStatement,
 };
-use jnana_ui::{AppPrefs, EngineBadge, Shortcut, icon_path};
+use jnana_ui::{AppIcon, AppPrefs, EngineBadge, Shortcut};
 use uuid::Uuid;
 
 use jnana_explorer::{Explorer, ExplorerEvent};
@@ -251,7 +251,7 @@ impl Workspace {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(Icon::empty().path(icon_path("jnana-mark")).text_color(theme.primary))
+                    .child(Icon::new(AppIcon::Brand).text_color(theme.primary))
                     .child(div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child("Jnana")),
             )
             .child(self.render_connection_selector(cx))
@@ -260,7 +260,7 @@ impl Workspace {
                 Button::new("search")
                     .outline()
                     .small()
-                    .icon(IconName::Search)
+                    .icon(AppIcon::Search)
                     .label("Search tables and commands")
                     .child(Shortcut::new(Box::new(OpenPalette), None))
                     .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
@@ -273,7 +273,7 @@ impl Workspace {
                         Button::new("run")
                             .primary()
                             .small()
-                            .icon(IconName::Play)
+                            .icon(AppIcon::Run)
                             .label("Run")
                             .child(Shortcut::new(Box::new(RunStatement), Some(jnana_ui::actions::QUERY_CONTEXT)))
                             .disabled(!can_run)
@@ -283,6 +283,7 @@ impl Workspace {
                     .child(
                         Button::new("cancel-run")
                             .small()
+                            .icon(AppIcon::Stop)
                             .label("Cancel")
                             .disabled(!running)
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_run(cx))),
@@ -291,7 +292,8 @@ impl Workspace {
                         Button::new("preferences")
                             .ghost()
                             .small()
-                            .icon(IconName::Settings)
+                            .icon(AppIcon::Preferences)
+                            .accessibility_label("Preferences")
                             .tooltip_with_action("Preferences…", &OpenPreferences, None)
                             .on_click(self.listener_for(ShellCommand::Preferences, cx)),
                     ),
@@ -313,6 +315,7 @@ impl Workspace {
         Button::new("explain")
             .ghost()
             .small()
+            .icon(AppIcon::Explain)
             .label("Explain")
             .dropdown_caret(true)
             .disabled(!enabled)
@@ -411,7 +414,7 @@ impl Workspace {
                     Button::new(("close-tab", tab.entity_id().as_u64()))
                         .ghost()
                         .xsmall()
-                        .icon(IconName::Close)
+                        .icon(AppIcon::Close)
                         .accessibility_label("Close tab")
                         .on_click(cx.listener(move |this, _, window, cx| this.close_tab_at(ix, window, cx))),
                 )
@@ -425,7 +428,8 @@ impl Workspace {
                     Button::new("new-tab")
                         .ghost()
                         .xsmall()
-                        .icon(IconName::Plus)
+                        .icon(AppIcon::Add)
+                        .accessibility_label("New query tab")
                         .tooltip_with_action("New query tab", &NewTab, None)
                         .on_click(self.listener_for(ShellCommand::NewTab, cx)),
                 ),
@@ -470,6 +474,8 @@ impl Workspace {
             .items_center()
             .justify_center()
             .gap_4()
+            // The one place the mark appears large: the app introducing itself.
+            .child(Icon::new(AppIcon::Brand).size_8().text_color(cx.theme().primary))
             .child(
                 v_flex()
                     .items_center()
@@ -525,7 +531,7 @@ impl Workspace {
                             .px_2()
                             .gap_1()
                             .text_color(cx.theme().danger)
-                            .child(Icon::new(IconName::CircleX).xsmall())
+                            .child(Icon::new(AppIcon::Error).xsmall())
                             .child("Connection lost: reconnect from the connection menu"),
                     )
                 } else if conn.in_transaction() {
@@ -534,7 +540,7 @@ impl Workspace {
                             .px_2()
                             .gap_1()
                             .text_color(cx.theme().warning)
-                            .child(Icon::new(IconName::CircleAlert).xsmall())
+                            .child(Icon::new(AppIcon::Warning).xsmall())
                             .child("Transaction open"),
                     )
                 } else {
@@ -549,7 +555,18 @@ impl Workspace {
                     _ => format!("{name} is not connected").into(),
                 };
                 let failed = matches!(status, ConnStatus::Failed(_));
-                bar = bar.left(segment(text).when(failed, |s| s.text_color(cx.theme().danger)));
+                bar = if failed {
+                    bar.left(
+                        h_flex()
+                            .px_2()
+                            .gap_1()
+                            .text_color(cx.theme().danger)
+                            .child(Icon::new(AppIcon::Error).xsmall())
+                            .child(text),
+                    )
+                } else {
+                    bar.left(segment(text))
+                };
             }
             None => bar = bar.left(segment("No connection".into()).text_color(muted)),
         }

@@ -1,0 +1,175 @@
+//! Jnana's icon vocabulary: one glyph per concept, on every surface.
+//!
+//! Call sites name the concept (`AppIcon::Table`, `AppIcon::Error`), never the
+//! glyph, so a table looks the same in the tree and the palette and an error
+//! looks the same in Messages, History and the status bar. The family is
+//! Lucide, GPUI Kit's own icon set; the two glyphs it lacks are drawn on its
+//! grid in `assets/icons/` (see [`crate::JnanaAssets`]). `docs/DESIGN.md` has
+//! the table of concepts.
+//!
+//! Disclosure and sort affordances (chevrons, sort arrows) are the kit's
+//! control chrome and stay as `IconName` at their call sites.
+
+use gpui_kit::SharedString;
+use gpui_kit::assets::{IconName as Lucide, IconNamed};
+use jnana_db::ObjectKind;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AppIcon {
+    /// The Jnana mark.
+    Brand,
+
+    // Schema objects.
+    Schema,
+    /// An expanded schema.
+    SchemaOpen,
+    Table,
+    View,
+    MaterializedView,
+    PrimaryKey,
+
+    // Commands.
+    /// Run the statement at the cursor.
+    Run,
+    /// Run the whole editor.
+    RunScript,
+    /// Cancel a run; also marks a fetch the row limit stopped.
+    Stop,
+    /// Explain a statement; the plan it produces.
+    Explain,
+    History,
+    Export,
+    /// Find across tables and commands.
+    Search,
+    /// Narrow the list in place.
+    Filter,
+    /// New tab, new connection.
+    Add,
+    Close,
+    Preferences,
+    Sidebar,
+    /// The Activity log pane.
+    Activity,
+
+    // Status. Always next to text: colour and glyph never carry it alone.
+    Success,
+    Warning,
+    Error,
+    Info,
+}
+
+impl AppIcon {
+    pub const ALL: [AppIcon; 24] = [
+        Self::Brand,
+        Self::Schema,
+        Self::SchemaOpen,
+        Self::Table,
+        Self::View,
+        Self::MaterializedView,
+        Self::PrimaryKey,
+        Self::Run,
+        Self::RunScript,
+        Self::Stop,
+        Self::Explain,
+        Self::History,
+        Self::Export,
+        Self::Search,
+        Self::Filter,
+        Self::Add,
+        Self::Close,
+        Self::Preferences,
+        Self::Sidebar,
+        Self::Activity,
+        Self::Success,
+        Self::Warning,
+        Self::Error,
+        Self::Info,
+    ];
+
+    /// The icon of a table, view or materialized view.
+    pub fn for_object(kind: ObjectKind) -> Self {
+        match kind {
+            ObjectKind::Table => Self::Table,
+            ObjectKind::View => Self::View,
+            ObjectKind::MaterializedView => Self::MaterializedView,
+        }
+    }
+}
+
+impl IconNamed for AppIcon {
+    fn path(self) -> SharedString {
+        let lucide = match self {
+            Self::Brand => return "icons/jnana-mark.svg".into(),
+            // A view's eye in a table's closed frame: a query whose rows are stored.
+            Self::MaterializedView => return "icons/jnana-materialized-view.svg".into(),
+            Self::Schema => Lucide::Folder,
+            Self::SchemaOpen => Lucide::FolderOpen,
+            Self::Table => Lucide::Table,
+            Self::View => Lucide::View,
+            Self::PrimaryKey => Lucide::KeyRound,
+            Self::Run => Lucide::Play,
+            Self::RunScript => Lucide::FilePlay,
+            Self::Stop => Lucide::Square,
+            Self::Explain => Lucide::ListTree,
+            Self::History => Lucide::RotateCcwClock,
+            Self::Export => Lucide::Download,
+            Self::Search => Lucide::Search,
+            Self::Filter => Lucide::ListFilter,
+            Self::Add => Lucide::Plus,
+            Self::Close => Lucide::Close,
+            Self::Preferences => Lucide::Settings,
+            Self::Sidebar => Lucide::PanelLeft,
+            Self::Activity => Lucide::PanelBottom,
+            Self::Success => Lucide::CircleCheck,
+            Self::Warning => Lucide::TriangleAlert,
+            Self::Error => Lucide::CircleX,
+            Self::Info => Lucide::Info,
+        };
+        lucide.path()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use gpui_kit::AssetSource as _;
+
+    use super::*;
+    use crate::JnanaAssets;
+
+    #[test]
+    fn every_icon_is_bundled_and_follows_the_text_colour() {
+        for icon in AppIcon::ALL {
+            let path = icon.path();
+            let bytes = JnanaAssets.load(&path).ok().flatten().unwrap_or_else(|| panic!("{icon:?}: {path} is not bundled"));
+            let svg = std::str::from_utf8(&bytes).expect("an SVG is text");
+            assert!(svg.contains("currentColor"), "{icon:?}: {path} must draw in currentColor");
+            assert!(svg.contains(r#"viewBox="0 0 24 24""#), "{icon:?}: {path} is off the 24-unit grid");
+        }
+    }
+
+    #[test]
+    fn no_glyph_means_two_things() {
+        let paths: HashSet<SharedString> = AppIcon::ALL.iter().map(|icon| icon.path()).collect();
+        assert_eq!(paths.len(), AppIcon::ALL.len());
+    }
+
+    #[test]
+    fn own_glyphs_match_the_lucide_stroke() {
+        for path in ["icons/jnana-mark.svg", "icons/jnana-materialized-view.svg"] {
+            let bytes = JnanaAssets.load(path).unwrap().unwrap();
+            let svg = std::str::from_utf8(&bytes).unwrap();
+            for attribute in [r#"fill="none""#, r#"stroke-width="2""#, r#"stroke-linecap="round""#, r#"stroke-linejoin="round""#] {
+                assert!(svg.contains(attribute), "{path} lacks {attribute}");
+            }
+        }
+    }
+
+    #[test]
+    fn object_kinds_have_their_own_icons() {
+        assert_eq!(AppIcon::for_object(ObjectKind::Table), AppIcon::Table);
+        assert_eq!(AppIcon::for_object(ObjectKind::View), AppIcon::View);
+        assert_eq!(AppIcon::for_object(ObjectKind::MaterializedView), AppIcon::MaterializedView);
+    }
+}
