@@ -1,6 +1,7 @@
 //! Jnana: application bootstrap. Feature logic lives in the capability crates;
 //! this crate composes them into the window shell.
 
+mod conn_tabs;
 mod history;
 mod logging;
 mod palette;

@@ -14,7 +14,7 @@ disagree, the guides win.
 | Always-available actions | Run (statement at cursor / selection / script), Cancel, switch connection, new tab |
 | Information needed to decide | Which server and session you are on, transaction state, what exactly ran, how long it took, how many rows, whether rows were cut off |
 | States | No connections (first run) · connecting · connected · connection failed · running · cancelled · error · empty result · truncated result · offline (server closed the session) |
-| Keyboard path | `Ctrl/⌘+Enter` run at cursor · `Ctrl/⌘+Shift+Enter` run script · `Esc` while running cancels · `Ctrl/⌘+T` new tab · `Ctrl/⌘+W` close tab · `Ctrl/⌘+N` new connection · `Ctrl/⌘+P` jump to table · `Ctrl/⌘+B` toggle sidebar · `Ctrl/⌘+J` toggle Activity |
+| Keyboard path | `Ctrl/⌘+Enter` run at cursor · `Ctrl/⌘+Shift+Enter` run script · `Esc` while running cancels · `Ctrl/⌘+T` new query tab · `Ctrl/⌘+W` close query tab · `Ctrl/⌘+N` new connection · `Ctrl/⌘+P` jump to table · `Ctrl/⌘+B` toggle sidebar · `Ctrl/⌘+J` toggle Activity |
 
 ## Transparency is the product
 
@@ -70,23 +70,24 @@ every surface and no glyph means two things.
 
 | Concept | Icon | Where |
 |---|---|---|
-| Jnana | own mark (a stored cylinder) | title bar, first run |
+| Jnana | own mark (a stored cylinder) | first run |
 | Schema | `folder` / `folder-open` when expanded | tree |
 | Table | `table` | tree, palette |
 | View | `view` (an eye in an open frame) | tree, palette |
 | Materialized view | own glyph: the eye in a table's closed frame | tree, palette |
 | Primary key | `key-round` | tree column |
-| Run statement | `play` | title bar, palette |
+| Run statement | `play` | query-tab row, palette |
 | Run script | `file-play` | palette |
-| Cancel · stopped at the row limit | `square` | title bar, running receipt, result receipt |
-| Explain · plan | `list-tree` | title bar, palette |
+| Cancel · stopped at the row limit | `square` | query-tab row, running receipt, result receipt |
+| Explain · plan | `list-tree` | query-tab row, palette |
 | Export | `download` | result receipt |
 | History | `rotate-ccw-clock` | palette |
-| Search (everything) | `search` | title bar, history |
+| Search (everything) | `search` | history |
 | Filter (this list) | `list-filter` | tree filter |
 | Pin column · pinned column | `pin` | result column header (always on a pinned column, on hover otherwise) |
-| New · add | `plus` | sidebar header, tab strip, palette |
-| Preferences | `settings` | title bar, palette |
+| New · add | `plus` | connection tabs (open a connection), query tabs, palette |
+| Close | `x` | connection tab, query tab, palette |
+| Preferences | `settings` | query-tab row, palette |
 | Success | `circle-check` | messages, connection test, statement outcome, history |
 | Warning | `triangle-alert` | open transaction |
 | Error | `circle-x` | messages, activity, history, status bar, connection status |
@@ -113,23 +114,42 @@ Rules:
 Sidebar workspace + document tabs (a "document workspace" shell).
 
 ```
-┌ TitleBar ─────────────────────────────────────────────────────────────────┐
-│ Jnana   [● shop — PostgreSQL ▾]                           [Run] [Cancel]  │
-├ Sidebar ───────┬ TabBar: Query 1 │ orders │ +                             ┤
-│ Connections  + │ ┌ Editor (SQL, line numbers) ──────────────────────────┐ │
-│ ● shop (PG)    │ │ SELECT * FROM orders WHERE status = 'paid'           │ │
-│ ○ legacy (MY)  │ └──────────────────────────────────────────────────────┘ │
-│ ○ hr (Oracle)  │ ═════════════ resize handle ═════════════════════════════│
-│ ───────────    │ Results │ Messages │ Activity       1,000 rows  12.4 ms   │
-│ Filter tables  │ ┌ DataTable (virtualised, typed headers) ───────────────┐ │
-│ ▾ public       │ │ id int8 │ status text │ total numeric │ placed_at ... │ │
-│   customers    │ │ ...                                                   │ │
-│   orders       │ └───────────────────────────────────────────────────────┘ │
+┌ TitleBar: ● ● ● [● shop PG ×][⊗ legacy MY][● hr OR] +       (drag space) ┐
+├ Sidebar ───────┬ Query 1 │ orders │ +           [Run ⌘↵] [Explain▾] [Cancel] ⚙ ┤
+│ Filter tables  │ ┌ Editor (SQL, line numbers) ──────────────────────────┐ │
+│ ▾ public       │ │ SELECT * FROM orders WHERE status = 'paid'           │ │
+│   customers    │ └──────────────────────────────────────────────────────┘ │
+│   orders       │ ═════════════ resize handle ═════════════════════════════│
+│                │ Results │ Messages │ Activity       1,000 rows  12.4 ms   │
+│                │ ┌ DataTable (virtualised, typed headers) ───────────────┐ │
+│                │ │ id int8 │ status text │ total numeric │ placed_at ... │ │
+│                │ └───────────────────────────────────────────────────────┘ │
 ├────────────────┴───────────────────────────────────────────────────────────┤
 │ StatusBar: PostgreSQL 16.4 │ shop │ postgres │ pid 4123 │ Auto-commit      │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
 
+* Title bar: only the open connections, one segmented tab each (status
+  indicator, name, engine badge, close), then `+`. The rest of the bar is
+  empty and drags the window. `+` lists the saved connections that are not
+  open, then New connection…; picking one opens its tab with one empty query
+  tab. A tab's context menu has Reconnect (when lost or failed), Edit
+  connection… and Close connection. Closing a connection ends its session and
+  its query tabs; it asks first only when one of them is running or the
+  session has a transaction open. Tabs share the bar up to 15 rem each and
+  truncate their names; below 8 rem the strip scrolls and gets an overflow
+  menu; narrow tabs show the close button only on the tab in front. Failed and
+  lost read from the indicator's shape, with the words in the tooltip and the
+  sidebar and status bar. No brand mark and no search box: `⌘K` opens the
+  palette, which also lists the saved connections.
+* Each connection keeps its own query tabs and remembers which is in front;
+  the query `+` and `Ctrl/⌘+T` add one to the connection in front, `Ctrl/⌘+W`
+  closes the query tab in front. Opening SQL from the tree, the palette or
+  history targets the connection it came from, opening its tab if needed.
+* The sidebar is the schema tree of the connection in front; with none open
+  it points at `+` and `⌘K`, and the main area offers Open connection ▾ and
+  New connection…. Startup opens the first saved connection, as before; open
+  tabs are not restored.
 * Sidebar: min 200, default 260, max 420; collapsible (`Ctrl/⌘+B`).
 * Editor / results split: vertical resizable, editor default 40%.
 * Everything aligns to one leading spine per region; numbers right-aligned.
