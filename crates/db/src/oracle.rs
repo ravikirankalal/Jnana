@@ -129,8 +129,10 @@ impl OraBackend {
     }
 
     pub async fn connect(p: &ConnectionProfile, tracer: &Tracer) -> Result<(Self, ServerInfo)> {
-        let session = Self::open(p).await?;
-        let meta = Self::open(p).await.context("opening metadata session")?;
+        // Both sessions log in at the same time: an Oracle logon on a busy
+        // server can take many seconds, and one after the other doubled it.
+        let (session, meta) =
+            tokio::try_join!(Self::open(p), async { Self::open(p).await.context("opening metadata session") })?;
         // The serial number comes from DBMS_DEBUG_JDWP, which PUBLIC may execute
         // by default, rather than v$session, which most application users
         // cannot read: that cost every connect a logged ORA-00942. The fallback
