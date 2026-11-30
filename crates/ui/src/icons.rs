@@ -45,6 +45,10 @@ pub enum AppIcon {
     Filter,
     /// Pin a result column at the grid's left edge; marks a pinned column.
     Pin,
+    /// Add a table to the sidebar's Favorites (an outline star).
+    Favorite,
+    /// Marks a favorite table; removes it when clicked (a filled star).
+    Favorited,
     /// New tab, new connection.
     Add,
     Close,
@@ -61,7 +65,7 @@ pub enum AppIcon {
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 25] = [
+    pub const ALL: [AppIcon; 27] = [
         Self::Brand,
         Self::Schema,
         Self::SchemaOpen,
@@ -78,6 +82,8 @@ impl AppIcon {
         Self::Search,
         Self::Filter,
         Self::Pin,
+        Self::Favorite,
+        Self::Favorited,
         Self::Add,
         Self::Close,
         Self::Preferences,
@@ -119,6 +125,8 @@ impl IconNamed for AppIcon {
             Self::Search => Lucide::Search,
             Self::Filter => Lucide::ListFilter,
             Self::Pin => Lucide::Pin,
+            Self::Favorite => Lucide::Star,
+            Self::Favorited => Lucide::StarFill,
             Self::Add => Lucide::Plus,
             Self::Close => Lucide::Close,
             Self::Preferences => Lucide::Settings,
@@ -167,6 +175,17 @@ mod tests {
             for attribute in [r#"fill="none""#, r#"stroke-width="2""#, r#"stroke-linecap="round""#, r#"stroke-linejoin="round""#] {
                 assert!(svg.contains(attribute), "{path} lacks {attribute}");
             }
+        }
+    }
+
+    #[test]
+    fn a_favorite_is_a_filled_star() {
+        // The outline offers "add"; the filled one marks a favorite. Both are
+        // the kit's own Lucide stars, embedded by its default icon set.
+        for (icon, filled) in [(AppIcon::Favorite, false), (AppIcon::Favorited, true)] {
+            let bytes = JnanaAssets.load(&icon.path()).unwrap().unwrap();
+            let svg = std::str::from_utf8(&bytes).unwrap();
+            assert_eq!(svg.contains(r#"fill="currentColor""#), filled, "{icon:?}");
         }
     }
 

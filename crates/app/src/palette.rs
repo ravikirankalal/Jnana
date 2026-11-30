@@ -186,10 +186,7 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
     let connections = Connections::global(cx).read(cx);
     let active = connections.active();
     // Copied once per opening, shared by every render of the dialog.
-    let tables: Rc<Vec<DbObject>> =
-        Rc::new(active.and_then(|id| connections.schema(id)).map(|s| s.objects.clone()).unwrap_or_default());
-    let keys: Rc<Vec<String>> = Rc::new(table_keys(&tables));
-    let command_labels: Rc<Vec<&'static str>> = Rc::new(commands().iter().map(|c| c.0).collect());
+    let objects = active.and_then(|id| connections.schema(id)).map(|s| s.objects.clone()).unwrap_or_default();
     let saved: Rc<Vec<ConnectionEntry>> = Rc::new(
         connections
             .profiles()
@@ -204,6 +201,15 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
             })
             .collect(),
     );
+    // Favorites first, in the order they were added, so they rank first among
+    // matches. After the last read of `connections`, which borrows `cx`.
+    let (objects, favorites) = match active {
+        Some(id) => jnana_explorer::favorites_first(id, objects, cx),
+        None => (objects, 0),
+    };
+    let tables: Rc<Vec<DbObject>> = Rc::new(objects);
+    let keys: Rc<Vec<String>> = Rc::new(table_keys(&tables));
+    let command_labels: Rc<Vec<&'static str>> = Rc::new(commands().iter().map(|c| c.0).collect());
     let connection_keys: Rc<Vec<String>> = Rc::new(saved.iter().map(ConnectionEntry::key).collect());
     let matches: Rc<RefCell<Option<Rc<Matches>>>> = Rc::default();
     let width = rems(38.75).to_pixels(window.rem_size());
@@ -251,6 +257,7 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
                     let meta = table_meta(obj);
                     let label = format!("{}.{}", obj.schema, obj.name);
                     let icon = AppIcon::for_object(obj.kind);
+                    let favorite = ix < favorites;
                     let row_label = label.clone();
                     CommandItem::new().label(label).child(move |_, cx| {
                         h_flex()
@@ -258,6 +265,9 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
                             .gap_2()
                             .child(Icon::new(icon).text_color(cx.theme().muted_foreground))
                             .child(div().flex_1().min_w_0().truncate().child(row_label.clone()))
+                            .when(favorite, |this| {
+                                this.child(Icon::new(AppIcon::Favorited).xsmall().text_color(cx.theme().muted_foreground))
+                            })
                             .child(div().text_xs().text_color(cx.theme().muted_foreground).child(meta.clone()))
                     })
                 })

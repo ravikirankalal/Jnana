@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, anyhow};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use super::ConnectionProfile;
+use super::{ConnectionProfile, ObjectKind};
 
 const CONNECTIONS_FILE: &str = "connections.json";
 /// Keychain service name; the account is the profile id.
@@ -27,6 +27,7 @@ pub(crate) const HISTORY_FILE: &str = "history.jsonl";
 const COLUMN_PINS_FILE: &str = "column-pins.json";
 /// Pin sets kept; beyond this the least recently changed ones are dropped.
 const COLUMN_PINS_MAX: usize = 500;
+const FAVORITES_FILE: &str = "favorites.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -101,6 +102,106 @@ impl ColumnPins {
 
     pub fn is_empty(&self) -> bool {
         self.sets.is_empty()
+    }
+}
+
+/// The tables and views the user marked as favorites, per connection profile,
+/// in the order they were added. An object is identified by its schema and
+/// name; its kind is kept so an object that is not loaded (or no longer
+/// exists) can still be drawn and opened. Favorites of a removed profile stay
+/// in the file, unused.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FavoriteTables {
+    favorites: Vec<FavoriteTable>,
+}
+
+/// One favorite: a table, view or materialized view of one connection profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FavoriteTable {
+    connection: uuid::Uuid,
+    schema: String,
+    name: String,
+    kind: ObjectKind,
+}
+
+impl FavoriteTable {
+    pub fn new(connection: uuid::Uuid, schema: impl Into<String>, name: impl Into<String>, kind: ObjectKind) -> Self {
+        Self { connection, schema: schema.into(), name: name.into(), kind }
+    }
+
+    /// The connection profile's id.
+    pub fn connection(&self) -> uuid::Uuid {
+        self.connection
+    }
+
+    pub fn schema(&self) -> &str {
+        &self.schema
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The kind the object had when it was last marked or seen.
+    pub fn kind(&self) -> ObjectKind {
+        self.kind
+    }
+
+    fn is(&self, connection: uuid::Uuid, schema: &str, name: &str) -> bool {
+        self.connection == connection && self.schema == schema && self.name == name
+    }
+}
+
+impl FavoriteTables {
+    /// The favorites of `connection`, in the order they were added.
+    pub fn of(&self, connection: uuid::Uuid) -> impl Iterator<Item = &FavoriteTable> {
+        self.favorites.iter().filter(move |f| f.connection == connection)
+    }
+
+    pub fn contains(&self, connection: uuid::Uuid, schema: &str, name: &str) -> bool {
+        self.favorites.iter().any(|f| f.is(connection, schema, name))
+    }
+
+    /// Adds `favorite` after the others. Returns false when it already was
+    /// one; its kind is updated and it keeps its place.
+    pub fn add(&mut self, favorite: FavoriteTable) -> bool {
+        match self.favorites.iter_mut().find(|f| f.is(favorite.connection, &favorite.schema, &favorite.name)) {
+            Some(existing) => {
+                existing.kind = favorite.kind;
+                false
+            }
+            None => {
+                self.favorites.push(favorite);
+                true
+            }
+        }
+    }
+
+    /// Removes a favorite. Returns false when it was not one.
+    pub fn remove(&mut self, connection: uuid::Uuid, schema: &str, name: &str) -> bool {
+        let before = self.favorites.len();
+        self.favorites.retain(|f| !f.is(connection, schema, name));
+        self.favorites.len() != before
+    }
+
+    /// Adds `favorite`, or removes it when it already is one. Returns whether
+    /// it is a favorite now.
+    pub fn toggle(&mut self, favorite: FavoriteTable) -> bool {
+        if self.remove(favorite.connection, &favorite.schema, &favorite.name) {
+            false
+        } else {
+            self.favorites.push(favorite);
+            true
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.favorites.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.favorites.is_empty()
     }
 }
 
@@ -284,6 +385,20 @@ impl Store {
 
     pub fn save_column_pins(&self, pins: &ColumnPins) -> Result<()> {
         write_json(&self.dir, COLUMN_PINS_FILE, pins)
+    }
+
+    pub fn favorites_path(&self) -> PathBuf {
+        self.dir.join(FAVORITES_FILE)
+    }
+
+    /// Favorite tables, or none when nothing is saved yet. A file that cannot
+    /// be parsed is an error; callers treat it as no favorites.
+    pub fn load_favorites(&self) -> Result<FavoriteTables> {
+        Ok(read_json(&self.favorites_path())?.unwrap_or_default())
+    }
+
+    pub fn save_favorites(&self, favorites: &FavoriteTables) -> Result<()> {
+        write_json(&self.dir, FAVORITES_FILE, favorites)
     }
 }
 
@@ -522,6 +637,59 @@ mod tests {
         pins.set("k10", Vec::new());
         assert!(pins.get("k10").is_empty());
         assert_eq!(pins.len(), COLUMN_PINS_MAX - 1);
+    }
+
+    #[test]
+    fn favorites_keep_their_order_per_connection() {
+        let (a, b) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let mut favs = FavoriteTables::default();
+        assert!(favs.add(FavoriteTable::new(a, "shop", "orders", ObjectKind::Table)));
+        assert!(favs.add(FavoriteTable::new(b, "shop", "orders", ObjectKind::Table)));
+        assert!(favs.add(FavoriteTable::new(a, "audit", "log", ObjectKind::View)));
+        assert!(favs.add(FavoriteTable::new(a, "shop", "customers", ObjectKind::Table)));
+        let names = |favs: &FavoriteTables, id| favs.of(id).map(|f| format!("{}.{}", f.schema(), f.name())).collect::<Vec<_>>();
+        assert_eq!(names(&favs, a), ["shop.orders", "audit.log", "shop.customers"]);
+        assert_eq!(names(&favs, b), ["shop.orders"]);
+        assert!(favs.contains(a, "audit", "log") && !favs.contains(b, "audit", "log"));
+
+        // Adding again keeps the place and refreshes the kind.
+        assert!(!favs.add(FavoriteTable::new(a, "shop", "orders", ObjectKind::View)));
+        assert_eq!(names(&favs, a)[0], "shop.orders");
+        assert_eq!(favs.of(a).next().unwrap().kind(), ObjectKind::View);
+
+        // Removing is per connection; a toggle re-adds at the end.
+        assert!(favs.remove(a, "shop", "orders"));
+        assert!(!favs.remove(a, "shop", "orders"));
+        assert!(favs.contains(b, "shop", "orders"));
+        assert!(favs.toggle(FavoriteTable::new(a, "shop", "orders", ObjectKind::Table)));
+        assert_eq!(names(&favs, a), ["audit.log", "shop.customers", "shop.orders"]);
+        assert!(!favs.toggle(FavoriteTable::new(a, "audit", "log", ObjectKind::View)));
+        assert_eq!(favs.len(), 3);
+        // Names are exact: Oracle's ORDERS is not Postgres's orders.
+        assert!(!favs.contains(a, "SHOP", "ORDERS"));
+    }
+
+    #[test]
+    fn favorites_roundtrip_and_corrupt_file() {
+        let store = temp_store();
+        assert!(store.load_favorites().unwrap().is_empty());
+        let id = uuid::Uuid::new_v4();
+        let mut favs = FavoriteTables::default();
+        favs.add(FavoriteTable::new(id, "RKALAL", "ORDERS", ObjectKind::Table));
+        favs.add(FavoriteTable::new(id, "RKALAL", "SALES_MV", ObjectKind::MaterializedView));
+        store.save_favorites(&favs).unwrap();
+        assert_eq!(store.load_favorites().unwrap(), favs);
+        let text = fs::read_to_string(store.favorites_path()).unwrap();
+        assert!(text.contains("\"materialized_view\"") && text.contains(&id.to_string()), "{text}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(store.favorites_path()).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        fs::write(store.favorites_path(), "{\"favorites\": [{\"connection\": 1").unwrap();
+        assert!(store.load_favorites().is_err());
+        fs::remove_dir_all(store.dir()).unwrap();
     }
 
     #[test]

@@ -14,7 +14,7 @@ mod url;
 
 pub use history::{History, HistoryEntry};
 pub use plan::{Plan, PlanNode};
-pub use store::{ColumnPins, PasswordStorage, Preferences, Store, ThemeMode};
+pub use store::{ColumnPins, FavoriteTable, FavoriteTables, PasswordStorage, Preferences, Store, ThemeMode};
 pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, StreamEvent, StreamOutcome, StreamSummary};
 
 use std::ops::Range;
@@ -295,7 +295,8 @@ pub enum ErrorKind {
 // Schema model
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ObjectKind {
     Table,
     View,
