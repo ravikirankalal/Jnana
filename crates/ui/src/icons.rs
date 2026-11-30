@@ -43,6 +43,8 @@ pub enum AppIcon {
     Search,
     /// Narrow the list in place.
     Filter,
+    /// Pin a result column at the grid's left edge; marks a pinned column.
+    Pin,
     /// New tab, new connection.
     Add,
     Close,
@@ -59,7 +61,7 @@ pub enum AppIcon {
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 24] = [
+    pub const ALL: [AppIcon; 25] = [
         Self::Brand,
         Self::Schema,
         Self::SchemaOpen,
@@ -75,6 +77,7 @@ impl AppIcon {
         Self::Export,
         Self::Search,
         Self::Filter,
+        Self::Pin,
         Self::Add,
         Self::Close,
         Self::Preferences,
@@ -115,6 +118,7 @@ impl IconNamed for AppIcon {
             Self::Export => Lucide::Download,
             Self::Search => Lucide::Search,
             Self::Filter => Lucide::ListFilter,
+            Self::Pin => Lucide::Pin,
             Self::Add => Lucide::Plus,
             Self::Close => Lucide::Close,
             Self::Preferences => Lucide::Settings,

@@ -4,22 +4,31 @@
 //! permutation (`order`), so the original order comes back with
 //! [`ColumnSort::Default`] and rows appended by a streaming fetch slot in
 //! without copying the data.
+//!
+//! Columns work the same way: pinned columns come first and stay at the left
+//! edge (the table's fixed columns), the rest follow in the server's order, and
+//! `view` maps a display position to a data column. Everything that leaves
+//! the grid (copy, export) keeps the server's column order.
 
 use std::ops::Range;
 use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     FontWeight, InteractiveElement as _, StatefulInteractiveElement as _,
-    App, Context, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, Window, div,
-    font, prelude::FluentBuilder as _, px, rems,
+    App, Context, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, TextRun, Window, div,
+    font, prelude::FluentBuilder as _, px, relative, rems,
 };
 use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use jnana_db::{ResultSet, ValueKind};
+use jnana_ui::AppIcon;
 
 use crate::export::ExportRows;
 use crate::logic::{compare_cells, display_text, tsv_row};
+use crate::pins;
 
 /// Characters drawn per cell; longer values end with an ellipsis (the full
 /// value is still what is copied).
@@ -41,6 +50,13 @@ pub struct ResultsGrid {
     /// View row → data row.
     order: Arc<Vec<usize>>,
     sort: Option<(usize, ColumnSort)>,
+    /// Display position (after the row-number column) → data column.
+    view: Vec<usize>,
+    /// Pinned data columns, in the order they were pinned.
+    pinned: Vec<usize>,
+    /// Where the pins are remembered; `None` keeps them to this grid.
+    pin_key: Option<String>,
+    /// Indexed by data column.
     widths: Vec<Pixels>,
     row_number_width: Pixels,
     truncated: bool,
@@ -50,16 +66,105 @@ impl ResultsGrid {
     pub fn new(rs: ResultSet, window: &mut Window, cx: &App) -> Self {
         let rows = rs.row_count();
         let mut grid = Self {
+            view: (0..rs.columns.len()).collect(),
             columns: rs.columns,
             cells: Arc::new(rs.cells),
             order: Arc::new((0..rows).collect()),
             sort: None,
+            pinned: Vec::new(),
+            pin_key: None,
             widths: Vec::new(),
             row_number_width: px(0.),
             truncated: rs.truncated,
         };
         grid.size_columns(window, cx);
         grid
+    }
+
+    /// Pins the columns remembered under `key` (see [`pins::pin_key`]) and
+    /// remembers later changes there. Call before the table is built.
+    pub(crate) fn restore_pins(&mut self, key: String, cx: &mut App) {
+        let names: Vec<&str> = self.columns.iter().map(|c| c.name.as_str()).collect();
+        let pinned = pins::resolve(&pins::remembered(&key, cx), &names);
+        self.set_pinned(pinned);
+        self.pin_key = Some(key);
+    }
+
+    pub fn is_pinned(&self, c: usize) -> bool {
+        self.pinned.contains(&c)
+    }
+
+    pub fn has_pins(&self) -> bool {
+        !self.pinned.is_empty()
+    }
+
+    /// Pins data column `c` after the pinned ones, or unpins it, which puts
+    /// it back where the server sent it.
+    pub fn toggle_pin(&mut self, c: usize) {
+        if c >= self.columns.len() {
+            return;
+        }
+        let mut pinned = self.pinned.clone();
+        match pinned.iter().position(|p| *p == c) {
+            Some(i) => {
+                pinned.remove(i);
+            }
+            None => pinned.push(c),
+        }
+        self.set_pinned(pinned);
+    }
+
+    pub fn unpin_all(&mut self) {
+        self.set_pinned(Vec::new());
+    }
+
+    /// Sets the pinned data columns (repeats and unknown columns dropped) and
+    /// the display order that follows from them.
+    fn set_pinned(&mut self, pinned: Vec<usize>) {
+        let count = self.columns.len();
+        let mut kept = Vec::with_capacity(pinned.len());
+        for c in pinned {
+            if c < count && !kept.contains(&c) {
+                kept.push(c);
+            }
+        }
+        self.view = pins::display_order(count, &kept);
+        self.pinned = kept;
+    }
+
+    /// Applies `edit` to the pins of the grid in `table`, then lays the
+    /// columns out again, keeping the widths the user dragged and the selected
+    /// cell on its column, and remembers the new pins.
+    pub fn change_pins(table: &mut TableState<Self>, cx: &mut Context<TableState<Self>>, edit: impl FnOnce(&mut Self)) {
+        // Widths the user dragged live only in the table until it is refreshed.
+        let grid = table.delegate();
+        let widths: Vec<(usize, Pixels)> =
+            (1..=grid.view.len()).filter_map(|ix| Some((grid.data_col(ix)?, table.col_width(ix)?))).collect();
+        let selected = table.selected_cell().and_then(|(row, col)| Some((row, grid.data_col(col)?)));
+        let grid = table.delegate_mut();
+        let before = grid.pinned.clone();
+        edit(grid);
+        if grid.pinned == before {
+            return;
+        }
+        for (c, width) in widths {
+            grid.widths[c] = width;
+        }
+        grid.remember_pins(cx);
+        table.refresh(cx);
+        if let Some((row, c)) = selected
+            && let Some(col) = table.delegate().table_col(c)
+        {
+            table.set_selected_cell(row, col, cx);
+        }
+        cx.notify();
+    }
+
+    fn remember_pins(&self, cx: &mut App) {
+        let Some(key) = &self.pin_key else { return };
+        let names: Vec<&str> = self.column_names().collect();
+        let pinned = self.pinned.iter().map(|c| self.columns[*c].name.clone()).collect();
+        pins::remember(key, &names, pinned, cx);
     }
 
     pub fn row_count(&self) -> usize {
@@ -118,10 +223,15 @@ impl ResultsGrid {
 
     /// The data column behind a table column, `None` for the row-number column.
     pub fn data_col(&self, table_col: usize) -> Option<usize> {
-        table_col.checked_sub(1).filter(|c| *c < self.columns.len())
+        table_col.checked_sub(1).and_then(|ix| self.view.get(ix).copied())
     }
 
-    /// A view row as tab-separated text.
+    /// The table column showing data column `c`.
+    pub fn table_col(&self, c: usize) -> Option<usize> {
+        self.view.iter().position(|v| *v == c).map(|ix| ix + 1)
+    }
+
+    /// A view row as tab-separated text, in the server's column order.
     pub fn row_tsv(&self, row: usize) -> String {
         tsv_row((0..self.columns.len()).map(|c| self.value(row, c)))
     }
@@ -157,7 +267,8 @@ impl ResultsGrid {
         let rows = self.row_count().min(WIDTH_SAMPLE_ROWS);
         self.widths = (0..self.columns.len())
             .map(|c| {
-                let content = self.content_width(c, rows, WIDTH_MAX_CHARS, &metrics);
+                let name = header_name_width(&self.columns[c].name, window, cx);
+                let content = self.content_width(c, rows, WIDTH_MAX_CHARS, name, &metrics);
                 (content + metrics.padding).max(metrics.min_width)
             })
             .collect();
@@ -166,8 +277,9 @@ impl ResultsGrid {
     }
 
     /// The width the header and the first `rows` values of data column `c` need,
-    /// counting at most `max_chars` characters per value.
-    fn content_width(&self, c: usize, rows: usize, max_chars: usize, m: &Metrics) -> Pixels {
+    /// counting at most `max_chars` characters per value; `name` is the
+    /// header name's drawn width.
+    fn content_width(&self, c: usize, rows: usize, max_chars: usize, name: Pixels, m: &Metrics) -> Pixels {
         let col = &self.columns[c];
         let char_w = if mono_kind(col.kind) { m.mono } else { m.sans };
         let widest = (0..rows)
@@ -177,10 +289,8 @@ impl ResultsGrid {
             })
             .max()
             .unwrap_or(0);
-        // Header: bold name over the type in mono, plus the sort icon.
-        let header = (m.sans * col.name.chars().count() as f32 * 1.08)
-            .max(m.mono * col.type_name.chars().count() as f32)
-            + m.sort_icon;
+        // Header: the name with the sort and pin icons, over the type in mono.
+        let header = (name + m.header_icons).max(m.mono * col.type_name.chars().count() as f32);
         (char_w * widest as f32).max(header)
     }
 }
@@ -189,13 +299,22 @@ fn mono_kind(kind: ValueKind) -> bool {
     !matches!(kind, ValueKind::Text | ValueKind::Bool | ValueKind::Other)
 }
 
+/// The width of a header name as `render_th` draws it (semibold, `text_xs`).
+fn header_name_width(name: &str, window: &Window, cx: &App) -> Pixels {
+    let mut header_font = font(cx.theme().font_family.clone());
+    header_font.weight = FontWeight::SEMIBOLD;
+    let run = TextRun { len: name.len(), font: header_font, ..Default::default() };
+    window.text_system().layout_line(name, rems(0.75).to_pixels(window.rem_size()), &[run], None).width
+}
+
 /// Text measurements for sizing columns, from the theme's fonts.
 struct Metrics {
     mono: Pixels,
     sans: Pixels,
     padding: Pixels,
     min_width: Pixels,
-    sort_icon: Pixels,
+    /// The sort and pin icons after a header name, with their gaps.
+    header_icons: Pixels,
 }
 
 impl Metrics {
@@ -216,7 +335,7 @@ impl Metrics {
             sans,
             padding: rems(1.25).to_pixels(rem),
             min_width: rems(4.).to_pixels(rem),
-            sort_icon: rems(1.).to_pixels(rem),
+            header_icons: rems(2.).to_pixels(rem),
         }
     }
 }
@@ -247,6 +366,9 @@ impl TableDelegate for ResultsGrid {
         Column::new(SharedString::from(format!("c{c}")), SharedString::from(col.name.clone()))
             .width(self.widths[c])
             .movable(false)
+            // Pinned columns follow the row numbers, so they are the leading
+            // fixed columns the table needs; it draws the edge after them.
+            .when(self.is_pinned(c), |c| c.fixed_left())
             .when(col.kind.right_aligned(), |c| c.text_right())
     }
 
@@ -260,7 +382,8 @@ impl TableDelegate for ResultsGrid {
         let c = self.data_col(col_ix)?;
         let metrics = Metrics::new(window, cx);
         let rows = self.row_count().min(FIT_MAX_ROWS);
-        Some(self.content_width(c, rows, DISPLAY_CHARS, &metrics))
+        let name = header_name_width(&self.columns[c].name, window, cx);
+        Some(self.content_width(c, rows, DISPLAY_CHARS, name, &metrics))
     }
 
     fn render_th(&mut self, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
@@ -279,22 +402,48 @@ impl TableDelegate for ResultsGrid {
             Some((s, sort)) if s == c => Some(sort),
             _ => None,
         };
+        let pinned = self.is_pinned(c);
         let group = SharedString::from(format!("th-{c}"));
-        let (icon, label) = match sorted {
+        let (icon, mut label) = match sorted {
             Some(ColumnSort::Ascending) => (IconName::SortAscending, format!("{}, sorted ascending", col.name)),
             Some(ColumnSort::Descending) => (IconName::SortDescending, format!("{}, sorted descending", col.name)),
             _ => (IconName::ChevronsUpDown, format!("Sort by {}", col.name)),
         };
+        if pinned {
+            label.push_str(", pinned");
+        }
         let sort_icon = div()
             .flex_none()
             .text_color(theme.muted_foreground)
             .when(sorted.is_none(), |this| this.opacity(0.).group_hover(group.clone(), |s| s.opacity(0.6)))
             .child(Icon::new(icon).xsmall());
+        // Always shown on a pinned column (click to unpin); on the others a
+        // hover shortcut for "Pin column", which the header's menu also has.
+        let pin_tip = if pinned { "Unpin column" } else { "Pin column" };
+        let pin_button = div()
+            .id(("pin-column", c))
+            .flex_none()
+            .role(gpui_kit::Role::Button)
+            .aria_label(SharedString::from(format!("{pin_tip} {}", col.name)))
+            .text_color(theme.muted_foreground)
+            .hover(|s| s.text_color(theme.foreground))
+            .when(!pinned, |this| this.opacity(0.).group_hover(group.clone(), |s| s.opacity(0.6)))
+            .tooltip(move |window, cx| Tooltip::new(pin_tip).build(window, cx))
+            .on_click(cx.listener(move |table, _, _, cx| {
+                cx.stop_propagation();
+                Self::change_pins(table, cx, |grid| grid.toggle_pin(c));
+            }))
+            .child(Icon::new(AppIcon::Pin).xsmall());
         let name = h_flex()
             .gap_1()
             .min_w_0()
+            // A right-aligned header truncates its name instead of spilling left.
+            .max_w(relative(1.))
             .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).truncate().child(SharedString::from(col.name.clone())))
-            .child(sort_icon);
+            .child(sort_icon)
+            .child(pin_button);
+        let table = cx.entity().downgrade();
+        let any_pinned = self.has_pins();
         v_flex()
             .id(("sort-header", c))
             .group(group)
@@ -307,6 +456,17 @@ impl TableDelegate for ResultsGrid {
                 table.delegate_mut().cycle_sort(c);
                 cx.notify();
             }))
+            .context_menu(move |menu, _, _| {
+                let toggle = table.clone();
+                let all = table.clone();
+                menu.item(PopupMenuItem::new(pin_tip).on_click(move |_, _, cx| {
+                    _ = toggle.update(cx, |table, cx| Self::change_pins(table, cx, |grid| grid.toggle_pin(c)));
+                }))
+                .separator()
+                .item(PopupMenuItem::new("Unpin all columns").disabled(!any_pinned).on_click(move |_, _, cx| {
+                    _ = all.update(cx, |table, cx| Self::change_pins(table, cx, Self::unpin_all));
+                }))
+            })
             .child(name)
             .child(
                 div()
@@ -384,9 +544,12 @@ mod tests {
         let cells = rows.iter().flatten().map(|c| c.map(Box::from)).collect::<Vec<_>>();
         ResultsGrid {
             order: Arc::new((0..rows.len()).collect()),
+            view: (0..columns.len()).collect(),
             columns,
             cells: Arc::new(cells),
             sort: None,
+            pinned: Vec::new(),
+            pin_key: None,
             widths: vec![px(10.), px(10.)],
             row_number_width: px(10.),
             truncated: false,
@@ -445,5 +608,37 @@ mod tests {
         assert_eq!(g.row_tsv(1), "2\t");
         assert_eq!(g.data_col(0), None);
         assert_eq!(g.data_col(2), Some(1));
+    }
+
+    #[test]
+    fn pinned_columns_lead_and_unpinning_restores_the_order() {
+        let mut g = grid(&[[Some("1"), Some("a")]]);
+        g.toggle_pin(1);
+        assert!(g.is_pinned(1) && g.has_pins());
+        // Table column 1 now shows `note`, column 2 `id`; the row number stays first.
+        assert_eq!((0..3).map(|t| g.data_col(t)).collect::<Vec<_>>(), [None, Some(1), Some(0)]);
+        assert_eq!(g.table_col(0), Some(2));
+        g.toggle_pin(1);
+        assert!(!g.has_pins());
+        assert_eq!((0..3).map(|t| g.data_col(t)).collect::<Vec<_>>(), [None, Some(0), Some(1)]);
+        g.toggle_pin(0);
+        g.toggle_pin(1);
+        g.toggle_pin(9); // no such column
+        assert_eq!(g.pinned, [0, 1]);
+        g.unpin_all();
+        assert!(!g.has_pins());
+    }
+
+    #[test]
+    fn copy_and_export_keep_the_server_order_when_pinned() {
+        let mut g = grid(&[[Some("1"), Some("a")], [Some("2"), Some("b")]]);
+        g.toggle_pin(1);
+        assert_eq!(g.header_tsv(), "id\tnote");
+        assert_eq!(g.row_tsv(0), "1\ta");
+        assert_eq!(g.export_rows().to_csv(), "id,note\r\n1,a\r\n2,b\r\n");
+        // Sorting is by data column, wherever it is shown.
+        g.cycle_sort(1);
+        g.cycle_sort(1);
+        assert_eq!(g.value(0, 1), Some("b"));
     }
 }

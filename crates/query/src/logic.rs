@@ -81,6 +81,77 @@ pub(crate) fn first_table_name(sql: &str) -> Option<String> {
     None
 }
 
+/// The one table a plain `SELECT … FROM t [alias] [WHERE …]` reads, as
+/// `schema.table` with unquoted names lower-cased; `None` for anything else:
+/// joins, several FROM items, subqueries, set operations, CTEs, table
+/// functions, database links, or a FROM with no table (`dual`).
+pub(crate) fn single_source_table(sql: &str, engine: jnana_db::Engine) -> Option<String> {
+    let tokens: Vec<_> = tokenize(sql, engine)
+        .into_iter()
+        .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
+        .collect();
+    let text = |i: usize| &sql[tokens[i].start..tokens[i].end];
+    let keyword = |i: usize| (tokens[i].kind == TokenKind::Keyword).then(|| text(i).to_ascii_uppercase());
+    if tokens.is_empty() || keyword(0)?.as_str() != "SELECT" {
+        return None;
+    }
+    let mut from = None;
+    let mut depth = 0i32;
+    for i in 1..tokens.len() {
+        match text(i) {
+            "(" => depth += 1,
+            ")" => depth -= 1,
+            _ => {}
+        }
+        match keyword(i).as_deref() {
+            Some("SELECT" | "JOIN" | "UNION" | "INTERSECT" | "EXCEPT" | "MINUS" | "LATERAL") => return None,
+            Some("FROM") if depth == 0 => {
+                if from.replace(i).is_some() {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut j = from? + 1;
+    // A name followed by `(` tokenizes as a function: a table function.
+    let is_name = |i: usize| i < tokens.len() && matches!(tokens[i].kind, TokenKind::Ident | TokenKind::QuotedIdent);
+    let part = |i: usize| match tokens[i].kind {
+        TokenKind::QuotedIdent => unquote(text(i)),
+        _ => text(i).to_lowercase(),
+    };
+    if !is_name(j) {
+        return None;
+    }
+    let mut name = part(j);
+    j += 1;
+    while j + 1 < tokens.len() && text(j) == "." {
+        if !is_name(j + 1) {
+            return None;
+        }
+        name.push('.');
+        name.push_str(&part(j + 1));
+        j += 2;
+    }
+    // An optional alias, with or without AS.
+    if j < tokens.len() && keyword(j).as_deref() == Some("AS") {
+        j += 1;
+        if !is_name(j) {
+            return None;
+        }
+        j += 1;
+    } else if is_name(j) {
+        j += 1;
+    }
+    // What follows must be a clause (WHERE, ORDER BY, FETCH…) or the end, not
+    // another FROM item, a link (`@remote`) or a sample clause.
+    match tokens.get(j) {
+        None => Some(name),
+        Some(t) if matches!(t.kind, TokenKind::Keyword | TokenKind::Semicolon | TokenKind::SlashLine) => Some(name),
+        Some(_) => None,
+    }
+}
+
 /// The dialect to tokenize with when the engine is unknown: backticks mean
 /// MySQL quoting, otherwise standard double quotes.
 pub(crate) fn dialect_hint(sql: &str) -> jnana_db::Engine {
@@ -380,6 +451,34 @@ pub fn display_text(value: &str, max_chars: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_source_table_only_for_plain_selects() {
+        use jnana_db::Engine::{MySql, Oracle, Postgres};
+        let t = |sql: &str| single_source_table(sql, Oracle);
+        assert_eq!(t("SELECT * FROM user_tab_columns").as_deref(), Some("user_tab_columns"));
+        assert_eq!(t("select a, b from HR.Employees e where a = 1 order by b").as_deref(), Some("hr.employees"));
+        assert_eq!(t("SELECT * FROM \"Mixed\" AS m FETCH FIRST 10 ROWS ONLY;").as_deref(), Some("Mixed"));
+        assert_eq!(t("SELECT EXTRACT(YEAR FROM d) FROM t").as_deref(), Some("t"));
+        assert_eq!(single_source_table("SELECT * FROM `shop`.`orders` LIMIT 5", MySql).as_deref(), Some("shop.orders"));
+        assert_eq!(single_source_table("-- note\nSELECT id FROM public.orders WHERE id IN (1, 2)", Postgres).as_deref(), Some("public.orders"));
+        for sql in [
+            "SELECT * FROM a JOIN b ON a.id = b.id",
+            "SELECT * FROM a, b",
+            "SELECT * FROM a x, b y",
+            "SELECT * FROM a WHERE id IN (SELECT id FROM b)",
+            "SELECT * FROM a UNION ALL SELECT * FROM b",
+            "WITH x AS (SELECT 1 FROM dual) SELECT * FROM x",
+            "SELECT * FROM generate_series(1, 3)",
+            "SELECT * FROM t@remote",
+            "SELECT 1 FROM dual",
+            "SELECT 1",
+            "UPDATE t SET a = 1",
+            "",
+        ] {
+            assert_eq!(t(sql), None, "{sql}");
+        }
+    }
 
     #[test]
     fn title_from_leading_comment() {

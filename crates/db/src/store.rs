@@ -24,6 +24,9 @@ const CONNECTIONS_FILE: &str = "connections.json";
 const KEYCHAIN_SERVICE: &str = "dev.jnana.connections";
 const PREFERENCES_FILE: &str = "preferences.json";
 pub(crate) const HISTORY_FILE: &str = "history.jsonl";
+const COLUMN_PINS_FILE: &str = "column-pins.json";
+/// Pin sets kept; beyond this the least recently changed ones are dropped.
+const COLUMN_PINS_MAX: usize = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -58,6 +61,46 @@ impl Default for Preferences {
             show_internal_activity: true,
             confirm_unbounded_writes: true,
         }
+    }
+}
+
+/// The result-grid columns the user pinned, one set per result shape, most
+/// recently changed first. The key is opaque here; the query crate derives it
+/// (source table or column names). Column names are kept in pin order.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColumnPins {
+    sets: Vec<PinnedSet>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct PinnedSet {
+    key: String,
+    columns: Vec<String>,
+}
+
+impl ColumnPins {
+    /// The pinned column names remembered under `key`, in pin order.
+    pub fn get(&self, key: &str) -> &[String] {
+        self.sets.iter().find(|s| s.key == key).map(|s| s.columns.as_slice()).unwrap_or_default()
+    }
+
+    /// Remembers `columns` under `key` as the most recent set; no columns
+    /// forgets the key.
+    pub fn set(&mut self, key: &str, columns: Vec<String>) {
+        self.sets.retain(|s| s.key != key);
+        if !columns.is_empty() {
+            self.sets.insert(0, PinnedSet { key: key.to_string(), columns });
+            self.sets.truncate(COLUMN_PINS_MAX);
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.sets.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sets.is_empty()
     }
 }
 
@@ -228,6 +271,19 @@ impl Store {
 
     pub fn save_preferences(&self, prefs: &Preferences) -> Result<()> {
         write_json(&self.dir, PREFERENCES_FILE, prefs)
+    }
+
+    pub fn column_pins_path(&self) -> PathBuf {
+        self.dir.join(COLUMN_PINS_FILE)
+    }
+
+    /// Remembered column pins, or none when nothing is saved yet.
+    pub fn load_column_pins(&self) -> Result<ColumnPins> {
+        Ok(read_json(&self.column_pins_path())?.unwrap_or_default())
+    }
+
+    pub fn save_column_pins(&self, pins: &ColumnPins) -> Result<()> {
+        write_json(&self.dir, COLUMN_PINS_FILE, pins)
     }
 }
 
@@ -432,6 +488,40 @@ mod tests {
         store.delete_profile(p.id).unwrap();
         assert!(store.load_profiles().unwrap().is_empty());
         fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    #[test]
+    fn column_pins_roundtrip() {
+        let store = temp_store();
+        assert!(store.load_column_pins().unwrap().is_empty());
+        let mut pins = ColumnPins::default();
+        pins.set("table:a", vec!["ID".into(), "NAME".into()]);
+        pins.set("columns:b", vec!["x".into()]);
+        store.save_column_pins(&pins).unwrap();
+        let loaded = store.load_column_pins().unwrap();
+        assert_eq!(loaded, pins);
+        assert_eq!(loaded.get("table:a"), ["ID", "NAME"]);
+        assert!(loaded.get("missing").is_empty());
+        let text = fs::read_to_string(store.column_pins_path()).unwrap();
+        assert!(text.contains("\"table:a\""), "{text}");
+        fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    #[test]
+    fn column_pins_keep_the_most_recent_sets() {
+        let mut pins = ColumnPins::default();
+        for i in 0..COLUMN_PINS_MAX + 5 {
+            pins.set(&format!("k{i}"), vec!["c".into()]);
+        }
+        assert_eq!(pins.len(), COLUMN_PINS_MAX);
+        assert!(pins.get("k0").is_empty());
+        assert_eq!(pins.get(&format!("k{}", COLUMN_PINS_MAX + 4)), ["c"]);
+        // Re-setting moves a key to the front; no columns forgets it.
+        pins.set("k10", vec!["d".into()]);
+        assert_eq!(pins.get("k10"), ["d"]);
+        pins.set("k10", Vec::new());
+        assert!(pins.get("k10").is_empty());
+        assert_eq!(pins.len(), COLUMN_PINS_MAX - 1);
     }
 
     #[test]
