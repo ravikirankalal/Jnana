@@ -24,6 +24,9 @@ pub struct OraBackend {
     sid_serial: String,
     /// A call is in flight on `session` (a break is only sent then).
     running: AtomicBool,
+    /// Whether `ALL_TAB_COLUMNS.DATA_DEFAULT_VC` exists (23ai); looked up once.
+    /// Older servers only have the LONG column `DATA_DEFAULT`.
+    has_default_vc: tokio::sync::OnceCell<bool>,
 }
 
 /// Clears `running` when a call ends, however it ends.
@@ -160,7 +163,14 @@ FROM dual";
             current_user: user,
             session_id: if sid_serial.is_empty() { sid } else { sid_serial.clone() },
         };
-        Ok((Self { session, meta, sid_serial, running: AtomicBool::new(false) }, info))
+        let backend = Self {
+            session,
+            meta,
+            sid_serial,
+            running: AtomicBool::new(false),
+            has_default_vc: tokio::sync::OnceCell::new(),
+        };
+        Ok((backend, info))
     }
 
     async fn render(&self, v: &Value, t: OracleType) -> Option<Box<str>> {
@@ -233,6 +243,12 @@ FROM dual";
                 }
             }
         }
+        // The sink stopped (row limit) with rows left on the server: give the
+        // cursor up, or it stays open until the session ends. Exhausted and
+        // failed cursors are released by the driver.
+        if result.has_more_rows {
+            self.session.release_cursor(cursor_id).await;
+        }
         Ok(Exec::Rows)
     }
 
@@ -284,7 +300,12 @@ FROM dual";
                         .collect(),
                 );
             }
-            if !result.has_more_rows || cursor_id == 0 || out.len() > 100_000 {
+            if !result.has_more_rows || cursor_id == 0 {
+                break;
+            }
+            if out.len() > 100_000 {
+                // Stopping early: the cursor still has rows, so give it up.
+                self.meta.release_cursor(cursor_id).await;
                 break;
             }
             let cols = result.columns.clone();
@@ -366,8 +387,27 @@ ORDER BY 1, 2";
             .collect())
     }
 
+    /// `ALL_TAB_COLUMNS.DATA_DEFAULT_VC` (the default as VARCHAR2) exists from
+    /// 23ai; 19c and earlier only have the LONG column `DATA_DEFAULT`, and
+    /// naming the new one there is ORA-00904. Asked once per connection.
+    async fn default_column(&self, tracer: &Tracer) -> &'static str {
+        let has_vc = self
+            .has_default_vc
+            .get_or_init(|| async {
+                let sql = "SELECT COUNT(*) FROM all_tab_columns
+WHERE owner = 'SYS' AND table_name = 'ALL_TAB_COLUMNS' AND column_name = 'DATA_DEFAULT_VC'";
+                match self.meta_query(sql, tracer).await {
+                    Ok(rows) => rows.first().and_then(|r| r[0].as_deref()).is_some_and(|n| n != "0"),
+                    Err(_) => false,
+                }
+            })
+            .await;
+        if *has_vc { "c.data_default_vc" } else { "c.data_default" }
+    }
+
     pub async fn list_columns(&self, schema: &str, table: &str, tracer: &Tracer) -> Result<Vec<ColumnInfo>> {
         let (s, t) = (quote_literal(schema, Engine::Oracle), quote_literal(table, Engine::Oracle));
+        let default_column = self.default_column(tracer).await;
         let sql = format!(
             "SELECT c.column_name,
        c.data_type || CASE
@@ -379,7 +419,7 @@ ORDER BY 1, 2";
           ON kc.owner = k.owner AND kc.constraint_name = k.constraint_name
         WHERE k.owner = c.owner AND k.table_name = c.table_name AND k.constraint_type = 'P'
           AND kc.column_name = c.column_name AND ROWNUM = 1),
-       c.data_default_vc
+       {default_column}
 FROM all_tab_columns c
 WHERE c.owner = {s} AND c.table_name = {t}
 ORDER BY c.column_id"
