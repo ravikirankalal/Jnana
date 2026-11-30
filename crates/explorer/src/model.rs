@@ -145,6 +145,34 @@ pub(crate) fn placeholder_id(parent: &str) -> SharedString {
     format!("p{SEP}{parent}").into()
 }
 
+/// The Favorites folder.
+pub(crate) fn favorites_id() -> SharedString {
+    format!("F{SEP}").into()
+}
+
+/// A node under the Favorites folder: the id of the same node under its
+/// schema, prefixed, so the two can expand and be selected independently.
+pub(crate) fn favorite_id(node: &str) -> SharedString {
+    format!("f{SEP}{node}").into()
+}
+
+/// Whether `node` lies under the Favorites folder.
+pub(crate) fn is_favorite_node(node: &str) -> bool {
+    node.strip_prefix('f').is_some_and(|rest| rest.starts_with(SEP))
+}
+
+/// The id of the same node under its schema; it keys the columns cache.
+pub(crate) fn canonical_id(node: &str) -> SharedString {
+    node.strip_prefix('f').and_then(|rest| rest.strip_prefix(SEP)).unwrap_or(node).to_string().into()
+}
+
+/// Schema and name of an object node id (under its schema or Favorites).
+pub(crate) fn object_of(node: &str) -> Option<(String, String)> {
+    let canonical = canonical_id(node);
+    let mut parts = canonical.strip_prefix('o')?.strip_prefix(SEP)?.splitn(2, SEP);
+    Some((parts.next()?.to_string(), parts.next()?.to_string()))
+}
+
 /// "1 object", "6 objects"; while filtering "2 of 6".
 pub(crate) fn object_count(shown: usize, total: usize, filtering: bool) -> String {
     if filtering && shown != total {
@@ -220,6 +248,28 @@ mod tests {
         assert_ne!(schema_id("a"), object_id("a", ""));
         assert_ne!(object_id("a.b", "c"), object_id("a", "b.c"));
         assert_ne!(column_id("s", "t", "c"), placeholder_id(&object_id("s", "t")));
+    }
+
+    #[test]
+    fn favorite_ids_are_their_own_and_map_back() {
+        let table = object_id("shop", "orders");
+        let fav = favorite_id(&table);
+        let fav_column = favorite_id(&column_id("shop", "orders", "id"));
+        // Distinct from everything under the schema, and from the folder.
+        for other in [&table, &schema_id("shop"), &column_id("shop", "orders", "id"), &favorites_id(), &schema_id("f")] {
+            assert_ne!(&fav, other);
+        }
+        assert!(is_favorite_node(&fav) && is_favorite_node(&fav_column));
+        assert!(!is_favorite_node(&table) && !is_favorite_node(&favorites_id()) && !is_favorite_node(&schema_id("f")));
+        assert!(!is_favorite_node(&object_id("f", "x")));
+        // Both map to the same columns cache key and object.
+        assert_eq!(canonical_id(&fav), table);
+        assert_eq!(canonical_id(&table), table);
+        assert_eq!(canonical_id(&fav_column), column_id("shop", "orders", "id"));
+        assert_eq!(object_of(&fav), Some(("shop".into(), "orders".into())));
+        assert_eq!(object_of(&table), object_of(&fav));
+        assert_eq!(object_of(&schema_id("shop")), None);
+        assert_ne!(placeholder_id(&fav), placeholder_id(&table));
     }
 
     #[test]
