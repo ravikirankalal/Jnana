@@ -238,3 +238,12 @@ mistake a SQL client allows, so the bar spends its colour only there.
   can't be read as a checkbox. The production line replaces the title bar's
   hairline instead of adding a second one.
 - The "+" menu names production and staging connections before they are opened.
+- **Panes, after the Claude desktop app**: the output (Results / Messages /
+  Activity / Plan) is a bottom panel whose tab row ends with the receipt and
+  two controls, maximize/restore and hide/show; a hidden panel keeps its tab
+  row docked at the bottom, and a run or a click on a tab brings it back.
+- **Location row** under the query tabs reads like a file path,
+  `connection / database`, earlier parts muted.
+- Query tabs carry a file mark (a spinner while running). The sidebar filter
+  reads "Filter, or ? to search": "?" opens the palette. A table with a query
+  tab open carries a small accent dot in the sidebar.

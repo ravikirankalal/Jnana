@@ -18,7 +18,7 @@ use gpui_kit::component::progress::Progress;
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     FontWeight,
     App, AppContext as _, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
@@ -111,6 +111,15 @@ struct OpenMenu {
     _subscription: Subscription,
 }
 
+/// How much room the output panel takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanelSize {
+    Normal,
+    Maximized,
+    /// Only the panel's tab row shows.
+    Collapsed,
+}
+
 pub struct QueryTab {
     connection: Option<Uuid>,
     number: usize,
@@ -118,6 +127,8 @@ pub struct QueryTab {
     editor: Entity<EditorState>,
     cursor: (usize, usize),
     output_kind: OutputKind,
+    /// How much room the output panel takes under the editor.
+    panel: PanelSize,
     outputs: Vec<StatementOutput>,
     selected_output: usize,
     messages: Vec<Message>,
@@ -199,6 +210,7 @@ impl QueryTab {
             editor,
             cursor: (1, 1),
             output_kind: OutputKind::Results,
+            panel: PanelSize::Normal,
             outputs: Vec::new(),
             selected_output: 0,
             messages: Vec::new(),
@@ -229,6 +241,12 @@ impl QueryTab {
         self.title.clone()
     }
 
+    /// The table the tab's SQL is about (the first one it names), as
+    /// written: possibly schema-qualified or quoted.
+    pub fn table(&self, cx: &App) -> Option<String> {
+        crate::logic::first_table_name(&self.editor.read(cx).value())
+    }
+
     pub fn is_running(&self) -> bool {
         self.running.is_some()
     }
@@ -256,6 +274,10 @@ impl QueryTab {
     /// Shows one of the outputs (the shell's ⌘J shows Activity).
     pub fn set_output_kind(&mut self, kind: OutputKind, cx: &mut Context<Self>) {
         self.output_kind = kind;
+        // Asking for an output shows it.
+        if self.panel == PanelSize::Collapsed {
+            self.panel = PanelSize::Normal;
+        }
         cx.notify();
     }
 
@@ -661,6 +683,10 @@ impl QueryTab {
         self.selected_output = 0;
         self.table_subscription = None;
         self.messages.clear();
+        // A run's output is the next thing to read.
+        if self.panel == PanelSize::Collapsed {
+            self.panel = PanelSize::Normal;
+        }
         self.running = Some(Running {
             started: Instant::now(),
             connection,
@@ -1005,8 +1031,48 @@ impl QueryTab {
                     .px_3()
                     .items_center()
                     .when(self.outputs.len() > 1, |this| this.child(self.render_output_picker(cx)))
-                    .children(status),
+                    .children(status)
+                    .child(self.render_panel_controls(cx)),
             )
+    }
+
+    /// Maximize (or restore) and collapse (or reopen) the output panel, at
+    /// the end of its tab row as on the Claude desktop app's panes.
+    fn render_panel_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel = self.panel;
+        let (size_icon, size_label, size_to) = match panel {
+            PanelSize::Maximized => (AppIcon::Restore, "Restore panel", PanelSize::Normal),
+            _ => (AppIcon::Maximize, "Maximize panel", PanelSize::Maximized),
+        };
+        let (fold_icon, fold_label, fold_to) = match panel {
+            PanelSize::Collapsed => (IconName::ChevronUp, "Show panel", PanelSize::Normal),
+            _ => (IconName::ChevronDown, "Hide panel", PanelSize::Collapsed),
+        };
+        h_flex()
+            .gap_0p5()
+            .child(
+                Button::new("panel-size")
+                    .ghost()
+                    .xsmall()
+                    .icon(size_icon)
+                    .accessibility_label(size_label)
+                    .tooltip(size_label)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_panel(size_to, cx))),
+            )
+            .child(
+                Button::new("panel-fold")
+                    .ghost()
+                    .xsmall()
+                    .icon(fold_icon)
+                    .accessibility_label(fold_label)
+                    .tooltip(fold_label)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_panel(fold_to, cx))),
+            )
+    }
+
+    fn set_panel(&mut self, panel: PanelSize, cx: &mut Context<Self>) {
+        self.panel = panel;
+        cx.notify();
     }
 
     fn render_output_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1408,11 +1474,12 @@ impl Render for QueryTab {
             },
         };
         let running = self.running.is_some();
+        let panel = self.panel;
         let lower = v_flex()
             .size_full()
             .bg(theme.background)
             .child(self.render_output_bar(window, cx))
-            .child(
+            .when(panel != PanelSize::Collapsed, |this| this.child(
                 div()
                     .relative()
                     .flex_1()
@@ -1430,7 +1497,8 @@ impl Render for QueryTab {
                                 .child(Progress::new("run-progress").loading(true).xsmall().accessibility_label("Running")),
                         )
                     }),
-            );
+            ));
+        let editor = Editor::new(&self.editor).bordered(false).h(relative(1.));
 
         v_flex()
             .key_context(QUERY_CONTEXT)
@@ -1441,16 +1509,24 @@ impl Render for QueryTab {
             .on_action(cx.listener(Self::on_explain_analyze))
             .size_full()
             .bg(theme.background)
-            .child(
-                v_resizable("query-split")
-                    .child(
-                        resizable_panel()
-                            .size(rems(15.5).to_pixels(rem))
-                            .size_range(rems(4.).to_pixels(rem)..Pixels::MAX)
-                            .child(Editor::new(&self.editor).bordered(false).h(relative(1.))),
-                    )
-                    .child(resizable_panel().size_range(rems(6.).to_pixels(rem)..Pixels::MAX).child(lower)),
-            )
+            .map(|this| match panel {
+                PanelSize::Normal => this.child(
+                    v_resizable("query-split")
+                        .child(
+                            resizable_panel()
+                                .size(rems(15.5).to_pixels(rem))
+                                .size_range(rems(4.).to_pixels(rem)..Pixels::MAX)
+                                .child(editor),
+                        )
+                        .child(resizable_panel().size_range(rems(6.).to_pixels(rem)..Pixels::MAX).child(lower)),
+                ),
+                // The output takes the whole tab; the editor waits behind it.
+                PanelSize::Maximized => this.child(div().flex_1().min_h_0().child(lower)),
+                // Only the panel's tab row stays, docked at the bottom.
+                PanelSize::Collapsed => this
+                    .child(div().flex_1().min_h_0().child(editor))
+                    .child(div().flex_none().child(lower)),
+            })
             .children(self.context_menu.as_ref().map(|m| {
                 deferred(anchored().position(m.position).child(m.menu.clone())).with_priority(1)
             }))

@@ -156,6 +156,7 @@ impl Workspace {
     fn select_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if self.conns.activate(id) {
             Connections::global(cx).update(cx, |c, cx| c.set_active(id, cx));
+            self.sync_open_tables(cx);
             self.focus_front(window, cx);
             cx.notify();
         }
@@ -235,11 +236,25 @@ impl Workspace {
             {
                 this.cursor = (*line, *col);
             }
+            if matches!(event, QueryTabEvent::TitleChanged) {
+                this.sync_open_tables(cx);
+            }
             cx.notify();
         });
         self.query_subscriptions.insert(tab.entity_id(), subscription);
+        self.sync_open_tables(cx);
         self.focus_front(window, cx);
         cx.notify();
+    }
+
+    /// Tells the sidebar which tables the front connection's tabs are about.
+    fn sync_open_tables(&mut self, cx: &mut Context<Self>) {
+        let names: Vec<String> = self
+            .conns
+            .active()
+            .map(|conn| conn.queries.iter().filter_map(|q| q.read(cx).table(cx)).collect())
+            .unwrap_or_default();
+        self.explorer.update(cx, |explorer, cx| explorer.set_open_tables(names, cx));
     }
 
     fn drop_queries(&mut self, queries: &[Entity<QueryTab>]) {
@@ -251,6 +266,7 @@ impl Workspace {
     fn close_query_tab(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(removed) = self.conns.remove_query(tab) {
             self.drop_queries(&[removed]);
+            self.sync_open_tables(cx);
             self.focus_front(window, cx);
             cx.notify();
         }
@@ -638,7 +654,14 @@ impl Workspace {
                 Tab::new()
                     .group(group.clone())
                     .label(title)
-                    .when(running, |t| t.prefix(div().pl_2().child(gpui_kit::component::spinner::Spinner::new().xsmall())))
+                    // A file mark like an editor's tab; a spinner while it runs.
+                    .prefix(div().pl_2().mr(rems(-0.375)).map(|this| {
+                        if running {
+                            this.child(gpui_kit::component::spinner::Spinner::new().xsmall())
+                        } else {
+                            this.child(Icon::new(AppIcon::Query).xsmall().text_color(cx.theme().muted_foreground))
+                        }
+                    }))
                     .suffix(tab_close(
                         group,
                         ix == conn.front,
@@ -668,6 +691,38 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// Where the tab in front runs its statements, read like a file path:
+    /// connection / database, the last part brightest.
+    fn render_location(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let tab = self.active_tab()?;
+        let id = tab.read(cx).connection(cx)?;
+        let connections = Connections::global(cx).read(cx);
+        let profile = connections.profile(id)?;
+        let mut parts: Vec<SharedString> = vec![profile.display_name().into()];
+        if !profile.database.is_empty() && profile.database != profile.display_name() {
+            parts.push(profile.database.clone().into());
+        }
+        let theme = cx.theme();
+        let last = parts.len() - 1;
+        let mut row = h_flex()
+            .flex_none()
+            .h(rems(2.))
+            .px_3()
+            .gap_1()
+            .items_center()
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .border_b_1()
+            .border_color(theme.border);
+        for (ix, part) in parts.into_iter().enumerate() {
+            if ix > 0 {
+                row = row.child("/");
+            }
+            row = row.child(div().when(ix == last, |d| d.text_color(theme.foreground)).child(part));
+        }
+        Some(row.into_any_element())
+    }
+
     fn render_documents(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let has_profiles = !Connections::global(cx).read(cx).profiles().is_empty();
         if !has_profiles {
@@ -694,6 +749,7 @@ impl Workspace {
             .size_full()
             .min_w_0()
             .child(self.render_query_tabs(cx))
+            .children(self.render_location(cx))
             .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }

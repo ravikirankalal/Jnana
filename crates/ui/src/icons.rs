@@ -28,6 +28,9 @@ pub enum AppIcon {
     MaterializedView,
     PrimaryKey,
 
+    /// A query tab: the SQL it holds.
+    Query,
+
     // Commands.
     /// Run the statement at the cursor.
     Run,
@@ -58,6 +61,9 @@ pub enum AppIcon {
     Sidebar,
     /// The Activity log pane.
     Activity,
+    /// Give a pane the whole area; and its way back.
+    Maximize,
+    Restore,
 
     // Status. Always next to text: colour and glyph never carry it alone.
     Success,
@@ -67,7 +73,7 @@ pub enum AppIcon {
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 28] = [
+    pub const ALL: [AppIcon; 31] = [
         Self::Brand,
         Self::Schema,
         Self::SchemaOpen,
@@ -75,6 +81,7 @@ impl AppIcon {
         Self::View,
         Self::MaterializedView,
         Self::PrimaryKey,
+        Self::Query,
         Self::Run,
         Self::RunScript,
         Self::Stop,
@@ -92,6 +99,8 @@ impl AppIcon {
         Self::Preferences,
         Self::Sidebar,
         Self::Activity,
+        Self::Maximize,
+        Self::Restore,
         Self::Success,
         Self::Warning,
         Self::Error,
@@ -119,6 +128,7 @@ impl IconNamed for AppIcon {
             Self::Table => Lucide::Table,
             Self::View => Lucide::View,
             Self::PrimaryKey => Lucide::KeyRound,
+            Self::Query => Lucide::FileCode,
             Self::Run => Lucide::Play,
             Self::RunScript => Lucide::FilePlay,
             Self::Stop => Lucide::CircleStop,
@@ -136,6 +146,8 @@ impl IconNamed for AppIcon {
             Self::Preferences => Lucide::Settings,
             Self::Sidebar => Lucide::PanelLeft,
             Self::Activity => Lucide::PanelBottom,
+            Self::Maximize => Lucide::Maximize2,
+            Self::Restore => Lucide::Minimize2,
             Self::Success => Lucide::CircleCheck,
             Self::Warning => Lucide::TriangleAlert,
             Self::Error => Lucide::CircleX,

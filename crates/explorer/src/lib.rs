@@ -140,6 +140,9 @@ pub struct Explorer {
     stale: HashSet<Uuid>,
     /// Connections seen as lost, so their return can trigger a reload.
     lost: HashSet<Uuid>,
+    /// Tables open in a query tab of the connection in front, lower-case,
+    /// both bare ("orders") and qualified ("public.orders").
+    open_tables: HashSet<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -153,13 +156,20 @@ impl Explorer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let connections = Connections::global(cx);
         let connections_seq = connections.read(cx).activity().last_seq();
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter tables"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter, or ? to search"));
         let tree = cx.new(|cx| TreeState::new(cx));
         let subscriptions = vec![
             cx.subscribe(&connections, Self::on_connections_event),
             cx.subscribe(&tree, Self::on_tree_event),
-            cx.subscribe_in(&filter, window, |this, input, event: &InputEvent, _, cx| {
+            cx.subscribe_in(&filter, window, |this, input, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::Change) {
+                    // "?" in an empty filter hands over to the command palette,
+                    // which searches every table and command.
+                    if input.read(cx).value() == "?" {
+                        input.update(cx, |input, cx| input.set_value("", window, cx));
+                        window.dispatch_action(Box::new(jnana_ui::actions::OpenPalette), cx);
+                        return;
+                    }
                     let query = Query::new(&input.read(cx).value());
                     if query != this.query {
                         this.query = query;
@@ -184,6 +194,7 @@ impl Explorer {
             pending_reload: None,
             stale: HashSet::new(),
             lost: HashSet::new(),
+            open_tables: HashSet::new(),
             _subscriptions: subscriptions,
         };
         this.ensure_loaded(cx);
@@ -759,6 +770,23 @@ impl Explorer {
         self.render_tree(cx).into_any_element()
     }
 
+    /// Marks the tables that have a query tab open, from the names the tabs'
+    /// SQL is about.
+    pub fn set_open_tables(&mut self, names: impl IntoIterator<Item = String>, cx: &mut Context<Self>) {
+        let mut open = HashSet::new();
+        for name in names {
+            let name = name.replace(['"', '`', '[', ']'], "").to_lowercase();
+            if let Some((_, bare)) = name.rsplit_once('.') {
+                open.insert(bare.to_string());
+            }
+            open.insert(name);
+        }
+        if open != self.open_tables {
+            self.open_tables = open;
+            cx.notify();
+        }
+    }
+
     fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.weak_entity();
         let tree = self.tree.clone();
@@ -894,11 +922,17 @@ fn render_row(
 ) -> ListItem {
     let (star_group, star) = star.unzip();
     let item = entry.item();
-    let (node, several_schemas) = explorer
+    let (node, several_schemas, open_in_tab) = explorer
         .upgrade()
         .map(|e| {
             let e = e.read(cx);
-            (e.nodes.get(&item.id).cloned(), e.several_schemas(cx))
+            let open = matches!(e.nodes.get(&item.id), Some(Node::Object { .. }))
+                && model::object_of(&item.id).is_some_and(|(schema, name)| {
+                    let name = name.to_lowercase();
+                    e.open_tables.contains(&format!("{}.{name}", schema.to_lowercase()))
+                        || e.open_tables.contains(&name)
+                });
+            (e.nodes.get(&item.id).cloned(), e.several_schemas(cx), open)
         })
         .unwrap_or_default();
     let theme = cx.theme();
@@ -1035,7 +1069,12 @@ fn render_row(
                 })
                 // Inside the row's content, after the name and estimate, so the
                 // name truncates to make room for it.
-                .children(star),
+                .children(star)
+                // A table with a query tab open, as the Claude app marks a
+                // live session in its sidebar.
+                .when(open_in_tab, |this| {
+                    this.child(div().flex_none().size_1p5().rounded_full().bg(theme.primary))
+                }),
         )
         .when_some(star_group, |this, group| this.group(group))
         .when(is_object || is_absent, |this| {
