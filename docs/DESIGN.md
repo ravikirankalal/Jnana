@@ -84,6 +84,7 @@ every surface and no glyph means two things.
 | History | `rotate-ccw-clock` | palette |
 | Search (everything) | `search` | title bar, history |
 | Filter (this list) | `list-filter` | tree filter |
+| Pin column · pinned column | `pin` | result column header (always on a pinned column, on hover otherwise) |
 | New · add | `plus` | sidebar header, tab strip, palette |
 | Preferences | `settings` | title bar, palette |
 | Success | `circle-check` | messages, connection test, statement outcome, history |
@@ -133,6 +134,14 @@ Sidebar workspace + document tabs (a "document workspace" shell).
 * Editor / results split: vertical resizable, editor default 40%.
 * Everything aligns to one leading spine per region; numbers right-aligned.
 * Only the grid and tree scroll; the window never scrolls.
+* Pinned result columns come first, in the order they were pinned, and stay at
+  the grid's left edge (the table's fixed columns, with its edge line after
+  them) while the rest scroll. Pin or unpin from the column header's pin
+  button or menu, the cell menu, or `Ctrl/⌘+Shift+P` on the selected cell;
+  unpinning puts a column back where the server sent it. Pins are remembered
+  per connection and table for a plain one-table SELECT, else per set of
+  column names, in `column-pins.json` in the settings directory. Copy and
+  export keep the server's column order.
 
 ## Principles
 

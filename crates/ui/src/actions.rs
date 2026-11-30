@@ -27,6 +27,7 @@ actions!(
         CloseWindow,
         CopyCell,
         CopyRow,
+        TogglePinColumn,
         ShowHistory,
         ExplainStatement,
         ExplainAnalyze,
@@ -69,6 +70,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-shift-e", Box::new(ExplainAnalyze), Some(QUERY_CONTEXT), cx),
         key_binding("secondary-c", Box::new(CopyCell), Some(RESULTS_CONTEXT), cx),
         key_binding("secondary-shift-c", Box::new(CopyRow), Some(RESULTS_CONTEXT), cx),
+        // Pins (or unpins) the selected cell's column.
+        key_binding("secondary-shift-p", Box::new(TogglePinColumn), Some(RESULTS_CONTEXT), cx),
     ];
     cx.bind_keys(bindings);
 }
@@ -92,6 +95,7 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Toggle activity", Box::new(ToggleActivity), None),
         ("Copy cell", Box::new(CopyCell), Some(RESULTS_CONTEXT)),
         ("Copy row", Box::new(CopyRow), Some(RESULTS_CONTEXT)),
+        ("Pin or unpin column", Box::new(TogglePinColumn), Some(RESULTS_CONTEXT)),
         ("Quit", Box::new(Quit), None),
     ]
 }

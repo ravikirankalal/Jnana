@@ -6,6 +6,7 @@ mod export;
 mod grid;
 mod logic;
 mod messages;
+mod pins;
 mod plan;
 mod tab;
 

@@ -14,7 +14,7 @@ mod url;
 
 pub use history::{History, HistoryEntry};
 pub use plan::{Plan, PlanNode};
-pub use store::{PasswordStorage, Preferences, Store, ThemeMode};
+pub use store::{ColumnPins, PasswordStorage, Preferences, Store, ThemeMode};
 pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, StreamEvent, StreamOutcome, StreamSummary};
 
 use std::ops::Range;

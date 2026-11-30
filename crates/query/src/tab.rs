@@ -30,7 +30,7 @@ use jnana_activity::ActivityView;
 use jnana_connections::{ConnStatus, Connections, ConnectionsEvent};
 use jnana_db::{Connection, Engine, ErrorKind, Plan, ResultSet, StreamEvent, StreamOutcome, fmt};
 use jnana_ui::{AppIcon, AppPrefs, Shortcut};
-use jnana_ui::actions::{CancelRun, ExplainAnalyze, ExplainStatement, CopyCell, CopyRow, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement};
+use jnana_ui::actions::{CancelRun, ExplainAnalyze, ExplainStatement, CopyCell, CopyRow, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement, TogglePinColumn};
 use uuid::Uuid;
 
 use crate::grid::ResultsGrid;
@@ -39,6 +39,7 @@ use crate::export::ExportFormat;
 use crate::plan::PlanGrid;
 use crate::logic::{derive_title, extra_keyword_ranges, first_table_name, unbounded_write};
 use crate::messages::{self, Message, Tone};
+use crate::pins;
 
 /// Numbers "Query N" titles across the app's tabs.
 static NEXT_QUERY_NUMBER: AtomicUsize = AtomicUsize::new(1);
@@ -705,9 +706,12 @@ impl QueryTab {
                 self.outputs.push(StatementOutput { sql, engine, elapsed: Duration::ZERO, body: OutputBody::Pending });
             }
             StreamEvent::Columns { stmt, columns } => {
+                let connection = self.connection(cx);
                 let Some(output) = self.outputs.get_mut(stmt) else { return };
                 let rs = ResultSet { columns, cells: Vec::new(), truncated: false };
-                let grid = ResultsGrid::new(rs, window, cx);
+                let mut grid = ResultsGrid::new(rs, window, cx);
+                let key = pins::pin_key(connection, &output.sql, output.engine, grid.column_names());
+                grid.restore_pins(key, cx);
                 output.body = OutputBody::Rows(cx.new(|cx| {
                     TableState::new(grid, window, cx)
                         .cell_selectable(true)
@@ -800,10 +804,20 @@ impl QueryTab {
             table.update(cx, |t, cx| t.set_selected_cell(row, col, cx));
         }
         let focus = table.focus_handle(cx);
+        // The column right-clicked, unless it is the row-number column.
+        let pin = {
+            let state = table.read(cx);
+            let grid = state.delegate();
+            state.right_clicked_cell().and_then(|(_, col)| grid.data_col(col)).map(|c| grid.is_pinned(c))
+        };
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
-            menu.action_context(focus)
-                .menu("Copy cell", Box::new(CopyCell))
-                .menu("Copy row", Box::new(CopyRow))
+            let menu = menu.action_context(focus).menu("Copy cell", Box::new(CopyCell)).menu("Copy row", Box::new(CopyRow));
+            match pin {
+                Some(pinned) => menu
+                    .separator()
+                    .menu(if pinned { "Unpin column" } else { "Pin column" }, Box::new(TogglePinColumn)),
+                None => menu,
+            }
         });
         menu.focus_handle(cx).focus(window, cx);
         let subscription = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, _, cx| {
@@ -915,6 +929,15 @@ impl QueryTab {
         let state = table.read(cx);
         let Some(row) = state.selected_cell().map(|(r, _)| r).or(state.selected_row()) else { return };
         cx.write_to_clipboard(ClipboardItem::new_string(state.delegate().row_tsv(row)));
+    }
+
+    /// Pins the selected cell's column, or unpins it.
+    fn toggle_pin_column(&mut self, _: &TogglePinColumn, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(table) = self.selected_table() else { return };
+        table.update(cx, |state, cx| {
+            let Some(c) = state.selected_cell().and_then(|(_, col)| state.delegate().data_col(col)) else { return };
+            ResultsGrid::change_pins(state, cx, |grid| grid.toggle_pin(c));
+        });
     }
 
     fn on_run_statement(&mut self, _: &RunStatement, window: &mut Window, cx: &mut Context<Self>) {
@@ -1134,6 +1157,7 @@ impl QueryTab {
                     .key_context(RESULTS_CONTEXT)
                     .on_action(cx.listener(Self::copy_cell))
                     .on_action(cx.listener(Self::copy_row))
+                    .on_action(cx.listener(Self::toggle_pin_column))
                     .size_full()
                     .capture_any_mouse_down(move |e, _, _| at.set(e.position))
                     .child(
