@@ -1,0 +1,312 @@
+//! Which connections are open as tabs, which query tabs each one holds, and
+//! which of them is in front. Plain bookkeeping, free of UI, so the rules for
+//! opening, switching and closing are tested on their own.
+//!
+//! Closing the tab in front brings its right-hand neighbour forward (the left
+//! one when it was last), as browsers and editors do; closing a tab behind
+//! leaves the front one where it is. The same rule holds for connection tabs
+//! and for the query tabs inside one.
+
+use uuid::Uuid;
+
+/// One open connection and the query tabs that run on it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConnTab<Q> {
+    pub id: Uuid,
+    pub queries: Vec<Q>,
+    /// Index of the query tab in front, remembered while another connection is.
+    pub front: usize,
+}
+
+impl<Q: PartialEq> ConnTab<Q> {
+    fn new(id: Uuid) -> Self {
+        Self { id, queries: Vec::new(), front: 0 }
+    }
+
+    pub fn front_query(&self) -> Option<&Q> {
+        self.queries.get(self.front)
+    }
+}
+
+/// The connection tabs of a window, in strip order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConnTabs<Q> {
+    tabs: Vec<ConnTab<Q>>,
+    active: usize,
+}
+
+impl<Q> Default for ConnTabs<Q> {
+    fn default() -> Self {
+        Self { tabs: Vec::new(), active: 0 }
+    }
+}
+
+/// Where the front index goes after removing `removed` from `len + 1` items.
+fn front_after_remove(front: usize, removed: usize, len: usize) -> usize {
+    if front > removed {
+        front - 1
+    } else {
+        front.min(len.saturating_sub(1))
+    }
+}
+
+impl<Q: PartialEq> ConnTabs<Q> {
+    pub fn is_empty(&self) -> bool {
+        self.tabs.is_empty()
+    }
+
+    pub fn tabs(&self) -> &[ConnTab<Q>] {
+        &self.tabs
+    }
+
+    pub fn active_index(&self) -> usize {
+        self.active
+    }
+
+    pub fn position(&self, id: Uuid) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == id)
+    }
+
+    pub fn get(&self, id: Uuid) -> Option<&ConnTab<Q>> {
+        self.tabs.iter().find(|t| t.id == id)
+    }
+
+    pub fn active(&self) -> Option<&ConnTab<Q>> {
+        self.tabs.get(self.active)
+    }
+
+    pub fn active_id(&self) -> Option<Uuid> {
+        self.active().map(|t| t.id)
+    }
+
+    /// The query tab in front of the connection in front.
+    pub fn front_query(&self) -> Option<&Q> {
+        self.active().and_then(ConnTab::front_query)
+    }
+
+    /// Brings `id` to the front, adding its tab at the end when it has none.
+    /// Returns whether a tab was added.
+    pub fn open(&mut self, id: Uuid) -> bool {
+        match self.position(id) {
+            Some(ix) => {
+                self.active = ix;
+                false
+            }
+            None => {
+                self.tabs.push(ConnTab::new(id));
+                self.active = self.tabs.len() - 1;
+                true
+            }
+        }
+    }
+
+    /// Brings the open connection `id` to the front; false when it has no tab.
+    pub fn activate(&mut self, id: Uuid) -> bool {
+        match self.position(id) {
+            Some(ix) => {
+                self.active = ix;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Removes the tab of `id` with its query tabs, and returns it.
+    pub fn close(&mut self, id: Uuid) -> Option<ConnTab<Q>> {
+        let ix = self.position(id)?;
+        let tab = self.tabs.remove(ix);
+        self.active = front_after_remove(self.active, ix, self.tabs.len());
+        Some(tab)
+    }
+
+    /// Adds a query tab to connection `id` (which must be open) and puts it
+    /// in front of that connection. Returns false when `id` has no tab.
+    pub fn add_query(&mut self, id: Uuid, query: Q) -> bool {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return false };
+        tab.queries.push(query);
+        tab.front = tab.queries.len() - 1;
+        true
+    }
+
+    /// Puts query tab `ix` of the connection in front in front.
+    pub fn select_query(&mut self, ix: usize) -> bool {
+        match self.tabs.get_mut(self.active) {
+            Some(tab) if ix < tab.queries.len() => {
+                tab.front = ix;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Removes a query tab from whichever connection holds it.
+    pub fn remove_query(&mut self, query: &Q) -> Option<Q> {
+        let tab = self.tabs.iter_mut().find(|t| t.queries.contains(query))?;
+        let ix = tab.queries.iter().position(|q| q == query)?;
+        let removed = tab.queries.remove(ix);
+        tab.front = front_after_remove(tab.front, ix, tab.queries.len());
+        Some(removed)
+    }
+
+    /// Drops the tabs of connections `keep` rejects (deleted profiles) and
+    /// returns them.
+    pub fn retain(&mut self, mut keep: impl FnMut(Uuid) -> bool) -> Vec<ConnTab<Q>> {
+        let mut removed = Vec::new();
+        let ids: Vec<Uuid> = self.tabs.iter().map(|t| t.id).collect();
+        for id in ids {
+            if !keep(id)
+                && let Some(tab) = self.close(id)
+            {
+                removed.push(tab);
+            }
+        }
+        removed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(n: usize) -> Vec<Uuid> {
+        (0..n).map(|_| Uuid::new_v4()).collect()
+    }
+
+    fn order(tabs: &ConnTabs<u32>) -> Vec<Uuid> {
+        tabs.tabs().iter().map(|t| t.id).collect()
+    }
+
+    #[test]
+    fn opening_appends_once_and_brings_to_front() {
+        let id = ids(2);
+        let mut tabs = ConnTabs::<u32>::default();
+        assert!(tabs.open(id[0]));
+        assert!(tabs.open(id[1]));
+        assert_eq!(tabs.active_id(), Some(id[1]));
+        // Opening an open connection switches to it; no second tab.
+        assert!(!tabs.open(id[0]));
+        assert_eq!(tabs.active_id(), Some(id[0]));
+        assert_eq!(order(&tabs), vec![id[0], id[1]]);
+        assert!(!tabs.activate(Uuid::new_v4()));
+    }
+
+    #[test]
+    fn each_connection_remembers_its_front_query() {
+        let id = ids(2);
+        let mut tabs = ConnTabs::default();
+        tabs.open(id[0]);
+        tabs.add_query(id[0], 1);
+        tabs.add_query(id[0], 2);
+        tabs.select_query(0);
+        tabs.open(id[1]);
+        tabs.add_query(id[1], 3);
+        assert_eq!(tabs.front_query(), Some(&3));
+        tabs.activate(id[0]);
+        assert_eq!(tabs.front_query(), Some(&1));
+        assert_eq!(tabs.get(id[1]).unwrap().queries, vec![3]);
+        assert!(!tabs.add_query(Uuid::new_v4(), 9));
+        assert!(!tabs.select_query(5));
+    }
+
+    #[test]
+    fn closing_the_front_connection_brings_its_right_neighbour() {
+        let id = ids(3);
+        let mut tabs = ConnTabs::<u32>::default();
+        for i in &id {
+            tabs.open(*i);
+        }
+        tabs.activate(id[1]);
+        tabs.close(id[1]);
+        assert_eq!(tabs.active_id(), Some(id[2]));
+        // The last one closing falls back to its left neighbour.
+        tabs.close(id[2]);
+        assert_eq!(tabs.active_id(), Some(id[0]));
+        tabs.close(id[0]);
+        assert_eq!(tabs.active_id(), None);
+        assert!(tabs.is_empty());
+        assert!(tabs.close(id[0]).is_none());
+    }
+
+    #[test]
+    fn closing_a_connection_behind_keeps_the_front_one() {
+        let id = ids(3);
+        let mut tabs = ConnTabs::<u32>::default();
+        for i in &id {
+            tabs.open(*i);
+        }
+        tabs.close(id[0]);
+        assert_eq!(tabs.active_id(), Some(id[2]));
+        tabs.activate(id[1]);
+        tabs.close(id[2]);
+        assert_eq!(tabs.active_id(), Some(id[1]));
+    }
+
+    #[test]
+    fn closing_a_connection_takes_its_queries() {
+        let id = ids(2);
+        let mut tabs = ConnTabs::default();
+        tabs.open(id[0]);
+        tabs.add_query(id[0], 1);
+        tabs.add_query(id[0], 2);
+        tabs.open(id[1]);
+        tabs.add_query(id[1], 3);
+        let closed = tabs.close(id[0]).unwrap();
+        assert_eq!(closed.queries, vec![1, 2]);
+        assert_eq!(tabs.remove_query(&1), None);
+        assert_eq!(tabs.front_query(), Some(&3));
+    }
+
+    #[test]
+    fn removing_queries_follows_the_same_rule() {
+        let id = ids(1)[0];
+        let mut tabs = ConnTabs::default();
+        tabs.open(id);
+        for q in 1..=4 {
+            tabs.add_query(id, q);
+        }
+        tabs.select_query(1);
+        // Front closes: its right neighbour comes forward.
+        assert_eq!(tabs.remove_query(&2), Some(2));
+        assert_eq!(tabs.front_query(), Some(&3));
+        // A query behind closes: the front one stays.
+        tabs.remove_query(&1);
+        assert_eq!(tabs.front_query(), Some(&3));
+        // The last one in front closes: the left one comes forward.
+        tabs.select_query(1);
+        assert_eq!(tabs.front_query(), Some(&4));
+        tabs.remove_query(&4);
+        assert_eq!(tabs.front_query(), Some(&3));
+        tabs.remove_query(&3);
+        assert_eq!(tabs.front_query(), None);
+        // The connection stays open with no query tabs.
+        assert_eq!(tabs.active_id(), Some(id));
+        assert_eq!(tabs.remove_query(&3), None);
+    }
+
+    #[test]
+    fn queries_of_a_connection_behind_close_without_switching() {
+        let id = ids(2);
+        let mut tabs = ConnTabs::default();
+        tabs.open(id[0]);
+        tabs.add_query(id[0], 1);
+        tabs.add_query(id[0], 2);
+        tabs.open(id[1]);
+        tabs.add_query(id[1], 3);
+        tabs.remove_query(&2);
+        assert_eq!(tabs.active_id(), Some(id[1]));
+        assert_eq!(tabs.get(id[0]).unwrap().front_query(), Some(&1));
+    }
+
+    #[test]
+    fn retain_drops_deleted_connections() {
+        let id = ids(3);
+        let mut tabs = ConnTabs::<u32>::default();
+        for i in &id {
+            tabs.open(*i);
+        }
+        let removed = tabs.retain(|i| i != id[2]);
+        assert_eq!(removed.len(), 1);
+        assert_eq!(order(&tabs), vec![id[0], id[1]]);
+        assert_eq!(tabs.active_id(), Some(id[1]));
+    }
+}

@@ -208,6 +208,14 @@ impl Connections {
         cx.notify();
     }
 
+    /// Leaves no connection active, as when the last connection tab closes.
+    pub fn clear_active(&mut self, cx: &mut Context<Self>) {
+        if self.active.take().is_some() {
+            cx.emit(ConnectionsEvent::ActiveChanged(None));
+            cx.notify();
+        }
+    }
+
     /// Adds or replaces a profile and saves the list.
     pub fn save_profile(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
         match self.profiles.iter_mut().find(|p| p.id == profile.id) {

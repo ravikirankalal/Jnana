@@ -1,12 +1,17 @@
-//! The window shell: title bar, sidebar slot, document tabs and
-//! status bar. Feature behavior stays in the feature crates; this view only
-//! routes commands to them.
+//! The window shell: connection tabs in the title bar, the sidebar slot, each
+//! connection's query tabs with the run commands, and the status bar. Feature
+//! behavior stays in the feature crates; this view only routes commands to
+//! them.
+
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, TitleBar,
-    button::{Button, ButtonVariants as _},
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, TitleBar, WindowExt as _,
+    button::{Button, ButtonVariant, ButtonVariants as _},
     h_flex,
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     resizable::{h_resizable, resizable_panel},
     separator::Separator,
     status_bar::StatusBar,
@@ -15,9 +20,10 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, StatefulInteractiveElement as _, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, rems,
+    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EntityId, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::{ConnStatus, Connections, ConnectionsEvent, StatusIndicator, open_connection_dialog};
 use jnana_db::fmt;
@@ -31,6 +37,8 @@ use uuid::Uuid;
 use jnana_explorer::{Explorer, ExplorerEvent};
 use jnana_query::{OutputKind, QueryTab, QueryTabEvent};
 
+use crate::conn_tabs::ConnTabs;
+
 /// A command the shell can run from a button, a key binding or the palette.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellCommand {
@@ -41,19 +49,33 @@ pub enum ShellCommand {
     Preferences,
     ToggleSidebar,
     ToggleActivity,
+    /// Closes the query tab in front (⌘W).
     CloseTab,
+    /// Closes the connection tab in front, asking first when work would be lost.
+    CloseConnection,
 }
+
+/// Connection tabs never get wider than this; a short name keeps its own width.
+const CONN_TAB_MAX_REMS: f32 = 15.;
+/// Below this width per tab the strip scrolls and offers its overflow menu.
+const CONN_TAB_MIN_REMS: f32 = 8.;
+/// Tabs at least this wide all show their close button.
+const CONN_TAB_ROOMY_REMS: f32 = 11.;
+/// Title-bar width that is not for tabs: the macOS window buttons, the "+"
+/// and some empty bar left to drag the window by.
+const TITLE_BAR_RESERVED_REMS: f32 = 12.;
 
 pub struct Workspace {
     focus_handle: FocusHandle,
     explorer: Entity<Explorer>,
-    tabs: Vec<Entity<QueryTab>>,
-    active_tab: usize,
-    next_tab_number: usize,
+    /// Open connections, each with its own query tabs.
+    conns: ConnTabs<Entity<QueryTab>>,
     show_sidebar: bool,
     cursor: (usize, usize),
+    /// The connection tab last right-clicked, for its context menu.
+    menu_target: Rc<Cell<Option<Uuid>>>,
     _subscriptions: Vec<Subscription>,
-    tab_subscriptions: Vec<Subscription>,
+    query_subscriptions: HashMap<EntityId, Subscription>,
 }
 
 impl Workspace {
@@ -63,22 +85,28 @@ impl Workspace {
         let subscriptions = vec![
             cx.subscribe_in(&explorer, window, |this, _, event: &ExplorerEvent, window, cx| match event {
                 ExplorerEvent::OpenQuery { connection, sql, run } => {
-                    this.open_tab(Some(*connection), sql.clone(), *run, None, window, cx)
+                    this.open_sql_on(*connection, sql.clone(), *run, window, cx)
                 }
             }),
             cx.subscribe_in(&connections, window, |this, _, event: &ConnectionsEvent, window, cx| {
-                // The title-bar selector picks the connection of the tab in front.
-                if let ConnectionsEvent::ActiveChanged(Some(id)) = event
-                    && let Some(tab) = this.active_tab().cloned()
-                    && !tab.read(cx).is_running()
-                {
-                    tab.update(cx, |tab, cx| tab.set_connection(Some(*id), cx));
-                }
-                if let ConnectionsEvent::ProfilesChanged | ConnectionsEvent::ActiveChanged(_) = event
-                    && this.tabs.is_empty()
-                    && Connections::global(cx).read(cx).active().is_some()
-                {
-                    this.new_tab(window, cx);
+                match event {
+                    // Made active elsewhere (the connection dialog's Save and
+                    // connect): bring its tab forward, opening one if needed.
+                    ConnectionsEvent::ActiveChanged(Some(id)) if this.conns.active_id() != Some(*id) => {
+                        this.open_connection(*id, window, cx);
+                    }
+                    ConnectionsEvent::ProfilesChanged => {
+                        let known: HashSet<Uuid> =
+                            Connections::global(cx).read(cx).profiles().iter().map(|p| p.id).collect();
+                        let removed = this.conns.retain(|id| known.contains(&id));
+                        if !removed.is_empty() {
+                            for tab in removed {
+                                this.drop_queries(&tab.queries);
+                            }
+                            this.sync_active(window, cx);
+                        }
+                    }
+                    _ => {}
                 }
                 cx.notify();
             }),
@@ -91,82 +119,164 @@ impl Workspace {
         let mut this = Self {
             focus_handle: cx.focus_handle(),
             explorer,
-            tabs: Vec::new(),
-            active_tab: 0,
-            next_tab_number: 1,
+            conns: ConnTabs::default(),
             show_sidebar: true,
             cursor: (1, 1),
+            menu_target: Rc::default(),
             _subscriptions: subscriptions,
-            tab_subscriptions: Vec::new(),
+            query_subscriptions: HashMap::new(),
         };
-        if Connections::global(cx).read(cx).active().is_some() {
-            this.new_tab(window, cx);
+        // The connection opened at startup (the first saved one) gets a tab.
+        if let Some(id) = Connections::global(cx).read(cx).active() {
+            this.open_connection(id, window, cx);
         }
         this
     }
 
     fn active_tab(&self) -> Option<&Entity<QueryTab>> {
-        self.tabs.get(self.active_tab)
+        self.conns.front_query()
     }
+
+    // ----------------------------------------------------------------------
+    // Connection tabs
+    // ----------------------------------------------------------------------
+
+    /// Brings the connection's tab forward, opening it (with one empty query
+    /// tab) and connecting when it is not open yet.
+    pub fn open_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if Connections::global(cx).read(cx).profile(id).is_none() {
+            return;
+        }
+        if self.conns.open(id) {
+            self.add_query_tab(id, String::new(), false, window, cx);
+        }
+        Connections::global(cx).update(cx, |c, cx| c.set_active(id, cx));
+        self.focus_front(window, cx);
+        cx.notify();
+    }
+
+    fn select_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if self.conns.activate(id) {
+            Connections::global(cx).update(cx, |c, cx| c.set_active(id, cx));
+            self.focus_front(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Closes a connection tab, first asking when one of its query tabs is
+    /// running or its session has a transaction open.
+    pub fn request_close_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.conns.get(id) else { return };
+        let running: Vec<SharedString> =
+            tab.queries.iter().filter(|q| q.read(cx).is_running()).map(|q| q.read(cx).title()).collect();
+        let connections = Connections::global(cx).read(cx);
+        let in_transaction =
+            !connections.is_lost(id) && connections.connection(id).is_some_and(|c| c.in_transaction());
+        let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
+        let Some(description) = close_warning(&running, in_transaction) else {
+            self.close_connection(id, window, cx);
+            return;
+        };
+        let this = cx.entity().downgrade();
+        let title: SharedString = format!("Close “{name}”?").into();
+        let description: SharedString = description.into();
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let this = this.clone();
+            dialog
+                .confirm()
+                .title(title.clone())
+                .description(description.clone())
+                .ok_text("Close connection")
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text("Cancel")
+                .on_ok(move |_, window, cx| {
+                    _ = this.update(cx, |this, cx| this.close_connection(id, window, cx));
+                    true
+                })
+        });
+    }
+
+    /// Closes the connection's tab and query tabs and ends its session.
+    fn close_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.conns.close(id) else { return };
+        self.drop_queries(&tab.queries);
+        Connections::global(cx).update(cx, |c, cx| c.disconnect(id, cx));
+        self.sync_active(window, cx);
+        cx.notify();
+    }
+
+    /// Points the global active connection at the tab in front (or at none).
+    fn sync_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = self.conns.active_id();
+        Connections::global(cx).update(cx, |c, cx| match next {
+            Some(id) => c.set_active(id, cx),
+            None => c.clear_active(cx),
+        });
+        self.focus_front(window, cx);
+    }
+
+    // ----------------------------------------------------------------------
+    // Query tabs
+    // ----------------------------------------------------------------------
 
     pub fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_tab(None, String::new(), false, None, window, cx);
+        if let Some(id) = self.conns.active_id() {
+            self.add_query_tab(id, String::new(), false, window, cx);
+        }
     }
 
-    fn open_tab(
-        &mut self,
-        connection: Option<Uuid>,
-        sql: String,
-        run: bool,
-        _title: Option<SharedString>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let connection = connection.or_else(|| Connections::global(cx).read(cx).active());
-        let tab = cx.new(|cx| QueryTab::new(connection, sql, run, window, cx));
-        self.next_tab_number += 1;
-        self.tab_subscriptions.push(cx.subscribe(&tab, |this, tab, event: &QueryTabEvent, cx| {
+    /// Adds a query tab to the open connection `connection` and puts it in front.
+    fn add_query_tab(&mut self, connection: Uuid, sql: String, run: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = cx.new(|cx| QueryTab::new(Some(connection), sql, run, window, cx));
+        if !self.conns.add_query(connection, tab.clone()) {
+            return;
+        }
+        let subscription = cx.subscribe(&tab, |this, tab, event: &QueryTabEvent, cx| {
             if let QueryTabEvent::CursorMoved { line, col } = event
                 && this.active_tab() == Some(&tab)
             {
                 this.cursor = (*line, *col);
             }
             cx.notify();
-        }));
-        self.tabs.push(tab.clone());
-        self.active_tab = self.tabs.len() - 1;
-        self.cursor = (1, 1);
-        tab.focus_handle(cx).focus(window, cx);
+        });
+        self.query_subscriptions.insert(tab.entity_id(), subscription);
+        self.focus_front(window, cx);
         cx.notify();
     }
 
-    fn close_tab_at(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if ix >= self.tabs.len() {
-            return;
+    fn drop_queries(&mut self, queries: &[Entity<QueryTab>]) {
+        for q in queries {
+            self.query_subscriptions.remove(&q.entity_id());
         }
-        self.tabs.remove(ix);
-        drop(self.tab_subscriptions.remove(ix));
-        if self.active_tab >= self.tabs.len() {
-            self.active_tab = self.tabs.len().saturating_sub(1);
-        } else if self.active_tab > ix {
-            self.active_tab -= 1;
-        }
-        match self.active_tab() {
-            Some(tab) => tab.focus_handle(cx).focus(window, cx),
-            None => self.focus_handle.focus(window, cx),
-        }
-        cx.notify();
     }
 
-    fn select_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.get(ix).cloned() {
-            self.active_tab = ix;
-            // Keep the title bar and status bar on the tab's own connection.
-            if let Some(id) = tab.read(cx).connection(cx) {
-                Connections::global(cx).update(cx, |c, cx| c.set_active(id, cx));
-            }
-            tab.focus_handle(cx).focus(window, cx);
+    fn close_query_tab(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(removed) = self.conns.remove_query(tab) {
+            self.drop_queries(&[removed]);
+            self.focus_front(window, cx);
             cx.notify();
+        }
+    }
+
+    fn select_query_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.conns.select_query(ix) {
+            self.focus_front(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Focuses the query tab in front and shows its cursor in the status bar.
+    fn focus_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active_tab().cloned() {
+            Some(tab) => {
+                let p = tab.read(cx).editor().read(cx).cursor_position();
+                self.cursor = (p.line as usize + 1, p.character as usize + 1);
+                tab.focus_handle(cx).focus(window, cx);
+            }
+            None => {
+                self.cursor = (1, 1);
+                self.focus_handle.focus(window, cx);
+            }
         }
     }
 
@@ -184,7 +294,16 @@ impl Workspace {
                 }
             }
             ShellCommand::NewTab => self.new_tab(window, cx),
-            ShellCommand::CloseTab => self.close_tab_at(self.active_tab, window, cx),
+            ShellCommand::CloseTab => {
+                if let Some(tab) = self.active_tab().cloned() {
+                    self.close_query_tab(&tab, window, cx);
+                }
+            }
+            ShellCommand::CloseConnection => {
+                if let Some(id) = self.conns.active_id() {
+                    self.request_close_connection(id, window, cx);
+                }
+            }
             ShellCommand::NewConnection => open_connection_dialog(None, window, cx),
             ShellCommand::Preferences => crate::preferences::open_preferences(window, cx),
             ShellCommand::ToggleSidebar => {
@@ -213,17 +332,33 @@ impl Workspace {
     }
 
     pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        crate::palette::open_palette(cx.entity().downgrade(), window, cx);
+        crate::palette::open_palette(cx.entity().downgrade(), self.open_connections(), window, cx);
     }
 
-    /// Opens `sql` in a new tab on `connection`, without running it.
+    /// Opens `sql` in a new query tab on `connection`, opening the connection's
+    /// tab when it has none, and runs it when `run`. A connection that no
+    /// longer exists falls back to the one in front.
+    pub fn open_sql_on(&mut self, connection: Uuid, sql: String, run: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let connection = if Connections::global(cx).read(cx).profile(connection).is_some() {
+            connection
+        } else if let Some(id) = self.conns.active_id() {
+            id
+        } else {
+            return;
+        };
+        self.conns.open(connection);
+        Connections::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
+        self.add_query_tab(connection, sql, run, window, cx);
+    }
+
+    /// Opens `sql` in a new query tab on `connection`, without running it.
     pub fn open_sql_tab(&mut self, connection: Uuid, sql: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_tab(Some(connection), sql, false, None, window, cx);
+        self.open_sql_on(connection, sql, false, window, cx);
     }
 
-    /// Opens a new tab with `sql` on the active connection and runs it.
-    pub fn open_query(&mut self, sql: String, run: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_tab(None, sql, run, None, window, cx);
+    /// The open connections, in tab order.
+    pub fn open_connections(&self) -> Vec<Uuid> {
+        self.conns.tabs().iter().map(|t| t.id).collect()
     }
 
     fn listener_for(
@@ -234,73 +369,6 @@ impl Workspace {
         cx.listener(move |this, _: &ClickEvent, window, cx| this.run_command(command, window, cx))
     }
 
-    // ----------------------------------------------------------------------
-    // Rendering
-    // ----------------------------------------------------------------------
-
-    fn render_title_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let running = self.active_tab().is_some_and(|t| t.read(cx).is_running());
-        let connections = Connections::global(cx).read(cx);
-        let can_run = !running && self.active_tab().is_some() && connections.active_connection().is_some();
-
-        h_flex()
-            .flex_1()
-            .gap_3()
-            .pr_3()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(Icon::new(AppIcon::Brand).text_color(theme.primary))
-                    .child(div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child("Jnana")),
-            )
-            .child(self.render_connection_selector(cx))
-            .child(div().flex_1())
-            .child(
-                Button::new("search")
-                    .outline()
-                    .small()
-                    .icon(AppIcon::Search)
-                    .label("Search tables and commands")
-                    .child(Shortcut::new(Box::new(OpenPalette), None))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
-            )
-            .child(div().flex_1())
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("run")
-                            .primary()
-                            .small()
-                            .icon(AppIcon::Run)
-                            .label("Run")
-                            .child(Shortcut::new(Box::new(RunStatement), Some(jnana_ui::actions::QUERY_CONTEXT)))
-                            .disabled(!can_run)
-                            .on_click(self.listener_for(ShellCommand::RunStatement, cx)),
-                    )
-                    .child(self.render_explain_button(can_run, cx))
-                    .child(
-                        Button::new("cancel-run")
-                            .small()
-                            .icon(AppIcon::Stop)
-                            .label("Cancel")
-                            .disabled(!running)
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_run(cx))),
-                    )
-                    .child(
-                        Button::new("preferences")
-                            .ghost()
-                            .small()
-                            .icon(AppIcon::Preferences)
-                            .accessibility_label("Preferences")
-                            .tooltip_with_action("Preferences…", &OpenPreferences, None)
-                            .on_click(self.listener_for(ShellCommand::Preferences, cx)),
-                    ),
-            )
-        .into_any_element()
-    }
-
     /// Sends a query command to the tab in front, as if pressed there.
     pub(crate) fn dispatch_to_tab(&self, action: &dyn gpui_kit::Action, window: &mut Window, cx: &mut App) {
         if let Some(tab) = self.active_tab() {
@@ -308,6 +376,154 @@ impl Workspace {
             focus.focus(window, cx);
             focus.dispatch_action(action, window, cx);
         }
+    }
+
+    // ----------------------------------------------------------------------
+    // Rendering
+    // ----------------------------------------------------------------------
+
+    /// The title bar holds only the connection tabs and their "+"; the rest
+    /// of the bar stays empty so it drags the window.
+    fn render_title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .pr_2()
+            .child(self.render_connection_tabs(window, cx))
+            .into_any_element()
+    }
+
+    fn render_connection_tabs(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let rem = window.rem_size();
+        let count = self.conns.tabs().len().max(1) as f32;
+        let room = window.viewport_size().width - rem * TITLE_BAR_RESERVED_REMS;
+        let (width, overflow) = tab_width(room / count, rem * CONN_TAB_MIN_REMS, rem * CONN_TAB_MAX_REMS);
+        // Narrow tabs keep their room for the name: only the tab in front
+        // shows its close button (every tab's context menu has Close).
+        let compact = width < rem * CONN_TAB_ROOMY_REMS;
+        let active = self.conns.active_id();
+
+        let connections = Connections::global(cx).read(cx);
+        struct TabInfo {
+            id: Uuid,
+            name: SharedString,
+            engine: jnana_db::Engine,
+            status: ConnStatus,
+            lost: bool,
+            tip: SharedString,
+        }
+        let infos: Vec<TabInfo> = self
+            .conns
+            .tabs()
+            .iter()
+            .filter_map(|t| {
+                let profile = connections.profile(t.id)?;
+                let status = connections.status(t.id);
+                let lost = connections.is_lost(t.id) && status != ConnStatus::Connecting;
+                let state = state_label(&status, lost);
+                let tip = if state.is_empty() {
+                    format!("{} — {} · {}", profile.display_name(), profile.engine.label(), profile.target())
+                } else {
+                    format!("{} — {} · {} · {state}", profile.display_name(), profile.engine.label(), profile.target())
+                };
+                Some(TabInfo {
+                    id: t.id,
+                    name: profile.display_name().into(),
+                    engine: profile.engine,
+                    status,
+                    lost,
+                    tip: tip.into(),
+                })
+            })
+            .collect();
+
+        let tabs: Vec<Tab> = infos
+            .into_iter()
+            .map(|info| {
+                let id = info.id;
+                let state = state_label(&info.status, info.lost);
+                let target = self.menu_target.clone();
+                let tip = info.tip.clone();
+                let closable = !compact || active == Some(id);
+                Tab::new()
+                    .label(info.name.clone())
+                    .aria_label(format!("{}, {}{}", info.name, info.engine.label(), if state.is_empty() { String::new() } else { format!(", {state}") }))
+                    // The indicator's shape tells failed and lost apart from
+                    // connected; the words are in the tooltip, the accessible
+                    // name, and the sidebar and status bar of the tab in front.
+                    .prefix(div().pl_2().child(StatusIndicator::new(info.status.clone()).lost(info.lost)))
+                    .suffix(
+                        h_flex()
+                            .gap_1()
+                            .pr_1()
+                            .child(EngineBadge::new(info.engine).short())
+                            .when(closable, |this| {
+                                this.child(
+                                    Button::new(ElementId::Name(format!("close-connection-{id}").into()))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(AppIcon::Close)
+                                        .accessibility_label(format!("Close connection {}", info.name))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.request_close_connection(id, window, cx)
+                                        })),
+                                )
+                            }),
+                    )
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    // Remember which tab the context menu is for; the strip's
+                    // menu reads it when it opens.
+                    .on_mouse_down(MouseButton::Right, move |_, _, _| target.set(Some(id)))
+            })
+            .collect();
+
+        let workspace = cx.entity().downgrade();
+        let menu_workspace = workspace.clone();
+        let menu_target = self.menu_target.clone();
+        let clear_target = self.menu_target.clone();
+        let add = Button::new("open-connection")
+            .ghost()
+            .small()
+            .icon(AppIcon::Add)
+            .accessibility_label("Open connection")
+            .tooltip("Open connection")
+            .dropdown_menu(move |menu, _, cx| connection_menu(menu, &workspace, cx));
+
+        // Segmented: the tab in front is lifted out of a recessed track,
+        // which reads in both themes (the title bar and the page background
+        // are nearly the same colour in dark).
+        let bar = TabBar::new("connection-tabs")
+            .segmented()
+            .flex_initial()
+            .min_w_0()
+            .max_width(width)
+            .menu(overflow)
+            .when(!self.conns.is_empty(), |bar| bar.selected_index(self.conns.active_index()))
+            .on_click(cx.listener(|this, ix: &usize, window, cx| {
+                if let Some(id) = this.conns.tabs().get(*ix).map(|t| t.id) {
+                    this.select_connection(id, window, cx);
+                }
+            }))
+            .children(tabs)
+            .suffix(h_flex().px_1().child(add));
+
+        div()
+            .id("connection-strip")
+            .flex()
+            .flex_initial()
+            .min_w_0()
+            .h_full()
+            .items_center()
+            // A right-click outside any tab (on the "+") opens no menu.
+            .capture_any_mouse_down(move |event, _, _| {
+                if event.button == MouseButton::Right {
+                    clear_target.set(None);
+                }
+            })
+            .child(bar)
+            .context_menu(move |menu, _, cx| connection_tab_menu(menu, menu_target.get(), &menu_workspace, cx))
+            .into_any_element()
     }
 
     fn render_explain_button(&self, enabled: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -337,93 +553,81 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_connection_selector(&self, cx: &mut Context<Self>) -> AnyElement {
-        let connections = Connections::global(cx).read(cx);
-        let Some(active) = connections.active().and_then(|id| connections.profile(id)).cloned() else {
-            return Button::new("connection-select")
-                .ghost()
-                .small()
-                .label("No connection")
-                .on_click(self.listener_for(ShellCommand::NewConnection, cx))
-                .into_any_element();
-        };
-        let status = connections.status(active.id);
-        let lost = connections.is_lost(active.id);
-        let label = if lost { "connection lost" } else { status.label() };
-        Button::new("connection-select")
-            .ghost()
-            .small()
-            .dropdown_caret(true)
-            .accessibility_label(format!("Active connection: {}, {}", active.display_name(), active.engine.label()))
+    /// Run, Explain, Cancel and Preferences, at the end of the query-tab row.
+    fn render_query_commands(&self, cx: &mut Context<Self>) -> AnyElement {
+        let running = self.active_tab().is_some_and(|t| t.read(cx).is_running());
+        let can_run = !running
+            && self.active_tab().is_some()
+            && Connections::global(cx).read(cx).active_connection().is_some();
+        h_flex()
+            .flex_none()
+            .gap_1()
+            .px_2()
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(StatusIndicator::new(status.clone()).lost(lost))
-                    .child(div().font_weight(gpui_kit::FontWeight::MEDIUM).child(active.display_name()))
-                    .child(EngineBadge::new(active.engine))
-                    .when(!label.is_empty() && (lost || status != ConnStatus::Connected), |this| {
-                        let color = if lost { cx.theme().danger } else { cx.theme().muted_foreground };
-                        this.child(div().text_xs().text_color(color).child(label))
-                    }),
+                Button::new("run")
+                    .primary()
+                    .small()
+                    .icon(AppIcon::Run)
+                    .label("Run")
+                    .child(Shortcut::new(Box::new(RunStatement), Some(jnana_ui::actions::QUERY_CONTEXT)))
+                    .disabled(!can_run)
+                    .on_click(self.listener_for(ShellCommand::RunStatement, cx)),
             )
-            .dropdown_menu(move |mut menu, _, cx| {
-                let connections = Connections::global(cx).read(cx);
-                let active = connections.active();
-                for profile in connections.profiles() {
-                    let id = profile.id;
-                    let state = if connections.is_lost(id) { "connection lost" } else { connections.status(id).label() };
-                    let label = if state.is_empty() {
-                        format!("{} — {}", profile.display_name(), profile.engine.label())
-                    } else {
-                        format!("{} — {} · {}", profile.display_name(), profile.engine.label(), state)
-                    };
-                    menu = menu.item(PopupMenuItem::new(label).checked(active == Some(id)).on_click(
-                        move |_, _, cx| {
-                            Connections::global(cx).update(cx, |c, cx| c.set_active(id, cx));
-                        },
-                    ));
-                }
-                menu.separator()
-                    .item(PopupMenuItem::new("New connection…").on_click(|_, window, cx| {
-                        open_connection_dialog(None, window, cx)
-                    }))
-                    .when_some(active, |menu, id| {
-                        let conns = Connections::global(cx).read(cx);
-                        let can_reconnect = conns.is_lost(id) || matches!(conns.status(id), ConnStatus::Failed(_));
-                        menu.when(can_reconnect, |menu| {
-                            menu.item(PopupMenuItem::new("Reconnect").on_click(move |_, _, cx| {
-                                Connections::global(cx).update(cx, |c, cx| c.reconnect(id, cx));
-                            }))
-                        })
-                        .item(PopupMenuItem::new("Edit connection…").on_click(move |_, window, cx| {
-                            open_connection_dialog(Some(id), window, cx)
-                        }))
-                    })
-            })
+            .child(self.render_explain_button(can_run, cx))
+            .child(
+                Button::new("cancel-run")
+                    .ghost()
+                    .small()
+                    .icon(AppIcon::Stop)
+                    .label("Cancel")
+                    .disabled(!running)
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_run(cx))),
+            )
+            .child(
+                Button::new("preferences")
+                    .ghost()
+                    .small()
+                    .icon(AppIcon::Preferences)
+                    .accessibility_label("Preferences")
+                    .tooltip_with_action("Preferences…", &OpenPreferences, None)
+                    .on_click(self.listener_for(ShellCommand::Preferences, cx)),
+            )
             .into_any_element()
     }
 
-    fn render_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
-        let tabs = self.tabs.iter().enumerate().map(|(ix, tab)| {
-            let title = tab.read(cx).title();
-            let running = tab.read(cx).is_running();
-            Tab::new()
-                .label(title)
-                .when(running, |t| t.prefix(div().pl_2().child(gpui_kit::component::spinner::Spinner::new().xsmall())))
-                .suffix(
-                    Button::new(("close-tab", tab.entity_id().as_u64()))
-                        .ghost()
-                        .xsmall()
-                        .icon(AppIcon::Close)
-                        .accessibility_label("Close tab")
-                        .on_click(cx.listener(move |this, _, window, cx| this.close_tab_at(ix, window, cx))),
-                )
-        });
-        TabBar::new("documents")
-            .selected_index(self.active_tab)
-            .on_click(cx.listener(|this, ix: &usize, window, cx| this.select_tab(*ix, window, cx)))
+    /// The query tabs of the connection in front, its "+", then the commands.
+    fn render_query_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let commands = self.render_query_commands(cx);
+        let Some(conn) = self.conns.active() else {
+            // No connection: nothing to run, but Preferences stays at hand.
+            return TabBar::new("documents").suffix(commands).into_any_element();
+        };
+        let tabs: Vec<Tab> = conn
+            .queries
+            .iter()
+            .map(|tab| {
+                let title = tab.read(cx).title();
+                let running = tab.read(cx).is_running();
+                let close = tab.clone();
+                Tab::new()
+                    .label(title)
+                    .when(running, |t| t.prefix(div().pl_2().child(gpui_kit::component::spinner::Spinner::new().xsmall())))
+                    .suffix(
+                        Button::new(("close-tab", tab.entity_id().as_u64()))
+                            .ghost()
+                            .xsmall()
+                            .icon(AppIcon::Close)
+                            .accessibility_label("Close tab")
+                            .on_click(cx.listener(move |this, _, window, cx| this.close_query_tab(&close, window, cx))),
+                    )
+            })
+            .collect();
+        TabBar::new(ElementId::Name(format!("documents-{}", conn.id).into()))
+            .when(!conn.queries.is_empty(), |bar| bar.selected_index(conn.front))
+            .on_click(cx.listener(|this, ix: &usize, window, cx| this.select_query_tab(*ix, window, cx)))
             .children(tabs)
-            .suffix(
+            // Right after the last tab, where a new one appears.
+            .last_empty_space(
                 h_flex().px_1().child(
                     Button::new("new-tab")
                         .ghost()
@@ -434,7 +638,8 @@ impl Workspace {
                         .on_click(self.listener_for(ShellCommand::NewTab, cx)),
                 ),
             )
-        .into_any_element()
+            .suffix(commands)
+            .into_any_element()
     }
 
     fn render_documents(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -442,9 +647,10 @@ impl Workspace {
         if !has_profiles {
             return self.render_first_run(cx).into_any_element();
         }
-        let content: AnyElement = match self.active_tab() {
-            Some(tab) => div().size_full().child(tab.clone()).into_any_element(),
-            None => v_flex()
+        let body: AnyElement = match (self.conns.active(), self.active_tab()) {
+            (None, _) => self.render_no_connection(cx),
+            (Some(_), Some(tab)) => div().size_full().child(tab.clone()).into_any_element(),
+            (Some(_), None) => v_flex()
                 .size_full()
                 .items_center()
                 .justify_center()
@@ -458,12 +664,53 @@ impl Workspace {
                 )
                 .into_any_element(),
         };
-        let body = content;
         v_flex()
             .size_full()
             .min_w_0()
-            .child(self.render_tabs(cx))
+            .child(self.render_query_tabs(cx))
             .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    /// Saved connections exist but none is open.
+    fn render_no_connection(&self, cx: &mut Context<Self>) -> AnyElement {
+        let workspace = cx.entity().downgrade();
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_4()
+            .child(
+                v_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(div().text_lg().font_weight(gpui_kit::FontWeight::SEMIBOLD).child("No connection open"))
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Open a saved connection, or find one with")
+                            .child(Shortcut::new(Box::new(OpenPalette), None)),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("empty-open-connection")
+                            .primary()
+                            .label("Open connection")
+                            .dropdown_caret(true)
+                            .dropdown_menu(move |menu, _, cx| connection_menu(menu, &workspace, cx)),
+                    )
+                    .child(
+                        Button::new("empty-new-connection")
+                            .outline()
+                            .label("New connection…")
+                            .on_click(self.listener_for(ShellCommand::NewConnection, cx)),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -474,7 +721,7 @@ impl Workspace {
             .items_center()
             .justify_center()
             .gap_4()
-            // The one place the mark appears large: the app introducing itself.
+            // The one place the mark appears: the app introducing itself.
             .child(Icon::new(AppIcon::Brand).size_8().text_color(cx.theme().primary))
             .child(
                 v_flex()
@@ -532,7 +779,7 @@ impl Workspace {
                             .gap_1()
                             .text_color(cx.theme().danger)
                             .child(Icon::new(AppIcon::Error).xsmall())
-                            .child("Connection lost: reconnect from the connection menu"),
+                            .child("Connection lost: reconnect from the sidebar or the connection tab’s menu"),
                     )
                 } else if conn.in_transaction() {
                     bar.left(
@@ -578,6 +825,84 @@ impl Workspace {
     }
 }
 
+/// A connection's state as words ("connection lost", "failed", …).
+fn state_label(status: &ConnStatus, lost: bool) -> &'static str {
+    if lost { "connection lost" } else { status.label() }
+}
+
+/// The width each connection tab may take, and whether the strip overflows:
+/// tabs share the room up to `max`, and below `min` they stop shrinking and
+/// the strip scrolls instead.
+fn tab_width(share: Pixels, min: Pixels, max: Pixels) -> (Pixels, bool) {
+    if share < min { (min, true) } else { (share.min(max), false) }
+}
+
+/// Why closing a connection needs a yes, or `None` when nothing would be lost.
+fn close_warning(running: &[SharedString], in_transaction: bool) -> Option<String> {
+    let running = match running {
+        [] => None,
+        [title] => Some(format!("“{title}” is still running. Closing the connection ends its session.")),
+        many => Some(format!("{} query tabs are still running. Closing the connection ends their session.", many.len())),
+    };
+    let transaction = in_transaction
+        .then_some("A transaction is open. Commit or roll it back first, or close the connection without either.");
+    match (running, transaction) {
+        (None, None) => None,
+        (Some(r), None) => Some(r),
+        (None, Some(t)) => Some(t.to_string()),
+        (Some(r), Some(t)) => Some(format!("{r} {t}")),
+    }
+}
+
+/// The "+" menu: saved connections that are not open, then New connection….
+fn connection_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, cx: &App) -> PopupMenu {
+    let Some(ws) = workspace.upgrade() else { return menu };
+    let open: HashSet<Uuid> = ws.read(cx).open_connections().into_iter().collect();
+    let connections = Connections::global(cx).read(cx);
+    let mut menu = menu;
+    let mut listed = false;
+    for profile in connections.profiles().iter().filter(|p| !open.contains(&p.id)) {
+        let id = profile.id;
+        let state = state_label(&connections.status(id), connections.is_lost(id));
+        let label = if state.is_empty() {
+            format!("{} — {}", profile.display_name(), profile.engine.label())
+        } else {
+            format!("{} — {} · {}", profile.display_name(), profile.engine.label(), state)
+        };
+        let ws = workspace.clone();
+        menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            _ = ws.update(cx, |ws, cx| ws.open_connection(id, window, cx));
+        }));
+        listed = true;
+    }
+    if listed {
+        menu = menu.separator();
+    }
+    menu.item(
+        PopupMenuItem::new("New connection…")
+            .action(Box::new(NewConnection))
+            .on_click(|_, window, cx| open_connection_dialog(None, window, cx)),
+    )
+}
+
+/// The context menu of a connection tab.
+fn connection_tab_menu(menu: PopupMenu, id: Option<Uuid>, workspace: &WeakEntity<Workspace>, cx: &App) -> PopupMenu {
+    let Some(id) = id else { return menu };
+    let connections = Connections::global(cx).read(cx);
+    let can_reconnect = connections.is_lost(id) || matches!(connections.status(id), ConnStatus::Failed(_));
+    let ws = workspace.clone();
+    menu.when(can_reconnect, |menu| {
+        menu.item(PopupMenuItem::new("Reconnect").on_click(move |_, _, cx| {
+            Connections::global(cx).update(cx, |c, cx| c.reconnect(id, cx));
+        }))
+    })
+    .item(PopupMenuItem::new("Edit connection…").on_click(move |_, window, cx| open_connection_dialog(Some(id), window, cx)))
+    .separator()
+    .item(PopupMenuItem::new("Close connection").on_click(move |_, window, cx| {
+        _ = ws.update(cx, |ws, cx| ws.request_close_connection(id, window, cx));
+    }))
+}
+
 fn session_label(engine: jnana_db::Engine, session_id: &str) -> SharedString {
     match engine {
         jnana_db::Engine::Oracle => format!("SID {session_id}").into(),
@@ -611,7 +936,7 @@ impl Render for Workspace {
         let sidebar_min = rems(12.5).to_pixels(window.rem_size());
         let sidebar_max = rems(26.25).to_pixels(window.rem_size());
 
-        let title_bar = self.render_title_bar(cx);
+        let title_bar = self.render_title_bar(window, cx);
         let documents = self.render_documents(window, cx);
         let status_bar = self.render_status_bar(cx);
 
@@ -674,5 +999,32 @@ impl Render for Workspace {
                 ),
             )
             .child(status_bar)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::px;
+
+    #[test]
+    fn tabs_share_the_bar_between_their_limits() {
+        let (min, max) = (px(128.), px(240.));
+        assert_eq!(tab_width(px(400.), min, max), (max, false));
+        assert_eq!(tab_width(px(170.), min, max), (px(170.), false));
+        assert_eq!(tab_width(px(100.), min, max), (min, true));
+    }
+
+    #[test]
+    fn closing_asks_only_when_work_would_be_lost() {
+        assert_eq!(close_warning(&[], false), None);
+        let one = close_warning(&["orders".into()], false).unwrap();
+        assert!(one.starts_with("“orders” is still running"), "{one}");
+        let many = close_warning(&["a".into(), "b".into()], false).unwrap();
+        assert!(many.starts_with("2 query tabs are still running"), "{many}");
+        let txn = close_warning(&[], true).unwrap();
+        assert!(txn.starts_with("A transaction is open"), "{txn}");
+        let both = close_warning(&["a".into()], true).unwrap();
+        assert!(both.contains("still running") && both.contains("transaction"), "{both}");
     }
 }

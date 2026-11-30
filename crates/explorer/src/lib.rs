@@ -1,5 +1,6 @@
-//! The sidebar: saved connections with their status, and the schema tree of
-//! the active connection (schemas → tables and views → columns).
+//! The sidebar: the schema tree of the active connection (schemas → tables
+//! and views → columns). Connections are tabs in the window's title bar; with
+//! none open the sidebar says where to open one.
 //!
 //! Tables and views open as a preview query (double-click, Enter, or the
 //! context menu). The tree is virtualised by `Tree`; only expanded branches
@@ -12,11 +13,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, h_flex, v_flex,
-    button::{Button, ButtonVariants as _},
+    ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex,
+    button::Button,
     input::{Input, InputEvent, InputState},
     list::ListItem,
-    menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
+    menu::{PopupMenu, PopupMenuItem},
     spinner::Spinner,
     tooltip::Tooltip,
     tree::{Tree, TreeEntry, TreeEvent, TreeItem, TreeState},
@@ -27,9 +28,9 @@ use gpui_kit::{
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     WeakEntity, Window, actions, div, prelude::FluentBuilder as _, relative, rems,
 };
-use jnana_connections::{ConnStatus, Connections, ConnectionsEvent, StatusIndicator};
+use jnana_connections::{ConnStatus, Connections, ConnectionsEvent};
 use jnana_db::{ColumnInfo, DbObject, ObjectKind, fmt, sql::quote_ident};
-use jnana_ui::{AppIcon, EngineBadge, actions::key_binding, on_tokio};
+use jnana_ui::{AppIcon, Shortcut, actions::{OpenPalette, key_binding}, on_tokio};
 use uuid::Uuid;
 
 use model::{Query, SchemaGroup};
@@ -570,165 +571,84 @@ impl Explorer {
     // Rendering
     // ---------------------------------------------------------------------
 
-    fn render_connections(&self, cx: &App) -> AnyElement {
-        let connections = self.connections.read(cx);
-        let active = connections.active();
-        let (radius, list_active, list_hover, muted, danger) = {
-            let t = cx.theme();
-            (t.radius, t.list_active, t.list_hover, t.muted_foreground, t.danger)
-        };
-        let rows: Vec<AnyElement> = connections
-            .profiles()
-            .iter()
-            .map(|profile| {
-                let id = profile.id;
-                let status = connections.status(id);
-                // A dropped session still reads as Connected until reconnected.
-                let lost = connections.is_lost(id) && status != ConnStatus::Connecting;
-                let is_active = active == Some(id);
-                let conns = self.connections.clone();
-                let failed = match &status {
-                    ConnStatus::Failed(e) => Some(SharedString::from(e.clone())),
-                    _ => None,
-                };
-                let menu_conns = self.connections.clone();
-                let menu_status = status.clone();
-                let menu_lost = lost;
-                v_flex()
-                    .id(ElementId::Name(format!("connection-{id}").into()))
-                    .px_2()
-                    .py(rems(0.3125))
-                    .gap_0p5()
-                    .rounded(radius)
-                    .when(is_active, |this| this.bg(list_active))
-                    .when(!is_active, |this| this.hover(|s| s.bg(list_hover)))
-                    .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.set_active(id, cx)))
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(StatusIndicator::new(status.clone()).lost(lost))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_sm()
-                                    .when(is_active, |this| this.font_semibold())
-                                    .child(profile.display_name()),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_xs()
-                                    .text_color(if lost { danger } else { muted })
-                                    .child(if lost { "connection lost" } else { status.label() }),
-                            )
-                            .child(EngineBadge::new(profile.engine).short()),
-                    )
-                    .when_some(failed, |this, error| {
-                        let retry_conns = self.connections.clone();
-                        let tip = error.clone();
-                        this.child(
-                            h_flex()
-                                .gap_2()
-                                .pl(rems(1.5))
-                                .child(
-                                    div()
-                                        .id(ElementId::Name(format!("connection-error-{id}").into()))
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(danger)
-                                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                                        .child(error),
-                                )
-                                .child(
-                                    Button::new(ElementId::Name(format!("connection-retry-{id}").into()))
-                                        .ghost()
-                                        .xsmall()
-                                        .label("Retry")
-                                        .on_click(move |_, _, cx| {
-                                            cx.stop_propagation();
-                                            retry_conns.update(cx, |c, cx| c.connect(id, cx));
-                                        }),
-                                ),
-                        )
-                    })
-                    .when(lost, |this| {
-                        let reconnect_conns = self.connections.clone();
-                        this.child(
-                            h_flex()
-                                .gap_2()
-                                .pl(rems(1.5))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child("Session ended by the server"),
-                                )
-                                .child(
-                                    Button::new(ElementId::Name(format!("connection-reconnect-{id}").into()))
-                                        .ghost()
-                                        .xsmall()
-                                        .label("Reconnect")
-                                        .on_click(move |_, _, cx| {
-                                            cx.stop_propagation();
-                                            reconnect_conns.update(cx, |c, cx| c.reconnect(id, cx));
-                                        }),
-                                ),
-                        )
-                    })
-                    .context_menu(move |menu, _, _| {
-                        let edit = PopupMenuItem::new("Edit…")
-                            .on_click(move |_, window, cx| jnana_connections::open_connection_dialog(Some(id), window, cx));
-                        let conns = menu_conns.clone();
-                        let session = match &menu_status {
-                            ConnStatus::Connected | ConnStatus::Connecting => PopupMenuItem::new("Disconnect")
-                                .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.disconnect(id, cx))),
-                            ConnStatus::Failed(_) => PopupMenuItem::new("Retry")
-                                .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.connect(id, cx))),
-                            ConnStatus::Idle => PopupMenuItem::new("Connect")
-                                .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.set_active(id, cx))),
-                        };
-                        let menu = menu.item(edit);
-                        let menu = if menu_lost {
-                            let conns = menu_conns.clone();
-                            menu.item(
-                                PopupMenuItem::new("Reconnect")
-                                    .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.reconnect(id, cx))),
-                            )
-                        } else {
-                            menu
-                        };
-                        menu.item(session)
-                    })
-                    .into_any_element()
-            })
-            .collect();
-
-        v_flex().gap_px().px(rems(0.375)).when(rows.is_empty(), |this| {
-            this.child(
-                v_flex()
-                    .px_2()
-                    .py_2()
-                    .gap_2()
-                    .items_start()
-                    .child(div().text_sm().text_color(muted).child("No connections yet"))
-                    .child(
-                        Button::new("explorer-new-connection")
-                            .outline()
-                            .small()
-                            .label("New connection…")
-                            .on_click(|_, window, cx| jnana_connections::open_connection_dialog(None, window, cx)),
-                    ),
+    /// No connection tab is open: point at where one opens.
+    fn render_no_connection(&self, cx: &App) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .px_2()
+            .py_2()
+            .gap_1()
+            .text_sm()
+            .child("No connection open")
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .text_color(muted)
+                    .child("Use + in the title bar, or")
+                    .child(Shortcut::new(Box::new(OpenPalette), None)),
             )
-        })
-        .children(rows)
-        .into_any_element()
+            .into_any_element()
+    }
+
+    /// Why the active connection has no tables to show, with the way back.
+    fn render_connection_problem(&self, id: Uuid, error: SharedString, cx: &App) -> AnyElement {
+        let danger = cx.theme().danger;
+        let conns = self.connections.clone();
+        let tip = error.clone();
+        v_flex()
+            .px_2()
+            .py_2()
+            .gap_2()
+            .items_start()
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .text_sm()
+                    .child(Icon::new(AppIcon::Error).small().text_color(danger))
+                    .child("Couldn’t connect"),
+            )
+            .child(
+                div()
+                    .id("explorer-connect-error")
+                    .text_xs()
+                    .text_color(danger)
+                    .line_clamp(6)
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .child(error),
+            )
+            .child(
+                Button::new("explorer-retry-connect")
+                    .outline()
+                    .small()
+                    .label("Retry")
+                    .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.connect(id, cx))),
+            )
+            .into_any_element()
+    }
+
+    /// Above the tree while the server has dropped the session: the tables
+    /// stay browsable from the cache, and Reconnect is one click away.
+    fn render_lost_notice(&self, id: Uuid, cx: &App) -> AnyElement {
+        let conns = self.connections.clone();
+        let reconnecting = self.connections.read(cx).status(id) == ConnStatus::Connecting;
+        h_flex()
+            .flex_none()
+            .mx(rems(0.625))
+            .mb(rems(0.375))
+            .gap_2()
+            .text_xs()
+            .child(Icon::new(AppIcon::Error).xsmall().text_color(cx.theme().danger))
+            .child(div().flex_1().min_w_0().truncate().child("Session ended by the server"))
+            .child(
+                Button::new("explorer-reconnect")
+                    .outline()
+                    .xsmall()
+                    .label("Reconnect")
+                    .loading(reconnecting)
+                    .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.reconnect(id, cx))),
+            )
+            .into_any_element()
     }
 
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -737,7 +657,7 @@ impl Explorer {
         let message = |text: SharedString| div().px_2().py_2().text_sm().text_color(muted).child(text);
         let connections = self.connections.read(cx);
         let Some(id) = connections.active() else {
-            return message("Choose a connection to see its tables".into()).into_any_element();
+            return self.render_no_connection(cx);
         };
         match connections.status(id) {
             ConnStatus::Idle => {
@@ -768,9 +688,7 @@ impl Explorer {
                     .child(div().text_sm().text_color(muted).child("Connecting…"))
                     .into_any_element();
             }
-            ConnStatus::Failed(_) => {
-                return message("Couldn’t connect. See the error above.".into()).into_any_element();
-            }
+            ConnStatus::Failed(e) => return self.render_connection_problem(id, e.into(), cx),
             ConnStatus::Connected => {}
         }
         let view = self.views.get(&id);
@@ -837,49 +755,31 @@ impl Explorer {
 }
 
 impl Render for Explorer {
+    /// The schema tree of the active connection, under its filter. The
+    /// connections themselves are tabs in the window's title bar.
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let connections = self.render_connections(cx);
+        let active = self.active(cx);
         let body = self.render_body(cx);
+        // Lost, or reconnecting after being lost, until the session is back.
+        let notice = active.filter(|id| self.lost.contains(id)).map(|id| self.render_lost_notice(id, cx));
         let theme = cx.theme();
         v_flex()
             .size_full()
             .min_h_0()
+            .pt(rems(0.625))
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
-            .child(
-                h_flex()
-                    .flex_none()
-                    .h(rems(2.125))
-                    .pl(rems(0.875))
-                    .pr_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_xs()
-                            .font_semibold()
-                            .text_color(theme.muted_foreground)
-                            .child("Connections"),
-                    )
-                    .child(
-                        Button::new("explorer-add-connection")
-                            .ghost()
-                            .xsmall()
-                            .icon(AppIcon::Add)
-                            .accessibility_label("Add connection")
-                            .tooltip("Add connection")
-                            .on_click(|_, window, cx| jnana_connections::open_connection_dialog(None, window, cx)),
+            .when(active.is_some(), |this| {
+                this.child(
+                    div().flex_none().px(rems(0.625)).pb(rems(0.375)).child(
+                        Input::new(&self.filter)
+                            .small()
+                            .cleanable(true)
+                            .prefix(Icon::new(AppIcon::Filter).small().text_color(theme.muted_foreground)),
                     ),
-            )
-            .child(connections)
-            .child(div().flex_none().h_px().mt(rems(0.625)).mb_2().bg(theme.border))
-            .child(
-                div().flex_none().px(rems(0.625)).pb(rems(0.375)).child(
-                    Input::new(&self.filter)
-                        .small()
-                        .cleanable(true)
-                        .prefix(Icon::new(AppIcon::Filter).small().text_color(theme.muted_foreground)),
-                ),
-            )
+                )
+            })
+            .children(notice)
             .child(div().flex_1().min_h_0().px(rems(0.375)).child(body))
     }
 }
