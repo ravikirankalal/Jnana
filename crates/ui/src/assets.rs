@@ -11,7 +11,7 @@ pub struct JnanaAssets;
 // drawings as every icon the components already show.
 gpui_kit::assets::icon_assets!(
     Lucide,
-    [Table, View, KeyRound, FilePlay, ListTree, RotateCcwClock, Download, ListFilter, Pin, CircleStop]
+    [Table, View, KeyRound, FilePlay, ListTree, RotateCcwClock, Download, ListFilter, Pin, CircleStop, RefreshCw]
 );
 
 /// Drawn for Jnana on Lucide's 24-unit grid (2-unit round stroke, no fill,

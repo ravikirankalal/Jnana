@@ -420,8 +420,9 @@ impl Workspace {
                 if let Some(env) = profile.environment {
                     tip.push_str(&format!("\n{}", env.label()));
                 }
-                if !state.is_empty() {
-                    tip.push_str(&format!("\n{}", capitalize(state)));
+                tip.push_str(&format!("\n{}", capitalize(state)));
+                if let ConnStatus::Failed(error) = &status {
+                    tip.push_str(&format!(": {}", first_line(error)));
                 }
                 Some(TabInfo {
                     id: t.id,
@@ -443,9 +444,11 @@ impl Workspace {
                 let id = info.id;
                 let target = self.menu_target.clone();
                 let tip = info.tip.clone();
-                // Quiet when healthy: a connected tab shows no status mark;
-                // connecting, failed and lost do, each with its own shape.
-                let healthy = info.status == ConnStatus::Connected && !info.lost;
+                // Every tab shows its session's state: a dot when connected,
+                // a ring when closed, a spinner while connecting, the error
+                // mark when it failed or the server dropped it. A tab that is
+                // down offers Reconnect right on the tab.
+                let down = info.lost || matches!(info.status, ConnStatus::Idle | ConnStatus::Failed(_));
                 let marked = info.environment.filter(|e| e.is_marked());
                 let group: SharedString = format!("connection-tab-{id}").into();
                 Tab::new()
@@ -460,16 +463,35 @@ impl Workspace {
                         };
                         tab.child(div().ml_1p5().text_xs().text_color(color).child(env.label()))
                     })
-                    .when(!healthy, |tab| {
-                        tab.prefix(div().pl_2().child(StatusIndicator::new(info.status.clone()).lost(info.lost)))
-                    })
-                    .suffix(tab_close(
-                        group,
-                        active_ix == ix,
-                        Button::new(ElementId::Name(format!("close-connection-{id}").into()))
-                            .accessibility_label(format!("Close connection {}", info.name))
-                            .on_click(cx.listener(move |this, _, window, cx| this.request_close_connection(id, window, cx))),
-                    ))
+                    // Drawn into the label's leading padding, so the mark sits
+                    // close to the name it belongs to.
+                    .prefix(div().pl_2().mr(rems(-0.375)).child(StatusIndicator::new(info.status.clone()).lost(info.lost)))
+                    .suffix(
+                        h_flex()
+                            .items_center()
+                            .when(down, |this| {
+                                this.child(
+                                    Button::new(ElementId::Name(format!("reconnect-{id}").into()))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(AppIcon::Reconnect)
+                                        .accessibility_label(format!("Reconnect {}", info.name))
+                                        .tooltip("Reconnect")
+                                        .on_click(move |_, _, cx| {
+                                            Connections::global(cx).update(cx, |c, cx| c.reconnect(id, cx));
+                                        }),
+                                )
+                            })
+                            .child(tab_close(
+                                group,
+                                active_ix == ix,
+                                Button::new(ElementId::Name(format!("close-connection-{id}").into()))
+                                    .accessibility_label(format!("Close connection {}", info.name))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.request_close_connection(id, window, cx)
+                                    })),
+                            )),
+                    )
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     // Remember which tab the context menu is for; the strip's
                     // menu reads it when it opens.
@@ -839,7 +861,11 @@ fn capitalize(text: &str) -> String {
 
 /// A connection's state as words ("connection lost", "failed", …).
 fn state_label(status: &ConnStatus, lost: bool) -> &'static str {
-    if lost { "connection lost" } else { status.label() }
+    match status {
+        _ if lost => "connection lost",
+        ConnStatus::Idle => "disconnected",
+        _ => status.label(),
+    }
 }
 
 /// The width each connection tab may take, and whether the strip overflows:
@@ -875,7 +901,9 @@ fn connection_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, cx: &App)
     let mut listed = false;
     for profile in connections.profiles().iter().filter(|p| !open.contains(&p.id)) {
         let id = profile.id;
-        let state = state_label(&connections.status(id), connections.is_lost(id));
+        // Not open yet, so a closed session needs no word here.
+        let status = connections.status(id);
+        let state = if status == ConnStatus::Idle { "" } else { state_label(&status, connections.is_lost(id)) };
         // Name the role of production and staging before the tab is even open.
         let mut label = format!("{} — {}", profile.display_name(), profile.engine.label());
         if let Some(env) = profile.environment.filter(|e| e.is_marked()) {
@@ -904,11 +932,19 @@ fn connection_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, cx: &App)
 fn connection_tab_menu(menu: PopupMenu, id: Option<Uuid>, workspace: &WeakEntity<Workspace>, cx: &App) -> PopupMenu {
     let Some(id) = id else { return menu };
     let connections = Connections::global(cx).read(cx);
-    let can_reconnect = connections.is_lost(id) || matches!(connections.status(id), ConnStatus::Failed(_));
+    let status = connections.status(id);
+    // Reconnect works from any state: it replaces a live session too.
+    let can_reconnect = status != ConnStatus::Connecting;
+    let can_disconnect = status == ConnStatus::Connected;
     let ws = workspace.clone();
     menu.when(can_reconnect, |menu| {
         menu.item(PopupMenuItem::new("Reconnect").on_click(move |_, _, cx| {
             Connections::global(cx).update(cx, |c, cx| c.reconnect(id, cx));
+        }))
+    })
+    .when(can_disconnect, |menu| {
+        menu.item(PopupMenuItem::new("Disconnect").on_click(move |_, _, cx| {
+            Connections::global(cx).update(cx, |c, cx| c.disconnect(id, cx));
         }))
     })
     .item(PopupMenuItem::new("Edit connection…").on_click(move |_, window, cx| open_connection_dialog(Some(id), window, cx)))

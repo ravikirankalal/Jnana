@@ -213,9 +213,12 @@ mistake a SQL client allows, so the bar spends its colour only there.
   it is in front a 2 px danger rule runs across the whole window under the title
   bar — the one bold element. **Staging** carries a warning tag. Development and
   Local stay neutral.
-- **Quiet when healthy**: a connected tab shows no status mark; connecting,
-  failed and lost do, each with its own shape (spinner, error icon), with the
-  words in the tooltip and accessible name.
+- **State on every tab**: a filled dot when connected, a ring when
+  disconnected, a spinner while connecting, the error mark when it failed or
+  the server dropped it; the words (and the error's first line) are in the
+  tooltip. A tab that is down shows a Reconnect button next to its close
+  button; the tab's menu offers Reconnect in any state and Disconnect while
+  connected.
 - **One tab style for the whole app**: connection tabs, query tabs and the
   Results / Messages / Activity / Plan tabs all use GPUI Kit's standard tab,
   each with its close button where a tab can be closed. No segmented toggles

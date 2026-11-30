@@ -52,6 +52,8 @@ pub enum AppIcon {
     /// New tab, new connection.
     Add,
     Close,
+    /// Open a fresh session for a connection that failed, dropped or was closed.
+    Reconnect,
     Preferences,
     Sidebar,
     /// The Activity log pane.
@@ -65,7 +67,7 @@ pub enum AppIcon {
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 27] = [
+    pub const ALL: [AppIcon; 28] = [
         Self::Brand,
         Self::Schema,
         Self::SchemaOpen,
@@ -86,6 +88,7 @@ impl AppIcon {
         Self::Favorited,
         Self::Add,
         Self::Close,
+        Self::Reconnect,
         Self::Preferences,
         Self::Sidebar,
         Self::Activity,
@@ -129,6 +132,7 @@ impl IconNamed for AppIcon {
             Self::Favorited => Lucide::StarFill,
             Self::Add => Lucide::Plus,
             Self::Close => Lucide::Close,
+            Self::Reconnect => Lucide::RefreshCw,
             Self::Preferences => Lucide::Settings,
             Self::Sidebar => Lucide::PanelLeft,
             Self::Activity => Lucide::PanelBottom,
