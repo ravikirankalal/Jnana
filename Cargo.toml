@@ -34,6 +34,8 @@ parking_lot = "0.12"
 # Logging facade only (GPUI and the drivers already use it); the app installs
 # the stderr logger, see crates/app/src/logging.rs.
 log = "0.4"
+# SQL pretty-printer for Format SQL (pure Rust, small).
+sqlformat = "0.3.5"
 
 jnana-db = { path = "crates/db" }
 
