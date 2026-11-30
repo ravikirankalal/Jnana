@@ -1,10 +1,11 @@
 //! App-wide UI foundations for Jnana: the Jnana Light/Dark themes, shared actions
-//! and their key bindings, the preferences global, the bridge from GPUI tasks to
-//! the database runtime, and small domain components.
+//! and their key bindings, the icon vocabulary, the preferences global, the
+//! bridge from GPUI tasks to the database runtime, and small domain components.
 
 pub mod actions;
 mod assets;
 mod components;
+mod icons;
 mod prefs;
 mod theme;
 
@@ -13,7 +14,8 @@ use std::future::Future;
 use gpui_kit::App;
 
 pub use assets::JnanaAssets;
-pub use components::{EngineBadge, Shortcut, icon_path};
+pub use components::{EngineBadge, Shortcut};
+pub use icons::AppIcon;
 pub use prefs::AppPrefs;
 pub use theme::apply_theme_mode;
 

@@ -3,7 +3,7 @@
 //! refreshes when [`Connections`] reports new activity.
 
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{
     FontWeight,
     App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
@@ -12,8 +12,8 @@ use gpui_kit::{
 };
 use jnana_connections::{Connections, ConnectionsEvent};
 use jnana_db::{ActivityEntry, Origin};
-use jnana_ui::AppPrefs;
 use jnana_ui::actions::{CopyCell, CopyRow, RESULTS_CONTEXT};
+use jnana_ui::{AppIcon, AppPrefs};
 
 /// Characters of a statement shown in its single-line cell.
 const STATEMENT_CHARS: usize = 400;
@@ -266,10 +266,18 @@ impl TableDelegate for ActivityGrid {
                 .font_family(mono)
                 .child(SharedString::from(jnana_db::fmt::duration(e.elapsed)))
                 .into_any_element(),
+            // A failure is marked by the error icon as well as its colour.
+            _ if e.status.is_err() => h_flex()
+                .w_full()
+                .gap_1()
+                .text_color(theme.danger)
+                .child(Icon::new(AppIcon::Error).xsmall().flex_none())
+                .child(div().min_w_0().truncate().child(SharedString::from(Self::result_text(e))))
+                .into_any_element(),
             _ => div()
                 .w_full()
                 .truncate()
-                .text_color(if e.status.is_err() { theme.danger } else { theme.muted_foreground })
+                .text_color(theme.muted_foreground)
                 .child(SharedString::from(Self::result_text(e)))
                 .into_any_element(),
         }

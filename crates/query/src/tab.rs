@@ -18,18 +18,18 @@ use gpui_kit::component::progress::Progress;
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     FontWeight,
     App, AppContext as _, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render,
+    Focusable, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, anchored,
     deferred, div, prelude::FluentBuilder as _, px, relative, rems,
 };
 use jnana_activity::ActivityView;
 use jnana_connections::{ConnStatus, Connections, ConnectionsEvent};
 use jnana_db::{Connection, Engine, ErrorKind, Plan, ResultSet, StreamEvent, StreamOutcome, fmt};
-use jnana_ui::{AppPrefs, Shortcut};
+use jnana_ui::{AppIcon, AppPrefs, Shortcut};
 use jnana_ui::actions::{CancelRun, ExplainAnalyze, ExplainStatement, CopyCell, CopyRow, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement};
 use uuid::Uuid;
 
@@ -1000,7 +1000,7 @@ impl QueryTab {
             .small()
             .ghost()
             .label(label)
-            .icon(IconName::ChevronDown)
+            .dropdown_caret(true)
             .tooltip(SharedString::from(single_line(&current.sql, 120)))
             .dropdown_menu(move |mut menu, _, _| {
                 for (i, text) in &items {
@@ -1043,6 +1043,7 @@ impl QueryTab {
                 Button::new("cancel-run")
                     .small()
                     .outline()
+                    .icon(AppIcon::Stop)
                     .label("Cancel")
                     .disabled(running.cancelling)
                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
@@ -1073,7 +1074,7 @@ impl QueryTab {
                         h_flex()
                             .gap_1()
                             .text_color(theme.warning)
-                            .child(Icon::new(IconName::Square).xsmall())
+                            .child(Icon::new(AppIcon::Stop).xsmall())
                             .child(SharedString::from(format!("Stopped at the {}-row limit", fmt::count(n as u64)))),
                     );
                 }
@@ -1082,6 +1083,7 @@ impl QueryTab {
                     Button::new("export")
                         .small()
                         .outline()
+                        .icon(AppIcon::Export)
                         .label("Export…")
                         .disabled(self.exporting)
                         .dropdown_menu(move |mut menu, _, _| {
@@ -1100,7 +1102,10 @@ impl QueryTab {
                 row = row.child(divider()).child(figure(value, unit));
             }
             OutputBody::Error => {
-                row = row.child(div().text_color(theme.danger).child("Failed")).child(divider()).child(figure(value, unit));
+                row = row
+                    .child(h_flex().gap_1().text_color(theme.danger).child(Icon::new(AppIcon::Error).xsmall()).child("Failed"))
+                    .child(divider())
+                    .child(figure(value, unit));
             }
             OutputBody::Pending => return None,
         }
@@ -1141,7 +1146,9 @@ impl QueryTab {
                     )
                     .into_any_element()
             }
-            OutputBody::Affected(n) => empty_state(
+            OutputBody::Affected(n) => outcome_state(
+                AppIcon::Success,
+                theme.success,
                 SharedString::from(format!(
                     "{} {}. It returned no rows.",
                     messages::verb(&output.sql),
@@ -1150,7 +1157,10 @@ impl QueryTab {
                 cx,
             )
             .into_any_element(),
-            OutputBody::Error => empty_state("The statement failed. The error is in Messages.", cx).into_any_element(),
+            OutputBody::Error => {
+                outcome_state(AppIcon::Error, theme.danger, "The statement failed. The error is in Messages.", cx)
+                    .into_any_element()
+            }
             OutputBody::Pending => empty_state("Waiting for the server…", cx).into_any_element(),
         }
     }
@@ -1170,9 +1180,9 @@ impl QueryTab {
             .text_sm()
             .children(self.messages.iter().enumerate().map(|(i, m)| {
                 let (icon, color) = match m.tone {
-                    Tone::Success => (IconName::CircleCheck, theme.success),
-                    Tone::Error => (IconName::CircleX, theme.danger),
-                    Tone::Info => (IconName::Info, theme.muted_foreground),
+                    Tone::Success => (AppIcon::Success, theme.success),
+                    Tone::Error => (AppIcon::Error, theme.danger),
+                    Tone::Info => (AppIcon::Info, theme.muted_foreground),
                 };
                 h_flex()
                     .id(("message", i))
@@ -1316,6 +1326,19 @@ fn empty_state(content: impl IntoElement, cx: &App) -> impl IntoElement {
         .px_4()
         .text_sm()
         .text_color(cx.theme().muted_foreground)
+        .child(content)
+}
+
+/// What a statement without a grid came to: its status icon, then the sentence.
+fn outcome_state(icon: AppIcon, color: Hsla, content: impl IntoElement, cx: &App) -> impl IntoElement {
+    h_flex()
+        .size_full()
+        .justify_center()
+        .gap_2()
+        .px_4()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(Icon::new(icon).small().flex_none().text_color(color))
         .child(content)
 }
 

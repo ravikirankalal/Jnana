@@ -1,15 +1,10 @@
 use gpui_kit::component::{ActiveTheme as _, kbd::Kbd};
-use gpui_kit::{
-    Action, App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _, Window, div,
-};
+use gpui_kit::{Action, App, IntoElement, ParentElement as _, RenderOnce, Styled as _, Window, div};
 use jnana_db::Engine;
 
-/// Path of one of Jnana's own icons (see [`crate::JnanaAssets`]).
-pub fn icon_path(name: &str) -> SharedString {
-    format!("icons/{name}.svg").into()
-}
-
-/// A neutral badge naming a database engine. Engine identity is never colour-coded.
+/// A neutral badge naming a database engine. Engine identity is never
+/// colour-coded and never drawn: the vendors' marks are theirs, and an invented
+/// pictogram would have to be learned, so the engine is told apart by its name.
 #[derive(IntoElement)]
 pub struct EngineBadge {
     engine: Engine,
