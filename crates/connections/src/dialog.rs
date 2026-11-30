@@ -17,7 +17,7 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render,
     SharedString, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, rems,
 };
-use jnana_db::{ConnectionProfile, Engine, fmt, store::PasswordStorage};
+use jnana_db::{ConnectionProfile, Engine, Environment, fmt, store::PasswordStorage};
 use jnana_ui::AppIcon;
 use uuid::Uuid;
 
@@ -53,6 +53,7 @@ struct ConnectionForm {
     user: Entity<InputState>,
     password: Entity<InputState>,
     tls: bool,
+    environment: Option<Environment>,
     /// The password already saved for this profile, kept unless the user replaces it.
     saved_password: Option<String>,
     test: TestState,
@@ -158,6 +159,7 @@ impl ConnectionForm {
             user,
             password,
             tls: profile.tls,
+            environment: profile.environment,
             saved_password,
             test: TestState::Idle,
             validation: None,
@@ -295,6 +297,7 @@ impl ConnectionForm {
         parsed.id = self.id;
         parsed.name = Self::value(&self.name, cx);
         parsed.tls = parsed.tls || self.tls;
+        parsed.environment = self.environment;
         if parsed.password.is_empty() {
             parsed.password = self.password_value(cx);
         }
@@ -323,6 +326,7 @@ impl ConnectionForm {
             user: Self::value(&self.user, cx),
             password: self.password_value(cx),
             tls: self.tls,
+            environment: self.environment,
         })
     }
 
@@ -422,6 +426,35 @@ impl ConnectionForm {
 }
 
 impl ConnectionForm {
+    /// What the database is for. Production and staging are marked wherever
+    /// the connection appears, so it is never mistaken for a scratch database.
+    fn render_environment(&self, cx: &mut Context<Self>) -> Field {
+        let selected = match self.environment {
+            None => 0,
+            Some(env) => Environment::ALL.iter().position(|e| *e == env).map_or(0, |ix| ix + 1),
+        };
+        let hint = match self.environment {
+            Some(Environment::Production) => Some("Marked in red in the tab bar, with a line across the window while it is in front."),
+            Some(Environment::Staging) => Some("Marked in amber in the tab bar."),
+            _ => None,
+        };
+        Field::new()
+            .label("Environment")
+            .col_span(4)
+            .child(
+                TabBar::new("environment")
+                    .segmented()
+                    .selected_index(selected)
+                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                        this.environment = ix.checked_sub(1).and_then(|i| Environment::ALL.get(i).copied());
+                        cx.notify();
+                    }))
+                    .child(Tab::new().label("None"))
+                    .children(Environment::ALL.iter().map(|e| Tab::new().label(e.label()))),
+            )
+            .when_some(hint, |field, hint| field.description(hint))
+    }
+
     fn render_fields(&self, storage_note: Option<&'static str>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let mode_ix = if self.mode == EntryMode::Host { 0 } else { 1 };
@@ -434,6 +467,7 @@ impl ConnectionForm {
         let mut form = Form::new()
             .columns(4)
             .child(Field::new().label("Name").col_span(4).child(Input::new(&self.name)))
+            .child(self.render_environment(cx))
             .child(
                 Field::new().col_span(4).label_indent(false).child(
                     TabBar::new("entry-mode")

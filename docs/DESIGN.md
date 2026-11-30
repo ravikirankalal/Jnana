@@ -200,3 +200,22 @@ Sidebar workspace + document tabs (a "document workspace" shell).
   connection…" call to action.
 * Dropped middle-dot meta strings in the status bar in favour of separate,
   divided segments.
+
+## Connection tab bar
+
+The connection tabs answer one question at a glance: *which database am I on,
+and does it matter?* Running a statement on the wrong database is the costliest
+mistake a SQL client allows, so the bar spends its colour only there.
+
+- **Environment is a property of the connection** (None, Production, Staging,
+  Development, Local), chosen in the connection dialog.
+- **Production** carries a danger-outlined "Production" tag on its tab, and while
+  it is in front a 2 px danger rule runs across the whole window under the title
+  bar — the one bold element. **Staging** carries a warning tag. Development and
+  Local stay neutral.
+- **Quiet when healthy**: a connected tab shows no status mark; connecting,
+  failed and lost do, each with its own shape (spinner, error icon), with the
+  words in the tooltip and accessible name.
+- Name first, then the engine as a muted short mark (PG, MY, OR). Only the tab
+  in front shows its close button; every tab's context menu has Close.
+- The "+" menu names production and staging connections before they are opened.

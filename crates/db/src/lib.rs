@@ -132,6 +132,39 @@ pub struct ConnectionProfile {
     /// Require TLS for the connection.
     #[serde(default)]
     pub tls: bool,
+    /// What the database is for; production and staging are marked in the UI
+    /// so a statement is never run on the wrong one by accident.
+    #[serde(default)]
+    pub environment: Option<Environment>,
+}
+
+/// The role of a database, chosen by the user per connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Environment {
+    Production,
+    Staging,
+    Development,
+    Local,
+}
+
+impl Environment {
+    pub const ALL: [Environment; 4] =
+        [Environment::Production, Environment::Staging, Environment::Development, Environment::Local];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Environment::Production => "Production",
+            Environment::Staging => "Staging",
+            Environment::Development => "Development",
+            Environment::Local => "Local",
+        }
+    }
+
+    /// Production and staging carry a visible marker; the others stay quiet.
+    pub fn is_marked(self) -> bool {
+        matches!(self, Environment::Production | Environment::Staging)
+    }
 }
 
 impl ConnectionProfile {
@@ -146,6 +179,7 @@ impl ConnectionProfile {
             user: engine.default_user().into(),
             password: String::new(),
             tls: false,
+            environment: None,
         }
     }
 
@@ -934,5 +968,29 @@ mod tests {
         let all = log.snapshot();
         assert!(all.windows(2).all(|w| w[0].seq < w[1].seq));
         assert_eq!(all.last().unwrap().seq, log.last_seq());
+    }
+}
+
+#[cfg(test)]
+mod environment_tests {
+    use super::*;
+
+    #[test]
+    fn profiles_without_environment_still_load() {
+        let json = r#"{"id":"6f1c3b1e-1111-4a3c-9d9f-0123456789ab","name":"shop","engine":"Postgres",
+            "host":"localhost","port":5432,"database":"shop","user":"postgres"}"#;
+        let p: ConnectionProfile = serde_json::from_str(json).unwrap();
+        assert_eq!(p.environment, None);
+    }
+
+    #[test]
+    fn environment_round_trips_in_lowercase() {
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.environment = Some(Environment::Production);
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(json.contains(r#""environment":"production""#), "{json}");
+        let back: ConnectionProfile = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.environment, Some(Environment::Production));
+        assert!(Environment::Production.is_marked() && !Environment::Local.is_marked());
     }
 }

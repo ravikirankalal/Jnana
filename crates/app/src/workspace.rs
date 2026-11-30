@@ -16,6 +16,7 @@ use gpui_kit::component::{
     separator::Separator,
     status_bar::StatusBar,
     tab::{Tab, TabBar},
+    tag::Tag,
     tooltip::Tooltip,
     v_flex,
 };
@@ -23,7 +24,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EntityId, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
-    prelude::FluentBuilder as _, rems,
+    prelude::FluentBuilder as _, px, rems,
 };
 use jnana_connections::{ConnStatus, Connections, ConnectionsEvent, StatusIndicator, open_connection_dialog};
 use jnana_db::fmt;
@@ -31,7 +32,7 @@ use jnana_ui::actions::{
     CancelRun, CloseTab, CloseWindow, NewConnection, NewTab, OpenPalette, OpenPreferences, RunScript,
     RunStatement, ShowHistory, ToggleActivity, ToggleSidebar, ExplainAnalyze, ExplainStatement,
 };
-use jnana_ui::{AppIcon, AppPrefs, EngineBadge, Shortcut};
+use jnana_ui::{AppIcon, AppPrefs, Shortcut};
 use uuid::Uuid;
 
 use jnana_explorer::{Explorer, ExplorerEvent};
@@ -59,8 +60,6 @@ pub enum ShellCommand {
 const CONN_TAB_MAX_REMS: f32 = 15.;
 /// Below this width per tab the strip scrolls and offers its overflow menu.
 const CONN_TAB_MIN_REMS: f32 = 8.;
-/// Tabs at least this wide all show their close button.
-const CONN_TAB_ROOMY_REMS: f32 = 11.;
 /// Title-bar width that is not for tabs: the macOS window buttons, the "+"
 /// and some empty bar left to drag the window by.
 const TITLE_BAR_RESERVED_REMS: f32 = 12.;
@@ -399,9 +398,6 @@ impl Workspace {
         let count = self.conns.tabs().len().max(1) as f32;
         let room = window.viewport_size().width - rem * TITLE_BAR_RESERVED_REMS;
         let (width, overflow) = tab_width(room / count, rem * CONN_TAB_MIN_REMS, rem * CONN_TAB_MAX_REMS);
-        // Narrow tabs keep their room for the name: only the tab in front
-        // shows its close button (every tab's context menu has Close).
-        let compact = width < rem * CONN_TAB_ROOMY_REMS;
         let active = self.conns.active_id();
 
         let connections = Connections::global(cx).read(cx);
@@ -409,6 +405,7 @@ impl Workspace {
             id: Uuid,
             name: SharedString,
             engine: jnana_db::Engine,
+            environment: Option<jnana_db::Environment>,
             status: ConnStatus,
             lost: bool,
             tip: SharedString,
@@ -422,15 +419,19 @@ impl Workspace {
                 let status = connections.status(t.id);
                 let lost = connections.is_lost(t.id) && status != ConnStatus::Connecting;
                 let state = state_label(&status, lost);
-                let tip = if state.is_empty() {
-                    format!("{} — {} · {}", profile.display_name(), profile.engine.label(), profile.target())
-                } else {
-                    format!("{} — {} · {} · {state}", profile.display_name(), profile.engine.label(), profile.target())
-                };
+                // The tooltip says everything the tab abbreviates.
+                let mut tip = format!("{}\n{} · {}", profile.display_name(), profile.engine.label(), profile.target());
+                if let Some(env) = profile.environment {
+                    tip.push_str(&format!("\n{}", env.label()));
+                }
+                if !state.is_empty() {
+                    tip.push_str(&format!("\n{}", capitalize(state)));
+                }
                 Some(TabInfo {
                     id: t.id,
                     name: profile.display_name().into(),
                     engine: profile.engine,
+                    environment: profile.environment,
                     status,
                     lost,
                     tip: tip.into(),
@@ -438,6 +439,7 @@ impl Workspace {
             })
             .collect();
 
+        let theme = cx.theme().clone();
         let tabs: Vec<Tab> = infos
             .into_iter()
             .map(|info| {
@@ -445,19 +447,52 @@ impl Workspace {
                 let state = state_label(&info.status, info.lost);
                 let target = self.menu_target.clone();
                 let tip = info.tip.clone();
-                let closable = !compact || active == Some(id);
+                let is_front = active == Some(id);
+                // Only the tab in front shows its close button; every tab's
+                // context menu has Close, so the strip stays calm.
+                let closable = is_front;
+                // Quiet when healthy: a connected tab shows no status mark;
+                // connecting, failed and lost do, each with its own shape.
+                let healthy = info.status == ConnStatus::Connected && !info.lost;
+                let marked = info.environment.filter(|e| e.is_marked());
+                let mut aria = format!("{}, {}", info.name, info.engine.label());
+                if let Some(env) = info.environment {
+                    aria.push_str(&format!(", {}", env.label()));
+                }
+                if !state.is_empty() {
+                    aria.push_str(&format!(", {state}"));
+                }
                 Tab::new()
                     .label(info.name.clone())
-                    .aria_label(format!("{}, {}{}", info.name, info.engine.label(), if state.is_empty() { String::new() } else { format!(", {state}") }))
-                    // The indicator's shape tells failed and lost apart from
-                    // connected; the words are in the tooltip, the accessible
-                    // name, and the sidebar and status bar of the tab in front.
-                    .prefix(div().pl_2().child(StatusIndicator::new(info.status.clone()).lost(info.lost)))
+                    .aria_label(aria)
+                    .prefix(
+                        div()
+                            .pl_2()
+                            .when(!healthy, |this| {
+                                this.child(StatusIndicator::new(info.status.clone()).lost(info.lost))
+                            }),
+                    )
                     .suffix(
                         h_flex()
-                            .gap_1()
+                            .gap_1p5()
                             .pr_1()
-                            .child(EngineBadge::new(info.engine).short())
+                            .items_center()
+                            // Production and staging carry their role on the tab
+                            // itself, so it is never mistaken for a scratch database.
+                            .when_some(marked, |this, env| {
+                                let tag = match env {
+                                    jnana_db::Environment::Production => Tag::danger(),
+                                    _ => Tag::warning(),
+                                };
+                                this.child(tag.outline().small().child(env.label()))
+                            })
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_color(theme.muted_foreground)
+                                    .child(info.engine.short()),
+                            )
                             .when(closable, |this| {
                                 this.child(
                                     Button::new(ElementId::Name(format!("close-connection-{id}").into()))
@@ -465,6 +500,7 @@ impl Workspace {
                                         .xsmall()
                                         .icon(AppIcon::Close)
                                         .accessibility_label(format!("Close connection {}", info.name))
+                                        .tooltip("Close connection")
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.request_close_connection(id, window, cx)
                                         })),
@@ -825,6 +861,14 @@ impl Workspace {
     }
 }
 
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
 /// A connection's state as words ("connection lost", "failed", …).
 fn state_label(status: &ConnStatus, lost: bool) -> &'static str {
     if lost { "connection lost" } else { status.label() }
@@ -864,11 +908,14 @@ fn connection_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, cx: &App)
     for profile in connections.profiles().iter().filter(|p| !open.contains(&p.id)) {
         let id = profile.id;
         let state = state_label(&connections.status(id), connections.is_lost(id));
-        let label = if state.is_empty() {
-            format!("{} — {}", profile.display_name(), profile.engine.label())
-        } else {
-            format!("{} — {} · {}", profile.display_name(), profile.engine.label(), state)
-        };
+        // Name the role of production and staging before the tab is even open.
+        let mut label = format!("{} — {}", profile.display_name(), profile.engine.label());
+        if let Some(env) = profile.environment.filter(|e| e.is_marked()) {
+            label.push_str(&format!(" · {}", env.label()));
+        }
+        if !state.is_empty() {
+            label.push_str(&format!(" · {state}"));
+        }
         let ws = workspace.clone();
         menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
             _ = ws.update(cx, |ws, cx| ws.open_connection(id, window, cx));
@@ -937,6 +984,10 @@ impl Render for Workspace {
         let sidebar_max = rems(26.25).to_pixels(window.rem_size());
 
         let title_bar = self.render_title_bar(window, cx);
+        let front_is_production = self.conns.active_id().is_some_and(|id| {
+            Connections::global(cx).read(cx).profile(id).and_then(|p| p.environment)
+                == Some(jnana_db::Environment::Production)
+        });
         let documents = self.render_documents(window, cx);
         let status_bar = self.render_status_bar(cx);
 
@@ -978,6 +1029,10 @@ impl Render for Workspace {
             }))
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
             .child(TitleBar::new().child(title_bar))
+            // A production database in front draws one line across the whole
+            // window, the only place the tab bar spends strong colour.
+            // 2px: a physical rule, not layout spacing.
+            .when(front_is_production, |this| this.child(div().w_full().h(px(2.)).flex_none().bg(cx.theme().danger)))
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("workspace-split")
