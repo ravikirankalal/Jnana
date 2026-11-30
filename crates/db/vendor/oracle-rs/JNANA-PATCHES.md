@@ -113,3 +113,20 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     brings them. In fetched rows each LONG value is followed by a null
     indicator (SB4) and a return code (UB4), now skipped as in
     python-oracledb's `_process_column_data`.
+15. **Proxy authentication** (`AuthMessage::split_proxy_user`,
+    `with_proxy_user`, `build_phase_two`; `Connection::authenticate`). A user
+    written as `proxy[target]`, the syntax of SQL*Plus and python-oracledb,
+    was sent to the server as one name. It now logs in as `proxy` and sends
+    `PROXY_CLIENT_NAME=target` with the second auth message, giving a session
+    as `target`. Without it a proxy account could only log in as itself,
+    which typically owns and sees nothing (an empty object list).
+16. **Repeated values across fetch batches** (`parse_fetch_response`,
+    `fetch_more`, `execute_query_with_params`; new
+    `ConnectionInner::last_rows`). The server sends a column that equals the
+    previous row's value as "duplicate" (bit vector) also for the first row
+    of a fetch batch, meaning the last row of the batch before. Each batch
+    started with no previous row, so those values became NULL, and the NULL
+    was then copied down the rest of the batch: in Jnana's object list every
+    owner after the first 100 rows came back empty (a blank schema group).
+    The last row per cursor is now kept and seeds its next fetch; it is
+    dropped when the cursor is closed.

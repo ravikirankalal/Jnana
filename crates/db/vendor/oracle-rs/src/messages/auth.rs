@@ -111,6 +111,9 @@ pub struct AuthMessage {
     _service_name: String,
     /// Sequence number for protocol messages
     sequence_number: u8,
+    /// Schema to connect into through `username`, which then acts as a proxy
+    /// account (`ALTER USER target GRANT CONNECT THROUGH proxy`) (jnana patch).
+    proxy_user: Option<String>,
 }
 
 /// Authentication phase
@@ -154,7 +157,33 @@ impl AuthMessage {
             driver_name: format!("oracle-rs : {}", env!("CARGO_PKG_VERSION")),
             _service_name: service_name.to_string(),
             sequence_number: 1,
+            proxy_user: None,
         }
+    }
+
+    /// Split Oracle's proxy-authentication user syntax, `proxy[target]`, as
+    /// SQL*Plus and python-oracledb accept it: log in with the password of
+    /// `proxy` and get a session as `target` (jnana patch). Returns the login
+    /// name and the target, or the input unchanged when it has no brackets.
+    pub fn split_proxy_user(username: &str) -> (&str, Option<&str>) {
+        let trimmed = username.trim();
+        if let Some(body) = trimmed.strip_suffix(']') {
+            if let Some(open) = body.find('[') {
+                let (login, target) = (body[..open].trim(), body[open + 1..].trim());
+                if !login.is_empty() && !target.is_empty() {
+                    return (login, Some(target));
+                }
+            }
+        }
+        (username, None)
+    }
+
+    /// Connect into `target` through the login user (jnana patch); see
+    /// [`AuthMessage::split_proxy_user`]. An unquoted name is upper-cased like
+    /// the login name.
+    pub fn with_proxy_user(mut self, target: Option<&str>) -> Self {
+        self.proxy_user = target.map(|t| if t.starts_with('"') { t.to_string() } else { t.to_uppercase() });
+        self
     }
 
     /// Set the sequence number for protocol messages
@@ -326,6 +355,8 @@ impl AuthMessage {
         } else {
             6u32 // base pairs only
         };
+        // jnana patch: proxy authentication adds PROXY_CLIENT_NAME.
+        let num_pairs = num_pairs + u32::from(self.proxy_user.is_some());
         buf.write_ub4(num_pairs)?;
 
         // Output value list pointer
@@ -337,6 +368,11 @@ impl AuthMessage {
         // Write username if present
         if has_user {
             buf.write_bytes_with_length(Some(user_bytes))?;
+        }
+
+        // jnana patch: the schema to connect into, first as in python-oracledb.
+        if let Some(target) = &self.proxy_user {
+            self.write_key_value(&mut buf, "PROXY_CLIENT_NAME", target, 0)?;
         }
 
         // Session key (client portion)
@@ -677,6 +713,28 @@ impl Drop for AuthMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // jnana patch: proxy authentication, `proxy[target]`.
+    #[test]
+    fn test_split_proxy_user() {
+        assert_eq!(AuthMessage::split_proxy_user("APP_PROXY[APP_OWNER]"), ("APP_PROXY", Some("APP_OWNER")));
+        assert_eq!(AuthMessage::split_proxy_user("  app_proxy [ app_owner ] "), ("app_proxy", Some("app_owner")));
+        assert_eq!(AuthMessage::split_proxy_user("SCOTT"), ("SCOTT", None));
+        // Not the proxy form: left alone.
+        assert_eq!(AuthMessage::split_proxy_user("[OWNER]"), ("[OWNER]", None));
+        assert_eq!(AuthMessage::split_proxy_user("PROXY[]"), ("PROXY[]", None));
+        assert_eq!(AuthMessage::split_proxy_user("A[B]C"), ("A[B]C", None));
+    }
+
+    #[test]
+    fn test_proxy_user_is_upper_cased_unless_quoted() {
+        let msg = AuthMessage::new("app_proxy", b"pw", "SVC").with_proxy_user(Some("app_owner"));
+        assert_eq!(msg.username, "APP_PROXY");
+        assert_eq!(msg.proxy_user.as_deref(), Some("APP_OWNER"));
+        let quoted = AuthMessage::new("app_proxy", b"pw", "SVC").with_proxy_user(Some("\"MixedCase\""));
+        assert_eq!(quoted.proxy_user.as_deref(), Some("\"MixedCase\""));
+        assert!(AuthMessage::new("scott", b"pw", "SVC").with_proxy_user(None).proxy_user.is_none());
+    }
 
     #[test]
     fn test_auth_message_creation() {
