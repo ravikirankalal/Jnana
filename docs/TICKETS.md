@@ -118,7 +118,6 @@ Phase 1 — panes and context (expanded after the Claude desktop reference; noth
 | V1.1 | shell | Title bar: sidebar toggle and back/forward (tab history) beside the window controls, as in Claude | queued |
 | V1.2 | shell | View menu and palette entries for every pane with shortcuts: ⌘B sidebar, ⌘I inspector, ⌘J output, ⇧⌘M maximize output, ⇧⌘\ dock right/bottom | queued |
 | V1.3 | query | Query tab title menu (chevron, like Claude's chat title): Rename, Duplicate, Move to connection, Copy SQL, Close others | queued |
-| V1.4 | shell | Split view: ⌥-click a query tab (or tab menu › Open in split) shows two tabs side by side; ⌘⌃W unsplits | queued |
 | V1.5 | shell | Background completion dot: a query finishing in a tab you are not looking at marks that tab (and its connection tab) with a blue dot until seen | queued |
 | V1.6 | query | One status row over the output (Claude's collapsed steps): "Ran 3 statements · 1 warning ›", opening to Messages | queued |
 | V1.7 | shell | Empty states as a command list with shortcuts (Claude's pane picker): new tab, no connection, hidden output | queued |
