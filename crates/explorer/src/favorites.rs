@@ -1,5 +1,5 @@
 //! Favorite tables: tables and views the user starred, listed per connection
-//! in a "Favorites" section above the schema tree.
+//! as the first folder of the schema tree, "Favorites".
 //!
 //! A favorite is kept by connection profile id, schema and name (and the kind
 //! it had) in `favorites.json` in the settings directory ([`jnana_db::Store`]),
@@ -8,37 +8,26 @@
 //! and one that cannot be read counts as no favorites. Favorites of a removed
 //! connection profile stay in the file, unused.
 //!
-//! An entry is drawn and opened like its tree row. One whose object the loaded
-//! schema lacks (dropped, renamed) stays listed, muted, so it can be removed;
-//! nothing is flagged while the schema is loading.
+//! Under the folder a favorite is the same tree node as under its schema, with
+//! its own id ([`model::favorite_id`]) so the two expand and select on their
+//! own; actions, the columns cache and the star resolve both to one object.
+//! One whose object the loaded schema lacks (dropped, renamed) stays listed,
+//! muted, so it can be removed; nothing is flagged while the schema is loading.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::HashMap;
 
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex,
-    list::ListItem,
-    menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
-    tooltip::Tooltip,
-    tree::TreeEntry,
-};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, menu::PopupMenuItem, tooltip::Tooltip, tree::{TreeEntry, TreeItem}};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, ElementId, FocusHandle, Global,
-    HighlightStyle, InteractiveElement as _, StyledText, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, actions, div,
-    prelude::FluentBuilder as _, relative, rems,
+    AnyElement, App, ClickEvent, Context, ElementId, Entity, Global, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity,
+    Window, actions, div, prelude::FluentBuilder as _,
 };
-use jnana_connections::ConnStatus;
-use jnana_db::{DbObject, FavoriteTable, FavoriteTables, ObjectKind, Store, fmt, sql::quote_ident};
-use jnana_ui::{AppIcon, AppPrefs, on_tokio};
+use jnana_db::{DbObject, FavoriteTable, FavoriteTables, Store};
+use jnana_ui::{AppIcon, AppPrefs};
 use uuid::Uuid;
 
 use crate::model::{self, Query};
-use crate::schema::{self, Snapshot};
-use crate::{
-    Columns, CopyName, CopyQualifiedName, Explorer, ExplorerEvent, Node, PREVIEW_LIMIT,
-    PreviewRows, TREE_CONTEXT,
-};
+use crate::{Explorer, Node, SchemaView, collapsed_child, object_item};
 
 actions!(
     explorer,
@@ -76,11 +65,16 @@ fn list(cx: &App) -> Option<&FavoriteTables> {
     cx.try_global::<Favorites>().map(|f| &f.list)
 }
 
+/// The favorites of `connection`, in the order they were added.
+pub(crate) fn of(connection: Uuid, cx: &App) -> Vec<FavoriteTable> {
+    list(cx).map(|l| l.of(connection).cloned().collect()).unwrap_or_default()
+}
+
 fn is_favorite(connection: Uuid, schema: &str, name: &str, cx: &App) -> bool {
     list(cx).is_some_and(|l| l.contains(connection, schema, name))
 }
 
-/// Changes the favorites and saves them. Every explorer re-renders.
+/// Changes the favorites and saves them. Every explorer rebuilds its tree.
 fn edit<R>(cx: &mut App, change: impl FnOnce(&mut FavoriteTables) -> R) -> R {
     ensure_loaded(cx);
     let this = cx.global_mut::<Favorites>();
@@ -92,10 +86,10 @@ fn edit<R>(cx: &mut App, change: impl FnOnce(&mut FavoriteTables) -> R) -> R {
     result
 }
 
-/// Loads the favorites and re-renders the explorer whenever they change.
+/// Loads the favorites and rebuilds the explorer's tree whenever they change.
 pub(crate) fn observe(cx: &mut Context<Explorer>) -> Subscription {
     ensure_loaded(cx);
-    cx.observe_global::<Favorites>(|_, cx| cx.notify())
+    cx.observe_global::<Favorites>(|this, cx| this.rebuild(cx))
 }
 
 /// `objects` with the favorites of `connection` first, in the order they were
@@ -112,17 +106,11 @@ fn order_first(favorites: &[&FavoriteTable], objects: Vec<DbObject>) -> (Vec<DbO
         return (objects, 0);
     }
     let found = resolve(favorites, &objects);
-    let lead: HashSet<usize> = found.iter().flatten().copied().collect();
-    let mut first: Vec<DbObject> = Vec::with_capacity(lead.len());
-    let mut rest = Vec::with_capacity(objects.len() - lead.len());
     let mut slots: Vec<Option<DbObject>> = objects.into_iter().map(Some).collect();
-    for ix in found.into_iter().flatten() {
-        first.extend(slots[ix].take());
-    }
-    rest.extend(slots.into_iter().flatten());
-    let count = first.len();
-    first.extend(rest);
-    (first, count)
+    let mut ordered: Vec<DbObject> = found.into_iter().flatten().filter_map(|ix| slots[ix].take()).collect();
+    let count = ordered.len();
+    ordered.extend(slots.into_iter().flatten());
+    (ordered, count)
 }
 
 // -------------------------------------------------------------------------
@@ -149,7 +137,7 @@ pub(crate) enum Presence {
     Found(usize),
     /// The loaded schema lacks it.
     Missing,
-    /// No schema loaded yet (or it is loading): not judged.
+    /// The schema is loading: not judged.
     Unknown,
 }
 
@@ -168,352 +156,102 @@ pub(crate) fn matching<'a>(names: impl IntoIterator<Item = &'a str>, query: &Que
 }
 
 // -------------------------------------------------------------------------
-// The explorer's view of the favorites
+// The Favorites folder of the tree
 // -------------------------------------------------------------------------
 
-/// Favorites state of one explorer: what is collapsed, open and selected.
-#[derive(Default)]
-pub(crate) struct FavoritesView {
-    /// Connections whose Favorites section is collapsed.
-    collapsed: HashSet<Uuid>,
-    /// Favorites opened to their columns, by connection and object node id.
-    expanded: HashSet<(Uuid, SharedString)>,
-    /// The selected favorite; shown while the tree has no selection.
-    selected: Option<(Uuid, SharedString)>,
-    focus: Option<FocusHandle>,
-    resolved: Option<Resolved>,
-}
-
-/// `resolve` for one connection, kept until its snapshot or favorites change.
-struct Resolved {
-    connection: Uuid,
-    snapshot: Arc<Snapshot>,
-    keys: Vec<(String, String)>,
-    found: Vec<Option<usize>>,
-}
-
-/// One favorite as the section draws it.
-#[derive(Clone)]
-struct Entry {
-    connection: Uuid,
-    /// The object's tree node id, which also keys its columns.
-    node: SharedString,
-    object: DbObject,
-    presence: Presence,
-}
-
-impl Entry {
-    fn missing(&self) -> bool {
-        self.presence == Presence::Missing
+/// The Favorites folder of connection `id`, and how many favorites it shows;
+/// `None` when it has none, or none matches the filter. Folder state follows
+/// the schema folders: expanded set, or while filtering open unless the user
+/// collapsed it.
+pub(crate) fn folder_item(
+    favorites: &[FavoriteTable],
+    view: &SchemaView,
+    objects: &[DbObject],
+    query: &Query,
+    nodes: &mut HashMap<SharedString, Node>,
+) -> Option<(TreeItem, usize)> {
+    let favorites: Vec<&FavoriteTable> = favorites.iter().collect();
+    let hits = matching(favorites.iter().map(|f| f.name()), query);
+    if hits.is_empty() {
+        return None;
     }
+    let filtering = !query.is_empty();
+    let fid = model::favorites_id();
+    let expanded = if filtering {
+        !view.collapsed_while_filtering.contains(&fid)
+    } else {
+        view.expanded.contains(&fid)
+    };
+    let meta = model::object_count(hits.len(), favorites.len(), filtering);
+    nodes.insert(fid.clone(), Node::Favorites { meta: meta.into() });
+    let children: Vec<TreeItem> = if expanded {
+        let found = resolve(&favorites, objects);
+        let settled = view.loading.is_none();
+        hits.iter()
+            .map(|&i| match presence(found[i], settled) {
+                Presence::Found(ix) => object_item(view, &objects[ix], ix, true, nodes),
+                state => {
+                    let f = favorites[i];
+                    let oid = model::favorite_id(&model::object_id(f.schema(), f.name()));
+                    nodes.insert(oid.clone(), Node::Absent { kind: f.kind(), missing: state == Presence::Missing });
+                    TreeItem::new(oid, f.name().to_string())
+                }
+            })
+            .collect()
+    } else {
+        vec![collapsed_child(&fid)]
+    };
+    Some((TreeItem::new(fid, "Favorites").expanded(expanded).children(children), hits.len()))
 }
 
 impl Explorer {
-    /// Whether the active connection's tree (and so its favorites) is shown.
-    fn favorites_connection(&self, cx: &App) -> Option<Uuid> {
-        let connections = self.connections.read(cx);
-        let id = connections.active()?;
-        match connections.status(id) {
-            ConnStatus::Connected => Some(id),
-            ConnStatus::Connecting if self.lost.contains(&id) => Some(id),
+    /// Opens the Favorites folder of the active connection the first time it
+    /// has favorites (again after they were all removed). Call before a
+    /// rebuild; a snapshot must be there, so the preferred schema still opens
+    /// on first load.
+    pub(crate) fn open_new_favorites(&mut self, cx: &App) {
+        let Some(id) = self.active(cx) else { return };
+        let has = list(cx).is_some_and(|l| l.of(id).next().is_some());
+        let Some(view) = self.views.get_mut(&id).filter(|v| v.snapshot.is_some()) else { return };
+        if has && !view.favorites_shown {
+            view.expanded.insert(model::favorites_id());
+        }
+        view.favorites_shown = has;
+    }
+
+    /// Whether the active connection's tree has several schemas, so a
+    /// favorite names its schema after its own name.
+    pub(crate) fn several_schemas(&self, cx: &App) -> bool {
+        self.active(cx).and_then(|id| self.views.get(&id)).is_some_and(|v| v.groups.len() > 1)
+    }
+
+    /// The object of a table or view node, under its schema or Favorites,
+    /// including a favorite the loaded schema lacks.
+    pub(crate) fn any_object(&self, node: &SharedString, cx: &App) -> Option<(Uuid, DbObject)> {
+        match self.nodes.get(node)? {
+            Node::Object { .. } => self.object(node, cx),
+            Node::Absent { kind, .. } => {
+                let (schema, name) = model::object_of(node)?;
+                Some((self.active(cx)?, DbObject { schema, name, kind: *kind, row_estimate: None, size_bytes: None }))
+            }
             _ => None,
         }
     }
 
-    /// The favorites of the active connection, matched to its loaded schema.
-    fn favorite_entries(&mut self, cx: &App) -> Vec<Entry> {
-        let Some(id) = self.favorites_connection(cx) else { return Vec::new() };
-        let Some(favorites) = list(cx).map(|l| l.of(id).collect::<Vec<_>>()) else { return Vec::new() };
-        if favorites.is_empty() {
-            return Vec::new();
-        }
-        let view = self.views.get(&id);
-        let snapshot = view.and_then(|v| v.snapshot.clone());
-        let settled = snapshot.is_some() && view.is_some_and(|v| v.loading.is_none());
-        let found: Vec<Option<usize>> = match &snapshot {
-            Some(snapshot) => {
-                let keys: Vec<(String, String)> =
-                    favorites.iter().map(|f| (f.schema().to_string(), f.name().to_string())).collect();
-                let cached = self.favorites.resolved.as_ref().filter(|r| {
-                    r.connection == id && Arc::ptr_eq(&r.snapshot, snapshot) && r.keys == keys
-                });
-                match cached {
-                    Some(r) => r.found.clone(),
-                    None => {
-                        let found = resolve(&favorites, schema::objects(snapshot));
-                        self.favorites.resolved =
-                            Some(Resolved { connection: id, snapshot: snapshot.clone(), keys, found: found.clone() });
-                        found
-                    }
-                }
-            }
-            None => vec![None; favorites.len()],
-        };
-        let objects = snapshot.as_deref().map(schema::objects).unwrap_or_default();
-        favorites
-            .iter()
-            .zip(found)
-            .map(|(f, found)| {
-                let state = presence(found, settled);
-                let object = match state {
-                    Presence::Found(ix) => objects[ix].clone(),
-                    _ => DbObject {
-                        schema: f.schema().to_string(),
-                        name: f.name().to_string(),
-                        kind: f.kind(),
-                        row_estimate: None,
-                        size_bytes: None,
-                    },
-                };
-                Entry { connection: id, node: model::object_id(f.schema(), f.name()), object, presence: state }
-            })
-            .collect()
-    }
-
-    fn favorite_entry(&mut self, node: &SharedString, cx: &App) -> Option<Entry> {
-        self.favorite_entries(cx).into_iter().find(|e| &e.node == node)
-    }
-
-    /// Stars or unstars the tree's object `node`.
+    /// Stars or unstars the object of `node`.
     pub(crate) fn toggle_tree_favorite(&mut self, node: &SharedString, cx: &mut Context<Self>) {
-        let Some((id, obj)) = self.object(node, cx) else { return };
+        let Some((id, obj)) = self.any_object(node, cx) else { return };
         edit(cx, |l| l.toggle(FavoriteTable::new(id, &obj.schema, &obj.name, obj.kind)));
-    }
-
-    fn remove_favorite(&mut self, connection: Uuid, node: &SharedString, cx: &mut Context<Self>) {
-        let Some(entry) = self.favorite_entry(node, cx) else { return };
-        edit(cx, |l| l.remove(connection, &entry.object.schema, &entry.object.name));
-        let key = (connection, node.clone());
-        self.favorites.expanded.remove(&key);
-        if self.favorites.selected.as_ref() == Some(&key) {
-            self.favorites.selected = None;
-        }
-    }
-
-    fn preview_favorite(&mut self, node: &SharedString, cx: &mut Context<Self>) {
-        let Some(entry) = self.favorite_entry(node, cx).filter(|e| !e.missing()) else { return };
-        let Some(engine) = self.connections.read(cx).profile(entry.connection).map(|p| p.engine) else { return };
-        let sql = jnana_db::preview_sql(engine, &entry.object, PREVIEW_LIMIT);
-        cx.emit(ExplorerEvent::OpenQuery { connection: entry.connection, sql, run: true });
-    }
-
-    fn copy_favorite(&mut self, node: &SharedString, qualified: bool, cx: &mut Context<Self>) {
-        let Some(entry) = self.favorite_entry(node, cx) else { return };
-        let obj = &entry.object;
-        let text = if qualified {
-            let Some(engine) = self.connections.read(cx).profile(entry.connection).map(|p| p.engine) else { return };
-            format!("{}.{}", quote_ident(&obj.schema, engine), quote_ident(&obj.name, engine))
-        } else {
-            obj.name.clone()
-        };
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-    }
-
-    fn select_favorite(&mut self, connection: Uuid, node: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
-        self.favorites.selected = Some((connection, node.clone()));
-        // One selection in the sidebar: the tree's gives way.
-        self.tree.update(cx, |tree, cx| tree.set_selected_index(None, cx));
-        if let Some(focus) = &self.favorites.focus {
-            window.focus(focus, cx);
-        }
-        cx.notify();
-    }
-
-    /// The selected favorite, while the tree has no selection of its own.
-    fn selected_favorite(&self, cx: &App) -> Option<(Uuid, SharedString)> {
-        if self.tree.read(cx).selected_item().is_some() {
-            return None;
-        }
-        self.favorites.selected.clone().filter(|(id, _)| self.active(cx) == Some(*id))
-    }
-
-    fn toggle_favorite_columns(&mut self, entry: &Entry, cx: &mut Context<Self>) {
-        let key = (entry.connection, entry.node.clone());
-        if self.favorite_open(entry) {
-            self.favorites.expanded.remove(&key);
-        } else {
-            self.favorites.expanded.insert(key);
-            self.load_favorite_columns(entry, cx);
-        }
-        cx.notify();
-    }
-
-    /// Open to its columns; columns dropped by a reload close it again.
-    fn favorite_open(&self, entry: &Entry) -> bool {
-        self.favorites.expanded.contains(&(entry.connection, entry.node.clone()))
-            && self.views.get(&entry.connection).is_some_and(|v| v.columns.contains_key(&entry.node))
-    }
-
-    /// Loads an object's columns into the cache its tree row shares.
-    fn load_favorite_columns(&mut self, entry: &Entry, cx: &mut Context<Self>) {
-        let id = entry.connection;
-        let Some(conn) = self.connections.read(cx).connection(id) else { return };
-        let Some(view) = self.views.get_mut(&id) else { return };
-        if matches!(view.columns.get(&entry.node), Some(Columns::Ready(_) | Columns::Loading(_))) {
-            return;
-        }
-        let key = entry.node.clone();
-        let (schema, name) = (entry.object.schema.clone(), entry.object.name.clone());
-        let task = cx.spawn(async move |this, cx| {
-            let result = on_tokio(&*cx, async move { conn.list_columns(&schema, &name).await }).await;
-            _ = this.update(cx, |this, cx| {
-                this.connections.update(cx, |c, cx| c.notify_activity(cx));
-                let Some(view) = this.views.get_mut(&id) else { return };
-                let state = match result {
-                    Ok(cols) => Columns::Ready(Arc::new(cols)),
-                    Err(e) => Columns::Failed(format!("Couldn’t load columns: {e:#}").into()),
-                };
-                view.columns.insert(key, state);
-                // The tree row may be open on the same columns.
-                this.rebuild(cx);
-            });
-        });
-        view.columns.insert(entry.node.clone(), Columns::Loading(task));
-    }
-
-    // Keyboard: the tree's actions, on the selected favorite.
-
-    fn on_favorite_preview(&mut self, _: &PreviewRows, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some((_, node)) = self.selected_favorite(cx) {
-            self.preview_favorite(&node, cx);
-        }
-    }
-
-    fn on_favorite_copy(&mut self, _: &CopyName, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some((_, node)) = self.selected_favorite(cx) {
-            self.copy_favorite(&node, false, cx);
-        }
-    }
-
-    fn on_favorite_copy_qualified(&mut self, _: &CopyQualifiedName, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some((_, node)) = self.selected_favorite(cx) {
-            self.copy_favorite(&node, true, cx);
-        }
-    }
-
-    fn on_favorite_remove(&mut self, _: &ToggleFavorite, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some((id, node)) = self.selected_favorite(cx) {
-            self.remove_favorite(id, &node, cx);
-        }
     }
 
     /// ⌘D in the tree: stars or unstars the selected table or view.
     pub(crate) fn on_toggle_favorite(&mut self, _: &ToggleFavorite, _: &mut Window, cx: &mut Context<Self>) {
         match self.selected_node(cx) {
-            Some(node) if matches!(self.nodes.get(&node), Some(Node::Object { .. })) => self.toggle_tree_favorite(&node, cx),
+            Some(node) if matches!(self.nodes.get(&node), Some(Node::Object { .. } | Node::Absent { .. })) => {
+                self.toggle_tree_favorite(&node, cx)
+            }
             _ => cx.propagate(),
         }
-    }
-
-    // ---------------------------------------------------------------------
-    // Rendering
-    // ---------------------------------------------------------------------
-
-    /// The Favorites section of the active connection: nothing when it has
-    /// no favorites, or none matches the filter.
-    pub(crate) fn render_favorites(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let entries = self.favorite_entries(cx);
-        let shown = matching(entries.iter().map(|e| e.object.name.as_str()), &self.query);
-        if shown.is_empty() {
-            return None;
-        }
-        let id = entries[0].connection;
-        let focus = self.favorites.focus.get_or_insert_with(|| cx.focus_handle()).clone();
-        let collapsed = self.favorites.collapsed.contains(&id);
-        let filtering = !self.query.is_empty();
-        let view = self.views.get(&id);
-        // The schema is worth showing when the tree has several.
-        let several_schemas = match view.filter(|v| !v.groups.is_empty()) {
-            Some(v) => v.groups.len() > 1,
-            None => entries.iter().map(|e| &e.object.schema).collect::<HashSet<_>>().len() > 1,
-        };
-        let selected = self.selected_favorite(cx);
-        let weak = cx.weak_entity();
-
-        let mut rows: Vec<AnyElement> = Vec::new();
-        if !collapsed {
-            for &i in &shown {
-                let entry = &entries[i];
-                let is_selected = selected.as_ref().is_some_and(|(c, n)| *c == entry.connection && n == &entry.node);
-                let open = self.favorite_open(entry);
-                rows.push(favorite_row(&weak, entry, is_selected, open, several_schemas, cx));
-                if open && let Some(view) = self.views.get(&id) {
-                    rows.extend(column_rows(entry, view.columns.get(&entry.node), cx));
-                }
-            }
-        }
-
-        let theme = cx.theme();
-        let muted = theme.muted_foreground;
-        let header = h_flex()
-            .id("explorer-favorites-header")
-            .flex_none()
-            .h(rems(1.5))
-            .pl(rems(0.5))
-            .pr_2()
-            .gap(rems(0.375))
-            .rounded(theme.radius)
-            .text_sm()
-            .role(gpui_kit::Role::Button)
-            .aria_label(if collapsed { "Show favorites" } else { "Hide favorites" })
-            .hover(|s| s.bg(theme.list_hover))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.favorites.collapsed.remove(&id) {
-                    this.favorites.collapsed.insert(id);
-                }
-                cx.notify();
-            }))
-            .child(
-                div().flex_none().w(rems(0.75)).flex().items_center().justify_center().child(
-                    Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
-                        .xsmall()
-                        .text_color(muted),
-                ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .w(rems(0.875))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(Icon::new(AppIcon::Favorited).small().text_color(muted)),
-            )
-            .child(div().flex_1().min_w_0().truncate().child("Favorites"))
-            .child(
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(model::object_count(shown.len(), entries.len(), filtering)),
-            );
-
-        Some(
-            v_flex()
-                .flex_none()
-                // A long list scrolls on its own; the tree keeps most of the sidebar.
-                .max_h(relative(0.33))
-                .min_h_0()
-                .px(rems(0.375))
-                .pb_1()
-                .child(header)
-                .child(
-                    v_flex()
-                        .id("explorer-favorites")
-                        .key_context(TREE_CONTEXT)
-                        .track_focus(&focus)
-                        .w_full()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .on_action(cx.listener(Self::on_favorite_preview))
-                        .on_action(cx.listener(Self::on_favorite_copy))
-                        .on_action(cx.listener(Self::on_favorite_copy_qualified))
-                        .on_action(cx.listener(Self::on_favorite_remove))
-                        .children(rows),
-                )
-                .child(div().flex_none().h_px().mx_2().mt_1().bg(theme.border))
-                .into_any_element(),
-        )
     }
 }
 
@@ -550,10 +288,10 @@ fn star(
         .child(Icon::new(if favorite { AppIcon::Favorited } else { AppIcon::Favorite }).xsmall())
 }
 
-/// The star for a tree row of a table or view, with the hover group the row
-/// must join; `None` for other rows. The row draws it last in its own
-/// content: as a `ListItem` suffix it came after the row's full-width content
-/// and was pushed outside the sidebar, at any sidebar width.
+/// The star for a tree row of a table or view (under its schema or
+/// Favorites), with the hover group the row must join; `None` for other rows.
+/// The row draws it last in its own content: as a `ListItem` suffix it came
+/// after the row's full-width content and was pushed outside the sidebar.
 pub(crate) fn tree_star(
     explorer: &WeakEntity<Explorer>,
     entry: &TreeEntry,
@@ -561,11 +299,7 @@ pub(crate) fn tree_star(
 ) -> Option<(SharedString, AnyElement)> {
     let node = entry.item().id.clone();
     let this = explorer.upgrade()?;
-    let explorer_ref = this.read(cx);
-    if !matches!(explorer_ref.nodes.get(&node), Some(Node::Object { .. })) {
-        return None;
-    }
-    let (id, obj) = explorer_ref.object(&node, cx)?;
+    let (id, obj) = this.read(cx).any_object(&node, cx)?;
     let favorite = is_favorite(id, &obj.schema, &obj.name, cx);
     let group = SharedString::from(format!("explorer-row-{node}"));
     let weak = explorer.clone();
@@ -583,8 +317,8 @@ pub(crate) fn tree_star(
 }
 
 /// "Add to favorites" / "Remove from favorites" for a tree row's menu.
-pub(crate) fn menu_item(explorer: &gpui_kit::Entity<Explorer>, node: &SharedString, cx: &App) -> Option<PopupMenuItem> {
-    let (id, obj) = explorer.read(cx).object(node, cx)?;
+pub(crate) fn menu_item(explorer: &Entity<Explorer>, node: &SharedString, cx: &App) -> Option<PopupMenuItem> {
+    let (id, obj) = explorer.read(cx).any_object(node, cx)?;
     let label = if is_favorite(id, &obj.schema, &obj.name, cx) { "Remove from favorites" } else { "Add to favorites" };
     let weak = explorer.downgrade();
     let node = node.clone();
@@ -593,216 +327,10 @@ pub(crate) fn menu_item(explorer: &gpui_kit::Entity<Explorer>, node: &SharedStri
     }))
 }
 
-fn favorite_row(
-    explorer: &WeakEntity<Explorer>,
-    entry: &Entry,
-    selected: bool,
-    open: bool,
-    show_schema: bool,
-    cx: &App,
-) -> AnyElement {
-    let theme = cx.theme();
-    let muted = theme.muted_foreground;
-    let obj = &entry.object;
-    let missing = entry.missing();
-    let key = format!("{}-{}", entry.connection, entry.node);
-    let group = SharedString::from(format!("explorer-fav-{key}"));
-    let meta: SharedString = match (obj.kind, missing) {
-        (_, true) => SharedString::default(),
-        (ObjectKind::Table, _) => obj.row_estimate.map(fmt::estimate).unwrap_or_default().into(),
-        (kind, _) => kind.label().into(),
-    };
-    let tip: SharedString = if missing {
-        format!("{} · Not found in this connection", obj.name).into()
-    } else if obj.kind == ObjectKind::Table && !meta.is_empty() {
-        format!("{}.{} · table · {meta} rows", obj.schema, obj.name).into()
-    } else {
-        format!("{}.{} · {}", obj.schema, obj.name, obj.kind.label()).into()
-    };
-    // One run of text, so a narrow sidebar cuts the schema before the name.
-    let label = if show_schema {
-        let text = format!("{}  {}", obj.name, obj.schema);
-        let schema_at = obj.name.len();
-        StyledText::new(text.clone())
-            .with_highlights([(schema_at..text.len(), HighlightStyle { color: Some(muted), ..Default::default() })])
-    } else {
-        StyledText::new(obj.name.clone())
-    };
-    let caret = {
-        let this = explorer.clone();
-        let entry = entry.clone();
-        div()
-            .id(ElementId::Name(format!("explorer-fav-caret-{key}").into()))
-            .flex_none()
-            .w(rems(0.75))
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(!missing, |this_el| {
-                this_el
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        _ = this.update(cx, |this, cx| this.toggle_favorite_columns(&entry, cx));
-                    })
-                    .child(
-                        Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
-                            .xsmall()
-                            .text_color(muted),
-                    )
-            })
-    };
-    let kind_slot = div()
-        .flex_none()
-        .w(rems(0.875))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(Icon::new(AppIcon::for_object(obj.kind)).small().text_color(muted));
-    let remove = {
-        let this = explorer.clone();
-        let (connection, node) = (entry.connection, entry.node.clone());
-        move |cx: &mut App| _ = this.update(cx, |this, cx| this.remove_favorite(connection, &node, cx))
-    };
-    let star = star(
-        ElementId::Name(format!("explorer-fav-star-{key}").into()),
-        group.clone(),
-        true,
-        &obj.name,
-        remove,
-        cx,
-    );
-    let on_click = {
-        let this = explorer.clone();
-        let (connection, node) = (entry.connection, entry.node.clone());
-        move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
-            cx.stop_propagation();
-            _ = this.update(cx, |this, cx| {
-                this.select_favorite(connection, &node, window, cx);
-                if event.click_count() == 2 {
-                    this.preview_favorite(&node, cx);
-                }
-            });
-        }
-    };
-    let menu = {
-        let this = explorer.clone();
-        let (connection, node) = (entry.connection, entry.node.clone());
-        move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
-            let item = |label: &'static str, f: fn(&mut Explorer, Uuid, &SharedString, &mut Context<Explorer>)| {
-                let this = this.clone();
-                let node = node.clone();
-                PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                    _ = this.update(cx, |this, cx| f(this, connection, &node, cx));
-                })
-            };
-            menu.item(item("Preview rows", |this, _, node, cx| this.preview_favorite(node, cx)).disabled(missing))
-                .separator()
-                .item(item("Copy name", |this, _, node, cx| this.copy_favorite(node, false, cx)))
-                .item(item("Copy qualified name", |this, _, node, cx| this.copy_favorite(node, true, cx)))
-                .separator()
-                .item(item("Remove from favorites", |this, id, node, cx| this.remove_favorite(id, node, cx)))
-        }
-    };
-    ListItem::new(ElementId::Name(format!("explorer-fav-{key}").into()))
-        .group(group)
-        .selected(selected)
-        // Inside a scroll area nothing caps the row: keep it to the sidebar.
-        .w_full()
-        .min_w_0()
-        .h(rems(1.5))
-        .py_0()
-        .pl(rems(0.5 + 0.875))
-        .pr_2()
-        .rounded(theme.radius)
-        .text_sm()
-        .child(
-            h_flex()
-                .gap(rems(0.375))
-                .w_full()
-                .min_w_0()
-                .child(caret)
-                .child(kind_slot)
-                .child(
-                    div()
-                        .id(ElementId::Name(format!("explorer-fav-label-{key}").into()))
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .when(missing, |this| this.text_color(muted))
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                        .child(label),
-                )
-                .when(!meta.is_empty(), |this| this.child(div().flex_none().text_xs().text_color(muted).child(meta)))
-                // Where the tree's rows have their star (`with_star` puts it in
-                // the item's suffix, a quarter rem after the content). Here it
-                // stays inside the row, which a scroll area does not cap.
-                .child(div().flex_none().ml(rems(-0.125)).child(star)),
-        )
-        .on_click(on_click)
-        .context_menu(menu)
-        .into_any_element()
-}
-
-/// The column rows under an open favorite, drawn like the tree's.
-fn column_rows(entry: &Entry, columns: Option<&Columns>, cx: &App) -> Vec<AnyElement> {
-    let theme = cx.theme();
-    let muted = theme.muted_foreground;
-    let mono = theme.mono_font_family.clone();
-    let key = format!("{}-{}", entry.connection, entry.node);
-    let row = |id: String, icon: Option<AppIcon>, label: SharedString, meta: Option<SharedString>, note: bool, error: bool| {
-        h_flex()
-            .id(ElementId::Name(format!("explorer-fav-col-{key}-{id}").into()))
-            .w_full()
-            .min_w_0()
-            .h(rems(1.5))
-            .pl(rems(0.5 + 2.0 * 0.875))
-            .pr_2()
-            .gap(rems(0.375))
-            .text_sm()
-            .child(div().flex_none().w(rems(0.75)))
-            .child(div().flex_none().w(rems(0.875)).flex().items_center().justify_center().when_some(icon, |this, icon| {
-                this.child(Icon::new(icon).small().text_color(if error { theme.danger } else { muted }))
-            }))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .map(|this| if note { this.flex_1() } else { this.flex_none().max_w(relative(0.7)) })
-                    .when(!note, |this| this.font_family(mono.clone()).text_xs().text_color(muted))
-                    .when(note, |this| this.text_color(if error { theme.danger } else { muted }))
-                    .child(label),
-            )
-            .when_some(meta, |this, meta| {
-                this.child(
-                    div().flex_1().min_w_0().truncate().text_right().font_family(mono.clone()).text_xs().text_color(muted).child(meta),
-                )
-            })
-            .into_any_element()
-    };
-    match columns {
-        Some(Columns::Ready(cols)) if cols.is_empty() => vec![row("note".into(), None, "No columns".into(), None, true, false)],
-        Some(Columns::Ready(cols)) => cols
-            .iter()
-            .map(|c| {
-                let meta = if c.primary_key { format!("{} · PK", c.data_type) } else { c.data_type.clone() };
-                row(
-                    c.name.clone(),
-                    c.primary_key.then_some(AppIcon::PrimaryKey),
-                    c.name.clone().into(),
-                    Some(meta.into()),
-                    false,
-                    false,
-                )
-            })
-            .collect(),
-        Some(Columns::Failed(e)) => vec![row("note".into(), Some(AppIcon::Error), e.clone(), None, true, true)],
-        Some(Columns::Loading(_)) | None => vec![row("note".into(), None, "Loading columns…".into(), None, true, false)],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jnana_db::ObjectKind;
 
     fn obj(schema: &str, name: &str) -> DbObject {
         DbObject { schema: schema.into(), name: name.into(), kind: ObjectKind::Table, row_estimate: None, size_bytes: None }
@@ -822,9 +350,68 @@ mod tests {
         assert_eq!(found, [Some(2), None, Some(0)]);
         assert_eq!(presence(found[0], true), Presence::Found(2));
         assert_eq!(presence(found[1], true), Presence::Missing);
-        // Loading, or nothing loaded yet: never "missing".
+        // Loading: never "missing".
         assert_eq!(presence(found[1], false), Presence::Unknown);
         assert_eq!(presence(None, false), Presence::Unknown);
+    }
+
+    #[test]
+    fn the_folder_lists_favorites_in_order_with_their_own_ids() {
+        let id = Uuid::new_v4();
+        let favs = [fav(id, "shop", "orders"), fav(id, "shop", "gone"), fav(id, "audit", "log")];
+        let objects = vec![obj("audit", "log"), obj("shop", "orders")];
+        let mut view = SchemaView::default();
+        let mut nodes = HashMap::new();
+        // Collapsed: one placeholder child, the count in the meta.
+        let (folder, shown) = folder_item(&favs, &view, &objects, &Query::default(), &mut nodes).unwrap();
+        assert_eq!((folder.id.clone(), shown, folder.children.len()), (model::favorites_id(), 3, 1));
+        assert!(matches!(nodes.get(&model::favorites_id()), Some(Node::Favorites { meta }) if meta == "3 objects"));
+
+        view.expanded.insert(model::favorites_id());
+        let mut nodes = HashMap::new();
+        let (folder, _) = folder_item(&favs, &view, &objects, &Query::default(), &mut nodes).unwrap();
+        let ids: Vec<SharedString> = folder.children.iter().map(|c| c.id.clone()).collect();
+        let fav_ids: Vec<SharedString> =
+            [("shop", "orders"), ("shop", "gone"), ("audit", "log")].iter().map(|(s, n)| model::favorite_id(&model::object_id(s, n))).collect();
+        assert_eq!(ids, fav_ids);
+        // A found favorite is the object (index into the snapshot), not the
+        // schema's node: that one is neither built nor expanded here.
+        assert!(matches!(nodes.get(&ids[0]), Some(Node::Object { index: 1, .. })));
+        assert!(matches!(nodes.get(&ids[1]), Some(Node::Absent { missing: true, .. })));
+        assert!(!nodes.contains_key(&model::object_id("shop", "orders")));
+        assert_eq!(folder.children[0].children[0].id, model::placeholder_id(&ids[0]));
+        assert!(folder.children[1].children.is_empty(), "a missing favorite has nothing to open");
+
+        // Opened under Favorites only: its columns come from the cache the
+        // schema's row shares, with ids of their own.
+        view.expanded.insert(ids[0].clone());
+        let column = jnana_db::ColumnInfo {
+            name: "ID".into(),
+            data_type: "NUMBER".into(),
+            nullable: false,
+            primary_key: true,
+            default: None,
+        };
+        view.columns.insert(model::object_id("shop", "orders"), crate::Columns::Ready(std::sync::Arc::new(vec![column])));
+        let mut nodes = HashMap::new();
+        let (folder, _) = folder_item(&favs, &view, &objects, &Query::default(), &mut nodes).unwrap();
+        let col = &folder.children[0].children[0];
+        assert_eq!(col.id, model::favorite_id(&model::column_id("shop", "orders", "ID")));
+        assert!(matches!(nodes.get(&col.id), Some(Node::Column { primary_key: true, .. })));
+
+        // While loading nothing is flagged.
+        view.loading = Some(gpui_kit::Task::ready(()));
+        let mut nodes = HashMap::new();
+        folder_item(&favs, &view, &objects, &Query::default(), &mut nodes).unwrap();
+        assert!(matches!(nodes.get(&fav_ids[1]), Some(Node::Absent { missing: false, .. })));
+
+        // The filter narrows it, and hides it when nothing matches.
+        let mut nodes = HashMap::new();
+        let (folder, shown) = folder_item(&favs, &view, &objects, &Query::new("LOG"), &mut nodes).unwrap();
+        assert_eq!((shown, folder.children.len()), (1, 1));
+        assert!(matches!(nodes.get(&model::favorites_id()), Some(Node::Favorites { meta }) if meta == "1 of 3"));
+        assert!(folder_item(&favs, &view, &objects, &Query::new("zzz"), &mut HashMap::new()).is_none());
+        assert!(folder_item(&[], &view, &objects, &Query::default(), &mut HashMap::new()).is_none());
     }
 
     #[test]

@@ -1,6 +1,7 @@
-//! The sidebar: the schema tree of the active connection (schemas → tables
-//! and views → columns). Connections are tabs in the window's title bar; with
-//! none open the sidebar says where to open one.
+//! The sidebar: the schema tree of the active connection (a Favorites folder
+//! when it has favorites, then schemas → tables and views → columns).
+//! Connections are tabs in the window's title bar; with none open the sidebar
+//! says where to open one.
 //!
 //! Tables and views open as a preview query (double-click, Enter, or the
 //! context menu). The tree is virtualised by `Tree`; only expanded branches
@@ -27,8 +28,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, ElementId, Entity,
-    EventEmitter, Global, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    EventEmitter, Global, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, SharedString, StyledText, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     WeakEntity, Window, actions, div, prelude::FluentBuilder as _, relative, rems,
 };
 use jnana_connections::{ConnStatus, Connections, ConnectionsEvent};
@@ -102,13 +103,21 @@ struct SchemaView {
     expanded: HashSet<SharedString>,
     /// Schemas the user collapsed while a filter auto-expands the rest.
     collapsed_while_filtering: HashSet<SharedString>,
+    /// Whether the Favorites folder was there at the last rebuild, so it
+    /// opens when it first appears.
+    favorites_shown: bool,
 }
 
 /// Display data of one materialised tree node, keyed by node id.
 #[derive(Clone)]
 enum Node {
     Schema { meta: SharedString },
+    /// The Favorites folder, first in the tree.
+    Favorites { meta: SharedString },
     Object { index: usize, kind: ObjectKind, meta: SharedString },
+    /// A favorite the loaded schema lacks: flagged `missing` once loaded,
+    /// not judged while loading.
+    Absent { kind: ObjectKind, missing: bool },
     Column { meta: SharedString, primary_key: bool },
     Note { error: bool },
 }
@@ -131,7 +140,6 @@ pub struct Explorer {
     stale: HashSet<Uuid>,
     /// Connections seen as lost, so their return can trigger a reload.
     lost: HashSet<Uuid>,
-    favorites: favorites::FavoritesView,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -176,7 +184,6 @@ impl Explorer {
             pending_reload: None,
             stale: HashSet::new(),
             lost: HashSet::new(),
-            favorites: Default::default(),
             _subscriptions: subscriptions,
         };
         this.ensure_loaded(cx);
@@ -328,7 +335,7 @@ impl Explorer {
             .expanded
             .iter()
             .filter(|node| matches!(self.nodes.get(*node), Some(Node::Object { .. })))
-            .filter(|node| !view.columns.contains_key(*node))
+            .filter(|node| !view.columns.contains_key(&model::canonical_id(node)))
             .cloned()
             .collect();
         for node in open {
@@ -402,7 +409,7 @@ impl Explorer {
                 self.rebuild(cx);
             }
             TreeEvent::Collapsed(node) => {
-                if filtering && matches!(self.nodes.get(node), Some(Node::Schema { .. })) {
+                if filtering && matches!(self.nodes.get(node), Some(Node::Schema { .. } | Node::Favorites { .. })) {
                     view.collapsed_while_filtering.insert(node.clone());
                 } else {
                     view.expanded.remove(node);
@@ -416,7 +423,7 @@ impl Explorer {
     fn toggle(&mut self, node: &SharedString, cx: &mut Context<Self>) {
         let filtering = !self.query.is_empty();
         let kind = self.nodes.get(node).cloned();
-        let is_schema = matches!(kind, Some(Node::Schema { .. }));
+        let is_schema = matches!(kind, Some(Node::Schema { .. } | Node::Favorites { .. }));
         let Some(id) = self.active(cx) else { return };
         let Some(view) = self.views.get_mut(&id) else { return };
         let filtered_schema = filtering && is_schema;
@@ -454,10 +461,12 @@ impl Explorer {
         let Some((id, obj)) = self.object(&node, cx) else { return };
         let Some(conn) = self.connections.read(cx).connection(id) else { return };
         let Some(view) = self.views.get_mut(&id) else { return };
-        if matches!(view.columns.get(&node), Some(Columns::Ready(_) | Columns::Loading(_))) {
+        // Shared by the object's rows under its schema and under Favorites.
+        let key = model::canonical_id(&node);
+        if matches!(view.columns.get(&key), Some(Columns::Ready(_) | Columns::Loading(_))) {
             return;
         }
-        let key = node.clone();
+        let cache_key = key.clone();
         let task = cx.spawn(async move |this, cx| {
             let result = on_tokio(&*cx, async move { conn.list_columns(&obj.schema, &obj.name).await }).await;
             _ = this.update(cx, |this, cx| {
@@ -467,11 +476,11 @@ impl Explorer {
                     Ok(cols) => Columns::Ready(Arc::new(cols)),
                     Err(e) => Columns::Failed(format!("Couldn’t load columns: {e:#}").into()),
                 };
-                view.columns.insert(key, state);
+                view.columns.insert(cache_key, state);
                 this.rebuild(cx);
             });
         });
-        view.columns.insert(node, Columns::Loading(task));
+        view.columns.insert(key, Columns::Loading(task));
     }
 
     /// Rebuilds the tree items from the model. Runs on data, filter or
@@ -481,13 +490,21 @@ impl Explorer {
         let mut nodes = HashMap::new();
         let mut items = Vec::new();
         let mut shown = 0;
-        let engine = self.active(cx).and_then(|id| self.connections.read(cx).profile(id)).map(|p| p.engine);
-        if let Some(view) = self.active(cx).and_then(|id| self.views.get(&id))
+        self.open_new_favorites(cx);
+        let active = self.active(cx);
+        let engine = active.and_then(|id| self.connections.read(cx).profile(id)).map(|p| p.engine);
+        if let Some(id) = active
+            && let Some(view) = self.views.get(&id)
             && let Some(snapshot) = &view.snapshot
             && engine.is_some()
         {
             let objects = schema::objects(snapshot);
             let filtering = !self.query.is_empty();
+            let favorites = favorites::of(id, cx);
+            if let Some((folder, hits)) = favorites::folder_item(&favorites, view, objects, &self.query, &mut nodes) {
+                shown += hits;
+                items.push(folder);
+            }
             for (group, hits) in model::filter_groups(&view.groups, objects, &self.query) {
                 shown += hits.len();
                 let sid = model::schema_id(&group.name);
@@ -499,7 +516,7 @@ impl Explorer {
                 let meta = model::object_count(hits.len(), group.objects.len(), filtering);
                 nodes.insert(sid.clone(), Node::Schema { meta: meta.into() });
                 let children: Vec<TreeItem> = if expanded {
-                    hits.iter().map(|&ix| object_item(view, &objects[ix], ix, &mut nodes)).collect()
+                    hits.iter().map(|&ix| object_item(view, &objects[ix], ix, false, &mut nodes)).collect()
                 } else {
                     vec![collapsed_child(&sid)]
                 };
@@ -531,8 +548,8 @@ impl Explorer {
 
     fn copy(&self, node: &SharedString, qualified: bool, cx: &mut Context<Self>) {
         let text = match self.nodes.get(node) {
-            Some(Node::Object { .. }) => {
-                let Some((id, obj)) = self.object(node, cx) else { return };
+            Some(Node::Object { .. } | Node::Absent { .. }) => {
+                let Some((id, obj)) = self.any_object(node, cx) else { return };
                 if qualified {
                     let Some(engine) = self.connections.read(cx).profile(id).map(|p| p.engine) else { return };
                     format!("{}.{}", quote_ident(&obj.schema, engine), quote_ident(&obj.name, engine))
@@ -552,7 +569,7 @@ impl Explorer {
         if let Some(node) = self.selected_node(cx) {
             match self.nodes.get(&node) {
                 Some(Node::Object { .. }) => self.preview(&node, cx),
-                Some(Node::Schema { .. }) => self.toggle(&node, cx),
+                Some(Node::Schema { .. } | Node::Favorites { .. }) => self.toggle(&node, cx),
                 _ => cx.propagate(),
             }
         }
@@ -773,7 +790,6 @@ impl Render for Explorer {
         let body = self.render_body(cx);
         // Lost, or reconnecting after being lost, until the session is back.
         let notice = active.filter(|id| self.lost.contains(id)).map(|id| self.render_lost_notice(id, cx));
-        let favorites = self.render_favorites(cx);
         let theme = cx.theme();
         v_flex()
             .size_full()
@@ -792,7 +808,6 @@ impl Render for Explorer {
                 )
             })
             .children(notice)
-            .children(favorites)
             .child(div().flex_1().min_h_0().px(rems(0.375)).child(body))
     }
 }
@@ -807,8 +822,19 @@ fn collapsed_child(parent: &SharedString) -> TreeItem {
     TreeItem::new(model::placeholder_id(parent), "").disabled(true)
 }
 
-fn object_item(view: &SchemaView, obj: &DbObject, index: usize, nodes: &mut HashMap<SharedString, Node>) -> TreeItem {
-    let oid = model::object_id(&obj.schema, &obj.name);
+/// The tree item of a table or view, under its schema or, with `favorite`,
+/// under Favorites: there it has ids of its own (it expands and selects on its
+/// own) and reads the same columns cache.
+fn object_item(
+    view: &SchemaView,
+    obj: &DbObject,
+    index: usize,
+    favorite: bool,
+    nodes: &mut HashMap<SharedString, Node>,
+) -> TreeItem {
+    let key = model::object_id(&obj.schema, &obj.name);
+    let place = |id: SharedString| if favorite { model::favorite_id(&id) } else { id };
+    let oid = place(key.clone());
     let meta: SharedString = match obj.kind {
         ObjectKind::Table => obj.row_estimate.map(fmt::estimate).unwrap_or_default().into(),
         kind => kind.label().into(),
@@ -823,12 +849,12 @@ fn object_item(view: &SchemaView, obj: &DbObject, index: usize, nodes: &mut Hash
             nodes.insert(id.clone(), Node::Note { error });
             vec![TreeItem::new(id, text).disabled(true)]
         };
-        match view.columns.get(&oid) {
+        match view.columns.get(&key) {
             Some(Columns::Ready(cols)) if cols.is_empty() => note("No columns".into(), false, nodes),
             Some(Columns::Ready(cols)) => cols
                 .iter()
                 .map(|c| {
-                    let id = model::column_id(&obj.schema, &obj.name, &c.name);
+                    let id = place(model::column_id(&obj.schema, &obj.name, &c.name));
                     let meta = if c.primary_key { format!("{} · PK", c.data_type) } else { c.data_type.clone() };
                     nodes.insert(id.clone(), Node::Column { meta: meta.into(), primary_key: c.primary_key });
                     TreeItem::new(id, c.name.clone())
@@ -859,12 +885,23 @@ fn render_row(
 ) -> ListItem {
     let (star_group, star) = star.unzip();
     let item = entry.item();
-    let node = explorer.upgrade().and_then(|e| e.read(cx).nodes.get(&item.id).cloned());
+    let (node, several_schemas) = explorer
+        .upgrade()
+        .map(|e| {
+            let e = e.read(cx);
+            (e.nodes.get(&item.id).cloned(), e.several_schemas(cx))
+        })
+        .unwrap_or_default();
     let theme = cx.theme();
     let mono = theme.mono_font_family.clone();
     let muted = theme.muted_foreground;
     let depth = entry.depth() as f32;
     let is_object = matches!(node, Some(Node::Object { .. }));
+    // A favorite the loaded schema lacks: selectable, but nothing to open.
+    let is_absent = matches!(node, Some(Node::Absent { .. }));
+    let missing = matches!(node, Some(Node::Absent { missing: true, .. }));
+    // Under Favorites a table names its schema, muted, when there are several.
+    let schema_hint = (is_object || is_absent) && several_schemas && model::is_favorite_node(&item.id);
     let toggle = explorer.clone();
     let toggle_id = item.id.clone();
     let caret = div()
@@ -890,17 +927,18 @@ fn render_row(
         )
     });
     let (meta, is_column, error) = match &node {
-        Some(Node::Schema { meta } | Node::Object { meta, .. }) => (Some(meta.clone()), false, false),
+        Some(Node::Schema { meta } | Node::Favorites { meta } | Node::Object { meta, .. }) => (Some(meta.clone()), false, false),
         Some(Node::Column { meta, .. }) => (Some(meta.clone()), true, false),
         Some(Node::Note { error }) => (None, false, *error),
-        None => (None, false, false),
+        Some(Node::Absent { .. }) | None => (None, false, false),
     };
     // What the row is, at a glance. Columns carry a type name instead of an
     // icon, so the only mark at that level is the key of a primary key.
     let kind_icon = match &node {
         Some(Node::Schema { .. }) if entry.is_expanded() => Some(AppIcon::SchemaOpen),
         Some(Node::Schema { .. }) => Some(AppIcon::Schema),
-        Some(Node::Object { kind, .. }) => Some(AppIcon::for_object(*kind)),
+        Some(Node::Favorites { .. }) => Some(AppIcon::Favorited),
+        Some(Node::Object { kind, .. } | Node::Absent { kind, .. }) => Some(AppIcon::for_object(*kind)),
         Some(Node::Column { primary_key: true, .. }) => Some(AppIcon::PrimaryKey),
         Some(Node::Note { error: true }) => Some(AppIcon::Error),
         _ => None,
@@ -915,7 +953,9 @@ fn render_row(
     // and what the row's trailing text abbreviates.
     let label = item.label.clone();
     let tip: Option<SharedString> = match &node {
-        Some(Node::Schema { meta }) => Some(format!("{label} · {meta}").into()),
+        Some(Node::Schema { meta } | Node::Favorites { meta }) => Some(format!("{label} · {meta}").into()),
+        Some(Node::Absent { missing: true, .. }) => Some(format!("{label} · Not found in this connection").into()),
+        Some(Node::Absent { kind, .. }) => Some(format!("{label} · {}", kind.label()).into()),
         Some(Node::Object { kind: ObjectKind::Table, meta, .. }) if !meta.is_empty() => {
             Some(format!("{label} · table · {meta} rows").into())
         }
@@ -954,8 +994,20 @@ fn render_row(
                         .map(|this| if is_column { this.flex_none().max_w(relative(0.7)) } else { this.flex_1() })
                         .when(is_column, |this| this.font_family(mono.clone()).text_xs().text_color(muted))
                         .when(error, |this| this.text_color(theme.danger))
-                        .when(matches!(node, Some(Node::Note { error: false })), |this| this.text_color(muted))
-                        .child(item.label.clone()),
+                        .when(missing || matches!(node, Some(Node::Note { error: false })), |this| this.text_color(muted))
+                        .map(|this| {
+                            if schema_hint {
+                                // One run of text, so a narrow sidebar cuts the
+                                // schema before the name.
+                                let schema = model::object_of(&item.id).map(|(schema, _)| schema).unwrap_or_default();
+                                let text = format!("{}  {schema}", item.label);
+                                let muted_from = item.label.len();
+                                let style = HighlightStyle { color: Some(muted), ..Default::default() };
+                                this.child(StyledText::new(text.clone()).with_highlights([(muted_from..text.len(), style)]))
+                            } else {
+                                this.child(item.label.clone())
+                            }
+                        }),
                 )
                 .when_some(meta.filter(|m| !m.is_empty()), |this, meta| {
                     this.child(
@@ -977,7 +1029,7 @@ fn render_row(
                 .children(star),
         )
         .when_some(star_group, |this, group| this.group(group))
-        .when(is_object, |this| {
+        .when(is_object || is_absent, |this| {
             this.on_click(move |event: &ClickEvent, window, cx| {
                 // Handled here instead of by the tree, which would toggle on
                 // every click of a double-click.
@@ -1013,6 +1065,16 @@ fn tree_menu(explorer: &WeakEntity<Explorer>, entry: &TreeEntry, menu: PopupMenu
             .item(item("Copy qualified name", |this, node, cx| this.copy(node, true, cx)))
             .separator()
             .item(item("Refresh", |this, _, cx| this.refresh(cx))),
+        // The same menu, with nothing to preview.
+        Some(Node::Absent { .. }) => menu
+            .item(item("Preview rows", |_, _, _| {}).disabled(true))
+            .when_some(favorites::menu_item(&this, &node, cx), |menu, star| menu.item(star))
+            .separator()
+            .item(item("Copy name", |this, node, cx| this.copy(node, false, cx)))
+            .item(item("Copy qualified name", |this, node, cx| this.copy(node, true, cx)))
+            .separator()
+            .item(item("Refresh", |this, _, cx| this.refresh(cx))),
+        Some(Node::Favorites { .. }) => menu.item(item("Refresh", |this, _, cx| this.refresh(cx))),
         Some(Node::Schema { .. }) => menu
             .item(item("Copy name", |this, node, cx| this.copy(node, false, cx)))
             .separator()

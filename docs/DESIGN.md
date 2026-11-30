@@ -85,7 +85,7 @@ every surface and no glyph means two things.
 | Search (everything) | `search` | history |
 | Filter (this list) | `list-filter` | tree filter |
 | Pin column · pinned column | `pin` | result column header (always on a pinned column, on hover otherwise) |
-| Add to favorites · favorite | `star` / `star-fill` on a favorite | tree row (always on a favorite, on hover otherwise), Favorites section |
+| Add to favorites · favorite | `star` / `star-fill` on a favorite | tree row (always on a favorite, on hover otherwise), Favorites folder, palette |
 | New · add | `plus` | connection tabs (open a connection), query tabs, palette |
 | Close | `x` | connection tab, query tab, palette |
 | Preferences | `settings` | query-tab row, palette |
@@ -154,7 +154,7 @@ Sidebar workspace + document tabs (a "document workspace" shell).
 * Sidebar: min 200, default 260, max 420; collapsible (`Ctrl/⌘+B`).
 * Editor / results split: vertical resizable, editor default 40%.
 * Everything aligns to one leading spine per region; numbers right-aligned.
-* Only the grid and tree (and a long Favorites list) scroll; the window never scrolls.
+* Only the grid and tree scroll; the window never scrolls.
 * Pinned result columns come first, in the order they were pinned, and stay at
   the grid's left edge (the table's fixed columns, with its edge line after
   them) while the rest scroll. Pin or unpin from the column header's pin
@@ -163,16 +163,18 @@ Sidebar workspace + document tabs (a "document workspace" shell).
   per connection and table for a plain one-table SELECT, else per set of
   column names, in `column-pins.json` in the settings directory. Copy and
   export keep the server's column order.
-* Favorite tables: a collapsible "Favorites" section between the filter and
-  the schema tree, shown while the active connection has favorites, in the
-  order they were added. Each entry is drawn and opened like its tree row
-  (schema after the name when the tree has several schemas); the filter
-  narrows it too. Star or unstar from the row's star (always on a favorite, on
-  hover otherwise), its menu, or `Ctrl/⌘+D` on the selected tree row. An
-  object the loaded schema lacks stays listed, muted, "Not found in this
-  connection". Favorites are kept per connection profile, schema and name in
-  `favorites.json` in the settings directory. The section scrolls on its own
-  past a third of the sidebar, so the tree always keeps most of it.
+* Favorite tables: "Favorites" is the first folder of the schema tree, above
+  the schemas, while the active connection has favorites; it opens when it
+  first appears and otherwise collapses and filters like a schema folder. Its
+  children are the favorites in the order they were added, each the same row
+  as under its schema (schema after the name, muted, when the tree has several
+  schemas) with the same actions, menu and keys; it expands to its columns on
+  its own, from the columns its schema row also uses. Star or unstar from the
+  row's star (always on a favorite, on hover otherwise), its menu, or
+  `Ctrl/⌘+D` on the selected row. An object the loaded schema lacks stays
+  listed, muted, "Not found in this connection", with nothing to open.
+  Favorites are kept per connection profile, schema and name in
+  `favorites.json` in the settings directory.
 
 ## Principles
 
