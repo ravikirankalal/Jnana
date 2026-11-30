@@ -6,8 +6,11 @@
 //! context menu). The tree is virtualised by `Tree`; only expanded branches
 //! are materialised, so schemas with thousands of tables stay fast.
 
+mod favorites;
 mod model;
 mod schema;
+
+pub use favorites::favorites_first;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -76,6 +79,7 @@ pub fn init(cx: &mut App) {
         key_binding("secondary-c", Box::new(CopyName), Some(TREE_CONTEXT), cx),
         key_binding("secondary-shift-c", Box::new(CopyQualifiedName), Some(TREE_CONTEXT), cx),
         key_binding("f5", Box::new(RefreshSchema), Some(TREE_CONTEXT), cx),
+        key_binding("secondary-d", Box::new(favorites::ToggleFavorite), Some(TREE_CONTEXT), cx),
     ];
     cx.bind_keys(bindings);
 }
@@ -127,6 +131,7 @@ pub struct Explorer {
     stale: HashSet<Uuid>,
     /// Connections seen as lost, so their return can trigger a reload.
     lost: HashSet<Uuid>,
+    favorites: favorites::FavoritesView,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -157,6 +162,7 @@ impl Explorer {
                     }
                 }
             }),
+            favorites::observe(cx),
         ];
         let mut this = Self {
             connections,
@@ -170,6 +176,7 @@ impl Explorer {
             pending_reload: None,
             stale: HashSet::new(),
             lost: HashSet::new(),
+            favorites: Default::default(),
             _subscriptions: subscriptions,
         };
         this.ensure_loaded(cx);
@@ -746,8 +753,11 @@ impl Explorer {
             .on_action(cx.listener(Self::on_copy_name))
             .on_action(cx.listener(Self::on_copy_qualified))
             .on_action(cx.listener(Self::on_refresh))
+            .on_action(cx.listener(Self::on_toggle_favorite))
             .child(
-                Tree::new(&self.tree, move |ix, entry, selected, _, cx| render_row(&weak, &tree, ix, entry, selected, cx))
+                Tree::new(&self.tree, move |ix, entry, selected, _, cx| {
+                    favorites::with_star(&weak, entry, render_row(&weak, &tree, ix, entry, selected, cx), cx)
+                })
                     .context_menu(move |_, entry, menu, _, cx| tree_menu(&menu_weak, entry, menu, cx))
                     .size_full(),
             )
@@ -762,6 +772,7 @@ impl Render for Explorer {
         let body = self.render_body(cx);
         // Lost, or reconnecting after being lost, until the session is back.
         let notice = active.filter(|id| self.lost.contains(id)).map(|id| self.render_lost_notice(id, cx));
+        let favorites = self.render_favorites(cx);
         let theme = cx.theme();
         v_flex()
             .size_full()
@@ -780,6 +791,7 @@ impl Render for Explorer {
                 )
             })
             .children(notice)
+            .children(favorites)
             .child(div().flex_1().min_h_0().px(rems(0.375)).child(body))
     }
 }
@@ -979,6 +991,7 @@ fn tree_menu(explorer: &WeakEntity<Explorer>, entry: &TreeEntry, menu: PopupMenu
     match kind {
         Some(Node::Object { .. }) => menu
             .item(item("Preview rows", |this, node, cx| this.preview(node, cx)))
+            .when_some(favorites::menu_item(&this, &node, cx), |menu, star| menu.item(star))
             .separator()
             .item(item("Copy name", |this, node, cx| this.copy(node, false, cx)))
             .item(item("Copy qualified name", |this, node, cx| this.copy(node, true, cx)))
