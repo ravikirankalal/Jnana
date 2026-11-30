@@ -550,15 +550,22 @@ fn star(
         .child(Icon::new(if favorite { AppIcon::Favorited } else { AppIcon::Favorite }).xsmall())
 }
 
-/// Adds the star to a tree row of a table or view.
-pub(crate) fn with_star(explorer: &WeakEntity<Explorer>, entry: &TreeEntry, row: ListItem, cx: &mut App) -> ListItem {
+/// The star for a tree row of a table or view, with the hover group the row
+/// must join; `None` for other rows. The row draws it last in its own
+/// content: as a `ListItem` suffix it came after the row's full-width content
+/// and was pushed outside the sidebar, at any sidebar width.
+pub(crate) fn tree_star(
+    explorer: &WeakEntity<Explorer>,
+    entry: &TreeEntry,
+    cx: &mut App,
+) -> Option<(SharedString, AnyElement)> {
     let node = entry.item().id.clone();
-    let Some(this) = explorer.upgrade() else { return row };
+    let this = explorer.upgrade()?;
     let explorer_ref = this.read(cx);
     if !matches!(explorer_ref.nodes.get(&node), Some(Node::Object { .. })) {
-        return row;
+        return None;
     }
-    let Some((id, obj)) = explorer_ref.object(&node, cx) else { return row };
+    let (id, obj) = explorer_ref.object(&node, cx)?;
     let favorite = is_favorite(id, &obj.schema, &obj.name, cx);
     let group = SharedString::from(format!("explorer-row-{node}"));
     let weak = explorer.clone();
@@ -572,7 +579,7 @@ pub(crate) fn with_star(explorer: &WeakEntity<Explorer>, entry: &TreeEntry, row:
         move |cx| _ = weak.update(cx, |this, cx| this.toggle_tree_favorite(&toggle_node, cx)),
         cx,
     );
-    row.group(group).suffix(suffix(star))
+    Some((group, star.into_any_element()))
 }
 
 /// "Add to favorites" / "Remove from favorites" for a tree row's menu.
@@ -734,13 +741,6 @@ fn favorite_row(
         .on_click(on_click)
         .context_menu(menu)
         .into_any_element()
-}
-
-/// A `ListItem::suffix` builder that hands over an element built beforehand.
-/// The builder runs once, when the item renders.
-fn suffix(element: impl IntoElement) -> impl Fn(&mut Window, &mut App) -> AnyElement + 'static {
-    let element = std::cell::RefCell::new(Some(element.into_any_element()));
-    move |_, _| element.borrow_mut().take().unwrap_or_else(|| div().into_any_element())
 }
 
 /// The column rows under an open favorite, drawn like the tree's.

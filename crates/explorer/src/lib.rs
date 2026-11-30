@@ -756,7 +756,8 @@ impl Explorer {
             .on_action(cx.listener(Self::on_toggle_favorite))
             .child(
                 Tree::new(&self.tree, move |ix, entry, selected, _, cx| {
-                    favorites::with_star(&weak, entry, render_row(&weak, &tree, ix, entry, selected, cx), cx)
+                    let star = favorites::tree_star(&weak, entry, cx);
+                    render_row(&weak, &tree, ix, entry, selected, star, cx)
                 })
                     .context_menu(move |_, entry, menu, _, cx| tree_menu(&menu_weak, entry, menu, cx))
                     .size_full(),
@@ -845,7 +846,18 @@ fn node_label(node: &SharedString) -> Option<String> {
     node.rsplit('\u{1f}').next().map(str::to_string)
 }
 
-fn render_row(explorer: &WeakEntity<Explorer>, tree: &Entity<TreeState>, ix: usize, entry: &TreeEntry, selected: bool, cx: &mut App) -> ListItem {
+/// `star` is the favorite toggle of a table or view row and the hover group
+/// the row joins for it (see `favorites::tree_star`).
+fn render_row(
+    explorer: &WeakEntity<Explorer>,
+    tree: &Entity<TreeState>,
+    ix: usize,
+    entry: &TreeEntry,
+    selected: bool,
+    star: Option<(SharedString, AnyElement)>,
+    cx: &mut App,
+) -> ListItem {
+    let (star_group, star) = star.unzip();
     let item = entry.item();
     let node = explorer.upgrade().and_then(|e| e.read(cx).nodes.get(&item.id).cloned());
     let theme = cx.theme();
@@ -959,8 +971,12 @@ fn render_row(explorer: &WeakEntity<Explorer>, tree: &Entity<TreeState>, ix: usi
                             })
                             .child(meta),
                     )
-                }),
+                })
+                // Inside the row's content, after the name and estimate, so the
+                // name truncates to make room for it.
+                .children(star),
         )
+        .when_some(star_group, |this, group| this.group(group))
         .when(is_object, |this| {
             this.on_click(move |event: &ClickEvent, window, cx| {
                 // Handled here instead of by the tree, which would toggle on
