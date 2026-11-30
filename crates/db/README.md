@@ -49,10 +49,11 @@ stops fetching.
 |---|---|---|
 | PostgreSQL | `SELECT pg_cancel_backend(pid)` on the metadata pool | fails with SQLSTATE 57014 |
 | MySQL | `KILL QUERY <connection id>` on the metadata pool | fails with ERROR 1317 |
-| Oracle | `ALTER SYSTEM CANCEL SQL 'sid,serial'` on the metadata session | needs ALTER SYSTEM and SELECT on `v$session` |
+| Oracle | `ALTER SYSTEM CANCEL SQL 'sid,serial'` on the metadata session | needs ALTER SYSTEM; the serial comes from `DBMS_DEBUG_JDWP` (PUBLIC by default) |
 
-Oracle limitation: without those privileges `cancel()` returns a clear error
-("cancel needs SELECT on v$session …") and the statement runs to completion. A
+Oracle limitation: without ALTER SYSTEM the cancel fails with the server's
+error and the statement runs to completion. If `DBMS_DEBUG_JDWP` was revoked
+from PUBLIC, the serial is unknown and `cancel()` says so. A
 TNS break marker needs no privilege and was tried (see `BreakHandle` below):
 Oracle Free 23ai ignored it during `DBMS_SESSION.SLEEP`, and with an urgent
 out-of-band byte the session hung on its next call, so it is not used. Cancel

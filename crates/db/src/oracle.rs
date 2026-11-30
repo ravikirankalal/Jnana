@@ -131,11 +131,14 @@ impl OraBackend {
     pub async fn connect(p: &ConnectionProfile, tracer: &Tracer) -> Result<(Self, ServerInfo)> {
         let session = Self::open(p).await?;
         let meta = Self::open(p).await.context("opening metadata session")?;
+        // The serial number comes from DBMS_DEBUG_JDWP, which PUBLIC may execute
+        // by default, rather than v$session, which most application users
+        // cannot read: that cost every connect a logged ORA-00942. The fallback
+        // is for databases that revoked the package from PUBLIC.
         let sql = "SELECT SYS_CONTEXT('USERENV', 'CON_NAME'), USER, SYS_CONTEXT('USERENV', 'SID'),
-       (SELECT serial# FROM v$session WHERE sid = SYS_CONTEXT('USERENV', 'SID'))
+       DBMS_DEBUG_JDWP.CURRENT_SESSION_SERIAL
 FROM dual";
         let started = Instant::now();
-        // v$session may not be visible to unprivileged users; fall back gracefully.
         let (db, user, sid, serial) = match session.query(sql, &[]).await {
             Ok(r) => {
                 tracer.record(Origin::Internal, sql, started, Ok("1 row".into()));
@@ -258,7 +261,7 @@ FROM dual";
     }
 
     /// Cancels the running call with `ALTER SYSTEM CANCEL SQL` on the metadata
-    /// session (needs ALTER SYSTEM and SELECT on v$session).
+    /// session (needs ALTER SYSTEM, and the serial number read at connect).
     ///
     /// The vendored driver's `BreakHandle` (TNS break marker) is not used: on
     /// Oracle Free 23ai the server ignored the in-band INTERRUPT marker during
@@ -270,7 +273,7 @@ FROM dual";
             return Ok(());
         }
         if self.sid_serial.is_empty() {
-            return Err(anyhow!("cancel needs SELECT on v$session to identify this session"));
+            return Err(anyhow!("cancel needs this session's serial number, which the server did not reveal (DBMS_DEBUG_JDWP is not available to this user)"));
         }
         // Oracle 18c+; requires ALTER SYSTEM privilege.
         let sql = format!("ALTER SYSTEM CANCEL SQL '{}'", self.sid_serial);
