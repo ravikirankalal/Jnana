@@ -461,6 +461,13 @@ pub struct Tracer {
 
 impl Tracer {
     pub fn record(&self, origin: Origin, sql: &str, started: Instant, status: Result<String, String>) {
+        // Mirror to the `log` facade, so a terminal run shows what failed
+        // without opening the Activity panel (see the app's `logging` module).
+        let first_line = sql.trim().lines().next().unwrap_or_default();
+        match &status {
+            Err(e) => log::warn!(target: "jnana::db", "[{}] {first_line} -> {e}", self.connection),
+            Ok(s) => log::debug!(target: "jnana::db", "[{}] {first_line} -> {s} in {:?}", self.connection, started.elapsed()),
+        }
         self.log.push(ActivityEntry {
             at: chrono::Local::now(),
             connection: self.connection.clone(),

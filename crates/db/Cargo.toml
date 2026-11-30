@@ -21,6 +21,7 @@ futures.workspace = true
 parking_lot.workspace = true
 serde_json.workspace = true
 dirs.workspace = true
+log.workspace = true
 
 # OS keychain for connection passwords. Platform stores are opt-in features in
 # keyring 3 (without them it silently uses an in-memory mock), so enable the

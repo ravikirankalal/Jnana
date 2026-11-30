@@ -86,7 +86,12 @@ The first build compiles GPUI and takes several minutes.
 cargo check -p jnana-db        # iterate on one crate
 cargo test  -p jnana-db        # unit tests
 JNANA_LIVE_TESTS=1 cargo test -p jnana-db --test live   # against live servers
+JNANA_LOG=debug RUST_BACKTRACE=1 target/debug/jnana     # run with logs on stderr
 ```
+
+`JNANA_LOG` takes `off`, `error`, `warn` (the default), `info`, `debug` or
+`trace`. Failed statements and connects are logged as warnings; `debug` adds
+every statement with its timing.
 
 Sample datasets for local servers are in [`dev/`](dev/)
 (`seed_postgres.sql`, `seed_mysql.sql`, `seed_oracle.sql`). Oracle Free runs
