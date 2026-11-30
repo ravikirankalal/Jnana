@@ -9,7 +9,7 @@ use gpui_kit::component::{
     input::{InputEvent, InputState, NumberInput},
     kbd::Kbd,
     list::ListItem,
-    tab::{Tab, TabBar},
+    radio::RadioGroup,
     v_flex,
 };
 use gpui_kit::{
@@ -138,15 +138,14 @@ impl PreferencesView {
                     )
                     .child(
                         Field::new().label("Appearance").child(
-                            TabBar::new("appearance")
-                                .segmented()
-                                .selected_index(theme_ix)
-                                .on_click(cx.listener(|_, ix: &usize, window, cx| {
+                            RadioGroup::horizontal("appearance")
+                                .selected_index(Some(theme_ix))
+                                .on_change(cx.listener(|_, ix: &usize, window, cx| {
                                     let mode = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark][*ix];
                                     AppPrefs::update(cx, |p| p.theme = mode);
                                     jnana_ui::apply_theme_mode(mode, Some(window), cx);
                                 }))
-                                .children(["System", "Light", "Dark"].map(|l| Tab::new().label(l))),
+                                .children(["System", "Light", "Dark"]),
                         ),
                     )
                     .child(

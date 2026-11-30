@@ -973,7 +973,6 @@ impl QueryTab {
         };
         let entity = cx.entity().downgrade();
         let tabs = TabBar::new("output-kind")
-            .segmented()
             .small()
             .selected_index(selected)
             .child(Tab::new().label("Results"))

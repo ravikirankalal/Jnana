@@ -10,7 +10,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     spinner::Spinner,
-    tab::{Tab, TabBar},
+    radio::RadioGroup,
     v_flex,
 };
 use gpui_kit::{
@@ -442,15 +442,14 @@ impl ConnectionForm {
             .label("Environment")
             .col_span(4)
             .child(
-                TabBar::new("environment")
-                    .segmented()
-                    .selected_index(selected)
-                    .on_click(cx.listener(|this, ix: &usize, _, cx| {
+                RadioGroup::horizontal("environment")
+                    .selected_index(Some(selected))
+                    .on_change(cx.listener(|this, ix: &usize, _, cx| {
                         this.environment = ix.checked_sub(1).and_then(|i| Environment::ALL.get(i).copied());
                         cx.notify();
                     }))
-                    .child(Tab::new().label("None"))
-                    .children(Environment::ALL.iter().map(|e| Tab::new().label(e.label()))),
+                    .child("None")
+                    .children(Environment::ALL.iter().map(|e| e.label())),
             )
             .when_some(hint, |field, hint| field.description(hint))
     }
@@ -469,16 +468,15 @@ impl ConnectionForm {
             .child(Field::new().label("Name").col_span(4).child(Input::new(&self.name)))
             .child(self.render_environment(cx))
             .child(
-                Field::new().col_span(4).label_indent(false).child(
-                    TabBar::new("entry-mode")
-                        .segmented()
-                        .selected_index(mode_ix)
-                        .on_click(cx.listener(|this, ix: &usize, window, cx| {
+                Field::new().col_span(4).label("Connect with").child(
+                    RadioGroup::horizontal("entry-mode")
+                        .selected_index(Some(mode_ix))
+                        .on_change(cx.listener(|this, ix: &usize, window, cx| {
                             let mode = if *ix == 0 { EntryMode::Host } else { EntryMode::Url };
                             this.set_mode(mode, window, cx);
                         }))
-                        .child(Tab::new().label("Host"))
-                        .child(Tab::new().label("URL")),
+                        .child("Host and port")
+                        .child("Connection URL"),
                 ),
             );
         match self.mode {
@@ -547,15 +545,14 @@ impl Render for ConnectionForm {
             .gap_4()
             .child(
                 Field::new().label("Engine").child(
-                    TabBar::new("engine")
-                        .segmented()
-                        .selected_index(engine_ix)
-                        .on_click(cx.listener(|this, ix: &usize, window, cx| {
+                    RadioGroup::horizontal("engine")
+                        .selected_index(Some(engine_ix))
+                        .on_change(cx.listener(|this, ix: &usize, window, cx| {
                             if let Some(engine) = Engine::ALL.get(*ix) {
                                 this.set_engine(*engine, window, cx);
                             }
                         }))
-                        .children(Engine::ALL.iter().map(|e| Tab::new().label(e.label()))),
+                        .children(Engine::ALL.iter().map(|e| e.label())),
                 ),
             )
             .child(self.render_fields(storage_note, cx))

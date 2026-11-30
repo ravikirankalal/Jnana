@@ -15,7 +15,7 @@ use gpui_kit::component::{
     resizable::{h_resizable, resizable_panel},
     separator::Separator,
     status_bar::StatusBar,
-    tab::TabBar,
+    tab::{Tab, TabBar},
     tooltip::Tooltip,
     v_flex,
 };
@@ -396,9 +396,7 @@ impl Workspace {
         let rem = window.rem_size();
         let count = self.conns.tabs().len().max(1) as f32;
         let room = window.viewport_size().width - rem * TITLE_BAR_RESERVED_REMS;
-        let (width, _) = tab_width(room / count, rem * CONN_TAB_MIN_REMS, rem * CONN_TAB_MAX_REMS);
-        let active = self.conns.active_id();
-
+        let (width, overflow) = tab_width(room / count, rem * CONN_TAB_MIN_REMS, rem * CONN_TAB_MAX_REMS);
         let connections = Connections::global(cx).read(cx);
         struct TabInfo {
             id: Uuid,
@@ -437,77 +435,50 @@ impl Workspace {
             .collect();
 
         let theme = cx.theme().clone();
-        let tabs: Vec<AnyElement> = infos
+        let tabs: Vec<Tab> = infos
             .into_iter()
             .map(|info| {
                 let id = info.id;
                 let target = self.menu_target.clone();
                 let tip = info.tip.clone();
-                let is_front = active == Some(id);
                 // Quiet when healthy: a connected tab shows no status mark;
                 // connecting, failed and lost do, each with its own shape.
                 let healthy = info.status == ConnStatus::Connected && !info.lost;
                 let marked = info.environment.filter(|e| e.is_marked());
-                let group: SharedString = format!("conn-tab-{id}").into();
-                // Plain text tabs: the one in front sits on a soft fill; the
-                // others are muted text that brightens on hover. No track,
-                // no borders.
-                div()
-                    .id(ElementId::Name(group.clone()))
-                    .group(group.clone())
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_1p5()
-                    .h_7()
-                    .pl_2p5()
-                    .pr_1()
-                    .max_w(width)
-                    .rounded(theme.radius)
-                    .text_sm()
-                    .map(|this| {
-                        if is_front {
-                            this.bg(theme.secondary).text_color(theme.foreground)
-                        } else {
-                            this.text_color(theme.muted_foreground)
-                                .hover(|s| s.bg(theme.secondary.opacity(0.6)).text_color(theme.foreground))
-                        }
+                Tab::new()
+                    .label(info.name.clone())
+                    .when(!healthy, |tab| {
+                        tab.prefix(div().pl_2().child(StatusIndicator::new(info.status.clone()).lost(info.lost)))
                     })
-                    .on_click(cx.listener(move |this, _, window, cx| this.select_connection(id, window, cx)))
+                    .suffix(
+                        h_flex()
+                            .gap_1p5()
+                            .pr_1()
+                            .items_center()
+                            // Production and staging carry their role on the tab
+                            // itself, in words and colour.
+                            .when_some(marked, |this, env| {
+                                let color = match env {
+                                    jnana_db::Environment::Production => theme.danger,
+                                    _ => theme.warning,
+                                };
+                                this.child(div().text_xs().text_color(color).child(env.label()))
+                            })
+                            .child(
+                                    Button::new(ElementId::Name(format!("close-connection-{id}").into()))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(AppIcon::Close)
+                                        .accessibility_label(format!("Close connection {}", info.name))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.request_close_connection(id, window, cx)
+                                        })),
+                            ),
+                    )
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     // Remember which tab the context menu is for; the strip's
                     // menu reads it when it opens.
                     .on_mouse_down(MouseButton::Right, move |_, _, _| target.set(Some(id)))
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .when(!healthy, |this| this.child(StatusIndicator::new(info.status.clone()).lost(info.lost)))
-                    .child(div().min_w_0().truncate().child(info.name.clone()))
-                    // Production and staging carry their role on the tab itself,
-                    // in words and colour, so it is never mistaken for a scratch database.
-                    .when_some(marked, |this, env| {
-                        let color = match env {
-                            jnana_db::Environment::Production => theme.danger,
-                            _ => theme.warning,
-                        };
-                        this.child(div().flex_none().text_xs().text_color(color).child(env.label()))
-                    })
-                    // Close sits in a fixed slot: shown on the tab in front and
-                    // on hover; every tab's context menu has Close too.
-                    .child(
-                        div()
-                            .flex_none()
-                            .when(!is_front, |this| this.invisible().group_hover(group.clone(), |s| s.visible()))
-                            .child(
-                                Button::new(ElementId::Name(format!("close-connection-{id}").into()))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(AppIcon::Close)
-                                    .accessibility_label(format!("Close connection {}", info.name))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.request_close_connection(id, window, cx)
-                                    })),
-                            ),
-                    )
-                    .into_any_element()
             })
             .collect();
 
@@ -523,14 +494,20 @@ impl Workspace {
             .tooltip("Open connection")
             .dropdown_menu(move |menu, _, cx| connection_menu(menu, &workspace, cx));
 
-        let bar = h_flex()
-            .id("connection-tabs")
-            .gap_0p5()
-            .items_center()
+        // The same tab style as the query tabs below: one tab look for the app.
+        let bar = TabBar::new("connection-tabs")
+            .flex_initial()
             .min_w_0()
-            .overflow_x_scroll()
+            .max_width(width)
+            .menu(overflow)
+            .when(!self.conns.is_empty(), |bar| bar.selected_index(self.conns.active_index()))
+            .on_click(cx.listener(|this, ix: &usize, window, cx| {
+                if let Some(id) = this.conns.tabs().get(*ix).map(|t| t.id) {
+                    this.select_connection(id, window, cx);
+                }
+            }))
             .children(tabs)
-            .child(div().flex_none().pl_0p5().child(add));
+            .suffix(h_flex().px_1().child(add));
 
         div()
             .id("connection-strip")
@@ -626,93 +603,43 @@ impl Workspace {
             // No connection: nothing to run, but Preferences stays at hand.
             return TabBar::new("documents").suffix(commands).into_any_element();
         };
-        let theme = cx.theme().clone();
-        let front = conn.front;
-        let tabs: Vec<AnyElement> = conn
+        let tabs: Vec<Tab> = conn
             .queries
             .iter()
-            .enumerate()
-            .map(|(ix, tab)| {
+            .map(|tab| {
                 let title = tab.read(cx).title();
                 let running = tab.read(cx).is_running();
                 let close = tab.clone();
-                let is_front = ix == front;
-                let group: SharedString = format!("query-tab-{}", tab.entity_id().as_u64()).into();
-                // Same plain-text tabs as the connection row above.
-                div()
-                    .id(ElementId::Name(group.clone()))
-                    .group(group.clone())
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_1p5()
-                    .h_7()
-                    .pl_2p5()
-                    .pr_1()
-                    .max_w(rems(14.))
-                    .rounded(theme.radius)
-                    .text_sm()
-                    .map(|this| {
-                        if is_front {
-                            this.bg(theme.secondary).text_color(theme.foreground)
-                        } else {
-                            this.text_color(theme.muted_foreground)
-                                .hover(|s| s.bg(theme.secondary.opacity(0.6)).text_color(theme.foreground))
-                        }
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| this.select_query_tab(ix, window, cx)))
-                    .when(running, |this| this.child(gpui_kit::component::spinner::Spinner::new().xsmall()))
-                    .child(div().min_w_0().truncate().child(title))
-                    .child(
-                        div()
-                            .flex_none()
-                            .when(!is_front, |this| this.invisible().group_hover(group.clone(), |s| s.visible()))
-                            .child(
-                                Button::new(("close-tab", tab.entity_id().as_u64()))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(AppIcon::Close)
-                                    .accessibility_label("Close tab")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.close_query_tab(&close, window, cx)
-                                    })),
-                            ),
+                Tab::new()
+                    .label(title)
+                    .when(running, |t| t.prefix(div().pl_2().child(gpui_kit::component::spinner::Spinner::new().xsmall())))
+                    .suffix(
+                        Button::new(("close-tab", tab.entity_id().as_u64()))
+                            .ghost()
+                            .xsmall()
+                            .icon(AppIcon::Close)
+                            .accessibility_label("Close tab")
+                            .on_click(cx.listener(move |this, _, window, cx| this.close_query_tab(&close, window, cx))),
                     )
-                    .into_any_element()
             })
             .collect();
-        h_flex()
-            .w_full()
-            .h_10()
-            .flex_none()
-            .px_2()
-            .gap_0p5()
-            .items_center()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                h_flex()
-                    .id(ElementId::Name(format!("documents-{}", conn.id).into()))
-                    .flex_1()
-                    .min_w_0()
-                    .gap_0p5()
-                    .items_center()
-                    .overflow_x_scroll()
-                    .children(tabs)
-                    .child(
-                        div().flex_none().pl_0p5().child(
-                            Button::new("new-tab")
-                                .ghost()
-                                .xsmall()
-                                .icon(AppIcon::Add)
-                                .accessibility_label("New query tab")
-                                .tooltip_with_action("New query tab", &NewTab, None)
-                                .on_click(self.listener_for(ShellCommand::NewTab, cx)),
-                        ),
-                    ),
+        TabBar::new(ElementId::Name(format!("documents-{}", conn.id).into()))
+            .when(!conn.queries.is_empty(), |bar| bar.selected_index(conn.front))
+            .on_click(cx.listener(|this, ix: &usize, window, cx| this.select_query_tab(*ix, window, cx)))
+            .children(tabs)
+            // Right after the last tab, where a new one appears.
+            .last_empty_space(
+                h_flex().px_1().child(
+                    Button::new("new-tab")
+                        .ghost()
+                        .xsmall()
+                        .icon(AppIcon::Add)
+                        .accessibility_label("New query tab")
+                        .tooltip_with_action("New query tab", &NewTab, None)
+                        .on_click(self.listener_for(ShellCommand::NewTab, cx)),
+                ),
             )
-            .child(commands)
+            .suffix(commands)
             .into_any_element()
     }
 

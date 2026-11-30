@@ -216,9 +216,10 @@ mistake a SQL client allows, so the bar spends its colour only there.
 - **Quiet when healthy**: a connected tab shows no status mark; connecting,
   failed and lost do, each with its own shape (spinner, error icon), with the
   words in the tooltip and accessible name.
-- **Plain text tabs** (both rows: connections and query tabs): no track, no
-  borders. The tab in front sits on a soft `secondary` fill; the others are
-  muted text that brighten on hover. Close lives in a fixed slot, visible on
-  the tab in front and on hover; every tab's context menu has Close. The
-  engine and target are in the tooltip, not on the tab.
+- **One tab style for the whole app**: connection tabs, query tabs and the
+  Results / Messages / Activity / Plan tabs all use GPUI Kit's standard tab,
+  each with its close button where a tab can be closed. No segmented toggles
+  anywhere: small sets of choices in forms (engine, environment, connect with,
+  appearance) are radio groups. The engine and target are in the tab's
+  tooltip, not on it.
 - The "+" menu names production and staging connections before they are opened.
