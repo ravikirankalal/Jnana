@@ -89,3 +89,27 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     whole connect (TCP, TLS, handshake, authentication) now runs under the
     limit and fails with `ConnectionTimeout`; a zero duration disables it.
     Jnana sets 30 s per session.
+13. **Cursors are closed** (`ConnectionInner::queue_cursor_close`,
+    `with_close_cursors_piggyback`, `send`; `Connection::release_cursor`,
+    `release_finished_cursor`, `last_cursor_id`). The driver never closed a
+    server cursor (`close_cursor` only marks a struct), so every statement,
+    failed ones included, left one open and a session ended in ORA-01000
+    after `open_cursors` statements (300 by default). Finished cursors are
+    now queued and sent as a close-cursors piggyback (function 105) ahead of
+    the next single-packet function message, as python-oracledb does; the
+    piggyback takes that request's sequence number and the request gets the
+    next. Queued by the driver: DML, DDL and PL/SQL after the execute, a
+    query once its rows are exhausted (execute or `fetch_more`), a failed
+    fetch, and a failed statement (its cursor id comes from the error info).
+    The caller calls `release_cursor` only for a result it abandons with rows
+    left. All of this is off while the statement cache is on, since cached
+    statements re-execute their cursors by id.
+14. **LONG / LONG RAW columns** (`parse_query_response_with_columns`,
+    `parse_row_data_with_bitvector`). The server sends no prefetch rows with
+    the execute when such a column is selected: no rows, error 0, a cursor
+    id. That was taken for an empty result (`has_more_rows` required rows),
+    so any query with a LONG column returned nothing. It now reports more
+    rows unless the server said ORA-01403, and the caller's first fetch
+    brings them. In fetched rows each LONG value is followed by a null
+    indicator (SB4) and a return code (UB4), now skipped as in
+    python-oracledb's `_process_column_data`.

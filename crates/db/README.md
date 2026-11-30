@@ -115,6 +115,9 @@ in [`vendor/oracle-rs/JNANA-PATCHES.md`](vendor/oracle-rs/JNANA-PATCHES.md):
 8. The connect timeout is applied (patch 12): a server that accepts the socket
    and then goes quiet ends in a timeout error (30 s per session in Jnana)
    instead of an endless wait.
+9. Cursors are closed (patch 13): every statement used to leave a server cursor
+   open, so a session failed with ORA-01000 after about 300 statements.
+10. Queries selecting a LONG or LONG RAW column returned no rows (patch 14).
 
 ## Performance
 

@@ -26,7 +26,7 @@
 //! }
 //! ```
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU8, Ordering};
 use std::sync::Arc;
 use bytes::Bytes;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -282,9 +282,88 @@ struct ConnectionInner {
     sequence_number: u8,
     /// Statement cache for prepared statement reuse
     statement_cache: Option<StatementCache>,
+    /// Server cursors that are finished with and wait to be closed; they are
+    /// sent as a piggyback ahead of the next request (jnana patch).
+    cursors_to_close: Vec<u16>,
 }
 
+/// Most cursor ids sent in one close-cursors piggyback (jnana patch); the rest
+/// wait for the next request.
+const MAX_CURSORS_PER_PIGGYBACK: usize = 64;
+
 impl ConnectionInner {
+    /// Queue a server cursor for closing (jnana patch). Only when the statement
+    /// cache is off: with the cache on, cursors belong to cached statements,
+    /// which re-execute them by id.
+    fn queue_cursor_close(&mut self, cursor_id: u16) {
+        if cursor_id != 0 && self.statement_cache.is_none() && !self.cursors_to_close.contains(&cursor_id) {
+            self.cursors_to_close.push(cursor_id);
+        }
+    }
+
+    /// If cursors wait to be closed and `data` is a single DATA packet that
+    /// starts with a function message, returns the packet with a close-cursors
+    /// piggyback placed before that message (jnana patch).
+    ///
+    /// The driver never closed cursors, so every statement left one open and a
+    /// session failed with ORA-01000 after `open_cursors` statements (300 by
+    /// default). As in python-oracledb (`_write_close_cursors_piggyback`), the
+    /// piggyback takes the request's sequence number and the function message
+    /// gets the next one. The server sends no reply for a piggyback.
+    fn with_close_cursors_piggyback(&mut self, data: &[u8]) -> Result<Option<Vec<u8>>> {
+        const BODY: usize = PACKET_HEADER_SIZE + 2; // header + data flags
+        const SEQ_OFFSET: usize = BODY + 2; // message type, function code, sequence number
+        if self.cursors_to_close.is_empty()
+            || data.len() <= SEQ_OFFSET
+            || data[4] != PacketType::Data as u8
+            || data[BODY] != MessageType::Function as u8
+        {
+            return Ok(None);
+        }
+        let declared = if self.large_sdu {
+            u32::from_be_bytes([data[0], data[1], data[2], data[3]]) as usize
+        } else {
+            u16::from_be_bytes([data[0], data[1]]) as usize
+        };
+        if declared != data.len() {
+            return Ok(None); // not exactly one packet
+        }
+
+        let count = self.cursors_to_close.len().min(MAX_CURSORS_PER_PIGGYBACK);
+        let mut piggyback = WriteBuffer::new();
+        piggyback.write_u8(MessageType::Piggyback as u8)?;
+        piggyback.write_u8(FunctionCode::CloseCursors as u8)?;
+        piggyback.write_u8(data[SEQ_OFFSET])?;
+        if self.capabilities.ttc_field_version >= 18 {
+            piggyback.write_ub8(0)?; // token number
+        }
+        piggyback.write_u8(1)?; // pointer to the cursor id array
+        piggyback.write_ub4(count as u32)?;
+        for id in &self.cursors_to_close[..count] {
+            piggyback.write_ub4(u32::from(*id))?;
+        }
+        let piggyback = piggyback.as_slice().to_vec();
+
+        let total = data.len() + piggyback.len();
+        let limit = if self.large_sdu { self.sdu_size as usize } else { (self.sdu_size as usize).min(u16::MAX as usize) };
+        if total > limit {
+            return Ok(None); // no room in this packet; try with the next request
+        }
+
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(&data[..BODY]);
+        out.extend_from_slice(&piggyback);
+        out.extend_from_slice(&data[BODY..]);
+        if self.large_sdu {
+            out[..4].copy_from_slice(&(total as u32).to_be_bytes());
+        } else {
+            out[..2].copy_from_slice(&(total as u16).to_be_bytes());
+        }
+        out[SEQ_OFFSET + piggyback.len()] = self.next_sequence_number();
+        self.cursors_to_close.drain(..count);
+        Ok(Some(out))
+    }
+
     fn new_with_cache(cache_size: usize) -> Self {
         Self {
             stream: None,
@@ -299,6 +378,7 @@ impl ConnectionInner {
             } else {
                 None
             },
+            cursors_to_close: Vec::new(),
         }
     }
 
@@ -312,6 +392,9 @@ impl ConnectionInner {
     }
 
     async fn send(&mut self, data: &[u8]) -> Result<()> {
+        // jnana patch: close finished cursors along with this request.
+        let with_piggyback = self.with_close_cursors_piggyback(data)?;
+        let data = with_piggyback.as_deref().unwrap_or(data);
         if let Some(stream) = &mut self.stream {
             stream.write_all(data).await?;
             stream.flush().await?;
@@ -756,6 +839,10 @@ pub struct Connection {
     /// after protocol negotiation so the synchronous response parsers can
     /// read it without the connection lock (jnana patch).
     ttc_field_version: AtomicU8,
+    /// Cursor id from the most recent error-info message. A statement that
+    /// fails on the server still holds a cursor, and the error is the only
+    /// place its id is reported (jnana patch).
+    last_cursor_id: AtomicU16,
 }
 
 /// Sends an in-band INTERRUPT marker on a connection's socket, like
@@ -897,6 +984,7 @@ impl Connection {
             id,
             break_handle: std::sync::OnceLock::new(),
             ttc_field_version: AtomicU8::new(crate::constants::ccap_value::FIELD_VERSION_MAX),
+            last_cursor_id: AtomicU16::new(0),
         };
 
         // Perform connection handshake
@@ -940,6 +1028,25 @@ impl Connection {
     }
 
     /// Helper to mark connection as closed if the result is a connection error
+    /// Queue the cursor of a finished statement for closing (jnana patch): any
+    /// DML, DDL or PL/SQL statement, and a query whose rows all arrived with
+    /// the execute. A query with rows left keeps its cursor for `fetch_more`.
+    ///
+    /// A statement the server rejected (even at parse) also holds a cursor;
+    /// its id is the one in the error info that reported the failure.
+    async fn release_finished_cursor(&self, result: &Result<QueryResult>, is_query: bool) {
+        match result {
+            Ok(r) if !is_query || !r.has_more_rows => {
+                self.inner.lock().await.queue_cursor_close(r.cursor_id);
+            }
+            Err(Error::OracleError { .. }) => {
+                let failed = self.last_cursor_id.swap(0, Ordering::Relaxed);
+                self.inner.lock().await.queue_cursor_close(failed);
+            }
+            _ => {}
+        }
+    }
+
     fn handle_result<T>(&self, result: Result<T>) -> Result<T> {
         if let Err(ref e) = result {
             if e.is_connection_error() {
@@ -1316,10 +1423,12 @@ impl Connection {
             }
         };
 
+        self.last_cursor_id.store(0, Ordering::Relaxed); // jnana patch: no stale id
         let result = match statement.statement_type() {
             StatementType::Query => self.execute_query_with_params(&statement, params).await,
             _ => self.execute_dml_with_params(&statement, params).await,
         };
+        self.release_finished_cursor(&result, statement.statement_type() == StatementType::Query).await;
 
         // Return statement to cache or cache it for the first time
         match &result {
@@ -1399,7 +1508,9 @@ impl Connection {
             None
         };
 
+        self.last_cursor_id.store(0, Ordering::Relaxed); // jnana patch: no stale id
         let mut result = self.execute_query_with_params(&statement, params).await;
+        self.release_finished_cursor(&result, true).await;
 
         // For cached statements, restore columns if Oracle didn't send them
         if let (Ok(ref mut query_result), Some(columns)) = (&mut result, cached_columns) {
@@ -1463,7 +1574,9 @@ impl Connection {
             }
         };
 
+        self.last_cursor_id.store(0, Ordering::Relaxed); // jnana patch: no stale id
         let result = self.execute_dml_with_params(&statement, params).await;
+        self.release_finished_cursor(&result, false).await;
 
         // Return statement to cache or cache it for the first time
         // DML cursors are always closed after execution (no fetch phase)
@@ -1907,12 +2020,29 @@ impl Connection {
         // does not flag the last one, so read more until the response parses.
         let caps = inner.capabilities.clone();
         let mut response = response.to_vec();
-        loop {
+        let outcome = loop {
             match self.parse_fetch_response(&response[PACKET_HEADER_SIZE..], columns, &caps) {
                 Err(Error::BufferUnderflow { .. }) => inner.append_next_packet(&mut response).await?,
-                other => return other,
+                other => break other,
             }
+        };
+        // jnana patch: the cursor is finished with once it is exhausted or a
+        // fetch failed on the server; close it with the next request.
+        match &outcome {
+            Ok(result) if !result.has_more_rows => inner.queue_cursor_close(cursor_id),
+            Err(Error::OracleError { .. }) => inner.queue_cursor_close(cursor_id),
+            _ => {}
         }
+        outcome
+    }
+
+    /// Give up a server cursor that still has rows to fetch, so it is closed
+    /// with the next request (jnana patch). Call it once, when abandoning a
+    /// result before `has_more_rows` turned false; exhausted results, DML and
+    /// DDL are released by the driver itself. Does nothing when the statement
+    /// cache is on (cached statements own their cursors) or the id is 0.
+    pub async fn release_cursor(&self, cursor_id: u16) {
+        self.inner.lock().await.queue_cursor_close(cursor_id);
     }
 
     /// Fetch rows from a REF CURSOR
@@ -2844,8 +2974,12 @@ impl Connection {
                     cursor_id = cid;
                     row_count = rc;
                     // jnana patch: was always false; the server reports ORA-01403
-                    // when the prefetch exhausted the cursor.
-                    has_more_rows = error_code == 0 && cid != 0 && !rows.is_empty();
+                    // when the prefetch exhausted the cursor. No rows with error 0
+                    // does not mean an empty result: the server sends no prefetch
+                    // rows at all when a LONG / LONG RAW column is selected, and
+                    // the rows only come with the first fetch. (An empty result
+                    // is ORA-01403.)
+                    has_more_rows = error_code == 0 && cid != 0;
                     if error_code != 0 && error_code != 1403 {
                         // 1403 is "no data found" which is not an error for queries
                         return Err(Error::OracleError {
@@ -3303,6 +3437,13 @@ impl Connection {
                 // Read actual value from buffer
                 let value = self.parse_column_value(buf, col, caps)?;
                 values.push(value);
+                // jnana patch: in fetched rows a LONG / LONG RAW value is
+                // followed by a null indicator (SB4) and a return code (UB4),
+                // as in python-oracledb's _process_column_data.
+                if matches!(col.oracle_type, OracleType::Long | OracleType::LongRaw) {
+                    buf.skip_ub4()?; // null indicator (sign bit is masked)
+                    buf.skip_ub4()?; // return code
+                }
             }
         }
 
@@ -3620,6 +3761,7 @@ impl Connection {
         buf.skip_ub2()?;
         // Cursor ID
         let cursor_id = buf.read_ub2()?;
+        self.last_cursor_id.store(cursor_id, Ordering::Relaxed); // jnana patch
         // Error position
         let _error_pos = buf.read_sb2()?;
         // SQL type (19c and earlier)
@@ -3727,7 +3869,8 @@ impl Connection {
             buf.skip_ub2()?;  // error number (short form)
             buf.skip_ub2()?;  // array elem error
             buf.skip_ub2()?;  // array elem error
-            let _cursor_id = buf.read_ub2()?;  // cursor id
+            let cursor_id = buf.read_ub2()?;  // cursor id
+            self.last_cursor_id.store(cursor_id, Ordering::Relaxed); // jnana patch
             let _error_pos = buf.read_sb2()?;  // error position
             buf.skip_ub1()?;  // sql type (19c and earlier)
             buf.skip_ub1()?;  // fatal?
@@ -3905,6 +4048,7 @@ impl Connection {
         buf.skip_ub2()?;
         // Cursor ID
         let cursor_id = buf.read_ub2()?;
+        self.last_cursor_id.store(cursor_id, Ordering::Relaxed); // jnana patch
         // Error position
         let _error_pos = buf.read_sb2()?;
         // SQL type (19c and earlier)
@@ -5523,6 +5667,105 @@ fn oracle_type_from_name(type_name: &str) -> crate::constants::OracleType {
 mod tests {
     use super::*;
     use crate::row::Value;
+
+    /// A single large-SDU DATA packet holding a function message with the
+    /// given function code and sequence number, plus some body bytes.
+    fn function_packet(function: u8, seq: u8, body: &[u8]) -> Vec<u8> {
+        let mut p = vec![0u8; PACKET_HEADER_SIZE];
+        p[4] = PacketType::Data as u8;
+        p.extend_from_slice(&[0, 0]); // data flags
+        p.extend_from_slice(&[MessageType::Function as u8, function, seq]);
+        p.extend_from_slice(body);
+        let len = p.len() as u32;
+        p[..4].copy_from_slice(&len.to_be_bytes());
+        p
+    }
+
+    fn inner_for_piggyback() -> ConnectionInner {
+        let mut inner = ConnectionInner::new_with_cache(0);
+        inner.large_sdu = true;
+        inner.sdu_size = 8192;
+        inner.capabilities.ttc_field_version = 12; // Oracle 19c: no token number
+        inner.sequence_number = 7;
+        inner
+    }
+
+    // jnana patch: finished cursors are closed with the next request.
+    #[test]
+    fn test_close_cursors_piggyback_goes_before_the_function_message() {
+        let mut inner = inner_for_piggyback();
+        inner.queue_cursor_close(5);
+        inner.queue_cursor_close(300);
+        inner.queue_cursor_close(5); // queued once
+        inner.queue_cursor_close(0); // not a cursor
+        assert_eq!(inner.cursors_to_close, vec![5, 300]);
+
+        let request = function_packet(94, 7, &[0xAA, 0xBB]);
+        let out = inner.with_close_cursors_piggyback(&request).unwrap().expect("piggyback added");
+
+        let piggyback = [
+            MessageType::Piggyback as u8,
+            FunctionCode::CloseCursors as u8,
+            7,    // takes the request's sequence number
+            1,    // pointer
+            1, 2, // UB4 count = 2
+            1, 5, // UB4 cursor 5
+            2, 0x01, 0x2C, // UB4 cursor 300
+        ];
+        let body = PACKET_HEADER_SIZE + 2;
+        assert_eq!(&out[body..body + piggyback.len()], &piggyback);
+        // The original function message follows, with the next sequence number.
+        assert_eq!(&out[body + piggyback.len()..], &[MessageType::Function as u8, 94, 8, 0xAA, 0xBB]);
+        assert_eq!(u32::from_be_bytes([out[0], out[1], out[2], out[3]]) as usize, out.len());
+        assert_eq!(inner.sequence_number, 8);
+        assert!(inner.cursors_to_close.is_empty());
+
+        // Nothing queued: the request goes out unchanged.
+        assert!(inner.with_close_cursors_piggyback(&request).unwrap().is_none());
+    }
+
+    #[test]
+    fn test_close_cursors_piggyback_has_a_token_number_on_23ai() {
+        let mut inner = inner_for_piggyback();
+        inner.capabilities.ttc_field_version = 24;
+        inner.queue_cursor_close(9);
+        let out = inner.with_close_cursors_piggyback(&function_packet(5, 7, &[])).unwrap().unwrap();
+        let body = PACKET_HEADER_SIZE + 2;
+        // piggyback, close cursors, seq, UB8 token 0, pointer, count 1, cursor 9
+        assert_eq!(&out[body..body + 8], &[17, 105, 7, 0, 1, 1, 1, 1]);
+        assert_eq!(out[body + 8], 9);
+    }
+
+    #[test]
+    fn test_close_cursors_piggyback_only_on_single_function_packets() {
+        let mut inner = inner_for_piggyback();
+        inner.queue_cursor_close(5);
+
+        // Not a function message (e.g. protocol negotiation).
+        let mut other = function_packet(94, 7, &[]);
+        other[PACKET_HEADER_SIZE + 2] = 1;
+        assert!(inner.with_close_cursors_piggyback(&other).unwrap().is_none());
+
+        // Not a DATA packet.
+        let mut marker = function_packet(94, 7, &[]);
+        marker[4] = PacketType::Marker as u8;
+        assert!(inner.with_close_cursors_piggyback(&marker).unwrap().is_none());
+
+        // No room left in the SDU: wait for the next request.
+        let full = function_packet(94, 7, &vec![0u8; 8192 - PACKET_HEADER_SIZE - 5]);
+        assert_eq!(full.len(), 8192);
+        assert!(inner.with_close_cursors_piggyback(&full).unwrap().is_none());
+
+        assert_eq!(inner.cursors_to_close, vec![5]); // still waiting
+        assert_eq!(inner.sequence_number, 7);
+    }
+
+    #[test]
+    fn test_cursors_are_not_queued_when_the_statement_cache_owns_them() {
+        let mut inner = ConnectionInner::new_with_cache(20);
+        inner.queue_cursor_close(5);
+        assert!(inner.cursors_to_close.is_empty());
+    }
 
     // jnana patch: a server that accepts the socket but never answers the
     // CONNECT packet must end in ConnectionTimeout, not an endless wait.
