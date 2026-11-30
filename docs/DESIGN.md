@@ -209,13 +209,16 @@ mistake a SQL client allows, so the bar spends its colour only there.
 
 - **Environment is a property of the connection** (None, Production, Staging,
   Development, Local), chosen in the connection dialog.
-- **Production** carries a danger-outlined "Production" tag on its tab, and while
+- **Production** carries the word "Production" in the danger colour on its tab, and while
   it is in front a 2 px danger rule runs across the whole window under the title
   bar — the one bold element. **Staging** carries a warning tag. Development and
   Local stay neutral.
 - **Quiet when healthy**: a connected tab shows no status mark; connecting,
   failed and lost do, each with its own shape (spinner, error icon), with the
   words in the tooltip and accessible name.
-- Name first, then the engine as a muted short mark (PG, MY, OR). Only the tab
-  in front shows its close button; every tab's context menu has Close.
+- **Plain text tabs** (both rows: connections and query tabs): no track, no
+  borders. The tab in front sits on a soft `secondary` fill; the others are
+  muted text that brighten on hover. Close lives in a fixed slot, visible on
+  the tab in front and on hover; every tab's context menu has Close. The
+  engine and target are in the tooltip, not on the tab.
 - The "+" menu names production and staging connections before they are opened.

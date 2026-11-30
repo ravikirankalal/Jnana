@@ -51,6 +51,7 @@ fn front_after_remove(front: usize, removed: usize, len: usize) -> usize {
 }
 
 impl<Q: PartialEq> ConnTabs<Q> {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_empty(&self) -> bool {
         self.tabs.is_empty()
     }
@@ -59,6 +60,7 @@ impl<Q: PartialEq> ConnTabs<Q> {
         &self.tabs
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn active_index(&self) -> usize {
         self.active
     }
