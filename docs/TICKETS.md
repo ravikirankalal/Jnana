@@ -107,14 +107,25 @@ ok on the frozen tree → commit → tag that commit → watch the workflow.
 
 ## Version 2 (approved plan)
 
-Phase 1 — panes and context
+Phase 1 — panes and context (expanded after the Claude desktop reference; nothing from phase 2)
 
-| # | Owner | Ticket | Status |
+| # | Area | Ticket | Status |
 |---|---|---|---|
-| V1 | db + connections | Session schema awareness: current database/schema per session (`search_path`, `DATABASE()`, `CURRENT_SCHEMA`); switch schema | design |
-| V2 | explorer + db | Inspector pane on the right: Columns · Indexes · Constraints · DDL for the selected table, ⌘I (absorbs D16, E15) | design |
-| V3 | query | Output panel dock: bottom / right / fill, from a "⋯" menu on its tab row | design |
-| V4 | explorer | Sidebar sections like Claude's "Pinned ⌄": Favorites, Saved queries, Recent, then the schema tree | design |
+| V1 | db + connections | Session schema awareness: current database/schema per session; location row `connection / database / schema ⌄` switches it and shows the exact statement (`SET search_path`, `USE`, `ALTER SESSION SET CURRENT_SCHEMA`) | design approved |
+| V2 | explorer + db | Inspector pane on the right: Columns · Indexes · Constraints · DDL for the selected table; ⌘I (absorbs D16, E15) | design approved |
+| V3 | query | Output dock from the panel's "⋯": position icons (bottom, right), Fill, Open in new window | design approved |
+| V4 | explorer | Sidebar sections like "Pinned ⌄": Favorites, Recent, then schemas; each folds, hover "+" (Saved queries waits for V5) | design approved |
+| V1.1 | shell | Title bar: sidebar toggle and back/forward (tab history) beside the window controls, as in Claude | queued |
+| V1.2 | shell | View menu and palette entries for every pane with shortcuts: ⌘B sidebar, ⌘I inspector, ⌘J output, ⇧⌘M maximize output, ⇧⌘\ dock right/bottom | queued |
+| V1.3 | query | Query tab title menu (chevron, like Claude's chat title): Rename, Duplicate, Move to connection, Copy SQL, Close others | queued |
+| V1.4 | shell | Split view: ⌥-click a query tab (or tab menu › Open in split) shows two tabs side by side; ⌘⌃W unsplits | queued |
+| V1.5 | shell | Background completion dot: a query finishing in a tab you are not looking at marks that tab (and its connection tab) with a blue dot until seen | queued |
+| V1.6 | query | One status row over the output (Claude's collapsed steps): "Ran 3 statements · 1 warning ›", opening to Messages | queued |
+| V1.7 | shell | Empty states as a command list with shortcuts (Claude's pane picker): new tab, no connection, hidden output | queued |
+| V1.8 | explorer | Sidebar row hover "⋯" menu (Preview, Details, Copy name, Favorite) and a "Group and sort" menu: group by schema/type, sort by name/size | queued |
+| V1.9 | query | Location row tools on the right, as Claude's breadcrumb icons: Format SQL, word wrap, find (⌘F) | queued |
+| V1.10 | shell | Pane memory: sizes, dock side, inspector and sidebar visibility kept per window across restarts (layout only; tab restore stays V8) | queued |
+| V1.11 | all | Interaction pass: hover/pressed/focus states on every pane control, tooltips with shortcuts, light/dark screenshots | queued |
 
 Phase 2 — data work: V5 saved queries · V6 safe edits (D17, Q13) · V7 grid filter/sort/find, copy as CSV/JSON/INSERT
 
