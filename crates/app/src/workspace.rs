@@ -85,6 +85,8 @@ impl Workspace {
                 ExplorerEvent::OpenQuery { connection, sql, run } => {
                     this.open_sql_on(*connection, sql.clone(), *run, window, cx)
                 }
+                // v2: the shell mounts the inspector and shows it here.
+                ExplorerEvent::ShowDetails { .. } => {}
             }),
             cx.subscribe_in(&connections, window, |this, _, event: &ConnectionsEvent, window, cx| {
                 match event {

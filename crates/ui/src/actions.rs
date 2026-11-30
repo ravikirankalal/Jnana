@@ -31,6 +31,15 @@ actions!(
         ShowHistory,
         ExplainStatement,
         ExplainAnalyze,
+        // v2 phase 1 panes (bound by the shell owner).
+        ToggleDetails,
+        ToggleOutput,
+        MaximizeOutput,
+        DockOutput,
+        FormatSql,
+        ToggleWordWrap,
+        NavigateBack,
+        NavigateForward,
     ]
 );
 

@@ -8,6 +8,7 @@
 //! are materialised, so schemas with thousands of tables stay fast.
 
 mod favorites;
+mod inspector;
 mod model;
 mod schema;
 
@@ -37,6 +38,7 @@ use jnana_db::{ColumnInfo, DbObject, ObjectKind, fmt, sql::quote_ident};
 use jnana_ui::{AppIcon, Shortcut, actions::{OpenPalette, key_binding}, on_tokio};
 use uuid::Uuid;
 
+pub use inspector::{InspectedObject, Inspector};
 use model::{Query, SchemaGroup};
 use schema::Snapshot;
 
@@ -63,6 +65,8 @@ const PREVIEW_LIMIT: usize = 100;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExplorerEvent {
     OpenQuery { connection: Uuid, sql: String, run: bool },
+    /// Show this table or view in the inspector (⌘I, row menu › Table details).
+    ShowDetails { connection: Uuid, schema: SharedString, name: SharedString },
 }
 
 struct KeysBound;
@@ -276,6 +280,8 @@ impl Explorer {
                 }
             }
             ConnectionsEvent::ActivityChanged => self.check_for_ddl(cx),
+            // v2: the data-side owner reacts (schema section follows the session).
+            ConnectionsEvent::SessionSchemaChanged(_) => {}
         }
     }
 

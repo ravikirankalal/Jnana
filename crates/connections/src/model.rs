@@ -44,6 +44,8 @@ pub enum ConnectionsEvent {
     ActivityChanged,
     /// The cached schema of a connection was replaced.
     SchemaChanged(Uuid),
+    /// The session's current schema (or database) changed.
+    SessionSchemaChanged(Uuid),
 }
 
 /// The application's connections. One entity, stored as a global.
@@ -142,6 +144,23 @@ impl Connections {
             Some(Session::Failed(e)) => ConnStatus::Failed(e.clone()),
         }
     }
+
+    /// The session's current schema: the head of `search_path` (PostgreSQL),
+    /// `DATABASE()` (MySQL) or `CURRENT_SCHEMA` (Oracle), once known.
+    /// v2 contract; the data-side owner implements it.
+    pub fn current_schema(&self, _id: Uuid) -> Option<SharedString> {
+        None
+    }
+
+    /// The exact statement switching the session to `schema` runs, for the
+    /// menu to show before it is chosen. v2 contract.
+    pub fn schema_switch_sql(&self, _id: Uuid, _schema: &str) -> Option<String> {
+        None
+    }
+
+    /// Switches the session to `schema`; emits `SessionSchemaChanged` when
+    /// done (errors go to the activity log). v2 contract.
+    pub fn set_current_schema(&mut self, _id: Uuid, _schema: SharedString, _cx: &mut Context<Self>) {}
 
     pub fn connection(&self, id: Uuid) -> Option<Arc<Connection>> {
         match self.sessions.get(&id) {
