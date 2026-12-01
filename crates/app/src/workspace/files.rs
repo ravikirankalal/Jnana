@@ -104,11 +104,12 @@ impl Workspace {
     // Saving
     // ----------------------------------------------------------------------
 
-    /// ⌘S: writes the front tab's pending edits; a tab without a file asks
-    /// where to save it. ⌘⇧S (`as_new`) always asks.
+    /// ⌘S: writes the front tab's pending edits (a new tab gets its file in
+    /// the Jnana folder); in Ask mode a never-saved tab asks where. ⌘⇧S
+    /// (`as_new`) always asks.
     pub(super) fn save_front(&mut self, as_new: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active_tab().cloned() else { return };
-        if !as_new && scripts::tab_file(&tab, cx).is_some() {
+        if !as_new && !scripts::needs_close_prompt(&tab, cx) {
             if let Err(e) = scripts::save_now(&tab, cx) {
                 self.set_save_status(SaveStatus::failed(1, None, Some(tab.entity_id()), e.to_string()), window, cx);
             }
