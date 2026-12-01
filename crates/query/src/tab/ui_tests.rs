@@ -287,10 +287,46 @@ fn a_tab_follows_its_file_when_renamed_and_keeps_its_text_when_trashed(cx: &mut 
     let text = tab.read_with(cx, |t, cx| t.sql(cx));
     assert_eq!(std::fs::read_to_string(&renamed).unwrap(), text, "autosave writes to the new path");
     assert!(!path.exists());
+    std::fs::remove_file(&renamed).unwrap();
     tab.update(cx, |t, cx| t.detach_file(cx));
     tab.read_with(cx, |t, cx| {
         assert!(t.file_path().is_none());
         assert_eq!(t.sql(cx), text, "the text stays");
         assert!(!t.title().ends_with(".sql"));
+        assert!(t.is_unsaved(cx), "the dot shows");
+    });
+    // Typing never recreates a trashed file.
+    cx.simulate_input("SELECT 2;");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, _| t.file_path().is_none()));
+    assert!(!renamed.exists());
+    assert!(tab.read_with(cx, |t, cx| t.is_unsaved(cx)));
+    // An explicit save does (a new script in the Jnana folder).
+    assert_eq!(tab.update(cx, |t, cx| t.save_now(cx)), SaveOutcome::Saved);
+    let saved = tab.read_with(cx, |t, _| t.file_path().map(|p| p.to_path_buf())).expect("saved anew");
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), tab.read_with(cx, |t, cx| t.sql(cx)));
+    assert!(!tab.read_with(cx, |t, cx| t.is_unsaved(cx)));
+}
+
+#[gpui_kit::test]
+fn a_trashed_table_script_is_not_written_back_by_autosave(cx: &mut TestAppContext) {
+    let path = temp_dir("trash-table").join("orders.sql");
+    std::fs::write(&path, "SELECT 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::new_table(conn, TableTarget::new("public", "orders"), window, cx));
+    // Stand-in for the table script (no profile here, so no Jnana-folder path).
+    tab.update(cx, |t, cx| t.attach_file(path.clone(), None, cx));
+    std::fs::remove_file(&path).unwrap();
+    tab.update(cx, |t, cx| t.detach_file(cx));
+    focus_editor(&tab, cx);
+    cx.simulate_input("SELECT 5;");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(!path.exists(), "autosave did not recreate the table script");
+    tab.read_with(cx, |t, cx| {
+        assert!(t.is_table_tab());
+        assert!(t.file_path().is_none());
+        assert!(t.is_unsaved(cx));
     });
 }

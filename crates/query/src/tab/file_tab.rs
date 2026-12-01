@@ -112,7 +112,7 @@ impl QueryTab {
     }
 
     /// Makes `path` the tab's file: autosave and the watcher follow it.
-    fn attach_file(&mut self, path: PathBuf, header: Option<ScriptHeader>, cx: &mut Context<Self>) {
+    pub(super) fn attach_file(&mut self, path: PathBuf, header: Option<ScriptHeader>, cx: &mut Context<Self>) {
         let saver = cx.new(|_| Autosaver::new(path.clone()));
         let subscriptions = vec![cx.observe(&saver, |_, _, cx| {
             cx.emit(QueryTabEvent::SaveStateChanged);
@@ -124,6 +124,7 @@ impl QueryTab {
             old.saver.update(cx, |saver, cx| saver.discard(cx));
         }
         self.file = Some(ScriptFile { path, saver, header, _watch: watch, disk_change: None, _subscriptions: subscriptions });
+        self.file_detached = false;
         self.update_title(cx);
         cx.emit(QueryTabEvent::FileChanged);
         cx.emit(QueryTabEvent::SaveStateChanged);
@@ -158,13 +159,14 @@ impl QueryTab {
     }
 
     /// The tab's file went away (moved to the Trash): the tab keeps its
-    /// text and is no longer tied to a file, so it shows as unsaved work
-    /// that the next edit or ⌘S saves anew. Nothing more is written to the
-    /// old path.
+    /// text, tied to no file, and shows as unsaved (the dot) until ⌘S or
+    /// Save all saves it anew. Autosave never writes it again, not even a
+    /// table tab's script.
     pub fn detach_file(&mut self, cx: &mut Context<Self>) {
         let Some(file) = self.file.take() else { return };
         file.saver.update(cx, |saver, cx| saver.discard(cx));
         jnana_scripts::forget_contents(&file.path);
+        self.file_detached = true;
         self.update_title(cx);
         cx.emit(QueryTabEvent::FileChanged);
         cx.emit(QueryTabEvent::SaveStateChanged);
@@ -201,7 +203,8 @@ impl QueryTab {
             file.saver.update(cx, |saver, cx| saver.schedule(text, cx));
             return;
         }
-        if body.trim().is_empty() {
+        // A trashed file is not recreated behind the user's back.
+        if body.trim().is_empty() || self.file_detached {
             return;
         }
         let Some((path, header)) = self.new_file_target(cx) else { return };
@@ -225,7 +228,10 @@ impl QueryTab {
     /// Whether the tab shows the unsaved dot: a save is pending or failed,
     /// or the file changed on disk under unsaved edits.
     pub fn is_unsaved(&self, cx: &gpui_kit::App) -> bool {
-        self.file.as_ref().is_some_and(|f| f.disk_change.is_some() || crate::file::is_unsaved(f.saver.read(cx).state()))
+        match &self.file {
+            Some(f) => f.disk_change.is_some() || crate::file::is_unsaved(f.saver.read(cx).state()),
+            None => self.file_detached && !self.sql(cx).trim().is_empty(),
+        }
     }
 
     /// A tab in "Ask where to save" mode with text that was never saved: ⌘S

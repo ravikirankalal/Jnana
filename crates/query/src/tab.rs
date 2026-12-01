@@ -243,6 +243,9 @@ pub struct QueryTab {
     /// and watcher. `None` until a first edit creates it (or never, for a
     /// tab that asks where to save).
     file: Option<ScriptFile>,
+    /// The tab's file went to the Trash: the text is unsaved work that only
+    /// ⌘S (or Save all) writes again; autosave never recreates the file.
+    file_detached: bool,
     /// The window the tab lives in, to reload text the watcher reports.
     window_handle: gpui_kit::AnyWindowHandle,
     /// What each run asked for (the SQL of a table query, else the kind), so
@@ -387,6 +390,7 @@ impl QueryTab {
             run_base: None,
             file_marks: false,
             file: None,
+            file_detached: false,
             window_handle: window.window_handle(),
             #[cfg(any(test, feature = "test-support"))]
             run_requests: Vec::new(),
