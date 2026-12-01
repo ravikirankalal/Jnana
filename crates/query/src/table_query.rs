@@ -17,6 +17,8 @@
 
 use std::rc::Rc;
 
+use gpui_kit::base::TestSupportExt as _;
+
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -930,6 +932,7 @@ impl ResultsControls {
         Some(
             h_flex()
                 .id("table-query-bar")
+                .test_support()
                 .flex_none()
                 .w_full()
                 .h(jnana_ui::BAR_HEIGHT)
@@ -984,6 +987,7 @@ impl ResultsControls {
         let chip = |id: SharedString| {
             h_flex()
                 .id(id)
+                .test_support()
                 .flex_none()
                 .items_center()
                 .h(rems(1.4667))
@@ -997,13 +1001,17 @@ impl ResultsControls {
         let mut row = h_flex().flex_1().min_w_0().gap_1p5().items_center().overflow_hidden();
         if is_table && !refined {
             let name = self.table.as_ref().map(|t| t.target.display()).unwrap_or_default();
+            let name = SharedString::from(name);
             row = row.child(
                 div()
+                    .id("table-name")
+                    .test_support()
+                    .aria_label(name.clone())
                     .px_1()
                     .font_family(theme.mono_font_family.clone())
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(SharedString::from(name)),
+                    .child(name),
             );
         }
         for (ix, f) in self.query.filters.iter().enumerate() {
@@ -1140,13 +1148,20 @@ impl ResultsControls {
         row = row.child(div().flex_1());
         if !is_table && refined {
             let fetched = self.grid().map(|g| g.read(cx).delegate().fetched_rows()).unwrap_or(0);
+            let note = SharedString::from(format!(
+                "on {} fetched {}",
+                jnana_db::fmt::count(fetched as u64),
+                if fetched == 1 { "row" } else { "rows" }
+            ));
             row = row.child(
                 div()
                     .id("fetched-note")
+                    .test_support()
+                    .aria_label(note.clone())
                     .flex_none()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!("on {} fetched {}", jnana_db::fmt::count(fetched as u64), if fetched == 1 { "row" } else { "rows" })),
+                    .child(note),
             );
         }
         if refined {
@@ -1289,6 +1304,7 @@ impl ResultsControls {
             let loading = self.paging.is_some();
             h_flex()
                 .id("paging")
+                .test_support()
                 .flex_none()
                 // 28 px, as the board's line.
                 .h(rems(1.8667))

@@ -1082,6 +1082,7 @@ impl TableDelegate for ResultsGrid {
             .child(pin_button);
         v_flex()
             .id(("sort-header", c))
+            .test_support()
             .group(group)
             .role(gpui_kit::Role::Button)
             .aria_label(label)

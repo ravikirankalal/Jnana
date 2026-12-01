@@ -8,6 +8,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use gpui_kit::base::TestSupportExt as _;
+
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
@@ -341,6 +343,7 @@ pub fn render_strip(
     let theme = cx.theme();
     h_flex()
         .id("edit-strip")
+        .test_support()
         .flex_none()
         // 34 px, as the board's strip.
         .h(rems(2.2667))

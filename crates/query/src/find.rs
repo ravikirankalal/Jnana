@@ -7,12 +7,15 @@
 
 use std::collections::HashSet;
 
+use gpui_kit::base::TestSupportExt as _;
+
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
+    KeyDownEvent, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _,
     rems,
 };
 use jnana_ui::AppIcon;
@@ -207,7 +210,16 @@ impl Render for FindBar {
                         .xsmall()
                         .prefix(Icon::new(AppIcon::Search).xsmall().text_color(muted))
                         .when_some(self.label.clone(), |input, label| {
-                            input.suffix(div().flex_none().text_xs().text_color(muted).child(label))
+                            input.suffix(
+                                div()
+                                    .id("find-count")
+                                    .test_support()
+                                    .aria_label(label.clone())
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(label),
+                            )
                         }),
                 ),
             )
