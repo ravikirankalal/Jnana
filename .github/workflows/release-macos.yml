@@ -19,7 +19,7 @@ on:
       version:
         description: "Version without the leading v (e.g. 0.1.0-alpha.1)"
         required: true
-        default: "0.1.0-alpha.6"
+        default: "0.1.0-alpha.7"
       publish:
         description: "Create the tag and pre-release"
         type: boolean
@@ -135,6 +135,11 @@ jobs:
             - Connections by host or URL; passwords stored in the macOS Keychain.
             - Table tabs: opening a table runs a read-only `SELECT * … LIMIT 100` (re-run with ⌘0); your SQL goes below it; one tab per table. The sidebar and column inspector follow the front tab.
             - Inspector per query tab: copy one or all column names, or insert one at the cursor. Run, Explain and Cancel sit in the path bar.
+            - Scripts: a Scripts view beside Database (⌘⇧D / ⌘⇧E) with per-connection folders of .sql files, any folder on disk, autosave, and Save all (⌘⌥S). Table tabs save as <database>/<schema>/<table>.sql and reopen as table tabs.
+            - Statements: numbered in the gutter with run and cancel buttons; ⌘1–⌘9 run statement n, ⌘E lists them, Run file (⌘⇧↵) runs the whole file. Explain moved to ⌥⌘E.
+            - Table query bar: filter and sort as chips or as SQL, limit menu, column header and cell menus, find in results (⌘F), Load more.
+            - Edit mode for table tabs with a primary key: edit cells, add and delete rows, review the exact SQL, apply in one transaction.
+            - ⌘[ / ⌘] switch connection tabs, ⌘⇧[ / ⌘⇧] switch query tabs.
 
             ### Known limitations
             - First macOS release: the Keychain round trip and the save dialog have not been tested on a Mac yet — please report problems.
