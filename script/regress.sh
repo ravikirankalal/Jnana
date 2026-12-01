@@ -121,9 +121,16 @@ type_text() { "$SHOT" type "$DISP" "$*"; }
 # Wait for the app to log a statement (JNANA_LOG=debug logs each one's first line).
 wait_log() { "$SHOT" wait-log "$DISP" "$@"; }
 
-# shot <name> [x,y,w,h ...]: capture the window, blank the masks, compare.
+# shot <name> [crop=x,y,w,h] [x,y,w,h ...]: capture the window, blank the
+# masks, keep only the crop (when given), compare with the golden.
 shot() {
   local name=$1; shift
+  local crop=()
+  if [[ "${1:-}" == crop=* ]]; then
+    local cx cy cw ch
+    IFS=, read -r cx cy cw ch <<<"${1#crop=}"; shift
+    crop=(-crop "$((SCALE * cw))x$((SCALE * ch))+$((SCALE * cx))+$((SCALE * cy))" +repage)
+  fi
   local id=$NAME/$THEME-$name
   local raw=$WORK/raw.png actual=$WORK/actual.png golden=$VIS/golden/$id.png
   "$SHOT" shot "$DISP" "$raw"
@@ -132,7 +139,7 @@ shot() {
     IFS=, read -r x y w h <<<"$m"
     draw+=(-draw "rectangle $((SCALE * x)),$((SCALE * y)),$((SCALE * (x + w) - 1)),$((SCALE * (y + h) - 1))")
   done
-  convert "$raw" -crop "${WIN_W}x${WIN_H}+${WIN_X}+${WIN_Y}" +repage -fill '#ff00ff' "${draw[@]}" -strip "png24:$actual"
+  convert "$raw" -crop "${WIN_W}x${WIN_H}+${WIN_X}+${WIN_Y}" +repage -fill '#ff00ff' "${draw[@]}" "${crop[@]}" -strip "png24:$actual"
   if [ "$UPDATE" = 1 ]; then
     mkdir -p "$(dirname "$golden")"
     cp "$actual" "$golden"
