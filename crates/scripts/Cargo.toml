@@ -1,0 +1,19 @@
+[package]
+name = "jnana-scripts"
+description = "Scripts: per-connection folders of .sql files, the file tree and its sidebar view."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+jnana-db.workspace = true
+jnana-ui = { path = "../ui" }
+jnana-connections = { path = "../connections" }
+anyhow.workspace = true
+uuid.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+dirs.workspace = true
+log.workspace = true
