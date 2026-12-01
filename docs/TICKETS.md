@@ -133,3 +133,13 @@ Phase 3 — continuity and speed: V8 workspace restore (S14) · V9 ⌘1–9, Ctr
 Phase 4 — polish and release: V11 visual + accessibility pass · V12 v0.2.0 release (create `main`, release-asset permission, README screenshots)
 
 Done in v2 so far: column types hidden by default (Preferences › Results, tooltip on hover).
+
+## Table tabs and per-tab inspector (approved canvas "Jnana: inspector per query tab")
+
+- Everything below the query tab bar belongs to the tab in front; the inspector sits under the query tab bar, its header in line with the path bar.
+- Run / Explain / Cancel live in the path bar.
+- Table tabs: tied to one table; read-only table query (`SELECT * FROM <table> LIMIT 100;`) on top, run on open and with Ctrl+0 (⌘0), user SQL below; no duplicate tab per table; front table tab selects its table in the sidebar and inspector.
+- Regular tabs open empty; the inspector keeps the last table tab's table ("From tab …", Go to tab).
+- Inspector columns: Copy name, Insert at cursor (also double-click), Copy all names.
+- Adaptive tab titles: front tab full; others shortened in the middle down to ~96px; tooltip with the full name.
+- Tab jumping (planned ⌘1–⌘9, V9) moves to another modifier: ⌘0 is the table query.
