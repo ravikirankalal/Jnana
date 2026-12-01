@@ -28,7 +28,9 @@ pub(crate) struct ScriptFile {
     pub(crate) saver: Entity<Autosaver>,
     /// A table tab's header line, written above the editor's text.
     pub(crate) header: Option<ScriptHeader>,
-    pub(crate) _watch: FileWatch,
+    /// Follows the file on disk; `None` in unit tests, whose scheduler must
+    /// not see the watcher's own thread (they call `on_disk_change`).
+    pub(crate) _watch: Option<FileWatch>,
     /// The file changed on disk while an edit was waiting to be saved: its
     /// new text, until Reload or Keep mine.
     pub(crate) disk_change: Option<String>,

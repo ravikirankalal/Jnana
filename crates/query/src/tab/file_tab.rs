@@ -118,12 +118,53 @@ impl QueryTab {
             cx.emit(QueryTabEvent::SaveStateChanged);
             cx.notify();
         })];
-        let watch = jnana_scripts::watch(path.clone(), cx, |this: &mut Self, change, cx| this.on_disk_change(change, cx));
+        let watch = Self::watch_file(&path, cx);
         if let Some(old) = self.file.take() {
             // Its text is in the new file; nothing more goes to the old one.
             old.saver.update(cx, |saver, cx| saver.discard(cx));
         }
         self.file = Some(ScriptFile { path, saver, header, _watch: watch, disk_change: None, _subscriptions: subscriptions });
+        self.update_title(cx);
+        cx.emit(QueryTabEvent::FileChanged);
+        cx.emit(QueryTabEvent::SaveStateChanged);
+        cx.notify();
+    }
+
+    /// Starts following `path` on disk (not in unit tests: see
+    /// [`ScriptFile`]'s watch).
+    fn watch_file(path: &Path, cx: &mut Context<Self>) -> Option<jnana_scripts::FileWatch> {
+        if cfg!(test) {
+            return None;
+        }
+        Some(jnana_scripts::watch(path.to_path_buf(), cx, |this: &mut Self, change, cx| this.on_disk_change(change, cx)))
+    }
+
+    /// The tab's file was renamed or moved (the Scripts view): the tab
+    /// follows it, keeping its save state; pending text goes to the new path.
+    pub fn set_file_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(file) = self.file.as_mut() else { return };
+        if file.path == path {
+            return;
+        }
+        jnana_scripts::forget_contents(&file.path);
+        file.saver.update(cx, |saver, cx| saver.set_path(path.clone(), cx));
+        file._watch = Self::watch_file(&path, cx);
+        if let Some(file) = self.file.as_mut() {
+            file.path = path;
+        }
+        self.update_title(cx);
+        cx.emit(QueryTabEvent::FileChanged);
+        cx.notify();
+    }
+
+    /// The tab's file went away (moved to the Trash): the tab keeps its
+    /// text and is no longer tied to a file, so it shows as unsaved work
+    /// that the next edit or ⌘S saves anew. Nothing more is written to the
+    /// old path.
+    pub fn detach_file(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = self.file.take() else { return };
+        file.saver.update(cx, |saver, cx| saver.discard(cx));
+        jnana_scripts::forget_contents(&file.path);
         self.update_title(cx);
         cx.emit(QueryTabEvent::FileChanged);
         cx.emit(QueryTabEvent::SaveStateChanged);

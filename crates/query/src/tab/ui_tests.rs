@@ -267,3 +267,30 @@ fn a_header_for_a_table_that_is_gone_opens_a_query_tab(cx: &mut TestAppContext) 
         assert_eq!(t.title().as_ref(), "orders.sql");
     });
 }
+
+#[gpui_kit::test]
+fn a_tab_follows_its_file_when_renamed_and_keeps_its_text_when_trashed(cx: &mut TestAppContext) {
+    let dir = temp_dir("rename");
+    let path = dir.join("a.sql");
+    std::fs::write(&path, "SELECT 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    let renamed = dir.join("b.sql");
+    std::fs::rename(&path, &renamed).unwrap();
+    tab.update(cx, |t, cx| t.set_file_path(renamed.clone(), cx));
+    assert_eq!(tab.read_with(cx, |t, _| t.title().to_string()), "b.sql");
+    focus_editor(&tab, cx);
+    cx.simulate_input("-- x\n");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let text = tab.read_with(cx, |t, cx| t.sql(cx));
+    assert_eq!(std::fs::read_to_string(&renamed).unwrap(), text, "autosave writes to the new path");
+    assert!(!path.exists());
+    tab.update(cx, |t, cx| t.detach_file(cx));
+    tab.read_with(cx, |t, cx| {
+        assert!(t.file_path().is_none());
+        assert_eq!(t.sql(cx), text, "the text stays");
+        assert!(!t.title().ends_with(".sql"));
+    });
+}
