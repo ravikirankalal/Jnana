@@ -19,7 +19,7 @@ on:
       version:
         description: "Version without the leading v (e.g. 0.1.0-alpha.1)"
         required: true
-        default: "0.1.0-alpha.5"
+        default: "0.1.0-alpha.6"
       publish:
         description: "Create the tag and pre-release"
         type: boolean
@@ -133,6 +133,8 @@ jobs:
             - Query plans (Explain / Explain analyze), query history (⌘Y), ⌘K palette, schema browser that refreshes after DDL.
             - Activity log of every statement sent, including Jnana's own; server errors shown verbatim; reconnect after a lost session (never auto-retried).
             - Connections by host or URL; passwords stored in the macOS Keychain.
+            - Table tabs: opening a table runs a read-only `SELECT * … LIMIT 100` (re-run with ⌘0); your SQL goes below it; one tab per table. The sidebar and column inspector follow the front tab.
+            - Inspector per query tab: copy one or all column names, or insert one at the cursor. Run, Explain and Cancel sit in the path bar.
 
             ### Known limitations
             - First macOS release: the Keychain round trip and the save dialog have not been tested on a Mac yet — please report problems.

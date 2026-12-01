@@ -9,13 +9,11 @@ use jnana_db::sql::{TokenKind, tokenize};
 /// Longest title a tab shows before it is shortened with an ellipsis.
 const TITLE_MAX_CHARS: usize = 40;
 
-/// The tab title for `sql`: the text of a leading comment line, else the first
-/// table the SQL names, else `None` (the caller falls back to "Query N").
+/// The tab title for `sql`: the text of a leading comment line, else `None`
+/// (the caller falls back to "Query N"). Regular tabs are never named after a
+/// table, so they can't be mistaken for that table's table tab.
 pub fn derive_title(sql: &str) -> Option<String> {
-    if let Some(comment) = leading_comment(sql) {
-        return Some(shorten(&comment));
-    }
-    first_table_name(sql).map(|t| shorten(&t))
+    leading_comment(sql).map(|comment| shorten(&comment))
 }
 
 fn shorten(s: &str) -> String {
@@ -597,12 +595,9 @@ mod tests {
     }
 
     #[test]
-    fn title_from_first_table() {
-        assert_eq!(derive_title("SELECT * FROM public.customers LIMIT 5").as_deref(), Some("public.customers"));
-        assert_eq!(derive_title("select id from \"Orders\" o join x on true").as_deref(), Some("Orders"));
-        assert_eq!(derive_title("UPDATE shop.orders SET a = 1").as_deref(), Some("shop.orders"));
-        assert_eq!(derive_title("INSERT INTO `t1` VALUES (1)").as_deref(), Some("t1"));
-        assert_eq!(derive_title("CREATE TABLE IF NOT EXISTS logs (id int)").as_deref(), Some("logs"));
+    fn regular_titles_ignore_tables() {
+        assert_eq!(derive_title("SELECT * FROM public.customers LIMIT 5"), None);
+        assert_eq!(derive_title("UPDATE shop.orders SET a = 1"), None);
     }
 
     #[test]
