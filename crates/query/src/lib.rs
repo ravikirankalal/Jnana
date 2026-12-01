@@ -16,3 +16,7 @@ pub use formats::{FormatOptions, ResultRows, TextFormat};
 pub use grid::ResultsGrid;
 pub use plan::{PlanGrid, PlanNode};
 pub use tab::{OutputKind, QueryTab, QueryTabEvent};
+/// Fixtures for headless UI tests: a run without a database. See
+/// [`QueryTab::replay_run`].
+#[cfg(any(test, feature = "test-support"))]
+pub use tab::test_support;

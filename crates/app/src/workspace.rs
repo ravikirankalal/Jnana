@@ -3,6 +3,7 @@
 //! behavior stays in the feature crates; this view only routes commands to
 //! them.
 
+use gpui_kit::base::TestSupportExt as _;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -91,6 +92,9 @@ const TITLE_BAR_RESERVED_REMS: f32 = 18.;
 pub struct Workspace {
     focus_handle: FocusHandle,
     explorer: Entity<Explorer>,
+    /// Scrolls the query-tab strip so the tab in front is never hidden
+    /// under the toolbar when tabs overflow.
+    query_tabs_scroll: gpui_kit::ScrollHandle,
     /// Details of one table or view, at the window's right edge.
     inspector: Entity<Inspector>,
     /// Open connections, each with its own query tabs.
@@ -166,6 +170,7 @@ impl Workspace {
         let mut this = Self {
             focus_handle: cx.focus_handle(),
             explorer,
+            query_tabs_scroll: gpui_kit::ScrollHandle::new(),
             inspector,
             conns: ConnTabs::default(),
             show_sidebar,
@@ -188,6 +193,21 @@ impl Workspace {
 
     fn active_tab(&self) -> Option<&Entity<QueryTab>> {
         self.conns.front_query()
+    }
+
+    /// The query tab in front, if any.
+    pub fn front_query(&self) -> Option<Entity<QueryTab>> {
+        self.active_tab().cloned()
+    }
+
+    /// The query tabs of the connection in front, in tab order.
+    pub fn query_tabs(&self) -> Vec<Entity<QueryTab>> {
+        self.conns.active().map(|c| c.queries.clone()).unwrap_or_default()
+    }
+
+    /// Whether the inspector pane is shown (⌘I).
+    pub fn is_inspector_visible(&self) -> bool {
+        self.show_inspector
     }
 
     // ----------------------------------------------------------------------
@@ -347,6 +367,9 @@ impl Workspace {
     fn focus_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_tab().cloned() {
             Some(tab) => {
+                if let Some(front) = self.conns.active().map(|c| c.front) {
+                    self.query_tabs_scroll.scroll_to_item(front);
+                }
                 // Now in front: seen, and the latest place Back returns from.
                 self.unseen.remove(&tab.entity_id());
                 self.nav.visit(tab.entity_id());
@@ -1008,6 +1031,7 @@ impl Workspace {
             })
             .collect();
         TabBar::new(ElementId::Name(format!("documents-{}", conn.id).into()))
+            .track_scroll(&self.query_tabs_scroll)
             .when(!conn.queries.is_empty(), |bar| bar.selected_index(conn.front))
             .on_click(cx.listener(|this, ix: &usize, window, cx| this.select_query_tab(*ix, window, cx)))
             .children(tabs)
@@ -1219,6 +1243,7 @@ impl Workspace {
             .on_click(self.listener_for(ShellCommand::NewConnection, cx));
         div()
             .id("no-connection")
+            .test_support()
             .size_full()
             .overflow_y_scroll()
             .child(
@@ -1467,6 +1492,7 @@ fn connection_tab_menu(menu: PopupMenu, id: Option<Uuid>, workspace: &WeakEntity
 fn new_results_dot(id: ElementId, theme: &gpui_kit::component::Theme) -> impl IntoElement {
     div()
         .id(id)
+        .test_support()
         .ml_1p5()
         .flex_none()
         .size_1p5()
@@ -1646,6 +1672,14 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A focused control that goes away (a closed pane, a hidden editor)
+        // takes keyboard focus with it, and no shortcut reaches the app until
+        // the next click. Give it back to the tab in front.
+        if window.focused(cx).is_none()
+            && let Some(tab) = self.active_tab().cloned()
+        {
+            cx.defer_in(window, move |_, window, cx| tab.focus_handle(cx).focus(window, cx));
+        }
         let theme = cx.theme().clone();
         let rem = window.rem_size();
         let layout = PaneLayout::global(cx);

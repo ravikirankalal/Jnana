@@ -1,6 +1,7 @@
 //! A query tab: the SQL editor over the output (results grid, messages,
 //! activity), running statements on the tab's connection.
 
+use gpui_kit::base::TestSupportExt as _;
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -45,6 +46,9 @@ use crate::plan::PlanGrid;
 use crate::logic::{RunTally, StepMark, derive_title, extra_keyword_ranges, first_table_name, format_sql, unbounded_write};
 use crate::messages::{self, Message, Tone};
 use crate::pins;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 /// Numbers "Query N" titles across the app's tabs.
 static NEXT_QUERY_NUMBER: AtomicUsize = AtomicUsize::new(1);
@@ -152,6 +156,9 @@ enum PanelSize {
 }
 
 pub struct QueryTab {
+    /// Keeps keyboard focus in the tab while the editor is hidden (output
+    /// maximized), so the tab's and the window's shortcuts keep working.
+    focus_handle: FocusHandle,
     connection: Option<Uuid>,
     number: usize,
     title: SharedString,
@@ -303,6 +310,7 @@ impl QueryTab {
             copy_header: true,
             copy_null_as_empty: false,
             copied: None,
+            focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
         this.title = this.compute_title(cx);
@@ -860,16 +868,7 @@ impl QueryTab {
                 }
             }
         });
-        self.outputs.clear();
-        self.selected_output = 0;
-        self.table_subscription = None;
-        self.messages.clear();
-        self.run_total = total;
-        self.steps_open = false;
-        // A run's output is the next thing to read.
-        if self.panel == PanelSize::Collapsed {
-            self.panel = PanelSize::Normal;
-        }
+        self.begin_outputs(total);
         self.running = Some(Running {
             started: Instant::now(),
             connection,
@@ -880,6 +879,20 @@ impl QueryTab {
         self.context_menu = None;
         cx.emit(QueryTabEvent::RunningChanged);
         cx.notify();
+    }
+
+    /// Clears the last run's output for a run of `total` statements.
+    fn begin_outputs(&mut self, total: usize) {
+        self.outputs.clear();
+        self.selected_output = 0;
+        self.table_subscription = None;
+        self.messages.clear();
+        self.run_total = total;
+        self.steps_open = false;
+        // A run's output is the next thing to read.
+        if self.panel == PanelSize::Collapsed {
+            self.panel = PanelSize::Normal;
+        }
     }
 
     /// Asks before an UPDATE or DELETE that has no WHERE clause.
@@ -910,6 +923,11 @@ impl QueryTab {
             Some(r) => r.connection.engine(),
             None => return,
         };
+        self.apply_stream_event(engine, event, row_limit, window, cx);
+    }
+
+    /// Shows one streamed event of a run on `engine`.
+    fn apply_stream_event(&mut self, engine: Engine, event: StreamEvent, row_limit: usize, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             StreamEvent::Started { sql, .. } => {
                 self.outputs.push(StatementOutput { sql, engine, elapsed: Duration::ZERO, body: OutputBody::Pending });
@@ -973,6 +991,11 @@ impl QueryTab {
         if self.running.take().is_none() {
             return;
         }
+        self.complete_run(total, window, cx);
+    }
+
+    /// Shows the outcome of the run that just ended and announces it.
+    fn complete_run(&mut self, total: usize, window: &mut Window, cx: &mut Context<Self>) {
         let failed = self.outputs.iter().any(|o| matches!(o.body, OutputBody::Error));
         if failed && let Some(note) = messages::script_stopped(self.outputs.len(), total) {
             self.messages.push(note);
@@ -1818,6 +1841,7 @@ impl QueryTab {
                 let header = if AppPrefs::global(cx).is_show_column_types() { rems(2.5) } else { rems(2.) };
                 div()
                     .id("results-grid")
+                    .test_support()
                     .key_context(RESULTS_CONTEXT)
                     .on_action(cx.listener(Self::copy_cell))
                     .on_action(cx.listener(Self::copy_row))
@@ -1874,7 +1898,7 @@ impl QueryTab {
         ];
         let focus = self.editor.focus_handle(cx);
         let muted = cx.theme().muted_foreground;
-        div().id("start-commands").size_full().overflow_y_scroll().child(
+        div().id("start-commands").test_support().size_full().overflow_y_scroll().child(
             v_flex().min_h_full().items_center().justify_center().py_4().child(
                 v_flex().w(rems(25.)).gap_0p5().children(entries.into_iter().map(|entry| {
                     let action = entry.action.boxed_clone();
@@ -1922,6 +1946,8 @@ impl QueryTab {
         let separator = || div().text_color(theme.muted_foreground).child("·");
         let row = h_flex()
             .id("run-status")
+            .test_support()
+            .aria_expanded(open)
             .flex_none()
             .w_full()
             .h(rems(1.75))
@@ -1963,6 +1989,7 @@ impl QueryTab {
                     let selected = ix == self.selected_output;
                     h_flex()
                         .id(("run-step", ix))
+                        .test_support()
                         .h(rems(1.625))
                         .pl(rems(0.875))
                         .pr_3()
@@ -2232,13 +2259,23 @@ fn outcome_state(icon: AppIcon, color: Hsla, content: impl IntoElement, cx: &App
 }
 
 impl Focusable for QueryTab {
+    /// The editor, or the tab itself while the output hides the editor.
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.editor.focus_handle(cx)
+        if self.panel == PanelSize::Maximized { self.focus_handle.clone() } else { self.editor.focus_handle(cx) }
     }
 }
 
 impl Render for QueryTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Maximizing the output removes the editor; focus must not go with it,
+        // or every shortcut stops until the next click. And back again.
+        let editor_focus = self.editor.focus_handle(cx);
+        if self.panel == PanelSize::Maximized && editor_focus.is_focused(window) {
+            let tab_focus = self.focus_handle.clone();
+            cx.defer_in(window, move |_, window, cx| tab_focus.focus(window, cx));
+        } else if self.panel != PanelSize::Maximized && self.focus_handle.is_focused(window) {
+            cx.defer_in(window, move |_, window, cx| editor_focus.focus(window, cx));
+        }
         // Safety net for the focus listener: a completion list never stays
         // open while focus is elsewhere (a dialog, the palette, a sheet).
         if self.editor.read(cx).completion_menu_state().open
@@ -2319,6 +2356,7 @@ impl Render for QueryTab {
 
         v_flex()
             .key_context(QUERY_CONTEXT)
+            .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_run_statement))
             .on_action(cx.listener(Self::on_run_script))
             .on_action(cx.listener(Self::on_cancel))

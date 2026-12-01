@@ -1,0 +1,26 @@
+[
+ {
+  "id": "7a0c2a41-5f39-4c1e-9d0b-000000000001",
+  "name": "orders",
+  "engine": "Postgres",
+  "host": "localhost",
+  "port": 5432,
+  "database": "jnana_regress",
+  "user": "postgres",
+  "password": "jnana",
+  "tls": false,
+  "environment": "production"
+ },
+ {
+  "id": "7a0c2a41-5f39-4c1e-9d0b-000000000002",
+  "name": "scratch",
+  "engine": "Postgres",
+  "host": "localhost",
+  "port": 5432,
+  "database": "jnana_regress",
+  "user": "postgres",
+  "password": "jnana",
+  "tls": false,
+  "environment": null
+ }
+]

@@ -10,6 +10,7 @@
 //! `view` maps a display position to a data column. Everything that leaves
 //! the grid (copy, export) keeps the server's column order.
 
+use gpui_kit::base::TestSupportExt as _;
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
@@ -581,6 +582,8 @@ impl TableDelegate for ResultsGrid {
                 if show_types {
                     this.child(
                         div()
+                            .id(("column-type", c))
+                            .test_support()
                             .text_xs()
                             .font_family(theme.mono_font_family.clone())
                             .text_color(theme.muted_foreground)

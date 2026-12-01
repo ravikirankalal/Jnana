@@ -1,0 +1,43 @@
+//! Layout memory: the dock side and the inspector, changed in one window, are
+//! saved to the layout store (`layout.json` in the settings directory) and
+//! restored by the next Workspace. A test binary of its own, so no other test
+//! writes the same settings directory meanwhile.
+
+mod common;
+
+use common::*;
+use gpui_kit::TestAppContext;
+use gpui_kit::test::TestWindowExt as _;
+use jnana_ui::{OutputDock, PaneLayout};
+
+#[gpui_kit::test]
+fn dock_side_and_inspector_are_restored_by_a_new_workspace(first: &mut TestAppContext, second: &mut TestAppContext) {
+    // The first run: dock the output panel right and open the inspector.
+    let ui = boot_with(first, true);
+    let bottom = ui.look(first, |w, _| w.find("panel-options").bounds());
+    ui.click(first, "panel-options");
+    ui.click_label(first, "Right");
+    ui.press(first, "secondary-i");
+    assert!(ui.workspace.read_with(first, |ws, _| ws.is_inspector_visible()));
+
+    let saved = std::fs::read_to_string(config_dir().join("layout.json")).expect("the layout is saved");
+    assert!(saved.contains("\"output_dock\": \"right\""), "{saved}");
+    assert!(saved.contains("\"inspector_visible\": true"), "{saved}");
+
+    // The next run, from the saved file.
+    let next = boot_with(second, false);
+    assert_eq!(second.update(|cx| PaneLayout::global(cx).output_dock()), OutputDock::Right);
+    assert!(next.workspace.read_with(second, |ws, _| ws.is_inspector_visible()));
+    next.look(second, |w, _| {
+        assert!(shown(w, "inspector-close"), "the inspector is open again");
+        let right = w.find("panel-options").bounds();
+        assert!(right.top() < bottom.top(), "the output panel is beside the editor again: {right:?} vs {bottom:?}");
+    });
+
+    // Negative: putting it back is saved too.
+    next.click(second, "panel-options");
+    next.click_label(second, "Bottom");
+    next.click(second, "inspector-close");
+    let saved = std::fs::read_to_string(config_dir().join("layout.json")).expect("the layout is saved");
+    assert!(saved.contains("\"output_dock\": \"bottom\"") && saved.contains("\"inspector_visible\": false"), "{saved}");
+}

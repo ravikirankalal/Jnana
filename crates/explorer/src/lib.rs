@@ -1047,6 +1047,7 @@ impl Render for Explorer {
                         .child(
                             div().flex_1().min_w_0().child(
                                 Input::new(&self.filter)
+                                    .id("explorer-filter")
                                     .small()
                                     .cleanable(true)
                                     .prefix(Icon::new(AppIcon::Filter).small().text_color(theme.muted_foreground)),

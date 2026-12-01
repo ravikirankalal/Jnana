@@ -1,0 +1,224 @@
+//! Fixtures for the headless UI suite: a Jnana window on GPUI's test platform,
+//! with saved connection profiles but no database.
+//!
+//! - Settings live in a fresh temporary directory per test process
+//!   (`JNANA_CONFIG_DIR`), seeded with one PostgreSQL profile on a port where
+//!   nothing listens (127.0.0.1:1). Jnana opens the first saved connection at
+//!   startup, as it does for a user; that attempt fails on the database
+//!   runtime and never reaches a server. No test depends on its outcome.
+//! - Passwords stay in the settings file (`JNANA_NO_KEYCHAIN=1`).
+//! - Tests in one binary share the directory, so [`boot`] resets the pane
+//!   layout and the preferences to their defaults right after loading them.
+//! - Query results come from `QueryTab::replay_run` (feature `test-support`
+//!   of `jnana-query`), which plays a run's streamed events through the tab's
+//!   own run steps without a connection.
+#![allow(dead_code)]
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, Bounds, Entity, MouseButton, TestAppContext, Window, WindowBounds,
+    WindowOptions, px, size,
+};
+use gpui_kit::test::ElementSnapshot;
+use jnana::Workspace;
+use jnana_db::{ConnectionProfile, Engine, StreamEvent};
+use jnana_query::QueryTab;
+use jnana_ui::{AppPrefs, PaneLayout};
+
+pub use jnana_query::test_support::{affected, failed, rows};
+
+/// The saved profile every test window starts with.
+pub const PROFILE_NAME: &str = "shop (test)";
+
+struct Fixture {
+    dir: PathBuf,
+    profile: ConnectionProfile,
+}
+
+fn fixture() -> &'static Fixture {
+    static FIXTURE: OnceLock<Fixture> = OnceLock::new();
+    FIXTURE.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("jnana-ui-tests-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("create the test config dir");
+        // SAFETY: set once, before any App of this process reads them; every
+        // test calls `boot` (and so this) before it creates its App state.
+        unsafe {
+            std::env::set_var("JNANA_CONFIG_DIR", &dir);
+            std::env::set_var("JNANA_NO_KEYCHAIN", "1");
+        }
+        let mut profile = ConnectionProfile::new(Engine::Postgres);
+        profile.name = PROFILE_NAME.into();
+        profile.host = "127.0.0.1".into();
+        profile.port = 1;
+        profile.database = "shop".into();
+        jnana_db::Store::at(&dir).save_profiles(std::slice::from_ref(&profile)).expect("seed the saved profile");
+        Fixture { dir, profile }
+    })
+}
+
+/// The settings directory of this test process.
+pub fn config_dir() -> &'static Path {
+    &fixture().dir
+}
+
+/// The saved profile the window opens at startup.
+pub fn profile() -> &'static ConnectionProfile {
+    &fixture().profile
+}
+
+/// A test window.
+pub struct Ui {
+    pub window: AnyWindowHandle,
+    pub workspace: Entity<Workspace>,
+}
+
+/// Initializes Jnana as `main` does and opens its window (1440×900, the
+/// design size). `reset` puts the shared layout and preferences back to their
+/// defaults first; the layout-memory test keeps what the last run saved.
+pub fn boot_with(cx: &mut TestAppContext, reset: bool) -> Ui {
+    fixture();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        jnana::init(cx);
+        if reset {
+            PaneLayout::update(cx, |layout| *layout = PaneLayout::default());
+            AppPrefs::update(cx, |prefs| *prefs = jnana_db::Preferences::default());
+        }
+    });
+    let (window, workspace) = cx.update(|cx| {
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), size(px(1440.), px(900.))))),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(window, cx)))
+            .expect("open the test window")
+    });
+    let ui = Ui { window: window.into(), workspace };
+    cx.run_until_parked();
+    ui
+}
+
+pub fn boot(cx: &mut TestAppContext) -> Ui {
+    boot_with(cx, true)
+}
+
+impl Ui {
+    /// Performs one user step in the window, then lets GPUI process what it
+    /// queued (deferred focus, subscriptions, menus opening).
+    pub fn act(&self, cx: &mut TestAppContext, f: impl FnOnce(&mut Window, &mut App)) {
+        cx.update_window(self.window, |_, window, cx| f(window, cx)).expect("window is open");
+        cx.run_until_parked();
+    }
+
+    /// Draws a fresh frame and inspects it.
+    pub fn look<R>(&self, cx: &mut TestAppContext, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        cx.update_window(self.window, |_, window, cx| {
+            window.render_frame(cx);
+            f(window, cx)
+        })
+        .expect("window is open")
+    }
+
+    pub fn click(&self, cx: &mut TestAppContext, id: impl Into<gpui_kit::ElementId>) {
+        let id = id.into();
+        self.act(cx, |window, cx| window.click(id, cx));
+    }
+
+    pub fn press(&self, cx: &mut TestAppContext, key: &str) {
+        self.act(cx, |window, cx| window.press(key, cx));
+    }
+
+    pub fn type_text(&self, cx: &mut TestAppContext, text: &str) {
+        self.act(cx, |window, cx| window.input(text, cx));
+    }
+
+    /// Clicks the one visible element with this accessible label (a menu
+    /// item, a tab), through real pointer events at its center.
+    pub fn click_label(&self, cx: &mut TestAppContext, label: &str) {
+        self.act(cx, |window, cx| {
+            window.render_frame(cx);
+            let at = visible_label(window, label).bounds().center();
+            window.pointer_move(at, None, cx);
+            window.pointer_down(at, MouseButton::Left, cx);
+            window.pointer_up(at, MouseButton::Left, cx);
+        });
+    }
+
+    /// Moves the pointer over the one visible element with this label (opens
+    /// a submenu).
+    pub fn hover_label(&self, cx: &mut TestAppContext, label: &str) {
+        self.act(cx, |window, cx| {
+            window.render_frame(cx);
+            let at = visible_label(window, label).bounds().center();
+            window.pointer_move(at, None, cx);
+        });
+    }
+
+    pub fn front(&self, cx: &mut TestAppContext) -> Entity<QueryTab> {
+        self.workspace.read_with(cx, |ws, _| ws.front_query()).expect("a query tab in front")
+    }
+
+    pub fn tabs(&self, cx: &mut TestAppContext) -> Vec<Entity<QueryTab>> {
+        self.workspace.read_with(cx, |ws, _| ws.query_tabs())
+    }
+
+    pub fn title(&self, cx: &mut TestAppContext, tab: &Entity<QueryTab>) -> String {
+        tab.read_with(cx, |t, _| t.title().to_string())
+    }
+
+    /// Plays a finished run on `tab` (see `QueryTab::replay_run`).
+    pub fn replay(&self, cx: &mut TestAppContext, tab: &Entity<QueryTab>, total: usize, events: Vec<StreamEvent>) {
+        let tab = tab.clone();
+        self.act(cx, move |window, cx| {
+            tab.update(cx, |tab, cx| tab.replay_run(Engine::Postgres, total, events, window, cx));
+        });
+    }
+
+    /// Plays the run of `SELECT id, name FROM customers` on `tab`: three rows.
+    pub fn replay_customers(&self, cx: &mut TestAppContext, tab: &Entity<QueryTab>) {
+        self.replay(cx, tab, 1, customers(0));
+    }
+
+    pub fn clipboard(&self, cx: &mut TestAppContext) -> Option<String> {
+        cx.read_from_clipboard().and_then(|item| item.text())
+    }
+}
+
+/// The SQL of [`customers`].
+pub const CUSTOMERS_SQL: &str = "SELECT id, name FROM customers";
+
+/// Statement `stmt` returning three customers (id int4, name text).
+pub fn customers(stmt: usize) -> Vec<StreamEvent> {
+    rows(
+        stmt,
+        CUSTOMERS_SQL,
+        &[("id", "int4"), ("name", "text")],
+        &[&[Some("1"), Some("Ada")], &[Some("2"), Some("Grace")], &[Some("3"), Some("Linus")]],
+        false,
+    )
+}
+
+/// The one visible element with `label`; panics listing what matched otherwise.
+pub fn visible_label(window: &Window, label: &str) -> ElementSnapshot {
+    let mut matches: Vec<_> = window.find_all_by_label(label).into_iter().filter(|e| e.visible()).collect();
+    assert_eq!(matches.len(), 1, "expected one visible element labelled {label:?}, found {matches:?}");
+    matches.pop().unwrap()
+}
+
+pub fn has_visible_label(window: &Window, label: &str) -> bool {
+    window.find_all_by_label(label).iter().any(|e| e.visible())
+}
+
+/// Whether an element with `id` is drawn and visible in the last frame.
+pub fn shown(window: &Window, id: impl Into<gpui_kit::ElementId>) -> bool {
+    window.find_all(id).iter().any(|e| e.visible())
+}
+
+/// A pressed (selected or toggled-on) state as the accessibility tree reports it.
+pub fn pressed(e: &ElementSnapshot) -> bool {
+    e.selected() == Some(true) || e.checked() == Some(true)
+}
