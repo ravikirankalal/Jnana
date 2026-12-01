@@ -1,33 +1,46 @@
 //! The results grid: a [`TableDelegate`] over one statement's rows.
 //!
-//! Rows stay in the order the server sent them; sorting reorders a view
-//! permutation (`order`), so the original order comes back with
-//! [`ColumnSort::Default`] and rows appended by a streaming fetch slot in
-//! without copying the data.
+//! Rows stay in the order the server sent them; sorting and the local
+//! filter of a regular tab reorder and narrow a view permutation (`order`),
+//! so the original order comes back with [`ColumnSort::Default`] and rows
+//! appended by a streaming fetch slot in without copying the data.
 //!
 //! Columns work the same way: pinned columns come first and stay at the left
-//! edge (the table's fixed columns), the rest follow in the server's order, and
-//! `view` maps a display position to a data column. Everything that leaves
-//! the grid (copy, export) keeps the server's column order.
+//! edge (the table's fixed columns), the rest follow in the server's order,
+//! hidden ones are left out, and `view` maps a display position to a data
+//! column. Everything that leaves the grid (copy, export) keeps the server's
+//! column order.
+//!
+//! The table's leading columns are the row numbers and, in edit mode, the
+//! checkboxes that mark rows for deletion ([`ResultsGrid::lead`]). In edit
+//! mode new rows follow the fetched ones.
 
 use gpui_kit::base::TestSupportExt as _;
 use std::collections::BTreeSet;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    FontWeight, InteractiveElement as _, StatefulInteractiveElement as _,
-    App, Context, Div, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, SharedString, Stateful,
-    Styled as _, TextRun, Window, div, font, prelude::FluentBuilder as _, px, relative, rems,
+    App, AppContext as _, ClipboardItem, Context, Div, Entity, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, TextRun, WeakEntity, Window, div,
+    font, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
+use jnana_db::sql::{RowChange, TableQuery};
 use jnana_db::{ResultSet, ValueKind};
 use jnana_ui::AppIcon;
 
+use crate::edit::EditSession;
+use crate::find::FindMatches;
 use crate::formats::ResultRows;
 use crate::logic::{compare_cells, display_text, tsv_row};
 use crate::pins;
@@ -44,27 +57,69 @@ const WIDTH_MAX_CHARS: usize = 48;
 
 /// The key of the row-number column, which is always table column 0.
 const ROW_NUMBER_KEY: &str = "#";
+/// The key of edit mode's checkbox column, table column 1 while editing.
+const CHECK_KEY: &str = "delete";
 
 /// Header names and monospace values (numbers, dates, ids) are drawn at 12 px
 /// on the 15 px base; text values stay at the table's `text_sm`.
 const COMPACT_TEXT: f32 = 0.8;
 
+/// What the grid asks of the view around it: changes to the query (the
+/// table query in a table tab, the local one in a regular tab).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GridRequest {
+    /// A header click: ascending, then descending, then none.
+    CycleSort(usize),
+    /// Sort by a data column (`Some(true)` descending), or stop with `None`.
+    Sort(usize, Option<bool>),
+    /// "Filter…": a new condition on the data column, in the filter popover.
+    Filter(usize),
+    /// "Filter by this value" / "Exclude this value".
+    FilterValue { column: usize, value: Option<String>, exclude: bool },
+}
+
+pub type RequestHandler = Rc<dyn Fn(GridRequest, &mut Window, &mut App)>;
+
+/// A cell being typed into in edit mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditCell {
+    /// A fetched cell: data row, data column.
+    Fetched(usize, usize),
+    /// A new row's cell: new-row index, data column.
+    New(usize, usize),
+}
+
+struct CellEditor {
+    cell: EditCell,
+    input: Entity<InputState>,
+    _subscription: Subscription,
+}
+
 pub struct ResultsGrid {
     columns: Vec<jnana_db::Column>,
     /// Row-major cells, as in [`ResultSet::cells`]; `None` is SQL NULL.
     cells: Arc<Vec<Option<Box<str>>>>,
-    /// View row → data row.
+    /// View row → data row: the rows shown, in the order shown.
     order: Arc<Vec<usize>>,
+    /// The local sort (regular tabs, or without a handler).
     sort: Option<(usize, ColumnSort)>,
-    /// Display position (after the row-number column) → data column.
+    /// The sort the server applied (a table tab's table query): shown on
+    /// the header, the rows already come in that order.
+    server_sort: Option<(usize, bool)>,
+    /// A regular tab's local filters (and sort, mirrored in `sort`).
+    local: Option<TableQuery>,
+    /// Display position (after the leading columns) → data column.
     view: Vec<usize>,
     /// Pinned data columns, in the order they were pinned.
     pinned: Vec<usize>,
+    hidden: BTreeSet<usize>,
     /// Where the pins are remembered; `None` keeps them to this grid.
     pin_key: Option<String>,
     /// Indexed by data column.
     widths: Vec<Pixels>,
     row_number_width: Pixels,
+    /// Edit mode's checkbox column: 32 px, as the board's.
+    check_width: Pixels,
     truncated: bool,
     /// Rows picked with Shift+click and Ctrl/⌘+click, as data rows so a sort
     /// keeps them. Empty when only the table's own cell or row is selected.
@@ -74,28 +129,61 @@ pub struct ResultsGrid {
     /// Bumped whenever the rows or their order change, so text made from
     /// them (the Raw view) knows when to be made again.
     revision: u64,
+    find: Option<FindMatches>,
+    edit: Option<EditSession>,
+    editor: Option<CellEditor>,
+    on_request: Option<RequestHandler>,
 }
 
 impl ResultsGrid {
     pub fn new(rs: ResultSet, window: &mut Window, cx: &App) -> Self {
+        let mut grid = Self::from_result(rs);
+        grid.size_columns(window, cx);
+        grid
+    }
+
+    fn from_result(rs: ResultSet) -> Self {
         let rows = rs.row_count();
-        let mut grid = Self {
+        Self {
             view: (0..rs.columns.len()).collect(),
             columns: rs.columns,
             cells: Arc::new(rs.cells),
             order: Arc::new((0..rows).collect()),
             sort: None,
+            server_sort: None,
+            local: None,
             pinned: Vec::new(),
+            hidden: BTreeSet::new(),
             pin_key: None,
             widths: Vec::new(),
             row_number_width: px(0.),
+            check_width: px(0.),
             truncated: rs.truncated,
             picked: BTreeSet::new(),
             anchor: None,
             revision: 0,
-        };
-        grid.size_columns(window, cx);
-        grid
+            find: None,
+            edit: None,
+            editor: None,
+            on_request: None,
+        }
+    }
+
+    /// Where header and menu commands about the query go (sort, filter).
+    /// Without one, sorting stays local to the grid.
+    pub fn set_request_handler(&mut self, handler: Option<RequestHandler>) {
+        self.on_request = handler;
+    }
+
+    fn request(&self, request: GridRequest, window: &mut Window, cx: &mut App) -> bool {
+        match &self.on_request {
+            Some(handler) => {
+                let handler = handler.clone();
+                handler(request, window, cx);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Pins the columns remembered under `key` (see [`pins::pin_key`]) and
@@ -145,29 +233,58 @@ impl ResultsGrid {
                 kept.push(c);
             }
         }
-        self.view = pins::display_order(count, &kept);
         self.pinned = kept;
+        self.update_view();
     }
 
-    /// Applies `edit` to the pins of the grid in `table`, then lays the
-    /// columns out again, keeping the widths the user dragged and the selected
-    /// cell on its column, and remembers the new pins.
-    pub fn change_pins(table: &mut TableState<Self>, cx: &mut Context<TableState<Self>>, edit: impl FnOnce(&mut Self)) {
+    fn update_view(&mut self) {
+        let hidden = &self.hidden;
+        self.view = pins::display_order(self.columns.len(), &self.pinned).into_iter().filter(|c| !hidden.contains(c)).collect();
+        self.refresh_find();
+    }
+
+    /// Hides data column `c` from the grid (copy and export keep it).
+    /// The last shown column stays.
+    pub fn hide_column(&mut self, c: usize) {
+        if c < self.columns.len() && self.view.len() > 1 {
+            self.hidden.insert(c);
+            self.update_view();
+        }
+    }
+
+    pub fn show_all_columns(&mut self) {
+        self.hidden.clear();
+        self.update_view();
+    }
+
+    pub fn hidden_count(&self) -> usize {
+        self.hidden.len()
+    }
+
+    /// Applies `edit` to the columns of the grid in `table` (pins, hidden
+    /// columns, edit mode), then lays the columns out again, keeping the
+    /// widths the user dragged and the selected cell on its column.
+    pub fn relayout(table: &mut TableState<Self>, cx: &mut Context<TableState<Self>>, edit: impl FnOnce(&mut Self)) {
         // Widths the user dragged live only in the table until it is refreshed.
         let grid = table.delegate();
-        let widths: Vec<(usize, Pixels)> =
-            (1..=grid.view.len()).filter_map(|ix| Some((grid.data_col(ix)?, table.col_width(ix)?))).collect();
+        let lead = grid.lead();
+        let widths: Vec<(usize, Pixels)> = (lead..lead + grid.view.len())
+            .filter_map(|ix| Some((grid.data_col(ix)?, table.col_width(ix)?)))
+            .collect();
         let selected = table.selected_cell().and_then(|(row, col)| Some((row, grid.data_col(col)?)));
         let grid = table.delegate_mut();
-        let before = grid.pinned.clone();
+        let before = (grid.pinned.clone(), grid.view.clone(), grid.lead());
         edit(grid);
-        if grid.pinned == before {
+        if (grid.pinned.clone(), grid.view.clone(), grid.lead()) == before {
+            cx.notify();
             return;
         }
         for (c, width) in widths {
             grid.widths[c] = width;
         }
-        grid.remember_pins(cx);
+        if grid.pinned != before.0 {
+            grid.remember_pins(cx);
+        }
         table.refresh(cx);
         if let Some((row, c)) = selected
             && let Some(col) = table.delegate().table_col(c)
@@ -177,6 +294,11 @@ impl ResultsGrid {
         cx.notify();
     }
 
+    /// [`Self::relayout`] for a change of pins.
+    pub fn change_pins(table: &mut TableState<Self>, cx: &mut Context<TableState<Self>>, edit: impl FnOnce(&mut Self)) {
+        Self::relayout(table, cx, edit)
+    }
+
     fn remember_pins(&self, cx: &mut App) {
         let Some(key) = &self.pin_key else { return };
         let names: Vec<&str> = self.column_names().collect();
@@ -184,32 +306,62 @@ impl ResultsGrid {
         pins::remember(key, &names, pinned, cx);
     }
 
+    /// The rows shown (fetched rows the local filter keeps).
     pub fn row_count(&self) -> usize {
         self.order.len()
+    }
+
+    /// Every fetched row, whatever the local filter shows.
+    pub fn fetched_rows(&self) -> usize {
+        self.cells.len() / self.columns.len().max(1)
     }
 
     pub fn truncated(&self) -> bool {
         self.truncated
     }
 
+    pub fn columns(&self) -> &[jnana_db::Column] {
+        &self.columns
+    }
+
     pub fn column_names(&self) -> impl Iterator<Item = &str> {
         self.columns.iter().map(|c| c.name.as_str())
     }
 
+    /// The data column named `name`.
+    pub fn column_index(&self, name: &str) -> Option<usize> {
+        self.columns.iter().position(|c| c.name == name)
+    }
+
     /// Appends rows fetched after the first batch (row-major, one cell per
-    /// column). The current sort stays applied. Call `cx.notify()` on the
-    /// table afterwards, not `refresh`, so scroll position and selection stay.
+    /// column). The current sort and filter stay applied. Call `cx.notify()`
+    /// on the table afterwards, not `refresh`, so scroll position and
+    /// selection stay.
     pub fn append_rows(&mut self, cells: Vec<Option<Box<str>>>, truncated: bool) {
         let n = self.columns.len().max(1);
         let first = self.cells.len() / n;
         Arc::make_mut(&mut self.cells).extend(cells);
         let last = self.cells.len() / n;
-        Arc::make_mut(&mut self.order).extend(first..last);
         self.truncated = truncated;
+        if self.local.as_ref().is_some_and(|q| !q.filters.is_empty()) {
+            self.rebuild_order();
+            return;
+        }
+        Arc::make_mut(&mut self.order).extend(first..last);
         self.revision += 1;
         if let Some((col, sort)) = self.sort {
             self.apply_sort(col, sort);
         }
+        self.refresh_find();
+    }
+
+    /// Replaces every row (a statement fetched again with a larger row
+    /// limit); the sort, filter, pins and widths stay.
+    pub fn replace_rows(&mut self, cells: Vec<Option<Box<str>>>, truncated: bool) {
+        self.cells = Arc::new(cells);
+        self.truncated = truncated;
+        self.picked.clear();
+        self.rebuild_order();
     }
 
     pub fn set_truncated(&mut self, truncated: bool) {
@@ -222,7 +374,8 @@ impl ResultsGrid {
         self.size_columns(window, cx);
     }
 
-    /// Header click: ascending, then descending, then the server's order.
+    /// Header click without a handler: ascending, then descending, then the
+    /// server's order.
     pub fn cycle_sort(&mut self, c: usize) {
         let next = match self.sort {
             Some((s, ColumnSort::Ascending)) if s == c => ColumnSort::Descending,
@@ -231,22 +384,95 @@ impl ResultsGrid {
         };
         self.sort = (next != ColumnSort::Default).then_some((c, next));
         self.apply_sort(c, next);
+        self.refresh_find();
     }
 
-    /// The value at a view row and a data column (not counting the row-number column).
+    /// The sort shown on data column `c`: `Some(true)` descending.
+    pub fn sort_of(&self, c: usize) -> Option<bool> {
+        if let Some((s, desc)) = self.server_sort {
+            return (s == c).then_some(desc);
+        }
+        match self.sort {
+            Some((s, ColumnSort::Ascending)) if s == c => Some(false),
+            Some((s, ColumnSort::Descending)) if s == c => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Marks the sort the server applied (a table query's ORDER BY).
+    pub fn set_server_sort(&mut self, sort: Option<(usize, bool)>) {
+        self.server_sort = sort;
+    }
+
+    /// Filters and sorts the fetched rows locally (a regular tab's query
+    /// bar); `None` shows them all in the server's order.
+    pub fn set_local_query(&mut self, query: Option<TableQuery>) {
+        self.sort = query.as_ref().and_then(|q| q.sorts.first()).and_then(|(name, desc)| {
+            let c = self.column_index(name)?;
+            Some((c, if *desc { ColumnSort::Descending } else { ColumnSort::Ascending }))
+        });
+        self.local = query.filter(|q| q.is_refined());
+        self.rebuild_order();
+    }
+
+    fn rebuild_order(&mut self) {
+        let total = self.fetched_rows();
+        let filters: Vec<(usize, &jnana_db::sql::Filter)> = self
+            .local
+            .iter()
+            .flat_map(|q| q.filters.iter())
+            .filter_map(|f| Some((self.column_index(&f.column)?, f)))
+            .collect();
+        let any = self.local.as_ref().is_some_and(|q| q.any);
+        let n = self.columns.len();
+        let cells = &self.cells;
+        let keep = |r: usize| {
+            if filters.is_empty() {
+                return true;
+            }
+            let test = |(c, f): &(usize, &jnana_db::sql::Filter)| crate::table_query::local_match(f, cells[r * n + c].as_deref());
+            if any { filters.iter().any(test) } else { filters.iter().all(test) }
+        };
+        let order: Vec<usize> = (0..total).filter(|r| keep(*r)).collect();
+        self.order = Arc::new(order);
+        self.revision += 1;
+        if let Some((col, sort)) = self.sort {
+            self.apply_sort(col, sort);
+        }
+        self.refresh_find();
+    }
+
+    /// The value at a view row and a data column (not counting the leading
+    /// columns). New rows have no value here.
     pub fn value(&self, row: usize, col: usize) -> Option<&str> {
         let data_row = *self.order.get(row)?;
+        self.cell(data_row, col)
+    }
+
+    /// The fetched value at a data row and a data column.
+    pub fn cell(&self, data_row: usize, col: usize) -> Option<&str> {
         self.cells.get(data_row * self.columns.len() + col).and_then(|c| c.as_deref())
     }
 
-    /// The data column behind a table column, `None` for the row-number column.
-    pub fn data_col(&self, table_col: usize) -> Option<usize> {
-        table_col.checked_sub(1).and_then(|ix| self.view.get(ix).copied())
+    /// The data row shown at view row `row`; `None` for a new row.
+    pub fn data_row(&self, row: usize) -> Option<usize> {
+        self.order.get(row).copied()
     }
 
-    /// The table column showing data column `c`.
+    /// The leading table columns: the row numbers, and the checkboxes in
+    /// edit mode.
+    pub fn lead(&self) -> usize {
+        if self.edit.is_some() { 2 } else { 1 }
+    }
+
+    /// The data column behind a table column, `None` for a leading column.
+    pub fn data_col(&self, table_col: usize) -> Option<usize> {
+        table_col.checked_sub(self.lead()).and_then(|ix| self.view.get(ix).copied())
+    }
+
+    /// The table column showing data column `c` (`None` while it is hidden).
     pub fn table_col(&self, c: usize) -> Option<usize> {
-        self.view.iter().position(|v| *v == c).map(|ix| ix + 1)
+        self.view.iter().position(|v| *v == c).map(|ix| ix + self.lead())
     }
 
     /// A view row as tab-separated text, in the server's column order.
@@ -278,6 +504,197 @@ impl ResultsGrid {
 
     pub fn column_name(&self, c: usize) -> Option<&str> {
         self.columns.get(c).map(|col| col.name.as_str())
+    }
+
+    // -- Find ------------------------------------------------------------------
+
+    /// Finds `query` in the shown cells (case-insensitive); `None` or an
+    /// empty query ends find.
+    pub fn set_find(&mut self, query: Option<&str>) {
+        self.find = query.filter(|q| !q.is_empty()).map(|q| {
+            let mut m = FindMatches::new(q);
+            if let Some(old) = &self.find
+                && old.needle() == m.needle()
+            {
+                m = old.clone();
+            }
+            m
+        });
+        self.refresh_find();
+    }
+
+    pub fn find_matches(&self) -> Option<&FindMatches> {
+        self.find.as_ref()
+    }
+
+    fn refresh_find(&mut self) {
+        let Some(mut find) = self.find.take() else { return };
+        let mut hits = Vec::new();
+        for &r in self.order.iter() {
+            for &c in &self.view {
+                if find.matches(self.cell(r, c)) {
+                    hits.push((r, c));
+                }
+            }
+        }
+        find.set_hits(hits);
+        self.find = Some(find);
+    }
+
+    /// Moves to the next (or previous) match; returns its view row and table
+    /// column, to select and scroll to.
+    pub fn find_step(&mut self, forward: bool) -> Option<(usize, usize)> {
+        let (r, c) = self.find.as_mut()?.step(forward)?;
+        self.view_cell(r, c)
+    }
+
+    /// The current match's view row and table column.
+    pub fn find_current(&self) -> Option<(usize, usize)> {
+        let (r, c) = self.find.as_ref()?.current()?;
+        self.view_cell(r, c)
+    }
+
+    fn view_cell(&self, data_row: usize, c: usize) -> Option<(usize, usize)> {
+        Some((self.order.iter().position(|x| *x == data_row)?, self.table_col(c)?))
+    }
+
+    // -- Edit mode -------------------------------------------------------------
+
+    pub fn is_editing(&self) -> bool {
+        self.edit.is_some()
+    }
+
+    pub fn edit_session(&self) -> Option<&EditSession> {
+        self.edit.as_ref()
+    }
+
+    pub fn edit_session_mut(&mut self) -> Option<&mut EditSession> {
+        self.edit.as_mut()
+    }
+
+    /// Starts (with a session) or ends edit mode. Lay the table out again
+    /// with [`Self::relayout`]: the checkbox column comes and goes.
+    pub fn set_edit_session(&mut self, session: Option<EditSession>) {
+        self.edit = session;
+        self.editor = None;
+    }
+
+    /// The rows the table draws: the shown rows, then the new ones.
+    fn table_rows(&self) -> usize {
+        self.order.len() + self.edit.as_ref().map_or(0, |e| e.new_rows())
+    }
+
+    /// The pending changes as statements' input, keys read from the fetched rows.
+    pub fn edit_changes(&self) -> Vec<RowChange> {
+        let Some(session) = &self.edit else { return Vec::new() };
+        session.changes(|row| session.key_columns().iter().map(|c| self.cell(row, *c).map(str::to_string)).collect())
+    }
+
+    /// Adds a new row and starts typing into its first shown column.
+    pub fn add_row(&mut self, window: &mut Window, cx: &mut Context<TableState<Self>>) -> Option<usize> {
+        let ix = self.edit.as_mut()?.add_row();
+        let row = self.order.len() + ix;
+        let col = self.lead();
+        self.begin_edit(row, col, window, cx);
+        Some(row)
+    }
+
+    /// Starts typing into the cell at a table row and column (a double click).
+    pub fn begin_edit(&mut self, row: usize, table_col: usize, window: &mut Window, cx: &mut Context<TableState<Self>>) {
+        self.commit_edit(cx);
+        let Some(c) = self.data_col(table_col) else { return };
+        let Some(session) = &self.edit else { return };
+        let (cell, text) = match self.order.get(row) {
+            Some(&r) => {
+                if session.is_deleted(r) {
+                    return;
+                }
+                let text = match session.edited(r, c) {
+                    Some(v) => v.clone(),
+                    None => self.cell(r, c).map(str::to_string),
+                };
+                (EditCell::Fetched(r, c), text)
+            }
+            None => {
+                let ix = row - self.order.len();
+                if ix >= session.new_rows() {
+                    return;
+                }
+                (EditCell::New(ix, c), session.new_value(ix, c).cloned().flatten())
+            }
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(text.unwrap_or_default()));
+        let subscription = cx.subscribe_in(&input, window, |table, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => {
+                table.delegate_mut().commit_edit(cx);
+                table.focus_handle(cx).focus(window, cx);
+                cx.notify();
+            }
+            InputEvent::Blur => {
+                table.delegate_mut().commit_edit(cx);
+                cx.notify();
+            }
+            _ => {}
+        });
+        input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
+        self.editor = Some(CellEditor { cell, input, _subscription: subscription });
+    }
+
+    /// Keeps what was typed into the cell being edited.
+    pub fn commit_edit(&mut self, cx: &App) {
+        let Some(editor) = self.editor.take() else { return };
+        let text = editor.input.read(cx).value().to_string();
+        self.set_edit_value(editor.cell, Some(text));
+    }
+
+    /// Drops what was typed into the cell being edited.
+    pub fn cancel_edit(&mut self) {
+        self.editor = None;
+    }
+
+    fn set_edit_value(&mut self, cell: EditCell, value: Option<String>) {
+        let original = match cell {
+            EditCell::Fetched(r, c) => self.cell(r, c).map(str::to_string),
+            EditCell::New(..) => None,
+        };
+        let Some(session) = self.edit.as_mut() else { return };
+        match cell {
+            EditCell::Fetched(r, c) => session.set_cell(r, c, value, original.as_deref()),
+            EditCell::New(ix, c) => session.set_new_value(ix, c, value, false),
+        }
+        self.revision += 1;
+    }
+
+    /// Sets the cell at a table row and column to NULL (or a new row's
+    /// cell back to its default).
+    pub fn set_cell_null(&mut self, row: usize, table_col: usize) {
+        let Some(c) = self.data_col(table_col) else { return };
+        match self.order.get(row) {
+            Some(&r) => self.set_edit_value(EditCell::Fetched(r, c), None),
+            None => {
+                let ix = row - self.order.len();
+                if let Some(session) = self.edit.as_mut() {
+                    session.set_new_value(ix, c, None, true);
+                }
+            }
+        }
+    }
+
+    /// Marks every shown row for deletion, or none.
+    fn set_all_deleted(&mut self, deleted: bool) {
+        let rows: Vec<usize> = self.order.iter().copied().collect();
+        if let Some(session) = self.edit.as_mut() {
+            for r in rows {
+                session.set_deleted(r, deleted);
+            }
+        }
+    }
+
+    fn all_deleted(&self) -> bool {
+        self.edit.as_ref().is_some_and(|s| !self.order.is_empty() && self.order.iter().all(|r| s.is_deleted(*r)))
     }
 
     // -- Multi-row selection -------------------------------------------------
@@ -366,6 +783,7 @@ impl ResultsGrid {
             .collect();
         let digits = self.row_count().max(1).to_string().len().max(2);
         self.row_number_width = metrics.mono * digits as f32 + metrics.padding;
+        self.check_width = rems(2.1333).to_pixels(window.rem_size());
     }
 
     /// The width the header and the first `rows` values of data column `c` need,
@@ -381,10 +799,73 @@ impl ResultsGrid {
             })
             .max()
             .unwrap_or(0);
-        // Header: the name with the sort and pin icons, over the type in mono.
+        // Header: the name with the sort, pin and menu icons, over the type in mono.
         let type_width = if m.show_types { m.mono * col.type_name.chars().count() as f32 } else { Pixels::ZERO };
         let header = (name + m.header_icons).max(type_width);
         (char_w * widest as f32).max(header)
+    }
+
+    /// The column menu (header ⌄ and right-click): sort, filter, hide, copy
+    /// name, then the pins.
+    fn column_menu(
+        menu: PopupMenu,
+        table: WeakEntity<TableState<Self>>,
+        c: usize,
+        name: String,
+        pinned: bool,
+        any_pinned: bool,
+        hidden: usize,
+    ) -> PopupMenu {
+        let request = |request: GridRequest| {
+            let table = table.clone();
+            move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+                let Some(table) = table.upgrade() else { return };
+                let handler = table.read(cx).delegate().on_request.clone();
+                match handler {
+                    Some(handler) => handler(request.clone(), window, cx),
+                    // No handler: sort here, and there is no filter to add.
+                    None => table.update(cx, |t, cx| {
+                        if let GridRequest::Sort(c, desc) = request.clone() {
+                            let grid = t.delegate_mut();
+                            grid.sort = desc.map(|d| (c, if d { ColumnSort::Descending } else { ColumnSort::Ascending }));
+                            grid.apply_sort(c, grid.sort.map_or(ColumnSort::Default, |s| s.1));
+                            grid.refresh_find();
+                            cx.notify();
+                        }
+                    }),
+                }
+            }
+        };
+        let hide = table.clone();
+        let toggle = table.clone();
+        let all = table.clone();
+        let show = table.clone();
+        let pin_label = if pinned { "Unpin column" } else { "Pin column" };
+        let mut menu = menu
+            .item(PopupMenuItem::new("Sort ascending").on_click(request(GridRequest::Sort(c, Some(false)))))
+            .item(PopupMenuItem::new("Sort descending").on_click(request(GridRequest::Sort(c, Some(true)))))
+            .separator()
+            .item(PopupMenuItem::new("Filter…").on_click(request(GridRequest::Filter(c))))
+            .item(PopupMenuItem::new("Hide column").on_click(move |_, _, cx| {
+                _ = hide.update(cx, |t, cx| Self::relayout(t, cx, |grid| grid.hide_column(c)));
+            }));
+        if hidden > 0 {
+            menu = menu.item(PopupMenuItem::new(format!("Show hidden columns ({hidden})")).on_click(move |_, _, cx| {
+                _ = show.update(cx, |t, cx| Self::relayout(t, cx, Self::show_all_columns));
+            }));
+        }
+        menu
+            .separator()
+            .item(PopupMenuItem::new("Copy name").on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
+            }))
+            .separator()
+            .item(PopupMenuItem::new(pin_label).on_click(move |_, _, cx| {
+                _ = toggle.update(cx, |t, cx| Self::change_pins(t, cx, |grid| grid.toggle_pin(c)));
+            }))
+            .item(PopupMenuItem::new("Unpin all columns").disabled(!any_pinned).on_click(move |_, _, cx| {
+                _ = all.update(cx, |t, cx| Self::change_pins(t, cx, Self::unpin_all));
+            }))
     }
 }
 
@@ -406,7 +887,7 @@ struct Metrics {
     sans: Pixels,
     padding: Pixels,
     min_width: Pixels,
-    /// The sort and pin icons after a header name, with their gaps.
+    /// The sort, pin and menu icons after a header name, with their gaps.
     header_icons: Pixels,
     /// Whether headers show the type name under the column name.
     show_types: bool,
@@ -432,25 +913,34 @@ impl Metrics {
             sans,
             padding: rems(1.25).to_pixels(rem),
             min_width: rems(4.).to_pixels(rem),
-            header_icons: rems(2.).to_pixels(rem),
+            header_icons: rems(3.25).to_pixels(rem),
         }
     }
 }
 
 impl TableDelegate for ResultsGrid {
     fn columns_count(&self, _: &App) -> usize {
-        self.columns.len() + 1
+        self.view.len() + self.lead()
     }
 
     fn rows_count(&self, _: &App) -> usize {
-        self.order.len()
+        self.table_rows()
     }
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
-        let Some(c) = self.data_col(col_ix) else {
+        if col_ix == 0 {
             return Column::new(ROW_NUMBER_KEY, "#")
                 .width(self.row_number_width)
                 .text_right()
+                .fixed_left()
+                .resizable(false)
+                .movable(false)
+                .selectable(false);
+        }
+        let Some(c) = self.data_col(col_ix) else {
+            // Edit mode's checkboxes: 32 px, as the board's column.
+            return Column::new(CHECK_KEY, "")
+                .width(self.check_width)
                 .fixed_left()
                 .resizable(false)
                 .movable(false)
@@ -463,8 +953,8 @@ impl TableDelegate for ResultsGrid {
         Column::new(SharedString::from(format!("c{c}")), SharedString::from(col.name.clone()))
             .width(self.widths[c])
             .movable(false)
-            // Pinned columns follow the row numbers, so they are the leading
-            // fixed columns the table needs; it draws the edge after them.
+            // Pinned columns follow the leading columns, so they are the
+            // leading fixed columns the table needs; it draws the edge after them.
             .when(self.is_pinned(c), |c| c.fixed_left())
             .when(col.kind.right_aligned(), |c| c.text_right())
     }
@@ -473,6 +963,7 @@ impl TableDelegate for ResultsGrid {
         let Some(c) = self.data_col(col_ix) else { return };
         self.sort = (sort != ColumnSort::Default).then_some((c, sort));
         self.apply_sort(c, sort);
+        self.refresh_find();
     }
 
     fn fit_column(&mut self, col_ix: usize, window: &mut Window, cx: &mut Context<TableState<Self>>) -> Option<Pixels> {
@@ -485,7 +976,7 @@ impl TableDelegate for ResultsGrid {
 
     fn render_th(&mut self, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
         let theme = cx.theme();
-        let Some(c) = self.data_col(col_ix) else {
+        if col_ix == 0 {
             return div()
                 .w_full()
                 .text_right()
@@ -493,18 +984,31 @@ impl TableDelegate for ResultsGrid {
                 .text_color(theme.muted_foreground)
                 .child("#")
                 .into_any_element();
+        }
+        let Some(c) = self.data_col(col_ix) else {
+            let all = self.all_deleted();
+            return h_flex()
+                .w_full()
+                .justify_center()
+                .child(
+                    Checkbox::new("delete-all-rows")
+                        .accessibility_label("Mark all rows for deletion")
+                        .checked(all)
+                        .on_click(cx.listener(move |table, checked: &bool, _, cx| {
+                            table.delegate_mut().set_all_deleted(*checked);
+                            cx.notify();
+                        })),
+                )
+                .into_any_element();
         };
         let col = &self.columns[c];
-        let sorted = match self.sort {
-            Some((s, sort)) if s == c => Some(sort),
-            _ => None,
-        };
+        let sorted = self.sort_of(c);
         let pinned = self.is_pinned(c);
         let group = SharedString::from(format!("th-{c}"));
         let (icon, mut label) = match sorted {
-            Some(ColumnSort::Ascending) => (IconName::SortAscending, format!("{}, sorted ascending", col.name)),
-            Some(ColumnSort::Descending) => (IconName::SortDescending, format!("{}, sorted descending", col.name)),
-            _ => (IconName::ChevronsUpDown, format!("Sort by {}", col.name)),
+            Some(false) => (IconName::SortAscending, format!("{}, sorted ascending", col.name)),
+            Some(true) => (IconName::SortDescending, format!("{}, sorted descending", col.name)),
+            None => (IconName::ChevronsUpDown, format!("Sort by {}", col.name)),
         };
         if pinned {
             label.push_str(", pinned");
@@ -515,9 +1019,10 @@ impl TableDelegate for ResultsGrid {
         // preference asks for it, else in the header's tooltip.
         label.push_str(&format!(", {type_name}"));
         let type_tip = type_name.clone();
+        // The sorted column's name and arrow take the accent, as on the board.
         let sort_icon = div()
             .flex_none()
-            .text_color(theme.muted_foreground)
+            .text_color(if sorted.is_some() { theme.primary } else { theme.muted_foreground })
             .when(sorted.is_none(), |this| this.opacity(0.).group_hover(group.clone(), |s| s.opacity(0.6)))
             .child(Icon::new(icon).xsmall());
         // Always shown on a pinned column (click to unpin); on the others a
@@ -537,22 +1042,44 @@ impl TableDelegate for ResultsGrid {
                 Self::change_pins(table, cx, |grid| grid.toggle_pin(c));
             }))
             .child(Icon::new(AppIcon::Pin).xsmall());
+        let table = cx.entity().downgrade();
+        let any_pinned = self.has_pins();
+        let hidden = self.hidden.len();
+        let name_text = col.name.clone();
+        // The ⌄ menu: shown while the header is hovered.
+        let menu_table = table.clone();
+        let menu_name = name_text.clone();
+        let menu_button = div()
+            .flex_none()
+            .opacity(0.)
+            .group_hover(group.clone(), |s| s.opacity(1.))
+            // The header sorts on click; the menu button must not.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                Button::new(("column-menu", c))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::ChevronDown)
+                    .accessibility_label(SharedString::from(format!("Column menu for {}", col.name)))
+                    .dropdown_menu(move |menu, _, _| {
+                        Self::column_menu(menu, menu_table.clone(), c, menu_name.clone(), pinned, any_pinned, hidden)
+                    }),
+            );
         let name = h_flex()
             .gap_1()
             .min_w_0()
-            // A right-aligned header truncates its name instead of spilling left.
-            .max_w(relative(1.))
+            .flex_1()
+            .when(col.kind.right_aligned(), |this| this.justify_end())
             .child(
                 div()
                     .text_size(rems(COMPACT_TEXT))
                     .font_weight(FontWeight::SEMIBOLD)
+                    .when(sorted.is_some(), |this| this.text_color(theme.primary))
                     .truncate()
                     .child(SharedString::from(col.name.clone())),
             )
             .child(sort_icon)
             .child(pin_button);
-        let table = cx.entity().downgrade();
-        let any_pinned = self.has_pins();
         v_flex()
             .id(("sort-header", c))
             .group(group)
@@ -561,23 +1088,18 @@ impl TableDelegate for ResultsGrid {
             .w_full()
             .min_w_0()
             .when(col.kind.right_aligned(), |this| this.items_end())
-            .on_click(cx.listener(move |table, _, _, cx| {
-                table.delegate_mut().cycle_sort(c);
+            .on_click(cx.listener(move |table, _, window, cx| {
+                let handled = table.delegate().request(GridRequest::CycleSort(c), window, cx);
+                if !handled {
+                    table.delegate_mut().cycle_sort(c);
+                }
                 cx.notify();
             }))
             .when(!show_types, |this| this.tooltip(move |window, cx| Tooltip::new(type_tip.clone()).build(window, cx)))
             .context_menu(move |menu, _, _| {
-                let toggle = table.clone();
-                let all = table.clone();
-                menu.item(PopupMenuItem::new(pin_tip).on_click(move |_, _, cx| {
-                    _ = toggle.update(cx, |table, cx| Self::change_pins(table, cx, |grid| grid.toggle_pin(c)));
-                }))
-                .separator()
-                .item(PopupMenuItem::new("Unpin all columns").disabled(!any_pinned).on_click(move |_, _, cx| {
-                    _ = all.update(cx, |table, cx| Self::change_pins(table, cx, Self::unpin_all));
-                }))
+                Self::column_menu(menu, table.clone(), c, name_text.clone(), pinned, any_pinned, hidden)
             })
-            .child(name)
+            .child(h_flex().w_full().min_w_0().gap_1().child(name).child(menu_button))
             .map(|this| {
                 if show_types {
                     this.child(
@@ -598,31 +1120,119 @@ impl TableDelegate for ResultsGrid {
     }
 
     fn render_td(&mut self, row_ix: usize, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
-        let theme = cx.theme();
-        let Some(c) = self.data_col(col_ix) else {
+        let theme = cx.theme().clone();
+        let data_row = self.order.get(row_ix).copied();
+        let new_ix = row_ix.checked_sub(self.order.len());
+        if col_ix == 0 {
             return div()
                 .w_full()
                 .text_right()
                 .text_xs()
                 .font_family(theme.mono_font_family.clone())
-                .text_color(theme.muted_foreground)
-                .child(SharedString::from((row_ix + 1).to_string()))
+                .map(|this| match data_row {
+                    Some(_) => this.text_color(theme.muted_foreground).child(SharedString::from((row_ix + 1).to_string())),
+                    None => this.text_color(theme.success).child("+"),
+                })
+                .into_any_element();
+        }
+        let Some(c) = self.data_col(col_ix) else {
+            // Edit mode's checkbox: marks a fetched row for deletion.
+            let Some(r) = data_row else { return div().into_any_element() };
+            let deleted = self.edit.as_ref().is_some_and(|s| s.is_deleted(r));
+            return h_flex()
+                .w_full()
+                .justify_center()
+                .child(
+                    Checkbox::new(("delete-row", r))
+                        .accessibility_label(SharedString::from(format!("Mark row {} for deletion", row_ix + 1)))
+                        .checked(deleted)
+                        .on_click(cx.listener(move |table, checked: &bool, _, cx| {
+                            if let Some(session) = table.delegate_mut().edit.as_mut() {
+                                session.set_deleted(r, *checked);
+                            }
+                            table.delegate_mut().revision += 1;
+                            cx.notify();
+                        })),
+                )
                 .into_any_element();
         };
         let kind = self.columns[c].kind;
+        let session = self.edit.as_ref();
+        let deleted = data_row.is_some_and(|r| session.is_some_and(|s| s.is_deleted(r)));
+        // The cell being typed into.
+        if let Some(editor) = &self.editor {
+            let here = match editor.cell {
+                EditCell::Fetched(r, ec) => Some(r) == data_row && ec == c,
+                EditCell::New(ix, ec) => Some(ix) == new_ix && ec == c,
+            };
+            if here {
+                let input = editor.input.clone();
+                return div()
+                    .w_full()
+                    .on_key_down(cx.listener(|table, e: &KeyDownEvent, window, cx| {
+                        if e.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            table.delegate_mut().cancel_edit();
+                            table.focus_handle(cx).focus(window, cx);
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        Input::new(&input)
+                            .xsmall()
+                            .aria_label(SharedString::from(format!("Edit {}", self.columns[c].name)))
+                            .when(kind.right_aligned(), |i| i.text_right())
+                            .font_family(theme.mono_font_family.clone()),
+                    )
+                    .into_any_element();
+            }
+        }
+        // What the cell shows: an edit, the fetched value, or a new row's default.
+        enum Shown<'a> {
+            Value(Option<&'a str>),
+            Default,
+        }
+        let mut edited = false;
+        let shown = match (data_row, new_ix) {
+            (Some(r), _) => match session.and_then(|s| s.edited(r, c)) {
+                Some(v) => {
+                    edited = true;
+                    Shown::Value(v.as_deref())
+                }
+                None => Shown::Value(self.cell(r, c)),
+            },
+            (None, Some(ix)) => match session.and_then(|s| s.new_value(ix, c)) {
+                Some(v) => Shown::Value(v.as_deref()),
+                None => Shown::Default,
+            },
+            (None, None) => Shown::Value(None),
+        };
+        let find = self.find.as_ref();
+        let hit = data_row.is_some_and(|r| find.is_some_and(|f| f.is_hit(r, c)));
+        let current = hit && data_row.is_some_and(|r| find.and_then(|f| f.current()) == Some((r, c)));
         let cell = h_flex()
             .w_full()
+            .h_full()
             .min_w_0()
             .overflow_hidden()
             .when(kind.right_aligned(), |this| this.justify_end())
-            .when(mono_kind(kind), |this| this.font_family(theme.mono_font_family.clone()).text_size(rems(COMPACT_TEXT)));
-        match self.value(row_ix, c) {
-            None => cell
+            .when(mono_kind(kind), |this| this.font_family(theme.mono_font_family.clone()).text_size(rems(COMPACT_TEXT)))
+            .when(edited, |this| this.bg(theme.warning.opacity(0.16)))
+            .when(hit, |this| this.bg(theme.warning.opacity(if current { 0.5 } else { 0.24 })))
+            .when(deleted, |this| this.line_through().text_color(theme.muted_foreground));
+        match shown {
+            Shown::Default => cell
+                .italic()
+                .font_family(theme.font_family.clone())
+                .text_color(theme.muted_foreground)
+                .child("default")
+                .into_any_element(),
+            Shown::Value(None) => cell
                 .italic()
                 .text_color(theme.muted_foreground)
                 .child("NULL")
                 .into_any_element(),
-            Some(v) => {
+            Shown::Value(Some(v)) => {
                 let text: SharedString = match display_text(v, DISPLAY_CHARS) {
                     Some(short) => short.into(),
                     None => SharedString::from(v.to_string()),
@@ -632,18 +1242,25 @@ impl TableDelegate for ResultsGrid {
         }
     }
 
-    /// Picked rows take the selection tint; a left click reports its
-    /// modifiers to the grid's own multi-row selection before the table
-    /// handles it (in the capture phase, so no cell can stop it).
+    /// Picked rows take the selection tint, deleted and new rows in edit
+    /// mode theirs; a left click reports its modifiers to the grid's own
+    /// multi-row selection before the table handles it (in the capture
+    /// phase, so no cell can stop it).
     fn render_tr(&mut self, row_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> Stateful<Div> {
+        let theme = cx.theme();
         let picked = self.is_picked(row_ix);
+        let data_row = self.order.get(row_ix).copied();
+        let tint = match (data_row, &self.edit) {
+            (Some(r), Some(s)) if s.is_deleted(r) => Some(theme.danger.opacity(0.13)),
+            (None, Some(_)) => Some(theme.success.opacity(0.13)),
+            _ if picked => Some(theme.table_active),
+            _ => None,
+        };
         div()
             .id(("row", row_ix))
             // A layer under the cells, not the row's background: the table
             // paints its stripe over a row background after this returns.
-            .when(picked, |this| {
-                this.relative().child(div().absolute().inset_0().bg(cx.theme().table_active))
-            })
+            .when_some(tint, |this, tint| this.relative().child(div().absolute().inset_0().bg(tint)))
             .capture_any_mouse_down(cx.listener(move |table, e: &MouseDownEvent, _, cx| {
                 if e.button != MouseButton::Left || row_ix >= table.delegate().row_count() {
                     return;
@@ -655,8 +1272,11 @@ impl TableDelegate for ResultsGrid {
     }
 
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
+        if col_ix == 0 {
+            return Some(if row_ix < self.order.len() { format!("Row {}", row_ix + 1) } else { "New row".into() }.into());
+        }
         match self.data_col(col_ix) {
-            None => Some(format!("Row {}", row_ix + 1).into()),
+            None => None,
             Some(c) => Some(match self.value(row_ix, c) {
                 None => "NULL".into(),
                 Some("") => "Empty".into(),
@@ -678,25 +1298,15 @@ impl TableDelegate for ResultsGrid {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jnana_db::sql::{Filter, FilterOp, TableRef};
 
     fn grid(rows: &[[Option<&str>; 2]]) -> ResultsGrid {
         let columns = vec![jnana_db::Column::new("id", "int4"), jnana_db::Column::new("note", "text")];
         let cells = rows.iter().flatten().map(|c| c.map(Box::from)).collect::<Vec<_>>();
-        ResultsGrid {
-            order: Arc::new((0..rows.len()).collect()),
-            view: (0..columns.len()).collect(),
-            columns,
-            cells: Arc::new(cells),
-            sort: None,
-            pinned: Vec::new(),
-            pin_key: None,
-            widths: vec![px(10.), px(10.)],
-            row_number_width: px(10.),
-            truncated: false,
-            picked: BTreeSet::new(),
-            anchor: None,
-            revision: 0,
-        }
+        let mut g = ResultsGrid::from_result(ResultSet { columns, cells, truncated: false });
+        g.widths = vec![px(10.), px(10.)];
+        g.row_number_width = px(10.);
+        g
     }
 
     #[test]
@@ -719,11 +1329,15 @@ mod tests {
         }
         g.cycle_sort(0);
         assert_eq!(col(&g), [Some("1"), Some("2"), Some("10")]);
+        assert_eq!(g.sort_of(0), Some(false));
         g.cycle_sort(0);
         assert_eq!(col(&g), [Some("10"), Some("2"), Some("1")]);
         g.cycle_sort(0);
         assert_eq!(col(&g), [Some("2"), Some("10"), Some("1")]);
         assert!(g.sort.is_none());
+        // A server sort is shown, not applied.
+        g.set_server_sort(Some((1, true)));
+        assert_eq!((g.sort_of(1), g.sort_of(0)), (Some(true), None));
     }
 
     #[test]
@@ -826,5 +1440,89 @@ mod tests {
         g.cycle_sort(1);
         g.cycle_sort(1);
         assert_eq!(g.value(0, 1), Some("b"));
+    }
+
+    #[test]
+    fn hidden_columns_leave_the_view_but_not_the_copy() {
+        let mut g = grid(&[[Some("1"), Some("a")]]);
+        g.hide_column(0);
+        assert_eq!(g.hidden_count(), 1);
+        assert_eq!((0..2).map(|t| g.data_col(t)).collect::<Vec<_>>(), [None, Some(1)]);
+        assert_eq!(g.table_col(0), None);
+        // The last shown column stays.
+        g.hide_column(1);
+        assert_eq!(g.view, [1]);
+        assert_eq!(g.row_tsv(0), "1\ta");
+        g.show_all_columns();
+        assert_eq!(g.view, [0, 1]);
+    }
+
+    #[test]
+    fn local_filters_and_sort_on_the_fetched_rows() {
+        let mut g = grid(&[[Some("3"), Some("Paid")], [Some("1"), Some("refunded")], [Some("2"), Some("paid")], [Some("5"), None]]);
+        let q = TableQuery {
+            filters: vec![Filter::new("note", "text", FilterOp::Contains, "PAID")],
+            any: false,
+            sorts: vec![("id".into(), true)],
+            limit: None,
+        };
+        g.set_local_query(Some(q.clone()));
+        assert_eq!((0..g.row_count()).map(|r| g.value(r, 0)).collect::<Vec<_>>(), [Some("3"), Some("2")]);
+        assert_eq!(g.fetched_rows(), 4);
+        assert_eq!(g.sort_of(0), Some(true));
+        // Appended rows go through the filter too.
+        g.append_rows(vec![Some("9".into()), Some("paid".into())], false);
+        assert_eq!(g.value(0, 0), Some("9"));
+        let mut q2 = q;
+        q2.filters = vec![Filter::new("id", "int4", FilterOp::Gt, "2")];
+        g.set_local_query(Some(q2));
+        assert_eq!(g.row_count(), 3);
+        g.set_local_query(None);
+        assert_eq!(g.row_count(), 5);
+        assert_eq!(g.value(0, 0), Some("3"), "the server's order again");
+    }
+
+    #[test]
+    fn find_walks_the_shown_cells() {
+        let mut g = grid(&[[Some("1"), Some("refunded")], [Some("2"), Some("paid")], [Some("3"), Some("Refunded")]]);
+        g.set_find(Some("refund"));
+        let m = g.find_matches().unwrap();
+        assert_eq!(m.len(), 2);
+        assert_eq!(g.find_current(), Some((0, 2)));
+        assert_eq!(g.find_step(true), Some((2, 2)));
+        // Sorting keeps the current match and follows it.
+        g.cycle_sort(0);
+        g.cycle_sort(0);
+        assert_eq!(g.find_current(), Some((0, 2)));
+        g.hide_column(1);
+        assert!(g.find_matches().unwrap().is_empty());
+        g.set_find(None);
+        assert!(g.find_matches().is_none());
+    }
+
+    #[test]
+    fn edit_mode_adds_the_checkbox_column_and_collects_changes() {
+        let mut g = grid(&[[Some("10"), Some("pending")], [Some("25"), Some("pending")]]);
+        g.set_edit_session(Some(EditSession::new(TableRef::new("public", "orders"), vec![0])));
+        assert_eq!(g.lead(), 2);
+        assert_eq!((0..4).map(|t| g.data_col(t)).collect::<Vec<_>>(), [None, None, Some(0), Some(1)]);
+        g.set_edit_value(EditCell::Fetched(0, 1), Some("cancelled".into()));
+        g.edit_session_mut().unwrap().set_deleted(1, true);
+        let ix = g.edit_session_mut().unwrap().add_row();
+        g.set_edit_value(EditCell::New(ix, 1), Some("new".into()));
+        assert_eq!(g.table_rows(), 3);
+        g.set_cell_null(2, 2);
+        assert_eq!(
+            g.edit_changes(),
+            [
+                RowChange::Update { key: vec![Some("10".into())], values: vec![(1, Some("cancelled".into()))] },
+                RowChange::Delete { key: vec![Some("25".into())] },
+                RowChange::Insert { values: vec![(1, Some("new".into()))] },
+            ]
+        );
+        g.set_all_deleted(true);
+        assert!(g.all_deleted());
+        g.set_edit_session(None);
+        assert_eq!(g.lead(), 1);
     }
 }

@@ -1,0 +1,1724 @@
+//! What sits around a query tab's results grid, and what it asks of it:
+//!
+//! - the table query bar of a table tab: the table query as pills or as SQL,
+//!   run (⌘0), Limit, "+ Filter" and its popover, Clear all; dimmed with
+//!   "Showing statement N · Show table" while the grid shows your own
+//!   results. Every change re-runs the table query;
+//! - in a regular tab the same pills sort and filter the fetched rows only
+//!   ("on N fetched rows"), shown once there is something to show;
+//! - find in results, paging (Load 100 more, Load all), and edit mode with
+//!   its strip, Review and Done (see [`crate::edit`]).
+//!
+//! [`ResultsControls`] owns that state. The query tab holds one, hands it
+//! each grid it shows ([`ResultsControls::attach`]) and draws its parts;
+//! the controls reach back to the tab only through its public hooks
+//! (`set_table_query_sql`, `run_table_query`), always deferred so they never
+//! re-enter a tab that is being updated.
+
+use std::rc::Rc;
+
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::table::TableState;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::{
+    Anchor, AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Focusable as _, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    WeakEntity, Window, div, prelude::FluentBuilder as _, px, rems,
+};
+use jnana_connections::Connections;
+use jnana_db::sql::{Filter, FilterKind, FilterOp, LIMIT_CHOICES, TableQuery, TableRef};
+use jnana_db::{Column, Engine, ObjectKind, Outcome, ValueKind};
+use jnana_ui::AppIcon;
+use jnana_ui::actions::{QUERY_CONTEXT, RunTableQuery};
+use uuid::Uuid;
+
+use crate::edit::{self, DoneChoice, EditSession, ReviewEvent, ReviewPanel};
+use crate::find::{FindBar, FindEvent};
+use crate::grid::{GridRequest, ResultsGrid};
+use crate::logic::compare_cells;
+use crate::tab::QueryTab;
+
+/// Rows "Load 100 more" fetches.
+const PAGE_ROWS: usize = 100;
+/// Above this many rows, "Load all" asks first.
+const LOAD_ALL_CONFIRM_ROWS: u64 = 100_000;
+
+/// The table query's shortcut as the edit tooltip spells it.
+const RUN_TABLE_KEYS: &str = if cfg!(target_os = "macos") { "⌘0" } else { "Ctrl+0" };
+
+/// Whether `value` passes `filter`, for sorting and filtering fetched rows
+/// in a regular tab: numbers and dates compare as such, text matches are
+/// case-insensitive for the LIKE operators, NULL matches only the null
+/// operators.
+pub(crate) fn local_match(filter: &Filter, value: Option<&str>) -> bool {
+    let kind = ValueKind::from_type_name(&filter.type_name);
+    let cmp = |v: &str, other: &str| compare_cells(Some(v), Some(other), kind);
+    let lower = |s: &str| s.to_lowercase();
+    match (filter.op, value) {
+        (FilterOp::IsNull, v) => v.is_none(),
+        (FilterOp::IsNotNull, v) => v.is_some(),
+        (_, None) => false,
+        (FilterOp::Eq, Some(v)) => cmp(v, &filter.value).is_eq(),
+        (FilterOp::Ne, Some(v)) => !cmp(v, &filter.value).is_eq(),
+        (FilterOp::Gt, Some(v)) => cmp(v, &filter.value).is_gt(),
+        (FilterOp::Lt, Some(v)) => cmp(v, &filter.value).is_lt(),
+        (FilterOp::Ge, Some(v)) => cmp(v, &filter.value).is_ge(),
+        (FilterOp::Le, Some(v)) => cmp(v, &filter.value).is_le(),
+        (FilterOp::Between, Some(v)) => cmp(v, &filter.value).is_ge() && cmp(v, &filter.value2).is_le(),
+        (FilterOp::Contains, Some(v)) => lower(v).contains(&lower(&filter.value)),
+        (FilterOp::NotContains, Some(v)) => !lower(v).contains(&lower(&filter.value)),
+        (FilterOp::StartsWith, Some(v)) => lower(v).starts_with(&lower(&filter.value)),
+        (FilterOp::EndsWith, Some(v)) => lower(v).ends_with(&lower(&filter.value)),
+        (FilterOp::IsTrue, Some(v)) => matches!(v.to_ascii_lowercase().as_str(), "true" | "t" | "1"),
+        (FilterOp::IsFalse, Some(v)) => matches!(v.to_ascii_lowercase().as_str(), "false" | "f" | "0"),
+    }
+}
+
+/// "100", "1,000", "No limit".
+fn limit_label(limit: Option<usize>) -> String {
+    match limit {
+        Some(n) => jnana_db::fmt::count(n as u64),
+        None => "No limit".into(),
+    }
+}
+
+/// What is known about the table a table tab edits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TableMeta {
+    Unknown,
+    Loading,
+    Ready { is_view: bool, keys: Vec<String> },
+    Failed(String),
+}
+
+/// Whether, and why not, the Edit toggle can be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditAvailability {
+    /// Not a table tab: no toggle.
+    Hidden,
+    Disabled(SharedString),
+    Enabled,
+}
+
+/// A table tab's table.
+#[derive(Debug, Clone)]
+struct TableInfo {
+    engine: Engine,
+    target: TableRef,
+}
+
+/// The grid on show and where it came from.
+struct Shown {
+    table: WeakEntity<TableState<ResultsGrid>>,
+    /// From the table query (not the editor's statements).
+    from_table: bool,
+    /// 0-based file statement of your own results.
+    statement: Option<usize>,
+    sql: String,
+    engine: Engine,
+    /// Whether "Load 100 more" can fetch more.
+    has_more: bool,
+    /// More rows were loaded: `has_more` follows the last page.
+    paged: bool,
+    _subscription: Subscription,
+}
+
+pub struct ResultsControls {
+    tab: WeakEntity<QueryTab>,
+    connection: Option<Uuid>,
+    table: Option<TableInfo>,
+    query: TableQuery,
+    /// The bar shows the SQL instead of pills.
+    sql_mode: bool,
+    meta: TableMeta,
+    shown: Option<Shown>,
+    /// Edit mode is on (it stays on across a re-run of the table query).
+    editing: bool,
+    find: Entity<FindBar>,
+    filters: Entity<FilterPanel>,
+    filters_open: bool,
+    /// "Load 100 more" or "Load all" fetching.
+    paging: Option<Task<()>>,
+    review: Option<Entity<ReviewPanel>>,
+    _meta_task: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ResultsControls {
+    pub fn new(tab: WeakEntity<QueryTab>, connection: Option<Uuid>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let find = cx.new(|cx| FindBar::new(window, cx));
+        let filters = cx.new(|_| FilterPanel::default());
+        let subscriptions = vec![
+            cx.subscribe_in(&find, window, Self::on_find_event),
+            cx.subscribe_in(&filters, window, |this, _, event: &FilterPanelEvent, window, cx| match event {
+                FilterPanelEvent::Apply { filters, any } => {
+                    this.filters_open = false;
+                    this.query.filters = filters.clone();
+                    this.query.any = *any;
+                    this.query_changed(window, cx);
+                }
+            }),
+        ];
+        Self {
+            tab,
+            connection,
+            table: None,
+            query: TableQuery::default(),
+            sql_mode: false,
+            meta: TableMeta::Unknown,
+            shown: None,
+            editing: false,
+            find,
+            filters,
+            filters_open: false,
+            paging: None,
+            review: None,
+            _meta_task: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+
+    /// Makes these the controls of a table tab on `target`.
+    pub fn set_table(&mut self, engine: Engine, schema: &str, name: &str, cx: &mut Context<Self>) {
+        self.table = Some(TableInfo { engine, target: TableRef::new(schema, name) });
+        self.query = TableQuery::default();
+        self.meta = TableMeta::Unknown;
+        cx.notify();
+    }
+
+
+
+    /// The table query's SQL; `None` in a regular tab.
+    pub fn table_sql(&self) -> Option<String> {
+        let t = self.table.as_ref()?;
+        Some(jnana_db::sql::table_query(t.engine, &t.target, &self.query))
+    }
+
+    pub fn find_bar(&self) -> &Entity<FindBar> {
+        &self.find
+    }
+
+    // -----------------------------------------------------------------------
+    // The grid on show
+    // -----------------------------------------------------------------------
+
+    /// Shows `table`: the result of the table query (`from_table`) or of the
+    /// editor's statement `statement` (`sql` as run). Hooks the grid's
+    /// header and menu requests up, and puts back what applies to it: the
+    /// local sort and filter, the server's sort, find, edit mode.
+    pub fn attach(
+        &mut self,
+        table: &Entity<TableState<ResultsGrid>>,
+        from_table: bool,
+        statement: Option<usize>,
+        sql: String,
+        engine: Engine,
+        connection: Option<Uuid>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.connection != connection {
+            self.connection = connection;
+            self.meta = TableMeta::Unknown;
+        }
+        if self.shown.as_ref().is_some_and(|s| s.table == table.downgrade()) {
+            return;
+        }
+        let me = cx.entity().downgrade();
+        let handler: crate::grid::RequestHandler = Rc::new(move |request, window, cx| {
+            _ = me.update(cx, |this, cx| this.on_grid_request(request, window, cx));
+        });
+        let local = (self.table.is_none() && self.query.is_refined()).then(|| self.query.clone());
+        let server_sort = if from_table { self.query.sorts.first().cloned() } else { None };
+        let find = self.find.read(cx).is_open().then(|| self.find.read(cx).query(cx));
+        table.update(cx, |t, cx| {
+            let grid = t.delegate_mut();
+            grid.set_request_handler(Some(handler));
+            if let Some((name, desc)) = server_sort {
+                let c = grid.column_index(&name);
+                grid.set_server_sort(c.map(|c| (c, desc)));
+            }
+            if local.is_some() {
+                grid.set_local_query(local);
+            }
+            grid.set_find(find.as_deref());
+            cx.notify();
+        });
+        let has_more = if from_table {
+            let fetched = table.read(cx).delegate().fetched_rows();
+            self.query.limit.is_some_and(|l| fetched >= l)
+        } else {
+            table.read(cx).delegate().truncated()
+        };
+        let subscription = cx.observe(table, |this, table, cx| {
+            // A streamed fetch grows the grid: keep "Load more" honest and
+            // the find count current.
+            let limit = this.query.limit;
+            if let Some(shown) = this.shown.as_mut()
+                && !shown.paged
+            {
+                let grid = table.read(cx).delegate();
+                shown.has_more =
+                    if shown.from_table { limit.is_some_and(|l| grid.fetched_rows() >= l) } else { grid.truncated() };
+            }
+            this.sync_find_label(cx);
+            cx.notify();
+        });
+        // Columns for the filter popover: those of the table query's result,
+        // or of your own result in a regular tab.
+        if from_table || self.table.is_none() {
+            let columns = table.read(cx).delegate().columns().to_vec();
+            self.filters.update(cx, |f, _| f.columns = columns);
+        }
+        self.shown = Some(Shown {
+            table: table.downgrade(),
+            from_table,
+            statement,
+            sql,
+            engine,
+            has_more,
+            paged: false,
+            _subscription: subscription,
+        });
+        self.paging = None;
+        if from_table {
+            self.ensure_meta(cx);
+            if self.editing {
+                self.start_editing(window, cx);
+            }
+        }
+        self.sync_find_label(cx);
+        cx.notify();
+    }
+
+    fn grid(&self) -> Option<Entity<TableState<ResultsGrid>>> {
+        self.shown.as_ref().and_then(|s| s.table.upgrade())
+    }
+
+    /// The grid's header and menus: sort, filter.
+    fn on_grid_request(&mut self, request: GridRequest, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(grid) = self.grid() else { return };
+        let column = |c: usize, cx: &App| grid.read(cx).delegate().columns().get(c).cloned();
+        match request {
+            GridRequest::CycleSort(c) => {
+                let Some(col) = column(c, cx) else { return };
+                let next = match self.query.sort_of(&col.name) {
+                    None => Some(false),
+                    Some(false) => Some(true),
+                    Some(true) => None,
+                };
+                self.query.set_sort(&col.name, next);
+                self.query_changed(window, cx);
+            }
+            GridRequest::Sort(c, desc) => {
+                let Some(col) = column(c, cx) else { return };
+                self.query.set_sort(&col.name, desc);
+                self.query_changed(window, cx);
+            }
+            GridRequest::Filter(c) => self.open_filters(column(c, cx).map(|col| col.name), window, cx),
+            GridRequest::FilterValue { column: c, value, exclude } => {
+                let Some(col) = column(c, cx) else { return };
+                self.filter_by_value(&col, value, exclude, window, cx);
+            }
+        }
+    }
+
+    /// "Filter by this value" / "Exclude this value".
+    pub fn filter_by_value(&mut self, col: &Column, value: Option<String>, exclude: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let filter = match value {
+            None => Filter::new(&col.name, &col.type_name, if exclude { FilterOp::IsNotNull } else { FilterOp::IsNull }, ""),
+            Some(v) => Filter::new(&col.name, &col.type_name, if exclude { FilterOp::Ne } else { FilterOp::Eq }, v),
+        };
+        self.query.filters.push(filter);
+        self.query_changed(window, cx);
+    }
+
+    /// The query changed: a table tab runs it again, a regular tab filters
+    /// and sorts what it fetched.
+    fn query_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.table {
+            Some(_) => self.run_table(window, cx),
+            None => {
+                let local = Some(self.query.clone());
+                if let Some(grid) = self.grid() {
+                    grid.update(cx, |t, cx| {
+                        t.delegate_mut().set_local_query(local);
+                        cx.notify();
+                    });
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Hands the table query to the tab and runs it (deferred: this may be
+    /// called while the tab itself is being updated).
+    pub fn run_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sql) = self.table_sql() else { return };
+        let tab = self.tab.clone();
+        window.defer(cx, move |window, cx| {
+            _ = tab.update(cx, |tab, cx| {
+                tab.set_table_query_sql(sql, cx);
+                tab.run_table_query(window, cx);
+            });
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Find
+    // -----------------------------------------------------------------------
+
+    /// ⌘F in the grid: opens find (or selects its text again).
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.update(cx, |f, cx| f.open(window, cx));
+    }
+
+    fn on_find_event(&mut self, _: &Entity<FindBar>, event: &FindEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(grid) = self.grid() else { return };
+        match event {
+            FindEvent::Changed(query) => {
+                let query = query.clone();
+                let at = grid.update(cx, |t, cx| {
+                    t.delegate_mut().set_find(Some(&query));
+                    cx.notify();
+                    t.delegate().find_current()
+                });
+                if let Some(at) = at {
+                    reveal(&grid, at, cx);
+                }
+            }
+            FindEvent::Next | FindEvent::Previous => {
+                let forward = *event == FindEvent::Next;
+                if let Some(at) = grid.update(cx, |t, _| t.delegate_mut().find_step(forward)) {
+                    reveal(&grid, at, cx);
+                }
+            }
+            FindEvent::Closed => {
+                grid.update(cx, |t, cx| {
+                    t.delegate_mut().set_find(None);
+                    cx.notify();
+                });
+                grid.read(cx).focus_handle(cx).focus(window, cx);
+            }
+        }
+        self.sync_find_label(cx);
+        cx.notify();
+    }
+
+    fn sync_find_label(&mut self, cx: &mut Context<Self>) {
+        let label = self.grid().and_then(|g| g.read(cx).delegate().find_matches().and_then(|m| m.label()));
+        self.find.update(cx, |f, cx| f.set_label(label, cx));
+    }
+
+    // -----------------------------------------------------------------------
+    // The filter popover
+    // -----------------------------------------------------------------------
+
+    /// Opens "+ Filter" with the current conditions, plus a new one on
+    /// `column` when given.
+    pub fn open_filters(&mut self, column: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let filters = self.query.filters.clone();
+        let any = self.query.any;
+        self.filters.update(cx, |panel, cx| panel.load(&filters, any, column.as_deref(), window, cx));
+        self.filters_open = true;
+        cx.notify();
+    }
+
+    fn close_filters(&mut self, cx: &mut Context<Self>) {
+        self.filters_open = false;
+        cx.notify();
+    }
+
+    fn remove_filter(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix < self.query.filters.len() {
+            self.query.filters.remove(ix);
+            self.query_changed(window, cx);
+        }
+    }
+
+    fn clear_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.query.clear();
+        self.query_changed(window, cx);
+    }
+
+    fn set_limit(&mut self, limit: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.query.limit != limit {
+            self.query.limit = limit;
+            self.query_changed(window, cx);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Edit mode
+    // -----------------------------------------------------------------------
+
+    /// Reads whether the table can be edited: a view, or a table without a
+    /// primary key, cannot.
+    fn ensure_meta(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.meta, TableMeta::Unknown) {
+            return;
+        }
+        let (Some(table), Some(id)) = (self.table.clone(), self.connection) else { return };
+        let connections = Connections::global(cx);
+        let Some(connection) = connections.read(cx).connection(id) else { return };
+        let snapshot_kind = connections
+            .read(cx)
+            .schema(id)
+            .and_then(|s| s.find(&table.target.schema, &table.target.name).map(|o| o.kind));
+        self.meta = TableMeta::Loading;
+        let target = table.target.clone();
+        let work = jnana_ui::on_tokio(cx, async move { connection.list_columns(&target.schema, &target.name).await });
+        self._meta_task = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            _ = this.update(cx, |this, cx| {
+                this.meta = match result {
+                    Ok(columns) => TableMeta::Ready {
+                        is_view: matches!(snapshot_kind, Some(ObjectKind::View | ObjectKind::MaterializedView)),
+                        keys: columns.into_iter().filter(|c| c.primary_key).map(|c| c.name).collect(),
+                    },
+                    Err(e) => TableMeta::Failed(format!("{e:#}")),
+                };
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The key columns' data columns in the grid on show, when every key
+    /// column is there.
+    fn key_columns(&self, cx: &App) -> Option<Vec<usize>> {
+        let TableMeta::Ready { keys, .. } = &self.meta else { return None };
+        let grid = self.grid()?;
+        let grid = grid.read(cx).delegate();
+        keys.iter().map(|k| grid.column_index(k)).collect()
+    }
+
+    /// Whether the Edit toggle shows, and whether it can be used.
+    pub fn edit_availability(&self, cx: &App) -> EditAvailability {
+        let Some(table) = &self.table else { return EditAvailability::Hidden };
+        let name = table.target.display();
+        if self.shown.as_ref().is_some_and(|s| !s.from_table) {
+            return EditAvailability::Disabled(
+                format!("These results come from your query. Run the table query ({RUN_TABLE_KEYS}) to edit {name}.").into(),
+            );
+        }
+        match &self.meta {
+            TableMeta::Ready { is_view: true, .. } => {
+                EditAvailability::Disabled(format!("{name} is a view and can’t be edited.").into())
+            }
+            TableMeta::Ready { keys, .. } if keys.is_empty() => {
+                EditAvailability::Disabled(format!("{name} has no primary key, so rows can’t be edited safely.").into())
+            }
+            TableMeta::Ready { .. } if self.key_columns(cx).is_none() => EditAvailability::Disabled(
+                format!("The results don’t include every primary key column of {name}.").into(),
+            ),
+            TableMeta::Ready { .. } => EditAvailability::Enabled,
+            TableMeta::Failed(e) => EditAvailability::Disabled(format!("Couldn’t read the columns of {name}: {e}").into()),
+            TableMeta::Unknown | TableMeta::Loading => {
+                EditAvailability::Disabled(format!("Checking whether {name} can be edited…").into())
+            }
+        }
+    }
+
+
+    fn pending_changes(&self, cx: &App) -> usize {
+        self.grid().and_then(|g| g.read(cx).delegate().edit_session().map(|s| s.change_count())).unwrap_or(0)
+    }
+
+    /// The Edit toggle (and ToggleEditMode): on when allowed; off asks first
+    /// when changes are pending.
+    pub fn toggle_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing {
+            self.done(window, cx);
+        } else if self.edit_availability(cx) == EditAvailability::Enabled {
+            self.editing = true;
+            self.start_editing(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn start_editing(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let (Some(table), Some(keys), Some(grid)) = (self.table.clone(), self.key_columns(cx), self.grid()) else {
+            self.editing = false;
+            return;
+        };
+        if grid.read(cx).delegate().is_editing() {
+            return;
+        }
+        grid.update(cx, |t, cx| {
+            ResultsGrid::relayout(t, cx, |g| g.set_edit_session(Some(EditSession::new(table.target.clone(), keys))));
+        });
+    }
+
+    fn stop_editing(&mut self, cx: &mut Context<Self>) {
+        self.editing = false;
+        if let Some(grid) = self.grid() {
+            grid.update(cx, |t, cx| ResultsGrid::relayout(t, cx, |g| g.set_edit_session(None)));
+        }
+        cx.notify();
+    }
+
+    /// Done: leaves edit mode, asking first when changes are pending.
+    pub fn done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.pending_changes(cx);
+        if count == 0 {
+            self.stop_editing(cx);
+            return;
+        }
+        let me = cx.entity().downgrade();
+        edit::open_done_prompt(
+            count,
+            move |choice, window, cx| {
+                _ = me.update(cx, |this, cx| match choice {
+                    DoneChoice::Review => this.review(window, cx),
+                    DoneChoice::Discard => {
+                        this.discard(cx);
+                        this.stop_editing(cx);
+                    }
+                });
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub fn discard(&mut self, cx: &mut Context<Self>) {
+        if let Some(grid) = self.grid() {
+            grid.update(cx, |t, cx| {
+                let grid = t.delegate_mut();
+                grid.cancel_edit();
+                if let Some(s) = grid.edit_session_mut() {
+                    s.discard();
+                }
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
+    /// "+ Add row": a new row under the fetched ones, its first cell open
+    /// for typing.
+    pub fn add_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(grid) = self.grid() else { return };
+        grid.update(cx, |t, cx| {
+            if let Some(row) = t.delegate_mut().add_row(window, cx) {
+                t.scroll_to_row(row, cx);
+            }
+            cx.notify();
+        });
+    }
+
+    /// A double click in the grid: in edit mode, type into the cell.
+    pub fn on_double_click(&mut self, row: usize, col: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editing {
+            return;
+        }
+        let Some(grid) = self.grid() else { return };
+        grid.update(cx, |t, cx| {
+            t.delegate_mut().begin_edit(row, col, window, cx);
+            cx.notify();
+        });
+    }
+
+    /// Review: the exact SQL, run in one transaction on Apply.
+    pub fn review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(table), Some(grid)) = (self.table.clone(), self.grid()) else { return };
+        let (changes, columns, keys) = grid.update(cx, |t, cx| {
+            t.delegate_mut().commit_edit(cx);
+            let g = t.delegate();
+            (g.edit_changes(), g.columns().to_vec(), g.edit_session().map(|s| s.key_columns().to_vec()).unwrap_or_default())
+        });
+        if changes.is_empty() {
+            return;
+        }
+        let statements = jnana_db::sql::edit_statements(table.engine, &table.target, &columns, &keys, &changes);
+        let sql = jnana_db::sql::edit_script(table.engine, &statements);
+        let connection_name = self
+            .connection
+            .and_then(|id| Connections::global(cx).read(cx).profile(id).cloned())
+            .map(|p| match p.environment {
+                Some(env) => format!("{} ({})", p.display_name(), env.label()),
+                None => p.display_name(),
+            })
+            .unwrap_or_default();
+        let summary = format!(
+            "{} to {} on {connection_name}, in one transaction.",
+            edit::changes_label(changes.len()),
+            table.target.display()
+        );
+        let panel = cx.new(|_| ReviewPanel::new(table.engine, summary, sql));
+        let sub = cx.subscribe_in(&panel, window, move |this, panel, _: &ReviewEvent, window, cx| {
+            this.apply(panel.clone(), changes.clone(), columns.clone(), keys.clone(), window, cx);
+        });
+        self._subscriptions.push(sub);
+        self.review = Some(panel.clone());
+        edit::open_review(panel, window, cx);
+    }
+
+    fn apply(
+        &mut self,
+        panel: Entity<ReviewPanel>,
+        changes: Vec<jnana_db::sql::RowChange>,
+        columns: Vec<Column>,
+        keys: Vec<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(table), Some(id)) = (self.table.clone(), self.connection) else { return };
+        let Some(connection) = Connections::global(cx).read(cx).connection(id) else {
+            panel.update(cx, |p, cx| p.set_error("The connection is closed. Reconnect, then apply again.", cx));
+            return;
+        };
+        panel.update(cx, |p, cx| p.set_applying(true, cx));
+        let target = table.target.clone();
+        let work = jnana_ui::on_tokio(cx, async move { connection.apply_edits(&target, &columns, &keys, &changes).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = work.await;
+            _ = this.update_in(cx, |this, window, cx| {
+                Connections::global(cx).update(cx, |c, cx| c.notify_activity(cx));
+                match result {
+                    Ok(_) => {
+                        window.close_dialog(cx);
+                        this.review = None;
+                        this.discard(cx);
+                        // Fresh rows, still in edit mode.
+                        this.run_table(window, cx);
+                    }
+                    Err(e) => panel.update(cx, |p, cx| p.set_error(format!("{e:#}"), cx)),
+                }
+            });
+        })
+        .detach();
+    }
+
+    // -----------------------------------------------------------------------
+    // Paging
+    // -----------------------------------------------------------------------
+
+    /// Whether the paging line shows: more rows can be fetched.
+    pub fn shows_paging(&self) -> bool {
+        self.shown.as_ref().is_some_and(|s| s.has_more && (s.from_table || jnana_db::plan::is_read_only(&s.sql, s.engine)))
+    }
+
+    fn load_more(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.paging.is_some() {
+            return;
+        }
+        let (Some(shown), Some(grid), Some(id)) = (self.shown.as_ref(), self.grid(), self.connection) else { return };
+        let Some(connection) = Connections::global(cx).read(cx).connection(id) else { return };
+        let fetched = grid.read(cx).delegate().fetched_rows();
+        let from_table = shown.from_table;
+        let stmt = shown.sql.trim().trim_end_matches(';').to_string();
+        let table = self.table.clone();
+        let query = self.query.clone();
+        // What to run: the next page of the table query, or the statement
+        // again with a larger row limit.
+        let count_sql = match (&table, from_table) {
+            (Some(t), true) => jnana_db::sql::table_count_query(t.engine, &t.target, &query),
+            _ => format!("SELECT COUNT(*) FROM ({stmt}) jnana_rows"),
+        };
+        let page_sql = move |offset: usize, count: usize| match (&table, from_table) {
+            (Some(t), true) => jnana_db::sql::table_query_page(t.engine, &t.target, &query, offset, count),
+            _ => stmt.clone(),
+        };
+        let me = cx.entity().downgrade();
+        let grid_weak = grid.downgrade();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let total = if all {
+                let conn = connection.clone();
+                let r = jnana_ui::on_tokio(&(), async move { conn.run_script(&count_sql, 1).await }).await;
+                match r.into_iter().next().map(|r| r.outcome) {
+                    Some(Outcome::Rows(rs)) => rs.cell(0, 0).and_then(|v| v.parse::<u64>().ok()),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let run = {
+                let me = me.clone();
+                let grid_weak = grid_weak.clone();
+                let connection = connection.clone();
+                move |rows: usize, cx: &mut App| {
+                    let (sql, offset, limit) = if from_table {
+                        (page_sql(fetched, rows), fetched, rows)
+                    } else {
+                        (page_sql(0, 0), 0, fetched + rows)
+                    };
+                    let work = jnana_ui::on_tokio(&(), async move { connection.run_script(&sql, limit).await });
+                    let me = me.clone();
+                    let grid_weak = grid_weak.clone();
+                    cx.spawn(async move |cx| {
+                        let result = work.await;
+                        _ = me.update(cx, |this, cx| {
+                            this.paging = None;
+                            let Some(grid) = grid_weak.upgrade() else { return };
+                            match result.into_iter().next().map(|r| r.outcome) {
+                                Some(Outcome::Rows(rs)) => {
+                                    let got = rs.row_count();
+                                    let truncated = rs.truncated;
+                                    grid.update(cx, |t, cx| {
+                                        if offset > 0 {
+                                            t.delegate_mut().append_rows(rs.cells, false);
+                                        } else {
+                                            t.delegate_mut().replace_rows(rs.cells, truncated);
+                                        }
+                                        cx.notify();
+                                    });
+                                    if let Some(shown) = this.shown.as_mut() {
+                                        shown.paged = true;
+                                        shown.has_more = if from_table { got >= rows } else { truncated };
+                                    }
+                                }
+                                Some(Outcome::Error(e)) => {
+                                    if let Some(window) = cx.active_window() {
+                                        _ = window.update(cx, |_, window, cx| {
+                                            window.push_notification(
+                                                gpui_kit::component::notification::Notification::error(SharedString::from(e)),
+                                                cx,
+                                            )
+                                        });
+                                    }
+                                }
+                                _ => {}
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+            };
+            _ = this.update_in(cx, |this, window, cx| {
+                let rows = match (all, total) {
+                    (false, _) => PAGE_ROWS,
+                    (true, Some(total)) => (total as usize).saturating_sub(if from_table { fetched } else { 0 }).max(1),
+                    // The count failed: fetch up to the app's row limit.
+                    (true, None) => Connections::global(cx).read(cx).row_limit(cx),
+                };
+                let rows = if !from_table && !all { PAGE_ROWS } else { rows };
+                match total {
+                    Some(total) if total > LOAD_ALL_CONFIRM_ROWS => {
+                        this.paging = None;
+                        cx.notify();
+                        let me = cx.entity().downgrade();
+                        let title = SharedString::from(format!("Load all {} rows?", jnana_db::fmt::count(total)));
+                        let run = Rc::new(std::cell::RefCell::new(Some(run)));
+                        window.open_alert_dialog(cx, move |dialog, _, _| {
+                            let run = run.clone();
+                            let me = me.clone();
+                            dialog
+                                .confirm()
+                                .title(title.clone())
+                                .description("Fetching this many rows takes a while and holds them all in memory.")
+                                .ok_text("Load all")
+                                .ok_variant(ButtonVariant::Primary)
+                                .cancel_text("Cancel")
+                                .on_ok(move |_, window, cx| {
+                                    if let Some(run) = run.borrow_mut().take() {
+                                        _ = me.update(cx, |this, cx| {
+                                            this.paging = Some(Task::ready(()));
+                                            cx.notify();
+                                        });
+                                        let _ = window;
+                                        run(rows, cx);
+                                    }
+                                    true
+                                })
+                        });
+                    }
+                    _ => run(rows, &mut **cx),
+                }
+            });
+        });
+        self.paging = Some(task);
+        cx.notify();
+    }
+
+    // -----------------------------------------------------------------------
+    // Rendering
+    // -----------------------------------------------------------------------
+
+    /// The Edit toggle in the output bar, with its separator; `None` outside
+    /// table tabs.
+    pub fn render_edit_toggle(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let availability = self.edit_availability(cx);
+        if availability == EditAvailability::Hidden {
+            return None;
+        }
+        let theme = cx.theme();
+        let (enabled, tip): (bool, SharedString) = match &availability {
+            EditAvailability::Disabled(reason) => (false, reason.clone()),
+            _ if self.editing => (true, "Leave edit mode".into()),
+            _ => (true, "Edit rows".into()),
+        };
+        let button = Button::new("edit-mode")
+            .ghost()
+            .small()
+            .icon(gpui_kit::assets::IconName::Pencil)
+            .label("Edit")
+            .selected(self.editing)
+            .toggled(self.editing)
+            .disabled(!enabled)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_edit(window, cx)));
+        Some(
+            h_flex()
+                .items_center()
+                .child(
+                    // A disabled button gets no hover: the wrapper carries the reason.
+                    div()
+                        .id("edit-mode-tip")
+                        .child(button)
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+                )
+                // A hairline between Edit and the result's commands (1 px by design).
+                .child(div().mx_1().w(px(1.)).h(rems(1.0667)).bg(theme.border))
+                .into_any_element(),
+        )
+    }
+
+    /// The edit strip and the table query bar, over the grid.
+    pub fn render_above(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
+            .flex_none()
+            .w_full()
+            .children(self.render_strip(cx))
+            .children(self.render_bar(cx))
+            .into_any_element()
+    }
+
+    fn render_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.editing {
+            return None;
+        }
+        let target = self.table.as_ref()?.target.clone();
+        let changes = self.pending_changes(cx);
+        let me = cx.entity().downgrade();
+        let (discard, review, done) = (me.clone(), me.clone(), me);
+        Some(
+            edit::render_strip(
+                &target,
+                changes,
+                move |_, cx| {
+                    _ = discard.update(cx, |this, cx| this.discard(cx));
+                },
+                move |window, cx| {
+                    _ = review.update(cx, |this, cx| this.review(window, cx));
+                },
+                move |window, cx| {
+                    _ = done.update(cx, |this, cx| this.done(window, cx));
+                },
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+
+    /// The table query bar; in a regular tab only while it sorts or filters.
+    fn render_bar(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let is_table = self.table.is_some();
+        // A regular tab shows it once it sorts or filters, or while "Filter…"
+        // opens its popover.
+        if !is_table && !self.query.is_refined() && !self.filters_open {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let user_statement = self.shown.as_ref().filter(|s| is_table && !s.from_table).map(|s| s.statement);
+        let main = if self.sql_mode && is_table { self.render_sql(cx) } else { self.render_pills(cx) };
+        Some(
+            h_flex()
+                .id("table-query-bar")
+                .flex_none()
+                .w_full()
+                .h(jnana_ui::BAR_HEIGHT)
+                .gap_1p5()
+                .pl_2()
+                .pr(rems(0.4))
+                .items_center()
+                .border_b_1()
+                .border_color(theme.border)
+                .when_some(user_statement, |this, statement| {
+                    this.child(
+                        h_flex()
+                            .id("showing-statement")
+                            .flex_none()
+                            .gap_1p5()
+                            .pr_1p5()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(match statement {
+                                Some(n) => format!("Showing statement {}", n + 1),
+                                None => "Showing your results".to_string(),
+                            })
+                            .child("·")
+                            .child(
+                                Button::new("show-table")
+                                    .link()
+                                    .xsmall()
+                                    .label("Show table")
+                                    .on_click(cx.listener(|this, _, window, cx| this.run_table(window, cx))),
+                            )
+                            .child(jnana_ui::Shortcut::new(Box::new(RunTableQuery), Some(QUERY_CONTEXT))),
+                    )
+                })
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1p5()
+                        .items_center()
+                        .when(user_statement.is_some(), |this| this.opacity(0.5))
+                        .child(main),
+                )
+                .when(is_table, |this| this.child(self.render_bar_end(cx)))
+                .into_any_element(),
+        )
+    }
+
+    fn render_pills(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let is_table = self.table.is_some();
+        let refined = self.query.is_refined();
+        let chip = |id: SharedString| {
+            h_flex()
+                .id(id)
+                .flex_none()
+                .items_center()
+                .h(rems(1.4667))
+                .rounded(theme.radius)
+                .bg(theme.muted)
+                .text_xs()
+        };
+        let remove = |id: SharedString, label: SharedString| {
+            Button::new(id).ghost().xsmall().icon(IconName::Close).accessibility_label(label).mr(rems(0.1333))
+        };
+        let mut row = h_flex().flex_1().min_w_0().gap_1p5().items_center().overflow_hidden();
+        if is_table && !refined {
+            let name = self.table.as_ref().map(|t| t.target.display()).unwrap_or_default();
+            row = row.child(
+                div()
+                    .px_1()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(name)),
+            );
+        }
+        for (ix, f) in self.query.filters.iter().enumerate() {
+            let kind = f.kind();
+            let op = f.op.label(kind);
+            let column = f.column.clone();
+            row = row.child(
+                chip(format!("filter-chip-{ix}").into())
+                    .child(
+                        h_flex()
+                            .id(("filter-chip-body", ix))
+                            .gap_1()
+                            .pl_2()
+                            .pr(rems(0.1333))
+                            .h_full()
+                            .items_center()
+                            .text_color(theme.foreground)
+                            .tooltip(|window, cx| Tooltip::new("Edit filter").build(window, cx))
+                            .on_click(cx.listener(|this, _, window, cx| this.open_filters(None, window, cx)))
+                            .child(SharedString::from(f.column.clone()))
+                            .child(div().text_color(theme.muted_foreground).child(op))
+                            .when(f.op.takes_value(), |this| {
+                                this.child(
+                                    div()
+                                        .font_family(theme.mono_font_family.clone())
+                                        .text_color(theme.foreground)
+                                        .child(SharedString::from(f.value_label())),
+                                )
+                            }),
+                    )
+                    .child(
+                        remove(format!("remove-filter-{ix}").into(), format!("Remove filter on {column}").into())
+                            .on_click(cx.listener(move |this, _, window, cx| this.remove_filter(ix, window, cx))),
+                    ),
+            );
+        }
+        if let Some((column, desc)) = self.query.sorts.first().cloned() {
+            let sort_column = column.clone();
+            row = row.child(
+                chip("sort-chip".into())
+                    .child(
+                        h_flex()
+                            .id("sort-chip-body")
+                            .gap_1()
+                            .pl_2()
+                            .pr(rems(0.1333))
+                            .h_full()
+                            .items_center()
+                            .text_color(theme.foreground)
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(if desc { "Sorted descending" } else { "Sorted ascending" }).build(window, cx)
+                            })
+                            // Clicking the chip turns the direction around.
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.query.set_sort(&sort_column, Some(!desc));
+                                this.query_changed(window, cx);
+                            }))
+                            .child(SharedString::from(column.clone()))
+                            .child(
+                                div()
+                                    .text_color(theme.muted_foreground)
+                                    .child(Icon::new(if desc { IconName::ArrowDown } else { IconName::ArrowUp }).xsmall()),
+                            ),
+                    )
+                    .child(remove("remove-sort".into(), "Remove sort".into()).on_click(cx.listener(move |this, _, window, cx| {
+                        this.query.set_sort(&column, None);
+                        this.query_changed(window, cx);
+                    }))),
+            );
+        }
+        let me = cx.entity().downgrade();
+        let panel = self.filters.clone();
+        let open = self.filters_open;
+        row = row.child(
+            Popover::new("add-filter-popover")
+                .anchor(Anchor::TopLeft)
+                .open(open)
+                .on_open_change(move |open, window, cx| {
+                    _ = me.update(cx, |this, cx| {
+                        if *open {
+                            this.open_filters(None, window, cx);
+                        } else {
+                            this.close_filters(cx);
+                        }
+                    });
+                })
+                .trigger(
+                    Button::new("add-filter")
+                        .ghost()
+                        .xsmall()
+                        .icon(AppIcon::Add)
+                        .label("Filter")
+                        .text_color(theme.muted_foreground)
+                        .selected(open),
+                )
+                .content(move |_, _, _| panel.clone()),
+        );
+        if is_table {
+            let me = cx.entity().downgrade();
+            let current = self.query.limit;
+            row = row.child(
+                Button::new("table-limit")
+                    .ghost()
+                    .xsmall()
+                    .bg(theme.muted)
+                    .text_color(theme.muted_foreground)
+                    .tooltip("Row limit")
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(if current.is_some() { "Limit" } else { "" })
+                            .child(
+                                div()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_color(theme.foreground)
+                                    .child(limit_label(current)),
+                            )
+                            .child(Icon::new(IconName::ChevronDown).xsmall()),
+                    )
+                    .dropdown_menu(move |mut menu: PopupMenu, _, _| {
+                        for limit in LIMIT_CHOICES {
+                            let me = me.clone();
+                            menu = menu.item(PopupMenuItem::new(limit_label(limit)).checked(limit == current).on_click(
+                                move |_, window, cx| {
+                                    _ = me.update(cx, |this, cx| this.set_limit(limit, window, cx));
+                                },
+                            ));
+                        }
+                        menu
+                    }),
+            );
+        }
+        row = row.child(div().flex_1());
+        if !is_table && refined {
+            let fetched = self.grid().map(|g| g.read(cx).delegate().fetched_rows()).unwrap_or(0);
+            row = row.child(
+                div()
+                    .id("fetched-note")
+                    .flex_none()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("on {} fetched {}", jnana_db::fmt::count(fetched as u64), if fetched == 1 { "row" } else { "rows" })),
+            );
+        }
+        if refined {
+            row = row.child(
+                Button::new("clear-table-query")
+                    .ghost()
+                    .xsmall()
+                    .label("Clear all")
+                    .tooltip("Clear filters and sort")
+                    .on_click(cx.listener(|this, _, window, cx| this.clear_all(window, cx))),
+            );
+        }
+        row.into_any_element()
+    }
+
+    fn render_sql(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(table) = &self.table else { return div().into_any_element() };
+        let sql = self.table_sql().unwrap_or_default();
+        let keyword = theme.highlight_theme.style("keyword").unwrap_or_default();
+        let number = theme.highlight_theme.style("number").unwrap_or_default();
+        let string = theme.highlight_theme.style("string").unwrap_or_default();
+        let highlights: Vec<_> = jnana_db::sql::tokenize(&sql, table.engine)
+            .into_iter()
+            .filter_map(|t| match t.kind {
+                jnana_db::sql::TokenKind::Keyword => Some((t.start..t.end, keyword)),
+                jnana_db::sql::TokenKind::Number => Some((t.start..t.end, number)),
+                jnana_db::sql::TokenKind::String => Some((t.start..t.end, string)),
+                _ => None,
+            })
+            .collect();
+        let copy = sql.clone();
+        let tip = SharedString::from(sql.clone());
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .items_center()
+            .child(
+                div()
+                    .id("table-query-sql")
+                    .flex_1()
+                    .min_w_0()
+                    .pl_1()
+                    .truncate()
+                    .font_family(theme.mono_font_family.clone())
+                    // 12.5 px, as the board's bar.
+                    .text_size(rems(0.8333))
+                    .text_color(theme.foreground)
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .child(gpui_kit::StyledText::new(SharedString::from(sql)).with_highlights(highlights)),
+            )
+            .child(
+                Button::new("copy-table-query")
+                    .ghost()
+                    .xsmall()
+                    .icon(AppIcon::Copy)
+                    .accessibility_label("Copy query")
+                    .tooltip("Copy query")
+                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+            )
+            .into_any_element()
+    }
+
+    /// Run, and the Pills / SQL switch.
+    fn render_bar_end(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let sql_mode = self.sql_mode;
+        let segment = |id: &'static str, label: &'static str, icon: gpui_kit::assets::IconName, on: bool| {
+            Button::new(id)
+                .ghost()
+                .xsmall()
+                .icon(icon)
+                .accessibility_label(label)
+                .tooltip(label)
+                .selected(on)
+                .when(on, |b| b.bg(theme.background).text_color(theme.foreground))
+                .when(!on, |b| b.text_color(theme.muted_foreground))
+        };
+        h_flex()
+            .flex_none()
+            .gap_1()
+            .items_center()
+            .child(
+                Button::new("run-table-query")
+                    .ghost()
+                    .xsmall()
+                    .icon(AppIcon::Run)
+                    .text_color(theme.primary)
+                    .accessibility_label("Run table query")
+                    .tooltip_with_action("Run table query", &RunTableQuery, Some(QUERY_CONTEXT))
+                    .on_click(cx.listener(|this, _, window, cx| this.run_table(window, cx))),
+            )
+            .child(
+                h_flex()
+                    .id("table-query-view")
+                    .gap(px(2.))
+                    .p(px(2.))
+                    .rounded(theme.radius)
+                    .bg(theme.muted)
+                    .child(
+                        segment("table-query-pills", "Pills", gpui_kit::assets::IconName::Pill, !sql_mode)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sql_mode = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(segment("table-query-as-sql", "SQL", gpui_kit::assets::IconName::Code, sql_mode).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.sql_mode = true;
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    /// "+ Add row" under the rows in edit mode, then the paging line.
+    pub fn render_below(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let add_row = self.editing.then(|| {
+            h_flex()
+                .flex_none()
+                .h(rems(2.1333))
+                // Lines up with the first data column, past the row numbers and checkboxes.
+                .pl(rems(4.6667))
+                .items_center()
+                .child(
+                    Button::new("add-row")
+                        .ghost()
+                        .xsmall()
+                        .icon(AppIcon::Add)
+                        .label("Add row")
+                        .text_color(theme.muted_foreground)
+                        .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx))),
+                )
+        });
+        let paging = self.shows_paging().then(|| {
+            let rows = self.grid().map(|g| g.read(cx).delegate().fetched_rows()).unwrap_or(0);
+            let loading = self.paging.is_some();
+            h_flex()
+                .id("paging")
+                .flex_none()
+                // 28 px, as the board's line.
+                .h(rems(1.8667))
+                .px_3()
+                .justify_between()
+                .items_center()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .bg(theme.tab_bar)
+                .border_t_1()
+                .border_color(theme.border)
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .items_center()
+                        .child(format!("{} {}", jnana_db::fmt::count(rows as u64), if rows == 1 { "row" } else { "rows" }))
+                        .child("·")
+                        .map(|this| {
+                            if loading {
+                                this.child("Loading…")
+                            } else {
+                                this.child(
+                                    Button::new("load-more")
+                                        .link()
+                                        .xsmall()
+                                        .label(format!("Load {PAGE_ROWS} more"))
+                                        .on_click(cx.listener(|this, _, window, cx| this.load_more(false, window, cx))),
+                                )
+                                .child("·")
+                                .child(
+                                    Button::new("load-all")
+                                        .link()
+                                        .xsmall()
+                                        .label("Load all")
+                                        .tooltip("Asks first above 100,000 rows")
+                                        .on_click(cx.listener(|this, _, window, cx| this.load_more(true, window, cx))),
+                                )
+                            }
+                        }),
+                )
+                .child(div())
+        });
+        v_flex().flex_none().w_full().children(add_row).children(paging).into_any_element()
+    }
+
+    /// The cell menu's filter items for a fetched cell (Filter by this
+    /// value, Exclude this value), and Set to NULL in edit mode.
+    pub fn cell_menu(
+        controls: WeakEntity<Self>,
+        menu: PopupMenu,
+        column: Option<Column>,
+        value: Option<String>,
+    ) -> PopupMenu {
+        let Some(column) = column else { return menu };
+        let by = controls.clone();
+        let (col_by, value_by) = (column.clone(), value.clone());
+        let mut menu = menu
+            .item(PopupMenuItem::new("Filter by this value").on_click(move |_, window, cx| {
+                _ = by.update(cx, |this, cx| this.filter_by_value(&col_by, value_by.clone(), false, window, cx));
+            }))
+            .item(PopupMenuItem::new("Exclude this value").on_click(move |_, window, cx| {
+                _ = controls.update(cx, |this, cx| this.filter_by_value(&column, value.clone(), true, window, cx));
+            }));
+        menu = menu.separator();
+        menu
+    }
+
+    /// Edit mode's "Set to NULL" for a cell.
+    pub fn set_null(&mut self, row: usize, col: usize, cx: &mut Context<Self>) {
+        if let Some(grid) = self.grid() {
+            grid.update(cx, |t, cx| {
+                t.delegate_mut().set_cell_null(row, col);
+                cx.notify();
+            });
+        }
+    }
+}
+
+/// Selects and scrolls to a match.
+fn reveal(grid: &Entity<TableState<ResultsGrid>>, (row, col): (usize, usize), cx: &mut App) {
+    grid.update(cx, |t, cx| {
+        t.set_selected_cell(row, col, cx);
+        t.scroll_to_row(row, cx);
+        t.scroll_to_col(col, cx);
+    });
+}
+
+// ---------------------------------------------------------------------------
+// The filter popover
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilterPanelEvent {
+    Apply { filters: Vec<Filter>, any: bool },
+}
+
+struct Condition {
+    id: usize,
+    /// Data column in `columns`.
+    column: usize,
+    op: FilterOp,
+    value: Entity<InputState>,
+    value2: Entity<InputState>,
+    _subscriptions: [Subscription; 2],
+}
+
+/// "Where All of / Any of these conditions": one row per condition (typed
+/// column, operators by type, value), "+ Add condition" and Apply.
+#[derive(Default)]
+pub struct FilterPanel {
+    columns: Vec<Column>,
+    conditions: Vec<Condition>,
+    any: bool,
+    next_id: usize,
+    problem: Option<SharedString>,
+}
+
+impl EventEmitter<FilterPanelEvent> for FilterPanel {}
+
+impl FilterPanel {
+    /// Fills the panel from `filters`, adding a new condition on `add` (a
+    /// column name) or, with no conditions at all, on the first column.
+    pub fn load(&mut self, filters: &[Filter], any: bool, add: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        self.conditions.clear();
+        self.any = any;
+        self.problem = None;
+        for f in filters {
+            let column = self.columns.iter().position(|c| c.name == f.column).unwrap_or(0);
+            self.push(column, f.op, &f.value, &f.value2, window, cx);
+        }
+        let add = add.and_then(|name| self.columns.iter().position(|c| c.name == name));
+        if add.is_some() || self.conditions.is_empty() {
+            self.add_condition(add.unwrap_or(0), window, cx);
+        }
+        cx.notify();
+    }
+
+    fn add_condition(&mut self, column: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let op = self.columns.get(column).map(|c| FilterKind::of(&c.type_name).default_op()).unwrap_or(FilterOp::Eq);
+        self.push(column, op, "", "", window, cx);
+        if let Some(c) = self.conditions.last() {
+            c.value.update(cx, |input, cx| input.focus(window, cx));
+        }
+    }
+
+    fn push(&mut self, column: usize, op: FilterOp, value: &str, value2: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let input = |v: &str, window: &mut Window, cx: &mut Context<Self>| {
+            let v = v.to_string();
+            cx.new(|cx| InputState::new(window, cx).placeholder("Value").default_value(v))
+        };
+        let value = input(value, window, cx);
+        let value2 = input(value2, window, cx);
+        let on_enter = |this: &mut Self, _: &Entity<InputState>, e: &InputEvent, _: &mut Window, cx: &mut Context<Self>| {
+            if matches!(e, InputEvent::PressEnter { .. }) {
+                this.apply(cx);
+            }
+        };
+        let subscriptions = [cx.subscribe_in(&value, window, on_enter), cx.subscribe_in(&value2, window, on_enter)];
+        self.next_id += 1;
+        self.conditions.push(Condition { id: self.next_id, column, op, value, value2, _subscriptions: subscriptions });
+    }
+
+    fn kind(&self, column: usize) -> FilterKind {
+        self.columns.get(column).map(|c| FilterKind::of(&c.type_name)).unwrap_or(FilterKind::Text)
+    }
+
+    /// The conditions as filters; the first problem stops Apply.
+    fn collect(&self, cx: &App) -> Result<Vec<Filter>, String> {
+        let mut out = Vec::with_capacity(self.conditions.len());
+        for c in &self.conditions {
+            let Some(col) = self.columns.get(c.column) else { continue };
+            let f = Filter {
+                column: col.name.clone(),
+                type_name: col.type_name.clone(),
+                op: c.op,
+                value: c.value.read(cx).value().to_string(),
+                value2: c.value2.read(cx).value().to_string(),
+            };
+            if let Some(problem) = f.problem() {
+                return Err(problem);
+            }
+            out.push(f);
+        }
+        Ok(out)
+    }
+
+    fn apply(&mut self, cx: &mut Context<Self>) {
+        match self.collect(cx) {
+            Ok(filters) => {
+                self.problem = None;
+                cx.emit(FilterPanelEvent::Apply { filters, any: self.any });
+            }
+            Err(problem) => self.problem = Some(problem.into()),
+        }
+        cx.notify();
+    }
+}
+
+impl Render for FilterPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let any = self.any;
+        let segment = |id: &'static str, label: &'static str, on: bool| {
+            Button::new(id)
+                .ghost()
+                .xsmall()
+                .label(label)
+                .selected(on)
+                .when(on, |b| b.bg(theme.background).text_color(theme.foreground).font_weight(FontWeight::MEDIUM))
+                .when(!on, |b| b.text_color(theme.muted_foreground))
+        };
+        let mut rows = v_flex().gap_2();
+        for (ix, cond) in self.conditions.iter().enumerate() {
+            let kind = self.kind(cond.column);
+            let col_name = self.columns.get(cond.column).map(|c| c.name.clone()).unwrap_or_default();
+            let me = cx.entity().downgrade();
+            let columns: Vec<(String, &'static str)> =
+                self.columns.iter().map(|c| (c.name.clone(), FilterKind::of(&c.type_name).glyph())).collect();
+            let selected_col = cond.column;
+            let column_picker = Button::new(("filter-column", cond.id))
+                .outline()
+                .small()
+                .w(rems(12.))
+                .accessibility_label("Column")
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .w(rems(1.0667))
+                                .flex_none()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(kind.glyph()),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().child(SharedString::from(col_name)))
+                        .child(Icon::new(IconName::ChevronDown).xsmall()),
+                )
+                .dropdown_menu(move |mut menu: PopupMenu, _, _| {
+                    for (c, (name, glyph)) in columns.iter().enumerate() {
+                        let me = me.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(format!("{glyph}  {name}")).checked(c == selected_col).on_click(move |_, _, cx| {
+                                _ = me.update(cx, |this, cx| {
+                                    let kind = this.kind(c);
+                                    if let Some(cond) = this.conditions.get_mut(ix) {
+                                        cond.column = c;
+                                        if !kind.operators().contains(&Some(cond.op)) {
+                                            cond.op = kind.default_op();
+                                        }
+                                    }
+                                    cx.notify();
+                                });
+                            }),
+                        );
+                    }
+                    menu.scrollable(true)
+                });
+            let me = cx.entity().downgrade();
+            let current_op = cond.op;
+            let op_picker = Button::new(("filter-op", cond.id))
+                .outline()
+                .small()
+                .w(rems(8.6667))
+                .accessibility_label("Operator")
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .when(!current_op.is_word(kind), |d| d.font_family(theme.mono_font_family.clone()))
+                                .child(current_op.label(kind)),
+                        )
+                        .child(Icon::new(IconName::ChevronDown).xsmall()),
+                )
+                .dropdown_menu(move |mut menu: PopupMenu, _, _| {
+                    for op in kind.operators() {
+                        match op {
+                            None => menu = menu.separator(),
+                            Some(op) => {
+                                let op = *op;
+                                let me = me.clone();
+                                menu = menu.item(PopupMenuItem::new(op.label(kind)).checked(op == current_op).on_click(
+                                    move |_, _, cx| {
+                                        _ = me.update(cx, |this, cx| {
+                                            if let Some(cond) = this.conditions.get_mut(ix) {
+                                                cond.op = op;
+                                            }
+                                            cx.notify();
+                                        });
+                                    },
+                                ));
+                            }
+                        }
+                    }
+                    menu
+                });
+            let value_input = |input: &Entity<InputState>, id: &'static str| {
+                div().flex_1().min_w_0().child(
+                    Input::new(input)
+                        .id((id, cond.id))
+                        .small()
+                        .aria_label("Value")
+                        .font_family(theme.mono_font_family.clone()),
+                )
+            };
+            rows = rows.child(
+                h_flex()
+                    .id(("filter-condition", cond.id))
+                    .gap_2()
+                    .items_center()
+                    .child(column_picker)
+                    .child(op_picker)
+                    .when(cond.op.takes_value(), |this| this.child(value_input(&cond.value, "filter-value")))
+                    .when(cond.op == FilterOp::Between, |this| {
+                        this.child(div().text_xs().text_color(theme.muted_foreground).child("and"))
+                            .child(value_input(&cond.value2, "filter-value-2"))
+                    })
+                    .when(!cond.op.takes_value(), |this| this.child(div().flex_1()))
+                    .child(
+                        Button::new(("remove-condition", cond.id))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .accessibility_label("Remove condition")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if ix < this.conditions.len() {
+                                    this.conditions.remove(ix);
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+        v_flex()
+            .id("filter-rows")
+            // 560 px less the popover's padding, as the board's popover.
+            .w(rems(35.7333))
+            .gap_2()
+            .child(
+                h_flex()
+                    .h(rems(1.8667))
+                    .gap_2()
+                    .items_center()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Where")
+                    .child(
+                        h_flex()
+                            .id("filter-match")
+                            .gap(px(2.))
+                            .p(px(2.))
+                            .rounded(theme.radius)
+                            .bg(theme.muted)
+                            .child(segment("filter-all", "All of", !any).on_click(cx.listener(|this, _, _, cx| {
+                                this.any = false;
+                                cx.notify();
+                            })))
+                            .child(segment("filter-any", "Any of", any).on_click(cx.listener(|this, _, _, cx| {
+                                this.any = true;
+                                cx.notify();
+                            }))),
+                    )
+                    .child("these conditions"),
+            )
+            .child(rows)
+            .when_some(self.problem.clone(), |this, problem| {
+                this.child(div().id("filter-problem").text_xs().text_color(theme.danger).child(problem))
+            })
+            .child(
+                h_flex()
+                    .pt_1()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        Button::new("add-condition")
+                            .ghost()
+                            .xsmall()
+                            .icon(AppIcon::Add)
+                            .label("Add condition")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.add_condition(0, window, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("apply-filters")
+                            .primary()
+                            .xsmall()
+                            .label("Apply")
+                            .disabled(self.columns.is_empty())
+                            .on_click(cx.listener(|this, _, _, cx| this.apply(cx))),
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn f(op: FilterOp, ty: &str, v: &str) -> Filter {
+        Filter::new("c", ty, op, v)
+    }
+
+    #[test]
+    fn local_matches_by_type() {
+        assert!(local_match(&f(FilterOp::Gt, "int4", "9"), Some("10")), "numbers compare as numbers");
+        assert!(!local_match(&f(FilterOp::Gt, "text", "9"), Some("10")), "text compares as text");
+        assert!(local_match(&f(FilterOp::Eq, "numeric", "1.50"), Some("1.5")));
+        assert!(local_match(&f(FilterOp::Contains, "text", "UND"), Some("refunded")));
+        assert!(local_match(&f(FilterOp::StartsWith, "text", "ref"), Some("Refunded")));
+        assert!(!local_match(&f(FilterOp::Eq, "text", "x"), None));
+        assert!(local_match(&f(FilterOp::IsNull, "text", ""), None));
+        assert!(local_match(&f(FilterOp::IsTrue, "bool", ""), Some("true")));
+        let between = Filter { value2: "20".into(), ..f(FilterOp::Between, "int8", "10") };
+        assert!(local_match(&between, Some("10")) && local_match(&between, Some("20")) && !local_match(&between, Some("21")));
+    }
+
+    #[test]
+    fn limit_labels() {
+        assert_eq!(limit_label(Some(10_000)), "10,000");
+        assert_eq!(limit_label(None), "No limit");
+    }
+}

@@ -372,7 +372,7 @@ pub(crate) fn parse_oracle(rows: &[Vec<Option<String>>], raw: String) -> Result<
 
 /// Whether `stmt` only reads (so EXPLAIN ANALYZE cannot change data).
 /// Conservative: any data-changing keyword outside strings and comments counts.
-pub(crate) fn is_read_only(stmt: &str, engine: Engine) -> bool {
+pub fn is_read_only(stmt: &str, engine: Engine) -> bool {
     use super::sql::{TokenKind, tokenize};
     let words: Vec<String> = tokenize(stmt, engine)
         .into_iter()
