@@ -27,6 +27,10 @@ pub use theme::apply_theme_mode;
 /// use this instead of a text-relative height.
 pub const BAR_HEIGHT: gpui_kit::Pixels = gpui_kit::px(32.);
 
+/// The width of the sidebar's view rail (Database, Scripts): fixed like the
+/// tab bars it meets, 40px as drawn, whatever the text size.
+pub const RAIL_WIDTH: gpui_kit::Pixels = gpui_kit::px(40.);
+
 /// Initializes the themes, preferences and key bindings. Call after `gpui_kit::init`.
 pub fn init(cx: &mut App) {
     // Start the database runtime eagerly so the first query does not pay for it.

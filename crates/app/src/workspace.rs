@@ -516,6 +516,7 @@ impl Workspace {
     fn sync_table_context(&mut self, cx: &mut Context<Self>) {
         let Some(connection) = self.conns.active_id() else {
             self.explorer.update(cx, |explorer, cx| explorer.reveal_table(None, cx));
+            self.sync_scripts(cx);
             return;
         };
         let front = self.active_tab().cloned();
@@ -1439,8 +1440,8 @@ impl Workspace {
         } else {
             px(0.)
         };
-        // The view rail (40px) is always there.
-        let room = window.viewport_size().width - sidebar - rem * 2.5 - rem * QUERY_TAB_BAR_RESERVED_REMS;
+        // The view rail is always there.
+        let room = window.viewport_size().width - sidebar - jnana_ui::RAIL_WIDTH - rem * QUERY_TAB_BAR_RESERVED_REMS;
         let chrome = rem * QUERY_TAB_CHROME_REMS;
         let front_extra = rem * QUERY_TAB_MENU_REMS;
         let front_max = rem * QUERY_TAB_FRONT_MAX_REMS;
@@ -1803,8 +1804,7 @@ impl Workspace {
             .id("sidebar-rail")
             .test_support()
             .flex_none()
-            // 40px: the rail's fixed width, as drawn.
-            .w(rems(2.5))
+            .w(jnana_ui::RAIL_WIDTH)
             .h_full()
             .items_center()
             .gap_1()
