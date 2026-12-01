@@ -47,8 +47,32 @@ actions!(
         ToggleRawResults,
         // Table tabs: run the read-only table query from anywhere in the tab.
         RunTableQuery,
+        // Phase 2: scripts, statements, grid.
+        /// The Statements dialog of the open file (⌘E).
+        OpenStatements,
+        /// Save the front tab's script; a never-saved tab asks where (⌘S).
+        SaveScript,
+        /// Save the front tab's script under a new name, always asking (⌘⇧S).
+        SaveScriptAs,
+        /// Open a .sql file into a tab (⌘O).
+        OpenScriptFile,
+        /// Show the sidebar's Database view (⌘⇧D).
+        ShowDatabaseView,
+        /// Show the sidebar's Scripts view (⌘⇧E).
+        ShowScriptsView,
+        /// Refresh the sidebar's active view (⌘R, F5).
+        RefreshSidebar,
+        /// Find in the result grid (⌘F while the grid has focus).
+        FindInResults,
+        /// Turn the table tab's edit mode on or off (no default key).
+        ToggleEditMode,
     ]
 );
+
+/// Run statement `n` (1-based) of the front tab: ⌘1–⌘9.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, gpui_kit::Action)]
+#[action(namespace = jnana, no_json)]
+pub struct RunStatementN(pub usize);
 
 /// Key context of a query tab.
 pub const QUERY_CONTEXT: &str = "QueryTab";
@@ -87,8 +111,22 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("escape", Box::new(CancelRun), Some(QUERY_CONTEXT), cx),
         // ⌘0 is the table query of a table tab (a no-op in regular tabs).
         key_binding("secondary-0", Box::new(RunTableQuery), Some(QUERY_CONTEXT), cx),
-        key_binding("secondary-e", Box::new(ExplainStatement), Some(QUERY_CONTEXT), cx),
-        key_binding("secondary-shift-e", Box::new(ExplainAnalyze), Some(QUERY_CONTEXT), cx),
+        // ⌘E is the Statements dialog and ⌘⇧E the Scripts view (phase 2), so
+        // Explain moved to ⌥⌘E and Explain analyze to ⌥⌘⇧E.
+        key_binding("secondary-e", Box::new(OpenStatements), Some(QUERY_CONTEXT), cx),
+        key_binding("secondary-alt-e", Box::new(ExplainStatement), Some(QUERY_CONTEXT), cx),
+        key_binding("secondary-alt-shift-e", Box::new(ExplainAnalyze), Some(QUERY_CONTEXT), cx),
+        // Scripts: save, save as, open. Workspace-wide (the workspace answers).
+        key_binding("secondary-s", Box::new(SaveScript), None, cx),
+        key_binding("secondary-shift-s", Box::new(SaveScriptAs), None, cx),
+        key_binding("secondary-o", Box::new(OpenScriptFile), None, cx),
+        // Sidebar views and refresh. F5 last: menus show the ⌘R binding first.
+        key_binding("secondary-shift-d", Box::new(ShowDatabaseView), None, cx),
+        key_binding("secondary-shift-e", Box::new(ShowScriptsView), None, cx),
+        key_binding("f5", Box::new(RefreshSidebar), None, cx),
+        key_binding("secondary-r", Box::new(RefreshSidebar), None, cx),
+        // Find in results only while the grid has focus; the editor keeps its ⌘F.
+        key_binding("secondary-f", Box::new(FindInResults), Some(RESULTS_CONTEXT), cx),
         key_binding("secondary-c", Box::new(CopyCell), Some(RESULTS_CONTEXT), cx),
         key_binding("secondary-shift-c", Box::new(CopyRow), Some(RESULTS_CONTEXT), cx),
         // Anywhere in a query tab; in a result grid CopyRow (above) answers
@@ -109,6 +147,11 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("f2", Box::new(RenameTab), None, cx),
     ];
     cx.bind_keys(bindings);
+    // ⌘1–⌘9 run statement 1–9 of the front tab.
+    let statements: Vec<KeyBinding> = (1..=9)
+        .map(|n| key_binding(&format!("secondary-{n}"), Box::new(RunStatementN(n)), Some(QUERY_CONTEXT), cx))
+        .collect();
+    cx.bind_keys(statements);
     // Back and forward through the query tabs you visited. ⌘[ and ⌘] belong
     // to the editor (outdent, indent), so: ⌃- and ⌃⇧- on macOS, as in Xcode
     // and VS Code; Alt+← and Alt+→ elsewhere, as in browsers and file managers.
@@ -128,12 +171,17 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Command palette", Box::new(OpenPalette), None),
         ("Preferences", Box::new(OpenPreferences), None),
         ("Run statement at cursor", Box::new(RunStatement), Some(QUERY_CONTEXT)),
-        ("Run script", Box::new(RunScript), Some(QUERY_CONTEXT)),
+        ("Run file", Box::new(RunScript), Some(QUERY_CONTEXT)),
+        ("Run statement 1–9 by number", Box::new(RunStatementN(1)), Some(QUERY_CONTEXT)),
+        ("Statements of the file", Box::new(OpenStatements), Some(QUERY_CONTEXT)),
         ("Run table query (table tabs)", Box::new(RunTableQuery), Some(QUERY_CONTEXT)),
         ("Cancel running statement", Box::new(CancelRun), Some(QUERY_CONTEXT)),
         ("Explain statement", Box::new(ExplainStatement), Some(QUERY_CONTEXT)),
         ("Explain analyze (runs the statement)", Box::new(ExplainAnalyze), Some(QUERY_CONTEXT)),
         ("New query tab", Box::new(NewTab), None),
+        ("Open script…", Box::new(OpenScriptFile), None),
+        ("Save script", Box::new(SaveScript), None),
+        ("Save script as…", Box::new(SaveScriptAs), None),
         ("Close tab", Box::new(CloseTab), None),
         ("New connection", Box::new(NewConnection), None),
         ("Query history", Box::new(ShowHistory), None),
@@ -142,12 +190,17 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Forward to next tab", Box::new(NavigateForward), None),
         ("Format SQL", Box::new(FormatSql), Some(QUERY_CONTEXT)),
         ("Toggle sidebar", Box::new(ToggleSidebar), None),
+        ("Show Database view", Box::new(ShowDatabaseView), None),
+        ("Show Scripts view", Box::new(ShowScriptsView), None),
+        ("Refresh sidebar view", Box::new(RefreshSidebar), None),
         ("Toggle table details", Box::new(ToggleDetails), None),
         ("Toggle output panel", Box::new(ToggleOutput), None),
         ("Maximize output panel", Box::new(MaximizeOutput), None),
         ("Dock output panel right or bottom", Box::new(DockOutput), None),
         ("Toggle activity", Box::new(ToggleActivity), None),
         ("Copy cell", Box::new(CopyCell), Some(RESULTS_CONTEXT)),
+        ("Find in results", Box::new(FindInResults), Some(RESULTS_CONTEXT)),
+        ("Edit rows (table tabs)", Box::new(ToggleEditMode), Some(QUERY_CONTEXT)),
         ("Copy results (selected rows, else all)", Box::new(CopyResults), Some(QUERY_CONTEXT)),
         ("Show raw results", Box::new(ToggleRawResults), Some(QUERY_CONTEXT)),
         ("Pin or unpin column", Box::new(TogglePinColumn), Some(RESULTS_CONTEXT)),

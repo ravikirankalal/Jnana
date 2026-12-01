@@ -24,9 +24,11 @@ use jnana_connections::{ConnStatus, Connections, StatusIndicator};
 use jnana_db::{DbObject, Engine, ObjectKind, fmt};
 use gpui_kit::component::input::Search;
 use jnana_ui::actions::{
-    CloseTab, CopyResults, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput, NavigateBack,
-    NavigateForward, NewConnection, NewTab, OpenPreferences, RenameTab, RunScript, RunStatement, RunTableQuery, ShowHistory,
-    ToggleActivity, ToggleDetails, ToggleOutput, ToggleRawResults, ToggleSidebar,
+    CloseTab, CopyResults, DockOutput, ExplainAnalyze, ExplainStatement, FindInResults, FormatSql, MaximizeOutput,
+    NavigateBack, NavigateForward, NewConnection, NewTab, OpenPreferences, OpenScriptFile, OpenStatements,
+    RefreshSidebar, RenameTab, RunScript, RunStatement, RunTableQuery, SaveScript, SaveScriptAs, ShowDatabaseView,
+    ShowHistory, ShowScriptsView, ToggleActivity, ToggleDetails, ToggleEditMode, ToggleOutput, ToggleRawResults,
+    ToggleSidebar,
 };
 use jnana_ui::{AppIcon, EngineBadge, OutputDock, PaneLayout, actions::{QUERY_CONTEXT, key_binding}};
 use uuid::Uuid;
@@ -83,7 +85,9 @@ fn commands() -> Vec<PaletteCommand> {
     use ShellCommand as C;
     vec![
         command("Run statement", AppIcon::Run, Route::Shell(C::RunStatement), Some(Box::new(RunStatement))),
-        command("Run script", AppIcon::RunScript, Route::Shell(C::RunScript), Some(Box::new(RunScript))),
+        command("Run file", AppIcon::RunScript, Route::Shell(C::RunScript), Some(Box::new(RunScript))),
+        // Opens the Statements dialog: pick one and Enter runs it.
+        command("Run statement…", AppIcon::Run, Route::Tab, Some(Box::new(OpenStatements))),
         // Both produce a plan; the label says which one also runs the statement.
         command("Explain", AppIcon::Explain, Route::Tab, Some(Box::new(ExplainStatement))),
         command("Explain analyze…", AppIcon::Explain, Route::Tab, Some(Box::new(ExplainAnalyze))),
@@ -93,9 +97,14 @@ fn commands() -> Vec<PaletteCommand> {
         // The shown result: copy in the format last chosen, or view it as text.
         command("Copy results", AppIcon::Copy, Route::Tab, Some(Box::new(CopyResults))),
         command("Show raw results", AppIcon::RawText, Route::Tab, Some(Box::new(ToggleRawResults))),
+        command("Find in results", AppIcon::Find, Route::Tab, Some(Box::new(FindInResults))),
+        command("Edit rows", AppIcon::Query, Route::Tab, Some(Box::new(ToggleEditMode))),
         command("Toggle word wrap", AppIcon::WordWrap, Route::Shell(C::ToggleWordWrap), None),
         PaletteCommand { context: Some("Input"), ..command("Find in SQL", AppIcon::Find, Route::Shell(C::Find), Some(Box::new(Search))) },
         command("New query tab", AppIcon::Add, Route::Shell(C::NewTab), Some(Box::new(NewTab))),
+        command("Open script…", AppIcon::Query, Route::Dispatch, Some(Box::new(OpenScriptFile))),
+        command("Save script", AppIcon::Query, Route::Dispatch, Some(Box::new(SaveScript))),
+        command("Save script as…", AppIcon::Query, Route::Dispatch, Some(Box::new(SaveScriptAs))),
         command("Rename tab…", AppIcon::Query, Route::Shell(C::RenameTab), Some(Box::new(RenameTab))),
         command("Duplicate tab", AppIcon::Query, Route::Shell(C::DuplicateTab), None),
         command("Close query tab", AppIcon::Close, Route::Shell(C::CloseTab), Some(Box::new(CloseTab))),
@@ -122,6 +131,9 @@ fn pane_commands(dock: OutputDock) -> Vec<PaletteCommand> {
         command(dock_label, AppIcon::DockRight, Route::Shell(C::DockOutput), Some(Box::new(DockOutput))),
         command("Toggle table details", AppIcon::Inspector, Route::Shell(C::ToggleDetails), Some(Box::new(ToggleDetails))),
         command("Toggle sidebar", AppIcon::Sidebar, Route::Shell(C::ToggleSidebar), Some(Box::new(ToggleSidebar))),
+        command("Show Database view", AppIcon::Sidebar, Route::Dispatch, Some(Box::new(ShowDatabaseView))),
+        command("Show Scripts view", AppIcon::Sidebar, Route::Dispatch, Some(Box::new(ShowScriptsView))),
+        command("Refresh sidebar", AppIcon::Sidebar, Route::Dispatch, Some(Box::new(RefreshSidebar))),
         command("Toggle activity", AppIcon::Activity, Route::Shell(C::ToggleActivity), Some(Box::new(ToggleActivity))),
     ]
 }
@@ -508,9 +520,9 @@ mod tests {
     #[test]
     fn commands_filter_and_groups() {
         let labels: Vec<&str> = commands().iter().map(|c| c.label).collect();
-        assert_eq!(filter_commands(&labels, "explain"), vec![2, 3]);
+        assert_eq!(filter_commands(&labels, "explain"), vec![3, 4]);
         let panes: Vec<&str> = pane_commands(OutputDock::Bottom).iter().map(|c| c.label).collect();
-        assert_eq!(filter_commands(&panes, "toggle"), vec![0, 3, 4, 5]);
+        assert_eq!(filter_commands(&panes, "toggle"), vec![0, 3, 4, 8]);
         assert_eq!(panes[2], "Dock output panel right");
         assert_eq!(pane_commands(OutputDock::Right)[2].label, "Dock output panel at the bottom");
         let matches = |query: &str, tables: Vec<usize>, panes: Vec<usize>, commands: Vec<usize>, connections: Vec<usize>| Matches {
