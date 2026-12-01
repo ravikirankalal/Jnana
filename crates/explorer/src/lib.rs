@@ -1384,7 +1384,7 @@ fn render_row(
     ListItem::new(ElementId::Name(format!("explorer-row-{}", item.id).into()))
         .selected(selected)
         .group(group)
-        .h(rems(1.5))
+        .h(rems(1.75))
         .py_0()
         .pl(rems(0.5 + depth * 0.875))
         .pr(rems(0.375))

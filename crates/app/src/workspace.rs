@@ -15,7 +15,6 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState, Search},
     menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem},
     resizable::{h_resizable, resizable_panel},
-    separator::Separator,
     status_bar::StatusBar,
     tab::{Tab, TabBar},
     tooltip::Tooltip,
@@ -1280,7 +1279,8 @@ impl Workspace {
         let connections = Connections::global(cx).read(cx);
         let muted = cx.theme().muted_foreground;
         let mut bar = StatusBar::new();
-        let segment = |text: SharedString| div().px_2().child(text);
+        // 11px meta text, as in the mockup's status bar.
+        let segment = |text: SharedString| div().px_2().text_xs().child(text);
         match connections.active().map(|id| (id, connections.connection(id), connections.status(id))) {
             Some((id, Some(conn), _)) => {
                 // The live session, so a reconnect shows its new pid at once.
@@ -1292,22 +1292,25 @@ impl Workspace {
                         div()
                             .id("server-version")
                             .px_2()
+                            .text_xs()
                             .text_color(foreground)
                             .child(short_version(&info.version))
                             .tooltip(move |window, cx| Tooltip::new(full_version.clone()).build(window, cx)),
                     )
-                    .left(Separator::vertical())
+                    // As in the approved mockup: plain gaps, no dividers.
                     .left(segment(info.current_database.clone().into()).text_color(muted))
-                    .left(Separator::vertical())
+                    .when_some(
+                        connections.current_schema(id).filter(|s| s.as_ref() != info.current_database),
+                        |bar, schema| bar.left(segment(schema).text_color(muted)),
+                    )
                     .left(segment(info.current_user.clone().into()).text_color(muted))
-                    .left(Separator::vertical())
-                    .left(segment(session_label(conn.engine(), &info.session_id)).text_color(muted))
-                    .left(Separator::vertical());
+                    .left(segment(session_label(conn.engine(), &info.session_id)).text_color(muted));
                 bar = if lost {
                     bar.left(
                         h_flex()
                             .px_2()
                             .gap_1()
+                            .text_xs()
                             .text_color(cx.theme().danger)
                             .child(Icon::new(AppIcon::Error).xsmall())
                             .child("Connection lost: reconnect from the sidebar or the connection tab’s menu"),
@@ -1317,6 +1320,7 @@ impl Workspace {
                         h_flex()
                             .px_2()
                             .gap_1()
+                            .text_xs()
                             .text_color(cx.theme().warning)
                             .child(Icon::new(AppIcon::Warning).xsmall())
                             .child("Transaction open"),
@@ -1338,6 +1342,7 @@ impl Workspace {
                         h_flex()
                             .px_2()
                             .gap_1()
+                            .text_xs()
                             .text_color(cx.theme().danger)
                             .child(Icon::new(AppIcon::Error).xsmall())
                             .child(text),
@@ -1350,7 +1355,6 @@ impl Workspace {
         }
         let limit = AppPrefs::global(cx).row_limit();
         bar.right(segment(format!("Ln {}, Col {}", self.cursor.0, self.cursor.1).into()).text_color(muted))
-            .right(Separator::vertical())
             .right(segment(format!("Limit {} rows", fmt::count(limit as u64)).into()).text_color(muted))
         .into_any_element()
     }

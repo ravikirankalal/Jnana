@@ -96,7 +96,7 @@ impl Default for Preferences {
         Self {
             row_limit: 10_000,
             theme: ThemeMode::System,
-            editor_font_size: 14.0,
+            editor_font_size: 13.0,
             show_internal_activity: true,
             confirm_unbounded_writes: true,
             show_column_types: false,
