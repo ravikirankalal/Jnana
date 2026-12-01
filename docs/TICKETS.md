@@ -128,7 +128,7 @@ Phase 1 — panes and context (expanded after the Claude desktop reference; noth
 
 Phase 2 — data work: V5 saved queries · V6 safe edits (D17, Q13) · V7 grid filter/sort/find, copy as CSV/JSON/INSERT
 
-Phase 3 — continuity and speed: V8 workspace restore (S14) · V9 ⌘1–9, Ctrl+Tab, ⌘⇧[ ] · V10 performance budget (cold start < 400 ms, 1M-row scroll, typing < 16 ms)
+Phase 3 — continuity and speed: V8 workspace restore (S14) · V10 performance budget (cold start < 400 ms, 1M-row scroll, typing < 16 ms)
 
 Phase 4 — polish and release: V11 visual + accessibility pass · V12 v0.2.0 release (create `main`, release-asset permission, README screenshots)
 
@@ -142,4 +142,4 @@ Done in v2 so far: column types hidden by default (Preferences › Results, tool
 - Regular tabs open empty; the inspector keeps the last table tab's table ("From tab …", Go to tab).
 - Inspector columns: Copy name, Insert at cursor (also double-click), Copy all names.
 - Adaptive tab titles: front tab full; others shortened in the middle down to ~96px; tooltip with the full name.
-- Tab jumping (planned ⌘1–⌘9, V9) moves to another modifier: ⌘0 is the table query.
+- No tab-switching shortcuts (user decision). ⌘0 is the table query; ⌘1–⌘9 run statement n; ⌘E lists the open file's statements (like ⌘Y).
