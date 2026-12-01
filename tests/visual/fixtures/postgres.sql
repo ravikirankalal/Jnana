@@ -10,7 +10,14 @@ UPDATE orders
    SET total     = round(((id * 15485863) % 200000) / 100.0, 2),
        placed_at = timestamptz '2026-06-01 12:00:00+00' - (id || ' seconds')::interval,
        ref       = md5('order' || id)::uuid;
--- Column statistics first, then a rewrite: VACUUM FULL drops the dead tuples
--- the updates left (stable relation sizes) and stores exact row counts.
-ANALYZE;
+-- Stable sizes and row counts (the sidebar and inspector show both): no
+-- autovacuum to change them mid-run; VACUUM FULL drops the dead tuples the
+-- updates left; a plain VACUUM then creates the free-space and visibility
+-- maps up front and stores exact row counts; ANALYZE (column statistics only:
+-- inside VACUUM it leaves the counts alone).
+ALTER TABLE customers   SET (autovacuum_enabled = false);
+ALTER TABLE products    SET (autovacuum_enabled = false);
+ALTER TABLE orders      SET (autovacuum_enabled = false);
+ALTER TABLE order_items SET (autovacuum_enabled = false);
 VACUUM FULL;
+VACUUM ANALYZE;

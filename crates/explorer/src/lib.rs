@@ -1038,7 +1038,7 @@ impl Render for Explorer {
                     // hairline, so the two read as one header band.
                     h_flex()
                         .flex_none()
-                        .h(rems(2.))
+                        .h(jnana_ui::BAR_HEIGHT)
                         .gap_1()
                         .pl(rems(0.5))
                         .pr(rems(0.375))

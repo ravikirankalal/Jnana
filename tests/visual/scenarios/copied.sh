@@ -7,4 +7,4 @@ shift_click 275 465               # ... to row 3
 rclick 300 435                    # context menu on row 2
 hover 360 530                     # Copy 3 rows as ›
 click 533 557                     # CSV
-shot confirmation $MASK_DURATION $MASK_RECENT
+shot confirmation $MASK_DURATION_COPIED $MASK_RECENT

@@ -256,7 +256,7 @@ impl Inspector {
         };
         h_flex()
             .flex_none()
-            .h(rems(2.))
+            .h(jnana_ui::BAR_HEIGHT)
             .pl(rems(0.75))
             .pr(rems(0.375))
             .gap_2()
@@ -509,7 +509,7 @@ impl Inspector {
         let muted = theme.muted_foreground;
         let bar = h_flex()
             .flex_none()
-            .h(rems(2.))
+            .h(jnana_ui::BAR_HEIGHT)
             .pl(rems(0.75))
             .pr(rems(0.375))
             .gap_1()

@@ -1136,7 +1136,7 @@ impl Workspace {
         Some(
             h_flex()
                 .flex_none()
-                .h(rems(2.))
+                .h(jnana_ui::BAR_HEIGHT)
                 .pl_3()
                 .pr_2()
                 .gap_2()

@@ -99,22 +99,23 @@ start() {
 }
 
 # The pointer rests on an empty stretch of the title bar between steps, so no
-# hover state or tooltip depends on where the last click happened.
-park() { "$SHOT" move "$DISP" "$(sx 700)" "$(sy 16)"; }
+# hover state or tooltip depends on where the last click happened. Clicks
+# return it there in the same xdotool call and then wait for one settled frame.
+PARK=(700 16)
+xdo() { DISPLAY=$DISP xdotool "$@"; }
+park() { "$SHOT" move "$DISP" "$(sx "${PARK[0]}")" "$(sy "${PARK[1]}")"; }
 hover() { "$SHOT" move "$DISP" "$(sx "$1")" "$(sy "$2")"; }
-click() { "$SHOT" click "$DISP" "$(sx "$1")" "$(sy "$2")"; park; }
-rclick() { "$SHOT" click "$DISP" "$(sx "$1")" "$(sy "$2")" 3; park; }
-dclick() {
-  hover "$1" "$2"
-  DISPLAY=$DISP xdotool click --repeat 2 --delay 80 1
-  park
+press() {  # press <button> <x> <y> [xdotool click options]
+  local b=$1 x y; x=$(sx "$2"); y=$(sy "$3"); shift 3
+  xdo mousemove "$x" "$y" click "$@" "$b" mousemove "$(sx "${PARK[0]}")" "$(sy "${PARK[1]}")"
+  "$SHOT" settle "$DISP"
 }
-shift_click() {
-  DISPLAY=$DISP xdotool keydown shift
-  "$SHOT" click "$DISP" "$(sx "$1")" "$(sy "$2")"
-  DISPLAY=$DISP xdotool keyup shift
-  park
-}
+click() { press 1 "$1" "$2"; }
+rclick() { press 3 "$1" "$2"; }
+# Double-click: the pointer must rest on the row first or the first click
+# only counts as entering it.
+dclick() { hover "$1" "$2"; press 1 "$1" "$2" --repeat 2 --delay 80; }
+shift_click() { xdo keydown shift; press 1 "$1" "$2"; xdo keyup shift; }
 key() { "$SHOT" key "$DISP" "$@"; }
 type_text() { "$SHOT" type "$DISP" "$*"; }
 # Wait for the app to log a statement (JNANA_LOG=debug logs each one's first line).

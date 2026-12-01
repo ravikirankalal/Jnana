@@ -21,6 +21,12 @@ pub use layout::{OutputDock, PaneLayout};
 pub use prefs::AppPrefs;
 pub use theme::apply_theme_mode;
 
+/// The height of every header row that sits beside a tab bar: the kit's
+/// default tab bar is a fixed 32px (independent of the text size), so rows
+/// that line up with it (sidebar filter, location row, inspector header)
+/// use this instead of a text-relative height.
+pub const BAR_HEIGHT: gpui_kit::Pixels = gpui_kit::px(32.);
+
 /// Initializes the themes, preferences and key bindings. Call after `gpui_kit::init`.
 pub fn init(cx: &mut App) {
     // Start the database runtime eagerly so the first query does not pay for it.
