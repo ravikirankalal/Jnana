@@ -27,6 +27,7 @@ use super::style::{
 };
 use super::{Attempt, CONTEXT, ConnectionDialog, Entry, Kind, Loading, Origin, SshKind, Step};
 use super::RowState;
+use gpui_kit::base::TestSupportExt as _;
 use crate::core_api::Fix;
 
 fn title(this: &ConnectionDialog) -> String {
@@ -270,7 +271,7 @@ pub(crate) fn footer(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
 fn render_changes(changes: &[logic::Change], theme: &Theme) -> impl IntoElement + use<> {
     let mono = theme.mono_font_family.clone();
     v_flex()
-        .id("changes")
+        .id("changes").test_support()
         .gap(cv(6.))
         .mx(cv(20.))
         .mb_2()
@@ -395,7 +396,7 @@ impl ConnectionDialog {
         let copy = self.attempt.error().filter(|e| e.place == place)?.clone();
         let theme = cx.theme().clone();
         let actions = self.error_actions(copy.fix.clone(), cx);
-        Some(inline_error(&copy.title, &copy.body, actions, &theme).id(ElementId::Name(format!("error-{place:?}").into())).into_any_element())
+        Some(inline_error(&copy.title, &copy.body, actions, &theme).id(ElementId::Name(format!("error-{place:?}").into())).test_support().into_any_element())
     }
 
     fn field_message(&self, focus: super::Focus, cx: &App) -> Option<AnyElement> {
@@ -419,7 +420,7 @@ impl ConnectionDialog {
         if let Some(text) = filled.filter(|_| matches!(self.kind, Kind::New)) {
             col = col.child(
                 h_flex()
-                    .id("filled-note")
+                    .id("filled-note").test_support()
                     .gap_2()
                     .text_xs()
                     .text_color(theme.success)
@@ -598,7 +599,7 @@ impl ConnectionDialog {
         field(
             label("Connection string"),
             h_flex()
-                .id("preview")
+                .id("preview").test_support()
                 .gap_2()
                 .min_h(cv(30.))
                 .pl(cv(10.))
@@ -643,7 +644,7 @@ impl ConnectionDialog {
 
     fn render_checklist(&self, rows: &[super::Row], theme: &Theme) -> impl IntoElement + use<> {
         let engine = self.profile.engine;
-        panel(theme).id("checklist").gap(cv(2.)).px_3().py_2().children(rows.iter().enumerate().map(|(ix, row)| {
+        panel(theme).id("checklist").test_support().gap(cv(2.)).px_3().py_2().children(rows.iter().enumerate().map(|(ix, row)| {
             let (icon, label_color, detail, detail_color, busy): (AnyElement, _, String, _, bool) = match &row.state {
                 None => (wait_dot(theme), theme.muted_foreground, String::new(), theme.muted_foreground, false),
                 Some(RowState::Running) => (Spinner::new().xsmall().color(theme.primary).into_any_element(), theme.foreground, String::new(), theme.muted_foreground, true),
@@ -1088,7 +1089,7 @@ impl ConnectionDialog {
         if production {
             col = col.child(
                 v_flex()
-                    .id("production-line")
+                    .id("production-line").test_support()
                     .gap(cv(10.))
                     .px_3()
                     .py(cv(10.))

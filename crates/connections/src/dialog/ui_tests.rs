@@ -42,7 +42,9 @@ fn setup(cx: &mut TestAppContext) -> AnyWindowHandle {
     cx.update(|cx| {
         gpui_kit::init(cx);
         jnana_ui::init(cx);
-        crate::init(cx);
+        // No store and nothing restored: no test reaches a server or the disk.
+        crate::model::init_for_test(cx);
+        super::bind_keys(cx);
         cx.set_reduce_motion(true);
     });
     let (handle, _) = cx.update(|cx| {

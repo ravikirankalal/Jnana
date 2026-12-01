@@ -78,11 +78,9 @@ impl Global for GlobalConnections {}
 
 impl EventEmitter<ConnectionsEvent> for Connections {}
 
-/// Loads saved profiles and installs the global. With `JNANA_DEV_CONNECT` set to a
-/// URL such as `postgres://user:pass@host:5432/db`, also opens that connection
-/// (not saved) so a development build reaches a live session at once.
-pub fn init(cx: &mut App) {
-    let store = Store::open_default().ok();
+/// Creates the global [`Connections`] with `store` (none: nothing is read or
+/// written). `restore` opens the first saved connection, as at launch.
+pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Entity<Connections> {
     let (profiles, store_error) = match store.as_ref().map(|s| s.load_profiles()) {
         Some(Ok(p)) => (p, None),
         Some(Err(e)) => (Vec::new(), Some(format!("Couldn’t read saved connections: {e:#}").into())),
@@ -108,11 +106,25 @@ pub fn init(cx: &mut App) {
     cx.set_global(GlobalConnections(entity.clone()));
     // Pick up where the user left off: open the first saved connection.
     entity.update(cx, |this, cx| {
-        if let Some(id) = this.active {
+        if let Some(id) = this.active.filter(|_| restore) {
             this.connect(id, cx);
         }
     });
 
+    entity
+}
+
+/// For headless tests: no store, no keychain, nothing restored or connected.
+#[cfg(test)]
+pub(crate) fn init_for_test(cx: &mut App) {
+    install(cx, None, false);
+}
+
+/// Loads saved profiles and installs the global. With `JNANA_DEV_CONNECT` set to a
+/// URL such as `postgres://user:pass@host:5432/db`, also opens that connection
+/// (not saved) so a development build reaches a live session at once.
+pub fn init(cx: &mut App) {
+    let entity = install(cx, Store::open_default().ok(), true);
     if let Ok(url) = std::env::var("JNANA_DEV_CONNECT")
         && let Some(profile) = parse_dev_url(&url)
     {
