@@ -585,7 +585,15 @@ impl Explorer {
         }));
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    /// Whether the active connection's tables are loading (the sidebar's
+    /// refresh button spins meanwhile).
+    pub fn is_refreshing(&self, cx: &App) -> bool {
+        self.active(cx).and_then(|id| self.views.get(&id)).is_some_and(|v| v.loading.is_some())
+    }
+
+    /// Reloads the active connection's tables and row estimates, and the
+    /// columns of open tables (the sidebar's refresh, ⌘R, F5).
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.active(cx) else { return };
         if let Some(view) = self.views.get_mut(&id) {
             view.columns.clear();
@@ -1245,28 +1253,41 @@ fn render_section(
         _ => SharedString::default(),
     };
     let group = SharedString::from(format!("explorer-section-{}", item.id));
-    let plus = matches!(node, Node::Schema { .. }).then(|| {
+    let group_hover = group.clone();
+    // A schema offers Refresh schema while hovered, in place of its count.
+    let refresh = matches!(node, Node::Schema { .. }).then(|| {
         let weak = explorer.clone();
+        let schema = item.label.clone();
+        let tip_schema = schema.clone();
         div()
-            .id(ElementId::Name(format!("explorer-new-query-{}", item.id).into()))
-            .flex_none()
-            .size(rems(1.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(theme.radius)
-            .role(gpui_kit::Role::Button)
-            .aria_label(SharedString::from(format!("New query in {}", item.label)))
+            .id(ElementId::Name(format!("explorer-refresh-schema-tip-{}", item.id).into()))
             .opacity(0.)
             .group_hover(group.clone(), |s| s.opacity(1.))
-            .hover(|s| s.bg(theme.muted).text_color(theme.foreground))
-            .tooltip(|window, cx| Tooltip::new("New query").build(window, cx))
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                _ = weak.update(cx, |this, cx| this.new_query(cx));
+            .tooltip(move |window, cx| {
+                let schema = tip_schema.clone();
+                Tooltip::element(move |_, cx| {
+                    v_flex().gap_0p5().child("Refresh schema").child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("Reloads {schema} tables and row estimates")),
+                    )
+                })
+                .build(window, cx)
             })
-            .child(Icon::new(AppIcon::Add).xsmall())
+            .child(
+                Button::new(ElementId::Name(format!("explorer-refresh-schema-{}", item.id).into()))
+                    .ghost()
+                    .xsmall()
+                    .icon(AppIcon::Refresh)
+                    .accessibility_label(SharedString::from(format!("Refresh schema {schema}")))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        _ = weak.update(cx, |this, cx| this.refresh(cx));
+                    }),
+            )
     });
+    let has_refresh = refresh.is_some();
     ListItem::new(ElementId::Name(format!("explorer-row-{}", item.id).into()))
         .selected(selected)
         .group(group)
@@ -1290,8 +1311,28 @@ fn render_section(
                         .text_color(muted),
                 )
                 .child(div().flex_1())
-                .when(!meta.is_empty(), |this| this.child(div().flex_none().font_weight(gpui_kit::FontWeight::NORMAL).child(meta)))
-                .children(plus),
+                // The count and the refresh button share one slot: the button
+                // takes the count's place while the row is hovered.
+                .child(
+                    div()
+                        .flex_none()
+                        .relative()
+                        .min_w(rems(1.25))
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .when(!meta.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .font_weight(gpui_kit::FontWeight::NORMAL)
+                                    .when(has_refresh, |this| this.group_hover(group_hover.clone(), |s| s.opacity(0.)))
+                                    .child(meta),
+                            )
+                        })
+                        .children(refresh.map(|button| {
+                            div().absolute().top_0().bottom_0().right_0().flex().items_center().child(button)
+                        })),
+                ),
         )
 }
 

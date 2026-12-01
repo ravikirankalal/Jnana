@@ -97,10 +97,16 @@ pub enum AppIcon {
     Warning,
     Error,
     Info,
+    /// The sidebar's Database view (rail).
+    Database,
+    /// The sidebar's Scripts view (rail), and a script file.
+    Scripts,
+    /// Refresh a sidebar view, a schema or a folder.
+    Refresh,
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 45] = [
+    pub const ALL: [AppIcon; 48] = [
         Self::Brand,
         Self::Schema,
         Self::SchemaOpen,
@@ -146,6 +152,9 @@ impl AppIcon {
         Self::Warning,
         Self::Error,
         Self::Info,
+        Self::Database,
+        Self::Scripts,
+        Self::Refresh,
     ];
 
     /// The icon of a table, view or materialized view.
@@ -207,6 +216,9 @@ impl IconNamed for AppIcon {
             Self::Warning => Lucide::TriangleAlert,
             Self::Error => Lucide::CircleX,
             Self::Info => Lucide::Info,
+            Self::Database => Lucide::Database,
+            Self::Scripts => Lucide::FileText,
+            Self::Refresh => Lucide::RotateCw,
         };
         lucide.path()
     }

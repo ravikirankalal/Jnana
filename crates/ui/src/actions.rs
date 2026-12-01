@@ -54,6 +54,9 @@ actions!(
         SaveScript,
         /// Save the front tab's script under a new name, always asking (⌘⇧S).
         SaveScriptAs,
+        /// Write every tab's pending edits now; never-saved tabs in Ask mode
+        /// ask where, one by one (⌘⌥S).
+        SaveAll,
         /// Open a .sql file into a tab (⌘O).
         OpenScriptFile,
         /// Show the sidebar's Database view (⌘⇧D).
@@ -126,6 +129,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // Scripts: save, save as, open. Workspace-wide (the workspace answers).
         key_binding("secondary-s", Box::new(SaveScript), None, cx),
         key_binding("secondary-shift-s", Box::new(SaveScriptAs), None, cx),
+        key_binding("secondary-alt-s", Box::new(SaveAll), None, cx),
         key_binding("secondary-o", Box::new(OpenScriptFile), None, cx),
         // Sidebar views and refresh. F5 last: menus show the ⌘R binding first.
         key_binding("secondary-shift-d", Box::new(ShowDatabaseView), None, cx),
@@ -204,6 +208,7 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Open script…", Box::new(OpenScriptFile), None),
         ("Save script", Box::new(SaveScript), None),
         ("Save script as…", Box::new(SaveScriptAs), None),
+        ("Save all", Box::new(SaveAll), None),
         ("Close tab", Box::new(CloseTab), None),
         ("New connection", Box::new(NewConnection), None),
         ("Query history", Box::new(ShowHistory), None),

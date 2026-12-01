@@ -1,4 +1,4 @@
-//! Preferences (⌘; and ⌘,): General, Editor, Results, Keyboard shortcuts, About.
+//! Preferences (⌘; and ⌘,): General, Editor, Results, Scripts, Keyboard shortcuts, About.
 
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
@@ -9,7 +9,7 @@ use gpui_kit::component::{
     input::{InputEvent, InputState, NumberInput},
     kbd::Kbd,
     list::ListItem,
-    radio::RadioGroup,
+    radio::{Radio, RadioGroup},
     v_flex,
 };
 use gpui_kit::{
@@ -26,14 +26,16 @@ enum Section {
     General,
     Editor,
     Results,
+    Scripts,
     Shortcuts,
     About,
 }
 
-const SECTIONS: [(Section, &str); 5] = [
+const SECTIONS: [(Section, &str); 6] = [
     (Section::General, "General"),
     (Section::Editor, "Editor"),
     (Section::Results, "Results"),
+    (Section::Scripts, "Scripts"),
     (Section::Shortcuts, "Keyboard shortcuts"),
     (Section::About, "About"),
 ];
@@ -216,6 +218,106 @@ impl PreferencesView {
             .into_any_element()
     }
 
+    /// Where a new script is saved, and the Jnana folder's root.
+    fn render_scripts(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let mode = crate::scripts::save_new_mode(cx);
+        let root = crate::scripts::jnana_root(cx);
+        let root_label = tilde(&root);
+        let hint = |text: String| div().text_xs().text_color(theme.muted_foreground).child(text);
+        let choice = |id: &'static str, checked: bool, label: &'static str, mode: crate::scripts::SaveNewMode| {
+            Radio::new(id)
+                .label(label)
+                .checked(checked)
+                .on_click(move |_, _, cx| crate::scripts::set_save_new_mode(mode, cx))
+        };
+        v_flex()
+            .gap_5()
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(Self::heading("Scripts"))
+                    .child(div().text_sm().text_color(theme.muted_foreground).child("Scripts save automatically as you edit.")),
+            )
+            .child(
+                v_flex()
+                    .gap_2p5()
+                    .child(div().text_xs().font_weight(gpui_kit::FontWeight::MEDIUM).child("When saving a new script"))
+                    .child(
+                        v_flex()
+                            .gap_0p5()
+                            .child(choice(
+                                "save-new-jnana",
+                                mode == crate::scripts::SaveNewMode::JnanaFolder,
+                                "Save to the Jnana folder",
+                                crate::scripts::SaveNewMode::JnanaFolder,
+                            ))
+                            .child(div().pl(rems(1.5)).child(hint(format!("{root_label}/<connection>, named after the tab")))),
+                    )
+                    .child(choice(
+                        "save-new-ask",
+                        mode == crate::scripts::SaveNewMode::Ask,
+                        "Ask where to save",
+                        crate::scripts::SaveNewMode::Ask,
+                    ))
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_x_1()
+                            .items_baseline()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(jnana_ui::Shortcut::new(Box::new(jnana_ui::actions::SaveScriptAs), None).plain())
+                            .child("always asks.")
+                            .child(hint(
+                                "Table tabs always save as <database>/<schema>/<table>.sql in the Jnana folder.".into(),
+                            )),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_1p5()
+                    .child(div().text_xs().font_weight(gpui_kit::FontWeight::MEDIUM).child("Jnana folder"))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("pref-jnana-root")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .child(root_label),
+                            )
+                            .child(Button::new("pref-jnana-root-change").small().label("Change…").on_click(cx.listener(
+                                |_, _, window, cx| {
+                                    let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+                                        files: false,
+                                        directories: true,
+                                        multiple: false,
+                                        prompt: Some("Choose".into()),
+                                    });
+                                    cx.spawn_in(window, async move |this, cx| {
+                                        let Some(mut paths) = picked.await.ok().and_then(Result::ok).flatten() else {
+                                            return;
+                                        };
+                                        let Some(root) = paths.pop() else { return };
+                                        _ = this.update(cx, |_, cx| {
+                                            crate::scripts::set_jnana_root(root, cx);
+                                            cx.notify();
+                                        });
+                                    })
+                                    .detach();
+                                },
+                            ))),
+                    )
+                    .child(hint("Each connection keeps its scripts in a folder of its own here.".into())),
+            )
+            .into_any_element()
+    }
+
     fn render_shortcuts(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let border = cx.theme().border;
         v_flex()
@@ -318,6 +420,7 @@ impl Render for PreferencesView {
             Section::General => self.render_general(cx),
             Section::Editor => self.render_editor(),
             Section::Results => self.render_results(cx),
+            Section::Scripts => self.render_scripts(cx),
             Section::Shortcuts => self.render_shortcuts(window, cx),
             Section::About => self.render_about(cx),
         };
@@ -353,4 +456,13 @@ fn all_bindings(action: &dyn gpui_kit::Action, context: Option<&str>, window: &W
         .rev()
         .filter_map(|binding| binding.keystrokes().first().map(|k| Kbd::new(k.as_keystroke().clone())))
         .collect()
+}
+
+/// `/home/me/Documents/Jnana` → `~/Documents/Jnana`.
+fn tilde(path: &std::path::Path) -> String {
+    match dirs::home_dir().and_then(|home| path.strip_prefix(home).ok().map(std::path::Path::to_path_buf)) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
 }

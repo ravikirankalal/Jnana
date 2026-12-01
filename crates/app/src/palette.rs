@@ -1,5 +1,5 @@
-//! The ⌘K palette: tables of the active connection, shell commands, the pane
-//! commands, then the saved connections (picking one opens its tab, or
+//! The ⌘K palette: tables of the active connection, its scripts (by file
+//! name), shell commands, the pane commands, then the saved connections (picking one opens its tab, or
 //! switches to it). Typing puts matching pane commands first.
 //!
 //! The palette filters itself instead of letting `Command` do it, and hands
@@ -17,7 +17,7 @@ use gpui_kit::component::{
     kbd::Kbd,
 };
 use gpui_kit::{
-    Action, App, AppContext as _, InteractiveElement as _, ParentElement as _,
+    Action, App, AppContext as _, InteractiveElement as _, ParentElement as _, SharedString,
     Styled as _, WeakEntity, Window, actions, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::{ConnStatus, Connections, StatusIndicator};
@@ -26,7 +26,7 @@ use gpui_kit::component::input::Search;
 use jnana_ui::actions::{
     CloseTab, CopyResults, DockOutput, ExplainAnalyze, ExplainStatement, FindInResults, FormatSql, MaximizeOutput,
     NavigateBack, NavigateForward, NewConnection, NewTab, OpenPreferences, OpenScriptFile, OpenStatements,
-    RefreshSidebar, RenameTab, RunScript, RunStatement, RunTableQuery, SaveScript, SaveScriptAs, ShowDatabaseView,
+    RefreshSidebar, RenameTab, SaveAll, RunScript, RunStatement, RunTableQuery, SaveScript, SaveScriptAs, ShowDatabaseView,
     ShowHistory, ShowScriptsView, PrevConnectionTab, NextConnectionTab, PrevQueryTab, NextQueryTab, ToggleActivity, ToggleDetails, ToggleEditMode, ToggleOutput, ToggleRawResults,
     ToggleSidebar,
 };
@@ -69,20 +69,25 @@ enum Route {
 /// shortcut is shown (and that `Route::Dispatch` / `Route::Tab` send), with
 /// the key context its binding lives in; `None` for a command with no binding.
 struct PaletteCommand {
-    label: &'static str,
+    label: SharedString,
     icon: AppIcon,
     route: Route,
     action: Option<Box<dyn Action>>,
     context: Option<&'static str>,
 }
 
-fn command(label: &'static str, icon: AppIcon, route: Route, action: Option<Box<dyn Action>>) -> PaletteCommand {
-    PaletteCommand { label, icon, route, action, context: None }
+fn command(label: impl Into<SharedString>, icon: AppIcon, route: Route, action: Option<Box<dyn Action>>) -> PaletteCommand {
+    PaletteCommand { label: label.into(), icon, route, action, context: None }
 }
 
-/// The "Commands" group.
-fn commands() -> Vec<PaletteCommand> {
+/// The "Commands" group. `connection` names the connection in front, whose
+/// tabs Save all saves.
+fn commands(connection: Option<&str>) -> Vec<PaletteCommand> {
     use ShellCommand as C;
+    let save_all: SharedString = match connection {
+        Some(name) => format!("Save all in {name}").into(),
+        None => "Save all".into(),
+    };
     vec![
         command("Run statement", AppIcon::Run, Route::Shell(C::RunStatement), Some(Box::new(RunStatement))),
         command("Run file", AppIcon::RunScript, Route::Shell(C::RunScript), Some(Box::new(RunScript))),
@@ -105,6 +110,7 @@ fn commands() -> Vec<PaletteCommand> {
         command("Open script…", AppIcon::Query, Route::Dispatch, Some(Box::new(OpenScriptFile))),
         command("Save script", AppIcon::Query, Route::Dispatch, Some(Box::new(SaveScript))),
         command("Save script as…", AppIcon::Query, Route::Dispatch, Some(Box::new(SaveScriptAs))),
+        command(save_all, AppIcon::Query, Route::Shell(C::SaveAll), Some(Box::new(SaveAll))),
         command("Rename tab…", AppIcon::Query, Route::Shell(C::RenameTab), Some(Box::new(RenameTab))),
         command("Duplicate tab", AppIcon::Query, Route::Shell(C::DuplicateTab), None),
         command("Close query tab", AppIcon::Close, Route::Shell(C::CloseTab), Some(Box::new(CloseTab))),
@@ -191,6 +197,7 @@ fn filter_commands(labels: &[impl AsRef<str>], query: &str) -> Vec<usize> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Group {
     Tables,
+    Scripts,
     Panes,
     Commands,
     Connections,
@@ -201,6 +208,7 @@ struct Matches {
     query: String,
     tables: Vec<usize>,
     total_tables: usize,
+    scripts: Vec<usize>,
     panes: Vec<usize>,
     commands: Vec<usize>,
     connections: Vec<usize>,
@@ -211,9 +219,9 @@ impl Matches {
     /// browsing; matching pane commands first once something is typed.
     fn groups(&self) -> Vec<Group> {
         let order = if self.query.trim().is_empty() {
-            [Group::Tables, Group::Commands, Group::Panes, Group::Connections]
+            [Group::Tables, Group::Scripts, Group::Commands, Group::Panes, Group::Connections]
         } else {
-            [Group::Panes, Group::Tables, Group::Commands, Group::Connections]
+            [Group::Panes, Group::Tables, Group::Scripts, Group::Commands, Group::Connections]
         };
         order.into_iter().filter(|g| !self.rows(*g).is_empty()).collect()
     }
@@ -221,6 +229,7 @@ impl Matches {
     fn rows(&self, group: Group) -> &[usize] {
         match group {
             Group::Tables => &self.tables,
+            Group::Scripts => &self.scripts,
             Group::Panes => &self.panes,
             Group::Commands => &self.commands,
             Group::Connections => &self.connections,
@@ -276,11 +285,23 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
         Some(id) => jnana_explorer::favorites_first(id, objects, cx),
         None => (objects, 0),
     };
+    // The front connection's scripts, by file name.
+    let script_paths: Rc<Vec<std::path::PathBuf>> =
+        Rc::new(active.map(|id| crate::scripts::script_files(id, cx)).unwrap_or_default());
+    let script_keys: Rc<Vec<String>> = Rc::new(
+        script_paths
+            .iter()
+            .map(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default())
+            .collect(),
+    );
+    let active_name: Option<String> =
+        active.and_then(|id| Connections::global(cx).read(cx).profile(id).map(|p| p.display_name()));
     let tables: Rc<Vec<DbObject>> = Rc::new(objects);
     let keys: Rc<Vec<String>> = Rc::new(table_keys(&tables));
-    let command_labels: Rc<Vec<&'static str>> = Rc::new(commands().iter().map(|c| c.label).collect());
+    let command_list = move || commands(active_name.as_deref());
+    let command_labels: Rc<Vec<SharedString>> = Rc::new(command_list().iter().map(|c| c.label.clone()).collect());
     let dock = PaneLayout::global(cx).output_dock();
-    let pane_labels: Rc<Vec<&'static str>> = Rc::new(pane_commands(dock).iter().map(|c| c.label).collect());
+    let pane_labels: Rc<Vec<SharedString>> = Rc::new(pane_commands(dock).iter().map(|c| c.label.clone()).collect());
     let connection_keys: Rc<Vec<String>> = Rc::new(saved.iter().map(ConnectionEntry::key).collect());
     let matches: Rc<RefCell<Option<Rc<Matches>>>> = Rc::default();
     let width = rems(38.75).to_pixels(window.rem_size());
@@ -301,6 +322,7 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
                     let (shown, total_tables) = filter_tables(&keys, &query, TABLE_CAP);
                     let m = Rc::new(Matches {
                         commands: filter_commands(&command_labels, &query),
+                        scripts: filter_tables(&script_keys, &query, TABLE_CAP).0,
                         panes: filter_commands(&pane_labels, &query),
                         connections: filter_commands(&connection_keys, &query),
                         query,
@@ -316,7 +338,7 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
         let mut command = Command::new(&state)
             .bordered(false)
             .filterable(false)
-            .placeholder("Search tables, commands and connections")
+            .placeholder("Search tables, scripts, commands and connections")
             .max_h(rems(25.))
             .on_query(|_, window, _| window.refresh());
 
@@ -371,15 +393,36 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
             });
             command.group(CommandGroup::new().label("Connections").items(items))
         };
+        let scripts_group = |command: Command| {
+            let items = current.scripts.iter().map(|&ix| {
+                let path = &script_paths[ix];
+                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                let folder = path
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let row_name = name.clone();
+                CommandItem::new().label(name).child(move |_, cx| {
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .child(Icon::new(AppIcon::Scripts).text_color(cx.theme().muted_foreground))
+                        .child(div().flex_1().min_w_0().truncate().child(row_name.clone()))
+                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(folder.clone()))
+                })
+            });
+            command.group(CommandGroup::new().label("Scripts").items(items))
+        };
         let command_group = |command: Command, label: &'static str, all: Vec<PaletteCommand>, rows: &[usize]| {
             let items = all.into_iter().enumerate().filter(|(ix, _)| rows.contains(ix)).map(|(_, entry)| {
                 let PaletteCommand { label, icon, action, context, .. } = entry;
-                CommandItem::new().label(label).child(move |window, cx| {
+                CommandItem::new().label(label.clone()).child(move |window, cx| {
                     h_flex()
                         .w_full()
                         .gap_2()
                         .child(Icon::new(icon).text_color(cx.theme().muted_foreground))
-                        .child(div().flex_1().child(label))
+                        .child(div().flex_1().child(label.clone()))
                         .child(
                             div()
                                 .text_xs()
@@ -398,8 +441,9 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
         for group in current.groups() {
             command = match group {
                 Group::Tables => tables_group(command),
+                Group::Scripts => scripts_group(command),
                 Group::Panes => command_group(command, "Panes", pane_commands(dock), &current.panes),
-                Group::Commands => command_group(command, "Commands", commands(), &current.commands),
+                Group::Commands => command_group(command, "Commands", command_list(), &current.commands),
                 Group::Connections => connections_group(command),
             };
         }
@@ -410,6 +454,8 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
             let tables = tables.clone();
             let saved = saved.clone();
             let current = current.clone();
+            let script_paths = script_paths.clone();
+            let command_list = command_list.clone();
             Rc::new(move |path: IndexPath, _run: bool, window: &mut Window, cx: &mut App| {
                 let Some(group) = current.group_at(path.section) else { return };
                 let Some(&ix) = current.rows(group).get(path.row) else { return };
@@ -420,8 +466,14 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
                         // Enter and ⌘↵ alike: a table opens in its table tab.
                         open_table(&workspace, connection, &tables[ix], window, cx);
                     }
+                    Group::Scripts => {
+                        let Some(connection) = active else { return };
+                        let path = script_paths[ix].clone();
+                        window.close_dialog(cx);
+                        _ = workspace.update(cx, |ws, cx| ws.open_script(connection, &path, window, cx));
+                    }
                     Group::Panes | Group::Commands => {
-                        let all = if group == Group::Panes { pane_commands(dock) } else { commands() };
+                        let all = if group == Group::Panes { pane_commands(dock) } else { command_list() };
                         let Some(entry) = all.into_iter().nth(ix) else { return };
                         window.close_dialog(cx);
                         match (entry.route, entry.action) {
@@ -453,7 +505,7 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
                     .justify_center()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(format!("No tables, commands or connections match “{}”.", state.query(cx).trim()))
+                    .child(format!("No tables, scripts, commands or connections match “{}”.", state.query(cx).trim()))
             })
             .footer(|_, _, cx| {
                 h_flex()
@@ -523,9 +575,9 @@ mod tests {
 
     #[test]
     fn commands_filter_and_groups() {
-        let labels: Vec<&str> = commands().iter().map(|c| c.label).collect();
+        let labels: Vec<String> = commands(None).iter().map(|c| c.label.to_string()).collect();
         assert_eq!(filter_commands(&labels, "explain"), vec![3, 4]);
-        let panes: Vec<&str> = pane_commands(OutputDock::Bottom).iter().map(|c| c.label).collect();
+        let panes: Vec<String> = pane_commands(OutputDock::Bottom).iter().map(|c| c.label.to_string()).collect();
         assert_eq!(filter_commands(&panes, "toggle"), vec![0, 3, 4, 8]);
         assert_eq!(panes[2], "Dock output panel right");
         assert_eq!(pane_commands(OutputDock::Right)[2].label, "Dock output panel at the bottom");
@@ -533,6 +585,7 @@ mod tests {
             query: query.into(),
             total_tables: tables.len(),
             tables,
+            scripts: vec![],
             panes,
             commands,
             connections,
@@ -559,8 +612,10 @@ mod tests {
 
     #[test]
     fn palette_offers_new_and_saved_connections() {
-        let labels: Vec<&str> = commands().iter().map(|c| c.label).collect();
-        assert!(labels.contains(&"New connection…"));
+        let labels: Vec<String> = commands(None).iter().map(|c| c.label.to_string()).collect();
+        assert!(labels.iter().any(|l| l == "New connection…"));
+        let named: Vec<String> = commands(Some("nfs-prod")).iter().map(|c| c.label.to_string()).collect();
+        assert!(named.iter().any(|l| l == "Save all in nfs-prod"), "Save all names the connection it saves");
         let entry = |name: &str, engine| ConnectionEntry {
             id: Uuid::new_v4(),
             name: name.into(),

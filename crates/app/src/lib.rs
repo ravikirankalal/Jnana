@@ -8,6 +8,7 @@ mod history;
 mod nav;
 mod palette;
 mod preferences;
+pub mod scripts;
 pub mod workspace;
 
 pub use workspace::{ShellCommand, Workspace};
@@ -22,5 +23,6 @@ pub fn init(cx: &mut App) {
     jnana_connections::init(cx);
     jnana_explorer::init(cx);
     palette::init(cx);
+    scripts::init(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
 }

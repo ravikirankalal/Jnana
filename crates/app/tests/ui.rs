@@ -708,10 +708,6 @@ fn secondary_0_runs_the_table_query_from_anywhere_in_a_table_tab(cx: &mut TestAp
     assert!(tab.read_with(cx, |t, _| t.is_table_query_active()));
     ui.press(cx, "secondary-enter");
     assert_eq!(ui.run_requests(cx, &tab).last().map(String::as_str), Some(ORDERS_QUERY));
-    // So does Run in the path bar.
-    ui.click(cx, "run");
-    let requests = ui.run_requests(cx, &tab);
-    assert!(requests.len() == 5 || requests.last().map(String::as_str) == Some(ORDERS_QUERY), "{requests:?}");
 
     // In a regular tab ⌘0 does nothing.
     ui.press(cx, "secondary-t");
@@ -721,16 +717,18 @@ fn secondary_0_runs_the_table_query_from_anywhere_in_a_table_tab(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn run_explain_and_cancel_live_in_the_path_bar(cx: &mut TestAppContext) {
+fn run_file_and_explain_live_in_the_path_bar(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.open_table(cx, "public", "orders");
     ui.look(cx, |w, _| {
         let path = w.find("path-table").bounds();
-        let (run, explain, cancel) = (w.find("run").bounds(), w.find("explain").bounds(), w.find("cancel-run").bounds());
-        for (name, b) in [("run", run), ("explain", explain), ("cancel", cancel)] {
+        let (run, explain) = (w.find("run-file").bounds(), w.find("explain").bounds());
+        for (name, b) in [("run file", run), ("explain", explain)] {
             assert!((b.center().y - path.center().y).abs() < gpui_kit::px(4.), "{name} sits in the path bar row");
         }
-        assert!(cancel.left() < explain.left() && explain.left() < run.left(), "Cancel, Explain, then Run last");
+        assert!(explain.left() < run.left(), "Explain, then Run file last");
+        assert!(!shown(w, "cancel-run"), "no separate Cancel while nothing runs");
+        assert!(!shown(w, "run"), "statements run from the gutter, not a Run button");
         let details = w.find("toggle-details").bounds();
         assert!(details.bottom() <= path.top(), "the query tab bar keeps the inspector toggle");
     });
@@ -871,4 +869,183 @@ fn bracket_shortcuts_step_through_connection_tabs_and_wrap(cx: &mut TestAppConte
     ui.act(cx, |_, cx| {
         jnana_connections::Connections::global(cx).update(cx, |c, cx| c.delete_profile(second, cx));
     });
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2: sidebar rail, scripts in the workspace
+// ---------------------------------------------------------------------------
+
+/// A fresh folder for one test's script files.
+fn scratch_dir() -> std::path::PathBuf {
+    let dir = config_dir().join(format!("scripts-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[gpui_kit::test]
+fn the_rail_switches_views_and_the_active_one_hides_the_sidebar(cx: &mut TestAppContext) {
+    use jnana::workspace::SidebarView;
+    let ui = boot(cx);
+    let view = |cx: &mut TestAppContext| ui.workspace.read_with(cx, |ws, _| (ws.sidebar_view(), ws.is_sidebar_visible()));
+    assert_eq!(view(cx), (SidebarView::Database, true));
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("sidebar-title").label(), Some("Database"));
+        let rail = w.find("sidebar-rail").bounds();
+        assert_eq!(rail.size.width, gpui_kit::px(40.), "the rail is 40px wide");
+    });
+
+    ui.click(cx, "rail-scripts");
+    assert_eq!(view(cx), (SidebarView::Scripts, true));
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("sidebar-title").label(), Some("Scripts"));
+        assert!(shown(w, "scripts-add-folder"));
+    });
+    // The active view's icon again hides the sidebar; the rail stays.
+    ui.click(cx, "rail-scripts");
+    assert_eq!(view(cx), (SidebarView::Scripts, false));
+    ui.look(cx, |w, _| assert!(shown(w, "sidebar-rail")));
+    // ⌘⇧D shows the Database view, and the sidebar with it.
+    ui.press(cx, "secondary-shift-d");
+    assert_eq!(view(cx), (SidebarView::Database, true));
+    ui.press(cx, "secondary-shift-e");
+    assert_eq!(view(cx), (SidebarView::Scripts, true));
+}
+
+#[gpui_kit::test]
+fn scripts_view_without_a_connection_says_how_to_get_one(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.click(cx, ElementId::Name(format!("close-connection-{id}").into()));
+    ui.press(cx, "secondary-shift-e");
+    ui.look(cx, |w, _| assert!(has_visible_label(w, "Open a connection to see its scripts")));
+}
+
+#[gpui_kit::test]
+fn a_table_tab_without_a_script_gets_the_muted_note_in_scripts(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.press(cx, "secondary-shift-e");
+    ui.look(cx, |w, _| assert!(!shown(w, "scripts-no-file-note"), "a regular tab: nothing"));
+    ui.open_table(cx, "public", "orders");
+    ui.look(cx, |w, _| {
+        assert!(has_visible_label(w, "orders has no script yet. It’s created when you edit the query."));
+    });
+}
+
+#[gpui_kit::test]
+fn opening_a_script_twice_brings_its_tab_forward(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let dir = scratch_dir();
+    let path = dir.join("daily.sql");
+    std::fs::write(&path, "SELECT 1;").unwrap();
+    let id = profile().id;
+    let ws = ui.workspace.clone();
+    let open = {
+        let path = path.clone();
+        move |ui: &Ui, cx: &mut TestAppContext| {
+            let (ws, path) = (ws.clone(), path.clone());
+            ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_script(id, &path, window, cx)));
+        }
+    };
+    open(&ui, cx);
+    let tab = ui.front(cx);
+    assert_eq!(ui.title(cx, &tab), "daily.sql");
+    assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), "SELECT 1;");
+    ui.look(cx, |w, _| assert_eq!(w.find("path-file").label(), Some("daily.sql")));
+    ui.click(cx, "new-tab");
+    let count = ui.tabs(cx).len();
+    open(&ui, cx);
+    assert_eq!(ui.front(cx), tab, "the tab already showing it comes forward");
+    assert_eq!(ui.tabs(cx).len(), count, "no second tab");
+}
+
+#[gpui_kit::test]
+fn save_all_saves_only_the_front_connections_tabs(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let dir = scratch_dir();
+    let (mine, theirs) = (dir.join("mine.sql"), dir.join("theirs.sql"));
+    std::fs::write(&mine, "SELECT 1;").unwrap();
+    std::fs::write(&theirs, "SELECT 2;").unwrap();
+    let first = profile().id;
+    let mut other = jnana_db::ConnectionProfile::new(jnana_db::Engine::Postgres);
+    other.name = "other (save all)".into();
+    other.host = "127.0.0.1".into();
+    other.port = 1;
+    let second = other.id;
+    ui.act(cx, |_, cx| jnana_connections::Connections::global(cx).update(cx, |c, cx| c.save_profile(other, cx)));
+
+    let open = |ui: &Ui, cx: &mut TestAppContext, conn, path: &std::path::Path| {
+        let (ws, path) = (ui.workspace.clone(), path.to_path_buf());
+        ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_script(conn, &path, window, cx)));
+        ui.front(cx)
+    };
+    let theirs_tab = open(&ui, cx, second, &theirs);
+    ui.act(cx, |window, cx| theirs_tab.update(cx, |t, cx| t.insert_at_cursor("-- edited\n", window, cx)));
+    let mine_tab = open(&ui, cx, first, &mine);
+    ui.act(cx, |window, cx| mine_tab.update(cx, |t, cx| t.insert_at_cursor("-- edited\n", window, cx)));
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_connection()), Some(first));
+
+    ui.press(cx, "secondary-alt-s");
+    assert!(std::fs::read_to_string(&mine).unwrap().contains("-- edited"), "the front connection's tab is saved");
+    assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "SELECT 2;", "another connection's tab is left alone");
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("save-status").label(), Some(format!("Saved 1 file in {PROFILE_NAME}").as_str()));
+    });
+    // The message goes after a few seconds.
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    ui.look(cx, |w, _| assert!(!shown(w, "save-status")));
+
+    ui.act(cx, |_, cx| jnana_connections::Connections::global(cx).update(cx, |c, cx| c.delete_profile(second, cx)));
+}
+
+#[gpui_kit::test]
+fn closing_a_never_saved_tab_asks_only_in_ask_mode(cx: &mut TestAppContext) {
+    use jnana::scripts::{SaveNewMode, set_save_new_mode};
+    let ui = boot(cx);
+    // The default mode never asks.
+    ui.type_text(cx, "SELECT 1");
+    ui.click(cx, "new-tab");
+    let count = ui.tabs(cx).len();
+    ui.press(cx, "secondary-w");
+    assert_eq!(ui.tabs(cx).len(), count - 1);
+
+    ui.act(cx, |_, cx| set_save_new_mode(SaveNewMode::Ask, cx));
+    let tab = ui.front(cx);
+    let title = ui.title(cx, &tab);
+    // An empty tab closes without asking.
+    ui.click(cx, "new-tab");
+    ui.press(cx, "secondary-w");
+    assert_eq!(ui.front(cx), tab);
+
+    ui.press(cx, "secondary-w");
+    ui.look(cx, |w, _| {
+        for (id, label) in [("unsaved-dont-save", "Don’t save"), ("unsaved-cancel", "Cancel"), ("unsaved-save", "Save")] {
+            assert_eq!(w.find(id).label(), Some(label));
+        }
+    });
+    let _ = title;
+    ui.click(cx, "unsaved-cancel");
+    assert_eq!(ui.front(cx), tab, "Cancel keeps the tab");
+    ui.press(cx, "secondary-w");
+    ui.click(cx, "unsaved-dont-save");
+    assert!(!ui.tabs(cx).contains(&tab), "Don’t save closes it");
+}
+
+#[gpui_kit::test]
+fn palette_finds_scripts_and_the_new_commands(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let root = scratch_dir();
+    ui.act(cx, |_, cx| jnana::scripts::set_jnana_root(root.clone(), cx));
+    let folder = ui.workspace.read_with(cx, |_, cx| jnana::scripts::jnana_folder(profile().id, cx));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("chargebacks_daily.sql"), "SELECT 1;").unwrap();
+    ui.press(cx, "secondary-k");
+    ui.type_text(cx, "chargebacks");
+    ui.look(cx, |w, _| assert!(has_visible_label(w, "chargebacks_daily.sql")));
+    ui.press(cx, "enter");
+    assert_eq!(ui.title(cx, &ui.front(cx)), "chargebacks_daily.sql");
+
+    ui.press(cx, "secondary-k");
+    ui.type_text(cx, "save all");
+    ui.look(cx, |w, _| assert!(has_visible_label(w, &format!("Save all in {PROFILE_NAME}"))));
 }

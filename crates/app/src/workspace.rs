@@ -6,6 +6,8 @@
 //! behavior stays in the feature crates; this view only routes commands to
 //! them.
 
+mod files;
+
 use gpui_kit::base::TestSupportExt as _;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -36,13 +38,16 @@ use jnana_ui::actions::{
     CancelRun, CloseTab, CloseWindow, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput,
     NavigateBack, NavigateForward, NewConnection, NewTab, NextConnectionTab, NextQueryTab, OpenPalette, OpenPreferences,
     PrevConnectionTab, PrevQueryTab, QUERY_CONTEXT, RenameTab, RunScript, RunStatement, ShowHistory, ToggleActivity,
-    ToggleDetails, ToggleOutput, ToggleSidebar,
+    ToggleDetails, ToggleOutput, ToggleSidebar, OpenScriptFile, RefreshSidebar, SaveAll, SaveScript, SaveScriptAs,
+    ShowDatabaseView, ShowScriptsView, Quit,
 };
 use jnana_ui::{AppIcon, AppPrefs, PaneLayout, Shortcut};
 use uuid::Uuid;
 
 use jnana_explorer::{Explorer, ExplorerEvent, Inspector, InspectorEvent};
 use jnana_query::{OutputKind, QueryTab, QueryTabEvent, TableTarget};
+
+use crate::scripts::{self, ScriptsView, ScriptsViewEvent};
 
 use crate::conn_tabs::ConnTabs;
 use crate::nav::NavHistory;
@@ -89,6 +94,56 @@ pub enum ShellCommand {
     /// The query tab before (after) the front one, wrapping (⌘⇧[ / ⌘⇧]).
     PrevQueryTab,
     NextQueryTab,
+    /// Shows the sidebar's Database (⌘⇧D) or Scripts (⌘⇧E) view.
+    ShowDatabaseView,
+    ShowScriptsView,
+    /// Reloads the sidebar view in front (⌘R, F5).
+    RefreshSidebar,
+    /// Opens .sql files into tabs (⌘O).
+    OpenScriptFile,
+    /// Saves the front tab (⌘S), or under a new name (⌘⇧S).
+    SaveScript,
+    SaveScriptAs,
+    /// Writes every pending edit of the front connection's tabs (⌘⌥S).
+    SaveAll,
+}
+
+/// The view the sidebar shows: the schema tree or the connection's scripts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SidebarView {
+    #[default]
+    Database,
+    Scripts,
+}
+
+/// The outcome of a save shown in the status bar for a few seconds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SaveStatus {
+    pub saved: usize,
+    pub failed: usize,
+    /// The first tab whose save failed: the message links to it.
+    pub failed_tab: Option<EntityId>,
+    pub error: String,
+    /// The connection whose tabs Save all saved.
+    pub connection: Option<String>,
+}
+
+impl SaveStatus {
+    fn failed(failed: usize, connection: Option<String>, tab: Option<EntityId>, error: String) -> Self {
+        Self { saved: 0, failed, failed_tab: tab, error, connection }
+    }
+
+    /// "Saved 3 files in nfs-prod", or "Couldn’t save 1 file".
+    pub fn message(&self) -> String {
+        let files = |n: usize| format!("{n} file{}", if n == 1 { "" } else { "s" });
+        if self.failed > 0 {
+            return format!("Couldn’t save {}", files(self.failed));
+        }
+        match &self.connection {
+            Some(name) if !name.is_empty() => format!("Saved {} in {name}", files(self.saved)),
+            _ => format!("Saved {}", files(self.saved)),
+        }
+    }
 }
 
 /// Connection tabs never get wider than this; a short name keeps its own width.
@@ -115,6 +170,14 @@ const QUERY_TAB_FRONT_MAX_REMS: f32 = 20.;
 pub struct Workspace {
     focus_handle: FocusHandle,
     explorer: Entity<Explorer>,
+    /// The sidebar's Scripts view: the front connection's script folders.
+    scripts_view: Entity<ScriptsView>,
+    /// Which view the sidebar shows; each keeps its own filter, scroll and
+    /// expanded nodes.
+    sidebar_view: SidebarView,
+    /// The last save's outcome in the status bar, and the timer that clears it.
+    save_status: Option<SaveStatus>,
+    save_status_clear: Option<gpui_kit::Task<()>>,
     /// Scrolls the query-tab strip so the tab in front is never hidden
     /// under the toolbar when tabs overflow.
     query_tabs_scroll: gpui_kit::ScrollHandle,
@@ -147,8 +210,16 @@ impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let explorer = cx.new(|cx| Explorer::new(window, cx));
         let inspector = cx.new(|cx| Inspector::new(window, cx));
+        let scripts_view = cx.new(|cx| ScriptsView::new(window, cx));
         let connections = Connections::global(cx);
         let subscriptions = vec![
+            cx.subscribe_in(&scripts_view, window, |this, _, event: &ScriptsViewEvent, window, cx| match event {
+                ScriptsViewEvent::OpenFile(path) => {
+                    if let Some(connection) = this.conns.active_id() {
+                        this.open_script(connection, path, window, cx);
+                    }
+                }
+            }),
             cx.subscribe_in(&explorer, window, |this, _, event: &ExplorerEvent, window, cx| match event {
                 ExplorerEvent::OpenQuery { connection, sql, run } => {
                     this.open_sql_on(*connection, sql.clone(), *run, window, cx)
@@ -185,7 +256,7 @@ impl Workspace {
                         let removed = this.conns.retain(|id| known.contains(&id));
                         if !removed.is_empty() {
                             for tab in removed {
-                                this.drop_queries(&tab.queries);
+                                this.drop_queries(&tab.queries, cx);
                             }
                             this.sync_active(window, cx);
                         }
@@ -205,6 +276,10 @@ impl Workspace {
         let mut this = Self {
             focus_handle: cx.focus_handle(),
             explorer,
+            scripts_view,
+            sidebar_view: SidebarView::default(),
+            save_status: None,
+            save_status_clear: None,
             query_tabs_scroll: gpui_kit::ScrollHandle::new(),
             inspector,
             conns: ConnTabs::default(),
@@ -254,6 +329,21 @@ impl Workspace {
     /// The sidebar's schema tree.
     pub fn explorer(&self) -> &Entity<Explorer> {
         &self.explorer
+    }
+
+    /// The sidebar's Scripts view.
+    pub fn scripts_view(&self) -> &Entity<ScriptsView> {
+        &self.scripts_view
+    }
+
+    /// The view the sidebar shows.
+    pub fn sidebar_view(&self) -> SidebarView {
+        self.sidebar_view
+    }
+
+    /// Whether the sidebar is shown (⌘B).
+    pub fn is_sidebar_visible(&self) -> bool {
+        self.show_sidebar
     }
 
     /// The inspector at the right edge of the query tab area.
@@ -324,7 +414,7 @@ impl Workspace {
     /// Closes the connection's tab and query tabs and ends its session.
     fn close_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.conns.close(id) else { return };
-        self.drop_queries(&tab.queries);
+        self.drop_queries(&tab.queries, cx);
         Connections::global(cx).update(cx, |c, cx| c.disconnect(id, cx));
         self.sync_active(window, cx);
         cx.notify();
@@ -433,6 +523,62 @@ impl Workspace {
             self.inspector.update(cx, |inspector, cx| inspector.set_from_tab(None, cx));
         }
         self.explorer.update(cx, |explorer, cx| explorer.reveal_table(object, cx));
+        self.sync_scripts(cx);
+    }
+
+    /// Points the Scripts view at the connection in front and selects the
+    /// front tab's file; a table tab without one gets the muted note.
+    fn sync_scripts(&mut self, cx: &mut Context<Self>) {
+        let connection = self.conns.active_id();
+        let front = self.active_tab().cloned();
+        let file = front.as_ref().and_then(|tab| scripts::tab_file(tab, cx));
+        let note = match (&front, &file) {
+            (Some(tab), None) => tab.read(cx).table_target().map(|t| t.name().clone()),
+            _ => None,
+        };
+        self.scripts_view.update(cx, |view, cx| {
+            view.set_connection(connection, cx);
+            view.reveal(file.as_deref(), cx);
+            view.set_no_file_note(note, cx);
+        });
+    }
+
+    /// Shows `view` in the sidebar, showing the sidebar when it is hidden.
+    fn show_sidebar_view(&mut self, view: SidebarView, cx: &mut Context<Self>) {
+        self.sidebar_view = view;
+        if !self.show_sidebar {
+            self.set_sidebar_visible(true, cx);
+        }
+        cx.notify();
+    }
+
+    /// A rail button: shows its view, or hides the sidebar when that view
+    /// is already showing.
+    fn rail_click(&mut self, view: SidebarView, cx: &mut Context<Self>) {
+        if self.show_sidebar && self.sidebar_view == view {
+            self.set_sidebar_visible(false, cx);
+        } else {
+            self.show_sidebar_view(view, cx);
+        }
+    }
+
+    fn set_sidebar_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.show_sidebar = visible;
+        PaneLayout::update(cx, |layout| layout.set_sidebar_visible(visible));
+        cx.notify();
+    }
+
+    /// ⌘R, F5, the header's refresh: reloads the view in front.
+    fn refresh_sidebar(&mut self, cx: &mut Context<Self>) {
+        match self.sidebar_view {
+            SidebarView::Database => self.explorer.update(cx, |explorer, cx| explorer.refresh(cx)),
+            SidebarView::Scripts => {
+                if let Some(connection) = self.conns.active_id() {
+                    scripts::refresh(connection, cx);
+                }
+                self.scripts_view.update(cx, |view, cx| view.reload(cx));
+            }
+        }
     }
 
     /// Puts a new query tab in front on `connection`.
@@ -448,6 +594,10 @@ impl Workspace {
             }
             if matches!(event, QueryTabEvent::TitleChanged) {
                 this.sync_open_tables(cx);
+                // A first save names the tab after its new file.
+                if this.active_tab() == Some(&tab) {
+                    this.sync_scripts(cx);
+                }
             }
             // A run that finished out of sight marks its tab until it is seen.
             if matches!(event, QueryTabEvent::RunningChanged)
@@ -474,8 +624,9 @@ impl Workspace {
         self.explorer.update(cx, |explorer, cx| explorer.set_open_tables(names, cx));
     }
 
-    fn drop_queries(&mut self, queries: &[Entity<QueryTab>]) {
+    fn drop_queries(&mut self, queries: &[Entity<QueryTab>], cx: &mut Context<Self>) {
         for q in queries {
+            scripts::forget_tab(q.entity_id(), cx);
             self.last_table_tab.retain(|_, id| *id != q.entity_id());
             self.query_subscriptions.remove(&q.entity_id());
             self.nav.remove(q.entity_id());
@@ -485,7 +636,7 @@ impl Workspace {
 
     fn close_query_tab(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(removed) = self.conns.remove_query(tab) {
-            self.drop_queries(&[removed]);
+            self.drop_queries(&[removed], cx);
             self.sync_open_tables(cx);
             self.focus_front(window, cx);
             cx.notify();
@@ -537,7 +688,7 @@ impl Workspace {
             ShellCommand::NewTab => self.new_tab(window, cx),
             ShellCommand::CloseTab => {
                 if let Some(tab) = self.active_tab().cloned() {
-                    self.close_query_tab(&tab, window, cx);
+                    self.request_close_query_tab(&tab, window, cx);
                 }
             }
             ShellCommand::CloseConnection => {
@@ -547,12 +698,14 @@ impl Workspace {
             }
             ShellCommand::NewConnection => open_connection_dialog(None, window, cx),
             ShellCommand::Preferences => crate::preferences::open_preferences(window, cx),
-            ShellCommand::ToggleSidebar => {
-                self.show_sidebar = !self.show_sidebar;
-                let visible = self.show_sidebar;
-                PaneLayout::update(cx, |layout| layout.set_sidebar_visible(visible));
-                cx.notify();
-            }
+            ShellCommand::ToggleSidebar => self.set_sidebar_visible(!self.show_sidebar, cx),
+            ShellCommand::ShowDatabaseView => self.show_sidebar_view(SidebarView::Database, cx),
+            ShellCommand::ShowScriptsView => self.show_sidebar_view(SidebarView::Scripts, cx),
+            ShellCommand::RefreshSidebar => self.refresh_sidebar(cx),
+            ShellCommand::OpenScriptFile => self.open_script_dialog(window, cx),
+            ShellCommand::SaveScript => self.save_front(false, window, cx),
+            ShellCommand::SaveScriptAs => self.save_front(true, window, cx),
+            ShellCommand::SaveAll => self.save_all(window, cx),
             ShellCommand::ToggleDetails => self.toggle_inspector(cx),
             ShellCommand::ToggleOutput => self.update_front(cx, |tab, _, cx| tab.toggle_output(cx), window),
             ShellCommand::MaximizeOutput => self.update_front(cx, |tab, _, cx| tab.toggle_maximize_output(cx), window),
@@ -764,7 +917,7 @@ impl Workspace {
         if removed.is_empty() {
             return;
         }
-        self.drop_queries(&removed);
+        self.drop_queries(&removed, cx);
         self.sync_open_tables(cx);
         self.focus_front(window, cx);
         cx.notify();
@@ -1065,42 +1218,36 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Cancel, Explain and Run, at the path bar's right end (Run last).
+    /// Explain, then Run file at the path bar's right end; while the tab
+    /// runs, Run file becomes Cancel (Esc). A single statement runs from the
+    /// editor's gutter (⌘↵, ⌘1–⌘9).
     fn render_run_commands(&self, cx: &mut Context<Self>) -> AnyElement {
         let running = self.active_tab().is_some_and(|t| t.read(cx).is_running());
         let can_run = !running
             && self.active_tab().is_some()
             && Connections::global(cx).read(cx).active_connection().is_some();
-        h_flex()
-            .flex_none()
-            .gap_1()
-            .child(
-                Button::new("cancel-run")
-                    .ghost()
-                    .small()
-                    .icon(AppIcon::Stop)
-                    .label("Cancel")
-                    .disabled(!running)
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel_run(cx))),
-            )
-            .child(self.render_explain_button(can_run, cx))
-            .child(
-                Button::new("run")
-                    .primary()
-                    .small()
-                    .icon(AppIcon::Run)
-                    .label("Run")
-                    .child(
-                        // The keys as quiet text, not a key cap on the blue.
-                        div()
-                            .ml_1()
-                            .opacity(0.7)
-                            .child(Shortcut::new(Box::new(RunStatement), Some(jnana_ui::actions::QUERY_CONTEXT)).plain()),
-                    )
-                    .disabled(!can_run)
-                    .on_click(self.listener_for(ShellCommand::RunStatement, cx)),
-            )
-            .into_any_element()
+        let big = if running {
+            Button::new("cancel-run")
+                .primary()
+                .small()
+                .icon(AppIcon::Stop)
+                .label("Cancel")
+                .tooltip("Cancel the run")
+                .child(div().ml_1().opacity(0.7).child(Shortcut::new(Box::new(CancelRun), Some(QUERY_CONTEXT)).plain()))
+                .on_click(cx.listener(|this, _, _, cx| this.cancel_run(cx)))
+        } else {
+            Button::new("run-file")
+                .primary()
+                .small()
+                .icon(AppIcon::Run)
+                .label("Run file")
+                .tooltip("Run all statements in this file")
+                // The keys as quiet text, not a key cap on the blue.
+                .child(div().ml_1().opacity(0.7).child(Shortcut::new(Box::new(RunScript), Some(QUERY_CONTEXT)).plain()))
+                .disabled(!can_run)
+                .on_click(self.listener_for(ShellCommand::RunScript, cx))
+        };
+        h_flex().flex_none().gap_1().child(self.render_explain_button(can_run, cx)).child(big).into_any_element()
     }
 
     /// The window-level controls at the end of the query-tab row: the
@@ -1207,7 +1354,9 @@ impl Workspace {
                                 front,
                                 Button::new(("close-tab", tab.entity_id().as_u64()))
                                     .accessibility_label("Close tab")
-                                    .on_click(cx.listener(move |this, _, window, cx| this.close_query_tab(&close, window, cx))),
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.request_close_query_tab(&close, window, cx)
+                                    })),
                             )),
                     )
             })
@@ -1250,7 +1399,8 @@ impl Workspace {
         } else {
             px(0.)
         };
-        let room = window.viewport_size().width - sidebar - rem * QUERY_TAB_BAR_RESERVED_REMS;
+        // The view rail (40px) is always there.
+        let room = window.viewport_size().width - sidebar - rem * 2.5 - rem * QUERY_TAB_BAR_RESERVED_REMS;
         let chrome = rem * QUERY_TAB_CHROME_REMS;
         let front_extra = rem * QUERY_TAB_MENU_REMS;
         let front_max = rem * QUERY_TAB_FRONT_MAX_REMS;
@@ -1331,6 +1481,21 @@ impl Workspace {
             path = path
                 .child("/")
                 .child(div().id("path-table").test_support().min_w_0().truncate().text_color(theme.foreground).child(table));
+        } else if let Some(file) = scripts::tab_file(&tab, cx) {
+            // A script: its file name, the whole path on hover.
+            let name: SharedString = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into();
+            let full: SharedString = file.display().to_string().into();
+            path = path.child("/").child(
+                div()
+                    .id("path-file")
+                    .test_support()
+                    .aria_label(name.clone())
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.foreground)
+                    .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                    .child(name),
+            );
         }
         let (wrap, finding) = {
             let tab = tab.read(cx);
@@ -1580,6 +1745,151 @@ impl Workspace {
         .into_any_element()
     }
 
+    /// The view rail at the window's left edge: Database and Scripts.
+    /// Clicking the view in front again hides the sidebar.
+    fn render_rail(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let button = |id: &'static str, icon: AppIcon, label: &'static str, view: SidebarView, action: Box<dyn gpui_kit::Action>| {
+            let selected = self.show_sidebar && self.sidebar_view == view;
+            Button::new(id)
+                .ghost()
+                .icon(icon)
+                .accessibility_label(label)
+                .selected(selected)
+                .tooltip_with_action(label, action.as_ref(), None)
+                .on_click(cx.listener(move |this, _, _, cx| this.rail_click(view, cx)))
+        };
+        v_flex()
+            .id("sidebar-rail")
+            .flex_none()
+            // 40px: the rail's fixed width, as drawn.
+            .w(rems(2.5))
+            .h_full()
+            .items_center()
+            .gap_1()
+            .pt(rems(0.375))
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.border)
+            .child(button("rail-database", AppIcon::Database, "Database", SidebarView::Database, Box::new(ShowDatabaseView)))
+            .child(button("rail-scripts", AppIcon::Scripts, "Scripts", SidebarView::Scripts, Box::new(ShowScriptsView)))
+            .into_any_element()
+    }
+
+    /// The sidebar panel: the view's header (its name, the connection, Add
+    /// folder in Scripts, Refresh) over the view itself.
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let connection = self.conns.active_id();
+        let name: Option<SharedString> = connection
+            .and_then(|id| Connections::global(cx).read(cx).profile(id).map(|p| p.display_name().into()));
+        let scripts = self.sidebar_view == SidebarView::Scripts;
+        let refreshing = !scripts && self.explorer.read(cx).is_refreshing(cx);
+        let title = if scripts { "Scripts" } else { "Database" };
+        let header = h_flex()
+            .id("sidebar-header")
+            .flex_none()
+            .h(jnana_ui::BAR_HEIGHT)
+            .pl_3()
+            .pr_1()
+            .gap_2()
+            .justify_between()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .gap_1p5()
+                    .items_baseline()
+                    .child(
+                        div()
+                            .id("sidebar-title")
+                            .test_support()
+                            .aria_label(title)
+                            .text_sm()
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .child(title),
+                    )
+                    .children(name.map(|n| div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(n))),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_0p5()
+                    .when(scripts && connection.is_some(), |this| {
+                        this.child(
+                            Button::new("scripts-add-folder")
+                                .ghost()
+                                .xsmall()
+                                .icon(AppIcon::Add)
+                                .accessibility_label("Add folder")
+                                .tooltip("Add folder…")
+                                .on_click(cx.listener(|this, _, window, cx| this.add_folder_dialog(window, cx))),
+                        )
+                    })
+                    .when(connection.is_some(), |this| {
+                        this.child(
+                            Button::new("sidebar-refresh")
+                                .ghost()
+                                .xsmall()
+                                .icon(AppIcon::Refresh)
+                                .loading(refreshing)
+                                .accessibility_label(if refreshing { "Refreshing" } else { "Refresh" })
+                                .tooltip_with_action("Refresh", &RefreshSidebar, None)
+                                .on_click(self.listener_for(ShellCommand::RefreshSidebar, cx)),
+                        )
+                    }),
+            );
+        let body: AnyElement = if scripts {
+            self.scripts_view.clone().into_any_element()
+        } else {
+            self.explorer.clone().into_any_element()
+        };
+        v_flex()
+            .size_full()
+            .bg(theme.sidebar)
+            .text_color(theme.sidebar_foreground)
+            .child(header)
+            .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    /// The last save's outcome: "Saved 3 files in nfs-prod", or a failure
+    /// that brings forward the tab that failed.
+    fn render_save_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let status = self.save_status.as_ref()?;
+        let message = status.message();
+        if status.failed == 0 {
+            return Some(
+                div()
+                    .id("save-status")
+                    .test_support()
+                    .aria_label(SharedString::from(message.clone()))
+                    .px_2()
+                    .text_xs()
+                    .child(message)
+                    .into_any_element(),
+            );
+        }
+        let tab = status.failed_tab;
+        let tip: SharedString = status.error.clone().into();
+        Some(
+            Button::new("save-status")
+                .ghost()
+                .xsmall()
+                .accessibility_label(message.clone())
+                .icon(Icon::new(AppIcon::Error).text_color(cx.theme().danger))
+                .child(div().text_color(cx.theme().danger).child(message))
+                .tooltip(tip)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(tab) = tab {
+                        this.show_tab(tab, window, cx);
+                    }
+                }))
+                .into_any_element(),
+        )
+    }
+
     fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let foreground = cx.theme().foreground;
         let connections = Connections::global(cx).read(cx);
@@ -1660,6 +1970,21 @@ impl Workspace {
             None => bar = bar.left(segment("No connection".into()).text_color(muted)),
         }
         let limit = AppPrefs::global(cx).row_limit();
+        if let Some(status) = self.render_save_status(cx) {
+            bar = bar.right(status);
+        }
+        // A tab with statements lists them on ⌘E.
+        if self.active_tab().is_some_and(|t| !t.read(cx).sql(cx).trim().is_empty()) {
+            bar = bar.right(
+                h_flex()
+                    .px_2()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(muted)
+                    .child("Statements")
+                    .child(Shortcut::new(Box::new(jnana_ui::actions::OpenStatements), Some(QUERY_CONTEXT)).plain()),
+            );
+        }
         bar.right(segment(format!("Ln {}, Col {}", self.cursor.0, self.cursor.1).into()).text_color(muted))
             .right(segment(format!("Limit {} rows", fmt::count(limit as u64)).into()).text_color(muted))
         .into_any_element()
@@ -1999,6 +2324,8 @@ impl Render for Workspace {
         });
         let documents = self.render_documents(window, cx);
         let status_bar = self.render_status_bar(cx);
+        let rail = self.render_rail(cx);
+        let sidebar = self.render_sidebar(cx);
 
         v_flex()
             .id("workspace")
@@ -2061,7 +2388,40 @@ impl Render for Workspace {
                     cx.propagate();
                 }
             }))
-            .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            .on_action(cx.listener(|this, _: &ShowDatabaseView, window, cx| {
+                this.run_command(ShellCommand::ShowDatabaseView, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowScriptsView, window, cx| {
+                this.run_command(ShellCommand::ShowScriptsView, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RefreshSidebar, window, cx| {
+                this.run_command(ShellCommand::RefreshSidebar, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenScriptFile, window, cx| {
+                this.run_command(ShellCommand::OpenScriptFile, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SaveScript, window, cx| this.run_command(ShellCommand::SaveScript, window, cx)))
+            .on_action(cx.listener(|this, _: &SaveScriptAs, window, cx| {
+                this.run_command(ShellCommand::SaveScriptAs, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SaveAll, window, cx| this.run_command(ShellCommand::SaveAll, window, cx)))
+            // Quit and window close first write every pending edit; a
+            // never-saved tab in Ask mode asks, and Cancel stays.
+            .on_action(cx.listener(|this, _: &Quit, window, cx| {
+                this.flush_before_leaving(window, cx, Box::new(|_, go_on, _, cx| {
+                    if go_on {
+                        cx.quit();
+                    }
+                }));
+            }))
+            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
+                this.flush_before_leaving(window, cx, Box::new(|_, go_on, window, _| {
+                    if go_on {
+                        window.remove_window();
+                    }
+                }));
+            }))
+            .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, window, cx| this.on_drop_paths(paths, window, cx)))
             .child(TitleBar::new().child(title_bar))
             // A production database in front draws one line across the whole
             // window, the only place the tab bar spends strong colour.
@@ -2071,7 +2431,7 @@ impl Render for Workspace {
                 this.child(div().w_full().h(px(2.)).mt(px(-1.)).flex_none().bg(cx.theme().danger))
             })
             .child(
-                div().flex_1().min_h_0().child(
+                h_flex().flex_1().min_h_0().child(rail).child(div().flex_1().min_w_0().h_full().child(
                     h_resizable("workspace-split")
                         // Remember the width the user gives the sidebar.
                         .on_resize(|state, _, cx| {
@@ -2085,16 +2445,10 @@ impl Render for Workspace {
                                 .size(sidebar_width)
                                 .size_range(sidebar_min..sidebar_max)
                                 .fixed()
-                                .child(
-                                    v_flex()
-                                        .size_full()
-                                        .bg(theme.sidebar)
-                                        .text_color(theme.sidebar_foreground)
-                                        .child(self.explorer.clone()),
-                                ),
+                                .child(sidebar),
                         )
                         .child(resizable_panel().child(documents)),
-                ),
+                )),
             )
             .child(status_bar)
     }
