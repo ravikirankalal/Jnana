@@ -4095,6 +4095,7 @@ dependencies = [
  "jnana-db",
  "jnana-explorer",
  "jnana-query",
+ "jnana-scripts",
  "jnana-ui",
  "log",
  "uuid",
@@ -4172,6 +4173,22 @@ dependencies = [
  "serde_json",
  "sqlformat",
  "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "jnana-scripts"
+version = "0.1.0-alpha.6"
+dependencies = [
+ "anyhow",
+ "dirs 7.0.0",
+ "gpui-kit",
+ "jnana-connections",
+ "jnana-db",
+ "jnana-ui",
+ "log",
+ "serde",
+ "serde_json",
  "uuid",
 ]
 
