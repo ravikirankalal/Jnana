@@ -83,6 +83,11 @@ start() {
   local cfg=$WORK/cfg-$NAME-$THEME
   rm -rf "$cfg"; cp -r "$VIS/config/$CONFIG" "$cfg"
   sed -i "s/\"theme\": *\"[a-z]*\"/\"theme\": \"$THEME\"/" "$cfg/preferences.json"
+  # Scripts autosave as soon as an editor is typed into: keep them in a
+  # fresh Jnana folder of this run, never in ~/Documents/Jnana, so the tab
+  # title stays "Query 1.sql" run after run.
+  mkdir -p "$cfg/scripts"
+  printf '{ "save_new": "jnana_folder", "root": "%s" }\n' "$cfg/scripts" >"$cfg/scripts.json"
   DISPLAY=$DISP xdotool mousemove 0 0 2>/dev/null || true
   # UTC timestamps, a fixed locale, every statement in the log (wait_log),
   # and only the fonts in tests/visual/fonts.conf besides the embedded ones.

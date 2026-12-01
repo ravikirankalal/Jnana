@@ -92,7 +92,7 @@ wait_log '\] SELECT \* ->'        # the preview statement has run
 click 275 405                     # row 1
 shift_click 275 465               # ... to row 3
 click 926 345                     # Copy ⌄
-shot menu $MASK_DURATION $MASK_RECENT
+shot menu $MASK_DURATION
 ```
 
 | Step | Meaning |
