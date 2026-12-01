@@ -1,0 +1,216 @@
+//! Watching scripts on disk.
+//!
+//! [`watch`] follows one open file and reports changes made elsewhere. Jnana's
+//! own writes (and the contents it loaded) are remembered by fingerprint, with
+//! [`note_contents`], so they never count as an outside change.
+//! [`FolderWatcher`] follows the folders the Scripts tree shows.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
+
+use futures::StreamExt as _;
+use futures::channel::mpsc;
+use gpui_kit::{Context, Task};
+use notify::Watcher as _;
+
+use crate::{fsio, paths};
+
+/// How long a burst of file-system events is gathered before acting on it.
+const SETTLE: Duration = Duration::from_millis(120);
+
+/// The fingerprint of what Jnana last wrote to or read from each file.
+static KNOWN: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(Default::default);
+
+fn known_key(path: &Path) -> PathBuf {
+    paths::normalize(path)
+}
+
+/// Records that the file at `path` holds `bytes` because Jnana wrote or
+/// loaded them, so the watcher does not report it as an outside change.
+pub fn note_contents(path: &Path, bytes: &[u8]) {
+    if let Ok(mut known) = KNOWN.lock() {
+        known.insert(known_key(path), fsio::fingerprint(bytes));
+    }
+}
+
+/// Forgets what [`note_contents`] recorded for `path` (the tab closed).
+pub fn forget_contents(path: &Path) {
+    if let Ok(mut known) = KNOWN.lock() {
+        known.remove(&known_key(path));
+    }
+}
+
+/// Whether the file's `bytes` are what Jnana itself last wrote or loaded.
+pub fn is_own_contents(path: &Path, bytes: &[u8]) -> bool {
+    KNOWN.lock().is_ok_and(|known| known.get(&known_key(path)) == Some(&fsio::fingerprint(bytes)))
+}
+
+/// A change to a watched file that Jnana did not make.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiskChange {
+    /// The file now holds this text.
+    Changed(String),
+    /// The file was deleted, renamed or moved away.
+    Removed,
+}
+
+/// A live watch on one file; dropping it stops watching.
+pub struct FileWatch {
+    path: PathBuf,
+    _watcher: Option<notify::RecommendedWatcher>,
+    _task: Task<()>,
+}
+
+impl FileWatch {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// Watches the file at `path` and calls `on_change` on the entity for each
+/// change made outside Jnana: a different text than Jnana last wrote or
+/// loaded (see [`note_contents`]), or the file going away. Editors that save
+/// by replacing the file are followed, since the watch is on its folder.
+///
+/// ```ignore
+/// self.watch = Some(jnana_scripts::watch(path, cx, |tab, change, cx| tab.on_disk_change(change, cx)));
+/// ```
+pub fn watch<T: 'static>(
+    path: PathBuf,
+    cx: &mut Context<T>,
+    on_change: impl Fn(&mut T, DiskChange, &mut Context<T>) + 'static,
+) -> FileWatch {
+    let (tx, mut rx) = mpsc::unbounded::<()>();
+    let name = path.file_name().map(|n| n.to_os_string());
+    let watcher = path.parent().and_then(|dir| {
+        let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            if let Ok(event) = event
+                && event.paths.iter().any(|p| p.file_name() == name.as_deref())
+            {
+                let _ = tx.unbounded_send(());
+            }
+        })
+        .map_err(|e| log::warn!("scripts: can't watch {}: {e}", dir.display()))
+        .ok()?;
+        watcher
+            .watch(dir, notify::RecursiveMode::NonRecursive)
+            .map_err(|e| log::warn!("scripts: can't watch {}: {e}", dir.display()))
+            .ok()?;
+        Some(watcher)
+    });
+    let file = path.clone();
+    let task = cx.spawn(async move |this, cx| {
+        let mut last: Option<DiskChange> = None;
+        while rx.next().await.is_some() {
+            cx.background_executor().timer(SETTLE).await;
+            while rx.try_recv().is_ok() {}
+            let read_path = file.clone();
+            let read = cx.background_executor().spawn(async move { std::fs::read(&read_path) }).await;
+            let change = match read {
+                Ok(bytes) if is_own_contents(&file, &bytes) => {
+                    last = None;
+                    continue;
+                }
+                Ok(bytes) => DiskChange::Changed(String::from_utf8_lossy(&bytes).into_owned()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => DiskChange::Removed,
+                Err(e) => {
+                    log::warn!("scripts: can't read {}: {e}", file.display());
+                    continue;
+                }
+            };
+            if last.as_ref() == Some(&change) {
+                continue;
+            }
+            last = Some(change.clone());
+            if this.update(cx, |this, cx| on_change(this, change, cx)).is_err() {
+                break;
+            }
+        }
+    });
+    FileWatch { path, _watcher: watcher, _task: task }
+}
+
+/// Follows a set of folders (not their subfolders) and reports which of them
+/// changed, a burst at a time.
+pub(crate) struct FolderWatcher {
+    watcher: Option<notify::RecommendedWatcher>,
+    watched: HashSet<PathBuf>,
+    _task: Task<()>,
+}
+
+impl FolderWatcher {
+    pub fn new<T: 'static>(
+        cx: &mut Context<T>,
+        on_change: impl Fn(&mut T, HashSet<PathBuf>, &mut Context<T>) + 'static,
+    ) -> Self {
+        let (tx, mut rx) = mpsc::unbounded::<PathBuf>();
+        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            let Ok(event) = event else { return };
+            if matches!(event.kind, notify::EventKind::Access(_)) {
+                return;
+            }
+            for path in event.paths {
+                // The folder holding the entry changed; so did the entry when
+                // it is a watched folder itself (removed or renamed).
+                if let Some(parent) = path.parent() {
+                    let _ = tx.unbounded_send(parent.to_path_buf());
+                }
+                let _ = tx.unbounded_send(path);
+            }
+        })
+        .map_err(|e| log::warn!("scripts: no folder watcher: {e}"))
+        .ok();
+        let task = cx.spawn(async move |this, cx| {
+            while let Some(first) = rx.next().await {
+                cx.background_executor().timer(SETTLE * 2).await;
+                let mut changed = HashSet::from([first]);
+                while let Ok(path) = rx.try_recv() {
+                    changed.insert(path);
+                }
+                if this.update(cx, |this, cx| on_change(this, changed, cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { watcher, watched: HashSet::new(), _task: task }
+    }
+
+    /// Watches exactly `folders` (those that exist), adding and dropping
+    /// watches as needed.
+    pub fn set_folders(&mut self, folders: &HashSet<PathBuf>) {
+        let Some(watcher) = self.watcher.as_mut() else { return };
+        self.watched.retain(|dir| {
+            let keep = folders.contains(dir);
+            if !keep {
+                let _ = watcher.unwatch(dir);
+            }
+            keep
+        });
+        for dir in folders {
+            if !self.watched.contains(dir)
+                && dir.is_dir()
+                && watcher.watch(dir, notify::RecursiveMode::NonRecursive).is_ok()
+            {
+                self.watched.insert(dir.clone());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn own_contents_are_recognised_by_fingerprint() {
+        let path = Path::new("/tmp/jnana-scripts-known/a.sql");
+        note_contents(path, b"SELECT 1;");
+        assert!(is_own_contents(path, b"SELECT 1;"));
+        assert!(is_own_contents(Path::new("/tmp/jnana-scripts-known/./a.sql"), b"SELECT 1;"));
+        assert!(!is_own_contents(path, b"SELECT 2;"));
+        forget_contents(path);
+        assert!(!is_own_contents(path, b"SELECT 1;"));
+    }
+}

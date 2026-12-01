@@ -17,3 +17,11 @@ serde.workspace = true
 serde_json.workspace = true
 dirs.workspace = true
 log.workspace = true
+futures.workspace = true
+# File watching: the same crate and features GPUI Kit already builds.
+notify = "8.2"
+# Move to Trash (Finder's Trash, the freedesktop trash, the Recycle Bin).
+trash = "5.2"
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

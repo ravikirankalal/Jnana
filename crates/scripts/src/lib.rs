@@ -1,1 +1,287 @@
 //! Scripts: per-connection folders of `.sql` files (see docs/PHASE2.md).
+//!
+//! - [`Scripts`] is the app-wide model: each connection's folders (its Jnana
+//!   folder, `<root>/<connection name>`, then the folders the user added), the
+//!   save-new mode and the Jnana folder root, persisted in `scripts.json` in
+//!   Jnana's settings directory.
+//! - [`parse_header`] / [`write_header`] read and write the first line that
+//!   ties a table tab's script to its table.
+//! - [`Autosaver`] writes a tab's file as the user types; [`watch`] reports
+//!   changes made to it elsewhere.
+
+mod autosave;
+mod fsio;
+mod header;
+pub mod paths;
+mod scan;
+mod settings;
+mod watch;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription};
+use jnana_connections::{Connections, ConnectionsEvent};
+use uuid::Uuid;
+
+pub use autosave::{AutosaveEvent, Autosaver, SaveState, read_script, write_script};
+pub use header::{ScriptHeader, parse_header, write_header};
+pub use settings::SaveNewMode;
+pub use watch::{DiskChange, FileWatch, forget_contents, note_contents, watch};
+
+struct GlobalScripts(Entity<Scripts>);
+impl Global for GlobalScripts {}
+
+/// Creates the [`Scripts`] global. Call
+/// once at startup, after `jnana_connections::init`.
+pub fn init(cx: &mut App) {
+    if cx.has_global::<GlobalScripts>() {
+        return;
+    }
+    let dir = jnana_db::Store::default_dir().ok();
+    let scripts = cx.new(|cx| Scripts::new(dir, cx));
+    cx.set_global(GlobalScripts(scripts));
+}
+
+/// What changed in [`Scripts`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptsEvent {
+    /// The connection's folder list changed: a folder was added or removed,
+    /// or its Jnana folder moved (new root, renamed connection). `None`:
+    /// every connection's.
+    FoldersChanged(Option<Uuid>),
+    /// Read the connection's folders from disk again.
+    Refresh(Uuid),
+    /// Jnana wrote this file (autosave or a first save).
+    FileWritten(PathBuf),
+    /// The save-new mode changed.
+    SaveNewModeChanged,
+}
+
+/// One folder in a connection's Scripts view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptFolder {
+    path: PathBuf,
+    jnana: bool,
+}
+
+impl ScriptFolder {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Whether this is the connection's Jnana folder (always listed first,
+    /// never removed).
+    pub fn is_jnana(&self) -> bool {
+        self.jnana
+    }
+}
+
+/// The app-wide scripts model; see the crate docs.
+pub struct Scripts {
+    settings: settings::Settings,
+    /// Where `scripts.json` lives; `None` keeps settings in memory only.
+    dir: Option<PathBuf>,
+    /// Connection names, for the Jnana folders.
+    names: HashMap<Uuid, String>,
+    save_error: Option<String>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<ScriptsEvent> for Scripts {}
+
+impl Scripts {
+    /// The model with its settings in `dir` (`None`: in memory only).
+    pub fn new(dir: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+        let (settings, save_error) = match dir.as_deref().map(settings::Settings::load) {
+            Some(Ok(s)) => (s, None),
+            Some(Err(e)) => {
+                log::warn!("scripts: {e:#}");
+                (settings::Settings::default(), Some(format!("{e:#}")))
+            }
+            None => (settings::Settings::default(), None),
+        };
+        let connections = Connections::global(cx);
+        let subscriptions = vec![cx.subscribe(&connections, |this, connections, event, cx| {
+            if matches!(event, ConnectionsEvent::ProfilesChanged) {
+                let names = Self::read_names(&connections, cx);
+                let changed: Vec<Uuid> = names
+                    .iter()
+                    .filter(|(id, name)| this.names.get(*id) != Some(*name))
+                    .map(|(id, _)| *id)
+                    .collect();
+                this.names = names;
+                for id in changed {
+                    cx.emit(ScriptsEvent::FoldersChanged(Some(id)));
+                }
+            }
+        })];
+        let names = Self::read_names(&connections, cx);
+        Self { settings, dir, names, save_error, _subscriptions: subscriptions }
+    }
+
+    fn read_names(connections: &Entity<Connections>, cx: &App) -> HashMap<Uuid, String> {
+        connections.read(cx).profiles().iter().map(|p| (p.id, p.display_name())).collect()
+    }
+
+    pub fn global(cx: &App) -> Entity<Scripts> {
+        cx.global::<GlobalScripts>().0.clone()
+    }
+
+    pub fn try_global(cx: &App) -> Option<Entity<Scripts>> {
+        cx.try_global::<GlobalScripts>().map(|g| g.0.clone())
+    }
+
+    /// Why the settings could not be read or saved, if they could not.
+    pub fn settings_error(&self) -> Option<&str> {
+        self.save_error.as_deref()
+    }
+
+    fn save(&mut self) {
+        let Some(dir) = &self.dir else { return };
+        self.save_error = self.settings.save(dir).err().map(|e| {
+            log::warn!("scripts: {e:#}");
+            format!("Couldn’t save script settings: {e:#}")
+        });
+    }
+
+    // ---------------------------------------------------------------------
+    // Folders
+    // ---------------------------------------------------------------------
+
+    /// The connection's folders: its Jnana folder first, then the folders the
+    /// user added, in the order added.
+    pub fn folders(&self, conn: Uuid) -> Vec<ScriptFolder> {
+        let mut out = vec![ScriptFolder { path: self.jnana_folder_of(conn), jnana: true }];
+        out.extend(self.settings.folders(conn).iter().map(|p| ScriptFolder { path: p.clone(), jnana: false }));
+        out
+    }
+
+    /// Lists `path` for this connection only. Listing it twice, or listing
+    /// the Jnana folder, does nothing.
+    pub fn add_folder(&mut self, conn: Uuid, path: PathBuf, cx: &mut Context<Self>) {
+        let jnana = self.jnana_folder_of(conn);
+        if self.settings.add_folder(conn, path, &jnana) {
+            self.save();
+            cx.emit(ScriptsEvent::FoldersChanged(Some(conn)));
+        }
+    }
+
+    /// Unlists `path` for this connection. Nothing on disk is touched.
+    pub fn remove_folder(&mut self, conn: Uuid, path: &Path, cx: &mut Context<Self>) {
+        if self.settings.remove_folder(conn, path) {
+            self.save();
+            cx.emit(ScriptsEvent::FoldersChanged(Some(conn)));
+        }
+    }
+
+    /// Asks every Scripts view showing the connection to read its folders
+    /// from disk again.
+    pub fn refresh(&mut self, conn: Uuid, cx: &mut Context<Self>) {
+        cx.emit(ScriptsEvent::Refresh(conn));
+    }
+
+    /// The connection's name, as its Jnana folder is named.
+    pub fn connection_name(&self, conn: Uuid) -> String {
+        self.names.get(&conn).cloned().unwrap_or_else(|| conn.to_string())
+    }
+
+    fn jnana_folder_of(&self, conn: Uuid) -> PathBuf {
+        paths::jnana_folder_in(&self.settings.root(), &self.connection_name(conn))
+    }
+
+    /// `<root>/<connection name>/`.
+    pub fn jnana_folder(&self, conn: Uuid, cx: &App) -> PathBuf {
+        // The live name, in case the rename has not reached us yet.
+        let name = Connections::global(cx)
+            .read(cx)
+            .profile(conn)
+            .map(|p| p.display_name())
+            .unwrap_or_else(|| self.connection_name(conn));
+        paths::jnana_folder_in(&self.settings.root(), &name)
+    }
+
+    /// `<jnana folder>/<db>/<schema>/<table>.sql`.
+    pub fn table_script_path(&self, conn: Uuid, db: &str, schema: &str, table: &str, cx: &App) -> PathBuf {
+        paths::table_script_path_in(&self.jnana_folder(conn, cx), db, schema, table)
+    }
+
+    /// The header of a table tab's script on this connection.
+    pub fn table_header(&self, conn: Uuid, db: &str, schema: &str, table: &str, cx: &App) -> ScriptHeader {
+        let name = Connections::global(cx)
+            .read(cx)
+            .profile(conn)
+            .map(|p| p.display_name())
+            .unwrap_or_else(|| self.connection_name(conn));
+        let table = if schema.is_empty() { table.to_string() } else { format!("{schema}.{table}") };
+        ScriptHeader::new(name, db, table)
+    }
+
+    /// A new script in the connection's Jnana folder named after the tab:
+    /// `Query 3.sql`, or `Query 3 (2).sql` when that name is taken.
+    pub fn new_script_path(&self, conn: Uuid, title: &str, cx: &App) -> PathBuf {
+        paths::unique_script_path(&self.jnana_folder(conn, cx), title, |p| p.exists())
+    }
+
+    // ---------------------------------------------------------------------
+    // Settings
+    // ---------------------------------------------------------------------
+
+    pub fn save_new_mode(&self) -> SaveNewMode {
+        self.settings.save_new
+    }
+
+    pub fn set_save_new_mode(&mut self, mode: SaveNewMode, cx: &mut Context<Self>) {
+        if self.settings.save_new != mode {
+            self.settings.save_new = mode;
+            self.save();
+            cx.emit(ScriptsEvent::SaveNewModeChanged);
+            cx.notify();
+        }
+    }
+
+    /// The Jnana folder root (`~/Documents/Jnana` unless the user chose one).
+    pub fn root(&self) -> PathBuf {
+        self.settings.root()
+    }
+
+    /// The root when the user has not chosen one.
+    pub fn default_root() -> PathBuf {
+        paths::default_root()
+    }
+
+    /// Sets the Jnana folder root; `None` goes back to the default. Existing
+    /// files stay where they are.
+    pub fn set_root(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) {
+        let root = root.map(|r| paths::normalize(&r)).filter(|r| *r != paths::default_root());
+        if self.settings.root != root {
+            self.settings.root = root;
+            self.save();
+            cx.emit(ScriptsEvent::FoldersChanged(None));
+            cx.notify();
+        }
+    }
+}
+
+/// Tells the Scripts views that Jnana wrote `path`, so a new file shows up
+/// in its folder at once.
+pub(crate) fn note_written(path: &Path, cx: &mut App) {
+    if let Some(scripts) = Scripts::try_global(cx) {
+        let path = path.to_path_buf();
+        scripts.update(cx, |_, cx| cx.emit(ScriptsEvent::FileWritten(path)));
+    }
+}
+
+/// Whether the script at `path` is a table tab's script, and for which table
+/// (reads its first line).
+pub fn read_table_header(path: &Path) -> Option<ScriptHeader> {
+    match scan::script_kind(path) {
+        scan::EntryKind::TableScript(header) => Some(header),
+        _ => None,
+    }
+}
+
+/// `path` for display, with the home folder written as `~`.
+pub fn display_path(path: &Path) -> String {
+    paths::display_path(path)
+}
