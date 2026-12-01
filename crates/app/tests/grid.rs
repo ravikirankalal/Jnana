@@ -7,7 +7,7 @@
 mod common;
 
 use common::*;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{ElementId, TestAppContext};
 
 fn header(c: usize) -> ElementId {
@@ -116,4 +116,26 @@ fn find_in_results_counts_and_closes_with_escape(cx: &mut TestAppContext) {
     ui.press(cx, "escape");
     cx.run_until_parked();
     ui.look(cx, |w, _| assert!(!shown(w, "find-results-input")));
+}
+
+#[gpui_kit::test]
+fn the_cell_menu_filters_by_the_clicked_value(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.front(cx);
+    ui.replay_customers(cx, &tab);
+    // Right-click Grace's name (table column 0 holds the row numbers).
+    ui.act(cx, |w, cx| w.within("results-grid").right_click(ElementId::Name("table-cell-1:2".into()), cx));
+    ui.look(cx, |w, _| {
+        let items: Vec<String> =
+            w.find_all_by_role(gpui_kit::Role::MenuItem).iter().filter_map(|e| e.label().map(str::to_string)).collect();
+        assert_eq!(items.first().map(String::as_str), Some("Filter by this value"), "{items:?}");
+        assert_eq!(items.get(1).map(String::as_str), Some("Exclude this value"), "{items:?}");
+        assert_eq!(items.get(2).map(String::as_str), Some("Copy value"), "{items:?}");
+    });
+    ui.click_label(cx, "Filter by this value");
+    cx.run_until_parked();
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "filter-chip-0"), "the value is a filter pill");
+        assert_eq!(w.find("fetched-note").label(), Some("on 3 fetched rows"));
+    });
 }

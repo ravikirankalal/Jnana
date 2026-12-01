@@ -13,7 +13,7 @@ gpui_kit::assets::icon_assets!(
     Lucide,
     [Table, View, KeyRound, FilePlay, ListTree, RotateCcwClock, Download, ListFilter, Pin, CircleStop, RefreshCw, Maximize2, Minimize2, FileCode,
      Columns2, Activity, ListIndentIncrease, TextWrap, TextSearch, ArrowDownWideNarrow, Braces, CornerDownLeft,
-     Database, FileText, RotateCw, LoaderCircle]
+     Database, FileText, RotateCw, LoaderCircle, Pencil, Pill, Code]
 );
 
 /// Drawn for Jnana on Lucide's 24-unit grid (2-unit round stroke, no fill,
@@ -21,6 +21,8 @@ gpui_kit::assets::icon_assets!(
 const OWN: &[(&str, &[u8])] = &[
     ("icons/jnana-mark.svg", include_bytes!("../assets/icons/jnana-mark.svg")),
     ("icons/jnana-materialized-view.svg", include_bytes!("../assets/icons/jnana-materialized-view.svg")),
+    // A filled stop square, as the Run file button draws it while a file runs.
+    ("icons/jnana-stop.svg", include_bytes!("../assets/icons/jnana-stop.svg")),
 ];
 
 impl AssetSource for JnanaAssets {

@@ -105,10 +105,12 @@ pub enum AppIcon {
     Refresh,
     /// The arc that spins while a view refreshes.
     Refreshing,
+    /// A filled square: cancel the file run (the Run file button while it runs).
+    StopFile,
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 49] = [
+    pub const ALL: [AppIcon; 50] = [
         Self::Brand,
         Self::Schema,
         Self::SchemaOpen,
@@ -158,6 +160,7 @@ impl AppIcon {
         Self::Scripts,
         Self::Refresh,
         Self::Refreshing,
+        Self::StopFile,
     ];
 
     /// The icon of a table, view or materialized view.
@@ -223,6 +226,7 @@ impl IconNamed for AppIcon {
             Self::Scripts => Lucide::FileText,
             Self::Refresh => Lucide::RotateCw,
             Self::Refreshing => Lucide::LoaderCircle,
+            Self::StopFile => return "icons/jnana-stop.svg".into(),
         };
         lucide.path()
     }

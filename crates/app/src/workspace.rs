@@ -1256,10 +1256,12 @@ impl Workspace {
             && self.active_tab().is_some()
             && Connections::global(cx).read(cx).active_connection().is_some();
         let big = if running_file {
+            // Secondary while it runs: the blue belongs to starting a run.
             Button::new("cancel-run")
-                .primary()
+                .outline()
                 .small()
-                .icon(AppIcon::Stop)
+                .bg(cx.theme().muted)
+                .icon(AppIcon::StopFile)
                 .label("Cancel")
                 .tooltip("Cancel the file run")
                 .child(div().ml_1().opacity(0.7).child(Shortcut::new(Box::new(CancelRun), Some(QUERY_CONTEXT)).plain()))
@@ -1339,9 +1341,13 @@ impl Workspace {
                 let group: SharedString = format!("query-tab-{}", tab.entity_id()).into();
                 let running = tab.read(cx).is_running();
                 let has_file = tab.read(cx).file_path().is_some();
-                // A save pending or failed, or (Ask mode) text never saved:
-                // the dot until a file holds the text.
-                let unsaved = tab.read(cx).is_unsaved(cx) || tab.read(cx).needs_location(cx);
+                // A table tab on a view (or materialized view) carries its mark.
+                let table_kind = table.as_ref().and_then(|t| {
+                    let schema = Connections::global(cx).read(cx).schema(conn.id)?;
+                    schema.find(t.schema(), t.name()).map(|o| o.kind)
+                });
+                // A save pending or failed, or (Ask mode) text never saved.
+                let unsaved = tab.read(cx).is_unsaved(cx);
                 let close = tab.clone();
                 let front = ix == conn.front;
                 let unseen = self.unseen.contains(&tab.entity_id());
@@ -1363,7 +1369,9 @@ impl Workspace {
                         if running {
                             this.child(gpui_kit::component::spinner::Spinner::new().xsmall())
                         } else {
-                            let icon = if table.is_some() {
+                            let icon = if let Some(kind) = table_kind {
+                                AppIcon::for_object(kind)
+                            } else if table.is_some() {
                                 AppIcon::Table
                             } else if has_file {
                                 AppIcon::Scripts
