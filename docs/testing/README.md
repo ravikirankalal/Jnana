@@ -130,6 +130,12 @@ the click point.
 - **Fonts**: the app embeds Inter and JetBrains Mono; `fonts.conf` hides every
   system font except DejaVu, so a system Inter of another version cannot take
   over and fallback glyphs come from the same font everywhere.
+- **Known stale hover (docked-right)**: after "Dock panel › Right" the grid
+  moves under the click point, and in about one run in three GPUI keeps grid
+  row 9's hover background even after the pointer is parked and nudged away.
+  That row is masked (`MASK_ROW9_RIGHT`) instead of excluded from CI; the rest
+  of the shot is still compared. Remove the mask once the app recomputes hover
+  after a layout change.
 - **Tolerance**: `compare -metric AE -fuzz 3%` (a pixel counts as different
   only if a channel differs by more than 3%) and at most 200 differing pixels
   per shot (`REGRESS_FUZZ`, `REGRESS_PIXELS`). Two runs on the same machine
