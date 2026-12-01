@@ -26,6 +26,7 @@ use jnana_ui::AppIcon;
 
 use super::{Message, OutputBody, QueryTab, RunKind, Tone};
 use crate::txn::{self, RunWrites, TxEvent, Transactions};
+use jnana_db::SessionNotice;
 
 /// The notice after a lost session was replaced.
 pub(super) fn reconnected_text(name: &str) -> String {
@@ -57,6 +58,38 @@ impl QueryTab {
     /// and the last statement did not run.
     pub fn note_reconnected(&mut self, name: &str, cx: &mut Context<Self>) {
         self.notice = Some(reconnected_text(name).into());
+        cx.notify();
+    }
+
+    /// Shows what the session said happened to it: reconnected (the notice
+    /// above the editor), a reconnect that failed (a message with Reconnect),
+    /// or a transaction rolled back by itself.
+    pub fn apply_session_notice(&mut self, notice: &SessionNotice, cx: &mut Context<Self>) {
+        let Some(id) = self.connection(cx) else { return };
+        match notice {
+            SessionNotice::Reconnected { transaction_lost, .. } => {
+                self.awaiting_reconnect = false;
+                let name = Connections::global(cx).read(cx).profile(id).map(|p| p.display_name()).unwrap_or_default();
+                Transactions::ensure(cx).update(cx, |t, cx| t.forget(id, cx));
+                self.note_reconnected(&name, cx);
+                if *transaction_lost {
+                    self.messages.push(Message::new(
+                        Tone::Info,
+                        "The open transaction was rolled back by the server.",
+                        None,
+                    ));
+                }
+            }
+            SessionNotice::ReconnectFailed { message } => {
+                self.awaiting_reconnect = false;
+                let mut m = Message::new(Tone::Error, "Couldn’t reconnect", Some(message.clone()));
+                m.session_lost = true;
+                self.messages.push(m);
+            }
+            SessionNotice::AutoRolledBack { .. } => {
+                Transactions::ensure(cx).update(cx, |t, cx| t.rolled_back_by_server(id, cx));
+            }
+        }
         cx.notify();
     }
 
@@ -135,7 +168,22 @@ impl QueryTab {
     pub(super) fn after_run(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.connection(cx) else { return };
         let connections = Connections::global(cx);
+        // The session reconnected itself during the run (or tried to): one
+        // notice, nothing re-run.
+        let notices = connections.read(cx).connection(id).map(|c| c.take_notices()).unwrap_or_default();
+        let handled = notices.iter().any(|n| {
+            matches!(n, SessionNotice::Reconnected { .. } | SessionNotice::ReconnectFailed { .. })
+        });
+        for notice in &notices {
+            self.apply_session_notice(notice, cx);
+        }
         let lost = self.messages.iter().any(|m| m.session_lost);
+        if lost && handled {
+            for m in &mut self.messages {
+                m.session_lost = false;
+            }
+            return;
+        }
         if lost {
             // Never retried: the notice offers Run again.
             for m in &mut self.messages {
@@ -303,7 +351,7 @@ impl QueryTab {
                         .id("commit-countdown")
                         .flex_none()
                         .text_color(theme.muted_foreground)
-                        .child(SharedString::from(txn::countdown_label(remaining))),
+                        .children(remaining.map(|left| SharedString::from(txn::countdown_label(left)))),
                 )
                 .into_any_element(),
         )

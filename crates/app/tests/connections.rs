@@ -70,7 +70,7 @@ fn record_writes(cx: &mut TestAppContext, connection: Uuid, tab: &gpui_kit::Enti
                 writes: vec![("UPDATE orders SET status = 'refunded' WHERE id < 43".into(), 42)],
                 marks,
                 tab: Some(tab_id),
-                auto_rollback: Duration::from_secs(300),
+                auto_rollback: Some(Duration::from_secs(300)),
             };
             t.record(connection, run, Instant::now(), cx)
         })
@@ -141,7 +141,7 @@ fn pending_writes_show_the_pill_the_strip_and_gutter_marks_until_rolled_back(cx:
     });
     assert_eq!(tab.read_with(cx, |t, _| t.gutter_badges()[1]), GutterBadge::Pending);
     // The countdown reads minutes and seconds.
-    let remaining = cx.update(|cx| Transactions::global(cx).read(cx).pending(id).unwrap().remaining(Instant::now()));
+    let remaining = cx.update(|cx| Transactions::global(cx).read(cx).pending(id).unwrap().remaining(Instant::now()).unwrap());
     assert!(remaining > Duration::from_secs(290) && remaining <= Duration::from_secs(300), "{remaining:?}");
     // No session to roll back on: the pending commit is dropped, and with it the strip.
     ui.click(cx, "commit-strip-rollback");

@@ -41,8 +41,9 @@ pub fn confirms_commits(profile: &ConnectionProfile) -> bool {
 
 /// How long a pending commit on `profile` waits before it rolls back by
 /// itself (5 minutes unless the connection says otherwise).
-pub fn auto_rollback(profile: &ConnectionProfile) -> Duration {
-    profile.auto_rollback.unwrap_or(jnana_db::DEFAULT_AUTO_ROLLBACK)
+/// `None`: auto-rollback is off for this connection.
+pub fn auto_rollback(profile: &ConnectionProfile) -> Option<Duration> {
+    profile.auto_rollback
 }
 
 /// "nfs-prod (Production)", or just the name when it has no marked role.
@@ -66,7 +67,8 @@ pub struct PendingCommit {
     /// gutter marks as pending.
     tab: Option<EntityId>,
     marks: Vec<usize>,
-    deadline: Instant,
+    /// When it rolls back by itself; `None` with auto-rollback off.
+    deadline: Option<Instant>,
 }
 
 impl PendingCommit {
@@ -89,8 +91,8 @@ impl PendingCommit {
     }
 
     /// How long until it rolls back by itself.
-    pub fn remaining(&self, now: Instant) -> Duration {
-        self.deadline.saturating_duration_since(now)
+    pub fn remaining(&self, now: Instant) -> Option<Duration> {
+        self.deadline.map(|d| d.saturating_duration_since(now))
     }
 
     /// The strip's sentence after "Not committed yet.":
@@ -115,7 +117,7 @@ pub struct RunWrites {
     pub marks: Vec<usize>,
     pub tab: Option<EntityId>,
     /// How long the pending commit may wait (see [`auto_rollback`]).
-    pub auto_rollback: Duration,
+    pub auto_rollback: Option<Duration>,
 }
 
 /// "4:32".
@@ -201,7 +203,7 @@ impl Transactions {
             verb: None,
             tab: run.tab,
             marks: Vec::new(),
-            deadline: now + run.auto_rollback,
+            deadline: run.auto_rollback.map(|d| now + d),
         });
         for (sql, rows) in &run.writes {
             entry.verb = if entry.statements == 0 { verb(sql) } else { None };
@@ -303,10 +305,34 @@ impl Transactions {
         }));
     }
 
+    /// The session rolled the transaction back by itself (its auto-rollback,
+    /// or the server): the pending commit is gone.
+    pub fn rolled_back_by_server(&mut self, connection: Uuid, cx: &mut Context<Self>) {
+        if self.pending.remove(&connection).is_some() {
+            cx.emit(TxEvent::RolledBack { connection, auto: true });
+            cx.emit(TxEvent::Changed(connection));
+            cx.notify();
+        }
+    }
+
     /// One tick at `now`; returns whether anything is still pending.
     pub fn tick(&mut self, now: Instant, cx: &mut Context<Self>) -> bool {
+        // The session keeps the real clock (activity restarts it) and rolls
+        // back by itself: follow it, and notice when it did.
+        let ids: Vec<Uuid> = self.pending.keys().copied().collect();
+        for id in ids {
+            let Some(conn) = Connections::global(cx).read(cx).connection(id) else { continue };
+            if self.busy.contains_key(&id) {
+                continue;
+            }
+            if !conn.in_transaction() {
+                self.rolled_back_by_server(id, cx);
+            } else if let (Some(left), Some(p)) = (conn.auto_rollback_in(), self.pending.get_mut(&id)) {
+                p.deadline = Some(now + left);
+            }
+        }
         let expired: Vec<Uuid> =
-            self.pending.iter().filter(|(_, p)| p.remaining(now).is_zero()).map(|(id, _)| *id).collect();
+            self.pending.iter().filter(|(_, p)| p.remaining(now).is_some_and(|d| d.is_zero())).map(|(id, _)| *id).collect();
         for id in expired {
             self.finish(id, false, true, cx);
         }
@@ -327,7 +353,7 @@ impl Transactions {
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_deadline(&mut self, connection: Uuid, at: Instant) {
         if let Some(p) = self.pending.get_mut(&connection) {
-            p.deadline = at;
+            p.deadline = Some(at);
         }
     }
 }
@@ -421,7 +447,7 @@ pub fn guard(
         if first.replace(false) {
             cancel_focus.focus(window, cx);
         }
-        let remaining = transactions.read(cx).pending(connection).map(|p| p.remaining(Instant::now()));
+        let remaining = transactions.read(cx).pending(connection).and_then(|p| p.remaining(Instant::now()));
         let answer = |commit: bool| {
             let then = then.clone();
             let transactions = transactions.clone();
@@ -575,7 +601,7 @@ mod tests {
             verb: None,
             tab: None,
             marks: vec![],
-            deadline: Instant::now() + jnana_db::DEFAULT_AUTO_ROLLBACK,
+            deadline: Some(Instant::now() + jnana_db::DEFAULT_AUTO_ROLLBACK),
         };
         for (sql, rows) in writes {
             p.verb = if p.statements == 0 { jnana_db::sql::leading_keywords(sql, 1).into_iter().next() } else { None };
@@ -635,7 +661,7 @@ mod tests {
         p.name = "nfs-prod".into();
         assert!(!confirms_commits(&p));
         assert_eq!(connection_label(&p), "nfs-prod");
-        assert_eq!(auto_rollback(&p), Duration::from_secs(300));
+        assert_eq!(auto_rollback(&p), Some(Duration::from_secs(300)));
         p.confirm_commits = true;
         assert!(confirms_commits(&p));
         p.confirm_commits = false;

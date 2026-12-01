@@ -10,7 +10,6 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use gpui_kit::Context;
 use jnana_connections::{ConnStatus, Connections};
 use jnana_ui::status::ConnState;
 use uuid::Uuid;
@@ -30,9 +29,19 @@ pub fn derive(status: &ConnStatus, has_session: bool, lost: bool) -> ConnState {
     }
 }
 
-/// The state of `id` now.
+/// The state of `id` now. The session's own status wins where it knows
+/// more: reconnecting after a loss, or found lost by its keep-alive ping.
 pub fn state_of(connections: &Connections, id: Uuid) -> ConnState {
     let status = connections.status(id);
+    if let Some(conn) = connections.connection(id)
+        && status == ConnStatus::Connected
+    {
+        match conn.status() {
+            jnana_db::SessionStatus::Reconnecting => return ConnState::Reconnecting,
+            jnana_db::SessionStatus::Lost => return ConnState::Lost,
+            _ => {}
+        }
+    }
     // While reconnecting, `connection` still returns the session being replaced.
     let has_session = connections.connection(id).is_some();
     derive(&status, has_session, connections.is_lost(id))
@@ -44,13 +53,10 @@ struct Track {
     since: Instant,
 }
 
-/// When each connection's state began, and its last measured round trip.
+/// When each connection's state began.
 #[derive(Default)]
 pub struct SessionWatch {
     tracks: HashMap<Uuid, Track>,
-    latency: HashMap<Uuid, Duration>,
-    /// Pings in flight, one per connection.
-    pinging: HashMap<Uuid, gpui_kit::Task<()>>,
 }
 
 impl SessionWatch {
@@ -60,9 +66,6 @@ impl SessionWatch {
         match self.tracks.get(&id) {
             Some(t) if t.state == state => false,
             _ => {
-                if state != ConnState::Connected {
-                    self.latency.remove(&id);
-                }
                 self.tracks.insert(id, Track { state, since: now });
                 true
             }
@@ -74,57 +77,22 @@ impl SessionWatch {
         self.tracks.get(&id).map(|t| now.saturating_duration_since(t.since))
     }
 
-    /// The round trip of the last ping on `id`'s session.
-    pub fn latency(&self, id: Uuid) -> Option<Duration> {
-        self.latency.get(&id).copied()
-    }
-
-    pub fn set_latency(&mut self, id: Uuid, latency: Duration) {
-        self.latency.insert(id, latency);
-    }
-
     pub fn forget(&mut self, id: Uuid) {
         self.tracks.remove(&id);
-        self.latency.remove(&id);
-        self.pinging.remove(&id);
     }
 
-    /// Re-reads `id`'s state; on reaching Connected, pings the session once
-    /// to learn its round trip for the tab's tooltip. `T` is the view that
-    /// owns the watch, reached back through `watch`.
-    pub fn refresh<T: 'static>(
-        &mut self,
-        id: Uuid,
-        cx: &mut Context<T>,
-        watch: fn(&mut T) -> &mut SessionWatch,
-    ) {
-        let connections = Connections::global(cx);
-        let state = state_of(connections.read(cx), id);
-        let connected = state == ConnState::Connected;
-        if !self.note(id, state, Instant::now()) || !connected {
-            return;
-        }
-        let Some(conn) = connections.read(cx).connection(id) else { return };
-        let ping = jnana_ui::on_tokio(cx, async move {
-            let started = Instant::now();
-            conn.check_alive().await.then(|| started.elapsed())
-        });
-        let task = cx.spawn(async move |this, cx| {
-            let measured = ping.await;
-            _ = this.update(cx, |this, cx| {
-                let watch = watch(this);
-                watch.pinging.remove(&id);
-                if let Some(latency) = measured {
-                    watch.set_latency(id, latency);
-                } else {
-                    // The ping found the session dead: say so everywhere.
-                    Connections::global(cx).update(cx, |c, cx| c.notify_activity(cx));
-                }
-                cx.notify();
-            });
-        });
-        self.pinging.insert(id, task);
+    /// Re-reads `id`'s state and notes when it began; returns whether it
+    /// changed. The round trip comes from the session's own keep-alive
+    /// ping (see [`latency_of`]).
+    pub fn refresh(&mut self, id: Uuid, connections: &Connections) -> bool {
+        self.note(id, state_of(connections, id), Instant::now())
     }
+}
+
+/// The round trip of `id`'s last keep-alive ping (or of reaching the host
+/// when it connected): "Connected · 12 ms".
+pub fn latency_of(connections: &Connections, id: Uuid) -> Option<Duration> {
+    connections.connection(id).and_then(|c| c.latency())
 }
 
 #[cfg(test)]
@@ -147,14 +115,11 @@ mod tests {
         let mut watch = SessionWatch::default();
         let t0 = Instant::now();
         assert!(watch.note(id, ConnState::Connected, t0));
-        watch.set_latency(id, Duration::from_millis(12));
         assert!(!watch.note(id, ConnState::Connected, t0 + Duration::from_secs(60)));
         assert_eq!(watch.since(id, t0 + Duration::from_secs(90)), Some(Duration::from_secs(90)));
-        assert_eq!(watch.latency(id), Some(Duration::from_millis(12)));
-        // Lost: a new clock, and the old round trip no longer applies.
+        // Lost: a new clock.
         assert!(watch.note(id, ConnState::Lost, t0 + Duration::from_secs(100)));
         assert_eq!(watch.since(id, t0 + Duration::from_secs(220)), Some(Duration::from_secs(120)));
-        assert_eq!(watch.latency(id), None);
         watch.forget(id);
         assert_eq!(watch.since(id, t0), None);
     }

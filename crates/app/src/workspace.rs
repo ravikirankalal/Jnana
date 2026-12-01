@@ -228,6 +228,7 @@ pub struct Workspace {
     restore_focus_first: Rc<Cell<bool>>,
     /// The first-run start view (the connection dialog's), made on first use.
     start_view: Option<gpui_kit::AnyView>,
+    _session_poll: gpui_kit::Task<()>,
     _subscriptions: Vec<Subscription>,
     query_subscriptions: HashMap<EntityId, Subscription>,
 }
@@ -289,7 +290,7 @@ impl Workspace {
                         this.open_connection(*id, window, cx);
                     }
                     ConnectionsEvent::StatusChanged(_) | ConnectionsEvent::ActivityChanged => {
-                        this.refresh_sessions(cx);
+                        let _ = this.refresh_sessions(cx);
                         this.check_applied(cx);
                     }
                     ConnectionsEvent::ProfilesChanged => {
@@ -345,6 +346,14 @@ impl Workspace {
             restore_focus: cx.focus_handle(),
             restore_focus_first: Rc::new(Cell::new(true)),
             start_view: None,
+            _session_poll: cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                    if this.update(cx, |this, cx| this.poll_sessions(cx)).is_err() {
+                        break;
+                    }
+                }
+            }),
             _subscriptions: subscriptions,
             query_subscriptions: HashMap::new(),
         };
@@ -355,15 +364,43 @@ impl Workspace {
     }
 
     /// Re-reads the state of every open connection (and the one in front).
-    fn refresh_sessions(&mut self, cx: &mut Context<Self>) {
+    fn refresh_sessions(&mut self, cx: &mut Context<Self>) -> bool {
         let mut ids = self.open_connections();
         ids.extend(Connections::global(cx).read(cx).active());
+        let connections = Connections::global(cx);
+        let mut changed = false;
         for id in ids {
-            self.sessions.refresh(id, cx, |this: &mut Workspace| &mut this.sessions);
+            changed |= self.sessions.refresh(id, connections.read(cx));
             // Connected some other way (the sidebar, a run): its restored tabs run again.
             if self.held.contains(&id) && self.connection_state(id, cx) == ConnState::Connected {
                 self.release_held(id, cx);
             }
+        }
+        changed
+    }
+
+    /// Once a second: what the sessions did by themselves (a keep-alive ping
+    /// that found one lost, a reconnect, an auto-rollback) reaches the window.
+    fn poll_sessions(&mut self, cx: &mut Context<Self>) {
+        let changed = self.refresh_sessions(cx);
+        for id in self.open_connections() {
+            let Some(conn) = Connections::global(cx).read(cx).connection(id) else { continue };
+            let notices = conn.take_notices();
+            if notices.is_empty() {
+                continue;
+            }
+            // The tab in front on that connection says it.
+            if let Some(tab) = self.conns.get(id).and_then(|t| t.front_query().cloned()) {
+                tab.update(cx, |tab, cx| {
+                    for notice in &notices {
+                        tab.apply_session_notice(notice, cx);
+                    }
+                });
+            }
+        }
+        if changed {
+            self.check_applied(cx);
+            cx.notify();
         }
     }
 
@@ -1167,7 +1204,7 @@ impl Workspace {
                 let words = if production && state == ConnState::Idle {
                     "Production. Not connected; click to connect".to_string()
                 } else {
-                    state.tooltip(self.sessions.latency(t.id))
+                    state.tooltip(crate::session::latency_of(connections, t.id))
                 };
                 tip.push_str(&format!("\n{words}"));
                 let uncommitted = transactions.as_ref().is_some_and(|tx| tx.read(cx).pending(t.id).is_some());
@@ -2083,7 +2120,8 @@ impl Workspace {
         // The state's mark and words lead the bar, as on the tab and in the sidebar.
         let state_segment = |id: Uuid, state: ConnState, text: Option<String>, cx: &App| {
             let color = state.text_color(cx);
-            let tip: SharedString = state.tooltip(self.sessions.latency(id)).into();
+            let tip: SharedString =
+                state.tooltip(crate::session::latency_of(connections, id)).into();
             h_flex()
                 .id("status-connection-state")
                 .test_support()
