@@ -529,7 +529,7 @@ fn live_fetch_timing() {
 /// Table queries (filters, sort, limit, paging, count) and grid edits
 /// (`apply_edits`: one transaction, rolled back on any error) on a scratch
 /// table of each engine.
-async fn table_query_and_edits(engine: Engine, target: TableRef, create: &[&str], drop: &str) {
+async fn table_query_and_edits(engine: Engine, target: jnana_db::sql::TableRef, create: &[&str], drop: &str) {
     use jnana_db::sql::{Filter, FilterOp, RowChange, TableQuery, table_count_query, table_query, table_query_page};
     let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
     let _ = step("drop old", conn.run_script(drop, 10)).await;
