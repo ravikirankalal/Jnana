@@ -128,7 +128,7 @@ Phase 1 — panes and context (expanded after the Claude desktop reference; noth
 
 Phase 2 — data work: V5 saved queries · V6 safe edits (D17, Q13) · V7 grid filter/sort/find, copy as CSV/JSON/INSERT
 
-Phase 3 — continuity and speed: V8 workspace restore (S14) · V10 performance budget (cold start < 400 ms, 1M-row scroll, typing < 16 ms)
+Phase 3 — connections (candidates in docs/PHASE3.md), continuity and speed: V8 workspace restore (S14) · V10 performance budget (cold start < 400 ms, 1M-row scroll, typing < 16 ms)
 
 Phase 4 — polish and release: V11 visual + accessibility pass · V12 v0.2.0 release (create `main`, release-asset permission, README screenshots)
 
