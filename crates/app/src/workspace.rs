@@ -149,8 +149,9 @@ impl SaveStatus {
     }
 }
 
-/// Connection tabs never get wider than this; a short name keeps its own width.
-const CONN_TAB_MAX_REMS: f32 = 15.;
+/// Connection tabs never get wider than this (room for a name, its role and
+/// the Uncommitted pill); a short name keeps its own width.
+const CONN_TAB_MAX_REMS: f32 = 20.;
 /// Below this width per tab the strip scrolls and offers its overflow menu.
 const CONN_TAB_MIN_REMS: f32 = 8.;
 /// Title-bar width that is not for tabs: the macOS window buttons, the "+"
