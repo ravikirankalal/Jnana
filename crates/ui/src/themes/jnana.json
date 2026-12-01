@@ -5,6 +5,8 @@
     {
       "name": "Jnana Light",
       "mode": "light",
+      "font.family": "Inter",
+      "mono_font.family": "JetBrains Mono",
       "radius": 6,
       "radius.lg": 10,
       "colors": {
@@ -206,6 +208,8 @@
     {
       "name": "Jnana Dark",
       "mode": "dark",
+      "font.family": "Inter",
+      "mono_font.family": "JetBrains Mono",
       "radius": 6,
       "radius.lg": 10,
       "colors": {
