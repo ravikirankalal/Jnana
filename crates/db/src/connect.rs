@@ -150,6 +150,17 @@ impl ConnectError {
         Self { stage, kind, title: title.into(), hint: hint.into(), message: message.into(), fix }
     }
 
+    /// Whether the SSH tunnel failed (offer "Edit SSH…").
+    pub fn is_tunnel(&self) -> bool {
+        matches!(self.kind, ConnectErrorKind::TunnelFailed { .. }) || matches!(self.stage, Stage::Tunnel { .. })
+    }
+
+    /// The `ConnectError` inside an error from [`crate::Connection::open`] or
+    /// [`crate::Connection::reconnect`] (they wrap it in `anyhow`).
+    pub fn from_anyhow(e: &anyhow::Error) -> Option<&ConnectError> {
+        e.downcast_ref::<ConnectError>()
+    }
+
     /// The short failure note for the checklist row.
     pub fn short(&self) -> &'static str {
         match self.kind {
@@ -775,6 +786,11 @@ mod tests {
         assert_eq!(e.kind, ConnectErrorKind::UnknownDatabase);
         assert!(e.title.contains("service “NOPE”"));
         assert_eq!(classify(&o, "something odd").kind, ConnectErrorKind::Other);
+        // Survives the anyhow wrapping of Connection::open, stage and kind intact.
+        let wrapped = anyhow::anyhow!(classify(&p, "FATAL 28P01: password authentication failed"));
+        let back = ConnectError::from_anyhow(&wrapped).expect("downcast").clone();
+        assert_eq!(back.kind, ConnectErrorKind::AuthFailed);
+        assert!(!back.is_tunnel());
     }
 
     #[test]
