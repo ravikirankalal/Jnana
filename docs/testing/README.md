@@ -126,7 +126,11 @@ the click point.
   the captures (checked by sampling the editor repeatedly). If one ever
   appears, mask it per scenario.
 - **Data**: fixture-pinned; the Postgres version string is pinned by using the
-  same minor version (16.15) locally and as CI's service image.
+  same minor version (16.15) locally and as CI's service image. The CI image
+  initialises its cluster with `en_US.utf8` collation while the local Ubuntu
+  cluster uses `C.UTF-8`; no shot depends on the difference today (the first
+  CI run matched every golden at 0 px), but a scenario that sorts mixed-case
+  or accented text should pin the collation in its query.
 - **Fonts**: the app embeds Inter and JetBrains Mono; `fonts.conf` hides every
   system font except DejaVu, so a system Inter of another version cannot take
   over and fallback glyphs come from the same font everywhere.
@@ -171,3 +175,21 @@ exactly what is ignored.
    `cargo build`; `script/regress.sh`.
 5. On failure, `tests/visual/results/` (actual, golden and diff images, app
    logs) is uploaded as the `visual-regression-results` artifact.
+
+The first run (commit 69c30b1, run 46594785148) passed every step: all 36
+shots matched their goldens at **0 px** under llvmpipe on the hosted runner,
+so the fuzz/pixel tolerance is headroom, not something CI relies on. Timings
+with a cold cache: tests 7 min, live Postgres 1 min, build 3.5 min, visual
+4.5 min (17 min job). `actions/checkout` is on v5 because v4 runs on the
+deprecated Node 20.
+
+### Stability record and known-flaky scenarios
+
+No scenario is excluded from the gate. Two consecutive full local runs
+(2026-12-01, 4 cores, 34 scenario runs / 36 shots each) were green in 303 s
+and 296 s, every shot at 0 px, `docked-right` included (its only allowance is
+the row-9 hover mask described under Determinism). A deliberate change
+(`row_limit` 500 in `tests/visual/config/default/preferences.json`, so the
+status bar reads "Limit 500 rows") fails `main-results` with 2793 px differing
+and a diff image marking just that text, so a changed word is well above the
+200 px allowance.
