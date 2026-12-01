@@ -1,2 +1,5 @@
 /target
 /.build
+
+# Visual regression run output (actual/diff images); goldens live in tests/visual/golden
+/tests/visual/results/
