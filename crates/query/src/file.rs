@@ -1,0 +1,165 @@
+//! File-backed query tabs: the script file behind a tab, and the rules for
+//! opening one. The tab side (autosave, the watcher, the bars) is in
+//! `tab/file_tab.rs`; writing, watching and the header line come from
+//! [`jnana_scripts`].
+
+use std::path::{Path, PathBuf};
+
+use gpui_kit::{Entity, SharedString, Subscription};
+use jnana_scripts::{Autosaver, FileWatch, SaveState, ScriptHeader};
+
+/// What ⌘S (and Save all) did for a tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SaveOutcome {
+    /// The file now holds the tab's text.
+    Saved,
+    /// The file already held it, or the tab is empty and has no file.
+    NothingToSave,
+    /// A tab in "Ask where to save" mode that was never saved: the caller
+    /// asks for a path, then calls [`crate::QueryTab::save_as`].
+    NeedsLocation,
+    /// The write failed (the tab shows "Couldn't save … Retry").
+    Failed(String),
+}
+
+/// The script file behind a tab.
+pub(crate) struct ScriptFile {
+    pub(crate) path: PathBuf,
+    pub(crate) saver: Entity<Autosaver>,
+    /// A table tab's header line, written above the editor's text.
+    pub(crate) header: Option<ScriptHeader>,
+    pub(crate) _watch: FileWatch,
+    /// The file changed on disk while an edit was waiting to be saved: its
+    /// new text, until Reload or Keep mine.
+    pub(crate) disk_change: Option<String>,
+    pub(crate) _subscriptions: Vec<Subscription>,
+}
+
+impl ScriptFile {
+    /// The tab's title: the file's name.
+    pub(crate) fn file_name(&self) -> Option<SharedString> {
+        file_title(&self.path)
+    }
+}
+
+/// A file's name as a tab title: `chargebacks_daily.sql`.
+pub(crate) fn file_title(path: &Path) -> Option<SharedString> {
+    path.file_name().map(|n| SharedString::from(n.to_string_lossy().into_owned()))
+}
+
+/// What the file holds for a tab: the header line (table tabs) and the
+/// editor's text.
+pub(crate) fn file_text(header: Option<&ScriptHeader>, body: &str) -> String {
+    match header {
+        Some(header) => jnana_scripts::write_header(header, body),
+        None => body.to_string(),
+    }
+}
+
+/// Whether the tab's file lags behind its text: the unsaved dot.
+pub(crate) fn is_unsaved(state: &SaveState) -> bool {
+    !matches!(state, SaveState::Saved)
+}
+
+/// How an opened file becomes a tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Opened {
+    /// The header names a table of this connection that exists: a table
+    /// tab on it, the editor holding the text below the header.
+    Table { header: ScriptHeader, schema: String, table: String, body: String },
+    /// A regular tab with the whole text. `missing` names the table of a
+    /// header for this connection that does not exist.
+    Query { text: String, missing: Option<String> },
+}
+
+/// Reads an opened file's text: a header for `connection` (its name as the
+/// title bar shows it) turns it into a table tab when `find_table` knows the
+/// table (returning its schema and name as the server spells them). A
+/// header for another connection leaves the file a regular script.
+pub(crate) fn classify_open(
+    text: String,
+    connection: &str,
+    find_table: impl Fn(&str, &str) -> Option<(String, String)>,
+) -> Opened {
+    let Some((header, body)) = jnana_scripts::parse_header(&text) else {
+        return Opened::Query { text, missing: None };
+    };
+    if header.connection != connection {
+        return Opened::Query { text, missing: None };
+    }
+    let (schema, table) = header.schema_and_table();
+    match find_table(schema, table) {
+        Some((schema, table)) => {
+            let body = body.to_string();
+            Opened::Table { header, schema, table, body }
+        }
+        None => {
+            let missing = Some(header.table.clone());
+            Opened::Query { text, missing }
+        }
+    }
+}
+
+/// "public.orders not found, opened as a query tab".
+pub(crate) fn not_found_note(table: &str) -> String {
+    format!("{table} not found, opened as a query tab")
+}
+
+/// A short reason for the "Couldn't save" bar and [`SaveOutcome::Failed`].
+pub(crate) fn describe_io_error(e: &std::io::Error) -> String {
+    use std::io::ErrorKind::*;
+    match e.kind() {
+        PermissionDenied => "permission denied".into(),
+        NotFound => "its folder no longer exists".into(),
+        StorageFull => "the disk is full".into(),
+        ReadOnlyFilesystem => "the disk is read-only".into(),
+        kind => kind.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header() -> ScriptHeader {
+        ScriptHeader::new("nfs-prod", "shop", "public.orders")
+    }
+
+    #[test]
+    fn table_scripts_keep_their_header_out_of_the_editor() {
+        let text = file_text(Some(&header()), "SELECT 1;\n");
+        assert!(text.starts_with("-- jnana: table-tab connection=nfs-prod database=shop table=public.orders\n"));
+        assert_eq!(file_text(None, "SELECT 1;"), "SELECT 1;");
+        let opened = classify_open(text, "nfs-prod", |s, t| Some((s.to_string(), t.to_string())));
+        match opened {
+            Opened::Table { schema, table, body, .. } => {
+                assert_eq!((schema.as_str(), table.as_str(), body.as_str()), ("public", "orders", "SELECT 1;\n"));
+            }
+            other => panic!("expected a table tab, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_missing_table_opens_as_a_query_tab_with_a_note() {
+        let text = file_text(Some(&header()), "SELECT 1;");
+        let opened = classify_open(text.clone(), "nfs-prod", |_, _| None);
+        assert_eq!(opened, Opened::Query { text: text.clone(), missing: Some("public.orders".into()) });
+        assert_eq!(not_found_note("public.orders"), "public.orders not found, opened as a query tab");
+        // Another connection's script is just a script.
+        assert_eq!(classify_open(text.clone(), "other", |_, _| None), Opened::Query { text, missing: None });
+        assert_eq!(
+            classify_open("SELECT 2;".into(), "nfs-prod", |_, _| None),
+            Opened::Query { text: "SELECT 2;".into(), missing: None }
+        );
+    }
+
+    #[test]
+    fn titles_and_reasons() {
+        assert_eq!(file_title(Path::new("/a/chargebacks_daily.sql")).as_deref(), Some("chargebacks_daily.sql"));
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(describe_io_error(&denied), "permission denied");
+        assert!(is_unsaved(&SaveState::Pending));
+        assert!(is_unsaved(&SaveState::Failed("x".into())));
+        assert!(!is_unsaved(&SaveState::Saved));
+    }
+}

@@ -8,6 +8,9 @@
 //! the end of the run selects the output to show, writes the Messages and
 //! emits [`QueryTabEvent::RunningChanged`]. Only the network and the
 //! `Running` state (spinner, Cancel) are skipped.
+//!
+//! A run's requests read `Statement` (⌘↵), `Statement 2` (⌘2, the gutter,
+//! the Statements dialog), `Script` (⌘⇧↵) or the table query's SQL (⌘0).
 
 use gpui_kit::{Context, Window};
 use jnana_db::{Column, Engine, StreamEvent, StreamOutcome, StreamSummary};
@@ -27,6 +30,22 @@ impl QueryTab {
         cx: &mut Context<Self>,
     ) {
         self.begin_outputs(total);
+        let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
+        for event in events {
+            self.apply_stream_event(engine, event, row_limit, window, cx);
+        }
+        self.complete_run(total, window, cx);
+    }
+
+    /// Plays a finished run of the whole file (⌘⇧↵), as [`Self::replay_run`]
+    /// does, so its results are numbered as the file's statements and the
+    /// gutter shows ✓ and ✗ until the next edit.
+    pub fn replay_file_run(&mut self, engine: Engine, events: Vec<StreamEvent>, window: &mut Window, cx: &mut Context<Self>) {
+        let total = self.statements.len();
+        self.begin_outputs(total);
+        self.run_kind = Some(super::RunKind::Script);
+        self.run_base = Some(0);
+        self.file_marks = true;
         let row_limit = jnana_ui::AppPrefs::global(cx).row_limit();
         for event in events {
             self.apply_stream_event(engine, event, row_limit, window, cx);

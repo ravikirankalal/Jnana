@@ -12,7 +12,10 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::clipboard::Clipboard;
-use gpui_kit::component::input::{Editor, EditorState, InputEvent, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, TextDecoration, TextDecorationCollection};
+use gpui_kit::component::input::{
+    Editor, EditorState, GutterDecoration, GutterDecorationCollection, InputEvent, RangeDecoration, RangeDecorationCollection,
+    RangeDecorationStyle, TextDecoration, TextDecorationCollection,
+};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::progress::Progress;
@@ -33,8 +36,8 @@ use jnana_db::{Connection, Engine, ErrorKind, Plan, ResultSet, StreamEvent, Stre
 use jnana_ui::{AppIcon, AppPrefs, OutputDock, PaneLayout, Shortcut};
 use jnana_ui::actions::{
     CancelRun, CopyCell, CopyResults, CopyRow, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput,
-    NewConnection, OpenPalette, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement, RunTableQuery, ShowHistory, TogglePinColumn,
-    ToggleOutput, ToggleRawResults,
+    NewConnection, OpenPalette, OpenStatements, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement, RunStatementN, RunTableQuery,
+    ShowHistory, TogglePinColumn, ToggleOutput, ToggleRawResults,
 };
 use uuid::Uuid;
 
@@ -46,7 +49,15 @@ use crate::plan::PlanGrid;
 use crate::logic::{RunTally, StepMark, derive_title, extra_keyword_ranges, first_table_name, format_sql, unbounded_write};
 use crate::messages::{self, Message, Tone};
 use crate::pins;
+use crate::file::ScriptFile;
+use crate::statements::Statements;
 
+mod file_tab;
+mod gutter;
+pub use gutter::GutterBadge;
+mod statements_dialog;
+#[cfg(test)]
+mod ui_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
@@ -55,10 +66,6 @@ static NEXT_QUERY_NUMBER: AtomicUsize = AtomicUsize::new(1);
 
 /// How often the elapsed time of a running statement is redrawn.
 const TICK: Duration = Duration::from_millis(100);
-
-/// Where a table query's text starts, so it lines up with the editor's text
-/// column below (past the editor's line-number gutter).
-const TABLE_QUERY_INSET_REMS: f32 = 3.5;
 
 /// Rows a table tab's table query fetches.
 const TABLE_QUERY_LIMIT: usize = 100;
@@ -102,6 +109,10 @@ pub enum QueryTabEvent {
     RunningChanged,
     /// 1-based line and column of the editor's cursor.
     CursorMoved { line: usize, col: usize },
+    /// The tab got a file, or another one (first save, Save As).
+    FileChanged,
+    /// The file's save state changed (the unsaved dot, the bars).
+    SaveStateChanged,
 }
 
 /// Which output the lower pane shows.
@@ -116,9 +127,14 @@ pub enum OutputKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RunKind {
+    /// The selection, else the statement at the cursor (⌘↵).
     Statement,
+    /// Statement `n` of the file (0-based): ⌘1–⌘9, the gutter, the
+    /// Statements dialog.
+    Numbered(usize),
+    /// The whole file (⌘⇧↵).
     Script,
-    /// The read-only table query of a table tab.
+    /// The table query of a table tab (⌘0, the grid's table query bar).
     Table,
 }
 
@@ -144,21 +160,20 @@ impl TableTarget {
     }
 }
 
-/// A table tab's fixed first statement: `SELECT * FROM <table> LIMIT 100;`,
-/// shown read-only above the editor. It runs when the tab opens, with ⌘0 from
-/// anywhere in the tab, and with ⌘↵ or Run while it has the cursor.
-struct TableQuery {
+/// A table tab's table and its table query: `SELECT * FROM <table> LIMIT
+/// 100;` until the grid's table query bar sets another. It runs when the tab
+/// opens and with ⌘0 from anywhere in the tab; it is not in the editor.
+struct TableTab {
     target: TableTarget,
     sql: SharedString,
-    focus: FocusHandle,
-    /// The block has the cursor (it was clicked after the editor): Run and
-    /// ⌘↵ run the table query.
-    active: bool,
 }
 
 /// One statement's output.
 struct StatementOutput {
     sql: String,
+    /// The file statement (0-based) it came from; `None` for a selection or
+    /// the table query.
+    statement: Option<usize>,
     engine: Engine,
     elapsed: Duration,
     body: OutputBody,
@@ -206,9 +221,30 @@ enum PanelSize {
 }
 
 pub struct QueryTab {
-    /// A table tab's table and its read-only table query; `None` in a
-    /// regular query tab.
-    table_query: Option<TableQuery>,
+    /// A table tab's table and its table query; `None` in a regular tab.
+    table: Option<TableTab>,
+    /// The editor's statements, numbered from 1 (kept in step with the text).
+    statements: Statements,
+    /// The statement ⌘↵ runs: the one at the cursor.
+    cursor_statement: Option<usize>,
+    /// The tint down the gutter beside the cursor's statement.
+    gutter_band: GutterDecorationCollection,
+    /// The statement whose gutter badge is under the pointer.
+    gutter_hover: Option<usize>,
+    /// What the running (else the last) run was.
+    run_kind: Option<RunKind>,
+    /// The file statement the run's first statement is; `None` for a
+    /// selection or the table query.
+    run_base: Option<usize>,
+    /// The last run was the whole file and nothing was typed since: the
+    /// gutter keeps its ✓ and ✗.
+    file_marks: bool,
+    /// The script file the tab is backed by: its path, save state, autosave
+    /// and watcher. `None` until a first edit creates it (or never, for a
+    /// tab that asks where to save).
+    file: Option<ScriptFile>,
+    /// The window the tab lives in, to reload text the watcher reports.
+    window_handle: gpui_kit::AnyWindowHandle,
     /// What each run asked for (the SQL of a table query, else the kind), so
     /// headless tests can see a run that has no database to reach.
     #[cfg(any(test, feature = "test-support"))]
@@ -273,6 +309,9 @@ pub struct QueryTab {
     copy_null_as_empty: bool,
     /// "Copied 12 rows as TSV", shown on the Copy button for a moment.
     copied: Option<(SharedString, Task<()>)>,
+    /// The table query bar, find, paging and edit mode around the results
+    /// grid (see `table_query.rs`).
+    results_ui: Entity<crate::table_query::ResultsControls>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -280,6 +319,7 @@ impl EventEmitter<QueryTabEvent> for QueryTab {}
 
 impl QueryTab {
     pub fn new(connection: Option<Uuid>, sql: String, run_now: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let gutter_width = gutter::strip_width(window);
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language("sql")
@@ -287,28 +327,32 @@ impl QueryTab {
                 .placeholder(EMPTY_EDITOR_HINT)
                 // SQL reads by its lines; Word wrap in the location row turns it on.
                 .soft_wrap(false)
+                // The statement badges' strip, before the line numbers.
+                .gutter_decorations_width(gutter_width)
                 .default_value(sql.clone())
         });
         let completions = SqlCompletions::new(cx.weak_entity());
-        let ran_range = editor.update(cx, |editor, cx| {
+        let (ran_range, keyword_marks, gutter_band) = editor.update(cx, |editor, cx| {
             editor.lsp_mut().completion_provider = Some(Rc::new(completions));
-            (editor.create_range_decorations_collection(Vec::new(), cx), editor.create_decorations_collection(Vec::new(), cx))
+            (
+                editor.create_range_decorations_collection(Vec::new(), cx),
+                editor.create_decorations_collection(Vec::new(), cx),
+                // Reserves the strip even while no statement is marked, so
+                // the text never shifts.
+                editor.create_gutter_decorations_collection(Vec::new(), cx),
+            )
         });
-        let (ran_range, keyword_marks) = ran_range;
         let activity = cx.new(|cx| ActivityView::new(window, cx));
         let connections = Connections::global(cx);
         let subscriptions = vec![
-            cx.subscribe_in(&editor, window, |this, _, event: &InputEvent, _, cx| {
+            cx.subscribe_in(&editor, window, |this, _, event: &InputEvent, window, cx| {
                 // A completion list must not outlive focus: it would float
                 // over dialogs and the palette.
                 if matches!(event, InputEvent::Blur) {
                     this.dismiss_completions(cx);
                 }
                 if matches!(event, InputEvent::Change) {
-                    this.update_title(cx);
-                    this.mark_extra_keywords(cx);
-                    // The highlight marks text as it was run; edits make it stale.
-                    this.ran_range.clear(cx);
+                    this.on_text_edited(window, cx);
                 }
             }),
             cx.observe(&editor, |this, editor, cx| {
@@ -318,6 +362,7 @@ impl QueryTab {
                     this.cursor = cursor;
                     cx.emit(QueryTabEvent::CursorMoved { line: cursor.0, col: cursor.1 });
                 }
+                this.sync_cursor_statement(cx);
             }),
             cx.subscribe_in(&connections, window, Self::on_connections_event),
             // The editor keeps its completion list open across a blur (it
@@ -327,17 +372,22 @@ impl QueryTab {
             cx.observe(&activity, |_, _, cx| cx.notify()),
             // The editor's font size is a preference; redraw when it changes.
             cx.observe_global::<AppPrefs>(|_, cx| cx.notify()),
-            // The cursor is back in the editor: Run runs the editor's statement.
-            cx.on_focus_in(&editor.focus_handle(cx), window, |this, _, cx| {
-                if let Some(table) = this.table_query.as_mut().filter(|t| t.active) {
-                    table.active = false;
-                    cx.notify();
-                }
-            }),
         ];
         let number = NEXT_QUERY_NUMBER.fetch_add(1, Ordering::Relaxed);
+        let tab = cx.weak_entity();
+        let results_ui = cx.new(|cx| crate::table_query::ResultsControls::new(tab, connection, window, cx));
+        let results_sub = cx.observe(&results_ui, |_, _, cx| cx.notify());
         let mut this = Self {
-            table_query: None,
+            table: None,
+            statements: Statements::default(),
+            cursor_statement: None,
+            gutter_band,
+            gutter_hover: None,
+            run_kind: None,
+            run_base: None,
+            file_marks: false,
+            file: None,
+            window_handle: window.window_handle(),
             #[cfg(any(test, feature = "test-support"))]
             run_requests: Vec::new(),
             connection,
@@ -379,23 +429,27 @@ impl QueryTab {
             copy_null_as_empty: false,
             copied: None,
             focus_handle: cx.focus_handle(),
-            _subscriptions: subscriptions,
+            results_ui,
+            _subscriptions: subscriptions.into_iter().chain([results_sub]).collect(),
         };
         this.title = this.compute_title(cx);
-        this.mark_extra_keywords(cx);
+        this.refresh_text_marks(cx);
         if run_now {
             cx.defer_in(window, |this, window, cx| this.run_script(window, cx));
         }
         this
     }
 
-    /// A table tab on `connection`, tied to `target` for its whole life: its
-    /// read-only table query sits above an empty editor and runs at once.
+    /// A table tab on `connection`, tied to `target` for its whole life. Its
+    /// table query runs at once (the grid's table query bar shows it). When
+    /// the table already has a script, the editor opens it.
     pub fn new_table(connection: Uuid, target: TableTarget, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut this = Self::new(Some(connection), String::new(), false, window, cx);
         let engine = Connections::global(cx).read(cx).profile(connection).map(|p| p.engine).unwrap_or(Engine::Postgres);
         let sql = crate::logic::table_query_sql(engine, target.schema(), target.name(), TABLE_QUERY_LIMIT);
-        this.table_query = Some(TableQuery { target, sql: sql.into(), focus: cx.focus_handle(), active: false });
+        this.results_ui.update(cx, |c, cx| c.set_table(engine, target.schema(), target.name(), cx));
+        this.table = Some(TableTab { target, sql: sql.into() });
+        this.adopt_table_script(window, cx);
         this.title = this.compute_title(cx);
         cx.defer_in(window, |this, window, cx| this.run_table_query(window, cx));
         this
@@ -407,21 +461,32 @@ impl QueryTab {
 
     /// The table a table tab is tied to; `None` for a regular query tab.
     pub fn table_target(&self) -> Option<&TableTarget> {
-        self.table_query.as_ref().map(|t| &t.target)
+        self.table.as_ref().map(|t| &t.target)
     }
 
     pub fn is_table_tab(&self) -> bool {
-        self.table_query.is_some()
+        self.table.is_some()
     }
 
-    /// A table tab's read-only table query.
+    /// A table tab's table query: what ⌘0 runs.
     pub fn table_query_sql(&self) -> Option<SharedString> {
-        self.table_query.as_ref().map(|t| t.sql.clone())
+        self.table.as_ref().map(|t| t.sql.clone())
     }
 
-    /// Whether the table query has the cursor, so Run and ⌘↵ run it.
+    /// Sets the SQL ⌘0 runs (the grid's table query bar, after a filter,
+    /// sort or limit changed). Nothing in a regular tab.
+    pub fn set_table_query_sql(&mut self, sql: impl Into<SharedString>, cx: &mut Context<Self>) {
+        if let Some(table) = self.table.as_mut() {
+            table.sql = sql.into();
+            cx.notify();
+        }
+    }
+
+    /// The table query is no longer in the editor, so it never has the
+    /// cursor. Kept for callers of the phase 1 read-only line.
+    #[doc(hidden)]
     pub fn is_table_query_active(&self) -> bool {
-        self.table_query.as_ref().is_some_and(|t| t.active)
+        false
     }
 
     /// The table the tab is about: a table tab's own table (schema-qualified),
@@ -433,35 +498,34 @@ impl QueryTab {
         crate::logic::first_table_name(&self.editor.read(cx).value())
     }
 
-    /// Runs a table tab's table query (⌘0); nothing in a regular tab.
+    /// Runs a table tab's table query (⌘0, and the hook the grid's table
+    /// query bar calls); nothing in a regular tab.
     pub fn run_table_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.table_query.is_some() {
+        if self.table.is_some() {
             self.start(RunKind::Table, window, cx);
         }
+    }
+
+    /// Whether the results shown came from the table query (not from the
+    /// user's own SQL), so the grid can offer to edit them.
+    pub fn results_from_table_query(&self) -> bool {
+        self.run_kind == Some(RunKind::Table) && !self.outputs.is_empty()
+    }
+
+    /// The file statement (1-based) whose result is shown, when it is one.
+    pub fn shown_statement_number(&self) -> Option<usize> {
+        self.outputs.get(self.selected_output)?.statement.map(|ix| ix + 1)
     }
 
     /// Puts `text` into the editor at its cursor (replacing a selection) and
     /// gives the editor the keyboard back.
     pub fn insert_at_cursor(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(table) = self.table_query.as_mut() {
-            table.active = false;
-        }
         let text = text.to_string();
         self.editor.update(cx, |editor, cx| {
             editor.replace(text, window, cx);
             editor.focus(window, cx);
         });
-        self.ran_range.clear(cx);
-        self.update_title(cx);
-        self.mark_extra_keywords(cx);
-        cx.notify();
-    }
-
-    /// Gives the table query the cursor (a click on it).
-    fn activate_table_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(table) = self.table_query.as_mut() else { return };
-        table.active = true;
-        table.focus.focus(window, cx);
+        self.on_text_edited(window, cx);
         cx.notify();
     }
 
@@ -477,7 +541,7 @@ impl QueryTab {
     /// Binds the tab to a connection (`None` follows the active connection).
     pub fn set_connection(&mut self, connection: Option<Uuid>, cx: &mut Context<Self>) {
         self.connection = connection;
-        self.mark_extra_keywords(cx);
+        self.refresh_text_marks(cx);
         cx.notify();
     }
 
@@ -523,9 +587,7 @@ impl QueryTab {
             let formatted = format_sql(part);
             self.editor.update(cx, |editor, cx| editor.replace(formatted, window, cx));
         }
-        self.ran_range.clear(cx);
-        self.update_title(cx);
-        self.mark_extra_keywords(cx);
+        self.on_text_edited(window, cx);
         cx.notify();
     }
 
@@ -642,22 +704,17 @@ impl QueryTab {
             }
             return;
         };
-        // The table query, when it has the cursor; else the editor's statement.
-        let table_sql = self.table_query.as_ref().filter(|t| t.active).map(|t| t.sql.trim_end_matches(';').to_string());
-        let (stmt, range) = match table_sql {
-            Some(sql) => (sql, None),
-            None => {
-                let editor = self.editor.read(cx);
-                let text = editor.value().to_string();
-                let selection = editor.selected_range();
-                let range = if selection.is_empty() {
-                    jnana_db::sql::statement_at(&text, editor.cursor(), connection.engine())
-                } else {
-                    Some(selection)
-                };
-                let Some(range) = range else { return };
-                (text[range.clone()].trim().to_string(), Some(range))
-            }
+        let (stmt, range) = {
+            let editor = self.editor.read(cx);
+            let text = editor.value().to_string();
+            let selection = editor.selected_range();
+            let range = if selection.is_empty() {
+                jnana_db::sql::statement_at(&text, editor.cursor(), connection.engine())
+            } else {
+                Some(selection)
+            };
+            let Some(range) = range else { return };
+            (text[range.clone()].trim().to_string(), Some(range))
         };
         if stmt.is_empty() {
             return;
@@ -739,7 +796,9 @@ impl QueryTab {
                         if run_again && let Some(script) = this.last_script.clone() {
                             let row_limit = Connections::global(cx).read(cx).row_limit(cx);
                             let total = jnana_db::sql::split_statements(&script, connection.engine()).len();
-                            this.launch(script, total, connection, row_limit, window, cx);
+                            let kind = this.run_kind.unwrap_or(RunKind::Statement);
+                            let base = this.run_base;
+                            this.launch(script, total, kind, base, connection, row_limit, window, cx);
                         }
                     }
                     Err(e) => this.messages.push(Message::new(Tone::Error, "Couldn’t reconnect", Some(format!("{e:#}")))),
@@ -808,14 +867,39 @@ impl QueryTab {
     }
 
     /// Runs the selection when there is one, else the statement at the
-    /// cursor; the table query when it has the cursor.
+    /// cursor (⌘↵).
     pub fn run_statement(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let kind = if self.is_table_query_active() { RunKind::Table } else { RunKind::Statement };
-        self.start(kind, window, cx);
+        self.start(RunKind::Statement, window, cx);
     }
 
+    /// Runs statement `number` (1-based) of the file: ⌘1–⌘9, the gutter's
+    /// badges and the Statements dialog. Nothing when there is no such
+    /// statement.
+    pub fn run_statement_number(&mut self, number: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if number >= 1 && number <= self.statements.len() {
+            self.start(RunKind::Numbered(number - 1), window, cx);
+        }
+    }
+
+    /// Runs the whole file (⌘⇧↵).
     pub fn run_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.start(RunKind::Script, window, cx);
+    }
+
+    /// Whether the whole file is running: the path bar's "Run file" is
+    /// "Cancel" meanwhile.
+    pub fn is_running_file(&self) -> bool {
+        self.running.is_some() && self.run_kind == Some(RunKind::Script)
+    }
+
+    /// How many statements the editor holds.
+    pub fn statement_count(&self) -> usize {
+        self.statements.len()
+    }
+
+    /// The statement at the cursor (1-based), the one ⌘↵ runs.
+    pub fn cursor_statement_number(&self) -> Option<usize> {
+        self.cursor_statement.map(|ix| ix + 1)
     }
 
     /// Asks the server to cancel the running statement. The run ends when the
@@ -857,6 +941,10 @@ impl QueryTab {
         if let Some(target) = self.table_target() {
             return target.name().clone();
         }
+        // A script is named after its file.
+        if let Some(name) = self.file.as_ref().and_then(|f| f.file_name()) {
+            return name;
+        }
         derive_title(&self.editor.read(cx).value())
             .unwrap_or_else(|| format!("Query {}", self.number))
             .into()
@@ -872,7 +960,7 @@ impl QueryTab {
 
     fn on_connections_event(&mut self, _: &Entity<Connections>, event: &ConnectionsEvent, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(event, ConnectionsEvent::ActiveChanged(_)) {
-            self.mark_extra_keywords(cx);
+            self.refresh_text_marks(cx);
         }
         let ConnectionsEvent::StatusChanged(id) = event else { return };
         let Some(kind) = self.pending else { return };
@@ -898,13 +986,58 @@ impl QueryTab {
         cx.notify();
     }
 
+    /// The engine the tab's SQL is written for: its connection's, else
+    /// PostgreSQL.
+    fn engine(&self, cx: &App) -> Engine {
+        self.connection(cx)
+            .and_then(|id| Connections::global(cx).read(cx).profile(id).map(|p| p.engine))
+            .unwrap_or(Engine::Postgres)
+    }
+
+    /// The text changed by an edit (typing, paste, Format SQL, an insert):
+    /// what was run is stale, the gutter's ✓ and ✗ go, and the file saves.
+    fn on_text_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ran_range.clear(cx);
+        self.file_marks = false;
+        self.update_title(cx);
+        self.refresh_text_marks(cx);
+        self.schedule_save(window, cx);
+    }
+
+    /// Splits the text into statements again and recolours what the grammar
+    /// misses: after an edit, a reload or a change of engine.
+    fn refresh_text_marks(&mut self, cx: &mut Context<Self>) {
+        let engine = self.engine(cx);
+        self.statements = {
+            let text = self.editor.read(cx).value();
+            Statements::parse(&text, engine)
+        };
+        self.mark_extra_keywords(cx);
+        self.cursor_statement = None;
+        self.sync_cursor_statement(cx);
+        cx.notify();
+    }
+
+    /// Follows the cursor to its statement and tints that statement's
+    /// stretch of the gutter.
+    fn sync_cursor_statement(&mut self, cx: &mut Context<Self>) {
+        let cursor = self.editor.read(cx).cursor();
+        let current = self.statements.at_cursor(cursor);
+        let range = current.and_then(|ix| self.statements.get(ix)).map(|s| s.range().clone());
+        let band = self.gutter_band.get_ranges(cx);
+        if current == self.cursor_statement && band.first() == range.as_ref() {
+            return;
+        }
+        self.cursor_statement = current;
+        let color = gutter::band_color(cx);
+        self.gutter_band.set(range.into_iter().map(|r| GutterDecoration::new(r).with_color(color)).collect(), cx);
+        cx.notify();
+    }
+
     /// Colours multi-word clauses the grammar does not know, for the tab's engine.
     fn mark_extra_keywords(&self, cx: &mut Context<Self>) {
         const MAX_BYTES: usize = 256 * 1024;
-        let engine = self
-            .connection(cx)
-            .and_then(|id| Connections::global(cx).read(cx).profile(id).map(|p| p.engine))
-            .unwrap_or(Engine::Postgres);
+        let engine = self.engine(cx);
         let text = self.editor.read(cx).value();
         let Some(style) = cx.theme().highlight_theme.style("keyword") else { return };
         let marks = if text.len() > MAX_BYTES { Vec::new() } else { extra_keyword_ranges(&text, engine) };
@@ -917,8 +1050,9 @@ impl QueryTab {
 
     fn start(&mut self, kind: RunKind, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(any(test, feature = "test-support"))]
-        self.run_requests.push(match (kind, &self.table_query) {
+        self.run_requests.push(match (kind, &self.table) {
             (RunKind::Table, Some(table)) => table.sql.to_string(),
+            (RunKind::Numbered(ix), _) => format!("Statement {}", ix + 1),
             _ => format!("{kind:?}"),
         });
         self.start_checked(kind, false, window, cx);
@@ -953,9 +1087,9 @@ impl QueryTab {
         };
         let row_limit = connections.read(cx).row_limit(cx);
         if kind == RunKind::Table {
-            let Some(sql) = self.table_query.as_ref().map(|t| t.sql.to_string()) else { return };
+            let Some(sql) = self.table.as_ref().map(|t| t.sql.to_string()) else { return };
             self.ran_range.clear(cx);
-            self.launch(sql, 1, connection, row_limit, window, cx);
+            self.launch(sql, 1, kind, None, connection, row_limit, window, cx);
             return;
         }
         let editor = self.editor.read(cx);
@@ -968,7 +1102,17 @@ impl QueryTab {
         let ran = match kind {
             RunKind::Statement if !selection.is_empty() => Some(selection.clone()),
             RunKind::Statement => jnana_db::sql::statement_at(&text, cursor, connection.engine()),
+            RunKind::Numbered(ix) => self.statements.get(ix).map(|s| s.range().clone()),
             RunKind::Script | RunKind::Table => None,
+        };
+        // Which file statement the run starts at, to number its results and
+        // mark its progress in the gutter.
+        let base = match kind {
+            RunKind::Statement if !selection.is_empty() => None,
+            RunKind::Statement => ran.as_ref().and_then(|r| self.statements.starting_at(r.start)),
+            RunKind::Numbered(ix) => ran.as_ref().map(|_| ix),
+            RunKind::Script => Some(0),
+            RunKind::Table => None,
         };
         match &ran {
             Some(range) => {
@@ -980,7 +1124,7 @@ impl QueryTab {
 
         let script = match kind {
             RunKind::Statement if !selection.is_empty() => text.get(selection).unwrap_or_default().to_string(),
-            RunKind::Statement => match &ran {
+            RunKind::Statement | RunKind::Numbered(_) => match &ran {
                 Some(range) => text[range.clone()].to_string(),
                 None => String::new(),
             },
@@ -1000,11 +1144,22 @@ impl QueryTab {
             self.confirm_unbounded_write(kind, &verb, table.as_deref(), window, cx);
             return;
         }
-        self.launch(script, total, connection, row_limit, window, cx);
+        self.launch(script, total, kind, base, connection, row_limit, window, cx);
     }
 
     /// Sends `script` (already checked and confirmed) and streams its results.
-    fn launch(&mut self, script: String, total: usize, connection: Arc<Connection>, row_limit: usize, window: &mut Window, cx: &mut Context<Self>) {
+    #[allow(clippy::too_many_arguments)]
+    fn launch(
+        &mut self,
+        script: String,
+        total: usize,
+        kind: RunKind,
+        base: Option<usize>,
+        connection: Arc<Connection>,
+        row_limit: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.last_script = Some(script.clone());
         // Rows arrive in chunks while the statement runs; the grid grows in place.
         let (tx, mut rx) = tokio::sync::mpsc::channel::<StreamEvent>(16);
@@ -1032,6 +1187,9 @@ impl QueryTab {
             }
         });
         self.begin_outputs(total);
+        self.run_kind = Some(kind);
+        self.run_base = base;
+        self.file_marks = kind == RunKind::Script;
         self.running = Some(Running {
             started: Instant::now(),
             connection,
@@ -1092,8 +1250,9 @@ impl QueryTab {
     /// Shows one streamed event of a run on `engine`.
     fn apply_stream_event(&mut self, engine: Engine, event: StreamEvent, row_limit: usize, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            StreamEvent::Started { sql, .. } => {
-                self.outputs.push(StatementOutput { sql, engine, elapsed: Duration::ZERO, body: OutputBody::Pending });
+            StreamEvent::Started { sql, stmt } => {
+                let statement = self.run_base.map(|base| base + stmt);
+                self.outputs.push(StatementOutput { sql, statement, engine, elapsed: Duration::ZERO, body: OutputBody::Pending });
             }
             StreamEvent::Columns { stmt, columns } => {
                 let connection = self.connection(cx);
@@ -1179,6 +1338,11 @@ impl QueryTab {
         self.table_subscription = self.selected_table().map(|table| {
             cx.subscribe_in(&table, window, |this, table, event: &TableEvent, window, cx| match event {
                 TableEvent::RightClickedCell(_, _) => this.open_cell_menu(table.clone(), window, cx),
+                // Edit mode: a double click types into the cell.
+                TableEvent::DoubleClickedCell(row, col) => {
+                    let (row, col) = (*row, *col);
+                    this.results_ui.update(cx, |c, cx| c.on_double_click(row, col, window, cx));
+                }
                 // Esc in the grid clears the picked rows with the selection.
                 TableEvent::ClearSelection => {
                     table.update(cx, |t, cx| {
@@ -1190,6 +1354,15 @@ impl QueryTab {
                 _ => cx.notify(),
             })
         });
+        // The controls around the grid follow the result shown.
+        if let Some(table) = self.selected_table()
+            && let Some(output) = self.outputs.get(ix)
+        {
+            let from_table = self.results_from_table_query();
+            let (statement, sql, engine) = (output.statement, output.sql.clone(), output.engine);
+            let connection = self.connection(cx);
+            self.results_ui.update(cx, |c, cx| c.attach(&table, from_table, statement, sql, engine, connection, window, cx));
+        }
         cx.notify();
     }
 
@@ -1225,11 +1398,39 @@ impl QueryTab {
         let rows_label = if rows == 1 { "row".to_string() } else { format!("{} rows", fmt::count(rows as u64)) };
         let remembered = self.copy_format;
         let this = cx.entity().downgrade();
+        // Filter by / Exclude the right-clicked value (a fetched cell only),
+        // and in edit mode Set to NULL.
+        let (filter_column, filter_value, null_cell) = {
+            let state = table.read(cx);
+            let grid = state.delegate();
+            match state.right_clicked_cell().and_then(|(row, col)| Some((row, col, grid.data_col(col)?))) {
+                Some((row, col, c)) => (
+                    grid.data_row(row).and_then(|_| grid.columns().get(c).cloned()),
+                    grid.value(row, c).map(str::to_string),
+                    grid.is_editing().then_some((row, col)),
+                ),
+                None => (None, None, None),
+            }
+        };
+        let controls = self.results_ui.downgrade();
         let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
             let copy_rows = this.clone();
+            let mut menu = crate::table_query::ResultsControls::cell_menu(
+                controls.clone(),
+                menu.action_context(focus.clone()),
+                filter_column.clone(),
+                filter_value.clone(),
+            );
+            if let Some((row, col)) = null_cell {
+                let controls = controls.clone();
+                menu = menu
+                    .item(PopupMenuItem::new("Set to NULL").on_click(move |_, _, cx| {
+                        _ = controls.update(cx, |c, cx| c.set_null(row, col, cx));
+                    }))
+                    .separator();
+            }
             let mut menu = menu
-                .action_context(focus.clone())
-                .menu("Copy cell", Box::new(CopyCell))
+                .menu("Copy value", Box::new(CopyCell))
                 .item(
                     PopupMenuItem::new(format!("Copy {rows_label}")).action(Box::new(CopyResults)).on_click(move |_, window, cx| {
                         _ = copy_rows.update(cx, |this, cx| this.copy_results(None, CopyScope::Selected, window, cx));
@@ -1582,7 +1783,8 @@ impl QueryTab {
                     .items_center()
                     // Docked beside the editor the row is narrow: the status row
                     // lists the statements instead.
-                    .when(self.outputs.len() > 1 && !self.is_narrow(cx), |this| this.child(self.render_output_picker(cx)))
+                    .when(self.shows_output_picker() && !self.is_narrow(cx), |this| this.child(self.render_output_picker(cx)))
+                    .when(self.output_kind == OutputKind::Results, |this| this.child(self.results_ui.read(cx).find_bar().clone()))
                     .children(status)
                     .child(self.render_panel_controls(cx)),
             )
@@ -1669,14 +1871,31 @@ impl QueryTab {
         cx.notify();
     }
 
+    /// "Statement 3 of 5": the shown result's statement, numbered as in the
+    /// file when it is one of the file's statements, else within the run.
+    fn output_label(&self, ix: usize) -> (usize, usize) {
+        match self.outputs.get(ix).and_then(|o| o.statement) {
+            Some(statement) if self.statements.len() > statement => (statement + 1, self.statements.len()),
+            _ => (ix + 1, self.outputs.len()),
+        }
+    }
+
+    /// Whether the output row lists the run's results: a run of several, or
+    /// one statement of a file that has several.
+    fn shows_output_picker(&self) -> bool {
+        self.outputs.len() > 1
+            || (self.statements.len() > 1 && self.outputs.get(self.selected_output).is_some_and(|o| o.statement.is_some()))
+    }
+
     fn render_output_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let current = &self.outputs[self.selected_output];
-        let label = format!("Statement {} of {}", self.selected_output + 1, self.outputs.len());
+        let (number, total) = self.output_label(self.selected_output);
+        let label = format!("Statement {number} of {total}");
         let items: Vec<(usize, String)> = self
             .outputs
             .iter()
             .enumerate()
-            .map(|(i, o)| (i, format!("{}  {}", i + 1, output_summary(o, cx))))
+            .map(|(i, o)| (i, format!("{}  {}", self.output_label(i).0, output_summary(o, cx))))
             .collect();
         let entity = cx.entity().downgrade();
         Button::new("output-picker")
@@ -1722,15 +1941,6 @@ impl QueryTab {
                     .text_color(theme.foreground)
                     .child(SharedString::from(fmt::duration(running.started.elapsed()))),
             )
-            .child(
-                Button::new("cancel-run")
-                    .small()
-                    .outline()
-                    .icon(AppIcon::Stop)
-                    .label("Cancel")
-                    .disabled(running.cancelling)
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-            )
     }
 
     /// "12 rows  1.90 ms", then for rows the Raw toggle, Copy and Export.
@@ -1746,7 +1956,11 @@ impl QueryTab {
             OutputBody::Rows(table) => {
                 let grid = table.read(cx).delegate();
                 let n = grid.row_count();
-                row = row.child(text(format!("{} {}", fmt::count(n as u64), if n == 1 { "row" } else { "rows" }))).child(duration);
+                // The paging line under the grid counts the rows when it shows.
+                if !self.results_ui.read(cx).shows_paging() {
+                    row = row.child(text(format!("{} {}", fmt::count(n as u64), if n == 1 { "row" } else { "rows" })));
+                }
+                row = row.child(duration);
                 if grid.truncated() {
                     row = row.child(
                         h_flex()
@@ -1761,6 +1975,7 @@ impl QueryTab {
                 row = row
                     // A hairline between the receipt and the commands (1 px by design).
                     .child(div().mx_1().w(px(1.)).h(rems(1.0667)).bg(theme.border))
+                    .children(self.results_ui.update(cx, |c, cx| c.render_edit_toggle(cx)))
                     .child(
                         Button::new("raw-results")
                             .ghost()
@@ -2009,6 +2224,9 @@ impl QueryTab {
                     .on_action(cx.listener(Self::copy_cell))
                     .on_action(cx.listener(Self::copy_row))
                     .on_action(cx.listener(Self::toggle_pin_column))
+                    .on_action(cx.listener(|this, _: &jnana_ui::actions::FindInResults, window, cx| {
+                        this.results_ui.update(cx, |c, cx| c.open_find(window, cx));
+                    }))
                     .size_full()
                     .capture_any_mouse_down(move |e, _, _| at.set(e.position))
                     .child(
@@ -2040,71 +2258,6 @@ impl QueryTab {
             }
             OutputBody::Pending => empty_state("Waiting for the server…", cx).into_any_element(),
         }
-    }
-
-    /// A table tab's read-only table query, in its own shaded line above the
-    /// editor: the SQL in the editor's font, coloured like the editor, and
-    /// the ⌘0 that runs it as quiet text at the end. A click gives it the
-    /// cursor (shown by the selection tint), so Run and ⌘↵ run it.
-    fn render_table_query(&self, font_size: Pixels, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
-        let table = self.table_query.as_ref()?;
-        let theme = cx.theme();
-        let engine = self
-            .connection(cx)
-            .and_then(|id| Connections::global(cx).read(cx).profile(id).map(|p| p.engine))
-            .unwrap_or(Engine::Postgres);
-        let keyword = theme.highlight_theme.style("keyword").unwrap_or_default();
-        let number = theme.highlight_theme.style("number").unwrap_or_default();
-        let highlights: Vec<_> = crate::logic::keyword_and_number_ranges(&table.sql, engine)
-            .into_iter()
-            .map(|(range, is_keyword)| (range, if is_keyword { keyword } else { number }))
-            .collect();
-        let sql = gpui_kit::StyledText::new(table.sql.clone()).with_highlights(highlights);
-        let hint_color = theme.muted_foreground.opacity(0.7);
-        Some(
-            h_flex()
-                .id("table-query")
-                .test_support()
-                .track_focus(&table.focus)
-                .role(gpui_kit::Role::Group)
-                .aria_label("Table query, read-only")
-                .flex_none()
-                .w_full()
-                .py_1p5()
-                .pl(rems(TABLE_QUERY_INSET_REMS))
-                .pr_3()
-                .gap_3()
-                .bg(if table.active { theme.sidebar_accent } else { theme.tab_bar })
-                .border_b_1()
-                .border_color(theme.border)
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(font_size)
-                        .line_height(relative(EDITOR_LINE_HEIGHT))
-                        .text_color(theme.foreground)
-                        .child(sql),
-                )
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .flex_none()
-                        .text_xs()
-                        .text_color(hint_color)
-                        .child(Shortcut::new(Box::new(RunTableQuery), Some(QUERY_CONTEXT)).plain()),
-                )
-                .tooltip(|window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new("Read-only table query")
-                        .action(&RunTableQuery, Some(QUERY_CONTEXT))
-                        .build(window, cx)
-                })
-                .on_mouse_down(gpui_kit::MouseButton::Left, cx.listener(|this, _, window, cx| {
-                    this.activate_table_query(window, cx);
-                }))
-                .into_any_element(),
-        )
     }
 
     /// A fresh tab's output: what to do next, each with its shortcut, as the
@@ -2517,7 +2670,11 @@ impl Render for QueryTab {
         let output = match self.output_kind {
             OutputKind::Results => match raw {
                 Some(raw) => raw,
-                None => self.render_results(cx).into_any_element(),
+                None => {
+                    let body = self.render_results(cx).into_any_element();
+                    let (above, below) = self.results_ui.update(cx, |c, cx| (c.render_above(cx), c.render_below(cx)));
+                    v_flex().size_full().child(above).child(div().flex_1().min_h_0().child(body)).child(below).into_any_element()
+                }
             },
             OutputKind::Messages => self.render_messages(cx).into_any_element(),
             OutputKind::Activity => self.activity.clone().into_any_element(),
@@ -2572,15 +2729,22 @@ impl Render for QueryTab {
             });
         // The font size is the user's preference, in points (13 by default).
         let font_size = px(AppPrefs::global(cx).prefs().editor_font_size);
-        let table_query = self.render_table_query(font_size, cx);
-        let editor = v_flex().size_full().children(table_query).child(
-            div().flex_1().min_h_0().child(
-                Editor::new(&self.editor)
-                    .bordered(false)
-                    .h(relative(1.))
-                    .text_size(font_size)
-                    .line_height(relative(EDITOR_LINE_HEIGHT)),
-            ),
+        let gutter = self.render_gutter(window, cx);
+        let editor = v_flex().size_full().children(self.render_file_bars(cx)).child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    Editor::new(&self.editor)
+                        .bordered(false)
+                        .h(relative(1.))
+                        .text_size(font_size)
+                        .line_height(relative(EDITOR_LINE_HEIGHT)),
+                )
+                // After the editor: its layout of this frame is known when
+                // the badges are placed.
+                .children(gutter),
         );
         let layout = PaneLayout::global(cx);
         let dock = layout.output_dock();
@@ -2599,7 +2763,12 @@ impl Render for QueryTab {
                     cx.propagate();
                 }
             }))
+            .on_action(cx.listener(|this, action: &RunStatementN, window, cx| this.run_statement_number(action.0, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenStatements, window, cx| this.open_statements(window, cx)))
             .on_action(cx.listener(Self::on_cancel))
+            .on_action(cx.listener(|this, _: &jnana_ui::actions::ToggleEditMode, window, cx| {
+                this.results_ui.update(cx, |c, cx| c.toggle_edit(window, cx));
+            }))
             .on_action(cx.listener(Self::on_explain))
             .on_action(cx.listener(Self::on_explain_analyze))
             .on_action(cx.listener(|this, _: &FormatSql, window, cx| this.format_sql(window, cx)))

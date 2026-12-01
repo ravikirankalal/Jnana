@@ -1,0 +1,269 @@
+//! Headless UI tests of the editor side of a query tab: statement numbers
+//! and gutter badges, ⌘1–⌘9, file runs' marks, table tabs without the
+//! read-only line, and file-backed tabs (first save, autosave, Ask mode,
+//! a change on disk under unsaved edits).
+//!
+//! They run on GPUI's test platform (the workspace's test build enables
+//! gpui-kit's `test-support`), with settings in a temporary folder and
+//! script files in another.
+
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext};
+use jnana_db::Engine;
+use jnana_scripts::{DiskChange, SaveNewMode, SaveState, Scripts};
+use uuid::Uuid;
+
+use super::test_support::{affected, failed, rows};
+use super::{GutterBadge, QueryTab, TableTarget};
+use crate::SaveOutcome;
+
+const FILE: &str = "-- Daily totals\nSELECT 1;\n\nSELECT 2;\n\nUPDATE t SET a = 1 WHERE b;\n";
+
+/// A fresh folder under the system's temporary one.
+fn temp_dir(what: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("jnana-editor-{what}-{}", Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).expect("create a temp folder");
+    dir
+}
+
+fn setup(cx: &mut TestAppContext) {
+    static CONFIG: OnceLock<PathBuf> = OnceLock::new();
+    CONFIG.get_or_init(|| {
+        let dir = temp_dir("config");
+        // SAFETY: set once, before any App of this process reads them.
+        unsafe {
+            std::env::set_var("JNANA_CONFIG_DIR", &dir);
+            std::env::set_var("JNANA_NO_KEYCHAIN", "1");
+        }
+        dir
+    });
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        jnana_ui::init(cx);
+        jnana_connections::init(cx);
+        jnana_scripts::init(cx);
+        let root = temp_dir("scripts");
+        Scripts::global(cx).update(cx, |scripts, cx| {
+            scripts.set_root(Some(root), cx);
+            scripts.set_save_new_mode(SaveNewMode::JnanaFolder, cx);
+        });
+    });
+}
+
+fn open(cx: &mut TestAppContext, build: impl FnOnce(&mut gpui_kit::Window, &mut gpui_kit::Context<QueryTab>) -> QueryTab + 'static) -> (Entity<QueryTab>, &mut VisualTestContext) {
+    setup(cx);
+    let (tab, cx) = cx.add_window_view(build);
+    cx.run_until_parked();
+    (tab, cx)
+}
+
+fn focus_editor(tab: &Entity<QueryTab>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| tab.read(cx).editor().focus_handle(cx).focus(window, cx));
+    cx.run_until_parked();
+}
+
+fn move_cursor_to(tab: &Entity<QueryTab>, offset: usize, cx: &mut VisualTestContext) {
+    let editor = tab.read_with(cx, |t, _| t.editor().clone());
+    editor.update(cx, |editor, cx| editor.set_selected_range(offset..offset, cx));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn statements_are_numbered_and_the_cursor_statement_shows_run(cx: &mut TestAppContext) {
+    let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, FILE.into(), false, window, cx));
+    tab.read_with(cx, |t, _| {
+        assert_eq!(t.statement_count(), 3);
+        assert_eq!(t.cursor_statement_number(), Some(1));
+        assert_eq!(t.gutter_badges(), vec![GutterBadge::Run, GutterBadge::Number, GutterBadge::Number]);
+    });
+    move_cursor_to(&tab, FILE.find("UPDATE").unwrap() + 2, cx);
+    tab.read_with(cx, |t, _| {
+        assert_eq!(t.cursor_statement_number(), Some(3));
+        assert_eq!(t.gutter_badges(), vec![GutterBadge::Number, GutterBadge::Number, GutterBadge::Run]);
+    });
+    // Hovering a number turns it into a run triangle.
+    tab.update(cx, |t, cx| t.set_gutter_hover(0, true, cx));
+    assert_eq!(tab.read_with(cx, |t, _| t.gutter_badges()[0]), GutterBadge::Run);
+    tab.update(cx, |t, cx| t.set_gutter_hover(0, false, cx));
+    assert_eq!(tab.read_with(cx, |t, _| t.gutter_badges()[0]), GutterBadge::Number);
+}
+
+#[gpui_kit::test]
+fn secondary_digit_runs_statement_n(cx: &mut TestAppContext) {
+    let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, FILE.into(), false, window, cx));
+    focus_editor(&tab, cx);
+    let key = if cfg!(target_os = "macos") { "cmd-2" } else { "ctrl-2" };
+    cx.simulate_keystrokes(key);
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, _| t.run_requests().to_vec()), vec!["Statement 2".to_string()]);
+    // No statement 9: nothing runs.
+    let key = if cfg!(target_os = "macos") { "cmd-9" } else { "ctrl-9" };
+    cx.simulate_keystrokes(key);
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, _| t.run_requests().len()), 1);
+}
+
+#[gpui_kit::test]
+fn a_file_run_marks_its_statements_until_the_next_edit(cx: &mut TestAppContext) {
+    let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, FILE.into(), false, window, cx));
+    let mut events = rows(0, "SELECT 1", &[("?column?", "int4")], &[&[Some("1")]], false);
+    events.extend(failed(1, "SELECT 2", "boom"));
+    cx.update(|window, cx| tab.update(cx, |t, cx| t.replay_file_run(Engine::Postgres, events, window, cx)));
+    tab.read_with(cx, |t, _| {
+        assert_eq!(t.gutter_badges(), vec![GutterBadge::Done, GutterBadge::Failed, GutterBadge::Number]);
+        // Results are numbered as the file's statements.
+        assert!(t.shown_statement_number().is_some());
+    });
+    focus_editor(&tab, cx);
+    cx.simulate_input(" ");
+    cx.run_until_parked();
+    let badges = tab.read_with(cx, |t, _| t.gutter_badges());
+    assert!(!badges.contains(&GutterBadge::Done) && !badges.contains(&GutterBadge::Failed), "{badges:?}");
+}
+
+#[gpui_kit::test]
+fn a_single_statement_result_is_numbered_as_in_the_file(cx: &mut TestAppContext) {
+    let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, FILE.into(), false, window, cx));
+    cx.update(|window, cx| {
+        tab.update(cx, |t, cx| {
+            t.run_base = Some(2);
+            t.replay_run(Engine::Postgres, 1, affected(0, "UPDATE t SET a = 1 WHERE b", 4), window, cx);
+        })
+    });
+    assert_eq!(tab.read_with(cx, |t, _| t.shown_statement_number()), Some(3));
+}
+
+#[gpui_kit::test]
+fn table_tabs_have_no_read_only_line(cx: &mut TestAppContext) {
+    let conn = Uuid::new_v4();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::new_table(conn, TableTarget::new("public", "orders"), window, cx));
+    tab.read_with(cx, |t, cx| {
+        assert!(t.is_table_tab());
+        assert_eq!(t.table_query_sql().as_deref(), Some("SELECT * FROM public.orders LIMIT 100;"));
+        assert!(t.sql(cx).is_empty(), "the table query is not in the editor");
+        assert!(!t.is_table_query_active());
+        assert_eq!(t.title().as_ref(), "orders");
+    });
+    assert_eq!(tab.read_with(cx, |t, _| t.run_requests().to_vec()), vec!["SELECT * FROM public.orders LIMIT 100;".to_string()]);
+    // The grid's bar sets another table query; ⌘0 runs it.
+    tab.update(cx, |t, cx| t.set_table_query_sql("SELECT * FROM public.orders WHERE id = 1 LIMIT 100;", cx));
+    focus_editor(&tab, cx);
+    let key = if cfg!(target_os = "macos") { "cmd-0" } else { "ctrl-0" };
+    cx.simulate_keystrokes(key);
+    cx.run_until_parked();
+    assert_eq!(
+        tab.read_with(cx, |t, _| t.run_requests().last().cloned()),
+        Some("SELECT * FROM public.orders WHERE id = 1 LIMIT 100;".to_string())
+    );
+}
+
+#[gpui_kit::test]
+fn the_first_edit_creates_query_n_and_autosave_follows(cx: &mut TestAppContext) {
+    let conn = Uuid::new_v4();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::new(Some(conn), String::new(), false, window, cx));
+    assert!(tab.read_with(cx, |t, _| t.file_path().is_none()));
+    focus_editor(&tab, cx);
+    cx.simulate_input("SELECT 1;");
+    cx.run_until_parked();
+    let path = tab.read_with(cx, |t, _| t.file_path().map(|p| p.to_path_buf())).expect("the first edit made a file");
+    let name = path.file_name().unwrap().to_string_lossy().to_string();
+    assert!(name.starts_with("Query ") && name.ends_with(".sql"), "{name}");
+    assert_eq!(tab.read_with(cx, |t, _| t.title().to_string()), name, "the tab is titled with the file name");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 1;");
+    cx.simulate_input(" SELECT 2;");
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, cx| t.is_unsaved(cx)), "the dot shows while a save is pending");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(!tab.read_with(cx, |t, cx| t.is_unsaved(cx)));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 1; SELECT 2;");
+}
+
+#[gpui_kit::test]
+fn ask_mode_needs_a_location_then_save_as_adopts_it(cx: &mut TestAppContext) {
+    let conn = Uuid::new_v4();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::new(Some(conn), String::new(), false, window, cx));
+    cx.update(|_, cx| Scripts::global(cx).update(cx, |s, cx| s.set_save_new_mode(SaveNewMode::Ask, cx)));
+    focus_editor(&tab, cx);
+    cx.simulate_input("SELECT 3;");
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, _| t.file_path().is_none()), "nothing is written in Ask mode");
+    assert!(tab.read_with(cx, |t, cx| t.needs_location(cx)));
+    assert_eq!(tab.update(cx, |t, cx| t.save_now(cx)), SaveOutcome::NeedsLocation);
+    let path = temp_dir("ask").join("mine.sql");
+    assert_eq!(tab.update(cx, |t, cx| t.save_as(path.clone(), cx)), SaveOutcome::Saved);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 3;");
+    tab.read_with(cx, |t, cx| {
+        assert_eq!(t.file_path(), Some(path.as_path()));
+        assert_eq!(t.title().as_ref(), "mine.sql");
+        assert!(!t.needs_location(cx));
+    });
+    assert_eq!(tab.update(cx, |t, cx| t.save_now(cx)), SaveOutcome::NothingToSave);
+}
+
+#[gpui_kit::test]
+fn a_change_on_disk_under_pending_edits_asks_and_keep_mine_writes(cx: &mut TestAppContext) {
+    let path = temp_dir("disk").join("chargebacks_daily.sql");
+    std::fs::write(&path, "SELECT 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    assert_eq!(tab.read_with(cx, |t, _| t.title().to_string()), "chargebacks_daily.sql");
+    focus_editor(&tab, cx);
+    cx.simulate_input("-- mine\n");
+    cx.run_until_parked();
+    tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Changed("SELECT 99;".into()), cx));
+    tab.read_with(cx, |t, cx| {
+        assert!(t.file.as_ref().unwrap().disk_change.is_some(), "the bar asks");
+        assert!(t.is_unsaved(cx));
+    });
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "SELECT 1;", "nothing is written while the bar asks");
+    tab.update(cx, |t, cx| t.keep_mine(cx));
+    cx.run_until_parked();
+    let mine = tab.read_with(cx, |t, cx| t.sql(cx));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), mine);
+    assert!(!tab.read_with(cx, |t, cx| t.is_unsaved(cx)));
+}
+
+#[gpui_kit::test]
+fn a_change_on_disk_without_edits_reloads_quietly(cx: &mut TestAppContext) {
+    let path = temp_dir("quiet").join("q.sql");
+    std::fs::write(&path, "SELECT 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    tab.update(cx, |t, cx| t.on_disk_change(DiskChange::Changed("SELECT 1;\nSELECT 2;".into()), cx));
+    cx.run_until_parked();
+    tab.read_with(cx, |t, cx| {
+        assert_eq!(t.sql(cx), "SELECT 1;\nSELECT 2;");
+        assert_eq!(t.statement_count(), 2);
+        assert!(!t.is_unsaved(cx));
+        assert_eq!(t.save_state(cx), Some(SaveState::Saved));
+    });
+}
+
+#[gpui_kit::test]
+fn a_header_for_a_table_that_is_gone_opens_a_query_tab(cx: &mut TestAppContext) {
+    setup(cx);
+    // Without a schema snapshot the header is trusted: a table tab.
+    let path = temp_dir("header").join("orders.sql");
+    std::fs::write(&path, "-- jnana: table-tab connection=x database=shop table=public.orders\nSELECT 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = cx.add_window_view(move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    cx.run_until_parked();
+    // No profile for this connection: the header's connection does not
+    // match, so it opens as a regular script with the header in the text.
+    tab.read_with(cx, |t, cx| {
+        assert!(!t.is_table_tab());
+        assert!(t.sql(cx).starts_with("-- jnana: table-tab"));
+        assert_eq!(t.title().as_ref(), "orders.sql");
+    });
+}

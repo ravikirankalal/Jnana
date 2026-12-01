@@ -1,0 +1,410 @@
+//! File-backed tabs: opening a script, creating it on the first edit,
+//! autosaving, following changes made on disk, and the two bars over the
+//! editor ("Couldn't save … Retry", "… changed on disk. Reload / Keep mine").
+
+use std::path::{Path, PathBuf};
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex};
+use gpui_kit::{
+    AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _,
+    Styled as _, Window, div, rems,
+};
+use jnana_connections::Connections;
+use jnana_scripts::{Autosaver, DiskChange, SaveNewMode, SaveState, ScriptHeader, Scripts};
+use uuid::Uuid;
+
+use super::{QueryTab, QueryTabEvent, TABLE_QUERY_LIMIT, TableTab, TableTarget};
+use crate::file::{Opened, SaveOutcome, ScriptFile, classify_open, describe_io_error, file_text, not_found_note};
+
+impl QueryTab {
+    /// Opens the script at `path` on `connection`. A header naming a table of
+    /// this connection makes a table tab (the editor shows the text below
+    /// the header); a header whose table is gone opens as a regular tab with
+    /// the note "public.orders not found, opened as a query tab". A file that
+    /// cannot be read opens an empty tab that says why, tied to no file.
+    pub fn open_file(path: PathBuf, connection: Uuid, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let text = match jnana_scripts::read_script(&path) {
+            Ok(text) => text,
+            Err(e) => {
+                let mut this = Self::new(Some(connection), String::new(), false, window, cx);
+                let name = crate::file::file_title(&path).unwrap_or_default();
+                this.show_problem(&format!("Couldn’t open {name}"), Some(describe_io_error(&e)), cx);
+                return this;
+            }
+        };
+        let (name, snapshot) = {
+            let connections = Connections::global(cx).read(cx);
+            (connections.profile(connection).map(|p| p.display_name()).unwrap_or_default(), connections.schema(connection))
+        };
+        let find_table = |schema: &str, table: &str| match &snapshot {
+            // Not loaded yet: trust the header.
+            None => Some((schema.to_string(), table.to_string())),
+            Some(snapshot) => snapshot
+                .objects
+                .iter()
+                .find(|o| (schema.is_empty() || o.schema.eq_ignore_ascii_case(schema)) && o.name.eq_ignore_ascii_case(table))
+                .map(|o| (o.schema.clone(), o.name.clone())),
+        };
+        match classify_open(text, &name, find_table) {
+            Opened::Table { header, schema, table, body } => {
+                let mut this = Self::new(Some(connection), body, false, window, cx);
+                this.make_table_tab(connection, TableTarget::new(schema, table), cx);
+                this.attach_file(path, Some(header), cx);
+                cx.defer_in(window, |this, window, cx| this.run_table_query(window, cx));
+                this
+            }
+            Opened::Query { text, missing } => {
+                let mut this = Self::new(Some(connection), text, false, window, cx);
+                this.attach_file(path, None, cx);
+                if let Some(table) = missing {
+                    let note = not_found_note(&table);
+                    cx.defer_in(window, move |_, window, cx| window.push_notification(Notification::info(note), cx));
+                }
+                this
+            }
+        }
+    }
+
+    /// Ties the tab to `target` and its default table query.
+    pub(super) fn make_table_tab(&mut self, connection: Uuid, target: TableTarget, cx: &mut Context<Self>) {
+        let engine = Connections::global(cx)
+            .read(cx)
+            .profile(connection)
+            .map(|p| p.engine)
+            .unwrap_or(jnana_db::Engine::Postgres);
+        let sql = crate::logic::table_query_sql(engine, target.schema(), target.name(), TABLE_QUERY_LIMIT);
+        self.table = Some(TableTab { target, sql: sql.into() });
+        self.update_title(cx);
+    }
+
+    /// Where a table tab's script lives and the header it starts with.
+    fn table_script(&self, cx: &gpui_kit::App) -> Option<(PathBuf, ScriptHeader)> {
+        let table = self.table.as_ref()?;
+        let connection = self.connection?;
+        let scripts = Scripts::try_global(cx)?;
+        let database = Connections::global(cx).read(cx).profile(connection)?.database.clone();
+        let scripts = scripts.read(cx);
+        let (schema, name) = (table.target.schema(), table.target.name());
+        Some((
+            scripts.table_script_path(connection, &database, schema, name, cx),
+            scripts.table_header(connection, &database, schema, name, cx),
+        ))
+    }
+
+    /// A new table tab: when its table already has a script, the editor
+    /// opens it (the text below the header) and the tab saves to it.
+    pub(super) fn adopt_table_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((path, header)) = self.table_script(cx) else { return };
+        if !path.is_file() {
+            return;
+        }
+        let Ok(text) = jnana_scripts::read_script(&path) else { return };
+        let body = match jnana_scripts::parse_header(&text) {
+            Some((_, body)) => body.to_string(),
+            None => text,
+        };
+        self.editor.update(cx, |editor, cx| editor.set_value(body, window, cx));
+        self.attach_file(path, Some(header), cx);
+        self.refresh_text_marks(cx);
+    }
+
+    /// Makes `path` the tab's file: autosave and the watcher follow it.
+    fn attach_file(&mut self, path: PathBuf, header: Option<ScriptHeader>, cx: &mut Context<Self>) {
+        let saver = cx.new(|_| Autosaver::new(path.clone()));
+        let subscriptions = vec![cx.observe(&saver, |_, _, cx| {
+            cx.emit(QueryTabEvent::SaveStateChanged);
+            cx.notify();
+        })];
+        let watch = jnana_scripts::watch(path.clone(), cx, |this: &mut Self, change, cx| this.on_disk_change(change, cx));
+        if let Some(old) = self.file.take() {
+            // Its text is in the new file; nothing more goes to the old one.
+            old.saver.update(cx, |saver, cx| saver.discard(cx));
+        }
+        self.file = Some(ScriptFile { path, saver, header, _watch: watch, disk_change: None, _subscriptions: subscriptions });
+        self.update_title(cx);
+        cx.emit(QueryTabEvent::FileChanged);
+        cx.emit(QueryTabEvent::SaveStateChanged);
+        cx.notify();
+    }
+
+    /// The file a first edit creates: a table tab's script (with its
+    /// header), else `Query N.sql` in the connection's Jnana folder. `None`
+    /// in "Ask where to save" mode (and without the Scripts model).
+    fn new_file_target(&self, cx: &gpui_kit::App) -> Option<(PathBuf, Option<ScriptHeader>)> {
+        if self.table.is_some() {
+            return self.table_script(cx).map(|(path, header)| (path, Some(header)));
+        }
+        let scripts = Scripts::try_global(cx)?;
+        let scripts = scripts.read(cx);
+        if scripts.save_new_mode() == SaveNewMode::Ask {
+            return None;
+        }
+        let connection = self.connection(cx)?;
+        Some((scripts.new_script_path(connection, &format!("Query {}", self.number), cx), None))
+    }
+
+    /// After an edit: the file saves once typing pauses; the first edit
+    /// creates it (see [`Self::new_file_target`]).
+    pub(super) fn schedule_save(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let body = self.sql(cx);
+        if let Some(file) = &self.file {
+            // The file changed on disk meanwhile: nothing is written until
+            // Reload or Keep mine.
+            if file.disk_change.is_some() {
+                return;
+            }
+            let text = file_text(file.header.as_ref(), &body);
+            file.saver.update(cx, |saver, cx| saver.schedule(text, cx));
+            return;
+        }
+        if body.trim().is_empty() {
+            return;
+        }
+        let Some((path, header)) = self.new_file_target(cx) else { return };
+        let text = file_text(header.as_ref(), &body);
+        self.attach_file(path, header, cx);
+        if let Some(file) = &self.file {
+            file.saver.update(cx, |saver, cx| saver.save_now(text, cx));
+        }
+    }
+
+    /// The file the tab shows, if it has one.
+    pub fn file_path(&self) -> Option<&Path> {
+        self.file.as_ref().map(|f| f.path.as_path())
+    }
+
+    /// The file's save state; `None` without a file.
+    pub fn save_state(&self, cx: &gpui_kit::App) -> Option<SaveState> {
+        self.file.as_ref().map(|f| f.saver.read(cx).state().clone())
+    }
+
+    /// Whether the tab shows the unsaved dot: a save is pending or failed,
+    /// or the file changed on disk under unsaved edits.
+    pub fn is_unsaved(&self, cx: &gpui_kit::App) -> bool {
+        self.file.as_ref().is_some_and(|f| f.disk_change.is_some() || crate::file::is_unsaved(f.saver.read(cx).state()))
+    }
+
+    /// A tab in "Ask where to save" mode with text that was never saved: ⌘S
+    /// (and closing) asks where.
+    pub fn needs_location(&self, cx: &gpui_kit::App) -> bool {
+        self.file.is_none()
+            && self.table.is_none()
+            && Scripts::try_global(cx).is_some_and(|s| s.read(cx).save_new_mode() == SaveNewMode::Ask)
+            && !self.sql(cx).trim().is_empty()
+    }
+
+    /// Writes the tab's text now, skipping the autosave's pause (⌘S, Save
+    /// all, quitting). A tab without a file gets one as a first edit would;
+    /// in Ask mode it needs a location first.
+    pub fn save_now(&mut self, cx: &mut Context<Self>) -> SaveOutcome {
+        let body = self.sql(cx);
+        if self.file.is_none() {
+            if self.needs_location(cx) {
+                return SaveOutcome::NeedsLocation;
+            }
+            if body.trim().is_empty() {
+                return SaveOutcome::NothingToSave;
+            }
+            let Some((path, header)) = self.new_file_target(cx) else { return SaveOutcome::NothingToSave };
+            self.attach_file(path, header, cx);
+        } else if !self.is_unsaved(cx) {
+            return SaveOutcome::NothingToSave;
+        }
+        self.write_file_now(&body, cx)
+    }
+
+    /// Saves the tab to `path` (⌘⇧S, or ⌘S once a location was chosen) and
+    /// makes it the tab's file.
+    pub fn save_as(&mut self, path: PathBuf, cx: &mut Context<Self>) -> SaveOutcome {
+        let body = self.sql(cx);
+        let header = self.file.as_ref().and_then(|f| f.header.clone());
+        let text = file_text(header.as_ref(), &body);
+        match jnana_scripts::write_script(&path, &text) {
+            Ok(()) => {
+                self.attach_file(path, header, cx);
+                SaveOutcome::Saved
+            }
+            Err(e) => SaveOutcome::Failed(describe_io_error(&e)),
+        }
+    }
+
+    /// Writes the editor's text to the tab's file on the spot.
+    fn write_file_now(&mut self, body: &str, cx: &mut Context<Self>) -> SaveOutcome {
+        let Some(file) = self.file.as_mut() else { return SaveOutcome::NothingToSave };
+        let text = file_text(file.header.as_ref(), body);
+        file.disk_change = None;
+        let outcome = match jnana_scripts::write_script(&file.path, &text) {
+            Ok(()) => {
+                file.saver.update(cx, |saver, cx| saver.discard(cx));
+                SaveOutcome::Saved
+            }
+            Err(e) => {
+                // The autosaver tries once more and keeps the text for Retry;
+                // its failure shows the "Couldn't save" bar.
+                file.saver.update(cx, |saver, cx| saver.save_now(text, cx));
+                SaveOutcome::Failed(describe_io_error(&e))
+            }
+        };
+        cx.emit(QueryTabEvent::SaveStateChanged);
+        cx.notify();
+        outcome
+    }
+
+    /// The watcher saw the file change outside Jnana. Without unsaved edits
+    /// the tab takes the new text quietly; with them, the bar asks.
+    pub(super) fn on_disk_change(&mut self, change: DiskChange, cx: &mut Context<Self>) {
+        let DiskChange::Changed(text) = change else {
+            // Deleted or moved away: the next edit writes it again.
+            return;
+        };
+        let Some(file) = self.file.as_mut() else { return };
+        let body = match (&file.header, jnana_scripts::parse_header(&text)) {
+            (Some(_), Some((_, body))) => body.to_string(),
+            _ => text,
+        };
+        if body == self.editor.read(cx).value().to_string() {
+            return;
+        }
+        if file.saver.read(cx).is_dirty() {
+            file.disk_change = Some(body);
+            // Nothing is written while the bar asks.
+            file.saver.update(cx, |saver, cx| saver.discard(cx));
+            cx.emit(QueryTabEvent::SaveStateChanged);
+            cx.notify();
+            return;
+        }
+        self.reload_with(body, cx);
+    }
+
+    /// Replaces the editor's text with the file's (Reload, or a quiet
+    /// reload), keeping the cursor where it was as far as the text allows.
+    fn reload_with(&mut self, body: String, cx: &mut Context<Self>) {
+        let window = self.window_handle;
+        cx.spawn(async move |this, cx| {
+            _ = cx.update_window(window, |_, window, cx| {
+                _ = this.update(cx, |this, cx| {
+                    let cursor = this.editor.read(cx).cursor().min(body.len());
+                    let cursor = (0..=cursor).rev().find(|i| body.is_char_boundary(*i)).unwrap_or(0);
+                    this.editor.update(cx, |editor, cx| {
+                        editor.set_value(body, window, cx);
+                        editor.set_selected_range(cursor..cursor, cx);
+                    });
+                    if let Some(file) = this.file.as_mut() {
+                        file.disk_change = None;
+                        file.saver.update(cx, |saver, cx| saver.discard(cx));
+                    }
+                    this.ran_range.clear(cx);
+                    this.file_marks = false;
+                    this.update_title(cx);
+                    this.refresh_text_marks(cx);
+                    cx.emit(QueryTabEvent::SaveStateChanged);
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// Reload: the file's text replaces the unsaved edits.
+    fn reload_from_disk(&mut self, cx: &mut Context<Self>) {
+        if let Some(body) = self.file.as_mut().and_then(|f| f.disk_change.clone()) {
+            self.reload_with(body, cx);
+        }
+    }
+
+    /// Keep mine: the tab's text goes to the file now.
+    pub(super) fn keep_mine(&mut self, cx: &mut Context<Self>) {
+        let body = self.sql(cx);
+        self.write_file_now(&body, cx);
+    }
+
+    fn retry_save(&mut self, cx: &mut Context<Self>) {
+        if let Some(file) = &self.file {
+            file.saver.update(cx, |saver, cx| saver.retry(cx));
+        }
+    }
+
+    /// The bars over the editor: a failed save, then a change on disk.
+    pub(super) fn render_file_bars(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(file) = &self.file else { return Vec::new() };
+        let theme = cx.theme().clone();
+        let name = file.file_name().unwrap_or_default();
+        let dark = theme.is_dark();
+        let bar = |id: &'static str, tint: gpui_kit::Hsla| {
+            h_flex()
+                .id(id)
+                .flex_none()
+                .w_full()
+                .h(rems(2.2667))
+                .pl_3()
+                .pr_1p5()
+                .gap_2()
+                .justify_between()
+                .text_size(rems(0.8))
+                .text_color(theme.foreground)
+                .bg(tint)
+                .border_b_1()
+                .border_color(theme.border)
+        };
+        let mut bars = Vec::new();
+        if let SaveState::Failed(reason) = file.saver.read(cx).state() {
+            let message = SharedString::from(format!("Couldn’t save {name}: {reason}."));
+            bars.push(
+                bar("save-failed", theme.danger.opacity(if dark { 0.12 } else { 0.08 }))
+                    .role(gpui_kit::Role::Alert)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .min_w_0()
+                            .child(Icon::new(IconName::CircleAlert).small().text_color(theme.danger))
+                            .child(div().truncate().child(message)),
+                    )
+                    .child(
+                        Button::new("save-retry")
+                            .outline()
+                            .small()
+                            .label("Retry")
+                            .on_click(cx.listener(|this, _, _, cx| this.retry_save(cx))),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if file.disk_change.is_some() {
+            let message = SharedString::from(format!("{name} changed on disk."));
+            bars.push(
+                bar("disk-changed", theme.warning.opacity(if dark { 0.12 } else { 0.09 }))
+                    .role(gpui_kit::Role::Status)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .min_w_0()
+                            .child(Icon::new(IconName::TriangleAlert).small().text_color(theme.warning))
+                            .child(div().truncate().child(message)),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap_1p5()
+                            .child(
+                                Button::new("disk-reload")
+                                    .outline()
+                                    .small()
+                                    .label("Reload")
+                                    .on_click(cx.listener(|this, _, _, cx| this.reload_from_disk(cx))),
+                            )
+                            .child(
+                                Button::new("disk-keep")
+                                    .ghost()
+                                    .small()
+                                    .label("Keep mine")
+                                    .on_click(cx.listener(|this, _, _, cx| this.keep_mine(cx))),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        bars
+    }
+}

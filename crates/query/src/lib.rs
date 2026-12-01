@@ -2,20 +2,27 @@
 //! grid and the Messages list. The Activity output is [`jnana_activity`].
 
 mod complete;
+mod edit;
 mod export;
+mod file;
+mod find;
 mod formats;
 mod grid;
 mod logic;
 mod messages;
 mod pins;
 mod plan;
+mod statements;
 mod tab;
+mod table_query;
 
 pub use export::ExportFormat;
 pub use formats::{FormatOptions, ResultRows, TextFormat};
 pub use grid::ResultsGrid;
 pub use plan::{PlanGrid, PlanNode};
-pub use tab::{OutputKind, QueryTab, QueryTabEvent, TableTarget};
+pub use file::SaveOutcome;
+pub use jnana_scripts::SaveState;
+pub use tab::{GutterBadge, OutputKind, QueryTab, QueryTabEvent, TableTarget};
 /// Fixtures for headless UI tests: a run without a database. See
 /// [`QueryTab::replay_run`].
 #[cfg(any(test, feature = "test-support"))]

@@ -1,0 +1,159 @@
+//! The statements of an editor's text, numbered from 1: what the gutter
+//! marks, ⌘1–⌘9 run and the Statements dialog (⌘E) lists.
+//!
+//! The split is the one a run uses ([`jnana_db::sql::split_with_ranges`]),
+//! so statement *n* of the file is statement *n* of a "Run file", and a
+//! statement's range starts at its first token (after any comment above it).
+
+use std::ops::Range;
+
+use jnana_db::Engine;
+
+/// Text longer than this has no statement gutter: splitting it on every
+/// keystroke would cost more than the marks are worth.
+pub const MAX_BYTES: usize = 1024 * 1024;
+
+/// One statement: its bytes (without the `;`) and the lines it covers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Statement {
+    range: Range<usize>,
+    first_line: usize,
+}
+
+impl Statement {
+    /// The statement's bytes in the text, without its terminator.
+    pub fn range(&self) -> &Range<usize> {
+        &self.range
+    }
+
+    /// 0-based line of the statement's first token.
+    pub fn first_line(&self) -> usize {
+        self.first_line
+    }
+}
+
+/// The statements of one text, in order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Statements {
+    items: Vec<Statement>,
+}
+
+impl Statements {
+    /// Splits `text` as a run on `engine` would. Text over [`MAX_BYTES`]
+    /// has no statements here.
+    pub fn parse(text: &str, engine: Engine) -> Self {
+        if text.len() > MAX_BYTES {
+            return Self::default();
+        }
+        let ranges = jnana_db::sql::split_with_ranges(text, engine);
+        let mut items = Vec::with_capacity(ranges.len());
+        // Lines counted once, front to back: the ranges are in order.
+        let (mut line, mut at) = (0usize, 0usize);
+        let mut advance = |to: usize| {
+            line += text.as_bytes()[at..to].iter().filter(|b| **b == b'\n').count();
+            at = to;
+            line
+        };
+        for range in ranges {
+            let first_line = advance(range.start);
+            items.push(Statement { range, first_line });
+        }
+        Self { items }
+    }
+
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Statement `ix` (0-based).
+    pub fn get(&self, ix: usize) -> Option<&Statement> {
+        self.items.get(ix)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Statement> {
+        self.items.iter()
+    }
+
+    /// The statement ⌘↵ runs with the cursor at byte `cursor`: the one
+    /// containing it, else the last one before it, else the first
+    /// (the rule of [`jnana_db::sql::statement_at`]).
+    pub fn at_cursor(&self, cursor: usize) -> Option<usize> {
+        self.items
+            .iter()
+            .position(|s| cursor >= s.range.start && cursor <= s.range.end)
+            .or_else(|| self.items.iter().rposition(|s| s.range.end <= cursor))
+            .or_else(|| (!self.items.is_empty()).then_some(0))
+    }
+
+    /// The statement whose range starts at byte `start`.
+    pub fn starting_at(&self, start: usize) -> Option<usize> {
+        self.items.iter().position(|s| s.range.start == start)
+    }
+}
+
+/// A statement's first line, as the Statements dialog lists it (trailing
+/// space dropped; the dialog shortens what does not fit).
+pub fn first_line_of<'a>(text: &'a str, statement: &Statement) -> &'a str {
+    let rest = text.get(statement.range.clone()).unwrap_or_default();
+    rest.lines().next().unwrap_or_default().trim_end()
+}
+
+/// Whether `statement` (number `number`, 1-based) matches the dialog's
+/// search: its number, or words of its text in any case.
+pub fn matches_search(text: &str, statement: &Statement, number: usize, query: &str) -> bool {
+    let query = query.trim();
+    if query.is_empty() || query == number.to_string() {
+        return true;
+    }
+    let sql = text.get(statement.range.clone()).unwrap_or_default().to_lowercase();
+    query.to_lowercase().split_whitespace().all(|word| sql.contains(word))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FILE: &str = "-- Daily chargebacks\nSELECT 1\nFROM t;\n\nSELECT 2;\n\nUPDATE t SET a = 1\nWHERE b;\n";
+
+    #[test]
+    fn statements_are_numbered_with_their_lines() {
+        let s = Statements::parse(FILE, Engine::Postgres);
+        assert_eq!(s.len(), 3);
+        let lines: Vec<_> = s.iter().map(|s| s.first_line()).collect();
+        // The comment above the first statement is not part of it.
+        assert_eq!(lines, vec![1, 4, 6]);
+        assert_eq!(&FILE[s.get(1).unwrap().range().clone()], "SELECT 2");
+    }
+
+    #[test]
+    fn the_cursor_statement_follows_run_at_cursor() {
+        let s = Statements::parse(FILE, Engine::Postgres);
+        for cursor in [0, 5, FILE.find("FROM").unwrap(), FILE.find("SELECT 2").unwrap() - 1, FILE.find("UPDATE").unwrap() + 3, FILE.len()] {
+            let expected = jnana_db::sql::statement_at(FILE, cursor, Engine::Postgres).and_then(|r| s.starting_at(r.start));
+            assert_eq!(s.at_cursor(cursor), expected, "cursor at {cursor}");
+        }
+        assert_eq!(s.at_cursor(FILE.find("SELECT 2").unwrap() + 2), Some(1));
+        assert_eq!(Statements::parse("  ", Engine::Postgres).at_cursor(0), None);
+    }
+
+    #[test]
+    fn huge_text_has_no_statements() {
+        let text = "SELECT 1;\n".repeat(MAX_BYTES / 10 + 1);
+        assert!(Statements::parse(&text, Engine::Postgres).is_empty());
+    }
+
+    #[test]
+    fn the_dialog_shows_first_lines_and_searches_words() {
+        let s = Statements::parse(FILE, Engine::Postgres);
+        let update = s.get(2).unwrap();
+        assert_eq!(first_line_of(FILE, update), "UPDATE t SET a = 1");
+        assert!(matches_search(FILE, update, 3, "3"));
+        assert!(matches_search(FILE, update, 3, "where update"));
+        assert!(!matches_search(FILE, update, 3, "select"));
+        assert!(matches_search(FILE, update, 3, "  "));
+    }
+}
