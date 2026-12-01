@@ -50,6 +50,15 @@ fn front_after_remove(front: usize, removed: usize, len: usize) -> usize {
     }
 }
 
+/// The index one step before (or after) `ix` among `len` tabs, wrapping
+/// around at the ends; `None` when there is no other tab to go to.
+pub fn wrap_step(ix: usize, len: usize, forward: bool) -> Option<usize> {
+    if len < 2 {
+        return None;
+    }
+    Some(if forward { (ix + 1) % len } else { (ix + len - 1) % len })
+}
+
 impl<Q: PartialEq> ConnTabs<Q> {
     pub fn is_empty(&self) -> bool {
         self.tabs.is_empty()
@@ -379,5 +388,15 @@ mod tests {
         assert_eq!(tabs.remove_others(&3), vec![1, 2, 4]);
         assert_eq!(tabs.front_query(), Some(&3));
         assert!(tabs.remove_others(&9).is_empty());
+    }
+
+    #[test]
+    fn tab_steps_wrap_around() {
+        assert_eq!(wrap_step(0, 3, true), Some(1));
+        assert_eq!(wrap_step(2, 3, true), Some(0));
+        assert_eq!(wrap_step(0, 3, false), Some(2));
+        assert_eq!(wrap_step(1, 3, false), Some(0));
+        assert_eq!(wrap_step(0, 1, true), None);
+        assert_eq!(wrap_step(0, 0, false), None);
     }
 }

@@ -824,3 +824,51 @@ fn many_table_tabs_share_the_row_with_middle_shortened_labels(cx: &mut TestAppCo
         }
     });
 }
+
+// ---------------------------------------------------------------------------
+// Phase 2: tab switching
+// ---------------------------------------------------------------------------
+
+#[gpui_kit::test]
+fn bracket_shortcuts_step_through_query_tabs_and_wrap(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let first = ui.front(cx);
+    ui.click(cx, "new-tab");
+    ui.click(cx, "new-tab");
+    let tabs = ui.tabs(cx);
+    assert_eq!(tabs.len(), 3);
+    assert_eq!(ui.front(cx), tabs[2]);
+    // From the editor too: the switch wins over the editor's own keys.
+    ui.press(cx, "secondary-shift-]");
+    assert_eq!(ui.front(cx), first, "wraps from the last to the first");
+    ui.press(cx, "secondary-shift-[");
+    assert_eq!(ui.front(cx), tabs[2], "wraps from the first to the last");
+    ui.press(cx, "secondary-shift-[");
+    assert_eq!(ui.front(cx), tabs[1]);
+}
+
+#[gpui_kit::test]
+fn bracket_shortcuts_step_through_connection_tabs_and_wrap(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let first = profile().id;
+    let mut other = jnana_db::ConnectionProfile::new(jnana_db::Engine::Postgres);
+    other.name = "second (test)".into();
+    other.host = "127.0.0.1".into();
+    other.port = 1;
+    let second = other.id;
+    ui.act(cx, |_, cx| {
+        jnana_connections::Connections::global(cx).update(cx, |c, cx| c.save_profile(other, cx));
+    });
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_connection(second, window, cx)));
+    let front = |cx: &mut TestAppContext| ui.workspace.read_with(cx, |ws, _| ws.front_connection());
+    assert_eq!(front(cx), Some(second));
+    ui.press(cx, "secondary-]");
+    assert_eq!(front(cx), Some(first), "wraps from the last to the first");
+    ui.press(cx, "secondary-[");
+    assert_eq!(front(cx), Some(second), "wraps from the first to the last");
+    // Leave the shared settings as they were for the other tests.
+    ui.act(cx, |_, cx| {
+        jnana_connections::Connections::global(cx).update(cx, |c, cx| c.delete_profile(second, cx));
+    });
+}

@@ -34,8 +34,9 @@ use jnana_connections::{ConnStatus, Connections, ConnectionsEvent, StatusIndicat
 use jnana_db::fmt;
 use jnana_ui::actions::{
     CancelRun, CloseTab, CloseWindow, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput,
-    NavigateBack, NavigateForward, NewConnection, NewTab, OpenPalette, OpenPreferences, QUERY_CONTEXT, RenameTab,
-    RunScript, RunStatement, ShowHistory, ToggleActivity, ToggleDetails, ToggleOutput, ToggleSidebar,
+    NavigateBack, NavigateForward, NewConnection, NewTab, NextConnectionTab, NextQueryTab, OpenPalette, OpenPreferences,
+    PrevConnectionTab, PrevQueryTab, QUERY_CONTEXT, RenameTab, RunScript, RunStatement, ShowHistory, ToggleActivity,
+    ToggleDetails, ToggleOutput, ToggleSidebar,
 };
 use jnana_ui::{AppIcon, AppPrefs, PaneLayout, Shortcut};
 use uuid::Uuid;
@@ -82,6 +83,12 @@ pub enum ShellCommand {
     CopySql,
     /// Closes every query tab of the connection in front but the front one.
     CloseOtherTabs,
+    /// The connection tab before (after) the front one, wrapping (⌘[ / ⌘]).
+    PrevConnectionTab,
+    NextConnectionTab,
+    /// The query tab before (after) the front one, wrapping (⌘⇧[ / ⌘⇧]).
+    PrevQueryTab,
+    NextQueryTab,
 }
 
 /// Connection tabs never get wider than this; a short name keeps its own width.
@@ -227,6 +234,11 @@ impl Workspace {
     /// The query tab in front, if any.
     pub fn front_query(&self) -> Option<Entity<QueryTab>> {
         self.active_tab().cloned()
+    }
+
+    /// The connection whose tab is in front, if any.
+    pub fn front_connection(&self) -> Option<Uuid> {
+        self.conns.active_id()
     }
 
     /// The query tabs of the connection in front, in tab order.
@@ -572,6 +584,10 @@ impl Workspace {
                     self.close_other_tabs(&tab, window, cx);
                 }
             }
+            ShellCommand::PrevConnectionTab => self.step_connection_tab(false, window, cx),
+            ShellCommand::NextConnectionTab => self.step_connection_tab(true, window, cx),
+            ShellCommand::PrevQueryTab => self.step_query_tab(false, window, cx),
+            ShellCommand::NextQueryTab => self.step_query_tab(true, window, cx),
             ShellCommand::ToggleActivity => {
                 if let Some(tab) = self.active_tab().cloned() {
                     tab.update(cx, |tab, cx| {
@@ -584,6 +600,24 @@ impl Workspace {
                     });
                 }
             }
+        }
+    }
+
+    /// Brings the connection tab before (or after) the front one forward,
+    /// wrapping around at the ends.
+    fn step_connection_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let next = crate::conn_tabs::wrap_step(self.conns.active_index(), self.conns.tabs().len(), forward);
+        if let Some(id) = next.and_then(|ix| self.conns.tabs().get(ix)).map(|t| t.id) {
+            self.select_connection(id, window, cx);
+        }
+    }
+
+    /// Brings the query tab before (or after) the front one forward, on the
+    /// connection in front, wrapping around at the ends.
+    fn step_query_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(conn) = self.conns.active() else { return };
+        if let Some(ix) = crate::conn_tabs::wrap_step(conn.front, conn.queries.len(), forward) {
+            self.select_query_tab(ix, window, cx);
         }
     }
 
@@ -2004,6 +2038,14 @@ impl Render for Workspace {
                 this.run_command(ShellCommand::NavigateForward, window, cx)
             }))
             .on_action(cx.listener(|this, _: &RenameTab, window, cx| this.run_command(ShellCommand::RenameTab, window, cx)))
+            .on_action(cx.listener(|this, _: &PrevConnectionTab, window, cx| {
+                this.run_command(ShellCommand::PrevConnectionTab, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NextConnectionTab, window, cx| {
+                this.run_command(ShellCommand::NextConnectionTab, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PrevQueryTab, window, cx| this.run_command(ShellCommand::PrevQueryTab, window, cx)))
+            .on_action(cx.listener(|this, _: &NextQueryTab, window, cx| this.run_command(ShellCommand::NextQueryTab, window, cx)))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)))
             .on_action(cx.listener(|_, _: &ShowHistory, window, cx| {
                 crate::history::open_history(cx.entity().downgrade(), window, cx)

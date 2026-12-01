@@ -27,7 +27,7 @@ use jnana_ui::actions::{
     CloseTab, CopyResults, DockOutput, ExplainAnalyze, ExplainStatement, FindInResults, FormatSql, MaximizeOutput,
     NavigateBack, NavigateForward, NewConnection, NewTab, OpenPreferences, OpenScriptFile, OpenStatements,
     RefreshSidebar, RenameTab, RunScript, RunStatement, RunTableQuery, SaveScript, SaveScriptAs, ShowDatabaseView,
-    ShowHistory, ShowScriptsView, ToggleActivity, ToggleDetails, ToggleEditMode, ToggleOutput, ToggleRawResults,
+    ShowHistory, ShowScriptsView, PrevConnectionTab, NextConnectionTab, PrevQueryTab, NextQueryTab, ToggleActivity, ToggleDetails, ToggleEditMode, ToggleOutput, ToggleRawResults,
     ToggleSidebar,
 };
 use jnana_ui::{AppIcon, EngineBadge, OutputDock, PaneLayout, actions::{QUERY_CONTEXT, key_binding}};
@@ -108,6 +108,10 @@ fn commands() -> Vec<PaletteCommand> {
         command("Rename tab…", AppIcon::Query, Route::Shell(C::RenameTab), Some(Box::new(RenameTab))),
         command("Duplicate tab", AppIcon::Query, Route::Shell(C::DuplicateTab), None),
         command("Close query tab", AppIcon::Close, Route::Shell(C::CloseTab), Some(Box::new(CloseTab))),
+        command("Previous connection tab", AppIcon::Back, Route::Shell(C::PrevConnectionTab), Some(Box::new(PrevConnectionTab))),
+        command("Next connection tab", AppIcon::Forward, Route::Shell(C::NextConnectionTab), Some(Box::new(NextConnectionTab))),
+        command("Previous query tab", AppIcon::Back, Route::Shell(C::PrevQueryTab), Some(Box::new(PrevQueryTab))),
+        command("Next query tab", AppIcon::Forward, Route::Shell(C::NextQueryTab), Some(Box::new(NextQueryTab))),
         command("Back to previous tab", AppIcon::Back, Route::Shell(C::NavigateBack), Some(Box::new(NavigateBack))),
         command("Forward to next tab", AppIcon::Forward, Route::Shell(C::NavigateForward), Some(Box::new(NavigateForward))),
         command("New connection…", AppIcon::Add, Route::Shell(C::NewConnection), Some(Box::new(NewConnection))),

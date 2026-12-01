@@ -66,6 +66,13 @@ actions!(
         FindInResults,
         /// Turn the table tab's edit mode on or off (no default key).
         ToggleEditMode,
+        /// The connection tab before (after) the front one, wrapping (⌘[ / ⌘]).
+        PrevConnectionTab,
+        NextConnectionTab,
+        /// The query tab before (after) the front one on the front
+        /// connection, wrapping (⌘⇧[ / ⌘⇧]).
+        PrevQueryTab,
+        NextQueryTab,
     ]
 );
 
@@ -152,9 +159,24 @@ pub(crate) fn bind_keys(cx: &mut App) {
         .map(|n| key_binding(&format!("secondary-{n}"), Box::new(RunStatementN(n)), Some(QUERY_CONTEXT), cx))
         .collect();
     cx.bind_keys(statements);
-    // Back and forward through the query tabs you visited. ⌘[ and ⌘] belong
-    // to the editor (outdent, indent), so: ⌃- and ⌃⇧- on macOS, as in Xcode
-    // and VS Code; Alt+← and Alt+→ elsewhere, as in browsers and file managers.
+    // Tab switching: ⌘[ / ⌘] connection tabs, ⌘⇧[ / ⌘⇧] query tabs of the
+    // front connection, both wrapping. Bound globally and again in the
+    // editor's own context (after the kit's bindings, so they win there):
+    // the editor's ⌘[ / ⌘] outdent and indent are gone; Tab and ⇧Tab indent.
+    // X11 and Wayland may report ⇧[ as "{", so both spellings are bound.
+    let mut switching = Vec::new();
+    for context in [None, Some("Input")] {
+        switching.push(key_binding("secondary-[", Box::new(PrevConnectionTab), context, cx));
+        switching.push(key_binding("secondary-]", Box::new(NextConnectionTab), context, cx));
+        switching.push(key_binding("secondary-{", Box::new(PrevQueryTab), context, cx));
+        switching.push(key_binding("secondary-}", Box::new(NextQueryTab), context, cx));
+        switching.push(key_binding("secondary-shift-[", Box::new(PrevQueryTab), context, cx));
+        switching.push(key_binding("secondary-shift-]", Box::new(NextQueryTab), context, cx));
+    }
+    cx.bind_keys(switching);
+    // Back and forward through the query tabs you visited: ⌃- and ⌃⇧- on
+    // macOS, as in Xcode and VS Code; Alt+← and Alt+→ elsewhere, as in
+    // browsers and file managers.
     let (back, forward) =
         if cfg!(target_os = "macos") { ("ctrl--", "ctrl-shift--") } else { ("alt-left", "alt-right") };
     let navigation = vec![
@@ -186,6 +208,10 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("New connection", Box::new(NewConnection), None),
         ("Query history", Box::new(ShowHistory), None),
         ("Rename tab", Box::new(RenameTab), None),
+        ("Previous connection tab", Box::new(PrevConnectionTab), None),
+        ("Next connection tab", Box::new(NextConnectionTab), None),
+        ("Previous query tab", Box::new(PrevQueryTab), None),
+        ("Next query tab", Box::new(NextQueryTab), None),
         ("Back to previous tab", Box::new(NavigateBack), None),
         ("Forward to next tab", Box::new(NavigateForward), None),
         ("Format SQL", Box::new(FormatSql), Some(QUERY_CONTEXT)),
