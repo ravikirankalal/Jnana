@@ -306,6 +306,15 @@ pub enum Outcome {
     Error(String),
 }
 
+/// What [`Connection::apply_edits`] committed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppliedEdits {
+    /// The exact script that ran (see [`sql::edit_script`]).
+    pub sql: String,
+    /// Statements run between BEGIN and COMMIT.
+    pub statements: usize,
+}
+
 /// The result of one statement of a script.
 #[derive(Debug)]
 pub struct StatementResult {
@@ -934,6 +943,76 @@ impl Connection {
     /// Rolls back the session's transaction (`ROLLBACK`, logged as a user statement).
     pub async fn rollback(&self) -> Result<()> {
         self.end_transaction("ROLLBACK").await
+    }
+
+    /// Applies grid edits to `target` in one transaction: `BEGIN` (implicit
+    /// on Oracle), the statements of [`sql::edit_statements`] with
+    /// parameter-free literals typed by `columns`, then `COMMIT`. An UPDATE
+    /// or DELETE must match exactly one row (MySQL may report 0 for an UPDATE
+    /// that changed nothing). Any error, or a statement matching another
+    /// number of rows, rolls everything back and is returned; nothing is
+    /// changed then. Refused while the session has a transaction of its own,
+    /// which the COMMIT would otherwise commit too. Every statement is
+    /// logged as a user statement.
+    pub async fn apply_edits(
+        &self,
+        target: &sql::TableRef,
+        columns: &[Column],
+        key_columns: &[usize],
+        changes: &[sql::RowChange],
+    ) -> Result<AppliedEdits> {
+        let engine = self.engine();
+        let order = sql::edit_order(changes);
+        let mut statements = Vec::with_capacity(changes.len());
+        let mut kinds = Vec::with_capacity(changes.len());
+        for i in order {
+            if let Some(stmt) = sql::edit_statement(engine, target, columns, key_columns, &changes[i]) {
+                statements.push(stmt);
+                kinds.push(&changes[i]);
+            }
+        }
+        let script = sql::edit_script(engine, &statements);
+        if statements.is_empty() {
+            return Ok(AppliedEdits { sql: String::new(), statements: 0 });
+        }
+        if self.in_transaction() {
+            anyhow::bail!(
+                "A transaction is open on this connection. Commit or roll it back first, so these changes run on their own."
+            );
+        }
+        if engine != Engine::Oracle
+            && let Outcome::Error(e) = self.run_one("BEGIN", 0, Origin::User).await.outcome
+        {
+            anyhow::bail!(e);
+        }
+        for (stmt, change) in statements.iter().zip(kinds) {
+            let problem = match self.run_one(stmt, 0, Origin::User).await.outcome {
+                Outcome::Error(e) => Some(e),
+                Outcome::Affected(n) => match change {
+                    sql::RowChange::Insert { .. } => None,
+                    sql::RowChange::Update { .. } if n == 0 && engine == Engine::MySql => None,
+                    _ if n == 1 => None,
+                    c if n == 0 => Some(format!(
+                        "{} matched no row: it was changed or deleted since it was fetched.",
+                        c.verb()
+                    )),
+                    c => Some(format!("{} matched {n} rows instead of one.", c.verb())),
+                },
+                Outcome::Rows(_) => None,
+            };
+            if let Some(problem) = problem {
+                // Best effort: a lost session has rolled back on its own.
+                let _ = self.run_one("ROLLBACK", 0, Origin::User).await;
+                self.in_txn.store(false, Ordering::Relaxed);
+                anyhow::bail!(problem);
+            }
+        }
+        if let Outcome::Error(e) = self.run_one("COMMIT", 0, Origin::User).await.outcome {
+            let _ = self.run_one("ROLLBACK", 0, Origin::User).await;
+            self.in_txn.store(false, Ordering::Relaxed);
+            anyhow::bail!(e);
+        }
+        Ok(AppliedEdits { sql: script, statements: statements.len() })
     }
 
     async fn end_transaction(&self, stmt: &str) -> Result<()> {

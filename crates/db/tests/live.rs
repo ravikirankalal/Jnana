@@ -525,3 +525,125 @@ fn live_fetch_timing() {
     });
 }
 
+
+/// Table queries (filters, sort, limit, paging, count) and grid edits
+/// (`apply_edits`: one transaction, rolled back on any error) on a scratch
+/// table of each engine.
+async fn table_query_and_edits(engine: Engine, target: TableRef, create: &[&str], drop: &str) {
+    use jnana_db::sql::{Filter, FilterOp, RowChange, TableQuery, table_count_query, table_query, table_query_page};
+    let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+    let _ = step("drop old", conn.run_script(drop, 10)).await;
+    for sql in create {
+        let r = one(&conn, sql, 10).await;
+        assert!(!matches!(r.outcome, Outcome::Error(_)), "{r:?}");
+    }
+    if engine == Engine::Oracle {
+        step("commit", conn.commit()).await.expect("commit seed");
+    }
+
+    // Columns as the server reports them, from the plain table query.
+    let mut q = TableQuery::default();
+    let r = one(&conn, &table_query(engine, &target, &q), 100).await;
+    let columns = rows(&r).columns.clone();
+    assert_eq!(rows(&r).row_count(), 3);
+    let name = |i: usize| columns[i].name.clone();
+    let ty = |i: usize| columns[i].type_name.clone();
+
+    // Filters and sort, typed literals.
+    q.filters = vec![
+        Filter::new(name(1), ty(1), FilterOp::Eq, "paid"),
+        Filter::new(name(2), ty(2), FilterOp::Gt, "10"),
+    ];
+    q.sorts = vec![(name(2), true)];
+    let r = one(&conn, &table_query(engine, &target, &q), 100).await;
+    let rs = rows(&r);
+    assert_eq!(rs.row_count(), 2, "{}", r.sql);
+    assert_eq!(rs.cell(0, 0), Some("3"));
+    let r = one(&conn, &table_count_query(engine, &target, &q), 10).await;
+    assert_eq!(rows(&r).cell(0, 0), Some("2"));
+    let r = one(&conn, &table_query_page(engine, &target, &q, 1, 100), 100).await;
+    assert_eq!(rows(&r).row_count(), 1);
+    q.filters = vec![Filter::new(name(1), ty(1), FilterOp::Contains, "AI")];
+    let r = one(&conn, &table_query(engine, &target, &q), 100).await;
+    assert_eq!(rows(&r).row_count(), 3, "contains is case-insensitive: {}", r.sql);
+
+    // Update, delete and insert in one transaction.
+    let key = |id: &str| vec![Some(id.to_string())];
+    let changes = vec![
+        RowChange::Update { key: key("1"), values: vec![(1, Some("cancelled".into()))] },
+        RowChange::Delete { key: key("2") },
+        RowChange::Insert { values: vec![(0, Some("4".into())), (1, Some("it's new".into())), (2, Some("58.22".into()))] },
+    ];
+    let applied = step("apply", conn.apply_edits(&target, &columns, &[0], &changes)).await.expect("apply edits");
+    assert_eq!(applied.statements, 3);
+    assert!(applied.sql.ends_with("COMMIT;"), "{}", applied.sql);
+    assert!(!conn.in_transaction());
+    let all = TableQuery { sorts: vec![(name(0), false)], ..TableQuery::default() };
+    let r = one(&conn, &table_query(engine, &target, &all), 100).await;
+    let rs = rows(&r);
+    let ids: Vec<_> = (0..rs.row_count()).map(|i| rs.cell(i, 0).unwrap_or_default().to_string()).collect();
+    assert_eq!(ids, ["1", "3", "4"]);
+    assert_eq!(rs.cell(0, 1), Some("cancelled"));
+    assert_eq!(rs.cell(2, 1), Some("it's new"));
+
+    // A failing statement rolls back the ones before it.
+    let changes = vec![
+        RowChange::Update { key: key("3"), values: vec![(1, Some("refunded".into()))] },
+        RowChange::Insert { values: vec![(0, Some("1".into())), (1, Some("dup".into())), (2, Some("1".into()))] },
+    ];
+    let err = step("apply failing", conn.apply_edits(&target, &columns, &[0], &changes)).await.expect_err("duplicate key");
+    eprintln!("{}: {err:#}", engine.label());
+    assert!(!conn.in_transaction());
+    let r = one(&conn, &table_query(engine, &target, &all), 100).await;
+    assert_eq!(rows(&r).cell(1, 1), Some("paid"), "rolled back");
+
+    // A row that is gone fails the whole change.
+    let changes = vec![RowChange::Delete { key: key("99") }];
+    let err = step("apply missing", conn.apply_edits(&target, &columns, &[0], &changes)).await.expect_err("no row");
+    assert!(format!("{err:#}").contains("matched no row"), "{err:#}");
+
+    let _ = step("drop", conn.run_script(drop, 10)).await;
+    step("close", conn.close()).await;
+}
+
+#[test]
+fn live_table_query_and_edits() {
+    if !enabled() {
+        return;
+    }
+    use jnana_db::sql::TableRef;
+    block_on(async {
+        table_query_and_edits(
+            Engine::Postgres,
+            TableRef::new("public", "jnana_edit_test"),
+            &[
+                "CREATE TABLE jnana_edit_test (id int PRIMARY KEY, status text NOT NULL, total numeric(12,2))",
+                "INSERT INTO jnana_edit_test VALUES (1, 'paid', 5), (2, 'paid', 20), (3, 'paid', 30)",
+            ],
+            "DROP TABLE IF EXISTS jnana_edit_test",
+        )
+        .await;
+        table_query_and_edits(
+            Engine::MySql,
+            TableRef::new("shop", "jnana_edit_test"),
+            &[
+                "CREATE TABLE jnana_edit_test (id int PRIMARY KEY, status varchar(40) NOT NULL, total decimal(12,2))",
+                "INSERT INTO jnana_edit_test VALUES (1, 'paid', 5), (2, 'paid', 20), (3, 'paid', 30)",
+            ],
+            "DROP TABLE IF EXISTS jnana_edit_test",
+        )
+        .await;
+        table_query_and_edits(
+            Engine::Oracle,
+            TableRef::new("JNANA", "JNANA_EDIT_TEST"),
+            &[
+                "CREATE TABLE jnana_edit_test (id NUMBER PRIMARY KEY, status VARCHAR2(40) NOT NULL, total NUMBER(12,2))",
+                "INSERT INTO jnana_edit_test VALUES (1, 'paid', 5)",
+                "INSERT INTO jnana_edit_test VALUES (2, 'paid', 20)",
+                "INSERT INTO jnana_edit_test VALUES (3, 'paid', 30)",
+            ],
+            "DROP TABLE jnana_edit_test",
+        )
+        .await;
+    });
+}

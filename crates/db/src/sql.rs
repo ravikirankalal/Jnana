@@ -5,6 +5,15 @@
 
 use super::Engine;
 
+mod edits;
+mod table_query;
+
+pub use edits::{RowChange, edit_order, edit_script, edit_statement, edit_statements};
+pub use table_query::{
+    DEFAULT_TABLE_LIMIT, Filter, FilterKind, FilterOp, LIMIT_CHOICES, TableQuery, TableRef, check_value, condition,
+    is_number, literal, table_count_query, table_query, table_query_page, where_clause,
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
     Whitespace,
