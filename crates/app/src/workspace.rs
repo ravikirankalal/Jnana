@@ -1339,8 +1339,9 @@ impl Workspace {
                 let group: SharedString = format!("query-tab-{}", tab.entity_id()).into();
                 let running = tab.read(cx).is_running();
                 let has_file = tab.read(cx).file_path().is_some();
-                // A save pending or failed: the dot until the file holds the text.
-                let unsaved = tab.read(cx).is_unsaved(cx);
+                // A save pending or failed, or (Ask mode) text never saved:
+                // the dot until a file holds the text.
+                let unsaved = tab.read(cx).is_unsaved(cx) || tab.read(cx).needs_location(cx);
                 let close = tab.clone();
                 let front = ix == conn.front;
                 let unseen = self.unseen.contains(&tab.entity_id());
@@ -1862,16 +1863,36 @@ impl Workspace {
                     .children(name.map(|n| div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(n))),
             )
             .when(connection.is_some(), |this| {
-                this.child(
-                    Button::new("sidebar-refresh")
-                        .ghost()
-                        .small()
-                        .icon(AppIcon::Refresh)
-                        .loading(refreshing)
-                        .accessibility_label(if refreshing { "Refreshing" } else { "Refresh" })
-                        .tooltip_with_action("Refresh", &RefreshSidebar, None)
-                        .on_click(self.listener_for(ShellCommand::RefreshSidebar, cx)),
-                )
+                if refreshing {
+                    // A primary arc that spins in the button's place, as drawn.
+                    this.child(
+                        div()
+                            .id("sidebar-refreshing")
+                            .test_support()
+                            .aria_label("Refreshing")
+                            .flex_none()
+                            .size(rems(1.5))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                gpui_kit::component::spinner::Spinner::new()
+                                    .icon(Icon::new(AppIcon::Refreshing))
+                                    .color(theme.primary)
+                                    .small(),
+                            ),
+                    )
+                } else {
+                    this.child(
+                        Button::new("sidebar-refresh")
+                            .ghost()
+                            .small()
+                            .icon(AppIcon::Refresh)
+                            .accessibility_label("Refresh")
+                            .tooltip_with_action("Refresh", &RefreshSidebar, None)
+                            .on_click(self.listener_for(ShellCommand::RefreshSidebar, cx)),
+                    )
+                }
             });
         v_flex()
             .size_full()

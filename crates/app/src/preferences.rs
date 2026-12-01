@@ -49,8 +49,9 @@ struct PreferencesView {
 
 pub fn open_preferences(window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| PreferencesView::new(window, cx));
-    let width = rems(47.5).to_pixels(window.rem_size());
-    window.open_dialog(cx, move |dialog, _, _| dialog.w(width).p_0().close_button(false).child(view.clone()));
+    // 760×540 as drawn (at Jnana's 15px rem), centred on the scrim.
+    let width = rems(50.75).to_pixels(window.rem_size());
+    window.open_dialog(cx, move |dialog, _, _| dialog.w(width).p_0().centered().close_button(false).child(view.clone()));
 }
 
 impl PreferencesView {
@@ -426,7 +427,7 @@ impl Render for PreferencesView {
         };
         h_flex()
             .items_stretch()
-            .h(rems(33.75))
+            .h(rems(36.))
             .child(self.render_nav(cx))
             .child(
                 v_flex()
@@ -434,7 +435,7 @@ impl Render for PreferencesView {
                     .min_w_0()
                     .child(div().id("pref-content").flex_1().min_h_0().p_5().overflow_y_scroll().child(content))
                     .child(
-                        h_flex().justify_end().p_3().border_t_1().border_color(cx.theme().border).child(
+                        h_flex().justify_end().p_3().child(
                             Button::new("pref-done").primary().small().label("Done").on_click(|_, window, cx| {
                                 window.close_dialog(cx)
                             }),

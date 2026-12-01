@@ -1004,6 +1004,8 @@ fn closing_a_never_saved_tab_asks_only_in_ask_mode(cx: &mut TestAppContext) {
     });
     ui.click(cx, "unsaved-cancel");
     assert_eq!(ui.front(cx), tab, "Cancel keeps the tab");
+    let dot = ElementId::Name(format!("unsaved-tab-{}", tab.entity_id()).into());
+    ui.look(cx, |w, _| assert!(shown(w, dot), "a never-saved tab with text carries the unsaved dot"));
     ui.press(cx, "secondary-w");
     ui.click(cx, "unsaved-dont-save");
     assert!(!ui.tabs(cx).contains(&tab), "Don’t save closes it");

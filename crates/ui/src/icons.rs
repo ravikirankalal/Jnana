@@ -103,10 +103,12 @@ pub enum AppIcon {
     Scripts,
     /// Refresh a sidebar view, a schema or a folder.
     Refresh,
+    /// The arc that spins while a view refreshes.
+    Refreshing,
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 48] = [
+    pub const ALL: [AppIcon; 49] = [
         Self::Brand,
         Self::Schema,
         Self::SchemaOpen,
@@ -155,6 +157,7 @@ impl AppIcon {
         Self::Database,
         Self::Scripts,
         Self::Refresh,
+        Self::Refreshing,
     ];
 
     /// The icon of a table, view or materialized view.
@@ -219,6 +222,7 @@ impl IconNamed for AppIcon {
             Self::Database => Lucide::Database,
             Self::Scripts => Lucide::FileText,
             Self::Refresh => Lucide::RotateCw,
+            Self::Refreshing => Lucide::LoaderCircle,
         };
         lucide.path()
     }

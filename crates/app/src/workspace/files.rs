@@ -286,7 +286,8 @@ impl Workspace {
         let title: SharedString = format!("{} isn’t saved yet", tab.read(cx).title()).into();
         let then = Rc::new(RefCell::new(Some(then)));
         let this = cx.entity().downgrade();
-        let width = rems(26.25).to_pixels(window.rem_size());
+        // 420px as drawn (at Jnana's 15px rem).
+        let width = rems(28.).to_pixels(window.rem_size());
         window.open_dialog(cx, move |dialog, _, cx| {
             let answer = |go_on: bool, save: bool| {
                 let then = then.clone();
@@ -307,6 +308,7 @@ impl Workspace {
             };
             dialog
                 .w(width)
+                .centered()
                 .close_button(false)
                 .title(title.clone())
                 .child(

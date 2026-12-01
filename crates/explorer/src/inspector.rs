@@ -380,19 +380,21 @@ impl Inspector {
         };
         let selected = InspectorTab::ALL.iter().position(|t| *t == self.tab).unwrap_or(0);
         let entity = cx.entity().downgrade();
-        // At a narrow pane width the last tabs scroll; the menu lists them all.
+        // Small tabs, as drawn, so all four fit the pane's default width;
+        // a narrower pane scrolls the last ones.
         TabBar::new("inspector-tabs")
             .w_full()
-            .menu(true)
+            .small()
             .selected_index(selected)
-            .child(Tab::new().label("Columns"))
-            .child(Tab::new().label("Indexes").children(count(details.as_ref().map(|d| d.indexes.len()))))
+            .child(Tab::new().small().label("Columns"))
+            .child(Tab::new().small().label("Indexes").children(count(details.as_ref().map(|d| d.indexes.len()))))
             .child(
                 Tab::new()
+                    .small()
                     .label("Constraints")
                     .children(count(details.as_ref().map(|d| d.listed_constraints().count()))),
             )
-            .child(Tab::new().label("DDL"))
+            .child(Tab::new().small().label("DDL"))
             .on_click(move |ix, _, cx| {
                 if let Some(tab) = InspectorTab::ALL.get(*ix).copied() {
                     _ = entity.update(cx, |this, cx| {
