@@ -158,7 +158,7 @@ impl ConnectionForm {
             database,
             user,
             password,
-            tls: profile.tls,
+            tls: profile.tls_mode.requires_tls(),
             environment: profile.environment,
             saved_password,
             test: TestState::Idle,
@@ -261,7 +261,7 @@ impl ConnectionForm {
             self.saved_password = None;
             set(&self.password, parsed.password.clone(), window, cx);
         }
-        if parsed.tls {
+        if parsed.tls_mode.requires_tls() {
             self.tls = true;
         }
     }
@@ -296,7 +296,9 @@ impl ConnectionForm {
         self.validation = None;
         parsed.id = self.id;
         parsed.name = Self::value(&self.name, cx);
-        parsed.tls = parsed.tls || self.tls;
+        if self.tls {
+            parsed.tls_mode = jnana_db::TlsMode::Require;
+        }
         parsed.environment = self.environment;
         if parsed.password.is_empty() {
             parsed.password = self.password_value(cx);
@@ -316,18 +318,17 @@ impl ConnectionForm {
             return None;
         }
         self.validation = None;
-        Some(ConnectionProfile {
-            id: self.id,
-            name: Self::value(&self.name, cx),
-            engine: self.engine,
-            host,
-            port,
-            database: Self::value(&self.database, cx),
-            user: Self::value(&self.user, cx),
-            password: self.password_value(cx),
-            tls: self.tls,
-            environment: self.environment,
-        })
+        let mut profile = ConnectionProfile::new(self.engine);
+        profile.id = self.id;
+        profile.name = Self::value(&self.name, cx);
+        profile.host = host;
+        profile.port = port;
+        profile.database = Self::value(&self.database, cx);
+        profile.user = Self::value(&self.user, cx);
+        profile.password = self.password_value(cx);
+        profile.tls_mode = if self.tls { jnana_db::TlsMode::Require } else { jnana_db::TlsMode::Off };
+        profile.environment = self.environment;
+        Some(profile)
     }
 
     fn test_connection(&mut self, cx: &mut Context<Self>) {
