@@ -55,6 +55,10 @@ fn a_table_tab_has_the_table_query_bar_and_a_header_sort_reruns_it(cx: &mut Test
     cx.run_until_parked();
     let runs = ui.run_requests(cx, &tab);
     assert_eq!(runs.last().map(String::as_str), Some("SELECT * FROM public.orders ORDER BY total DESC LIMIT 100;"));
+    // Without a database the re-run fails to connect and Messages comes
+    // forward; the bar belongs to Results.
+    ui.settle_connection(cx);
+    ui.click_label(cx, "Results");
     ui.look(cx, |w, _| {
         assert!(shown(w, "sort-chip"), "the sort is a pill");
         assert!(shown(w, "clear-table-query"));
