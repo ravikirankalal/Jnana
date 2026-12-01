@@ -146,6 +146,33 @@ pub fn save_tab_as(tab: &Entity<QueryTab>, path: &Path, cx: &mut App) -> anyhow:
     }
 }
 
+/// A rename in the Scripts view: tabs showing `from`, or a file under it
+/// when a folder was renamed, follow to the new path.
+pub fn follow_rename(tabs: &[Entity<QueryTab>], from: &Path, to: &Path, cx: &mut App) {
+    for tab in tabs {
+        let Some(path) = tab_file(tab, cx) else { continue };
+        let Some(moved) = moved_path(&path, from, to) else { continue };
+        tab.update(cx, |tab, cx| tab.set_file_path(moved, cx));
+    }
+}
+
+/// Moved to the Trash in the Scripts view: tabs showing `path` (or a file
+/// under it) keep their text, unsaved, without a file.
+pub fn detach_trashed(tabs: &[Entity<QueryTab>], path: &Path, cx: &mut App) {
+    for tab in tabs {
+        if tab_file(tab, cx).is_some_and(|p| p.starts_with(path)) {
+            tab.update(cx, |tab, cx| tab.detach_file(cx));
+        }
+    }
+}
+
+/// Where `path` is after `from` was renamed to `to`; `None` when it is not
+/// `from` or under it.
+fn moved_path(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let rest = path.strip_prefix(from).ok()?;
+    Some(if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) })
+}
+
 /// The name a never-saved tab's save dialog suggests: its title, `.sql`.
 pub fn suggested_name(tab: &Entity<QueryTab>, cx: &App) -> String {
     let title = tab.read(cx).title();
@@ -156,6 +183,14 @@ pub fn suggested_name(tab: &Entity<QueryTab>, cx: &App) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renames_carry_files_under_a_folder() {
+        let (from, to) = (Path::new("/s/recon"), Path::new("/s/reconcile"));
+        assert_eq!(moved_path(Path::new("/s/recon"), from, to), Some(to.to_path_buf()));
+        assert_eq!(moved_path(Path::new("/s/recon/a.sql"), from, to), Some(PathBuf::from("/s/reconcile/a.sql")));
+        assert_eq!(moved_path(Path::new("/s/reconx.sql"), from, to), None, "a sibling with the same prefix stays");
+    }
 
     #[test]
     fn names_become_file_names() {

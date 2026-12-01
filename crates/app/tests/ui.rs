@@ -1054,3 +1054,35 @@ fn scripts_view_without_a_connection_says_how_to_get_one(cx: &mut TestAppContext
     ui.press(cx, "secondary-shift-e");
     ui.look(cx, |w, _| assert!(has_visible_label(w, "Open a connection to see its scripts")));
 }
+
+#[gpui_kit::test]
+fn tabs_follow_a_rename_and_keep_their_text_when_trashed(cx: &mut TestAppContext) {
+    use jnana::scripts::ScriptsViewEvent;
+    let ui = boot(cx);
+    let dir = scratch_dir();
+    let (old_dir, new_dir) = (dir.join("recon"), dir.join("reconcile"));
+    std::fs::create_dir_all(&old_dir).unwrap();
+    let path = old_dir.join("daily.sql");
+    std::fs::write(&path, "SELECT 1;").unwrap();
+    let id = profile().id;
+    let (ws, open) = (ui.workspace.clone(), path.clone());
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_script(id, &open, window, cx)));
+    let tab = ui.front(cx);
+    let file = |cx: &mut TestAppContext| tab.read_with(cx, |t, _| t.file_path().map(|p| p.to_path_buf()));
+    assert_eq!(file(cx), Some(path.clone()));
+
+    // A folder renamed in the Scripts view: the file under it follows.
+    std::fs::rename(&old_dir, &new_dir).unwrap();
+    let view = ui.workspace.read_with(cx, |ws, _| ws.scripts_view().clone());
+    let (from, to) = (old_dir.clone(), new_dir.clone());
+    ui.act(cx, move |_, cx| view.update(cx, |_, cx| cx.emit(ScriptsViewEvent::Renamed { from, to })));
+    let moved = new_dir.join("daily.sql");
+    assert_eq!(file(cx), Some(moved.clone()));
+
+    // Moved to the Trash: the tab stays, with its text, and no file.
+    let view = ui.workspace.read_with(cx, |ws, _| ws.scripts_view().clone());
+    ui.act(cx, move |_, cx| view.update(cx, |_, cx| cx.emit(ScriptsViewEvent::Trashed(moved))));
+    assert_eq!(file(cx), None);
+    assert!(ui.tabs(cx).contains(&tab));
+    assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), "SELECT 1;");
+}

@@ -219,9 +219,18 @@ impl Workspace {
                         this.open_script(connection, path, window, cx);
                     }
                 }
-                // Tabs showing a renamed or trashed file: the tab follows
-                // (QueryTab, editor); the tree reselects.
-                ScriptsViewEvent::Renamed { .. } | ScriptsViewEvent::Trashed(_) => this.sync_scripts(cx),
+                // Tabs on any connection showing the renamed file follow it.
+                ScriptsViewEvent::Renamed { from, to } => {
+                    let tabs = this.all_query_tabs();
+                    scripts::follow_rename(&tabs, from, to, cx);
+                    this.sync_scripts(cx);
+                }
+                // A trashed file's tabs stay open with their text, unsaved.
+                ScriptsViewEvent::Trashed(path) => {
+                    let tabs = this.all_query_tabs();
+                    scripts::detach_trashed(&tabs, path, cx);
+                    this.sync_scripts(cx);
+                }
             }),
             cx.subscribe_in(&explorer, window, |this, _, event: &ExplorerEvent, window, cx| match event {
                 ExplorerEvent::OpenQuery { connection, sql, run } => {
@@ -317,6 +326,11 @@ impl Workspace {
     /// The connection whose tab is in front, if any.
     pub fn front_connection(&self) -> Option<Uuid> {
         self.conns.active_id()
+    }
+
+    /// Every query tab of every open connection.
+    pub fn all_query_tabs(&self) -> Vec<Entity<QueryTab>> {
+        self.conns.tabs().iter().flat_map(|c| c.queries.iter().cloned()).collect()
     }
 
     /// The query tabs of the connection in front, in tab order.
