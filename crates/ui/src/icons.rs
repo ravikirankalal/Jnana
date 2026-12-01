@@ -48,6 +48,10 @@ pub enum AppIcon {
     Filter,
     /// Pin a result column at the grid's left edge; marks a pinned column.
     Pin,
+    /// Copy to the clipboard.
+    Copy,
+    /// Results as plain text (the Raw view).
+    RawText,
     /// Add a table to the sidebar's Favorites (an outline star).
     Favorite,
     /// Marks a favorite table; removes it when clicked (a filled star).
@@ -92,7 +96,7 @@ pub enum AppIcon {
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 41] = [
+    pub const ALL: [AppIcon; 43] = [
         Self::Brand,
         Self::Schema,
         Self::SchemaOpen,
@@ -110,6 +114,8 @@ impl AppIcon {
         Self::Search,
         Self::Filter,
         Self::Pin,
+        Self::Copy,
+        Self::RawText,
         Self::Favorite,
         Self::Favorited,
         Self::Add,
@@ -167,6 +173,8 @@ impl IconNamed for AppIcon {
             Self::Search => Lucide::Search,
             Self::Filter => Lucide::ListFilter,
             Self::Pin => Lucide::Pin,
+            Self::Copy => Lucide::Copy,
+            Self::RawText => Lucide::Braces,
             Self::Favorite => Lucide::Star,
             Self::Favorited => Lucide::StarFill,
             Self::Add => Lucide::Plus,

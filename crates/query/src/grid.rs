@@ -10,6 +10,7 @@
 //! `view` maps a display position to a data column. Everything that leaves
 //! the grid (copy, export) keeps the server's column order.
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -19,14 +20,14 @@ use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     FontWeight, InteractiveElement as _, StatefulInteractiveElement as _,
-    App, Context, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, TextRun, Window, div,
-    font, prelude::FluentBuilder as _, px, relative, rems,
+    App, Context, Div, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, SharedString, Stateful,
+    Styled as _, TextRun, Window, div, font, prelude::FluentBuilder as _, px, relative, rems,
 };
 use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use jnana_db::{ResultSet, ValueKind};
 use jnana_ui::AppIcon;
 
-use crate::export::ExportRows;
+use crate::formats::ResultRows;
 use crate::logic::{compare_cells, display_text, tsv_row};
 use crate::pins;
 
@@ -42,6 +43,10 @@ const WIDTH_MAX_CHARS: usize = 48;
 
 /// The key of the row-number column, which is always table column 0.
 const ROW_NUMBER_KEY: &str = "#";
+
+/// Header names and monospace values (numbers, dates, ids) are drawn at 12 px
+/// on the 15 px base; text values stay at the table's `text_sm`.
+const COMPACT_TEXT: f32 = 0.8;
 
 pub struct ResultsGrid {
     columns: Vec<jnana_db::Column>,
@@ -60,6 +65,14 @@ pub struct ResultsGrid {
     widths: Vec<Pixels>,
     row_number_width: Pixels,
     truncated: bool,
+    /// Rows picked with Shift+click and Ctrl/⌘+click, as data rows so a sort
+    /// keeps them. Empty when only the table's own cell or row is selected.
+    picked: BTreeSet<usize>,
+    /// The data row a Shift+click extends from: the last row clicked.
+    anchor: Option<usize>,
+    /// Bumped whenever the rows or their order change, so text made from
+    /// them (the Raw view) knows when to be made again.
+    revision: u64,
 }
 
 impl ResultsGrid {
@@ -76,6 +89,9 @@ impl ResultsGrid {
             widths: Vec::new(),
             row_number_width: px(0.),
             truncated: rs.truncated,
+            picked: BTreeSet::new(),
+            anchor: None,
+            revision: 0,
         };
         grid.size_columns(window, cx);
         grid
@@ -189,6 +205,7 @@ impl ResultsGrid {
         let last = self.cells.len() / n;
         Arc::make_mut(&mut self.order).extend(first..last);
         self.truncated = truncated;
+        self.revision += 1;
         if let Some((col, sort)) = self.sort {
             self.apply_sort(col, sort);
         }
@@ -243,11 +260,85 @@ impl ResultsGrid {
 
     /// The rows in the order shown, shared rather than copied, so an export
     /// can be written off the UI thread. A later sort or append copies on write.
-    pub fn export_rows(&self) -> ExportRows {
-        ExportRows::new(self.columns.clone(), self.cells.clone(), self.order.clone())
+    pub fn export_rows(&self) -> ResultRows {
+        ResultRows::new(self.columns.clone(), self.cells.clone(), self.order.clone())
+    }
+
+    /// Changes whenever the rows or their order do.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// A data column's values in the order shown, one per line (NULL as an
+    /// empty line), as "Copy column" puts them on the clipboard.
+    pub fn column_text(&self, c: usize) -> String {
+        (0..self.row_count()).map(|r| self.value(r, c).unwrap_or_default()).collect::<Vec<_>>().join("\n")
+    }
+
+    pub fn column_name(&self, c: usize) -> Option<&str> {
+        self.columns.get(c).map(|col| col.name.as_str())
+    }
+
+    // -- Multi-row selection -------------------------------------------------
+
+    /// The view rows picked with Shift or Ctrl/⌘ clicks, in the order shown.
+    pub fn picked_rows(&self) -> Vec<usize> {
+        if self.picked.is_empty() {
+            return Vec::new();
+        }
+        self.order.iter().enumerate().filter(|(_, r)| self.picked.contains(r)).map(|(ix, _)| ix).collect()
+    }
+
+    pub fn has_picked_rows(&self) -> bool {
+        !self.picked.is_empty()
+    }
+
+    /// Whether view row `row` is one of the picked rows.
+    pub fn is_picked(&self, row: usize) -> bool {
+        self.order.get(row).is_some_and(|r| self.picked.contains(r))
+    }
+
+    pub fn clear_picked(&mut self) {
+        self.picked.clear();
+    }
+
+    /// A left click on view row `row`: a plain click starts over from it,
+    /// Shift extends from the last row clicked, Ctrl/⌘ adds or removes it.
+    pub fn click_row(&mut self, row: usize, extend: bool, toggle: bool) {
+        let Some(&data_row) = self.order.get(row) else { return };
+        if extend {
+            let from = self
+                .anchor
+                .and_then(|a| self.order.iter().position(|r| *r == a))
+                .unwrap_or(row);
+            let (lo, hi) = if from <= row { (from, row) } else { (row, from) };
+            if !toggle {
+                self.picked.clear();
+            }
+            self.picked.extend(self.order[lo..=hi].iter().copied());
+            if self.anchor.is_none() {
+                self.anchor = Some(data_row);
+            }
+        } else if toggle {
+            // The row clicked before counts as picked when Ctrl/⌘ adds to it.
+            if self.picked.is_empty()
+                && let Some(anchor) = self.anchor
+                && anchor != data_row
+            {
+                self.picked.insert(anchor);
+            }
+            if !self.picked.remove(&data_row) {
+                self.picked.insert(data_row);
+            }
+            self.anchor = Some(data_row);
+        } else {
+            self.picked.clear();
+            self.anchor = Some(data_row);
+        }
     }
 
     fn apply_sort(&mut self, col: usize, sort: ColumnSort) {
+        self.revision += 1;
         let n = self.columns.len();
         let kind = self.columns[col].kind;
         let cells = &self.cells;
@@ -300,12 +391,12 @@ fn mono_kind(kind: ValueKind) -> bool {
     !matches!(kind, ValueKind::Text | ValueKind::Bool | ValueKind::Other)
 }
 
-/// The width of a header name as `render_th` draws it (semibold, `text_xs`).
+/// The width of a header name as `render_th` draws it (semibold, 12 px).
 fn header_name_width(name: &str, window: &Window, cx: &App) -> Pixels {
     let mut header_font = font(cx.theme().font_family.clone());
     header_font.weight = FontWeight::SEMIBOLD;
     let run = TextRun { len: name.len(), font: header_font, ..Default::default() };
-    window.text_system().layout_line(name, rems(0.75).to_pixels(window.rem_size()), &[run], None).width
+    window.text_system().layout_line(name, rems(COMPACT_TEXT).to_pixels(window.rem_size()), &[run], None).width
 }
 
 /// Text measurements for sizing columns, from the theme's fonts.
@@ -323,16 +414,17 @@ struct Metrics {
 impl Metrics {
     fn new(window: &mut Window, cx: &App) -> Self {
         let rem = window.rem_size();
-        // Table cells use the small text size (0.875rem).
+        // Text cells use the small text size (0.875rem), monospace ones 12 px.
         let size = rems(0.875).to_pixels(rem);
+        let mono_size = rems(COMPACT_TEXT).to_pixels(rem);
         let ts = window.text_system();
-        let width_of = |family: SharedString, fallback: f32| {
+        let width_of = |family: SharedString, size: Pixels, fallback: f32| {
             let id = ts.resolve_font(&font(family));
             ts.ch_width(id, size).unwrap_or(size * fallback)
         };
-        let mono = width_of(cx.theme().mono_font_family.clone(), 0.6);
+        let mono = width_of(cx.theme().mono_font_family.clone(), mono_size, 0.6);
         // Average proportional glyph is narrower than "0"; ch is a safe upper bound.
-        let sans = width_of(cx.theme().font_family.clone(), 0.55) * 0.92;
+        let sans = width_of(cx.theme().font_family.clone(), size, 0.55) * 0.92;
         Self {
             show_types: jnana_ui::AppPrefs::global(cx).is_show_column_types(),
             mono,
@@ -449,7 +541,13 @@ impl TableDelegate for ResultsGrid {
             .min_w_0()
             // A right-aligned header truncates its name instead of spilling left.
             .max_w(relative(1.))
-            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).truncate().child(SharedString::from(col.name.clone())))
+            .child(
+                div()
+                    .text_size(rems(COMPACT_TEXT))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate()
+                    .child(SharedString::from(col.name.clone())),
+            )
             .child(sort_icon)
             .child(pin_button);
         let table = cx.entity().downgrade();
@@ -514,7 +612,7 @@ impl TableDelegate for ResultsGrid {
             .min_w_0()
             .overflow_hidden()
             .when(kind.right_aligned(), |this| this.justify_end())
-            .when(mono_kind(kind), |this| this.font_family(theme.mono_font_family.clone()));
+            .when(mono_kind(kind), |this| this.font_family(theme.mono_font_family.clone()).text_size(rems(COMPACT_TEXT)));
         match self.value(row_ix, c) {
             None => cell
                 .italic()
@@ -529,6 +627,24 @@ impl TableDelegate for ResultsGrid {
                 cell.child(div().truncate().child(text)).into_any_element()
             }
         }
+    }
+
+    /// Picked rows take the selection tint; a left click reports its
+    /// modifiers to the grid's own multi-row selection before the table
+    /// handles it (in the capture phase, so no cell can stop it).
+    fn render_tr(&mut self, row_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> Stateful<Div> {
+        let picked = self.is_picked(row_ix);
+        div()
+            .id(("row", row_ix))
+            .when(picked, |this| this.bg(cx.theme().table_active))
+            .capture_any_mouse_down(cx.listener(move |table, e: &MouseDownEvent, _, cx| {
+                if e.button != MouseButton::Left || row_ix >= table.delegate().row_count() {
+                    return;
+                }
+                let toggle = e.modifiers.secondary(cx);
+                table.delegate_mut().click_row(row_ix, e.modifiers.shift, toggle);
+                cx.notify();
+            }))
     }
 
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
@@ -570,6 +686,9 @@ mod tests {
             widths: vec![px(10.), px(10.)],
             row_number_width: px(10.),
             truncated: false,
+            picked: BTreeSet::new(),
+            anchor: None,
+            revision: 0,
         }
     }
 
@@ -614,7 +733,50 @@ mod tests {
     fn export_follows_the_sort() {
         let mut g = grid(&[[Some("2"), Some("b")], [Some("1"), None]]);
         g.apply_sort(0, ColumnSort::Ascending);
-        assert_eq!(g.export_rows().to_csv(), "id,note\r\n1,\r\n2,b\r\n");
+        assert_eq!(csv(&g), "id,note\r\n1,\r\n2,b\r\n");
+    }
+
+    fn csv(g: &ResultsGrid) -> String {
+        crate::export::ExportFormat::Csv.render(&g.export_rows())
+    }
+
+    #[test]
+    fn shift_and_ctrl_clicks_pick_rows_that_survive_a_sort() {
+        let mut g = grid(&[[Some("3"), None], [Some("1"), None], [Some("2"), None], [Some("4"), None]]);
+        g.click_row(0, false, false);
+        assert!(!g.has_picked_rows());
+        g.click_row(2, true, false);
+        assert_eq!(g.picked_rows(), [0, 1, 2]);
+        // Shift again re-extends from the same anchor.
+        g.click_row(1, true, false);
+        assert_eq!(g.picked_rows(), [0, 1]);
+        g.click_row(3, false, true);
+        assert_eq!(g.picked_rows(), [0, 1, 3]);
+        g.click_row(0, false, true);
+        assert_eq!(g.picked_rows(), [1, 3]);
+        // Sorting by id keeps the same data rows picked: ids 1 and 4.
+        let before = g.revision();
+        g.cycle_sort(0);
+        assert!(g.revision() > before);
+        let picked: Vec<_> = g.picked_rows().into_iter().map(|r| g.value(r, 0)).collect();
+        assert_eq!(picked, [Some("1"), Some("4")]);
+        let only = g.export_rows().only(&g.picked_rows());
+        assert_eq!(only.len(), 2);
+        g.click_row(2, false, false);
+        assert!(!g.has_picked_rows());
+        // Ctrl after a plain click picks both rows.
+        g.click_row(1, false, true);
+        assert_eq!(g.picked_rows(), [1, 2]);
+        g.clear_picked();
+        assert!(!g.is_picked(1));
+    }
+
+    #[test]
+    fn column_text_follows_the_order() {
+        let mut g = grid(&[[Some("2"), Some("b")], [Some("1"), None]]);
+        g.cycle_sort(0);
+        assert_eq!(g.column_text(1), "\nb");
+        assert_eq!(g.column_name(1), Some("note"));
     }
 
     #[test]
@@ -652,7 +814,7 @@ mod tests {
         g.toggle_pin(1);
         assert_eq!(g.header_tsv(), "id\tnote");
         assert_eq!(g.row_tsv(0), "1\ta");
-        assert_eq!(g.export_rows().to_csv(), "id,note\r\n1,a\r\n2,b\r\n");
+        assert_eq!(csv(&g), "id,note\r\n1,a\r\n2,b\r\n");
         // Sorting is by data column, wherever it is shown.
         g.cycle_sort(1);
         g.cycle_sort(1);

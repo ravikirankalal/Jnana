@@ -24,9 +24,9 @@ use jnana_connections::{ConnStatus, Connections, StatusIndicator};
 use jnana_db::{DbObject, Engine, ObjectKind, fmt};
 use gpui_kit::component::input::Search;
 use jnana_ui::actions::{
-    CloseTab, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput, NavigateBack, NavigateForward,
-    NewConnection, NewTab, OpenPreferences, RenameTab, RunScript, RunStatement, ShowHistory, ToggleActivity,
-    ToggleDetails, ToggleOutput, ToggleSidebar,
+    CloseTab, CopyResults, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput, NavigateBack,
+    NavigateForward, NewConnection, NewTab, OpenPreferences, RenameTab, RunScript, RunStatement, ShowHistory,
+    ToggleActivity, ToggleDetails, ToggleOutput, ToggleRawResults, ToggleSidebar,
 };
 use jnana_ui::{AppIcon, EngineBadge, OutputDock, PaneLayout, actions::{QUERY_CONTEXT, key_binding}};
 use uuid::Uuid;
@@ -91,6 +91,9 @@ fn commands() -> Vec<PaletteCommand> {
         command("Explain", AppIcon::Explain, Route::Tab, Some(Box::new(ExplainStatement))),
         command("Explain analyze…", AppIcon::Explain, Route::Tab, Some(Box::new(ExplainAnalyze))),
         command("Format SQL", AppIcon::Format, Route::Shell(C::FormatSql), Some(Box::new(FormatSql))),
+        // The shown result: copy in the format last chosen, or view it as text.
+        command("Copy results", AppIcon::Copy, Route::Tab, Some(Box::new(CopyResults))),
+        command("Show raw results", AppIcon::RawText, Route::Tab, Some(Box::new(ToggleRawResults))),
         command("Toggle word wrap", AppIcon::WordWrap, Route::Shell(C::ToggleWordWrap), None),
         PaletteCommand { context: Some("Input"), ..command("Find in SQL", AppIcon::Find, Route::Shell(C::Find), Some(Box::new(Search))) },
         command("New query tab", AppIcon::Add, Route::Shell(C::NewTab), Some(Box::new(NewTab))),

@@ -1,0 +1,605 @@
+//! A result's rows as text: every format Copy, the Raw view and Export write.
+//!
+//! One pure module, no UI: [`ResultRows`] holds the rows (shared with the grid,
+//! in the grid's order), [`TextFormat`] names the format and [`FormatOptions`]
+//! the choices Copy offers (column names, how NULL is written) plus the line
+//! ends a file wants. Export, Copy and Raw all call [`ResultRows::render`], so
+//! what Raw shows is exactly what Copy puts on the clipboard.
+
+use std::sync::Arc;
+
+use jnana_db::sql::{quote_ident, quote_literal};
+use jnana_db::{Column, Engine, ValueKind};
+
+use crate::logic::{csv_field, tsv_field};
+
+/// Rows per multi-row INSERT (PostgreSQL and MySQL).
+const INSERT_BATCH: usize = 500;
+
+/// The table an INSERT targets when the result's source table is unknown.
+const FALLBACK_TABLE: &str = "exported_rows";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TextFormat {
+    Tsv,
+    Csv,
+    Json,
+    Markdown,
+    SqlInsert,
+    /// psql-style aligned columns, as the Raw view shows by default.
+    TextTable,
+}
+
+impl TextFormat {
+    /// The order of the Copy menu's "Copy as" list.
+    pub const COPY_ORDER: [TextFormat; 6] = [
+        TextFormat::Tsv,
+        TextFormat::Csv,
+        TextFormat::Json,
+        TextFormat::Markdown,
+        TextFormat::SqlInsert,
+        TextFormat::TextTable,
+    ];
+
+    /// The order of the Raw view's Format menu.
+    pub const RAW_ORDER: [TextFormat; 6] = [
+        TextFormat::TextTable,
+        TextFormat::Csv,
+        TextFormat::Tsv,
+        TextFormat::Json,
+        TextFormat::Markdown,
+        TextFormat::SqlInsert,
+    ];
+
+    /// The format's name in menus.
+    pub fn label(self) -> &'static str {
+        match self {
+            TextFormat::Tsv => "Tab-separated",
+            TextFormat::Csv => "CSV",
+            TextFormat::Json => "JSON",
+            TextFormat::Markdown => "Markdown table",
+            TextFormat::SqlInsert => "SQL INSERT",
+            TextFormat::TextTable => "Text table",
+        }
+    }
+
+    /// The short name in "Copied 12 rows as TSV".
+    pub fn short_label(self) -> &'static str {
+        match self {
+            TextFormat::Tsv => "TSV",
+            TextFormat::Csv => "CSV",
+            TextFormat::Json => "JSON",
+            TextFormat::Markdown => "Markdown",
+            TextFormat::SqlInsert => "SQL INSERT",
+            TextFormat::TextTable => "text table",
+        }
+    }
+
+    /// The muted note after the format in the Copy menu.
+    pub fn copy_hint(self) -> Option<&'static str> {
+        match self {
+            TextFormat::Tsv => Some("pastes into spreadsheets"),
+            TextFormat::TextTable => Some("as shown in Raw"),
+            _ => None,
+        }
+    }
+}
+
+/// How rows are written. The defaults are Copy's: column names on, NULL
+/// written as `NULL`, `\n` line ends and no line break after the last row.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FormatOptions {
+    /// A header line (CSV, TSV, text table), keys (JSON, as objects rather
+    /// than arrays) or a column list (INSERT). Markdown always has its header.
+    pub header: bool,
+    /// NULL as an empty field instead of `NULL` (CSV, TSV, Markdown, text
+    /// table). JSON always writes `null` and SQL `NULL`.
+    pub null_as_empty: bool,
+    /// CRLF line ends, as RFC 4180 asks of a CSV file.
+    pub crlf: bool,
+    /// A line break after the last line, as files end.
+    pub final_newline: bool,
+}
+
+impl Default for FormatOptions {
+    fn default() -> Self {
+        Self { header: true, null_as_empty: false, crlf: false, final_newline: false }
+    }
+}
+
+impl FormatOptions {
+    /// A file: CRLF for CSV, a final line break, NULL as an empty CSV field.
+    pub fn file(format: TextFormat) -> Self {
+        Self { header: true, null_as_empty: true, crlf: format == TextFormat::Csv, final_newline: true }
+    }
+}
+
+/// A result's rows in the grid's order, shared with the grid rather than
+/// copied, so formatting can run off the UI thread.
+#[derive(Clone)]
+pub struct ResultRows {
+    columns: Vec<Column>,
+    cells: Arc<Vec<Option<Box<str>>>>,
+    /// The rows written, as data rows, in order.
+    order: Arc<Vec<usize>>,
+    /// The table an INSERT targets, as written in the SQL.
+    table: Option<String>,
+    engine: Engine,
+}
+
+impl ResultRows {
+    pub fn new(columns: Vec<Column>, cells: Arc<Vec<Option<Box<str>>>>, order: Arc<Vec<usize>>) -> Self {
+        Self { columns, cells, order, table: None, engine: Engine::Postgres }
+    }
+
+    /// The source table INSERTs target and the engine whose quoting they use.
+    pub fn with_source(mut self, table: Option<String>, engine: Engine) -> Self {
+        self.table = table;
+        self.engine = engine;
+        self
+    }
+
+    /// Only the rows at these positions of the current order, in that order;
+    /// positions past the end are skipped.
+    pub fn only(mut self, positions: &[usize]) -> Self {
+        let rows: Vec<usize> = positions.iter().filter_map(|p| self.order.get(*p).copied()).collect();
+        self.order = Arc::new(rows);
+        self
+    }
+
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+
+    fn rows(&self) -> impl Iterator<Item = &[Option<Box<str>>]> {
+        let n = self.columns.len();
+        self.order.iter().map(move |&r| &self.cells[r * n..r * n + n])
+    }
+
+    /// The rows as `format`.
+    pub fn render(&self, format: TextFormat, options: &FormatOptions) -> String {
+        let lines = match format {
+            TextFormat::Tsv => self.delimited(options, '\t', tsv_field),
+            TextFormat::Csv => self.delimited(options, ',', csv_field),
+            TextFormat::Json => self.json(options),
+            TextFormat::Markdown => self.markdown(options),
+            TextFormat::SqlInsert => self.inserts(options),
+            TextFormat::TextTable => self.text_table(options),
+        };
+        let end = if options.crlf { "\r\n" } else { "\n" };
+        let mut out = lines.join(end);
+        if options.final_newline && !lines.is_empty() {
+            out.push_str(end);
+        }
+        out
+    }
+
+    fn null<'a>(&self, value: Option<&'a str>, options: &FormatOptions) -> Option<&'a str> {
+        match value {
+            None if !options.null_as_empty => Some("NULL"),
+            v => v,
+        }
+    }
+
+    fn delimited(&self, options: &FormatOptions, sep: char, field: fn(Option<&str>) -> String) -> Vec<String> {
+        let mut lines = Vec::with_capacity(self.len() + 1);
+        let sep = sep.to_string();
+        if options.header {
+            lines.push(self.columns.iter().map(|c| field(Some(&c.name))).collect::<Vec<_>>().join(&sep));
+        }
+        for row in self.rows() {
+            lines.push(row.iter().map(|v| field(self.null(v.as_deref(), options))).collect::<Vec<_>>().join(&sep));
+        }
+        lines
+    }
+
+    /// An array with one object per row (one array per row without column
+    /// names), one row per line. NULL is `null`; values of number columns are
+    /// JSON numbers when they are valid ones, else strings.
+    fn json(&self, options: &FormatOptions) -> Vec<String> {
+        if self.is_empty() {
+            return vec!["[]".into()];
+        }
+        let keys: Vec<String> = self.columns.iter().map(|c| json_string(&c.name)).collect();
+        let mut lines = Vec::with_capacity(self.len() + 2);
+        lines.push("[".to_string());
+        let count = self.len();
+        for (i, row) in self.rows().enumerate() {
+            let values = row.iter().enumerate().map(|(c, value)| {
+                let value = json_value(value.as_deref(), self.columns[c].kind);
+                if options.header { format!("{}: {value}", keys[c]) } else { value }
+            });
+            let body = values.collect::<Vec<_>>().join(", ");
+            let comma = if i + 1 < count { "," } else { "" };
+            lines.push(if options.header { format!("  {{{body}}}{comma}") } else { format!("  [{body}]{comma}") });
+        }
+        lines.push("]".to_string());
+        lines
+    }
+
+    /// A GitHub-flavoured table: numbers right-aligned, `|` escaped, line
+    /// breaks as `<br>`.
+    fn markdown(&self, options: &FormatOptions) -> Vec<String> {
+        let mut lines = Vec::with_capacity(self.len() + 2);
+        let cell = |v: &str| v.replace('|', "\\|").replace("\r\n", "<br>").replace(['\n', '\r'], "<br>");
+        lines.push(format!("| {} |", self.columns.iter().map(|c| cell(&c.name)).collect::<Vec<_>>().join(" | ")));
+        let rule: Vec<&str> = self.columns.iter().map(|c| if c.kind.right_aligned() { " ---: " } else { " --- " }).collect();
+        lines.push(format!("|{}|", rule.join("|")));
+        for row in self.rows() {
+            let cells: Vec<String> = row.iter().map(|v| cell(self.null(v.as_deref(), options).unwrap_or(""))).collect();
+            lines.push(format!("| {} |", cells.join(" | ")));
+        }
+        lines
+    }
+
+    /// INSERT statements into the source table (dotted names are quoted per
+    /// part). PostgreSQL and MySQL get multi-row INSERTs of up to 500 rows;
+    /// Oracle, which has no multi-row VALUES before 23ai, one INSERT per row.
+    fn inserts(&self, options: &FormatOptions) -> Vec<String> {
+        let engine = self.engine;
+        let table = self.table.as_deref().unwrap_or(FALLBACK_TABLE);
+        let target = table.split('.').map(|p| quote_ident(p, engine)).collect::<Vec<_>>().join(".");
+        let head = if options.header {
+            let columns = self.columns.iter().map(|c| quote_ident(&c.name, engine)).collect::<Vec<_>>().join(", ");
+            format!("INSERT INTO {target} ({columns}) VALUES")
+        } else {
+            format!("INSERT INTO {target} VALUES")
+        };
+        let tuple = |row: &[Option<Box<str>>]| {
+            let values: Vec<_> =
+                row.iter().zip(&self.columns).map(|(v, col)| sql_value(v.as_deref(), col.kind, engine)).collect();
+            format!("({})", values.join(", "))
+        };
+        let rows: Vec<_> = self.rows().collect();
+        if engine == Engine::Oracle {
+            return rows.into_iter().map(|row| format!("{head} {};", tuple(row))).collect();
+        }
+        let mut lines = Vec::with_capacity(rows.len() + rows.len() / INSERT_BATCH + 1);
+        for batch in rows.chunks(INSERT_BATCH) {
+            lines.push(head.clone());
+            for (i, row) in batch.iter().enumerate() {
+                let end = if i + 1 == batch.len() { ";" } else { "," };
+                lines.push(format!("  {}{end}", tuple(row)));
+            }
+        }
+        lines
+    }
+
+    /// psql's aligned format: ` id | name`, a `---+---` rule, numbers
+    /// right-aligned, then `(N rows)`. Line breaks and tabs in a value are
+    /// written as `\n` and `\t` so every row stays on one line.
+    fn text_table(&self, options: &FormatOptions) -> Vec<String> {
+        let cell = |v: Option<&str>| -> String {
+            let v = self.null(v, options).unwrap_or("");
+            if v.contains(['\n', '\r', '\t']) {
+                v.replace("\r\n", "\\n").replace('\n', "\\n").replace('\r', "\\r").replace('\t', "\\t")
+            } else {
+                v.to_string()
+            }
+        };
+        let header: Vec<String> = self.columns.iter().map(|c| c.name.clone()).collect();
+        let body: Vec<Vec<String>> = self.rows().map(|row| row.iter().map(|v| cell(v.as_deref())).collect()).collect();
+        let mut widths: Vec<usize> =
+            if options.header { header.iter().map(|h| display_width(h)).collect() } else { vec![0; header.len()] };
+        for row in &body {
+            for (w, v) in widths.iter_mut().zip(row) {
+                *w = (*w).max(display_width(v));
+            }
+        }
+        let right: Vec<bool> = self.columns.iter().map(|c| c.kind.right_aligned()).collect();
+        let line = |cells: &[String]| {
+            let padded: Vec<String> = cells
+                .iter()
+                .enumerate()
+                .map(|(j, v)| {
+                    let pad = " ".repeat(widths[j].saturating_sub(display_width(v)));
+                    if right[j] { format!("{pad}{v}") } else { format!("{v}{pad}") }
+                })
+                .collect();
+            format!(" {}", padded.join(" | "))
+        };
+        let mut lines = Vec::with_capacity(body.len() + 3);
+        if options.header {
+            lines.push(line(&header));
+            lines.push(format!("-{}-", widths.iter().map(|w| "-".repeat(*w)).collect::<Vec<_>>().join("-+-")));
+        }
+        for row in &body {
+            lines.push(line(row));
+        }
+        let n = body.len();
+        lines.push(format!("({n} row{})", if n == 1 { "" } else { "s" }));
+        lines
+    }
+}
+
+/// Terminal columns a string takes: East Asian wide and fullwidth characters
+/// take two, combining marks none.
+fn display_width(s: &str) -> usize {
+    s.chars().map(char_width).sum()
+}
+
+fn char_width(c: char) -> usize {
+    let u = c as u32;
+    match u {
+        // Combining marks and zero-width characters.
+        0x0300..=0x036F | 0x200B..=0x200F | 0xFE00..=0xFE0F | 0x20D0..=0x20FF => 0,
+        0x1100..=0x115F
+        | 0x2E80..=0x303E
+        | 0x3041..=0x33FF
+        | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xA000..=0xA4CF
+        | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F
+        | 0xFF00..=0xFF60
+        | 0xFFE0..=0xFFE6
+        | 0x1F300..=0x1F64F
+        | 0x1F900..=0x1F9FF
+        | 0x20000..=0x3FFFD => 2,
+        _ => 1,
+    }
+}
+
+fn json_string(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
+}
+
+fn json_value(value: Option<&str>, kind: ValueKind) -> String {
+    match value {
+        None => "null".into(),
+        Some(v) if kind == ValueKind::Number && is_json_number(v) => v.to_string(),
+        Some(v) if kind == ValueKind::Bool => match v.to_ascii_lowercase().as_str() {
+            "true" | "t" | "1" => "true".into(),
+            "false" | "f" | "0" => "false".into(),
+            _ => json_string(v),
+        },
+        // JSON columns are embedded as values, not as strings holding JSON.
+        Some(v) if kind == ValueKind::Json && serde_json::from_str::<serde_json::Value>(v).is_ok() => v.to_string(),
+        Some(v) => json_string(v),
+    }
+}
+
+/// JSON's number grammar: `-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?`.
+pub fn is_json_number(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0;
+    let digits = |i: &mut usize| {
+        let start = *i;
+        while *i < b.len() && b[*i].is_ascii_digit() {
+            *i += 1;
+        }
+        *i - start
+    };
+    if b.first() == Some(&b'-') {
+        i += 1;
+    }
+    let int_start = i;
+    let n = digits(&mut i);
+    if n == 0 || (n > 1 && b[int_start] == b'0') {
+        return false;
+    }
+    if i < b.len() && b[i] == b'.' {
+        i += 1;
+        if digits(&mut i) == 0 {
+            return false;
+        }
+    }
+    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+        i += 1;
+        if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+            i += 1;
+        }
+        if digits(&mut i) == 0 {
+            return false;
+        }
+    }
+    i == b.len()
+}
+
+/// A value as an SQL literal: NULL, a bare number for number columns, else a
+/// quoted string the server casts to the column's type.
+fn sql_value(value: Option<&str>, kind: ValueKind, engine: Engine) -> String {
+    match value {
+        None => "NULL".into(),
+        Some(v) if kind == ValueKind::Number && is_sql_number(v) => v.to_string(),
+        Some(v) => quote_literal(v, engine),
+    }
+}
+
+fn is_sql_number(s: &str) -> bool {
+    let t = s.strip_prefix('-').unwrap_or(s);
+    let t = t.strip_prefix('.').map(|r| format!("0.{r}")).unwrap_or_else(|| t.to_string());
+    is_json_number(&t) || (t.len() > 1 && t.starts_with('0') && t.bytes().all(|c| c.is_ascii_digit()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// id, Note, total; shown in reverse order.
+    fn rows() -> ResultRows {
+        let columns = vec![Column::new("id", "int4"), Column::new("Note", "text"), Column::new("total", "numeric")];
+        let cells: Vec<Option<Box<str>>> = vec![
+            Some("1".into()), Some("it's \"x\"".into()), Some("12.50".into()),
+            Some("2".into()), None, Some("NaN".into()),
+        ];
+        ResultRows::new(columns, Arc::new(cells), Arc::new(vec![1, 0]))
+    }
+
+    fn opts() -> FormatOptions {
+        FormatOptions::default()
+    }
+
+    /// The mockup's orders sample.
+    fn orders() -> ResultRows {
+        let columns = vec![
+            Column::new("id", "int4"),
+            Column::new("customer_id", "int4"),
+            Column::new("status", "text"),
+            Column::new("total", "numeric"),
+            Column::new("placed_at", "timestamptz"),
+        ];
+        let data = [
+            ["1", "7920", "paid", "1068.81", "2026-11-30 19:21:56+00"],
+            ["12", "45029", "shipped", "", "2026-11-30 19:21:45+00"],
+        ];
+        let cells = data
+            .iter()
+            .flat_map(|r| r.iter().map(|v| if v.is_empty() { None } else { Some(Box::from(*v)) }))
+            .collect();
+        ResultRows::new(columns, Arc::new(cells), Arc::new(vec![0, 1])).with_source(Some("public.orders".into()), Engine::Postgres)
+    }
+
+    #[test]
+    fn text_table_is_psql_aligned() {
+        assert_eq!(
+            orders().render(TextFormat::TextTable, &opts()),
+            " id | customer_id | status  |   total | placed_at             \n\
+             ----+-------------+---------+---------+------------------------\n\
+             \x20 1 |        7920 | paid    | 1068.81 | 2026-11-30 19:21:56+00\n\
+             \x2012 |       45029 | shipped |    NULL | 2026-11-30 19:21:45+00\n\
+             (2 rows)"
+        );
+        let one = orders().only(&[0]);
+        assert!(one.render(TextFormat::TextTable, &opts()).ends_with("\n(1 row)"));
+        let bare = orders().render(TextFormat::TextTable, &FormatOptions { header: false, null_as_empty: true, ..opts() });
+        assert_eq!(bare.lines().nth(1), Some(" 12 | 45029 | shipped |         | 2026-11-30 19:21:45+00"));
+    }
+
+    #[test]
+    fn text_table_keeps_rows_on_one_line_and_counts_wide_characters() {
+        let columns = vec![Column::new("名前", "text"), Column::new("n", "int4")];
+        let cells = vec![Some("東京".into()), Some("1".into()), Some("a\tb\nc".into()), Some("22".into())];
+        let rows = ResultRows::new(columns, Arc::new(cells), Arc::new(vec![0, 1]));
+        assert_eq!(
+            rows.render(TextFormat::TextTable, &opts()),
+            " 名前    |  n\n---------+----\n 東京    |  1\n a\\tb\\nc | 22\n(2 rows)"
+        );
+    }
+
+    #[test]
+    fn tsv_quotes_tabs_and_line_breaks() {
+        let columns = vec![Column::new("a", "text"), Column::new("b", "text")];
+        let cells = vec![Some("tab\there".into()), None, Some("two\nlines".into()), Some("ünï".into())];
+        let rows = ResultRows::new(columns, Arc::new(cells), Arc::new(vec![0, 1]));
+        assert_eq!(rows.render(TextFormat::Tsv, &opts()), "a\tb\n\"tab\there\"\tNULL\n\"two\nlines\"\tünï");
+        let empty_null = FormatOptions { null_as_empty: true, header: false, ..opts() };
+        assert_eq!(rows.render(TextFormat::Tsv, &empty_null), "\"tab\there\"\t\n\"two\nlines\"\tünï");
+    }
+
+    #[test]
+    fn csv_follows_rfc_4180() {
+        assert_eq!(rows().render(TextFormat::Csv, &opts()), "id,Note,total\n2,NULL,NaN\n1,\"it's \"\"x\"\"\",12.50");
+        assert_eq!(
+            rows().render(TextFormat::Csv, &FormatOptions::file(TextFormat::Csv)),
+            "id,Note,total\r\n2,,NaN\r\n1,\"it's \"\"x\"\"\",12.50\r\n"
+        );
+        let columns = vec![Column::new("a,b", "text")];
+        let rows = ResultRows::new(columns, Arc::new(vec![Some("x\ny".into())]), Arc::new(vec![0]));
+        assert_eq!(rows.render(TextFormat::Csv, &opts()), "\"a,b\"\n\"x\ny\"");
+    }
+
+    #[test]
+    fn json_types_and_order() {
+        assert_eq!(
+            rows().render(TextFormat::Json, &opts()),
+            "[\n  {\"id\": 2, \"Note\": null, \"total\": \"NaN\"},\n  {\"id\": 1, \"Note\": \"it's \\\"x\\\"\", \"total\": 12.50}\n]"
+        );
+        assert_eq!(
+            rows().render(TextFormat::Json, &FormatOptions { header: false, ..opts() }),
+            "[\n  [2, null, \"NaN\"],\n  [1, \"it's \\\"x\\\"\", 12.50]\n]"
+        );
+        let empty = ResultRows::new(vec![Column::new("a", "int4")], Arc::new(vec![]), Arc::new(vec![]));
+        assert_eq!(empty.render(TextFormat::Json, &FormatOptions::file(TextFormat::Json)), "[]\n");
+        // NULL stays null whatever the NULL option says.
+        assert!(rows().render(TextFormat::Json, &FormatOptions { null_as_empty: true, ..opts() }).contains("\"Note\": null"));
+    }
+
+    #[test]
+    fn json_unicode_is_kept() {
+        let rows = ResultRows::new(vec![Column::new("ключ", "text")], Arc::new(vec![Some("日本 \u{1F600}".into())]), Arc::new(vec![0]));
+        assert_eq!(rows.render(TextFormat::Json, &opts()), "[\n  {\"ключ\": \"日本 \u{1F600}\"}\n]");
+    }
+
+    #[test]
+    fn json_bools_and_documents() {
+        assert_eq!(json_value(Some("t"), ValueKind::Bool), "true");
+        assert_eq!(json_value(Some("false"), ValueKind::Bool), "false");
+        assert_eq!(json_value(Some("{\"a\": 1}"), ValueKind::Json), "{\"a\": 1}");
+        assert_eq!(json_value(Some("{bad"), ValueKind::Json), "\"{bad\"");
+    }
+
+    #[test]
+    fn json_numbers() {
+        for ok in ["0", "-1", "12.5", "1e10", "-0.5E-3"] {
+            assert!(is_json_number(ok), "{ok}");
+        }
+        for bad in ["", "007", ".5", "1.", "NaN", "Infinity", "1e", "--1", "1,000"] {
+            assert!(!is_json_number(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn markdown_escapes_pipes_and_aligns_numbers() {
+        let columns = vec![Column::new("id", "int4"), Column::new("a|b", "text")];
+        let cells = vec![Some("1".into()), Some("x|y\nz".into()), Some("2".into()), None];
+        let rows = ResultRows::new(columns, Arc::new(cells), Arc::new(vec![0, 1]));
+        assert_eq!(
+            rows.render(TextFormat::Markdown, &opts()),
+            "| id | a\\|b |\n| ---: | --- |\n| 1 | x\\|y<br>z |\n| 2 | NULL |"
+        );
+        assert!(rows.render(TextFormat::Markdown, &FormatOptions { null_as_empty: true, ..opts() }).ends_with("| 2 |  |"));
+    }
+
+    #[test]
+    fn inserts_per_engine() {
+        let file = FormatOptions::file(TextFormat::SqlInsert);
+        let with = |table: &str, engine| rows().with_source(Some(table.into()), engine).render(TextFormat::SqlInsert, &file);
+        assert_eq!(
+            with("shop.orders", Engine::Postgres),
+            "INSERT INTO shop.orders (id, \"Note\", total) VALUES\n  (2, NULL, 'NaN'),\n  (1, 'it''s \"x\"', 12.50);\n"
+        );
+        assert_eq!(
+            with("orders", Engine::MySql),
+            "INSERT INTO `orders` (`id`, `Note`, `total`) VALUES\n  (2, NULL, 'NaN'),\n  (1, 'it''s \"x\"', 12.50);\n"
+        );
+        assert_eq!(
+            with("ORDERS", Engine::Oracle),
+            "INSERT INTO ORDERS (\"id\", \"Note\", \"total\") VALUES (2, NULL, 'NaN');\n\
+             INSERT INTO ORDERS (\"id\", \"Note\", \"total\") VALUES (1, 'it''s \"x\"', 12.50);\n"
+        );
+        // Without column names; unknown table.
+        assert_eq!(
+            rows().render(TextFormat::SqlInsert, &FormatOptions { header: false, ..opts() }),
+            "INSERT INTO exported_rows VALUES\n  (2, NULL, 'NaN'),\n  (1, 'it''s \"x\"', 12.50);"
+        );
+        assert_eq!(
+            orders().only(&[1]).render(TextFormat::SqlInsert, &opts()),
+            "INSERT INTO public.orders (id, customer_id, status, total, placed_at) VALUES\n  (12, 45029, 'shipped', NULL, '2026-11-30 19:21:45+00');"
+        );
+    }
+
+    #[test]
+    fn inserts_are_batched() {
+        let n = 1001;
+        let cells: Vec<Option<Box<str>>> = (0..n).map(|i| Some(i.to_string().into())).collect();
+        let rows = ResultRows::new(vec![Column::new("a", "int4")], Arc::new(cells), Arc::new((0..n).collect()))
+            .with_source(Some("t".into()), Engine::Postgres);
+        let sql = rows.render(TextFormat::SqlInsert, &FormatOptions::file(TextFormat::SqlInsert));
+        assert_eq!(sql.matches("INSERT INTO").count(), 3);
+        assert_eq!(sql.matches(";\n").count(), 3);
+    }
+
+    #[test]
+    fn only_picks_positions_in_the_shown_order() {
+        // Shown order is data rows 1, 0; position 0 is data row 1 (id 2).
+        let picked = rows().only(&[1, 0, 7]);
+        assert_eq!(picked.len(), 2);
+        assert_eq!(picked.render(TextFormat::Csv, &FormatOptions { header: false, ..opts() }), "1,\"it's \"\"x\"\"\",12.50\n2,NULL,NaN");
+    }
+}

@@ -18,9 +18,9 @@ use gpui_kit::component::progress::Progress;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, Disableable as _, Icon, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    FontWeight,
+    Anchor, FontWeight,
     App, AppContext as _, ClipboardItem, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
     Focusable, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, anchored,
@@ -31,14 +31,16 @@ use jnana_connections::{ConnStatus, Connections, ConnectionsEvent};
 use jnana_db::{Connection, Engine, ErrorKind, Plan, ResultSet, StreamEvent, StreamOutcome, fmt};
 use jnana_ui::{AppIcon, AppPrefs, OutputDock, PaneLayout, Shortcut};
 use jnana_ui::actions::{
-    CancelRun, CopyCell, CopyRow, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput, NewConnection,
-    OpenPalette, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement, ShowHistory, TogglePinColumn, ToggleOutput,
+    CancelRun, CopyCell, CopyResults, CopyRow, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput,
+    NewConnection, OpenPalette, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement, ShowHistory, TogglePinColumn,
+    ToggleOutput, ToggleRawResults,
 };
 use uuid::Uuid;
 
 use crate::grid::ResultsGrid;
 use crate::complete::SqlCompletions;
 use crate::export::ExportFormat;
+use crate::formats::{FormatOptions, ResultRows, TextFormat};
 use crate::plan::PlanGrid;
 use crate::logic::{RunTally, StepMark, derive_title, extra_keyword_ranges, first_table_name, format_sql, unbounded_write};
 use crate::messages::{self, Message, Tone};
@@ -49,6 +51,32 @@ static NEXT_QUERY_NUMBER: AtomicUsize = AtomicUsize::new(1);
 
 /// How often the elapsed time of a running statement is redrawn.
 const TICK: Duration = Duration::from_millis(100);
+
+/// How long the Copy button says what it copied.
+const COPIED_FOR: Duration = Duration::from_secs(2);
+
+/// The SQL editor's rows: 20 px for the default 13 px font, in proportion
+/// for other sizes.
+const EDITOR_LINE_HEIGHT: f32 = 20. / 13.;
+
+/// Which rows a copy takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopyScope {
+    /// The Copy menu's choice: the selected rows when there are any, unless
+    /// "All fetched rows" was picked.
+    Remembered,
+    Selected,
+}
+
+/// What the Raw view last showed, to know when to make its text again.
+#[derive(Clone, PartialEq, Eq)]
+struct RawKey {
+    table: gpui_kit::EntityId,
+    revision: u64,
+    rows: usize,
+    format: TextFormat,
+    options: FormatOptions,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueryTabEvent {
@@ -163,6 +191,24 @@ pub struct QueryTab {
     steps_open: bool,
     /// Statements the last run was asked to send.
     run_total: usize,
+    /// The Results output shows the selected result as text.
+    raw: bool,
+    raw_format: TextFormat,
+    raw_wrap: bool,
+    /// The read-only text view, made the first time Raw is shown.
+    raw_editor: Option<Entity<EditorState>>,
+    raw_key: Option<RawKey>,
+    /// Bytes of the text the Raw view shows.
+    raw_bytes: usize,
+    /// The format Copy and ⇧⌘C use: the last one chosen.
+    copy_format: TextFormat,
+    /// Copy takes the selected rows when there are any ("Selected rows"),
+    /// else every fetched row.
+    copy_selected: bool,
+    copy_header: bool,
+    copy_null_as_empty: bool,
+    /// "Copied 12 rows as TSV", shown on the Copy button for a moment.
+    copied: Option<(SharedString, Task<()>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -214,6 +260,8 @@ impl QueryTab {
             // or the palette taking focus must not have the list float above it.
             cx.on_focus_out(&editor.focus_handle(cx), window, |this, _, _, cx| this.dismiss_completions(cx)),
             cx.observe(&activity, |_, _, cx| cx.notify()),
+            // The editor's font size is a preference; redraw when it changes.
+            cx.observe_global::<AppPrefs>(|_, cx| cx.notify()),
         ];
         let number = NEXT_QUERY_NUMBER.fetch_add(1, Ordering::Relaxed);
         let mut this = Self {
@@ -244,6 +292,17 @@ impl QueryTab {
             word_wrap: false,
             steps_open: false,
             run_total: 0,
+            raw: false,
+            raw_format: TextFormat::TextTable,
+            raw_wrap: false,
+            raw_editor: None,
+            raw_key: None,
+            raw_bytes: 0,
+            copy_format: TextFormat::Tsv,
+            copy_selected: true,
+            copy_header: true,
+            copy_null_as_empty: false,
+            copied: None,
             _subscriptions: subscriptions,
         };
         this.title = this.compute_title(cx);
@@ -932,10 +991,17 @@ impl QueryTab {
         self.selected_output = ix;
         self.context_menu = None;
         self.table_subscription = self.selected_table().map(|table| {
-            cx.subscribe_in(&table, window, |this, table, event: &TableEvent, window, cx| {
-                if let TableEvent::RightClickedCell(_, _) = event {
-                    this.open_cell_menu(table.clone(), window, cx);
+            cx.subscribe_in(&table, window, |this, table, event: &TableEvent, window, cx| match event {
+                TableEvent::RightClickedCell(_, _) => this.open_cell_menu(table.clone(), window, cx),
+                // Esc in the grid clears the picked rows with the selection.
+                TableEvent::ClearSelection => {
+                    table.update(cx, |t, cx| {
+                        t.delegate_mut().clear_picked();
+                        cx.notify();
+                    });
+                    cx.notify();
                 }
+                _ => cx.notify(),
             })
         });
         cx.notify();
@@ -949,25 +1015,65 @@ impl QueryTab {
     }
 
     fn open_cell_menu(&mut self, table: Entity<TableState<ResultsGrid>>, window: &mut Window, cx: &mut Context<Self>) {
-        // The grid selects what was right-clicked, so the copy actions act on it.
-        if let Some((row, col)) = table.read(cx).right_clicked_cell() {
-            table.update(cx, |t, cx| t.set_selected_cell(row, col, cx));
-        }
         let focus = table.focus_handle(cx);
         // The column right-clicked, unless it is the row-number column.
-        let pin = {
+        let column = {
             let state = table.read(cx);
             let grid = state.delegate();
-            state.right_clicked_cell().and_then(|(_, col)| grid.data_col(col)).map(|c| grid.is_pinned(c))
+            state
+                .right_clicked_cell()
+                .and_then(|(_, col)| grid.data_col(col))
+                .map(|c| (c, grid.is_pinned(c), grid.column_name(c).unwrap_or_default().to_string()))
         };
-        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
-            let menu = menu.action_context(focus).menu("Copy cell", Box::new(CopyCell)).menu("Copy row", Box::new(CopyRow));
-            match pin {
-                Some(pinned) => menu
-                    .separator()
-                    .menu(if pinned { "Unpin column" } else { "Pin column" }, Box::new(TogglePinColumn)),
-                None => menu,
+        // The grid selects what was right-clicked, so the copy actions act on
+        // it; a click inside the picked rows keeps them for "Copy N rows".
+        if let Some((row, col)) = table.read(cx).right_clicked_cell() {
+            table.update(cx, |t, cx| {
+                if !t.delegate().is_picked(row) {
+                    t.delegate_mut().clear_picked();
+                }
+                t.set_selected_cell(row, col, cx);
+            });
+        }
+        let rows = selected_rows(table.read(cx), true).len().max(1);
+        let rows_label = if rows == 1 { "row".to_string() } else { format!("{} rows", fmt::count(rows as u64)) };
+        let remembered = self.copy_format;
+        let this = cx.entity().downgrade();
+        let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
+            let copy_rows = this.clone();
+            let mut menu = menu
+                .action_context(focus.clone())
+                .menu("Copy cell", Box::new(CopyCell))
+                .item(
+                    PopupMenuItem::new(format!("Copy {rows_label}")).action(Box::new(CopyResults)).on_click(move |_, window, cx| {
+                        _ = copy_rows.update(cx, |this, cx| this.copy_results(None, CopyScope::Selected, window, cx));
+                    }),
+                );
+            if let Some((c, _, name)) = &column {
+                let this = this.clone();
+                let c = *c;
+                menu = menu.item(PopupMenuItem::new(format!("Copy column \u{201c}{name}\u{201d}")).on_click(move |_, _, cx| {
+                    _ = this.update(cx, |this, cx| this.copy_column(c, cx));
+                }));
             }
+            let formats = this.clone();
+            menu = menu.submenu(format!("Copy {rows_label} as"), window, cx, move |mut menu, _, _| {
+                for format in TextFormat::COPY_ORDER {
+                    let this = formats.clone();
+                    let item = PopupMenuItem::new(format.label())
+                        .when(format == remembered, |item| item.action(Box::new(CopyResults)))
+                        .on_click(move |_, window, cx| {
+                            _ = this.update(cx, |this, cx| this.copy_results(Some(format), CopyScope::Selected, window, cx));
+                        });
+                    menu = menu.item(item);
+                }
+                menu
+            });
+            menu = menu.separator();
+            if let Some((_, pinned, _)) = &column {
+                menu = menu.menu(if *pinned { "Unpin column" } else { "Pin column" }, Box::new(TogglePinColumn));
+            }
+            menu.menu("Show raw results", Box::new(ToggleRawResults))
         });
         menu.focus_handle(cx).focus(window, cx);
         let subscription = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, _, cx| {
@@ -978,6 +1084,153 @@ impl QueryTab {
         cx.notify();
     }
 
+    // -----------------------------------------------------------------------
+    // Copy and the Raw view
+    // -----------------------------------------------------------------------
+
+    fn copy_options(&self) -> FormatOptions {
+        FormatOptions { header: self.copy_header, null_as_empty: self.copy_null_as_empty, ..FormatOptions::default() }
+    }
+
+    /// The shown result's rows (with its source table for INSERTs) and the
+    /// selected view rows.
+    fn shown_rows(&self, with_cell: bool, cx: &App) -> Option<(ResultRows, Vec<usize>)> {
+        let table = self.selected_table()?;
+        let output = self.outputs.get(self.selected_output)?;
+        let state = table.read(cx);
+        let rows = state.delegate().export_rows().with_source(first_table_name(&output.sql), output.engine);
+        Some((rows, selected_rows(state, with_cell)))
+    }
+
+    /// Copies the shown result as `format` (else the format last chosen,
+    /// which `format` then becomes) and says so on the Copy button.
+    fn copy_results(&mut self, format: Option<TextFormat>, scope: CopyScope, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = window;
+        if let Some(format) = format {
+            self.copy_format = format;
+        }
+        let format = self.copy_format;
+        let Some((rows, selected)) = self.shown_rows(scope == CopyScope::Selected, cx) else { return };
+        let use_selected = match scope {
+            CopyScope::Selected => true,
+            CopyScope::Remembered => self.copy_selected && !selected.is_empty(),
+        };
+        let rows = if use_selected {
+            if selected.is_empty() {
+                return;
+            }
+            rows.only(&selected)
+        } else {
+            rows
+        };
+        let text = rows.render(format, &self.copy_options());
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.show_copied(rows.len(), format, cx);
+    }
+
+    fn show_copied(&mut self, rows: usize, format: TextFormat, cx: &mut Context<Self>) {
+        let label = format!(
+            "Copied {} row{} as {}",
+            fmt::count(rows as u64),
+            if rows == 1 { "" } else { "s" },
+            format.short_label()
+        );
+        let reset = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_FOR).await;
+            _ = this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            });
+        });
+        self.copied = Some((label.into(), reset));
+        cx.notify();
+    }
+
+    /// One column's values in the order shown, one per line.
+    fn copy_column(&mut self, c: usize, cx: &mut Context<Self>) {
+        let Some(table) = self.selected_table() else { return };
+        let text = table.read(cx).delegate().column_text(c);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+
+    fn on_copy_results(&mut self, _: &CopyResults, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_table().is_none() {
+            cx.propagate();
+            return;
+        }
+        self.copy_results(None, CopyScope::Remembered, window, cx);
+    }
+
+    pub fn is_raw(&self) -> bool {
+        self.raw
+    }
+
+    /// Shows the selected result as text (in the format last chosen for this
+    /// tab), or the grid again.
+    pub fn toggle_raw(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.raw = !self.raw;
+        if self.raw {
+            self.output_kind = OutputKind::Results;
+            if self.panel == PanelSize::Collapsed {
+                self.panel = PanelSize::Normal;
+            }
+            if self.raw_editor.is_none() {
+                let wrap = self.raw_wrap;
+                self.raw_editor = Some(cx.new(|cx| {
+                    let mut editor = EditorState::new(window, cx).line_number(false).soft_wrap(wrap).folding(false);
+                    editor.set_scroll_beyond_last_line(None, window, cx);
+                    editor
+                }));
+            }
+        }
+        self.context_menu = None;
+        cx.notify();
+    }
+
+    fn set_raw_format(&mut self, format: TextFormat, cx: &mut Context<Self>) {
+        self.raw_format = format;
+        cx.notify();
+    }
+
+    fn toggle_raw_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.raw_wrap = !self.raw_wrap;
+        let wrap = self.raw_wrap;
+        if let Some(editor) = &self.raw_editor {
+            editor.update(cx, |editor, cx| editor.set_soft_wrap(wrap, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Makes the Raw view's text again when the result, its order, the format
+    /// or the copy options changed since it was last made.
+    fn sync_raw(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(editor), Some(table)) = (self.raw_editor.clone(), self.selected_table()) else { return };
+        let grid = table.read(cx).delegate();
+        let key = RawKey {
+            table: table.entity_id(),
+            revision: grid.revision(),
+            rows: grid.row_count(),
+            format: self.raw_format,
+            options: self.copy_options(),
+        };
+        if self.raw_key.as_ref() == Some(&key) {
+            return;
+        }
+        let Some((rows, _)) = self.shown_rows(false, cx) else { return };
+        let text = rows.render(self.raw_format, &key.options);
+        self.raw_bytes = text.len();
+        editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
+        self.raw_key = Some(key);
+    }
+
+    /// Copy all in the Raw view: the text shown.
+    fn copy_raw(&mut self, cx: &mut Context<Self>) {
+        let Some((rows, _)) = self.shown_rows(false, cx) else { return };
+        let format = self.raw_format;
+        cx.write_to_clipboard(ClipboardItem::new_string(rows.render(format, &self.copy_options())));
+        self.show_copied(rows.len(), format, cx);
+    }
+
     /// Asks where to save, then formats and writes the shown result off the
     /// UI thread. The rows are shared with the grid, not copied.
     pub fn export(&mut self, format: ExportFormat, window: &mut Window, cx: &mut Context<Self>) {
@@ -986,9 +1239,7 @@ impl QueryTab {
             return;
         }
         let Some(output) = self.outputs.get(self.selected_output) else { return };
-        let engine = output.engine;
-        let target = first_table_name(&output.sql).unwrap_or_else(|| "exported_rows".into());
-        let rows = table.read(cx).delegate().export_rows();
+        let rows = table.read(cx).delegate().export_rows().with_source(first_table_name(&output.sql), output.engine);
         let directory = std::env::var_os("HOME").map(PathBuf::from).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
         let name = format!("{}.{}", file_stem(&self.title), format.extension());
         let path = cx.prompt_for_new_path(&directory, Some(&name));
@@ -999,12 +1250,7 @@ impl QueryTab {
                     let count = rows.len();
                     let written = cx
                         .background_spawn(async move {
-                            let text = match format {
-                                ExportFormat::Csv => rows.to_csv(),
-                                ExportFormat::Json => rows.to_json(),
-                                ExportFormat::SqlInsert => rows.to_inserts(&target, engine),
-                            };
-                            std::fs::write(&path, text).map(|()| path)
+                            std::fs::write(&path, format.render(&rows)).map(|()| path)
                         })
                         .await;
                     let rows = count;
@@ -1025,12 +1271,7 @@ impl QueryTab {
                     let written = cx
                         .background_spawn(async move {
                             let path = fallback_export_path(&directory, &name);
-                            let text = match format {
-                                ExportFormat::Csv => rows.to_csv(),
-                                ExportFormat::Json => rows.to_json(),
-                                ExportFormat::SqlInsert => rows.to_inserts(&target, engine),
-                            };
-                            std::fs::write(&path, text).map(|()| path)
+                            std::fs::write(&path, format.render(&rows)).map(|()| path)
                         })
                         .await;
                     Some(match written {
@@ -1074,11 +1315,10 @@ impl QueryTab {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 
-    fn copy_row(&mut self, _: &CopyRow, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(table) = self.selected_table() else { return };
-        let state = table.read(cx);
-        let Some(row) = state.selected_cell().map(|(r, _)| r).or(state.selected_row()) else { return };
-        cx.write_to_clipboard(ClipboardItem::new_string(state.delegate().row_tsv(row)));
+    /// ⇧⌘C in the grid (bound to Copy row there, as in Activity): copies like
+    /// Copy results.
+    fn copy_row(&mut self, _: &CopyRow, window: &mut Window, cx: &mut Context<Self>) {
+        self.copy_results(None, CopyScope::Remembered, window, cx);
     }
 
     /// Pins the selected cell's column, or unpins it.
@@ -1151,8 +1391,8 @@ impl QueryTab {
             })
             .suffix(
                 h_flex()
-                    .gap_3()
-                    .px_3()
+                    .gap_1()
+                    .px_1p5()
                     .items_center()
                     // Docked beside the editor the row is narrow: the status row
                     // lists the statements instead.
@@ -1307,43 +1547,55 @@ impl QueryTab {
             )
     }
 
-    /// "1,000 rows | 12.4 ms | Stopped at the 1,000-row limit".
+    /// "12 rows  1.90 ms", then for rows the Raw toggle, Copy and Export.
     fn render_receipt(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let theme = cx.theme().clone();
         let output = self.outputs.get(self.selected_output)?;
-        let figure = |value: String, unit: &'static str| {
-            h_flex()
-                .gap_1()
-                .child(div().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(value))
-                .child(unit)
-        };
-        let divider = || div().w(px(1.)).h(rems(0.875)).bg(theme.border);
-        let (value, unit) = split_duration(&fmt::duration(output.elapsed));
-        let mut row = h_flex().gap_3().text_xs().text_color(theme.muted_foreground);
+        // 12 px on the 15 px base, as the mockup's receipt.
+        let small = rems(0.8);
+        let text = |value: String| div().px_1().child(value);
+        let duration = div().px_1().font_family(theme.mono_font_family.clone()).child(SharedString::from(fmt::duration(output.elapsed)));
+        let mut row = h_flex().gap_1().items_center().text_size(small).text_color(theme.muted_foreground);
         match &output.body {
             OutputBody::Rows(table) => {
                 let grid = table.read(cx).delegate();
                 let n = grid.row_count();
-                row = row.child(figure(fmt::count(n as u64), if n == 1 { "row" } else { "rows" }));
-                row = row.child(divider()).child(figure(value, unit));
+                row = row.child(text(format!("{} {}", fmt::count(n as u64), if n == 1 { "row" } else { "rows" }))).child(duration);
                 if grid.truncated() {
-                    row = row.child(divider()).child(
+                    row = row.child(
                         h_flex()
+                            .px_1()
                             .gap_1()
                             .text_color(theme.warning)
                             .child(Icon::new(AppIcon::Stop).xsmall())
                             .child(SharedString::from(format!("Stopped at the {}-row limit", fmt::count(n as u64)))),
                     );
                 }
+                let selected = selected_rows(table.read(cx), false).len();
+                row = row
+                    // A hairline between the receipt and the commands (1 px by design).
+                    .child(div().mx_1().w(px(1.)).h(rems(1.0667)).bg(theme.border))
+                    .child(
+                        Button::new("raw-results")
+                            .ghost()
+                            .small()
+                            .icon(AppIcon::RawText)
+                            .label("Raw")
+                            .selected(self.raw)
+                            .toggled(self.raw)
+                            .tooltip_with_action("Show raw results", &ToggleRawResults, Some(QUERY_CONTEXT))
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_raw(window, cx))),
+                    )
+                    .child(self.render_copy_button(n, selected, cx));
                 let entity = cx.entity().downgrade();
                 row = row.when(!self.is_narrow(cx), |row| row.child(
                     Button::new("export")
                         .small()
-                        .outline()
+                        .ghost()
                         .icon(AppIcon::Export)
                         .label("Export…")
                         .disabled(self.exporting)
-                        .dropdown_menu(move |mut menu, _, _| {
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
                             for format in ExportFormat::ALL {
                                 let entity = entity.clone();
                                 menu = menu.item(PopupMenuItem::new(format.menu_label()).on_click(move |_, window, cx| {
@@ -1355,18 +1607,195 @@ impl QueryTab {
                 ));
             }
             OutputBody::Affected(n) => {
-                row = row.child(figure(fmt::count(*n), if *n == 1 { "row affected" } else { "rows affected" }));
-                row = row.child(divider()).child(figure(value, unit));
+                row = row.child(text(format!("{} {}", fmt::count(*n), if *n == 1 { "row affected" } else { "rows affected" }))).child(duration);
             }
             OutputBody::Error => {
                 row = row
-                    .child(h_flex().gap_1().text_color(theme.danger).child(Icon::new(AppIcon::Error).xsmall()).child("Failed"))
-                    .child(divider())
-                    .child(figure(value, unit));
+                    .child(h_flex().px_1().gap_1().text_color(theme.danger).child(Icon::new(AppIcon::Error).xsmall()).child("Failed"))
+                    .child(duration);
             }
             OutputBody::Pending => return None,
         }
         Some(row)
+    }
+
+    /// "Copy ⌄" and its menu: which rows, the format (choosing one copies),
+    /// column names and NULLs. After a copy it says what it copied.
+    fn render_copy_button(&self, total: usize, selected: usize, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let theme = cx.theme().clone();
+        if let Some((label, _)) = &self.copied {
+            return Button::new("copy-results")
+                .ghost()
+                .small()
+                .icon(IconName::Check)
+                .label(label.clone())
+                .text_color(theme.success)
+                .font_weight(FontWeight::MEDIUM)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.copied = None;
+                    cx.notify();
+                }))
+                .into_any_element();
+        }
+        let entity = cx.entity().downgrade();
+        let current = self.copy_format;
+        let use_selected = self.copy_selected && selected > 0;
+        let (header, null_empty) = (self.copy_header, self.copy_null_as_empty);
+        let muted = theme.muted_foreground;
+        let hinted = move |label: SharedString, hint: Option<SharedString>| {
+            PopupMenuItem::element(move |_, _| {
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(div().flex_1().child(label.clone()))
+                    .children(hint.clone().map(|hint| div().text_xs().text_color(muted).child(hint)))
+            })
+        };
+        Button::new("copy-results")
+            .ghost()
+            .small()
+            .icon(AppIcon::Copy)
+            .label("Copy")
+            .dropdown_caret(true)
+            .tooltip_with_action("Copy results", &CopyResults, Some(QUERY_CONTEXT))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
+                let on = |f: fn(&mut QueryTab, &mut Window, &mut Context<QueryTab>)| {
+                    let entity = entity.clone();
+                    move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+                        _ = entity.update(cx, |this, cx| f(this, window, cx));
+                    }
+                };
+                let rows_hint = (selected > 0).then(|| {
+                    SharedString::from(if selected == 1 { "1 row".to_string() } else { format!("{} rows", fmt::count(selected as u64)) })
+                });
+                let all_label =
+                    SharedString::from(format!("All {} fetched row{}", fmt::count(total as u64), if total == 1 { "" } else { "s" }));
+                let mut menu = menu
+                    .min_w(rems(18.75).to_pixels(window.rem_size()))
+                    .label("Rows")
+                    .item(hinted(all_label, None).checked(!use_selected).on_click(on(|this, _, cx| {
+                        this.copy_selected = false;
+                        cx.notify();
+                    })))
+                    .item(
+                        hinted("Selected rows".into(), Some(rows_hint.unwrap_or_else(|| "select rows first".into())))
+                            .checked(use_selected)
+                            .disabled(selected == 0)
+                            .on_click(on(|this, _, cx| {
+                                this.copy_selected = true;
+                                cx.notify();
+                            })),
+                    )
+                    .separator()
+                    .label("Copy as");
+                for format in TextFormat::COPY_ORDER {
+                    let entity = entity.clone();
+                    menu = menu.item(
+                        hinted(format.label().into(), format.copy_hint().map(SharedString::from))
+                            .checked(format == current)
+                            .on_click(move |_, window, cx| {
+                                _ = entity.update(cx, |this, cx| this.copy_results(Some(format), CopyScope::Remembered, window, cx));
+                            }),
+                    );
+                }
+                menu.separator()
+                    .item(PopupMenuItem::new("Include column names").checked(header).on_click(on(|this, _, cx| {
+                        this.copy_header = !this.copy_header;
+                        cx.notify();
+                    })))
+                    .item(PopupMenuItem::new("Write NULL as empty").checked(null_empty).on_click(on(|this, _, cx| {
+                        this.copy_null_as_empty = !this.copy_null_as_empty;
+                        cx.notify();
+                    })))
+            })
+            .into_any_element()
+    }
+
+    /// The Raw view: the Format menu, the size, Wrap lines and Copy all over
+    /// the text in a read-only editor (selectable, ⌘A/⌘C, find).
+    fn render_raw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        self.sync_raw(window, cx);
+        let editor = self.raw_editor.clone()?;
+        let rows = self.selected_table()?.read(cx).delegate().row_count();
+        let theme = cx.theme().clone();
+        let format = self.raw_format;
+        let entity = cx.entity().downgrade();
+        let format_button = Button::new("raw-format")
+            .ghost()
+            .small()
+            .child(div().text_color(theme.muted_foreground).child("Format"))
+            .child(format.label())
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, window, _| {
+                menu = menu.min_w(rems(17.25).to_pixels(window.rem_size()));
+                for f in TextFormat::RAW_ORDER {
+                    let entity = entity.clone();
+                    menu = menu.item(PopupMenuItem::new(f.label()).checked(f == format).on_click(move |_, _, cx| {
+                        _ = entity.update(cx, |this, cx| this.set_raw_format(f, cx));
+                    }));
+                }
+                menu.separator().label("The same text Copy puts on the clipboard.")
+            });
+        let bar = h_flex()
+            .flex_none()
+            .h(rems(2.25))
+            .pl_2p5()
+            .pr_2()
+            .justify_between()
+            .items_center()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(format_button)
+            .child(
+                h_flex()
+                    .gap_2p5()
+                    .items_center()
+                    .child(
+                        div()
+                            .px_1()
+                            .text_size(rems(0.8))
+                            .text_color(theme.muted_foreground)
+                            .child(SharedString::from(format!(
+                                "{} {} · {}",
+                                fmt::count(rows as u64),
+                                if rows == 1 { "row" } else { "rows" },
+                                text_size(self.raw_bytes)
+                            ))),
+                    )
+                    .child(
+                        Button::new("raw-wrap")
+                            .ghost()
+                            .xsmall()
+                            .label("Wrap lines")
+                            .selected(self.raw_wrap)
+                            .toggled(self.raw_wrap)
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_raw_wrap(window, cx))),
+                    )
+                    .child(
+                        Button::new("raw-copy-all")
+                            .ghost()
+                            .xsmall()
+                            .icon(AppIcon::Copy)
+                            .label("Copy all")
+                            .on_click(cx.listener(|this, _, _, cx| this.copy_raw(cx))),
+                    ),
+            );
+        Some(
+            v_flex()
+                .size_full()
+                .child(bar)
+                .child(
+                    div().flex_1().min_h_0().child(
+                        Editor::new(&editor)
+                            .bordered(false)
+                            .readonly(true)
+                            .h(relative(1.))
+                            .text_size(rems(0.8))
+                            .aria_label("Raw results"),
+                    ),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_results(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1380,6 +1809,9 @@ impl QueryTab {
         match &output.body {
             OutputBody::Rows(table) => {
                 let at = self.right_click_at.clone();
+                let has_pins = table.read(cx).delegate().has_pins();
+                // 30 px, one line of names; two lines when types show under them.
+                let header = if AppPrefs::global(cx).is_show_column_types() { rems(2.5) } else { rems(2.) };
                 div()
                     .id("results-grid")
                     .key_context(RESULTS_CONTEXT)
@@ -1393,7 +1825,9 @@ impl QueryTab {
                             .small()
                             .stripe(true)
                             .bordered(false)
-                            .header_row_height(rems(2.5).to_pixels(theme.font_size))
+                            .header_row_height(header.to_pixels(theme.font_size))
+                            // The row numbers need no edge; pinned columns do.
+                            .fixed_cols_border(has_pins)
                             .accessibility_label("Query results"),
                     )
                     .into_any_element()
@@ -1660,6 +2094,24 @@ impl QueryTab {
     }
 }
 
+/// The selected view rows, in the order shown: the rows picked with Shift or
+/// Ctrl/⌘ clicks, else the table's selected row. A single selected cell is
+/// not a row selection unless `with_cell` (the cell menu's "Copy row").
+fn selected_rows(state: &TableState<ResultsGrid>, with_cell: bool) -> Vec<usize> {
+    let picked = state.delegate().picked_rows();
+    if !picked.is_empty() {
+        return picked;
+    }
+    let cell_row = with_cell.then(|| state.selected_cell().map(|(row, _)| row)).flatten();
+    state.selected_row().or(cell_row).into_iter().collect()
+}
+
+/// "12.3 KB", "1.2 MB": the size of the Raw view's text.
+fn text_size(bytes: usize) -> String {
+    let kb = bytes as f64 / 1024.0;
+    if kb >= 1024.0 { format!("{:.1} MB", kb / 1024.0) } else { format!("{kb:.1} KB") }
+}
+
 /// Where an export goes when no save dialog can be shown: `Downloads` in the
 /// home folder when it exists, else the home folder, never over a file.
 fn fallback_export_path(home: &std::path::Path, name: &str) -> PathBuf {
@@ -1792,8 +2244,12 @@ impl Render for QueryTab {
         }
         let theme = cx.theme().clone();
         let rem = window.rem_size();
+        let raw = if self.output_kind == OutputKind::Results && self.raw { self.render_raw(window, cx) } else { None };
         let output = match self.output_kind {
-            OutputKind::Results => self.render_results(cx).into_any_element(),
+            OutputKind::Results => match raw {
+                Some(raw) => raw,
+                None => self.render_results(cx).into_any_element(),
+            },
             OutputKind::Messages => self.render_messages(cx).into_any_element(),
             OutputKind::Activity => self.activity.clone().into_any_element(),
             OutputKind::Plan => match &self.plan {
@@ -1845,7 +2301,13 @@ impl Render for QueryTab {
                         }),
                 )
             });
-        let editor = Editor::new(&self.editor).bordered(false).h(relative(1.));
+        // The font size is the user's preference, in points (13 by default).
+        let font_size = px(AppPrefs::global(cx).prefs().editor_font_size);
+        let editor = Editor::new(&self.editor)
+            .bordered(false)
+            .h(relative(1.))
+            .text_size(font_size)
+            .line_height(relative(EDITOR_LINE_HEIGHT));
         let layout = PaneLayout::global(cx);
         let dock = layout.output_dock();
         let editor_height = layout.editor_height().unwrap_or(rems(15.5).to_pixels(rem));
@@ -1859,6 +2321,8 @@ impl Render for QueryTab {
             .on_action(cx.listener(Self::on_explain))
             .on_action(cx.listener(Self::on_explain_analyze))
             .on_action(cx.listener(|this, _: &FormatSql, window, cx| this.format_sql(window, cx)))
+            .on_action(cx.listener(Self::on_copy_results))
+            .on_action(cx.listener(|this, _: &ToggleRawResults, window, cx| this.toggle_raw(window, cx)))
             .size_full()
             .bg(theme.background)
             .map(|this| match (panel, dock) {

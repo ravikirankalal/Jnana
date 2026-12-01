@@ -3,6 +3,7 @@
 
 mod complete;
 mod export;
+mod formats;
 mod grid;
 mod logic;
 mod messages;
@@ -10,7 +11,8 @@ mod pins;
 mod plan;
 mod tab;
 
-pub use export::{ExportFormat, ExportRows};
+pub use export::ExportFormat;
+pub use formats::{FormatOptions, ResultRows, TextFormat};
 pub use grid::ResultsGrid;
 pub use plan::{PlanGrid, PlanNode};
 pub use tab::{OutputKind, QueryTab, QueryTabEvent};

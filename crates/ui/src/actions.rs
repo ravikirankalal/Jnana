@@ -42,6 +42,9 @@ actions!(
         NavigateForward,
         // Query tab title menu.
         RenameTab,
+        // Results: copy in the remembered format, and the Raw view.
+        CopyResults,
+        ToggleRawResults,
     ]
 );
 
@@ -84,6 +87,10 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-shift-e", Box::new(ExplainAnalyze), Some(QUERY_CONTEXT), cx),
         key_binding("secondary-c", Box::new(CopyCell), Some(RESULTS_CONTEXT), cx),
         key_binding("secondary-shift-c", Box::new(CopyRow), Some(RESULTS_CONTEXT), cx),
+        // Anywhere in a query tab; in a result grid CopyRow (above) answers
+        // the same keys and copies the same way.
+        key_binding("secondary-shift-c", Box::new(CopyResults), Some(QUERY_CONTEXT), cx),
+        key_binding("secondary-shift-r", Box::new(ToggleRawResults), Some(QUERY_CONTEXT), cx),
         // Pins (or unpins) the selected cell's column.
         key_binding("secondary-shift-p", Box::new(TogglePinColumn), Some(RESULTS_CONTEXT), cx),
         // Panes. ⌘J stays Activity; the output panel hides and shows with ⇧⌘J.
@@ -136,7 +143,8 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Dock output panel right or bottom", Box::new(DockOutput), None),
         ("Toggle activity", Box::new(ToggleActivity), None),
         ("Copy cell", Box::new(CopyCell), Some(RESULTS_CONTEXT)),
-        ("Copy row", Box::new(CopyRow), Some(RESULTS_CONTEXT)),
+        ("Copy results (selected rows, else all)", Box::new(CopyResults), Some(QUERY_CONTEXT)),
+        ("Show raw results", Box::new(ToggleRawResults), Some(QUERY_CONTEXT)),
         ("Pin or unpin column", Box::new(TogglePinColumn), Some(RESULTS_CONTEXT)),
         ("Quit", Box::new(Quit), None),
     ]
