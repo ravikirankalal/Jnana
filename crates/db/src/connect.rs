@@ -372,6 +372,18 @@ pub(crate) fn classify(p: &ConnectionProfile, msg: &str) -> ConnectError {
             }
         }
         Engine::MySql => {
+            // 1044 (also what MySQL says for a database that does not exist
+            // when the user has no global privileges) before 1045: both say
+            // "Access denied for user".
+            if has("error 1044") {
+                return ConnectError::new(
+                    open,
+                    ConnectErrorKind::UnknownDatabase,
+                    format!("“{}” doesn’t exist, or {user} may not use it.", p.database),
+                    "Check the name, or leave it empty and pick one after connecting.",
+                    msg,
+                );
+            }
             if has("error 1045") || has("access denied for user") {
                 return auth("");
             }
@@ -383,9 +395,6 @@ pub(crate) fn classify(p: &ConnectionProfile, msg: &str) -> ConnectError {
                     "Check the name, or leave it empty and pick one after connecting.",
                     msg,
                 );
-            }
-            if has("error 1044") {
-                return ConnectError::new(open, ConnectErrorKind::Other, format!("{user} may not use “{}”.", p.database), "Pick another database, or ask for access.", msg);
             }
             if has("error 1130") || has("is not allowed to connect") {
                 return auth(&format!("The server doesn’t let {user} connect from this computer."));
@@ -750,6 +759,10 @@ mod tests {
         m.engine = Engine::MySql;
         assert_eq!(classify(&m, "ERROR 1045 (28000): Access denied for user 'jnana'@'x'").kind, ConnectErrorKind::AuthFailed);
         assert_eq!(classify(&m, "ERROR 1049 (42000): Unknown database 'x'").kind, ConnectErrorKind::UnknownDatabase);
+        assert_eq!(
+            classify(&m, "ERROR 1044 (42000): Access denied for user 'jnana'@'%' to database 'nope'").kind,
+            ConnectErrorKind::UnknownDatabase
+        );
         assert_eq!(
             classify(&m, "ERROR 3159 (HY000): Connections using insecure transport are prohibited while --require_secure_transport=ON.").kind,
             ConnectErrorKind::TlsRequired
