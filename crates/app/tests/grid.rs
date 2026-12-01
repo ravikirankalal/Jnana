@@ -7,6 +7,7 @@
 mod common;
 
 use common::*;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{ElementId, TestAppContext};
 
 fn header(c: usize) -> ElementId {
@@ -42,7 +43,7 @@ fn a_table_tab_has_the_table_query_bar_and_a_header_sort_reruns_it(cx: &mut Test
         assert!(shown(w, "table-query-bar"), "table tabs always show the bar");
         assert!(shown(w, "table-limit"), "with the Limit chip");
         assert!(shown(w, "edit-mode"), "and the Edit toggle");
-        assert!(has_visible_label(w, "public.orders"), "the table name stands in for pills");
+        assert_eq!(w.find("table-name").label(), Some("public.orders"), "the table name stands in for pills");
     });
 
     // A header click sorts on the server: the table query runs again.
@@ -84,8 +85,8 @@ fn a_regular_tab_sorts_its_fetched_rows_and_says_so(cx: &mut TestAppContext) {
     assert_eq!(ui.run_requests(cx, &tab).len(), runs, "sorting fetched rows runs nothing");
     ui.look(cx, |w, _| {
         assert!(shown(w, "table-query-bar"));
-        assert!(has_visible_label(w, "on 3 fetched rows"));
-        assert!(has_visible_label(w, "Linus"));
+        assert_eq!(w.find("fetched-note").label(), Some("on 3 fetched rows"));
+        assert!(shown(w, "sort-chip"));
     });
     ui.click(cx, "clear-table-query");
     cx.run_until_parked();
@@ -103,10 +104,10 @@ fn find_in_results_counts_and_closes_with_escape(cx: &mut TestAppContext) {
     ui.type_text(cx, "a");
     cx.run_until_parked();
     // "a" is in Ada, Grace and in no id: 2 matches.
-    ui.look(cx, |w, _| assert!(has_visible_label(w, "1 of 2"), "the count shows"));
+    ui.look(cx, |w, _| assert_eq!(w.find("find-count").label(), Some("1 of 2"), "the count shows"));
     ui.press(cx, "enter");
     cx.run_until_parked();
-    ui.look(cx, |w, _| assert!(has_visible_label(w, "2 of 2")));
+    ui.look(cx, |w, _| assert_eq!(w.find("find-count").label(), Some("2 of 2")));
     ui.press(cx, "escape");
     cx.run_until_parked();
     ui.look(cx, |w, _| assert!(!shown(w, "find-results-input")));
