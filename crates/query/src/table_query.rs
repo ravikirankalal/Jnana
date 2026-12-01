@@ -49,8 +49,6 @@ const PAGE_ROWS: usize = 100;
 /// Above this many rows, "Load all" asks first.
 const LOAD_ALL_CONFIRM_ROWS: u64 = 100_000;
 
-/// The table query's shortcut as the edit tooltip spells it.
-const RUN_TABLE_KEYS: &str = if cfg!(target_os = "macos") { "⌘0" } else { "Ctrl+0" };
 
 /// Whether `value` passes `filter`, for sorting and filtering fetched rows
 /// in a regular tab: numbers and dates compare as such, text matches are
@@ -103,6 +101,9 @@ pub enum EditAvailability {
     /// Not a table tab: no toggle.
     Hidden,
     Disabled(SharedString),
+    /// The grid shows your own results; the table query (⌘0) shows the
+    /// table's (the table's name).
+    FromQuery(SharedString),
     Enabled,
 }
 
@@ -509,9 +510,7 @@ impl ResultsControls {
         let Some(table) = &self.table else { return EditAvailability::Hidden };
         let name = table.target.display();
         if self.shown.as_ref().is_some_and(|s| !s.from_table) {
-            return EditAvailability::Disabled(
-                format!("These results come from your query. Run the table query ({RUN_TABLE_KEYS}) to edit {name}.").into(),
-            );
+            return EditAvailability::FromQuery(name.into());
         }
         match &self.meta {
             TableMeta::Ready { is_view: true, .. } => {
@@ -737,7 +736,7 @@ impl ResultsControls {
         let task = cx.spawn_in(window, async move |this, cx| {
             let total = if all {
                 let conn = connection.clone();
-                let r = jnana_ui::on_tokio(&(), async move { conn.run_script(&count_sql, 1).await }).await;
+                let r = jnana_ui::on_tokio(&(), async move { conn.run_script_unrecorded(&count_sql, 1).await }).await;
                 match r.into_iter().next().map(|r| r.outcome) {
                     Some(Outcome::Rows(rs)) => rs.cell(0, 0).and_then(|v| v.parse::<u64>().ok()),
                     _ => None,
@@ -755,7 +754,7 @@ impl ResultsControls {
                     } else {
                         (page_sql(0, 0), 0, fetched + rows)
                     };
-                    let work = jnana_ui::on_tokio(&(), async move { connection.run_script(&sql, limit).await });
+                    let work = jnana_ui::on_tokio(&(), async move { connection.run_script_unrecorded(&sql, limit).await });
                     let me = me.clone();
                     let grid_weak = grid_weak.clone();
                     cx.spawn(async move |cx| {
@@ -856,10 +855,16 @@ impl ResultsControls {
             return None;
         }
         let theme = cx.theme();
-        let (enabled, tip): (bool, SharedString) = match &availability {
-            EditAvailability::Disabled(reason) => (false, reason.clone()),
-            _ if self.editing => (true, "Leave edit mode".into()),
-            _ => (true, "Edit rows".into()),
+        // Words of the tooltip, and the table query's key among them.
+        let (enabled, before, after): (bool, String, Option<String>) = match &availability {
+            _ if self.editing => (true, "Leave edit mode".into(), None),
+            EditAvailability::FromQuery(name) => (
+                false,
+                "These results come from your query. Run the table query".into(),
+                Some(format!("to edit {name}.")),
+            ),
+            EditAvailability::Disabled(reason) => (false, reason.to_string(), None),
+            _ => (true, "Edit rows".into(), None),
         };
         let button = Button::new("edit-mode")
             .ghost()
@@ -878,7 +883,10 @@ impl ResultsControls {
                     div()
                         .id("edit-mode-tip")
                         .child(button)
-                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+                        .tooltip(move |window, cx| {
+                            let (before, after) = (before.clone(), after.clone());
+                            Tooltip::element(move |_, _| edit_tip(before.clone(), after.clone())).build(window, cx)
+                        }),
                 )
                 // A hairline between Edit and the result's commands (1 px by design).
                 .child(div().mx_1().w(px(1.)).h(rems(1.0667)).bg(theme.border))
@@ -963,7 +971,9 @@ impl ResultsControls {
                             .child("·")
                             .child(
                                 Button::new("show-table")
-                                    .link()
+                                    .ghost()
+                                    .compact()
+                                    .text_color(theme.primary)
                                     .xsmall()
                                     .label("Show table")
                                     .on_click(cx.listener(|this, _, window, cx| this.run_table(window, cx))),
@@ -1333,7 +1343,9 @@ impl ResultsControls {
                             } else {
                                 this.child(
                                     Button::new("load-more")
-                                        .link()
+                                        .ghost()
+                                        .compact()
+                                        .text_color(theme.primary)
                                         .xsmall()
                                         .label(format!("Load {PAGE_ROWS} more"))
                                         .on_click(cx.listener(|this, _, window, cx| this.load_more(false, window, cx))),
@@ -1341,7 +1353,9 @@ impl ResultsControls {
                                 .child("·")
                                 .child(
                                     Button::new("load-all")
-                                        .link()
+                                        .ghost()
+                                        .compact()
+                                        .text_color(theme.primary)
                                         .xsmall()
                                         .label("Load all")
                                         .tooltip("Asks first above 100,000 rows")
@@ -1388,10 +1402,23 @@ impl ResultsControls {
     }
 }
 
-/// Selects and scrolls to a match.
+/// The Edit toggle's tooltip: wrapped at 300 px, with the table query's
+/// key as a key cap between `before` and `after` when there is an `after`.
+fn edit_tip(before: String, after: Option<String>) -> impl IntoElement {
+    let words = |text: &str| text.split_whitespace().map(|w| div().child(SharedString::from(w.to_string()))).collect::<Vec<_>>();
+    h_flex()
+        .flex_wrap()
+        .max_w(rems(20.))
+        .gap_x(rems(0.25))
+        .children(words(&before))
+        .when_some(after, |this, after| {
+            this.child(jnana_ui::Shortcut::new(Box::new(RunTableQuery), Some(QUERY_CONTEXT))).children(words(&after))
+        })
+}
+
+/// Scrolls to a match (its tint marks it; the selection stays put).
 fn reveal(grid: &Entity<TableState<ResultsGrid>>, (row, col): (usize, usize), cx: &mut App) {
     grid.update(cx, |t, cx| {
-        t.set_selected_cell(row, col, cx);
         t.scroll_to_row(row, cx);
         t.scroll_to_col(col, cx);
     });
@@ -1529,9 +1556,11 @@ impl Render for FilterPanel {
             let columns: Vec<(String, &'static str)> =
                 self.columns.iter().map(|c| (c.name.clone(), FilterKind::of(&c.type_name).glyph())).collect();
             let selected_col = cond.column;
+            // 28 px controls, as the board's popover.
             let column_picker = Button::new(("filter-column", cond.id))
                 .outline()
                 .small()
+                .h(rems(1.8667))
                 .w(rems(12.))
                 .accessibility_label("Column")
                 .child(
@@ -1576,6 +1605,7 @@ impl Render for FilterPanel {
             let op_picker = Button::new(("filter-op", cond.id))
                 .outline()
                 .small()
+                .h(rems(1.8667))
                 .w(rems(8.6667))
                 .accessibility_label("Operator")
                 .child(
@@ -1593,7 +1623,10 @@ impl Render for FilterPanel {
                         )
                         .child(Icon::new(IconName::ChevronDown).xsmall()),
                 )
-                .dropdown_menu(move |mut menu: PopupMenu, _, _| {
+                .dropdown_menu(move |menu: PopupMenu, window, _| {
+                    // 160 px, the check after the label, as the board's menu.
+                    let mut menu =
+                        menu.check_side(gpui_kit::component::Side::Right).min_w(rems(10.6667).to_pixels(window.rem_size()));
                     for op in kind.operators() {
                         match op {
                             None => menu = menu.separator(),
@@ -1620,6 +1653,7 @@ impl Render for FilterPanel {
                     Input::new(input)
                         .id((id, cond.id))
                         .small()
+                        .h(rems(1.8667))
                         .aria_label("Value")
                         .font_family(theme.mono_font_family.clone()),
                 )

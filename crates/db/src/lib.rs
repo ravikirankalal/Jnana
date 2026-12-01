@@ -306,6 +306,12 @@ pub enum Outcome {
     Error(String),
 }
 
+tokio::task_local! {
+    /// Set while running statements Jnana generated for the user (the table
+    /// query bar, paging, grid edits): they reach Activity but not History.
+    static UNRECORDED: ();
+}
+
 /// What [`Connection::apply_edits`] committed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppliedEdits {
@@ -791,7 +797,7 @@ impl Connection {
         }
         let schema_may_have_changed =
             origin == Origin::User && status.is_ok() && sql::may_change_session_schema(stmt, self.engine());
-        if origin == Origin::User {
+        if origin == Origin::User && UNRECORDED.try_with(|_| ()).is_err() {
             let history = self.history.lock().clone();
             if let Some(history) = history {
                 let (ok, summary) = match &status {
@@ -850,6 +856,17 @@ impl Connection {
                 return;
             }
         }
+    }
+
+    /// [`Connection::run_streaming`] for statements Jnana wrote for the user
+    /// (a table query's filters, sort and limit): in Activity, not in History.
+    pub async fn run_streaming_unrecorded(&self, script: &str, row_limit: usize, tx: tokio::sync::mpsc::Sender<StreamEvent>) {
+        UNRECORDED.scope((), self.run_streaming(script, row_limit, tx)).await
+    }
+
+    /// [`Connection::run_script`] kept out of History (paging a table query).
+    pub async fn run_script_unrecorded(&self, script: &str, row_limit: usize) -> Vec<StatementResult> {
+        UNRECORDED.scope((), self.run_script(script, row_limit)).await
     }
 
     /// Runs a script statement by statement on the session connection. Stops at
@@ -955,6 +972,17 @@ impl Connection {
     /// which the COMMIT would otherwise commit too. Every statement is
     /// logged as a user statement.
     pub async fn apply_edits(
+        &self,
+        target: &sql::TableRef,
+        columns: &[Column],
+        key_columns: &[usize],
+        changes: &[sql::RowChange],
+    ) -> Result<AppliedEdits> {
+        // In Activity, not in History: the user reviewed edits, not SQL.
+        UNRECORDED.scope((), self.apply_edits_in_transaction(target, columns, key_columns, changes)).await
+    }
+
+    async fn apply_edits_in_transaction(
         &self,
         target: &sql::TableRef,
         columns: &[Column],

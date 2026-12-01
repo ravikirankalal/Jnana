@@ -91,6 +91,8 @@ enum EditCell {
 
 struct CellEditor {
     cell: EditCell,
+    /// What the cell held when typing started (`None`: NULL or a default).
+    initial: Option<String>,
     input: Entity<InputState>,
     _subscription: Subscription,
 }
@@ -623,6 +625,7 @@ impl ResultsGrid {
                 (EditCell::New(ix, c), session.new_value(ix, c).cloned().flatten())
             }
         };
+        let initial = text.clone();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(text.unwrap_or_default()));
         let subscription = cx.subscribe_in(&input, window, |table, _, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { .. } => {
@@ -640,14 +643,16 @@ impl ResultsGrid {
             input.focus(window, cx);
             input.select_all(window, cx);
         });
-        self.editor = Some(CellEditor { cell, input, _subscription: subscription });
+        self.editor = Some(CellEditor { cell, initial, input, _subscription: subscription });
     }
 
     /// Keeps what was typed into the cell being edited.
     pub fn commit_edit(&mut self, cx: &App) {
         let Some(editor) = self.editor.take() else { return };
         let text = editor.input.read(cx).value().to_string();
-        self.set_edit_value(editor.cell, Some(text));
+        if let Some(value) = typed_value(editor.initial.as_deref(), &text) {
+            self.set_edit_value(editor.cell, Some(value));
+        }
     }
 
     /// Drops what was typed into the cell being edited.
@@ -806,16 +811,8 @@ impl ResultsGrid {
     }
 
     /// The column menu (header ⌄ and right-click): sort, filter, hide, copy
-    /// name, then the pins.
-    fn column_menu(
-        menu: PopupMenu,
-        table: WeakEntity<TableState<Self>>,
-        c: usize,
-        name: String,
-        pinned: bool,
-        any_pinned: bool,
-        hidden: usize,
-    ) -> PopupMenu {
+    /// name. Pins stay on the pinned header's pin and in the cell menu.
+    fn column_menu(menu: PopupMenu, table: WeakEntity<TableState<Self>>, c: usize, name: String, hidden: usize) -> PopupMenu {
         let request = |request: GridRequest| {
             let table = table.clone();
             move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
@@ -837,10 +834,7 @@ impl ResultsGrid {
             }
         };
         let hide = table.clone();
-        let toggle = table.clone();
-        let all = table.clone();
         let show = table.clone();
-        let pin_label = if pinned { "Unpin column" } else { "Pin column" };
         let mut menu = menu
             .item(PopupMenuItem::new("Sort ascending").on_click(request(GridRequest::Sort(c, Some(false)))))
             .item(PopupMenuItem::new("Sort descending").on_click(request(GridRequest::Sort(c, Some(true)))))
@@ -859,14 +853,13 @@ impl ResultsGrid {
             .item(PopupMenuItem::new("Copy name").on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
             }))
-            .separator()
-            .item(PopupMenuItem::new(pin_label).on_click(move |_, _, cx| {
-                _ = toggle.update(cx, |t, cx| Self::change_pins(t, cx, |grid| grid.toggle_pin(c)));
-            }))
-            .item(PopupMenuItem::new("Unpin all columns").disabled(!any_pinned).on_click(move |_, _, cx| {
-                _ = all.update(cx, |t, cx| Self::change_pins(t, cx, Self::unpin_all));
-            }))
     }
+}
+
+/// What typing into a cell changed: `None` when the text is what the cell
+/// started with (an untouched NULL or default stays as it was, never `''`).
+fn typed_value(initial: Option<&str>, text: &str) -> Option<String> {
+    (text != initial.unwrap_or_default()).then(|| text.to_string())
 }
 
 fn mono_kind(kind: ValueKind) -> bool {
@@ -989,6 +982,8 @@ impl TableDelegate for ResultsGrid {
             let all = self.all_deleted();
             return h_flex()
                 .w_full()
+                .h_full()
+                .items_center()
                 .justify_center()
                 .child(
                     Checkbox::new("delete-all-rows")
@@ -1005,10 +1000,10 @@ impl TableDelegate for ResultsGrid {
         let sorted = self.sort_of(c);
         let pinned = self.is_pinned(c);
         let group = SharedString::from(format!("th-{c}"));
-        let (icon, mut label) = match sorted {
-            Some(false) => (IconName::SortAscending, format!("{}, sorted ascending", col.name)),
-            Some(true) => (IconName::SortDescending, format!("{}, sorted descending", col.name)),
-            None => (IconName::ChevronsUpDown, format!("Sort by {}", col.name)),
+        let mut label = match sorted {
+            Some(false) => format!("{}, sorted ascending", col.name),
+            Some(true) => format!("{}, sorted descending", col.name),
+            None => format!("Sort by {}", col.name),
         };
         if pinned {
             label.push_str(", pinned");
@@ -1019,31 +1014,31 @@ impl TableDelegate for ResultsGrid {
         // preference asks for it, else in the header's tooltip.
         label.push_str(&format!(", {type_name}"));
         let type_tip = type_name.clone();
-        // The sorted column's name and arrow take the accent, as on the board.
-        let sort_icon = div()
-            .flex_none()
-            .text_color(if sorted.is_some() { theme.primary } else { theme.muted_foreground })
-            .when(sorted.is_none(), |this| this.opacity(0.).group_hover(group.clone(), |s| s.opacity(0.6)))
-            .child(Icon::new(icon).xsmall());
-        // Always shown on a pinned column (click to unpin); on the others a
-        // hover shortcut for "Pin column", which the header's menu also has.
-        let pin_tip = if pinned { "Unpin column" } else { "Pin column" };
-        let pin_button = div()
+        // The sorted column's name and its one arrow take the accent, as on
+        // the board; other columns show nothing until the ⌄ on hover.
+        let sort_icon = sorted.map(|desc| {
+            div()
+                .flex_none()
+                .text_color(theme.primary)
+                .child(Icon::new(if desc { IconName::ArrowDown } else { IconName::ArrowUp }).xsmall())
+        });
+        // Shown on a pinned column only: click to unpin (Pin column is in the
+        // cell menu).
+        let pin_tip = "Unpin column";
+        let pin_button = pinned.then(|| div()
             .id(("pin-column", c))
             .flex_none()
             .role(gpui_kit::Role::Button)
             .aria_label(SharedString::from(format!("{pin_tip} {}", col.name)))
             .text_color(theme.muted_foreground)
             .hover(|s| s.text_color(theme.foreground))
-            .when(!pinned, |this| this.opacity(0.).group_hover(group.clone(), |s| s.opacity(0.6)))
             .tooltip(move |window, cx| Tooltip::new(pin_tip).build(window, cx))
             .on_click(cx.listener(move |table, _, _, cx| {
                 cx.stop_propagation();
                 Self::change_pins(table, cx, |grid| grid.toggle_pin(c));
             }))
-            .child(Icon::new(AppIcon::Pin).xsmall());
+            .child(Icon::new(AppIcon::Pin).xsmall()));
         let table = cx.entity().downgrade();
-        let any_pinned = self.has_pins();
         let hidden = self.hidden.len();
         let name_text = col.name.clone();
         // The ⌄ menu: shown while the header is hovered.
@@ -1062,7 +1057,7 @@ impl TableDelegate for ResultsGrid {
                     .icon(IconName::ChevronDown)
                     .accessibility_label(SharedString::from(format!("Column menu for {}", col.name)))
                     .dropdown_menu(move |menu, _, _| {
-                        Self::column_menu(menu, menu_table.clone(), c, menu_name.clone(), pinned, any_pinned, hidden)
+                        Self::column_menu(menu, menu_table.clone(), c, menu_name.clone(), hidden)
                     }),
             );
         let name = h_flex()
@@ -1078,8 +1073,8 @@ impl TableDelegate for ResultsGrid {
                     .truncate()
                     .child(SharedString::from(col.name.clone())),
             )
-            .child(sort_icon)
-            .child(pin_button);
+            .children(sort_icon)
+            .children(pin_button);
         v_flex()
             .id(("sort-header", c))
             .test_support()
@@ -1098,7 +1093,7 @@ impl TableDelegate for ResultsGrid {
             }))
             .when(!show_types, |this| this.tooltip(move |window, cx| Tooltip::new(type_tip.clone()).build(window, cx)))
             .context_menu(move |menu, _, _| {
-                Self::column_menu(menu, table.clone(), c, name_text.clone(), pinned, any_pinned, hidden)
+                Self::column_menu(menu, table.clone(), c, name_text.clone(), hidden)
             })
             .child(h_flex().w_full().min_w_0().gap_1().child(name).child(menu_button))
             .map(|this| {
@@ -1124,10 +1119,14 @@ impl TableDelegate for ResultsGrid {
         let theme = cx.theme().clone();
         let data_row = self.order.get(row_ix).copied();
         let new_ix = row_ix.checked_sub(self.order.len());
+        // The cell's own padding, for layers that fill the whole cell.
+        let pad = gpui_kit::component::Size::Small.table_cell_padding();
         if col_ix == 0 {
-            return div()
+            return h_flex()
                 .w_full()
-                .text_right()
+                .h_full()
+                .items_center()
+                .justify_end()
                 .text_xs()
                 .font_family(theme.mono_font_family.clone())
                 .map(|this| match data_row {
@@ -1142,6 +1141,8 @@ impl TableDelegate for ResultsGrid {
             let deleted = self.edit.as_ref().is_some_and(|s| s.is_deleted(r));
             return h_flex()
                 .w_full()
+                .h_full()
+                .items_center()
                 .justify_center()
                 .child(
                     Checkbox::new(("delete-row", r))
@@ -1168,9 +1169,14 @@ impl TableDelegate for ResultsGrid {
             };
             if here {
                 let input = editor.input.clone();
-                return div()
-                    .w_full()
-                    .on_key_down(cx.listener(|table, e: &KeyDownEvent, window, cx| {
+                // A 24 px field with a 1 px accent border over the whole cell;
+                // Esc is caught before the field so it never keeps the text.
+                return h_flex()
+                    .absolute()
+                    .inset_0()
+                    .items_center()
+                    .px(rems(0.1333))
+                    .capture_key_down(cx.listener(|table, e: &KeyDownEvent, window, cx| {
                         if e.keystroke.key == "escape" {
                             cx.stop_propagation();
                             table.delegate_mut().cancel_edit();
@@ -1181,6 +1187,9 @@ impl TableDelegate for ResultsGrid {
                     .child(
                         Input::new(&input)
                             .xsmall()
+                            .w_full()
+                            .h(rems(1.6))
+                            .border_color(theme.primary)
                             .aria_label(SharedString::from(format!("Edit {}", self.columns[c].name)))
                             .when(kind.right_aligned(), |i| i.text_right())
                             .font_family(theme.mono_font_family.clone()),
@@ -1211,15 +1220,25 @@ impl TableDelegate for ResultsGrid {
         let find = self.find.as_ref();
         let hit = data_row.is_some_and(|r| find.is_some_and(|f| f.is_hit(r, c)));
         let current = hit && data_row.is_some_and(|r| find.and_then(|f| f.current()) == Some((r, c)));
+        // Edits and find matches tint the whole cell: the content then fills
+        // the cell (over its padding) instead of sitting inside it.
+        let tint = if hit {
+            Some(theme.warning.opacity(if current { 0.5 } else { 0.24 }))
+        } else if edited {
+            Some(theme.warning.opacity(0.16))
+        } else {
+            None
+        };
         let cell = h_flex()
-            .w_full()
-            .h_full()
             .min_w_0()
             .overflow_hidden()
+            .items_center()
+            .map(|this| match tint {
+                Some(tint) => this.absolute().inset_0().pl(pad.left).pr(pad.right).bg(tint),
+                None => this.w_full().h_full(),
+            })
             .when(kind.right_aligned(), |this| this.justify_end())
             .when(mono_kind(kind), |this| this.font_family(theme.mono_font_family.clone()).text_size(rems(COMPACT_TEXT)))
-            .when(edited, |this| this.bg(theme.warning.opacity(0.16)))
-            .when(hit, |this| this.bg(theme.warning.opacity(if current { 0.5 } else { 0.24 })))
             .when(deleted, |this| this.line_through().text_color(theme.muted_foreground));
         match shown {
             Shown::Default => cell
@@ -1255,6 +1274,9 @@ impl TableDelegate for ResultsGrid {
             (Some(r), Some(s)) if s.is_deleted(r) => Some(theme.danger.opacity(0.13)),
             (None, Some(_)) => Some(theme.success.opacity(0.13)),
             _ if picked => Some(theme.table_active),
+            // The table's own stripes would also fill the space under the
+            // last row; the grid stripes its rows here instead.
+            _ if row_ix % 2 == 1 => Some(theme.table_even),
             _ => None,
         };
         div()
@@ -1499,6 +1521,20 @@ mod tests {
         assert!(g.find_matches().unwrap().is_empty());
         g.set_find(None);
         assert!(g.find_matches().is_none());
+    }
+
+    #[test]
+    fn untouched_cells_keep_their_value() {
+        // A new row's default (and a NULL) left as it was stays out of the INSERT.
+        assert_eq!(typed_value(None, ""), None);
+        assert_eq!(typed_value(Some("paid"), "paid"), None);
+        assert_eq!(typed_value(Some("paid"), "cancelled").as_deref(), Some("cancelled"));
+        assert_eq!(typed_value(None, "x").as_deref(), Some("x"));
+        assert_eq!(typed_value(Some("x"), "").as_deref(), Some(""), "clearing a value is an empty string");
+        let mut g = grid(&[[Some("1"), Some("a")]]);
+        g.set_edit_session(Some(EditSession::new(jnana_db::sql::TableRef::new("public", "t"), vec![0])));
+        g.edit_session_mut().unwrap().add_row();
+        assert_eq!(g.edit_changes(), [RowChange::Insert { values: vec![] }], "every column at its default");
     }
 
     #[test]

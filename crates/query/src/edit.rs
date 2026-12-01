@@ -295,7 +295,7 @@ impl Render for ReviewPanel {
 pub fn open_review(panel: Entity<ReviewPanel>, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, _| {
         // 640 px, as the board's dialog.
-        dialog.w(px(640.)).title("Review changes").child(panel.clone())
+        dialog.w(px(640.)).centered().close_button(false).title("Review changes").child(panel.clone())
     });
 }
 
@@ -314,7 +314,7 @@ pub fn open_done_prompt(count: usize, on_choice: impl Fn(DoneChoice, &mut Window
         let discard = on_choice.clone();
         let review = on_choice.clone();
         // 420 px, as the board's prompt.
-        dialog.w(px(420.)).close_button(false).title(title.clone()).footer(
+        dialog.w(px(420.)).centered().close_button(false).title(title.clone()).footer(
             DialogFooter::new()
                 .child(Button::new("done-discard").outline().label("Discard").on_click(move |_, window, cx| {
                     window.close_dialog(cx);

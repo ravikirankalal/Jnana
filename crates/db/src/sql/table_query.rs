@@ -69,7 +69,8 @@ pub enum FilterKind {
 impl FilterKind {
     pub fn of(type_name: &str) -> Self {
         match ValueKind::from_type_name(type_name) {
-            ValueKind::Text => Self::Text,
+            // A uuid reads and filters like text (cast for the LIKE operators).
+            ValueKind::Text | ValueKind::Uuid => Self::Text,
             ValueKind::Number => Self::Number,
             ValueKind::Temporal => Self::Temporal,
             ValueKind::Bool => Self::Bool,
@@ -342,7 +343,6 @@ pub fn where_clause(engine: Engine, q: &TableQuery) -> Option<String> {
 /// One filter as SQL.
 pub fn condition(engine: Engine, f: &Filter) -> String {
     let col = quote_ident(&f.column, engine);
-    let kind = f.kind();
     let lit = |v: &str| literal(engine, &f.type_name, Some(v));
     // LIKE patterns: case-insensitive, `!` escapes the wildcards.
     let like = |pattern: String, negate: bool| {
@@ -350,7 +350,8 @@ pub fn condition(engine: Engine, f: &Filter) -> String {
         let pattern = quote_literal(&pattern, engine);
         match engine {
             Engine::Postgres => {
-                let col = if matches!(kind, FilterKind::Text) { col.clone() } else { format!("CAST({col} AS TEXT)") };
+                let text = ValueKind::from_type_name(&f.type_name) == ValueKind::Text;
+                let col = if text { col.clone() } else { format!("CAST({col} AS TEXT)") };
                 format!("{col} {not}ILIKE {pattern} ESCAPE '!'")
             }
             Engine::MySql => format!("{col} {not}LIKE {pattern} ESCAPE '!'"),
@@ -615,6 +616,9 @@ mod tests {
         assert_eq!(condition(Engine::Oracle, &f), "UPPER(NOTE) LIKE UPPER('a%') ESCAPE '!'");
         let f = Filter::new("doc", "jsonb", FilterOp::Contains, "x");
         assert_eq!(condition(Engine::Postgres, &f), "CAST(doc AS TEXT) ILIKE '%x%' ESCAPE '!'");
+        let f = Filter::new("ref", "uuid", FilterOp::Contains, "6d36");
+        assert_eq!(f.kind(), FilterKind::Text);
+        assert_eq!(condition(Engine::Postgres, &f), "CAST(ref AS TEXT) ILIKE '%6d36%' ESCAPE '!'");
         let f = Filter::new("note", "text", FilterOp::NotContains, "x");
         assert_eq!(condition(Engine::MySql, &f), "`note` NOT LIKE '%x%' ESCAPE '!'");
     }
