@@ -25,3 +25,6 @@ jnana-scripts = { path = "../scripts" }
 [features]
 # Fixtures for headless UI tests (QueryTab::replay_run); see src/tab/test_support.rs.
 test-support = []
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
