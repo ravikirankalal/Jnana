@@ -15,6 +15,7 @@
 
 use std::time::Instant;
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{
@@ -300,6 +301,7 @@ impl QueryTab {
         Some(
             h_flex()
                 .id("commit-strip")
+                .test_support()
                 .role(gpui_kit::Role::Alert)
                 .aria_label(SharedString::from(format!("Not committed yet. {summary}")))
                 .flex_none()
@@ -381,6 +383,7 @@ impl QueryTab {
         Some(
             h_flex()
                 .id("session-notice")
+                .test_support()
                 .role(gpui_kit::Role::Status)
                 .aria_label(text.clone())
                 .flex_none()

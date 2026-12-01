@@ -22,11 +22,13 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, v_flex};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle, Global, ParentElement as _,
+    App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle, Global, InteractiveElement as _,
+    ParentElement as _, StatefulInteractiveElement as _,
     SharedString, Styled as _, Task, Window, div, rems,
 };
 use jnana_connections::Connections;
@@ -463,9 +465,16 @@ pub fn guard(
             .close_button(false)
             .title(title.clone())
             .child(
-                v_flex().child(
-                    div().text_sm().text_color(cx.theme().muted_foreground).child(guard_body(reason, remaining)),
-                ),
+                v_flex().child({
+                    let body: SharedString = guard_body(reason, remaining).into();
+                    div()
+                        .id("tx-guard-body")
+                        .test_support()
+                        .aria_label(SharedString::from(format!("{title}. {body}")))
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(body)
+                }),
             )
             .footer(
                 DialogFooter::new()
@@ -566,7 +575,17 @@ pub fn confirm_implicit_commit(
             .centered()
             .close_button(false)
             .title(title.clone())
-            .child(v_flex().child(div().text_sm().text_color(cx.theme().muted_foreground).child(body.clone())))
+            .child(
+                v_flex().child(
+                    div()
+                        .id("implicit-commit-body")
+                        .test_support()
+                        .aria_label(SharedString::from(format!("{title} {body}")))
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(body.clone()),
+                ),
+            )
             .footer(
                 DialogFooter::new()
                     .child(

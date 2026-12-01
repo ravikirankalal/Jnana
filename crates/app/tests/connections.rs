@@ -178,7 +178,12 @@ fn closing_with_writes_pending_asks_with_cancel_focused(cx: &mut TestAppContext)
     record_writes(cx, id, &tab, vec![]);
     ui.press(cx, "secondary-w");
     ui.look(cx, |window, _| {
-        assert!(has_visible_label(window, "Transaction open on shop (test)"));
+        let body = window.find("tx-guard-body").label().unwrap_or_default().to_string();
+        assert!(
+            body.starts_with("Transaction open on shop (test). Commit or roll back before closing this tab. Cancel keeps it open. Otherwise it rolls back by itself in 4:5")
+                || body.ends_with("in 5:00."),
+            "{body}"
+        );
         assert_eq!(window.find("tx-guard-cancel").focused(), Some(true), "Cancel has the default focus, never Commit");
         assert!(shown(window, "tx-guard-rollback") && shown(window, "tx-guard-commit"));
     });
@@ -204,7 +209,10 @@ fn implicit_commit_ddl_asks_before_it_runs(cx: &mut TestAppContext) {
         });
     });
     ui.look(cx, |window, _| {
-        assert!(has_visible_label(window, "ALTER TABLE commits immediately on Oracle and can’t be rolled back."));
+        assert_eq!(
+            window.find("implicit-commit-body").label(),
+            Some("ALTER TABLE commits immediately on Oracle and can’t be rolled back. Run it on nfs-ora (Production)?")
+        );
         assert_eq!(window.find("implicit-commit-cancel").focused(), Some(true));
     });
     ui.click(cx, "implicit-commit-run");

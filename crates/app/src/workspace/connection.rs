@@ -2,6 +2,7 @@
 //! open-transaction guard, "Reconnect to apply" after an open connection was
 //! edited, and the notice bar that offers it.
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{
@@ -138,6 +139,7 @@ impl Workspace {
         Some(
             h_flex()
                 .id("apply-notice")
+                .test_support()
                 .role(gpui_kit::Role::Status)
                 .aria_label(text.clone())
                 .flex_none()

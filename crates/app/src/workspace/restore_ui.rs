@@ -4,6 +4,7 @@
 //! restored connections and their states, "Connect all except Production"
 //! and "Connect nfs-prod").
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::{
@@ -192,6 +193,7 @@ impl Workspace {
                 Some(
                     h_flex()
                         .id(SharedString::from(format!("restore-row-{id}")))
+                        .test_support()
                         .aria_label(SharedString::from(format!("{} · {label}", profile.display_name())))
                         // 30px rows, as drawn.
                         .h(rems(2.))
@@ -213,6 +215,7 @@ impl Workspace {
         }
         let card = v_flex()
             .id("restore-card")
+            .test_support()
             .role(gpui_kit::Role::Dialog)
             .aria_label(SharedString::from(format!("{name} isn’t connected")))
             .w(rems(30.6667))
