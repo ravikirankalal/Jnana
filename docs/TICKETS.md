@@ -130,7 +130,7 @@ Phase 2 — data work: V5 saved queries · V6 safe edits (D17, Q13) · V7 grid f
 
 Phase 3 — connections (candidates in docs/PHASE3.md), continuity and speed: V8 workspace restore (S14) · V10 performance budget (cold start < 400 ms, 1M-row scroll, typing < 16 ms)
 
-Phase 4 — polish and release: V11 visual + accessibility pass · V12 v0.2.0 release (create `main`, release-asset permission, README screenshots)
+Phase 4 — polish and release: V11 visual + accessibility pass · V12 v0.2.0 release (create `main`, release-asset permission, README screenshots) · V13 signed macOS releases: sign every build with one fixed Developer ID certificate (hardened runtime) and notarize it, so the Keychain keeps trusting Jnana across updates (no "allow access" prompt after each update) and Gatekeeper opens it without the right-click workaround. Needs from the owner: an Apple Developer account, the Developer ID Application certificate (.p12 + password) and an App Store Connect API key, stored as GitHub Actions secrets; the release workflow then signs, notarizes and staples. Can be pulled earlier than phase 4 once the secrets exist.
 
 Done in v2 so far: column types hidden by default (Preferences › Results, tooltip on hover).
 
