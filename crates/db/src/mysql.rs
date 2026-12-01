@@ -7,6 +7,7 @@ use sqlx::{AssertSqlSafe, Column as _, ConnectOptions, Either, Executor, Row, Sq
 use tokio::sync::Mutex;
 
 use super::{
+    connect::Endpoint,
     Column, ColumnInfo, ConnectionProfile, DbObject, Engine, Exec, ObjectKind, Origin, ServerInfo, Tracer,
     inspect::{self, ConstraintInfo, ConstraintKind, IndexInfo, TableDetails},
     returns_rows,
@@ -47,10 +48,11 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 impl MyBackend {
-    pub async fn connect(p: &ConnectionProfile, tracer: &Tracer) -> Result<(Self, ServerInfo)> {
+    pub(crate) fn options(p: &ConnectionProfile, ep: &Endpoint) -> MySqlConnectOptions {
+        let s = &p.engine_settings.mysql;
         let mut opts = MySqlConnectOptions::new()
-            .host(&p.host)
-            .port(p.port)
+            .host(&ep.host)
+            .port(ep.port)
             .username(&p.user)
             .password(&p.password)
             .ssl_mode(match p.tls_mode {
@@ -61,9 +63,32 @@ impl MyBackend {
                 crate::TlsMode::VerifyFull => MySqlSslMode::VerifyIdentity,
             })
             .disable_statement_logging();
+        if let Some(dial) = ep.dial {
+            opts = opts.host(&dial.ip().to_string()).port(dial.port()).tls_sni_servername(&ep.host);
+        }
         if !p.database.is_empty() {
             opts = opts.database(&p.database);
         }
+        if let Some(ca) = &p.ca_cert {
+            opts = opts.ssl_ca(ca);
+        }
+        if let (Some(cert), Some(key)) = (&p.client_cert, &p.client_key) {
+            opts = opts.ssl_client_cert(cert).ssl_client_key(key);
+        }
+        if !s.charset.trim().is_empty() {
+            opts = opts.charset(s.charset.trim());
+        }
+        if !s.collation.trim().is_empty() {
+            opts = opts.collation(s.collation.trim());
+        }
+        if !s.time_zone.trim().is_empty() {
+            opts = opts.timezone(Some(s.time_zone.trim().to_string()));
+        }
+        opts
+    }
+
+    pub async fn connect(p: &ConnectionProfile, ep: &Endpoint, tracer: &Tracer) -> Result<(Self, ServerInfo)> {
+        let opts = Self::options(p, ep);
         let mut session = opts.connect().await.map_err(|e| anyhow::anyhow!(describe_error(&e)))?;
         let sql = "SELECT VERSION(), COALESCE(DATABASE(), ''), CURRENT_USER(), CONNECTION_ID()";
         let started = Instant::now();
@@ -161,7 +186,7 @@ impl MyBackend {
         self.kill_query(Some(tracer)).await
     }
 
-    async fn meta_query(&self, sql: &str, tracer: &Tracer) -> Result<Vec<Vec<Option<String>>>> {
+    pub(crate) async fn meta_query(&self, sql: &str, tracer: &Tracer) -> Result<Vec<Vec<Option<String>>>> {
         let started = Instant::now();
         match sqlx::raw_sql(AssertSqlSafe(sql.to_string())).fetch_all(&self.meta).await {
             Ok(rows) => {

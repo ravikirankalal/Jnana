@@ -8,6 +8,7 @@ use anyhow::{Context as _, Result, anyhow};
 use oracle_rs::{Config, Connection, LobValue, OracleType, Value};
 
 use super::{
+    connect::Endpoint,
     Column, ColumnInfo, ConnectionProfile, DbObject, Engine, Exec, ObjectKind, Origin, ServerInfo, Tracer,
     inspect::{self, ConstraintInfo, ConstraintKind, IndexInfo, TableDetails},
     plan::Plan,
@@ -126,24 +127,51 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 impl OraBackend {
-    async fn open(p: &ConnectionProfile) -> Result<Connection> {
+    /// `p` has its TNS alias resolved (see `connect::resolve`): `database` is
+    /// the service name or SID that `connect_by` says.
+    async fn open(p: &ConnectionProfile, ep: &Endpoint) -> Result<Connection> {
+        let o = &p.engine_settings.oracle;
+        let (host, port) = match ep.dial {
+            Some(d) => (d.ip().to_string(), d.port()),
+            None => (ep.host.clone(), ep.port),
+        };
         // No statement cache: re-running a cached query whose cursor was left
         // open (row limit reached) came back without columns, i.e. as
         // "0 affected". Interactive SQL gains little from the cache anyway.
-        let mut cfg = Config::new(&p.host, p.port, &p.database, &p.user, &p.password)
+        let cfg = match o.connect_by {
+            crate::OracleConnectBy::Sid => Config::with_sid(&host, port, &p.database, &p.user, &p.password),
+            _ => Config::new(&host, port, &p.database, &p.user, &p.password),
+        };
+        let mut cfg = cfg
             .stmtcachesize(0)
-            .connect_timeout(CONNECT_TIMEOUT);
-        if p.tls_mode.requires_tls() {
-            cfg = cfg.with_tls().map_err(|e| anyhow!("{e}"))?;
+            .connect_timeout(CONNECT_TIMEOUT)
+            .sysdba(o.connect_as == crate::OracleConnectAs::Sysdba);
+        if p.tls_mode.requires_tls() || o.wallet.is_some() {
+            let mut tls = oracle_rs::TlsConfig::new().with_server_name(ep.host.trim_matches(|c| c == '[' || c == ']'));
+            if let Some(ca) = &p.ca_cert {
+                tls = tls.with_ca_cert(ca.to_string_lossy());
+            }
+            if let (Some(cert), Some(key)) = (&p.client_cert, &p.client_key) {
+                tls = tls.with_client_cert(cert.to_string_lossy(), key.to_string_lossy());
+            }
+            if let Some(wallet) = &o.wallet {
+                tls = tls.with_wallet(wallet.to_string_lossy(), None);
+            }
+            if o.wallet.is_none() {
+                let verifier = crate::tls::verifier(p).map_err(|e| anyhow!(e))?;
+                tls = tls.with_custom_verifier(verifier);
+            }
+            cfg = cfg.tls_config(tls);
         }
         Connection::connect_with_config(cfg).await.map_err(|e| anyhow!(describe_error(&e)))
     }
 
-    pub async fn connect(p: &ConnectionProfile, tracer: &Tracer) -> Result<(Self, ServerInfo)> {
+    pub async fn connect(p: &ConnectionProfile, ep: &Endpoint, tracer: &Tracer) -> Result<(Self, ServerInfo)> {
         // Both sessions log in at the same time: an Oracle logon on a busy
         // server can take many seconds, and one after the other doubled it.
-        let (session, meta) =
-            tokio::try_join!(Self::open(p), async { Self::open(p).await.context("opening metadata session") })?;
+        let (session, meta) = tokio::try_join!(Self::open(p, ep), async {
+            Self::open(p, ep).await.context("opening metadata session")
+        })?;
         // The serial number comes from DBMS_DEBUG_JDWP, which PUBLIC may execute
         // by default, rather than v$session, which most application users
         // cannot read: that cost every connect a logged ORA-00942. The fallback
@@ -297,7 +325,7 @@ FROM dual";
         r.map(|_| ()).map_err(|e| anyhow!(describe_error(&e)))
     }
 
-    async fn meta_query(&self, sql: &str, tracer: &Tracer) -> Result<Vec<Vec<Option<String>>>> {
+    pub(crate) async fn meta_query(&self, sql: &str, tracer: &Tracer) -> Result<Vec<Vec<Option<String>>>> {
         let started = Instant::now();
         let mut out = Vec::new();
         let mut result = match self.meta.query(sql, &[]).await {

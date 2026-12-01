@@ -130,3 +130,13 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     owner after the first 100 rows came back empty (a blank schema group).
     The last row per cursor is now kept and seeds its next fetch; it is
     dropped when the cursor is closed.
+17. **SYSDBA sign-in** (`Config::sysdba`, `Connection::authenticate`).
+    `AuthMessage::with_sysdba` existed but nothing set it; the config flag
+    now does.
+18. **TLS verification modes and provider** (`TlsConfig::custom_verifier`,
+    `build_client_config`, `src/transport/tls.rs`). `verify_server` was never
+    read, so TLS always verified the full chain and host name; Jnana passes
+    its own verifier (none / CA only / full). The config is built with an
+    explicit crypto provider (the process default, else ring): with both
+    ring and aws-lc-rs features unified into rustls, `ClientConfig::builder()`
+    found no default and panicked.

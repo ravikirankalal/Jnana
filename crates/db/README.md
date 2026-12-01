@@ -144,3 +144,21 @@ fetch_timing` measures a release build):
   columns, errors with server codes, DML counts, truncation, cancel, streaming,
   transactions, schema browsing, the activity log, dropped sessions and the
   timings. Every step has a 30 s timeout.
+
+## Phase 3: connections
+
+| API | What it does |
+|---|---|
+| `ConnectionProfile` | New fields (all `serde(default)`): `ssh`, `tls_mode` + `ca_cert` / `client_cert` / `client_key`, `read_only`, `confirm_commits`, `row_limit`, `statement_timeout`, `auto_rollback` (default 5 min), `keep_alive` (default 60 s), `password_source`, `engine_settings`, `session_sql`, `color`. The old `tls: bool` loads as `TlsMode::Require`. Helpers: `suggested_name()`, `masked_url()`, `ezconnect()`, `confirms_commits()`, `Environment::guess(host)`. `Debug` never prints secrets. |
+| `parse::connection_string(text)` | URL, JDBC, `psql` / `mysql` command line, conninfo, `.env` line, EZConnect, TNS descriptor → `ParsedConnection { engine, source, fields, tls_mode, oracle_connect_by, notes }`; `apply_to(&mut profile)`, `to_profile()`. |
+| `discover::local()` | Probes 127.0.0.1 on 5432/5433/3306/3307/1521/1522 (MySQL version from its greeting) and `docker ps` (3 s limit) → `Vec<Found>`; `Found::location()`, `to_profile()`. |
+| `tns::aliases(path?)`, `tns::find(alias, path?)` | `tnsnames.ora` from `$TNS_ADMIN`, `~/oracle/network/admin`, `$ORACLE_HOME/network/admin`; follows `IFILE`. |
+| `Connection::connect_staged(profile, log, progress)` | `Reach → Tunnel(per hop, then the forward) → Tls → SignIn → Open`, each reported as `Running` then `Done{elapsed, detail}` / `Failed` / `Skipped`. Errors: `ConnectError { stage, kind, title, hint, message, fix }` with `details(&profile)` for Copy details. `Connection::open` is the same without progress. |
+| `list_databases()`, `list_schemas(db)` | The pick-database step, with sizes and table / view counts. |
+| `tls::server_certificate(profile)`, `Connection::server_certificate()` | `CertInfo { subject, issuer, names, not_after, sha256, matches_host, verified }`. |
+| `ssh::test_tunnel(ssh)`, `test_tunnel_to(ssh, host, port)` | One `HopResult { label, ok, ms, error }` per hop (and the forward). Tunnels use `russh` (ring); agent via `SSH_AUTH_SOCK`; host keys checked against `~/.ssh/known_hosts` (a changed key is refused, an unknown host accepted). |
+| Safety | Read-only: the session is opened read-only (PG, MySQL) and writes are refused before they are sent ("<name> is read-only."). Statement timeout: PG `statement_timeout`, MySQL `max_execution_time`, MariaDB `max_statement_time`, Oracle a client-side cancel. `safety::classify`, `implicit_commits`. |
+| Session | `session_sql` and engine settings run after every connect and reconnect. Upkeep task: keep-alive ping when idle (`status()` → `Lost` on failure, never retried), and auto-rollback. The next use of a lost session reconnects once and returns "Reconnected to X. Your last statement did not run; run it again." with a `SessionNotice::Reconnected`. `subscribe()` changes whenever status, transaction, latency or notices change; `take_notices()`. |
+| Transactions | Confirm-commits (and Production) runs with writes start with `BEGIN`; `pending_commit()` → `PendingCommit { statements, rows_changed, sql, open_for, auto_rollback_in }`; `commit()` / `rollback()`; `auto_rollback_in()`; `implicit_commits(script)` for the ImplicitCommit dialog (MySQL / Oracle DDL). |
+| Keychain | One item (`dev.jnana.connections` / `saved-passwords`) holding every password and SSH secret, read once per process; the old per-connection items are migrated and deleted on first start. "Ask each time" stores nothing. |
+| Recent hosts | `Store::load_recent_hosts()`, `note_recent_host(&profile)`, `RecentHosts::list(&profiles)` → `(host, "shop, analytics")`. |

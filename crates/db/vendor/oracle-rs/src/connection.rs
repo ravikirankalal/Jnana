@@ -1311,6 +1311,10 @@ impl Connection {
         let (login, proxy_target) = AuthMessage::split_proxy_user(&self.config.username);
         let mut auth = AuthMessage::new(login, self.config.password().as_bytes(), &service_name)
             .with_proxy_user(proxy_target);
+        // jnana patch: SYSDBA sign-in (the flag existed but was never set).
+        if self.config.sysdba {
+            auth = auth.with_sysdba();
+        }
 
         // Phase one: send username and session info
         {

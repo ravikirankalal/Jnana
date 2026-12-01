@@ -45,6 +45,9 @@ pub struct TlsConfig {
     pub ssl_server_dn_match: bool,
     /// Expected server certificate DN
     pub ssl_server_cert_dn: Option<String>,
+    /// jnana patch: verify the server with this instead of the root store
+    /// (Jnana's verify modes: none / CA only / full).
+    pub custom_verifier: Option<Arc<dyn rustls::client::danger::ServerCertVerifier>>,
 }
 
 impl Default for TlsConfig {
@@ -59,6 +62,7 @@ impl Default for TlsConfig {
             wallet_password: None,
             ssl_server_dn_match: false,
             ssl_server_cert_dn: None,
+            custom_verifier: None,
         }
     }
 }
@@ -112,6 +116,12 @@ impl TlsConfig {
         self
     }
 
+    /// jnana patch: verify the server certificate with `verifier`.
+    pub fn with_custom_verifier(mut self, verifier: Arc<dyn rustls::client::danger::ServerCertVerifier>) -> Self {
+        self.custom_verifier = Some(verifier);
+        self
+    }
+
     /// Build the rustls ClientConfig from this configuration
     pub fn build_client_config(&self) -> Result<ClientConfig> {
         let mut root_store = RootCertStore::empty();
@@ -139,7 +149,19 @@ impl TlsConfig {
         }
 
         // Build client config
-        let builder = ClientConfig::builder().with_root_certificates(root_store);
+        // jnana patch: an explicit provider. With both the ring and aws-lc-rs
+        // features unified into rustls, `ClientConfig::builder()` finds no
+        // process default and panics.
+        let provider = rustls::crypto::CryptoProvider::get_default()
+            .cloned()
+            .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
+        let builder = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| Error::Internal(format!("TLS setup failed: {e}")))?;
+        let builder = match &self.custom_verifier {
+            Some(v) => builder.dangerous().with_custom_certificate_verifier(v.clone()),
+            None => builder.with_root_certificates(root_store),
+        };
 
         let config = if let (Some(cert_path), Some(key_path)) =
             (&self.client_cert_path, &self.client_key_path)

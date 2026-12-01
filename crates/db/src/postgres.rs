@@ -7,6 +7,7 @@ use sqlx::{AssertSqlSafe, Column as _, ConnectOptions, Either, Executor, Row, Sq
 use tokio::sync::Mutex;
 
 use super::{
+    connect::Endpoint,
     Column, ColumnInfo, ConnectionProfile, DbObject, Engine, Exec, ObjectKind, Origin, ServerInfo, Tracer,
     inspect::{self, ConstraintInfo, ConstraintKind, IndexInfo, PgColumnDef, TableDetails},
     returns_rows,
@@ -61,14 +62,17 @@ impl SeverityStr for PgDatabaseError {
 }
 
 impl PgBackend {
-    pub async fn connect(p: &ConnectionProfile, tracer: &Tracer) -> Result<(Self, ServerInfo)> {
-        let opts = PgConnectOptions::new()
-            .host(&p.host)
-            .port(p.port)
+    /// The driver options for `p` reached at `ep` (the tunnel's local end, if
+    /// any, with the database's own host name kept for TLS).
+    pub(crate) fn options(p: &ConnectionProfile, ep: &Endpoint) -> PgConnectOptions {
+        let app = p.engine_settings.postgres.application_name.trim();
+        let mut opts = PgConnectOptions::new()
+            .host(&ep.host)
+            .port(ep.port)
             .username(&p.user)
             .password(&p.password)
             .database(if p.database.is_empty() { "postgres" } else { &p.database })
-            .application_name("jnana")
+            .application_name(if app.is_empty() { "jnana" } else { app })
             .ssl_mode(match p.tls_mode {
                 crate::TlsMode::Off => PgSslMode::Disable,
                 crate::TlsMode::Prefer => PgSslMode::Prefer,
@@ -77,6 +81,20 @@ impl PgBackend {
                 crate::TlsMode::VerifyFull => PgSslMode::VerifyFull,
             })
             .disable_statement_logging();
+        if let Some(dial) = ep.dial {
+            opts = opts.hostaddr(dial.ip()).port(dial.port());
+        }
+        if let Some(ca) = &p.ca_cert {
+            opts = opts.ssl_root_cert(ca);
+        }
+        if let (Some(cert), Some(key)) = (&p.client_cert, &p.client_key) {
+            opts = opts.ssl_client_cert(cert).ssl_client_key(key);
+        }
+        opts
+    }
+
+    pub async fn connect(p: &ConnectionProfile, ep: &Endpoint, tracer: &Tracer) -> Result<(Self, ServerInfo)> {
+        let opts = Self::options(p, ep);
         let mut session = opts.connect().await.map_err(|e| anyhow::anyhow!(describe_error(&e)))?;
 
         let sql = "SELECT version(), current_database(), current_user, pg_backend_pid()::text";
@@ -186,7 +204,7 @@ impl PgBackend {
         self.cancel_backend(Some(tracer)).await
     }
 
-    async fn meta_query(&self, sql: &str, tracer: &Tracer) -> Result<Vec<Vec<Option<String>>>> {
+    pub(crate) async fn meta_query(&self, sql: &str, tracer: &Tracer) -> Result<Vec<Vec<Option<String>>>> {
         let started = Instant::now();
         let res = sqlx::raw_sql(AssertSqlSafe(sql.to_string())).fetch_all(&self.meta).await;
         match res {
