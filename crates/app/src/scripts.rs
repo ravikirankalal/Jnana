@@ -3,36 +3,19 @@
 //! from file-backed query tabs (open, the tab's file, save, save as), in one
 //! place, so the workspace never reaches into either directly.
 //!
-//! The query tab's file API (`QueryTab::open_file`, its file, `save_now`) is
-//! not in yet (docs/PHASE2.md, "Query tab"): until it is, the tab functions
-//! below are small placeholders with its shape (the file read and written
-//! whole, the tab's file kept here). Each then becomes a call into the tab;
-//! callers do not change.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use gpui_kit::{App, AppContext as _, Entity, EntityId, Global, SharedString, Window};
-use jnana_query::QueryTab;
+use gpui_kit::{App, AppContext as _, Entity, Window};
+use jnana_query::{QueryTab, SaveOutcome};
 use jnana_scripts::Scripts;
 use uuid::Uuid;
 
 pub use jnana_scripts::{SaveNewMode, ScriptsView, ScriptsViewEvent};
 
-/// Which tab shows which file (placeholder for the tab's own `file`).
-#[derive(Default)]
-struct TabFiles(HashMap<EntityId, PathBuf>);
-
-impl Global for TabFiles {}
-
-fn tab_files(cx: &mut App) -> &mut HashMap<EntityId, PathBuf> {
-    &mut cx.default_global::<TabFiles>().0
-}
-
 /// Sets up scripts. Call once at startup, after `jnana_connections::init`.
 pub fn init(cx: &mut App) {
     jnana_scripts::init(cx);
-    tab_files(cx);
 }
 
 pub fn save_new_mode(cx: &App) -> SaveNewMode {
@@ -116,71 +99,51 @@ pub fn script_files(connection: Uuid, cx: &App) -> Vec<PathBuf> {
 }
 
 // ---------------------------------------------------------------------------
-// File-backed query tabs
+// File-backed query tabs (the editor's QueryTab file API)
 // ---------------------------------------------------------------------------
 
-/// Opens `path` in a new query tab on `connection` (the editor's
-/// `QueryTab::open_file`): a table tab when its header names a table of this
-/// connection, else a regular tab titled with the file name.
-pub fn open_file_tab(
-    path: &Path,
-    connection: Uuid,
-    window: &mut Window,
-    cx: &mut App,
-) -> anyhow::Result<Entity<QueryTab>> {
-    let text = std::fs::read_to_string(path)?;
-    let title: SharedString = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into();
-    let tab = cx.new(|cx| {
-        let mut tab = QueryTab::new(Some(connection), text, false, window, cx);
-        tab.set_custom_title(Some(title), cx);
-        tab
-    });
-    tab_files(cx).insert(tab.entity_id(), path.to_path_buf());
-    Ok(tab)
+/// Opens `path` in a new query tab on `connection`: a table tab when its
+/// header names a table of this connection, else a regular tab titled with
+/// the file name. A file that cannot be read opens a tab that says why.
+pub fn open_file_tab(path: &Path, connection: Uuid, window: &mut Window, cx: &mut App) -> Entity<QueryTab> {
+    let path = path.to_path_buf();
+    cx.new(|cx| QueryTab::open_file(path, connection, window, cx))
 }
 
 /// The file the tab shows, if it has one.
 pub fn tab_file(tab: &Entity<QueryTab>, cx: &App) -> Option<PathBuf> {
-    cx.try_global::<TabFiles>()?.0.get(&tab.entity_id()).cloned()
+    tab.read(cx).file_path().map(Path::to_path_buf)
+}
+
+/// Whether the tab carries the unsaved dot (a save pending or failed).
+pub fn is_unsaved(tab: &Entity<QueryTab>, cx: &App) -> bool {
+    tab.read(cx).is_unsaved(cx)
 }
 
 /// Whether closing the tab should ask first: Ask mode, a regular tab never
 /// saved, with something in it.
 pub fn needs_close_prompt(tab: &Entity<QueryTab>, cx: &App) -> bool {
-    save_new_mode(cx) == SaveNewMode::Ask
-        && tab_file(tab, cx).is_none()
-        && !tab.read(cx).is_table_tab()
-        && !tab.read(cx).sql(cx).trim().is_empty()
+    tab.read(cx).needs_location(cx)
 }
 
-/// ⌘S on a tab with a file: writes any pending edit now.
-pub fn save_tab(tab: &Entity<QueryTab>, cx: &mut App) -> anyhow::Result<()> {
-    let Some(path) = tab_file(tab, cx) else { return Ok(()) };
-    write_atomically(&path, &tab.read(cx).sql(cx))
-}
-
-/// Writes the tab's pending autosave now (the editor's `QueryTab::save_now`):
-/// `Ok(true)` when something was written, `Ok(false)` when there was nothing
-/// to write (no file yet, or already saved).
+/// Writes the tab's pending edit now (⌘S, Save all, quitting): `Ok(true)`
+/// when something was written, `Ok(false)` when there was nothing to write
+/// or the tab still needs a location (Ask mode).
 pub fn save_now(tab: &Entity<QueryTab>, cx: &mut App) -> anyhow::Result<bool> {
-    if tab_file(tab, cx).is_none() {
-        return Ok(false);
+    match tab.update(cx, |tab, cx| tab.save_now(cx)) {
+        SaveOutcome::Saved => Ok(true),
+        SaveOutcome::NothingToSave | SaveOutcome::NeedsLocation => Ok(false),
+        SaveOutcome::Failed(reason) => Err(anyhow::anyhow!(reason)),
     }
-    save_tab(tab, cx).map(|_| true)
 }
 
 /// Saves the tab to `path` and makes it the tab's file from now on.
 pub fn save_tab_as(tab: &Entity<QueryTab>, path: &Path, cx: &mut App) -> anyhow::Result<()> {
-    write_atomically(path, &tab.read(cx).sql(cx))?;
-    tab_files(cx).insert(tab.entity_id(), path.to_path_buf());
-    let title: SharedString = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into();
-    tab.update(cx, |tab, cx| tab.set_custom_title(Some(title), cx));
-    Ok(())
-}
-
-/// Forgets a closed tab.
-pub fn forget_tab(tab: EntityId, cx: &mut App) {
-    tab_files(cx).remove(&tab);
+    let path = path.to_path_buf();
+    match tab.update(cx, |tab, cx| tab.save_as(path, cx)) {
+        SaveOutcome::Failed(reason) => Err(anyhow::anyhow!(reason)),
+        _ => Ok(()),
+    }
 }
 
 /// The name a never-saved tab's save dialog suggests: its title, `.sql`.
@@ -188,30 +151,6 @@ pub fn suggested_name(tab: &Entity<QueryTab>, cx: &App) -> String {
     let title = tab.read(cx).title();
     let stem = sanitize(title.trim_end_matches(".sql"));
     format!("{stem}.sql")
-}
-
-fn write_atomically(path: &Path, text: &str) -> anyhow::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("sql.jnana-tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
-}
-
-/// Tabs showing files at or under `from` follow a rename to `to`.
-pub fn follow_rename(from: &Path, to: &Path, cx: &mut App) {
-    for path in tab_files(cx).values_mut() {
-        if let Ok(rest) = path.strip_prefix(from) {
-            *path = if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) };
-        }
-    }
-}
-
-/// Tabs showing files at or under `path` (sent to the Trash) no longer have one.
-pub fn forget_trashed(path: &Path, cx: &mut App) {
-    tab_files(cx).retain(|_, p| !p.starts_with(path));
 }
 
 #[cfg(test)]

@@ -219,14 +219,9 @@ impl Workspace {
                         this.open_script(connection, path, window, cx);
                     }
                 }
-                ScriptsViewEvent::Renamed { from, to } => {
-                    scripts::follow_rename(from, to, cx);
-                    this.sync_scripts(cx);
-                }
-                ScriptsViewEvent::Trashed(path) => {
-                    scripts::forget_trashed(path, cx);
-                    this.sync_scripts(cx);
-                }
+                // Tabs showing a renamed or trashed file: the tab follows
+                // (QueryTab, editor); the tree reselects.
+                ScriptsViewEvent::Renamed { .. } | ScriptsViewEvent::Trashed(_) => this.sync_scripts(cx),
             }),
             cx.subscribe_in(&explorer, window, |this, _, event: &ExplorerEvent, window, cx| match event {
                 ExplorerEvent::OpenQuery { connection, sql, run } => {
@@ -264,7 +259,7 @@ impl Workspace {
                         let removed = this.conns.retain(|id| known.contains(&id));
                         if !removed.is_empty() {
                             for tab in removed {
-                                this.drop_queries(&tab.queries, cx);
+                                this.drop_queries(&tab.queries);
                             }
                             this.sync_active(window, cx);
                         }
@@ -422,7 +417,7 @@ impl Workspace {
     /// Closes the connection's tab and query tabs and ends its session.
     fn close_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.conns.close(id) else { return };
-        self.drop_queries(&tab.queries, cx);
+        self.drop_queries(&tab.queries);
         Connections::global(cx).update(cx, |c, cx| c.disconnect(id, cx));
         self.sync_active(window, cx);
         cx.notify();
@@ -549,11 +544,18 @@ impl Workspace {
             .active()
             .map(|c| c.queries.iter().filter_map(|q| scripts::tab_file(q, cx)).collect())
             .unwrap_or_default();
+        let dirty: Vec<std::path::PathBuf> = self
+            .conns
+            .active()
+            .map(|c| {
+                c.queries.iter().filter(|q| scripts::is_unsaved(q, cx)).filter_map(|q| scripts::tab_file(q, cx)).collect()
+            })
+            .unwrap_or_default();
         self.scripts_view.update(cx, |view, cx| {
             view.set_connection(connection, cx);
             view.reveal(file.as_deref(), cx);
             view.set_no_file_note(note, cx);
-            view.set_open_files(open, Vec::new(), cx);
+            view.set_open_files(open, dirty, cx);
         });
     }
 
@@ -601,6 +603,9 @@ impl Workspace {
             {
                 this.cursor = (*line, *col);
             }
+            if matches!(event, QueryTabEvent::FileChanged | QueryTabEvent::SaveStateChanged) {
+                this.sync_scripts(cx);
+            }
             if matches!(event, QueryTabEvent::TitleChanged) {
                 this.sync_open_tables(cx);
                 // A first save names the tab after its new file.
@@ -633,9 +638,8 @@ impl Workspace {
         self.explorer.update(cx, |explorer, cx| explorer.set_open_tables(names, cx));
     }
 
-    fn drop_queries(&mut self, queries: &[Entity<QueryTab>], cx: &mut Context<Self>) {
+    fn drop_queries(&mut self, queries: &[Entity<QueryTab>]) {
         for q in queries {
-            scripts::forget_tab(q.entity_id(), cx);
             self.last_table_tab.retain(|_, id| *id != q.entity_id());
             self.query_subscriptions.remove(&q.entity_id());
             self.nav.remove(q.entity_id());
@@ -645,7 +649,7 @@ impl Workspace {
 
     fn close_query_tab(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(removed) = self.conns.remove_query(tab) {
-            self.drop_queries(&[removed], cx);
+            self.drop_queries(&[removed]);
             self.sync_open_tables(cx);
             self.focus_front(window, cx);
             cx.notify();
@@ -926,7 +930,7 @@ impl Workspace {
         if removed.is_empty() {
             return;
         }
-        self.drop_queries(&removed, cx);
+        self.drop_queries(&removed);
         self.sync_open_tables(cx);
         self.focus_front(window, cx);
         cx.notify();
@@ -1311,12 +1315,17 @@ impl Workspace {
                 let title = titles[ix].clone();
                 let label = labels[ix].clone();
                 let table = tab.read(cx).table_target().cloned();
-                let tip: SharedString = match &table {
-                    Some(t) => format!("{title}\n{} · table tab", t.schema()).into(),
-                    None => format!("{title}\nQuery tab").into(),
+                let file = tab.read(cx).file_path().map(jnana_scripts::display_path);
+                let tip: SharedString = match (&table, file) {
+                    (Some(t), _) => format!("{title}\n{} · table tab", t.schema()).into(),
+                    (None, Some(path)) => format!("{title}\n{path}").into(),
+                    (None, None) => format!("{title}\nQuery tab").into(),
                 };
                 let group: SharedString = format!("query-tab-{}", tab.entity_id()).into();
                 let running = tab.read(cx).is_running();
+                let has_file = tab.read(cx).file_path().is_some();
+                // A save pending or failed: the dot until the file holds the text.
+                let unsaved = tab.read(cx).is_unsaved(cx);
                 let close = tab.clone();
                 let front = ix == conn.front;
                 let unseen = self.unseen.contains(&tab.entity_id());
@@ -1331,13 +1340,20 @@ impl Workspace {
                     .when(unseen, |t| {
                         t.child(new_results_dot(ElementId::Name(format!("unseen-tab-{}", tab.entity_id()).into()), &theme))
                     })
+                    .when(unsaved, |t| t.child(unsaved_dot(ElementId::Name(format!("unsaved-tab-{}", tab.entity_id()).into()), &theme)))
                     // A table mark on a table tab, a file mark on a query tab;
                     // a spinner while it runs.
                     .prefix(div().pl_2().mr(rems(-0.375)).map(|this| {
                         if running {
                             this.child(gpui_kit::component::spinner::Spinner::new().xsmall())
                         } else {
-                            let icon = if table.is_some() { AppIcon::Table } else { AppIcon::Query };
+                            let icon = if table.is_some() {
+                                AppIcon::Table
+                            } else if has_file {
+                                AppIcon::Scripts
+                            } else {
+                                AppIcon::Query
+                            };
                             this.child(Icon::new(icon).xsmall().text_color(cx.theme().muted_foreground))
                         }
                     }))
@@ -1982,6 +1998,10 @@ impl Workspace {
                     .child(Shortcut::new(Box::new(jnana_ui::actions::OpenStatements), Some(QUERY_CONTEXT)).plain()),
             );
         }
+        // A script whose file holds the tab's text.
+        if self.active_tab().is_some_and(|t| t.read(cx).save_state(cx) == Some(jnana_scripts::SaveState::Saved)) {
+            bar = bar.right(segment("Saved".into()).text_color(muted));
+        }
         bar.right(segment(format!("Ln {}, Col {}", self.cursor.0, self.cursor.1).into()).text_color(muted))
             .right(segment(format!("Limit {} rows", fmt::count(limit as u64)).into()).text_color(muted))
         .into_any_element()
@@ -2126,6 +2146,20 @@ fn new_results_dot(id: ElementId, theme: &gpui_kit::component::Theme) -> impl In
         .rounded_full()
         .bg(theme.primary)
         .tooltip(|window, cx| Tooltip::new("A query finished here").build(window, cx))
+}
+
+/// The dot on a tab whose script has an edit not yet on disk (pending or failed).
+fn unsaved_dot(id: ElementId, theme: &gpui_kit::component::Theme) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .aria_label("Unsaved changes")
+        .ml_1p5()
+        .flex_none()
+        .size(rems(0.4375))
+        .rounded_full()
+        .bg(theme.foreground)
+        .tooltip(|window, cx| Tooltip::new("Unsaved changes").build(window, cx))
 }
 
 /// The schemas of a connection with their object counts, from the shared

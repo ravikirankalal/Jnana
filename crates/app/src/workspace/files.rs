@@ -57,13 +57,9 @@ impl Workspace {
             cx.notify();
             return;
         }
-        match scripts::open_file_tab(path, connection, window, cx) {
-            Ok(tab) => self.add_tab(connection, tab, window, cx),
-            Err(e) => {
-                let name = file_name(path);
-                window.push_notification(Notification::error(format!("Couldn’t open {name}: {e:#}")), cx);
-            }
-        }
+        // A file that cannot be read opens a tab that says why.
+        let tab = scripts::open_file_tab(path, connection, window, cx);
+        self.add_tab(connection, tab, window, cx);
     }
 
     /// ⌘O: picks `.sql` files and opens each on the connection in front.

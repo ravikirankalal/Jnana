@@ -983,28 +983,29 @@ fn save_all_saves_only_the_front_connections_tabs(cx: &mut TestAppContext) {
 fn closing_a_never_saved_tab_asks_only_in_ask_mode(cx: &mut TestAppContext) {
     use jnana::scripts::{SaveNewMode, set_save_new_mode};
     let ui = boot(cx);
-    // The default mode never asks.
-    ui.type_text(cx, "SELECT 1");
+    // The default mode never asks: the script saves itself.
     ui.click(cx, "new-tab");
+    ui.type_text(cx, "SELECT 1");
     let count = ui.tabs(cx).len();
     ui.press(cx, "secondary-w");
     assert_eq!(ui.tabs(cx).len(), count - 1);
 
     ui.act(cx, |_, cx| set_save_new_mode(SaveNewMode::Ask, cx));
-    let tab = ui.front(cx);
-    let title = ui.title(cx, &tab);
     // An empty tab closes without asking.
     ui.click(cx, "new-tab");
+    let count = ui.tabs(cx).len();
     ui.press(cx, "secondary-w");
-    assert_eq!(ui.front(cx), tab);
+    assert_eq!(ui.tabs(cx).len(), count - 1);
 
+    ui.click(cx, "new-tab");
+    let tab = ui.front(cx);
+    ui.type_text(cx, "SELECT 2");
     ui.press(cx, "secondary-w");
     ui.look(cx, |w, _| {
         for (id, label) in [("unsaved-dont-save", "Don’t save"), ("unsaved-cancel", "Cancel"), ("unsaved-save", "Save")] {
             assert_eq!(w.find(id).label(), Some(label));
         }
     });
-    let _ = title;
     ui.click(cx, "unsaved-cancel");
     assert_eq!(ui.front(cx), tab, "Cancel keeps the tab");
     ui.press(cx, "secondary-w");
@@ -1029,4 +1030,21 @@ fn palette_finds_scripts_and_the_new_commands(cx: &mut TestAppContext) {
     ui.press(cx, "secondary-k");
     ui.type_text(cx, "save all");
     ui.look(cx, |w, _| assert!(has_visible_label(w, &format!("Save all in {PROFILE_NAME}"))));
+}
+
+#[gpui_kit::test]
+fn preferences_scripts_sets_where_new_scripts_are_saved(cx: &mut TestAppContext) {
+    use jnana::scripts::{SaveNewMode, save_new_mode};
+    let ui = boot(cx);
+    ui.press(cx, "secondary-,");
+    ui.click(cx, "pref-Scripts");
+    ui.look(cx, |w, _| {
+        assert_eq!(w.find("save-new-jnana").checked(), Some(true), "the Jnana folder by default");
+        assert_eq!(w.find("save-new-ask").checked(), Some(false));
+    });
+    ui.click(cx, "save-new-ask");
+    assert_eq!(ui.workspace.read_with(cx, |_, cx| save_new_mode(cx)), SaveNewMode::Ask);
+    ui.look(cx, |w, _| assert_eq!(w.find("save-new-ask").checked(), Some(true)));
+    ui.click(cx, "save-new-jnana");
+    assert_eq!(ui.workspace.read_with(cx, |_, cx| save_new_mode(cx)), SaveNewMode::JnanaFolder);
 }
