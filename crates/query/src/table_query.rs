@@ -232,8 +232,13 @@ impl ResultsControls {
             return;
         }
         let me = cx.entity().downgrade();
+        // Requests come from the grid's own handlers, while its table state
+        // is being updated: handle them after that update ends.
         let handler: crate::grid::RequestHandler = Rc::new(move |request, window, cx| {
-            _ = me.update(cx, |this, cx| this.on_grid_request(request, window, cx));
+            let me = me.clone();
+            window.defer(cx, move |window, cx| {
+                _ = me.update(cx, |this, cx| this.on_grid_request(request, window, cx));
+            });
         });
         let local = (self.table.is_none() && self.query.is_refined()).then(|| self.query.clone());
         let server_sort = if from_table { self.query.sorts.first().cloned() } else { None };
