@@ -1,0 +1,1610 @@
+//! The sidebar's Scripts view: the connection's folders as a tree of
+//! subfolders and `.sql` files, under a header ("Scripts", the connection,
+//! Add folder…, Refresh) and a filter.
+//!
+//! Each folder is a section: the connection's Jnana folder first, then the
+//! folders the user added. Folders are read from disk in the background, only
+//! when shown, and watched while shown, so the tree follows changes made
+//! anywhere. Hidden entries, dependency folders and folders too large to list
+//! are skipped. The filter searches every script under each folder (a bounded
+//! depth), not only the open branches.
+//!
+//! Rows look like the Database view's: same heights, tokens and selection,
+//! with a "⋯" menu on hover (also the row's context menu).
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    button::{Button, ButtonVariants as _},
+    dialog::DialogFooter,
+    input::{Input, InputEvent, InputState},
+    list::ListItem,
+    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+    notification::Notification,
+    tooltip::Tooltip,
+    tree::{Tree, TreeEntry, TreeItem, TreeState},
+};
+use gpui_kit::{
+    Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, actions, div,
+    prelude::FluentBuilder as _, rems,
+};
+use jnana_ui::{AppIcon, actions::key_binding};
+use uuid::Uuid;
+
+use crate::scan::{Entry, EntryKind, Listing};
+use crate::watch::FolderWatcher;
+use crate::{ScriptFolder, ScriptHeader, Scripts, ScriptsEvent, paths, scan};
+
+/// Key context of the Scripts tree.
+pub const SCRIPTS_TREE_CONTEXT: &str = "ScriptsTree";
+
+actions!(
+    scripts,
+    [
+        /// Open the selected script in a tab.
+        OpenScript,
+        /// Rename the selected script or folder.
+        RenameScript,
+        /// Move the selected script or folder to the Trash.
+        TrashScript,
+    ]
+);
+
+pub(crate) fn bind_keys(cx: &mut App) {
+    let bindings = [
+        key_binding("enter", Box::new(OpenScript), Some(SCRIPTS_TREE_CONTEXT), cx),
+        // Outranks the workspace's F2 (Rename tab) while the tree has focus.
+        key_binding("f2", Box::new(RenameScript), Some(SCRIPTS_TREE_CONTEXT), cx),
+        key_binding("secondary-backspace", Box::new(TrashScript), Some(SCRIPTS_TREE_CONTEXT), cx),
+    ];
+    cx.bind_keys(bindings);
+}
+
+/// What the Scripts view asks of the workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptsViewEvent {
+    /// Open the file in a tab, or bring forward the tab showing it.
+    OpenFile(PathBuf),
+    /// A script or folder was renamed in the tree; tabs showing files at or
+    /// under `from` should follow to `to`.
+    Renamed { from: PathBuf, to: PathBuf },
+    /// A script or folder went to the Trash; tabs showing files at or under
+    /// it no longer have a file.
+    Trashed(PathBuf),
+}
+
+/// What a row is, by node id.
+#[derive(Clone, Debug)]
+enum Node {
+    /// A folder of the connection (a section header).
+    Root { folder: ScriptFolder, meta: SharedString },
+    Folder { path: PathBuf },
+    Script { path: PathBuf, header: Option<ScriptHeader>, meta: SharedString },
+    Note { error: bool },
+}
+
+/// What a menu acts on.
+#[derive(Clone, Debug)]
+enum Target {
+    Root { path: PathBuf, jnana: bool },
+    Folder(PathBuf),
+    Script { path: PathBuf, table: bool },
+}
+
+impl Target {
+    fn path(&self) -> &Path {
+        match self {
+            Target::Root { path, .. } | Target::Folder(path) | Target::Script { path, .. } => path,
+        }
+    }
+
+    /// The folder New script and New folder create in.
+    fn folder(&self) -> PathBuf {
+        match self {
+            Target::Root { path, .. } | Target::Folder(path) => path.clone(),
+            Target::Script { path, .. } => path.parent().map(Path::to_path_buf).unwrap_or_default(),
+        }
+    }
+}
+
+/// Per connection: which branches are open.
+#[derive(Default)]
+struct ConnState {
+    /// Subfolders the user opened (closed by default).
+    expanded: HashSet<PathBuf>,
+    /// Connection folders the user closed (open by default).
+    collapsed_roots: HashSet<PathBuf>,
+}
+
+/// What a name dialog creates or changes.
+#[derive(Clone)]
+enum NameAction {
+    NewScript(PathBuf),
+    NewFolder(PathBuf),
+    Rename(PathBuf),
+}
+
+const SEP: char = '\u{1f}';
+
+fn root_id(path: &Path) -> SharedString {
+    format!("r{SEP}{}", path.display()).into()
+}
+fn folder_id(path: &Path) -> SharedString {
+    format!("d{SEP}{}", path.display()).into()
+}
+fn script_id(path: &Path) -> SharedString {
+    format!("f{SEP}{}", path.display()).into()
+}
+fn note_id(parent: &SharedString) -> SharedString {
+    format!("n{SEP}{parent}").into()
+}
+
+/// The sidebar's Scripts view; see the module docs.
+pub struct ScriptsView {
+    scripts: Entity<Scripts>,
+    connection: Option<Uuid>,
+    filter: Entity<InputState>,
+    query: String,
+    tree: Entity<TreeState>,
+    states: HashMap<Uuid, ConnState>,
+    /// Folder listings read from disk, kept while a newer one is read.
+    listings: HashMap<PathBuf, Listing>,
+    /// Folders being read now.
+    loading: HashSet<PathBuf>,
+    /// Folders whose listing is out of date: read again when shown.
+    stale: HashSet<PathBuf>,
+    /// Every script under each connection folder, for the filter.
+    searches: HashMap<PathBuf, Vec<Entry>>,
+    searching: HashSet<PathBuf>,
+    nodes: HashMap<SharedString, Node>,
+    /// The front tab's file (selected in the tree).
+    revealed: Option<PathBuf>,
+    note: Option<SharedString>,
+    open_files: HashSet<PathBuf>,
+    dirty_files: HashSet<PathBuf>,
+    /// The row whose "⋯" menu is open, so its button stays visible.
+    menu_open: Option<SharedString>,
+    /// Shown matches, for the "No scripts match" message.
+    shown: usize,
+    /// A refresh is reading folders.
+    refreshing: bool,
+    watcher: FolderWatcher,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<ScriptsViewEvent> for ScriptsView {}
+
+impl ScriptsView {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let scripts = Scripts::global(cx);
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter scripts"));
+        let tree = cx.new(|cx| TreeState::new(cx));
+        let subscriptions = vec![
+            cx.subscribe(&scripts, Self::on_scripts_event),
+            cx.subscribe(&tree, |this, _, event, cx| this.on_tree_event(event, cx)),
+            cx.subscribe(&filter, |this, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let query = input.read(cx).value().trim().to_lowercase();
+                    if query != this.query {
+                        this.query = query;
+                        this.rebuild(cx);
+                    }
+                }
+            }),
+        ];
+        let watcher = FolderWatcher::new(cx, |this: &mut Self, changed, cx| this.on_disk_change(changed, cx));
+        let connection = jnana_connections::Connections::global(cx).read(cx).active();
+        let mut this = Self {
+            scripts,
+            connection,
+            filter,
+            query: String::new(),
+            tree,
+            states: HashMap::new(),
+            listings: HashMap::new(),
+            loading: HashSet::new(),
+            stale: HashSet::new(),
+            searches: HashMap::new(),
+            searching: HashSet::new(),
+            nodes: HashMap::new(),
+            revealed: None,
+            note: None,
+            open_files: HashSet::new(),
+            dirty_files: HashSet::new(),
+            menu_open: None,
+            shown: 0,
+            refreshing: false,
+            watcher,
+            _subscriptions: subscriptions,
+        };
+        this.rebuild(cx);
+        this
+    }
+
+    // ---------------------------------------------------------------------
+    // Public API
+    // ---------------------------------------------------------------------
+
+    /// The connection whose scripts are shown.
+    pub fn connection(&self) -> Option<Uuid> {
+        self.connection
+    }
+
+    /// Shows the scripts of `conn` (none: "Open a connection to see its
+    /// scripts"). Each connection keeps its open branches.
+    pub fn set_connection(&mut self, conn: Option<Uuid>, cx: &mut Context<Self>) {
+        if self.connection != conn {
+            self.connection = conn;
+            self.menu_open = None;
+            self.rebuild(cx);
+        }
+    }
+
+    /// Selects the front tab's file, opening the branches above it; `None`
+    /// selects nothing.
+    pub fn reveal(&mut self, path: Option<&Path>, cx: &mut Context<Self>) {
+        let path = path.map(paths::normalize);
+        if self.revealed == path {
+            return;
+        }
+        self.revealed = path;
+        if let (Some(path), Some(conn)) = (self.revealed.clone(), self.connection) {
+            let folders = self.scripts.read(cx).folders(conn);
+            if let Some(root) = folders.iter().find(|f| paths::is_inside(&path, f.path())) {
+                let state = self.states.entry(conn).or_default();
+                state.collapsed_roots.remove(root.path());
+                let mut dir = path.parent();
+                while let Some(d) = dir {
+                    if !d.starts_with(root.path()) || d == root.path() {
+                        break;
+                    }
+                    state.expanded.insert(d.to_path_buf());
+                    dir = d.parent();
+                }
+            }
+        }
+        self.rebuild(cx);
+        self.scroll_to_revealed(cx);
+    }
+
+    /// The muted line for a table tab that has no script yet ("orders has no
+    /// script yet…"); `None` hides it.
+    pub fn set_no_file_note(&mut self, table: Option<SharedString>, cx: &mut Context<Self>) {
+        let note = table.map(|t| SharedString::from(format!("{t} has no script yet. It’s created when you edit the query.")));
+        if self.note != note {
+            self.note = note;
+            cx.notify();
+        }
+    }
+
+    /// Marks the files open in a tab (a dot) and those with an unsaved edit.
+    pub fn set_open_files(
+        &mut self,
+        open: impl IntoIterator<Item = PathBuf>,
+        dirty: impl IntoIterator<Item = PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let open: HashSet<PathBuf> = open.into_iter().map(|p| paths::normalize(&p)).collect();
+        let dirty: HashSet<PathBuf> = dirty.into_iter().map(|p| paths::normalize(&p)).collect();
+        if open != self.open_files || dirty != self.dirty_files {
+            self.open_files = open;
+            self.dirty_files = dirty;
+            cx.notify();
+        }
+    }
+
+    /// Reads the connection's folders from disk again (the header's Refresh,
+    /// ⌘R, F5).
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.stale.extend(self.listings.keys().cloned());
+        self.searches.clear();
+        self.refreshing = true;
+        self.rebuild(cx);
+        if self.loading.is_empty() && self.searching.is_empty() {
+            self.refreshing = false;
+        }
+        cx.notify();
+    }
+
+    /// Whether a refresh is still reading folders (the header's button spins).
+    pub fn is_refreshing(&self) -> bool {
+        self.refreshing
+    }
+
+    /// Asks for folders to add to the connection (the header's "+").
+    pub fn add_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(conn) = self.connection else { return };
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some("Add folder".into()),
+        });
+        let scripts = self.scripts.clone();
+        cx.spawn_in(window, async move |_, cx| {
+            match prompt.await {
+                Ok(Ok(Some(dirs))) => {
+                    _ = scripts.update(cx, |scripts, cx| {
+                        for dir in dirs {
+                            scripts.add_folder(conn, dir, cx);
+                        }
+                    });
+                }
+                Ok(Err(e)) => {
+                    _ = cx.update(|window, cx| {
+                        window.push_notification(Notification::error(format!("Couldn’t open the folder picker: {e:#}")), cx)
+                    });
+                }
+                _ => {}
+            }
+        })
+        .detach();
+    }
+
+    /// Focuses the filter.
+    pub fn focus_filter(&self, window: &mut Window, cx: &mut App) {
+        self.filter.read(cx).focus_handle(cx).focus(window, cx);
+    }
+
+    // ---------------------------------------------------------------------
+    // Events
+    // ---------------------------------------------------------------------
+
+    fn on_scripts_event(&mut self, _: Entity<Scripts>, event: &ScriptsEvent, cx: &mut Context<Self>) {
+        match event {
+            ScriptsEvent::FoldersChanged(conn) => {
+                if conn.is_none() || *conn == self.connection {
+                    self.rebuild(cx);
+                }
+            }
+            ScriptsEvent::Refresh(conn) => {
+                if Some(*conn) == self.connection {
+                    self.refresh(cx);
+                }
+            }
+            ScriptsEvent::FileWritten(path) => {
+                // A new file (and maybe its folders) appears at once.
+                let mut dir = path.parent();
+                while let Some(d) = dir {
+                    if self.listings.contains_key(d) {
+                        self.stale.insert(d.to_path_buf());
+                    }
+                    dir = d.parent();
+                }
+                self.searches.clear();
+                self.rebuild(cx);
+            }
+            ScriptsEvent::SaveNewModeChanged => {}
+        }
+    }
+
+    fn on_disk_change(&mut self, changed: HashSet<PathBuf>, cx: &mut Context<Self>) {
+        let mut any = false;
+        for path in changed {
+            if self.listings.contains_key(&path) {
+                self.stale.insert(path);
+                any = true;
+            }
+        }
+        if any {
+            self.searches.clear();
+            self.rebuild(cx);
+        }
+    }
+
+    fn on_tree_event(&mut self, event: &gpui_kit::component::tree::TreeEvent, cx: &mut Context<Self>) {
+        use gpui_kit::component::tree::TreeEvent;
+        let Some(conn) = self.connection else { return };
+        let (id, expanded) = match event {
+            TreeEvent::Expanded(id) => (id, true),
+            TreeEvent::Collapsed(id) => (id, false),
+        };
+        let state = self.states.entry(conn).or_default();
+        match self.nodes.get(id) {
+            Some(Node::Root { folder, .. }) => {
+                if expanded {
+                    state.collapsed_roots.remove(folder.path());
+                } else {
+                    state.collapsed_roots.insert(folder.path().to_path_buf());
+                }
+            }
+            Some(Node::Folder { path }) => {
+                if expanded {
+                    state.expanded.insert(path.clone());
+                } else {
+                    state.expanded.remove(path);
+                }
+            }
+            _ => return,
+        }
+        if expanded {
+            self.rebuild(cx);
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Model → tree
+    // ---------------------------------------------------------------------
+
+    fn rebuild(&mut self, cx: &mut Context<Self>) {
+        let selected = self.tree.read(cx).selected_item().map(|i| i.id.clone());
+        let mut nodes = HashMap::new();
+        let mut items = Vec::new();
+        let mut needed = Vec::new();
+        let mut search = Vec::new();
+        let mut watched = HashSet::new();
+        let mut shown = 0;
+        if let Some(conn) = self.connection {
+            let scripts = self.scripts.read(cx);
+            let folders = scripts.folders(conn);
+            let conn_name = scripts.connection_name(conn);
+            let root_meta: SharedString = paths::display_path(&scripts.root()).into();
+            let state = self.states.entry(conn).or_default();
+            let filtering = !self.query.is_empty();
+            for folder in folders {
+                let path = folder.path().to_path_buf();
+                let rid = root_id(&path);
+                let (label, meta): (SharedString, SharedString) = if folder.is_jnana() {
+                    (conn_name.clone().into(), root_meta.clone())
+                } else {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+                    let parent = path.parent().map(paths::display_path).unwrap_or_default();
+                    (name.into(), parent.into())
+                };
+                watched.insert(path.clone());
+                let expanded = filtering || !state.collapsed_roots.contains(&path);
+                let children = if !expanded {
+                    vec![placeholder(&rid)]
+                } else if filtering {
+                    match self.searches.get(&path) {
+                        Some(found) => {
+                            let hits: Vec<&Entry> =
+                                found.iter().filter(|e| e.name.to_lowercase().contains(&self.query)).collect();
+                            if hits.is_empty() {
+                                // Folders without a match drop out while filtering.
+                                continue;
+                            }
+                            shown += hits.len();
+                            hits.into_iter()
+                                .map(|e| {
+                                    let rel = e
+                                        .path
+                                        .parent()
+                                        .and_then(|p| p.strip_prefix(&path).ok())
+                                        .map(|p| p.display().to_string())
+                                        .unwrap_or_default();
+                                    script_item(e, rel.into(), &mut nodes)
+                                })
+                                .collect()
+                        }
+                        None => {
+                            search.push(path.clone());
+                            shown += 1;
+                            vec![note_item(&rid, "Searching…", false, &mut nodes)]
+                        }
+                    }
+                } else {
+                    shown += 1;
+                    let mut ctx = Build {
+                        listings: &self.listings,
+                        stale: &self.stale,
+                        expanded: &state.expanded,
+                        needed: &mut needed,
+                        watched: &mut watched,
+                        nodes: &mut nodes,
+                    };
+                    ctx.children(&path, &rid, Some(folder.is_jnana()))
+                };
+                nodes.insert(rid.clone(), Node::Root { folder, meta });
+                items.push(TreeItem::new(rid, label).expanded(expanded).children(children));
+            }
+        }
+        self.nodes = nodes;
+        self.shown = shown;
+        self.watcher.set_folders(&watched);
+        let revealed = self.revealed.as_ref().map(|p| script_id(p));
+        self.tree.update(cx, |tree, cx| {
+            tree.set_items(items, cx);
+            // The front tab's file wins; else keep the user's selection.
+            let id = revealed.filter(|id| tree.index_of(id).is_some()).or(selected);
+            let ix = id.and_then(|id| tree.index_of(&id));
+            tree.set_selected_index(ix, cx);
+        });
+        self.load(needed, cx);
+        self.search(search, cx);
+        cx.notify();
+    }
+
+    fn scroll_to_revealed(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = &self.revealed else { return };
+        let id = script_id(path);
+        self.tree.update(cx, |tree, cx| {
+            if let Some(ix) = tree.index_of(&id) {
+                tree.scroll_to_item(ix, gpui_kit::ScrollStrategy::Center);
+                cx.notify();
+            }
+        });
+    }
+
+    /// Reads `dirs` in the background, then shows them.
+    fn load(&mut self, dirs: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let dirs: Vec<PathBuf> = dirs.into_iter().filter(|d| self.loading.insert(d.clone())).collect();
+        if dirs.is_empty() {
+            return;
+        }
+        for d in &dirs {
+            self.stale.remove(d);
+        }
+        let read = cx.background_spawn(async move {
+            dirs.into_iter().map(|d| {
+                let listing = scan::list_folder(&d);
+                (d, listing)
+            }).collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let results = read.await;
+            _ = this.update(cx, |this, cx| {
+                let reveal = this.revealed.as_ref().is_some_and(|p| results.iter().any(|(d, _)| p.parent() == Some(d.as_path())));
+                for (dir, listing) in results {
+                    this.loading.remove(&dir);
+                    this.listings.insert(dir, listing);
+                }
+                this.settle_refresh();
+                this.rebuild(cx);
+                if reveal {
+                    this.scroll_to_revealed(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Collects every script under `roots` in the background, for the filter.
+    fn search(&mut self, roots: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let roots: Vec<PathBuf> = roots.into_iter().filter(|r| self.searching.insert(r.clone())).collect();
+        if roots.is_empty() {
+            return;
+        }
+        let found = cx.background_spawn(async move {
+            roots.into_iter().map(|r| {
+                let found = scan::search_scripts(&r);
+                (r, found)
+            }).collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let results = found.await;
+            _ = this.update(cx, |this, cx| {
+                for (root, found) in results {
+                    this.searching.remove(&root);
+                    this.searches.insert(root, found);
+                }
+                this.settle_refresh();
+                this.rebuild(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn settle_refresh(&mut self) {
+        if self.loading.is_empty() && self.searching.is_empty() {
+            self.refreshing = false;
+        }
+    }
+
+    /// Marks `dir` and every listed folder under it as out of date.
+    fn refresh_folder(&mut self, dir: &Path, cx: &mut Context<Self>) {
+        let under: Vec<PathBuf> = self.listings.keys().filter(|d| d.starts_with(dir)).cloned().collect();
+        self.stale.extend(under);
+        self.stale.insert(dir.to_path_buf());
+        self.searches.clear();
+        self.rebuild(cx);
+    }
+
+    // ---------------------------------------------------------------------
+    // Commands
+    // ---------------------------------------------------------------------
+
+    fn selected_node(&self, cx: &App) -> Option<Node> {
+        let id = self.tree.read(cx).selected_item()?.id.clone();
+        self.nodes.get(&id).cloned()
+    }
+
+    fn target_of(node: &Node) -> Option<Target> {
+        match node {
+            Node::Root { folder, .. } => Some(Target::Root { path: folder.path().to_path_buf(), jnana: folder.is_jnana() }),
+            Node::Folder { path } => Some(Target::Folder(path.clone())),
+            Node::Script { path, header, .. } => Some(Target::Script { path: path.clone(), table: header.is_some() }),
+            Node::Note { .. } => None,
+        }
+    }
+
+    fn open(&mut self, path: &Path, cx: &mut Context<Self>) {
+        cx.emit(ScriptsViewEvent::OpenFile(path.to_path_buf()));
+    }
+
+    fn on_open_script(&mut self, _: &OpenScript, _: &mut Window, cx: &mut Context<Self>) {
+        match self.selected_node(cx) {
+            Some(Node::Script { path, .. }) => self.open(&path, cx),
+            Some(Node::Root { folder, .. }) => self.toggle(&root_id(folder.path()), cx),
+            Some(Node::Folder { path }) => self.toggle(&folder_id(&path), cx),
+            _ => {}
+        }
+    }
+
+    fn on_rename(&mut self, _: &RenameScript, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target) = self.selected_node(cx).as_ref().and_then(Self::target_of)
+            && can_rename(&target)
+        {
+            self.ask_name(NameAction::Rename(target.path().to_path_buf()), window, cx);
+        }
+    }
+
+    fn on_trash(&mut self, _: &TrashScript, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(target @ (Target::Folder(_) | Target::Script { .. })) = self.selected_node(cx).as_ref().and_then(Self::target_of) {
+            self.trash(target.path(), window, cx);
+        }
+    }
+
+    fn toggle(&mut self, id: &SharedString, cx: &mut Context<Self>) {
+        let Some(conn) = self.connection else { return };
+        let state = self.states.entry(conn).or_default();
+        match self.nodes.get(id) {
+            Some(Node::Root { folder, .. }) => {
+                let p = folder.path().to_path_buf();
+                if !state.collapsed_roots.remove(&p) {
+                    state.collapsed_roots.insert(p);
+                }
+            }
+            Some(Node::Folder { path }) => {
+                if !state.expanded.remove(path) {
+                    state.expanded.insert(path.clone());
+                }
+            }
+            _ => return,
+        }
+        self.rebuild(cx);
+    }
+
+    fn duplicate(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let copy = paths::duplicate_path(path, |p| p.exists());
+        match std::fs::copy(path, &copy) {
+            Ok(_) => {
+                if let Some(dir) = copy.parent() {
+                    self.refresh_folder(dir, cx);
+                }
+            }
+            Err(e) => fail(window, cx, format!("Couldn’t duplicate {}: {e}", file_name(path))),
+        }
+    }
+
+    fn trash(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let target = path.to_path_buf();
+        let job = cx.background_spawn({
+            let target = target.clone();
+            async move { trash::delete(&target) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(()) => {
+                    cx.emit(ScriptsViewEvent::Trashed(target.clone()));
+                    if let Some(dir) = target.parent() {
+                        this.refresh_folder(dir, cx);
+                    }
+                }
+                Err(e) => fail(window, cx, format!("Couldn’t move {} to the Trash: {e}", file_name(&target))),
+            });
+        })
+        .detach();
+    }
+
+    fn remove_root(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(conn) = self.connection else { return };
+        let path = path.to_path_buf();
+        self.scripts.update(cx, |scripts, cx| scripts.remove_folder(conn, &path, cx));
+    }
+
+    /// The dialog that names a new script or folder, or renames one.
+    fn ask_name(&mut self, action: NameAction, window: &mut Window, cx: &mut Context<Self>) {
+        let (title, initial, ok): (SharedString, String, &'static str) = match &action {
+            NameAction::NewScript(dir) => (
+                "New script".into(),
+                file_name(&paths::unique_script_path(dir, "Untitled", |p| p.exists())),
+                "Create",
+            ),
+            NameAction::NewFolder(dir) => {
+                ("New folder".into(), file_name(&paths::new_folder_path(dir, |p| p.exists())), "Create")
+            }
+            NameAction::Rename(path) => (format!("Rename “{}”", file_name(path)).into(), file_name(path), "Rename"),
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(initial));
+        input.update(cx, |input, cx| input.select_all(window, cx));
+        let error: Rc<RefCell<Option<SharedString>>> = Rc::default();
+        let apply = {
+            let this = cx.entity().downgrade();
+            let input = input.clone();
+            let error = error.clone();
+            let action = action.clone();
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                let typed = input.read(cx).value().to_string();
+                let result = this
+                    .update(cx, |this, cx| this.apply_name(&action, &typed, cx))
+                    .unwrap_or(Ok(()));
+                match result {
+                    Ok(()) => window.close_dialog(cx),
+                    Err(message) => {
+                        *error.borrow_mut() = Some(message);
+                        window.refresh();
+                    }
+                }
+            })
+        };
+        let on_enter = apply.clone();
+        let clear = error.clone();
+        let subscription = cx.subscribe_in(&input, window, move |_, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => on_enter(window, cx),
+            // A new name clears the last error.
+            InputEvent::Change => {
+                if clear.borrow_mut().take().is_some() {
+                    window.refresh();
+                }
+            }
+            _ => {}
+        });
+        let first = std::cell::Cell::new(true);
+        let width = rems(25.).to_pixels(window.rem_size());
+        let subscription = Rc::new(subscription);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            // The subscription lives as long as the dialog.
+            let _keep = subscription.clone();
+            if first.replace(false) {
+                input.read(cx).focus_handle(cx).focus(window, cx);
+            }
+            let apply = apply.clone();
+            let message = error.borrow().clone();
+            dialog
+                .w(width)
+                .title(title.clone())
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .child(Input::new(&input))
+                        .when_some(message, |this, message| {
+                            this.child(div().text_xs().text_color(cx.theme().danger).child(message))
+                        }),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .child(Button::new("scripts-name-cancel").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new("scripts-name-ok").primary().label(ok).on_click(move |_, window, cx| apply(window, cx))),
+                )
+        });
+    }
+
+    /// Creates or renames per `action`; `Err` is the message for the dialog.
+    fn apply_name(&mut self, action: &NameAction, typed: &str, cx: &mut Context<Self>) -> Result<(), SharedString> {
+        let script = match action {
+            NameAction::NewScript(_) => true,
+            NameAction::Rename(path) => path.is_file(),
+            NameAction::NewFolder(_) => false,
+        };
+        let name = if script { paths::script_file_name(typed) } else { paths::plain_name(typed) }
+            .ok_or_else(|| SharedString::from("Enter a name without slashes."))?;
+        let (dir, from) = match action {
+            NameAction::NewScript(dir) | NameAction::NewFolder(dir) => (dir.clone(), None),
+            NameAction::Rename(path) => (path.parent().map(Path::to_path_buf).unwrap_or_default(), Some(path.clone())),
+        };
+        let to = dir.join(&name);
+        if from.as_deref() == Some(to.as_path()) {
+            return Ok(());
+        }
+        // A rename that only changes case is allowed on case-insensitive disks.
+        let case_only = from.as_ref().is_some_and(|f| f.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase());
+        if to.exists() && !case_only {
+            return Err(format!("“{name}” already exists in this folder.").into());
+        }
+        let result = match action {
+            NameAction::NewScript(_) => {
+                std::fs::create_dir_all(&dir).and_then(|_| std::fs::OpenOptions::new().write(true).create_new(true).open(&to).map(|_| ()))
+            }
+            NameAction::NewFolder(_) => std::fs::create_dir_all(&to),
+            NameAction::Rename(from) => std::fs::rename(from, &to),
+        };
+        if let Err(e) = result {
+            return Err(format!("Couldn’t {}: {e}", if from.is_some() { "rename" } else { "create it" }).into());
+        }
+        if let Some(conn) = self.connection {
+            let state = self.states.entry(conn).or_default();
+            state.collapsed_roots.remove(&dir);
+            if dir_is_subfolder(&dir, &self.scripts, conn, cx) {
+                state.expanded.insert(dir.clone());
+            }
+        }
+        match action {
+            NameAction::NewScript(_) => {
+                crate::watch::note_contents(&to, b"");
+                cx.emit(ScriptsViewEvent::OpenFile(to.clone()));
+            }
+            NameAction::NewFolder(_) => {
+                if let Some(conn) = self.connection {
+                    self.states.entry(conn).or_default().expanded.insert(to.clone());
+                }
+            }
+            NameAction::Rename(from) => {
+                if let Some(conn) = self.connection {
+                    let state = self.states.entry(conn).or_default();
+                    if state.expanded.remove(from) {
+                        state.expanded.insert(to.clone());
+                    }
+                }
+                if self.revealed.as_deref() == Some(from.as_path()) {
+                    self.revealed = Some(to.clone());
+                }
+                cx.emit(ScriptsViewEvent::Renamed { from: from.clone(), to: to.clone() });
+            }
+        }
+        self.refresh_folder(&dir, cx);
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------------
+    // Rendering
+    // ---------------------------------------------------------------------
+
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let name = self.connection.map(|c| self.scripts.read(cx).connection_name(c));
+        let has_conn = self.connection.is_some();
+        h_flex()
+            .flex_none()
+            .h(jnana_ui::BAR_HEIGHT)
+            .justify_between()
+            .gap_2()
+            .pl(rems(0.75))
+            .pr(rems(0.25))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .items_baseline()
+                    .gap(rems(0.375))
+                    .min_w_0()
+                    .child(div().flex_none().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).child("Scripts"))
+                    .when_some(name, |this, name| {
+                        this.child(div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(name))
+                    }),
+            )
+            .when(has_conn, |this| {
+                this.child(
+                    h_flex()
+                        .flex_none()
+                        .gap(rems(0.125))
+                        .child(
+                            Button::new("scripts-add-folder")
+                                .ghost()
+                                .small()
+                                .icon(AppIcon::Add)
+                                .tooltip("Add folder…")
+                                .on_click(cx.listener(|this, _, window, cx| this.add_folder(window, cx))),
+                        )
+                        .child(
+                            Button::new("scripts-refresh")
+                                .ghost()
+                                .small()
+                                .icon(AppIcon::Refresh)
+                                .loading(self.refreshing)
+                                .tooltip_with_action("Refresh", &jnana_ui::actions::RefreshSidebar, None)
+                                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                        ),
+                )
+            })
+    }
+
+    fn render_filter(&self, cx: &App) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .flex_none()
+            .h(jnana_ui::BAR_HEIGHT)
+            .px(rems(0.5))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(&self.filter)
+                        .id("scripts-filter")
+                        .small()
+                        .cleanable(true)
+                        .prefix(Icon::new(AppIcon::Filter).small().text_color(theme.muted_foreground)),
+                ),
+            )
+    }
+
+    fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let message = |text: SharedString| div().px_2().py_2().text_sm().text_color(muted).child(text);
+        if self.connection.is_none() {
+            return message("Open a connection to see its scripts".into()).into_any_element();
+        }
+        if !self.query.is_empty() && self.shown == 0 {
+            let typed = self.filter.read(cx).value().trim().to_string();
+            return message(format!("No scripts match “{typed}”").into()).into_any_element();
+        }
+        let weak = cx.weak_entity();
+        let menu_weak = weak.clone();
+        let tree = self.tree.clone();
+        v_flex()
+            .size_full()
+            .when_some(self.note.clone(), |this, note| {
+                // The front table tab has no script yet.
+                this.child(div().flex_none().px_2().pt_1().pb_2().text_xs().text_color(muted).child(note))
+            })
+            .child(
+                div()
+                    .key_context(SCRIPTS_TREE_CONTEXT)
+                    .flex_1()
+                    .min_h_0()
+                    .on_action(cx.listener(Self::on_open_script))
+                    .on_action(cx.listener(Self::on_rename))
+                    .on_action(cx.listener(Self::on_trash))
+                    .child(
+                        Tree::new(&self.tree, move |ix, entry, selected, _, cx| render_row(&weak, &tree, ix, entry, selected, cx))
+                            .context_menu(move |_, entry, menu, _, cx| {
+                                let Some(view) = menu_weak.upgrade() else { return menu };
+                                let node = view.read(cx).nodes.get(&entry.item().id).cloned();
+                                match node.as_ref().and_then(ScriptsView::target_of) {
+                                    Some(target) => target_menu(&menu_weak, target, menu),
+                                    None => menu,
+                                }
+                            })
+                            .size_full(),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for ScriptsView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let header = self.render_header(cx).into_any_element();
+        let filter = self.connection.is_some().then(|| self.render_filter(cx).into_any_element());
+        let body = self.render_body(cx);
+        let theme = cx.theme();
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .bg(theme.sidebar)
+            .text_color(theme.sidebar_foreground)
+            .child(header)
+            .children(filter)
+            .child(div().flex_1().min_h_0().pt(rems(0.375)).px(rems(0.375)).child(body))
+    }
+}
+
+// -------------------------------------------------------------------------
+// Tree items
+// -------------------------------------------------------------------------
+
+/// Builds the children of shown folders, noting folders to read.
+struct Build<'a> {
+    listings: &'a HashMap<PathBuf, Listing>,
+    stale: &'a HashSet<PathBuf>,
+    expanded: &'a HashSet<PathBuf>,
+    needed: &'a mut Vec<PathBuf>,
+    watched: &'a mut HashSet<PathBuf>,
+    nodes: &'a mut HashMap<SharedString, Node>,
+}
+
+impl Build<'_> {
+    /// `jnana`: `Some` for a connection folder (whether it is the Jnana
+    /// folder), `None` for a subfolder.
+    fn children(&mut self, dir: &Path, parent: &SharedString, jnana: Option<bool>) -> Vec<TreeItem> {
+        if self.stale.contains(dir) || !self.listings.contains_key(dir) {
+            self.needed.push(dir.to_path_buf());
+        }
+        self.watched.insert(dir.to_path_buf());
+        let listings: &HashMap<PathBuf, Listing> = self.listings;
+        let Some(listing) = listings.get(dir) else {
+            return vec![note_item(parent, "Loading…", false, self.nodes)];
+        };
+        match listing {
+            Listing::TooLarge => vec![note_item(parent, "Too many files to list", false, self.nodes)],
+            Listing::Failed(_) => vec![note_item(parent, "Couldn’t read this folder", true, self.nodes)],
+            Listing::Entries(entries) if !entries.is_empty() => entries
+                .iter()
+                .map(|e| {
+                    if e.is_folder() {
+                        let id = folder_id(&e.path);
+                        let expanded = self.expanded.contains(&e.path);
+                        let children = if expanded { self.children(&e.path, &id, None) } else { vec![placeholder(&id)] };
+                        self.nodes.insert(id.clone(), Node::Folder { path: e.path.clone() });
+                        TreeItem::new(id, e.name.clone()).expanded(expanded).children(children)
+                    } else {
+                        script_item(e, SharedString::default(), self.nodes)
+                    }
+                })
+                .collect(),
+            Listing::Missing | Listing::Entries(_) => {
+                let missing = *listing == Listing::Missing;
+                let text = match jnana {
+                    Some(true) => "Scripts you save appear here",
+                    Some(false) if missing => "Folder not found",
+                    Some(false) => "No .sql files",
+                    None => "No scripts",
+                };
+                vec![note_item(parent, text, jnana == Some(false) && missing, self.nodes)]
+            }
+        }
+    }
+}
+
+fn script_item(e: &Entry, meta: SharedString, nodes: &mut HashMap<SharedString, Node>) -> TreeItem {
+    let id = script_id(&e.path);
+    let header = match &e.kind {
+        EntryKind::TableScript(h) => Some(h.clone()),
+        _ => None,
+    };
+    nodes.insert(id.clone(), Node::Script { path: e.path.clone(), header, meta });
+    TreeItem::new(id, e.name.clone())
+}
+
+fn note_item(parent: &SharedString, text: &'static str, error: bool, nodes: &mut HashMap<SharedString, Node>) -> TreeItem {
+    let id = note_id(parent);
+    nodes.insert(id.clone(), Node::Note { error });
+    TreeItem::new(id, text).disabled(true)
+}
+
+/// A closed branch needs one child to be expandable; its real children are
+/// read when it opens.
+fn placeholder(parent: &SharedString) -> TreeItem {
+    TreeItem::new(note_id(parent), "").disabled(true)
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn can_rename(target: &Target) -> bool {
+    // A table tab's script is named after its table.
+    matches!(target, Target::Folder(_) | Target::Script { table: false, .. })
+}
+
+fn dir_is_subfolder(dir: &Path, scripts: &Entity<Scripts>, conn: Uuid, cx: &App) -> bool {
+    !scripts.read(cx).folders(conn).iter().any(|f| f.path() == dir)
+}
+
+fn fail(window: &mut Window, cx: &mut App, message: String) {
+    window.push_notification(Notification::error(message), cx);
+}
+
+fn reveal_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Reveal in Finder"
+    } else if cfg!(target_os = "windows") {
+        "Show in Explorer"
+    } else {
+        "Open containing folder"
+    }
+}
+
+// -------------------------------------------------------------------------
+// Rows
+// -------------------------------------------------------------------------
+
+/// The header row of a connection folder: its name with a fold chevron and
+/// where it is; on hover, Refresh folder and "⋯" take the place of the
+/// location.
+fn render_root(view: &WeakEntity<ScriptsView>, entry: &TreeEntry, node: &Node, selected: bool, menu_open: bool, cx: &mut App) -> ListItem {
+    let item = entry.item();
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let (meta, target) = match node {
+        Node::Root { folder, meta } => {
+            (meta.clone(), Target::Root { path: folder.path().to_path_buf(), jnana: folder.is_jnana() })
+        }
+        _ => (SharedString::default(), Target::Folder(PathBuf::new())),
+    };
+    let group = SharedString::from(format!("scripts-row-{}", item.id));
+    let refresh = {
+        let view = view.clone();
+        let path = target.path().to_path_buf();
+        Button::new(ElementId::Name(format!("scripts-refresh-{}", item.id).into()))
+            .ghost()
+            .xsmall()
+            .icon(AppIcon::Refresh)
+            .tooltip("Refresh folder")
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                _ = view.update(cx, |this, cx| this.refresh_folder(&path, cx));
+            })
+    };
+    let actions = h_flex()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right_0()
+        .gap(rems(0.125))
+        .when(!menu_open, |this| this.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
+        .child(refresh)
+        .child(more_button(view, &item.id, target, menu_open));
+    ListItem::new(ElementId::Name(format!("scripts-row-{}", item.id).into()))
+        .selected(selected)
+        .group(group.clone())
+        .h(rems(1.625))
+        .py_0()
+        .pl(rems(0.5))
+        .pr(rems(0.375))
+        .rounded(theme.radius)
+        .text_xs()
+        .font_weight(gpui_kit::FontWeight::MEDIUM)
+        .text_color(muted)
+        .child(
+            h_flex()
+                .w_full()
+                .h_full()
+                .min_w_0()
+                .gap_1()
+                .child(div().min_w_0().truncate().child(item.label.clone()))
+                .child(
+                    Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight })
+                        .xsmall()
+                        .text_color(muted),
+                )
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .h_full()
+                        .min_w(rems(2.75))
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_weight(gpui_kit::FontWeight::NORMAL)
+                                .when(menu_open, |this| this.opacity(0.))
+                                .group_hover(group, |s| s.opacity(0.))
+                                .child(meta),
+                        )
+                        .child(actions),
+                ),
+        )
+}
+
+/// One row: a connection folder, a subfolder, a script, or a note.
+fn render_row(
+    view: &WeakEntity<ScriptsView>,
+    tree: &Entity<TreeState>,
+    ix: usize,
+    entry: &TreeEntry,
+    selected: bool,
+    cx: &mut App,
+) -> ListItem {
+    let item = entry.item();
+    let (node, open, dirty, menu_open) = view
+        .upgrade()
+        .map(|v| {
+            let v = v.read(cx);
+            let node = v.nodes.get(&item.id).cloned();
+            let path = match &node {
+                Some(Node::Script { path, .. }) => Some(paths::normalize(path)),
+                _ => None,
+            };
+            let open = path.as_ref().is_some_and(|p| v.open_files.contains(p));
+            let dirty = path.as_ref().is_some_and(|p| v.dirty_files.contains(p));
+            (node, open, dirty, v.menu_open.as_ref() == Some(&item.id))
+        })
+        .unwrap_or_default();
+    if let Some(root @ Node::Root { .. }) = &node {
+        return render_root(view, entry, root, selected, menu_open, cx);
+    }
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let depth = entry.depth().saturating_sub(1) as f32;
+    let (icon, error, target): (Option<AppIcon>, bool, Option<Target>) = match &node {
+        Some(Node::Folder { path }) => (Some(AppIcon::Schema), false, Some(Target::Folder(path.clone()))),
+        Some(Node::Script { path, header, .. }) => (
+            Some(if header.is_some() { AppIcon::Table } else { AppIcon::Scripts }),
+            false,
+            Some(Target::Script { path: path.clone(), table: header.is_some() }),
+        ),
+        Some(Node::Note { error }) => (error.then_some(AppIcon::Error), *error, None),
+        _ => (None, false, None),
+    };
+    let is_note = matches!(node, Some(Node::Note { .. }) | None);
+    let script_path = match &node {
+        Some(Node::Script { path, .. }) => Some(path.clone()),
+        _ => None,
+    };
+    let caret = div().flex_none().w(rems(0.75)).flex().items_center().justify_center().when(entry.is_folder(), |this| {
+        this.child(
+            Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight })
+                .xsmall()
+                .text_color(muted),
+        )
+    });
+    let kind_slot = div().flex_none().w(rems(0.875)).flex().items_center().justify_center().when_some(icon, |this, icon| {
+        this.child(Icon::new(icon).small().text_color(if error { theme.danger } else { muted }))
+    });
+    // A table tab's script names its table and shows the header; any other
+    // script, where it is.
+    let tip: Option<(SharedString, Option<SharedString>)> = match &node {
+        Some(Node::Script { header: Some(header), .. }) => {
+            Some((format!("Table tab for {}", header.table).into(), Some(header.line().into())))
+        }
+        Some(Node::Script { path, .. }) => Some((paths::display_path(path).into(), None)),
+        _ => None,
+    };
+    let meta = match &node {
+        Some(Node::Script { meta, .. }) if !meta.is_empty() => Some(meta.clone()),
+        _ => None,
+    };
+    let group = SharedString::from(format!("scripts-row-{}", item.id));
+    let more = target.map(|t| more_button(view, &item.id, t, menu_open));
+    let trailing = more.map(|more| {
+        div()
+            .flex_none()
+            .relative()
+            .min_w(rems(1.25))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_end()
+            .when_some(meta, |this, meta| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(muted)
+                        .when(menu_open, |this| this.opacity(0.))
+                        .group_hover(group.clone(), |s| s.opacity(0.))
+                        .child(meta),
+                )
+            })
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .flex()
+                    .items_center()
+                    .when(!menu_open, |this| this.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
+                    .child(more),
+            )
+    });
+    let tree = tree.clone();
+    let open_view = view.clone();
+    ListItem::new(ElementId::Name(format!("scripts-row-{}", item.id).into()))
+        .selected(selected)
+        .group(group)
+        .h(rems(1.75))
+        .py_0()
+        .pl(rems(0.5 + depth * 0.875))
+        .pr(rems(0.375))
+        .rounded(theme.radius)
+        .text_sm()
+        .child(
+            h_flex()
+                .gap(rems(0.375))
+                .w_full()
+                .h_full()
+                .min_w_0()
+                .child(caret)
+                .child(kind_slot)
+                .child(
+                    div()
+                        .id(ElementId::Name(format!("scripts-label-{}", item.id).into()))
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .when(is_note, |this| this.text_xs().text_color(muted))
+                        .when(error, |this| this.text_color(theme.danger))
+                        .when_some(tip, |this, (text, line)| {
+                            this.tooltip(move |window, cx| script_tooltip(text.clone(), line.clone()).build(window, cx))
+                        })
+                        .child(item.label.clone()),
+                )
+                // Unsaved, then open in a tab, as on the canvas.
+                .when(dirty, |this| {
+                    this.child(
+                        div()
+                            .id(ElementId::Name(format!("scripts-dirty-{}", item.id).into()))
+                            .flex_none()
+                            .size(rems(0.4375))
+                            .rounded_full()
+                            .bg(theme.foreground)
+                            .tooltip(|window, cx| Tooltip::new("Unsaved changes").build(window, cx)),
+                    )
+                })
+                .when(open, |this| {
+                    this.child(
+                        div()
+                            .id(ElementId::Name(format!("scripts-open-{}", item.id).into()))
+                            .flex_none()
+                            .size_1p5()
+                            .rounded_full()
+                            .bg(theme.primary)
+                            .tooltip(|window, cx| Tooltip::new("Open in a tab").build(window, cx)),
+                    )
+                })
+                .children(trailing),
+        )
+        .when_some(script_path, |this, path| {
+            this.on_click(move |_: &ClickEvent, window, cx| {
+                // A script opens on a click; the tree would only select it.
+                cx.stop_propagation();
+                tree.update(cx, |tree, cx| {
+                    tree.set_selected_index(Some(ix), cx);
+                    tree.focus(window, cx);
+                });
+                _ = open_view.update(cx, |this, cx| this.open(&path, cx));
+            })
+        })
+}
+
+/// A script's tooltip: where it is; for a table tab's script, its table and
+/// the header line that ties it to the table.
+fn script_tooltip(text: SharedString, line: Option<SharedString>) -> Tooltip {
+    let Some(line) = line else { return Tooltip::new(text) };
+    Tooltip::element(move |_, cx| {
+        let theme = cx.theme();
+        v_flex()
+            .gap_1()
+            .text_xs()
+            .child(
+                h_flex()
+                    .gap(rems(0.375))
+                    .child(Icon::new(AppIcon::Table).xsmall().text_color(theme.muted_foreground))
+                    .child(text.clone()),
+            )
+            .child(
+                div()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_color(theme.muted_foreground)
+                    .whitespace_nowrap()
+                    .child(line.clone()),
+            )
+    })
+}
+
+/// The "⋯" button of a row and its menu (the same as the context menu).
+fn more_button(view: &WeakEntity<ScriptsView>, id: &SharedString, target: Target, open: bool) -> AnyElement {
+    let menu_view = view.clone();
+    let open_view = view.clone();
+    let open_id = id.clone();
+    Button::new(ElementId::Name(format!("scripts-more-{id}").into()))
+        .ghost()
+        .xsmall()
+        .icon(AppIcon::More)
+        .tooltip("More actions")
+        .selected(open)
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| target_menu(&menu_view, target.clone(), menu))
+        .on_open_change(move |open, _, cx| {
+            let id = open_id.clone();
+            let open = *open;
+            _ = open_view.update(cx, |this, cx| {
+                this.menu_open = open.then_some(id);
+                cx.notify();
+            });
+        })
+        .into_any_element()
+}
+
+/// The commands for a connection folder, a subfolder or a script.
+fn target_menu(view: &WeakEntity<ScriptsView>, target: Target, menu: PopupMenu) -> PopupMenu {
+    let item = |label: &'static str, f: fn(&mut ScriptsView, &Target, &mut Window, &mut Context<ScriptsView>)| {
+        let view = view.clone();
+        let target = target.clone();
+        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            _ = view.update(cx, |this, cx| f(this, &target, window, cx));
+        })
+    };
+    let new_script = item("New script", |this, t, window, cx| this.ask_name(NameAction::NewScript(t.folder()), window, cx));
+    let new_folder = item("New folder", |this, t, window, cx| this.ask_name(NameAction::NewFolder(t.folder()), window, cx));
+    let reveal = {
+        let path = target.path().to_path_buf();
+        PopupMenuItem::new(reveal_label()).on_click(move |_, _, cx| cx.reveal_path(&path))
+    };
+    let trash = {
+        let view = view.clone();
+        let path = target.path().to_path_buf();
+        PopupMenuItem::element(|_, cx| div().text_color(cx.theme().danger).child("Move to Trash"))
+            .action(Box::new(TrashScript))
+            .on_click(move |_, window, cx| {
+                _ = view.update(cx, |this, cx| this.trash(&path, window, cx));
+            })
+    };
+    let rename = item("Rename", |this, t, window, cx| this.ask_name(NameAction::Rename(t.path().to_path_buf()), window, cx))
+        .action(Box::new(RenameScript));
+    match &target {
+        Target::Root { jnana, .. } => {
+            let menu = menu
+                .item(new_script)
+                .item(new_folder)
+                .item(item("Refresh folder", |this, t, _, cx| this.refresh_folder(t.path(), cx)))
+                .item(reveal);
+            if *jnana {
+                menu
+            } else {
+                // Unlists the folder; its files stay on disk.
+                menu.separator()
+                    .item(item("Remove from Jnana", |this, t, _, cx| this.remove_root(t.path(), cx)))
+            }
+        }
+        Target::Folder(_) => menu
+            .item(new_script)
+            .item(new_folder)
+            .item(item("Refresh folder", |this, t, _, cx| this.refresh_folder(t.path(), cx)))
+            .separator()
+            .item(rename)
+            .item(reveal)
+            .separator()
+            .item(trash),
+        Target::Script { table, .. } => menu
+            .item(new_script)
+            .item(new_folder)
+            .separator()
+            .when(!table, |menu| menu.item(rename))
+            .item(item("Duplicate", |this, t, window, cx| this.duplicate(t.path(), window, cx)))
+            .item(reveal)
+            .separator()
+            .item(trash),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Headless UI tests: the real view in a test window over a temporary
+    //! Jnana folder. No database.
+
+    use std::sync::OnceLock;
+
+    use gpui_kit::{TestAppContext, WindowOptions};
+
+    use super::*;
+
+    struct Fixture {
+        conn: Uuid,
+        root: PathBuf,
+    }
+
+    const CONN_NAME: &str = "shop (test)";
+
+    fn fixture() -> &'static Fixture {
+        static FIXTURE: OnceLock<Fixture> = OnceLock::new();
+        FIXTURE.get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!("jnana-scripts-view-{}", Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            // SAFETY: set once, before any App of this process reads them.
+            unsafe {
+                std::env::set_var("JNANA_CONFIG_DIR", &dir);
+                std::env::set_var("JNANA_NO_KEYCHAIN", "1");
+            }
+            let mut profile = jnana_db::ConnectionProfile::new(jnana_db::Engine::Postgres);
+            profile.name = CONN_NAME.into();
+            profile.host = "127.0.0.1".into();
+            profile.port = 1;
+            jnana_db::Store::at(&dir).save_profiles(std::slice::from_ref(&profile)).unwrap();
+            Fixture { conn: profile.id, root: dir.join("root") }
+        })
+    }
+
+    /// A Scripts view on a fresh Jnana folder holding `a.sql` and
+    /// `shop/public/orders.sql` (a table tab's script).
+    fn boot(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<ScriptsView>, PathBuf) {
+        let f = fixture();
+        cx.executor().allow_parking();
+        let root = f.root.join(Uuid::new_v4().to_string());
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            jnana_ui::init(cx);
+            jnana_connections::init(cx);
+            crate::init(cx);
+            Scripts::global(cx).update(cx, |s, cx| s.set_root(Some(root.clone()), cx));
+        });
+        let jnana = root.join(CONN_NAME);
+        std::fs::create_dir_all(jnana.join("shop/public")).unwrap();
+        std::fs::write(jnana.join("a.sql"), "SELECT 1;").unwrap();
+        std::fs::write(
+            jnana.join("shop/public/orders.sql"),
+            "-- jnana: table-tab connection=\"shop (test)\" database=shop table=public.orders\nSELECT 1;",
+        )
+        .unwrap();
+        let (window, view) = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| cx.new(|cx| ScriptsView::new(window, cx)))
+                .unwrap()
+        });
+        view.update(cx, |v, cx| v.set_connection(Some(f.conn), cx));
+        cx.run_until_parked();
+        (window, view, jnana)
+    }
+
+    fn has(view: &Entity<ScriptsView>, cx: &mut TestAppContext, id: SharedString) -> bool {
+        view.read_with(cx, |v, _| v.nodes.contains_key(&id))
+    }
+
+    #[gpui_kit::test]
+    fn lists_the_jnana_folder_and_opens_branches_to_reveal(cx: &mut TestAppContext) {
+        let (_, view, jnana) = boot(cx);
+        let orders = jnana.join("shop/public/orders.sql");
+        assert!(has(&view, cx, root_id(&jnana)));
+        assert!(has(&view, cx, script_id(&jnana.join("a.sql"))));
+        assert!(has(&view, cx, folder_id(&jnana.join("shop"))));
+        assert!(!has(&view, cx, script_id(&orders)), "subfolders start closed");
+
+        view.update(cx, |v, cx| v.reveal(Some(&orders), cx));
+        cx.run_until_parked();
+        let selected = view.read_with(cx, |v, cx| v.tree.read(cx).selected_item().map(|i| i.id.clone()));
+        assert_eq!(selected, Some(script_id(&orders)));
+        let header = view.read_with(cx, |v, _| match v.nodes.get(&script_id(&orders)) {
+            Some(Node::Script { header, .. }) => header.clone(),
+            _ => None,
+        });
+        assert_eq!(header.map(|h| h.table), Some("public.orders".to_string()));
+    }
+
+    #[gpui_kit::test]
+    fn the_filter_finds_scripts_in_closed_folders(cx: &mut TestAppContext) {
+        let (_, view, jnana) = boot(cx);
+        view.update(cx, |v, cx| {
+            v.query = "ord".into();
+            v.rebuild(cx);
+        });
+        cx.run_until_parked();
+        assert!(has(&view, cx, script_id(&jnana.join("shop/public/orders.sql"))));
+        assert!(!has(&view, cx, script_id(&jnana.join("a.sql"))));
+        view.update(cx, |v, cx| {
+            v.query = "nothing-like-this".into();
+            v.rebuild(cx);
+        });
+        assert_eq!(view.read_with(cx, |v, _| v.shown), 0);
+    }
+
+    #[gpui_kit::test]
+    fn new_script_creates_opens_and_rejects_a_taken_name(cx: &mut TestAppContext) {
+        let (_, view, jnana) = boot(cx);
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let sink = opened.clone();
+        cx.update(|cx| {
+            cx.subscribe(&view, move |_, event: &ScriptsViewEvent, _| sink.borrow_mut().push(event.clone())).detach();
+        });
+        let result = view.update(cx, |v, cx| v.apply_name(&NameAction::NewScript(jnana.clone()), "daily", cx));
+        assert!(result.is_ok());
+        assert!(jnana.join("daily.sql").is_file());
+        let taken = view.update(cx, |v, cx| v.apply_name(&NameAction::NewScript(jnana.clone()), "a", cx));
+        assert!(taken.is_err(), "a.sql exists");
+        cx.run_until_parked();
+        assert_eq!(opened.borrow().as_slice(), [ScriptsViewEvent::OpenFile(jnana.join("daily.sql"))]);
+        assert!(has(&view, cx, script_id(&jnana.join("daily.sql"))));
+
+        let renamed = view.update(cx, |v, cx| v.apply_name(&NameAction::Rename(jnana.join("daily.sql")), "weekly", cx));
+        assert!(renamed.is_ok());
+        assert!(jnana.join("weekly.sql").is_file() && !jnana.join("daily.sql").exists());
+    }
+
+    #[gpui_kit::test]
+    fn added_folders_are_per_connection_and_removed_without_touching_disk(cx: &mut TestAppContext) {
+        let (_, view, jnana) = boot(cx);
+        let conn = fixture().conn;
+        let repo = jnana.parent().unwrap().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("r.sql"), "").unwrap();
+        cx.update(|cx| Scripts::global(cx).update(cx, |s, cx| s.add_folder(conn, repo.clone(), cx)));
+        cx.run_until_parked();
+        assert!(has(&view, cx, script_id(&repo.join("r.sql"))));
+        view.update(cx, |v, cx| v.remove_root(&repo, cx));
+        cx.run_until_parked();
+        assert!(!has(&view, cx, root_id(&repo)));
+        assert!(repo.join("r.sql").is_file());
+        let other = cx.update(|cx| Scripts::global(cx).read(cx).folders(Uuid::new_v4()));
+        assert_eq!(other.len(), 1, "another connection lists only its Jnana folder");
+    }
+}

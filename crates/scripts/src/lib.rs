@@ -8,6 +8,7 @@
 //!   ties a table tab's script to its table.
 //! - [`Autosaver`] writes a tab's file as the user types; [`watch`] reports
 //!   changes made to it elsewhere.
+//! - [`ScriptsView`] is the sidebar's Scripts view.
 
 mod autosave;
 mod fsio;
@@ -15,6 +16,7 @@ mod header;
 pub mod paths;
 mod scan;
 mod settings;
+mod view;
 mod watch;
 
 use std::collections::HashMap;
@@ -27,12 +29,13 @@ use uuid::Uuid;
 pub use autosave::{AutosaveEvent, Autosaver, SaveState, read_script, write_script};
 pub use header::{ScriptHeader, parse_header, write_header};
 pub use settings::SaveNewMode;
+pub use view::{SCRIPTS_TREE_CONTEXT, ScriptsView, ScriptsViewEvent};
 pub use watch::{DiskChange, FileWatch, forget_contents, note_contents, watch};
 
 struct GlobalScripts(Entity<Scripts>);
 impl Global for GlobalScripts {}
 
-/// Creates the [`Scripts`] global. Call
+/// Creates the [`Scripts`] global and binds the Scripts view's keys. Call
 /// once at startup, after `jnana_connections::init`.
 pub fn init(cx: &mut App) {
     if cx.has_global::<GlobalScripts>() {
@@ -41,6 +44,7 @@ pub fn init(cx: &mut App) {
     let dir = jnana_db::Store::default_dir().ok();
     let scripts = cx.new(|cx| Scripts::new(dir, cx));
     cx.set_global(GlobalScripts(scripts));
+    view::bind_keys(cx);
 }
 
 /// What changed in [`Scripts`].

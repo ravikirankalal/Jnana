@@ -46,7 +46,7 @@ pub fn is_temp_name(name: &str) -> bool {
 pub fn read_head(path: &Path, limit: usize) -> io::Result<String> {
     let mut file = fs::File::open(path)?;
     let mut buf = Vec::with_capacity(limit);
-    file.by_ref().take(limit as u64).read_to_end(&mut buf)?;
+    std::io::Read::take(&mut file, limit as u64).read_to_end(&mut buf)?;
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
