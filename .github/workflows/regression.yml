@@ -1,0 +1,100 @@
+name: Regression
+
+# Every push to main and every pull request into main: unit and headless UI
+# tests, the live Postgres tests, then the visual regression suite
+# (script/regress.sh) driving the real debug binary under Xvfb against a
+# Postgres service. See docs/testing/README.md.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: regression-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # rust-toolchain.toml pins 1.98.1; rustup installs it on first use.
+  PGHOST: localhost
+  PGPORT: "5432"
+  PGUSER: postgres
+  PGPASSWORD: jnana
+
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    services:
+      postgres:
+        # Pinned to the minor version the goldens were recorded against: the
+        # status bar shows "PostgreSQL 16.15", and a different version string
+        # is a visual difference. Bump together with the goldens.
+        image: postgres:16.15
+        env:
+          POSTGRES_PASSWORD: jnana
+          POSTGRES_DB: shop
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: System packages
+        run: |
+          sudo apt-get update
+          # Build: GPUI's X11/Wayland/xkb/Vulkan/fontconfig bindings, TLS, cc/cmake crates.
+          # Run: Mesa's software Vulkan (lavapipe/llvmpipe: there is no GPU, and the app
+          # renders through wgpu on Vulkan), Xvfb, the tools script/ui-shot.sh drives it
+          # with, ImageMagick to compare, psql to seed, and DejaVu (tests/visual/fonts.conf).
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config clang cmake \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libxcb-render0-dev libxcb-shm0-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+            libfontconfig-dev libfreetype-dev libssl-dev libdbus-1-dev libsqlite3-dev zlib1g-dev \
+            libvulkan1 mesa-vulkan-drivers \
+            xvfb x11-utils xdotool imagemagick postgresql-client fonts-dejavu-core
+
+      - name: Rust toolchain
+        run: rustup toolchain install  # reads rust-toolchain.toml
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # One cache for the whole job (debug test + binary builds).
+          shared-key: regression
+
+      - name: Seed the shop database (live tests)
+        run: psql -v ON_ERROR_STOP=1 -q -d shop -f dev/seed_postgres.sql
+
+      - name: Unit and headless UI tests
+        run: cargo test --workspace --all-targets
+
+      - name: Live Postgres tests
+        # Only Postgres runs as a service here; the MySQL and Oracle live tests
+        # need their servers (see CLAUDE.md), so the Postgres one is selected.
+        env:
+          JNANA_LIVE_TESTS: "1"
+        run: cargo test -p jnana-db --test live -- --exact live_postgres
+
+      - name: Build the app
+        run: cargo build
+
+      - name: Visual regression
+        run: script/regress.sh
+
+      - name: Upload diff images
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-regression-results
+          path: tests/visual/results/
+          if-no-files-found: ignore
+          retention-days: 14

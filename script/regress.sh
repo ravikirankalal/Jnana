@@ -84,7 +84,10 @@ start() {
   rm -rf "$cfg"; cp -r "$VIS/config/$CONFIG" "$cfg"
   sed -i "s/\"theme\": *\"[a-z]*\"/\"theme\": \"$THEME\"/" "$cfg/preferences.json"
   DISPLAY=$DISP xdotool mousemove 0 0 2>/dev/null || true
-  TZ=UTC LANG=C.UTF-8 JNANA_LOG=debug "$SHOT" start "$DISP" "$cfg" "$SCALE"
+  # UTC timestamps, a fixed locale, every statement in the log (wait_log),
+  # and only the fonts in tests/visual/fonts.conf besides the embedded ones.
+  TZ=UTC LANG=C.UTF-8 JNANA_LOG=debug FONTCONFIG_FILE=$VIS/fonts.conf \
+    "$SHOT" start "$DISP" "$cfg" "$SCALE"
   local geo
   geo=$(DISPLAY=$DISP xwininfo -root -children | grep -oE '[0-9]{3,}x[0-9]{3,}\+[0-9]+\+[0-9]+' | head -1)
   [ -n "$geo" ] || { echo "no app window" >&2; return 1; }
@@ -107,7 +110,14 @@ park() { "$SHOT" move "$DISP" "$(sx "${PARK[0]}")" "$(sy "${PARK[1]}")"; }
 hover() { "$SHOT" move "$DISP" "$(sx "$1")" "$(sy "$2")"; }
 press() {  # press <button> <x> <y> [xdotool click options]
   local b=$1 x y; x=$(sx "$2"); y=$(sy "$3"); shift 3
-  xdo mousemove "$x" "$y" click "$@" "$b" mousemove "$(sx "${PARK[0]}")" "$(sy "${PARK[1]}")"
+  local px py; px=$(sx "${PARK[0]}"); py=$(sy "${PARK[1]}")
+  xdo mousemove "$x" "$y" click "$@" "$b" mousemove "$px" "$py"
+  "$SHOT" settle "$DISP"
+  # GPUI updates hover on pointer motion: if the click changed the layout
+  # (a menu closed, a panel moved) after the pointer left, whatever landed
+  # under the click point can keep a stale hover. Nudge the pointer once the
+  # frame has settled so hover is recomputed against the final layout.
+  xdo mousemove $((px + 2)) "$py" mousemove "$px" "$py"
   "$SHOT" settle "$DISP"
 }
 click() { press 1 "$1" "$2"; }
@@ -143,7 +153,7 @@ shot() {
   if [ "$UPDATE" = 1 ]; then
     mkdir -p "$(dirname "$golden")"
     cp "$actual" "$golden"
-    command -v optipng >/dev/null && optipng -quiet -o2 -strip all "$golden"
+    echo "$golden" >>"$WORK/recorded"
     echo "  recorded $id"
     return 0
   fi
@@ -212,6 +222,13 @@ done
 total=$(( $(date +%s) - started ))
 SHOTS=$(find "$VIS/golden" -name '*.png' 2>/dev/null | wc -l)
 if [ "$UPDATE" = 1 ]; then
+  # Optimised PNGs (lossless), four at a time.
+  if command -v optipng >/dev/null && [ -s "$WORK/recorded" ]; then
+    xargs -P 4 -n 1 optipng -quiet -o2 -strip all <"$WORK/recorded"
+  else
+    echo "regress: optipng not installed; goldens left unoptimised" >&2
+  fi
+  total=$(( $(date +%s) - started ))
   echo "regress: goldens recorded in ${total}s ($(du -sh "$VIS/golden" | cut -f1) in $SHOTS files)"
   exit 0
 fi
