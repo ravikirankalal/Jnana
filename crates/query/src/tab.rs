@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::base::SelectableText;
@@ -188,7 +188,6 @@ enum OutputBody {
 }
 
 struct Running {
-    started: Instant,
     connection: Arc<Connection>,
     cancelling: bool,
     _task: Task<()>,
@@ -330,6 +329,8 @@ impl QueryTab {
                 .placeholder(EMPTY_EDITOR_HINT)
                 // SQL reads by its lines; Word wrap in the location row turns it on.
                 .soft_wrap(false)
+                // The statement gutter replaces fold chevrons (none on the boards).
+                .folding(false)
                 // The statement badges' strip, before the line numbers.
                 .gutter_decorations_width(gutter_width)
                 .default_value(sql.clone())
@@ -449,10 +450,7 @@ impl QueryTab {
     /// the table already has a script, the editor opens it.
     pub fn new_table(connection: Uuid, target: TableTarget, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut this = Self::new(Some(connection), String::new(), false, window, cx);
-        let engine = Connections::global(cx).read(cx).profile(connection).map(|p| p.engine).unwrap_or(Engine::Postgres);
-        let sql = crate::logic::table_query_sql(engine, target.schema(), target.name(), TABLE_QUERY_LIMIT);
-        this.results_ui.update(cx, |c, cx| c.set_table(engine, target.schema(), target.name(), cx));
-        this.table = Some(TableTab { target, sql: sql.into() });
+        this.make_table_tab(connection, target, cx);
         this.adopt_table_script(window, cx);
         this.title = this.compute_title(cx);
         cx.defer_in(window, |this, window, cx| this.run_table_query(window, cx));
@@ -1168,7 +1166,15 @@ impl QueryTab {
         // Rows arrive in chunks while the statement runs; the grid grows in place.
         let (tx, mut rx) = tokio::sync::mpsc::channel::<StreamEvent>(16);
         let conn = connection.clone();
-        let work = jnana_ui::on_tokio(cx, async move { conn.run_streaming(&script, row_limit, tx).await });
+        // The table query is Jnana's SQL, not the user's: Activity, not History.
+        let unrecorded = kind == RunKind::Table;
+        let work = jnana_ui::on_tokio(cx, async move {
+            if unrecorded {
+                conn.run_streaming_unrecorded(&script, row_limit, tx).await
+            } else {
+                conn.run_streaming(&script, row_limit, tx).await
+            }
+        });
         let task = cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = rx.recv().await {
                 if this.update_in(cx, |this, window, cx| this.on_stream_event(event, row_limit, window, cx)).is_err() {
@@ -1195,7 +1201,6 @@ impl QueryTab {
         self.run_base = base;
         self.file_marks = kind == RunKind::Script;
         self.running = Some(Running {
-            started: Instant::now(),
             connection,
             cancelling: false,
             _task: task,
@@ -1271,6 +1276,8 @@ impl QueryTab {
                         .row_selectable(true)
                         .row_header(false)
                         .col_movable(false)
+                        // A header click sorts; it does not select the column.
+                        .col_selectable(false)
                         .sortable(true)
                 }));
                 // Follow the newest result set as it arrives.
@@ -1388,6 +1395,21 @@ impl QueryTab {
                 .and_then(|(_, col)| grid.data_col(col))
                 .map(|c| (c, grid.is_pinned(c), grid.column_name(c).unwrap_or_default().to_string()))
         };
+        // Filter by / Exclude the right-clicked value (a fetched cell only),
+        // read before the selection moves (that clears the right-click),
+        // and in edit mode Set to NULL.
+        let (filter_column, filter_value, null_cell) = {
+            let state = table.read(cx);
+            let grid = state.delegate();
+            match state.right_clicked_cell().and_then(|(row, col)| Some((row, col, grid.data_col(col)?))) {
+                Some((row, col, c)) => (
+                    grid.data_row(row).and_then(|_| grid.columns().get(c).cloned()),
+                    grid.value(row, c).map(str::to_string),
+                    grid.is_editing().then_some((row, col)),
+                ),
+                None => (None, None, None),
+            }
+        };
         // The grid selects what was right-clicked, so the copy actions act on
         // it; a click inside the picked rows keeps them for "Copy N rows".
         if let Some((row, col)) = table.read(cx).right_clicked_cell() {
@@ -1402,20 +1424,6 @@ impl QueryTab {
         let rows_label = if rows == 1 { "row".to_string() } else { format!("{} rows", fmt::count(rows as u64)) };
         let remembered = self.copy_format;
         let this = cx.entity().downgrade();
-        // Filter by / Exclude the right-clicked value (a fetched cell only),
-        // and in edit mode Set to NULL.
-        let (filter_column, filter_value, null_cell) = {
-            let state = table.read(cx);
-            let grid = state.delegate();
-            match state.right_clicked_cell().and_then(|(row, col)| Some((row, col, grid.data_col(col)?))) {
-                Some((row, col, c)) => (
-                    grid.data_row(row).and_then(|_| grid.columns().get(c).cloned()),
-                    grid.value(row, c).map(str::to_string),
-                    grid.is_editing().then_some((row, col)),
-                ),
-                None => (None, None, None),
-            }
-        };
         let controls = self.results_ui.downgrade();
         let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
             let copy_rows = this.clone();
@@ -1920,31 +1928,13 @@ impl QueryTab {
             })
     }
 
+    /// "Running statement 3…" while a statement of the file runs (else
+    /// "Running…"), "Cancelling…" once cancel was asked. No row count or
+    /// clock: the rows shown may be an earlier statement's, and the gutter's
+    /// ring already says it is alive.
     fn render_running(&self, running: &Running, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let label = if running.cancelling { "Cancelling…" } else { "Running…" };
-        // Rows fetched so far, counting up while they stream in.
-        let fetched = match self.outputs.get(self.selected_output).map(|o| &o.body) {
-            Some(OutputBody::Rows(t)) => Some(t.read(cx).delegate().row_count()),
-            _ => None,
-        };
-        h_flex()
-            .gap_3()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(label)
-            .children(fetched.map(|n| {
-                h_flex()
-                    .gap_1()
-                    .child(div().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(SharedString::from(fmt::count(n as u64))))
-                    .child(if n == 1 { "row" } else { "rows" })
-            }))
-            .child(
-                div()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_color(theme.foreground)
-                    .child(SharedString::from(fmt::duration(running.started.elapsed()))),
-            )
+        let label = running_label(running.cancelling, self.running_statement().map(|ix| ix + 1));
+        div().px_1().text_size(rems(0.8)).text_color(cx.theme().muted_foreground).child(label)
     }
 
     /// "12 rows  1.90 ms", then for rows the Raw toggle, Copy and Export.
@@ -1965,14 +1955,18 @@ impl QueryTab {
                     row = row.child(text(format!("{} {}", fmt::count(n as u64), if n == 1 { "row" } else { "rows" })));
                 }
                 row = row.child(duration);
-                if grid.truncated() {
+                // The fetch stopped at the row limit: the fetched rows, not the
+                // ones a local filter shows. The paging line says it instead
+                // when it offers more.
+                if grid.truncated() && !self.results_ui.read(cx).shows_paging() {
+                    let fetched = grid.fetched_rows();
                     row = row.child(
                         h_flex()
                             .px_1()
                             .gap_1()
                             .text_color(theme.warning)
                             .child(Icon::new(AppIcon::Stop).xsmall())
-                            .child(SharedString::from(format!("Stopped at the {}-row limit", fmt::count(n as u64)))),
+                            .child(SharedString::from(format!("Stopped at the {}-row limit", fmt::count(fetched as u64)))),
                     );
                 }
                 let selected = selected_rows(table.read(cx), false).len();
@@ -2236,7 +2230,9 @@ impl QueryTab {
                     .child(
                         DataTable::new(table)
                             .small()
-                            .stripe(true)
+                            // The grid stripes its own rows (`render_tr`), so the
+                            // space under the last row stays plain.
+                            .stripe(false)
                             .bordered(false)
                             .header_row_height(header.to_pixels(theme.font_size))
                             // The row numbers need no edge; pinned columns do.
@@ -2507,6 +2503,15 @@ impl QueryTab {
                     )
             }))
             .into_any_element()
+    }
+}
+
+/// The output row's words while a run is on.
+fn running_label(cancelling: bool, statement: Option<usize>) -> String {
+    match (cancelling, statement) {
+        (true, _) => "Cancelling…".into(),
+        (false, Some(n)) => format!("Running statement {n}…"),
+        (false, None) => "Running…".into(),
     }
 }
 
@@ -2842,6 +2847,13 @@ mod tests {
         assert_eq!(file_stem("public.customers"), "public.customers");
         assert_eq!(file_stem("a/b: c?"), "a-b- c-");
         assert_eq!(file_stem("  "), "results");
+    }
+
+    #[test]
+    fn the_running_label_names_the_statement() {
+        assert_eq!(running_label(false, Some(3)), "Running statement 3…");
+        assert_eq!(running_label(false, None), "Running…");
+        assert_eq!(running_label(true, Some(3)), "Cancelling…");
     }
 
     #[test]

@@ -89,7 +89,7 @@ impl QueryTab {
     }
 
     /// The file statement being run, while a run of file statements is on.
-    fn running_statement(&self) -> Option<usize> {
+    pub(super) fn running_statement(&self) -> Option<usize> {
         self.running.as_ref()?;
         let base = self.run_base?;
         match self.run_kind? {

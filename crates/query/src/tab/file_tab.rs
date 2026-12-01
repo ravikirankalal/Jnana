@@ -68,7 +68,8 @@ impl QueryTab {
         }
     }
 
-    /// Ties the tab to `target` and its default table query.
+    /// Ties the tab to `target`: its default table query, and the grid's
+    /// table query bar on it. Every table tab is made here.
     pub(super) fn make_table_tab(&mut self, connection: Uuid, target: TableTarget, cx: &mut Context<Self>) {
         let engine = Connections::global(cx)
             .read(cx)
@@ -76,6 +77,9 @@ impl QueryTab {
             .map(|p| p.engine)
             .unwrap_or(jnana_db::Engine::Postgres);
         let sql = crate::logic::table_query_sql(engine, target.schema(), target.name(), TABLE_QUERY_LIMIT);
+        // The grid's table query bar and Edit toggle follow the same table,
+        // whichever way the tab opened (Database, a script, Scripts view).
+        self.results_ui.update(cx, |controls, cx| controls.set_table(engine, target.schema(), target.name(), cx));
         self.table = Some(TableTab { target, sql: sql.into() });
         self.update_title(cx);
     }
@@ -226,11 +230,14 @@ impl QueryTab {
     }
 
     /// Whether the tab shows the unsaved dot: a save is pending or failed,
-    /// or the file changed on disk under unsaved edits.
+    /// the file changed on disk under unsaved edits, the file was trashed,
+    /// or the tab was never saved in "Ask where to save" mode.
     pub fn is_unsaved(&self, cx: &gpui_kit::App) -> bool {
         match &self.file {
             Some(f) => f.disk_change.is_some() || crate::file::is_unsaved(f.saver.read(cx).state()),
-            None => self.file_detached && !self.sql(cx).trim().is_empty(),
+            // A trashed script, or an edited tab that waits for its first
+            // ⌘S in "Ask where to save" mode.
+            None => (self.file_detached && !self.sql(cx).trim().is_empty()) || self.needs_location(cx),
         }
     }
 

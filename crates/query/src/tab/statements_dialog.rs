@@ -76,7 +76,7 @@ impl QueryTab {
             if first.replace(false) {
                 view.read(cx).search.focus_handle(cx).focus(window, cx);
             }
-            dialog.w(width).title("Statements").child(view.clone())
+            dialog.w(width).centered().title("Statements").child(view.clone())
         });
     }
 

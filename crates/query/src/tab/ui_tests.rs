@@ -194,6 +194,7 @@ fn ask_mode_needs_a_location_then_save_as_adopts_it(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(tab.read_with(cx, |t, _| t.file_path().is_none()), "nothing is written in Ask mode");
     assert!(tab.read_with(cx, |t, cx| t.needs_location(cx)));
+    assert!(tab.read_with(cx, |t, cx| t.is_unsaved(cx)), "the dot shows until the first save");
     assert_eq!(tab.update(cx, |t, cx| t.save_now(cx)), SaveOutcome::NeedsLocation);
     let path = temp_dir("ask").join("mine.sql");
     assert_eq!(tab.update(cx, |t, cx| t.save_as(path.clone(), cx)), SaveOutcome::Saved);
@@ -202,6 +203,7 @@ fn ask_mode_needs_a_location_then_save_as_adopts_it(cx: &mut TestAppContext) {
         assert_eq!(t.file_path(), Some(path.as_path()));
         assert_eq!(t.title().as_ref(), "mine.sql");
         assert!(!t.needs_location(cx));
+        assert!(!t.is_unsaved(cx));
     });
     assert_eq!(tab.update(cx, |t, cx| t.save_now(cx)), SaveOutcome::NothingToSave);
 }
@@ -329,4 +331,29 @@ fn a_trashed_table_script_is_not_written_back_by_autosave(cx: &mut TestAppContex
         assert!(t.file_path().is_none());
         assert!(t.is_unsaved(cx));
     });
+}
+
+#[gpui_kit::test]
+fn a_table_script_opened_as_a_file_gets_the_table_query_bar(cx: &mut TestAppContext) {
+    setup(cx);
+    // No profile here: the connection's name is empty, and so is the
+    // header's, so the header is this connection's. No schema snapshot yet:
+    // the header is trusted.
+    let path = temp_dir("open-table").join("orders.sql");
+    std::fs::write(&path, "-- jnana: table-tab connection=\"\" database=shop table=public.orders\nSELECT 1;").unwrap();
+    let conn = Uuid::new_v4();
+    let file = path.clone();
+    let (tab, cx) = cx.add_window_view(move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    cx.run_until_parked();
+    tab.read_with(cx, |t, cx| {
+        assert!(t.is_table_tab());
+        assert_eq!(t.sql(cx), "SELECT 1;", "the header stays out of the editor");
+        assert_eq!(t.title().as_ref(), "orders");
+        assert!(t.results_ui.read(cx).table_sql().is_some(), "the grid's table query bar knows the table");
+    });
+    assert_eq!(
+        tab.read_with(cx, |t, _| t.run_requests().to_vec()),
+        vec!["SELECT * FROM public.orders LIMIT 100;".to_string()],
+        "the table query runs when the tab opens"
+    );
 }
