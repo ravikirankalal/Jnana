@@ -13,4 +13,8 @@ jnana-ui = { path = "../ui" }
 anyhow.workspace = true
 uuid.workspace = true
 chrono.workspace = true
+futures.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
 
