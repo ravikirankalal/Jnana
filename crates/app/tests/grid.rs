@@ -46,19 +46,20 @@ fn a_table_tab_has_the_table_query_bar_and_a_header_sort_reruns_it(cx: &mut Test
         assert_eq!(w.find("table-name").label(), Some("public.orders"), "the table name stands in for pills");
     });
 
-    // A header click sorts on the server: the table query runs again.
+    // A header click sorts on the server: the table query runs again. With
+    // no database the run fails to connect (Messages comes forward), so each
+    // run's result is replayed, as a server would answer it.
+    let rerun = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        let last = ui.run_requests(cx, &tab).last().cloned();
+        ui.settle_connection(cx);
+        ui.replay(cx, &tab, 1, orders(0));
+        last
+    };
     ui.click(cx, header(2));
-    cx.run_until_parked();
-    let runs = ui.run_requests(cx, &tab);
-    assert_eq!(runs.last().map(String::as_str), Some("SELECT * FROM public.orders ORDER BY total LIMIT 100;"), "{runs:?}");
+    assert_eq!(rerun(cx).as_deref(), Some("SELECT * FROM public.orders ORDER BY total LIMIT 100;"));
     ui.click(cx, header(2));
-    cx.run_until_parked();
-    let runs = ui.run_requests(cx, &tab);
-    assert_eq!(runs.last().map(String::as_str), Some("SELECT * FROM public.orders ORDER BY total DESC LIMIT 100;"));
-    // Without a database the re-run fails to connect and Messages comes
-    // forward; the bar belongs to Results.
-    ui.settle_connection(cx);
-    ui.click_label(cx, "Results");
+    assert_eq!(rerun(cx).as_deref(), Some("SELECT * FROM public.orders ORDER BY total DESC LIMIT 100;"));
     ui.look(cx, |w, _| {
         assert!(shown(w, "sort-chip"), "the sort is a pill");
         assert!(shown(w, "clear-table-query"));
