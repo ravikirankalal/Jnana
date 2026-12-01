@@ -57,7 +57,8 @@ color alone.
 **Type**: Inter for chrome and JetBrains Mono for SQL, result cells,
 identifiers and timings, both embedded in the app (`crates/ui/assets/fonts`,
 SIL Open Font License) and set in the theme, so every platform matches the
-approved mockups. Scale from the
+approved mockups. The theme's base size is 15px (`font.size`), so `text_sm`
+is the mockups' 13px chrome text and `text_xs` their 11px meta text. Scale from the
 kit (`text_xs`…`text_lg`); no ad-hoc sizes.
 
 **Geometry**: theme radius tiers only, medium density for chrome, compact
