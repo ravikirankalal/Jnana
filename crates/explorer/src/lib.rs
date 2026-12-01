@@ -1,6 +1,5 @@
 //! The sidebar: the schema tree of the active connection in sections —
-//! Favorites (when it has favorites), Recent (the connection's last
-//! statements), then the schemas (or object types, per Group and sort) →
+//! Favorites (when it has favorites), then the schemas (or object types, per Group and sort) →
 //! tables and views → columns.
 //! Connections are tabs in the window's title bar; with none open the sidebar
 //! says where to open one.
@@ -113,9 +112,6 @@ struct SchemaView {
     expanded: HashSet<SharedString>,
     /// The session's current schema `groups` were built with (listed first).
     current_schema: Option<String>,
-    /// Whether the Recent section was there at the last rebuild, so it opens
-    /// when it first appears.
-    recent_shown: bool,
     /// Schemas the user collapsed while a filter auto-expands the rest.
     collapsed_while_filtering: HashSet<SharedString>,
     /// Whether the Favorites folder was there at the last rebuild, so it
@@ -131,10 +127,6 @@ enum Node {
     KindGroup { meta: SharedString },
     /// The Favorites folder, first in the tree.
     Favorites { meta: SharedString },
-    /// The Recent section, after Favorites.
-    RecentFolder,
-    /// A statement under Recent: its full SQL, and how long ago it ran.
-    Recent { sql: SharedString, meta: SharedString },
     Object { index: usize, kind: ObjectKind, meta: SharedString },
     /// A favorite the loaded schema lacks: flagged `missing` once loaded,
     /// not judged while loading.
@@ -174,8 +166,6 @@ pub struct Explorer {
     revealed: Option<InspectedObject>,
     reveal_pending: bool,
     window: WindowId,
-    /// Rebuilds once a minute while Recent is shown, so "2m" keeps counting.
-    _clock: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -216,18 +206,6 @@ impl Explorer {
             favorites::observe(cx),
             cx.observe(&tree, |this, _, cx| this.follow_selection(cx)),
         ];
-        let clock = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(std::time::Duration::from_secs(60)).await;
-                let Ok(()) = this.update(cx, |this, cx| {
-                    if this.nodes.values().any(|n| matches!(n, Node::Recent { .. })) {
-                        this.rebuild(cx);
-                    }
-                }) else {
-                    break;
-                };
-            }
-        });
         let mut this = Self {
             connections,
             filter,
@@ -246,7 +224,6 @@ impl Explorer {
             revealed: None,
             reveal_pending: false,
             window: window.window_handle().window_id(),
-            _clock: clock,
             _subscriptions: subscriptions,
         };
         this.ensure_loaded(cx);
@@ -550,11 +527,6 @@ impl Explorer {
         let entries = connections.activity().since(self.activity_seen);
         let (changed, newest) = model::schema_changes(&entries, self.activity_seen);
         self.activity_seen = newest;
-        // A statement the user ran is new history: Recent lists it.
-        let ran = active.is_some() && entries.iter().any(|e| e.origin == jnana_db::Origin::User && e.connection_id == active);
-        if ran && Self::sidebar_prefs(cx).show_recent {
-            self.rebuild(cx);
-        }
         if changed.is_empty() {
             return;
         }
@@ -700,8 +672,6 @@ impl Explorer {
         let mut items = Vec::new();
         let mut shown = 0;
         self.open_new_favorites(cx);
-        let recent = self.recent_statements(cx);
-        self.open_new_recent(!recent.is_empty(), cx);
         let active = self.active(cx);
         let engine = active.and_then(|id| self.connections.read(cx).profile(id)).map(|p| p.engine);
         if let Some(id) = active
@@ -714,9 +684,6 @@ impl Explorer {
             let favorites = favorites::of(id, cx);
             if let Some((folder, hits)) = favorites::folder_item(&favorites, view, objects, &self.query, &mut nodes) {
                 shown += hits;
-                items.push(folder);
-            }
-            if let Some(folder) = recent_item(&recent, view, &self.query, &mut nodes) {
                 items.push(folder);
             }
             for (group, hits) in model::filter_groups(&view.groups, objects, &self.query) {
@@ -751,27 +718,6 @@ impl Explorer {
         cx.notify();
     }
 
-    /// The active connection's last statements for the Recent section (none
-    /// when it is hidden).
-    fn recent_statements(&self, cx: &App) -> Vec<jnana_db::HistoryEntry> {
-        if !Self::sidebar_prefs(cx).show_recent {
-            return Vec::new();
-        }
-        let connections = self.connections.read(cx);
-        let (Some(id), Some(history)) = (connections.active(), connections.history()) else { return Vec::new() };
-        let entries = history.recent(Some(id), 50);
-        model::recent_statements(&entries, model::RECENT_LIMIT).into_iter().cloned().collect()
-    }
-
-    /// Opens the Recent section the first time it has statements.
-    fn open_new_recent(&mut self, has: bool, cx: &App) {
-        let Some(view) = self.active_view_mut(cx).filter(|v| v.snapshot.is_some()) else { return };
-        if has && !view.recent_shown {
-            view.expanded.insert(model::recent_folder_id());
-        }
-        view.recent_shown = has;
-    }
-
     /// A new, empty query tab on the active connection (schema header "+").
     fn new_query(&mut self, cx: &mut Context<Self>) {
         if let Some(connection) = self.active(cx) {
@@ -785,13 +731,6 @@ impl Explorer {
         let Some(engine) = self.connections.read(cx).profile(connection).map(|p| p.engine) else { return };
         let sql = jnana_db::preview_sql(engine, &obj, PREVIEW_LIMIT);
         cx.emit(ExplorerEvent::OpenQuery { connection, sql, run: false });
-    }
-
-    /// A statement under Recent opens in a new tab, not run.
-    fn open_recent(&mut self, node: &SharedString, cx: &mut Context<Self>) {
-        let Some(Node::Recent { sql, .. }) = self.nodes.get(node) else { return };
-        let Some(connection) = self.active(cx) else { return };
-        cx.emit(ExplorerEvent::OpenQuery { connection, sql: sql.to_string(), run: false });
     }
 
     fn selected_node(&self, cx: &App) -> Option<SharedString> {
@@ -816,7 +755,6 @@ impl Explorer {
                 }
             }
             Some(Node::Schema { .. } | Node::Column { .. }) => node_label(node).unwrap_or_default(),
-            Some(Node::Recent { sql, .. }) => sql.to_string(),
             _ => return,
         };
         if !text.is_empty() {
@@ -828,7 +766,6 @@ impl Explorer {
         if let Some(node) = self.selected_node(cx) {
             match self.nodes.get(&node) {
                 Some(Node::Object { .. }) => self.preview(&node, cx),
-                Some(Node::Recent { .. }) => self.open_recent(&node, cx),
                 Some(n) if n.is_section() => self.toggle(&node, cx),
                 _ => cx.propagate(),
             }
@@ -1080,8 +1017,7 @@ impl Explorer {
                     .label("Sort by")
                     .item(choice("Name", prefs.sort_by == SidebarSort::Name, |p| p.sort_by = SidebarSort::Name))
                     .item(choice("Size (largest first)", prefs.sort_by == SidebarSort::Size, |p| p.sort_by = SidebarSort::Size))
-                    .separator()
-                    .item(choice("Show Recent", prefs.show_recent, |p| p.show_recent = !p.show_recent))
+
             })
     }
 }
@@ -1133,44 +1069,8 @@ impl Render for Explorer {
 impl Node {
     /// A top-level section of the tree: it folds, and its row is a header.
     fn is_section(&self) -> bool {
-        matches!(self, Node::Schema { .. } | Node::KindGroup { .. } | Node::Favorites { .. } | Node::RecentFolder)
+        matches!(self, Node::Schema { .. } | Node::KindGroup { .. } | Node::Favorites { .. })
     }
-}
-
-/// The Recent section: the connection's last statements, newest first,
-/// narrowed by the filter; `None` when there are none (or it is hidden).
-fn recent_item(
-    recent: &[jnana_db::HistoryEntry],
-    view: &SchemaView,
-    query: &model::Query,
-    nodes: &mut HashMap<SharedString, Node>,
-) -> Option<TreeItem> {
-    let hits: Vec<(usize, &jnana_db::HistoryEntry)> =
-        recent.iter().enumerate().filter(|(_, e)| query.matches(&e.sql)).collect();
-    if hits.is_empty() {
-        return None;
-    }
-    let fid = model::recent_folder_id();
-    let expanded = if query.is_empty() {
-        view.expanded.contains(&fid)
-    } else {
-        !view.collapsed_while_filtering.contains(&fid)
-    };
-    nodes.insert(fid.clone(), Node::RecentFolder);
-    let children: Vec<TreeItem> = if expanded {
-        let now = chrono::Local::now();
-        hits.into_iter()
-            .map(|(i, e)| {
-                let id = model::recent_id(e.at.timestamp_millis(), i);
-                let meta = model::relative_time(now, e.at);
-                nodes.insert(id.clone(), Node::Recent { sql: e.sql.clone().into(), meta: meta.into() });
-                TreeItem::new(id, model::one_line(&e.sql, 200))
-            })
-            .collect()
-    } else {
-        vec![collapsed_child(&fid)]
-    };
-    Some(TreeItem::new(fid, "Recent").expanded(expanded).children(children))
 }
 
 // -------------------------------------------------------------------------
@@ -1233,7 +1133,7 @@ fn node_label(node: &SharedString) -> Option<String> {
     node.rsplit('\u{1f}').next().map(str::to_string)
 }
 
-/// The header row of a section (Favorites, Recent, a schema or object type):
+/// The header row of a section (Favorites, a schema or object type):
 /// its title with a fold chevron, its count, and for a schema a "+" on hover
 /// that opens a new query tab on the connection.
 fn render_section(
@@ -1337,7 +1237,7 @@ fn render_section(
 }
 
 /// One row of the tree: a section header, a table or view (with its "⋯"
-/// menu on hover), a column, a statement under Recent, or a note.
+/// menu on hover), a column, or a note.
 fn render_row(
     explorer: &WeakEntity<Explorer>,
     tree: &Entity<TreeState>,
@@ -1372,7 +1272,6 @@ fn render_row(
     // A favorite the loaded schema lacks: selectable, but nothing to open.
     let is_absent = matches!(node, Some(Node::Absent { .. }));
     let missing = matches!(node, Some(Node::Absent { missing: true, .. }));
-    let is_recent = matches!(node, Some(Node::Recent { .. }));
     // Under Favorites (or grouped by type) a table names its schema, muted,
     // when there are several.
     let schema_hint = (is_object || is_absent)
@@ -1406,10 +1305,9 @@ fn render_row(
         Some(Node::Schema { meta } | Node::KindGroup { meta } | Node::Favorites { meta } | Node::Object { meta, .. }) => {
             (Some(meta.clone()), false, false)
         }
-        Some(Node::Recent { meta, .. }) => (Some(meta.clone()), false, false),
         Some(Node::Column { meta, .. }) => (Some(meta.clone()), true, false),
         Some(Node::Note { error }) => (None, false, *error),
-        Some(Node::Absent { .. } | Node::RecentFolder) | None => (None, false, false),
+        Some(Node::Absent { .. }) | None => (None, false, false),
     };
     // What the row is, at a glance. Columns carry a type name instead of an
     // icon, so the only mark at that level is the key of a primary key.
@@ -1418,7 +1316,6 @@ fn render_row(
         Some(Node::Schema { .. }) => Some(AppIcon::Schema),
         Some(Node::Favorites { .. }) => Some(AppIcon::Favorited),
         Some(Node::Object { kind, .. } | Node::Absent { kind, .. }) => Some(AppIcon::for_object(*kind)),
-        Some(Node::Recent { .. }) => Some(AppIcon::History),
         Some(Node::Column { primary_key: true, .. }) => Some(AppIcon::PrimaryKey),
         Some(Node::Note { error: true }) => Some(AppIcon::Error),
         _ => None,
@@ -1440,7 +1337,6 @@ fn render_row(
         }
         Some(Node::Object { kind, .. }) => Some(format!("{label} · {}", kind.label()).into()),
         Some(Node::Column { meta, .. }) => Some(format!("{label} · {meta}").into()),
-        Some(Node::Recent { sql, .. }) => Some(model::one_line(sql, 600).into()),
         _ => None,
     };
     let group = SharedString::from(format!("explorer-row-{}", item.id));
@@ -1499,7 +1395,7 @@ fn render_row(
                 .w_full()
                 .h_full()
                 .min_w_0()
-                .when(!is_recent, |this| this.child(caret))
+                .child(caret)
                 .child(kind_slot)
                 .child(
                     div()
@@ -1512,7 +1408,7 @@ fn render_row(
                         // A column keeps its name and lets a long type truncate
                         // instead; tables and schemas truncate their name.
                         .map(|this| if is_column { this.flex_none().max_w(relative(0.7)) } else { this.flex_1() })
-                        .when(is_column || is_recent, |this| this.font_family(mono.clone()).text_xs().text_color(muted))
+                        .when(is_column, |this| this.font_family(mono.clone()).text_xs().text_color(muted))
                         .when(error, |this| this.text_color(theme.danger))
                         .when(missing || matches!(node, Some(Node::Note { error: false })), |this| this.text_color(muted))
                         .map(|this| {
@@ -1536,7 +1432,7 @@ fn render_row(
                     this.child(div().flex_none().size_1p5().rounded_full().bg(theme.primary))
                 }),
         )
-        .when(is_object || is_absent || is_recent, |this| {
+        .when(is_object || is_absent, |this| {
             this.on_click(move |event: &ClickEvent, window, cx| {
                 // Handled here instead of by the tree, which would toggle on
                 // every click of a double-click.
@@ -1545,9 +1441,7 @@ fn render_row(
                     tree.set_selected_index(Some(ix), cx);
                     tree.focus(window, cx);
                 });
-                if is_recent && event.click_count() == 1 {
-                    _ = open.update(cx, |this, cx| this.open_recent(&id, cx));
-                } else if !is_recent && event.click_count() == 2 {
+                if event.click_count() == 2 {
                     _ = open.update(cx, |this, cx| this.preview(&id, cx));
                 }
             })
@@ -1629,12 +1523,6 @@ fn tree_menu(explorer: &WeakEntity<Explorer>, entry: &TreeEntry, menu: PopupMenu
             .item(item("Copy name", |this, node, cx| this.copy(node, false, cx)))
             .separator()
             .item(item("Refresh", |this, _, cx| this.refresh(cx))),
-        Some(Node::Recent { .. }) => menu
-            .item(item("Open in new tab", |this, node, cx| this.open_recent(node, cx)))
-            .item(item("Copy SQL", |this, node, cx| this.copy(node, false, cx))),
-        Some(Node::RecentFolder) => menu.item(item("Hide Recent", |this, _, cx| {
-            this.set_sidebar_prefs(|p| p.show_recent = false, cx)
-        })),
         Some(Node::Column { .. }) => menu.item(item("Copy name", |this, node, cx| this.copy(node, false, cx))),
         _ => menu,
     }

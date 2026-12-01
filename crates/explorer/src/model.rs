@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 
 use gpui_kit::SharedString;
-use jnana_db::{ActivityEntry, DbObject, Engine, HistoryEntry, ObjectKind, Origin, ServerInfo, SidebarGroup, SidebarSort, sql};
+use jnana_db::{ActivityEntry, DbObject, Engine, ObjectKind, Origin, ServerInfo, SidebarGroup, SidebarSort, sql};
 
 /// One section of the tree and its objects, as indices into the snapshot's
 /// object list: a schema, or (grouped by object type) the tables, views or
@@ -229,60 +229,9 @@ pub(crate) fn favorites_id() -> SharedString {
     format!("F{SEP}").into()
 }
 
-/// The Recent section.
-pub(crate) fn recent_folder_id() -> SharedString {
-    format!("R{SEP}").into()
-}
-
-/// A statement under Recent, by when it ran.
-pub(crate) fn recent_id(at_millis: i64, ordinal: usize) -> SharedString {
-    format!("r{SEP}{at_millis}{SEP}{ordinal}").into()
-}
-
 /// An object-type group (grouped by object type).
 pub(crate) fn kind_id(kind: ObjectKind) -> SharedString {
     format!("k{SEP}{}", kind.label()).into()
-}
-
-/// How many statements the Recent section lists.
-pub(crate) const RECENT_LIMIT: usize = 5;
-
-/// The connection's last distinct statements (newest first, at most
-/// `limit`) from its history, newest first.
-pub(crate) fn recent_statements(history: &[HistoryEntry], limit: usize) -> Vec<&HistoryEntry> {
-    let mut out: Vec<&HistoryEntry> = Vec::new();
-    for e in history {
-        if out.len() >= limit {
-            break;
-        }
-        if !e.sql.trim().is_empty() && !out.iter().any(|o| o.sql == e.sql) {
-            out.push(e);
-        }
-    }
-    out
-}
-
-/// A statement on one line, whitespace runs collapsed, for a sidebar row.
-pub(crate) fn one_line(sql: &str, max_chars: usize) -> String {
-    let mut s = sql.split_whitespace().collect::<Vec<_>>().join(" ");
-    if s.chars().count() > max_chars {
-        s = s.chars().take(max_chars).collect::<String>() + "…";
-    }
-    s
-}
-
-/// How long ago, as the sidebar abbreviates it: `now`, `4m`, `2h`, `3d`,
-/// `5w`, then the date.
-pub(crate) fn relative_time(now: chrono::DateTime<chrono::Local>, at: chrono::DateTime<chrono::Local>) -> String {
-    let secs = (now - at).num_seconds().max(0);
-    match secs {
-        0..60 => "now".into(),
-        60..3600 => format!("{}m", secs / 60),
-        3600..86_400 => format!("{}h", secs / 3600),
-        86_400..604_800 => format!("{}d", secs / 86_400),
-        604_800..5_184_000 => format!("{}w", secs / 604_800),
-        _ => at.format("%Y-%m-%d").to_string(),
-    }
 }
 
 /// A node under the Favorites folder: the id of the same node under its
@@ -413,34 +362,6 @@ mod tests {
         // No views: no empty group.
         let tables_only = build_groups(&objects[..2], SidebarGroup::ObjectType, SidebarSort::Name, None);
         assert_eq!(tables_only.len(), 1);
-    }
-
-    #[test]
-    fn recent_statements_are_distinct_and_dated() {
-        use chrono::TimeZone as _;
-        let at = |m: i64| chrono::Local.timestamp_opt(1_700_000_000 + m * 60, 0).unwrap();
-        let entry = |sql: &str, m: i64| HistoryEntry {
-            at: at(m),
-            connection: uuid::Uuid::nil(),
-            sql: sql.into(),
-            elapsed: std::time::Duration::ZERO,
-            summary: String::new(),
-            ok: true,
-        };
-        let history = vec![entry("SELECT 1", 9), entry("SELECT 1", 8), entry(" ", 7), entry("UPDATE t", 6), entry("SELECT 2", 5)];
-        let recent = recent_statements(&history, 2);
-        assert_eq!(recent.iter().map(|e| e.sql.as_str()).collect::<Vec<_>>(), ["SELECT 1", "UPDATE t"]);
-        assert_eq!(one_line("SELECT id,\n   status\tFROM orders", 100), "SELECT id, status FROM orders");
-        assert_eq!(one_line("SELECT abcdef", 6), "SELECT…");
-        let now = at(0);
-        assert_eq!(relative_time(now, now), "now");
-        assert_eq!(relative_time(now, at(-2)), "2m");
-        assert_eq!(relative_time(now, at(-61)), "1h");
-        assert_eq!(relative_time(now, at(-60 * 24 * 3)), "3d");
-        assert_eq!(relative_time(now, at(-60 * 24 * 15)), "2w");
-        assert_eq!(relative_time(now, at(1)), "now");
-        assert_ne!(recent_id(1, 0), recent_id(1, 1));
-        assert_ne!(recent_folder_id(), favorites_id());
     }
 
     #[test]
