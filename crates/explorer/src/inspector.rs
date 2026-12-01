@@ -1,18 +1,23 @@
 //! The inspector pane: details of one table or view (Columns, Indexes,
-//! Constraints, DDL), shown at the right edge of the window (⌘I).
+//! Constraints, DDL), at the right edge of the query tab area (⌘I).
 //!
-//! The shell mounts it and calls [`Inspector::show`] on
-//! `ExplorerEvent::ShowDetails`; it emits [`InspectorEvent`] for what only the
-//! shell can do (open a query tab, hide the pane). Details load on the
+//! The shell mounts it under the query tab bar and calls [`Inspector::show`]
+//! for the table of the table tab in front (or, with a regular tab in front,
+//! of the last table tab used, naming it with [`Inspector::set_from_tab`]);
+//! it emits [`InspectorEvent`] for what only the shell can do (open a query
+//! tab, hide the pane, go to a tab, insert into the editor). Details load on the
 //! connection's metadata side ([`jnana_db::Connection::table_details`]), so
 //! they arrive while a statement runs; they reload when the schema of the
 //! connection is reloaded (DDL ran).
 
 use std::sync::Arc;
 
+use gpui_kit::base::TestSupportExt as _;
+
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex,
     button::{Button, ButtonVariants as _},
+    menu::{ContextMenuExt as _, PopupMenuItem},
     input::{Editor, EditorState},
     spinner::Spinner,
     tab::{Tab, TabBar},
@@ -39,7 +44,15 @@ pub enum InspectorEvent {
     OpenSql { connection: Uuid, sql: String },
     /// The header's × was clicked: hide the pane.
     Close,
+    /// "Go to tab": bring the table tab the details come from to the front.
+    GoToTab,
+    /// Insert `text` (a column name, quoted when it must be) into the editor
+    /// of the tab in front, at its cursor.
+    InsertText(String),
 }
+
+/// How long "Copied N names" stays before the button comes back.
+const COPIED_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The inspector of each window, for its explorer.
 #[derive(Default)]
@@ -89,6 +102,11 @@ pub struct Inspector {
     /// The object changed while following the tree's selection: load when
     /// next rendered, so a hidden pane sends nothing to the server.
     stale: bool,
+    /// The table tab the details come from, named while a regular query tab
+    /// is in front ("From tab orders, the last table tab you used").
+    from_tab: Option<SharedString>,
+    /// "Copied 7 names", shown in place of Copy all names for a moment.
+    copied_names: Option<(usize, Task<()>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -108,6 +126,8 @@ impl Inspector {
             ddl,
             pending_ddl: None,
             stale: false,
+            from_tab: None,
+            copied_names: None,
             _subscriptions: subscriptions,
         }
         .registered(window, cx)
@@ -129,6 +149,8 @@ impl Inspector {
         if self.object.as_ref() == Some(&object) {
             return;
         }
+        // Another table than the tab's: it is no longer "from tab …".
+        self.from_tab = None;
         self.object = Some(object);
         self.load = Load::Idle;
         self.stale = true;
@@ -142,12 +164,76 @@ impl Inspector {
         if self.object.as_ref() == Some(&object) && !matches!(self.load, Load::Failed(_) | Load::Idle) {
             return;
         }
+        if self.object.as_ref() != Some(&object) {
+            self.from_tab = None;
+        }
         self.object = Some(object);
         self.load(cx);
     }
 
+    /// Shows the table of the query tab in front: `from_tab` names the table
+    /// tab it comes from when a regular tab is in front. Loads when next
+    /// rendered, so a hidden pane sends nothing to the server; the object
+    /// already shown keeps what is loaded.
+    pub fn present(&mut self, object: InspectedObject, from_tab: Option<SharedString>, cx: &mut Context<Self>) {
+        self.from_tab = from_tab;
+        if self.object.as_ref() != Some(&object) || matches!(self.load, Load::Failed(_)) {
+            self.object = Some(object);
+            self.load = Load::Idle;
+            self.stale = true;
+        }
+        cx.notify();
+    }
+
     pub fn object(&self) -> Option<&InspectedObject> {
         self.object.as_ref()
+    }
+
+    /// Names the table tab the details come from while another (regular)
+    /// tab is in front; `None` when the shown table is the front tab's own.
+    pub fn set_from_tab(&mut self, tab: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.from_tab != tab {
+            self.from_tab = tab;
+            cx.notify();
+        }
+    }
+
+    /// The table tab named in the "From tab …" bar, if shown.
+    pub fn from_tab(&self) -> Option<&SharedString> {
+        self.from_tab.as_ref()
+    }
+
+    /// The column names of the shown table, in table order.
+    fn column_names(&self) -> Vec<String> {
+        self.details().map(|d| d.columns.iter().map(|c| c.name.clone()).collect()).unwrap_or_default()
+    }
+
+    /// Copy all names: the column names, comma-separated, then says so for a moment.
+    fn copy_all_names(&mut self, cx: &mut Context<Self>) {
+        let names = self.column_names();
+        if names.is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(names.join(", ")));
+        let clear = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_FOR).await;
+            _ = this.update(cx, |this, cx| {
+                this.copied_names = None;
+                cx.notify();
+            });
+        });
+        self.copied_names = Some((names.len(), clear));
+        cx.notify();
+    }
+
+    /// Insert at cursor: the column name, quoted when the engine needs it.
+    fn insert_name(&mut self, name: &str, cx: &mut Context<Self>) {
+        let engine = self
+            .object
+            .as_ref()
+            .and_then(|o| self.connections.read(cx).profile(o.0).map(|p| p.engine))
+            .unwrap_or(jnana_db::Engine::Postgres);
+        cx.emit(InspectorEvent::InsertText(jnana_db::sql::quote_ident(name, engine)));
     }
 
     fn on_connections_event(&mut self, _: Entity<Connections>, event: &ConnectionsEvent, cx: &mut Context<Self>) {
@@ -167,9 +253,11 @@ impl Inspector {
                         cx.notify();
                     }
                     ConnStatus::Connected | ConnStatus::Connecting => {}
+                    // The table stays (it is the query tab's), its details
+                    // come back with the connection.
                     _ => {
-                        self.object = None;
-                        self.load = Load::Idle;
+                        self.load = Load::Failed("Not connected".into());
+                        self.stale = false;
                         cx.notify();
                     }
                 }
@@ -349,13 +437,100 @@ impl Inspector {
         })
     }
 
-    fn render_columns(&self, d: &TableDetails, cx: &App) -> AnyElement {
+    /// "From tab orders, the last table tab you used" and Go to tab, under
+    /// the inspector's tabs while a regular query tab is in front.
+    fn render_from_tab(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let tab = self.from_tab.clone()?;
         let theme = cx.theme();
+        Some(
+            h_flex()
+                .id("inspector-from-tab")
+                .test_support()
+                .flex_none()
+                .h(jnana_ui::BAR_HEIGHT)
+                .pl(rems(0.75))
+                .pr(rems(0.375))
+                .gap_2()
+                .justify_between()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .bg(theme.sidebar_accent)
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .flex_1()
+                        .child(div().flex_none().child("From tab\u{a0}"))
+                        .child(div().flex_shrink_0().max_w(relative(0.6)).truncate().text_color(theme.foreground).child(tab))
+                        .child(div().min_w_0().truncate().child(", the last table tab you used")),
+                )
+                .child(
+                    Button::new("inspector-go-to-tab")
+                        .ghost()
+                        .xsmall()
+                        .accessibility_label("Go to tab")
+                        .child(div().text_color(theme.primary).child("Go to tab"))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(InspectorEvent::GoToTab))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The bar over the column list: the count, and Copy all names (which
+    /// says what it copied for a moment).
+    fn render_columns_bar(&self, d: &TableDetails, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let n = d.columns.len();
+        let count = format!("{} column{}", fmt::count(n as u64), if n == 1 { "" } else { "s" });
+        let action: AnyElement = match &self.copied_names {
+            Some((copied, _)) => h_flex()
+                .id("inspector-copied-names")
+                .test_support()
+                .h(rems(1.5))
+                .px_2()
+                .gap_1p5()
+                .text_xs()
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .text_color(theme.success)
+                .child(Icon::new(AppIcon::Copied).xsmall())
+                .child(format!("Copied {} name{}", fmt::count(*copied as u64), if *copied == 1 { "" } else { "s" }))
+                .into_any_element(),
+            None => Button::new("inspector-copy-names")
+                .ghost()
+                .xsmall()
+                .icon(AppIcon::Copy)
+                .label("Copy all names")
+                .tooltip("Copy all column names, comma-separated")
+                .disabled(n == 0)
+                .on_click(cx.listener(|this, _, _, cx| this.copy_all_names(cx)))
+                .into_any_element(),
+        };
+        h_flex()
+            .flex_none()
+            .h(jnana_ui::BAR_HEIGHT)
+            .pl(rems(0.75))
+            .pr(rems(0.375))
+            .justify_between()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().text_xs().text_color(theme.muted_foreground).child(count))
+            .child(action)
+            .into_any_element()
+    }
+
+    fn render_columns(&self, d: &TableDetails, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
         let muted = theme.muted_foreground;
         let mono = theme.mono_font_family.clone();
+        let entity = cx.entity().downgrade();
         v_flex()
             .py(rems(0.375))
             .children(d.columns.iter().map(|c| {
+                let group: SharedString = format!("inspector-col-{}", c.name).into();
+                let name = c.name.clone();
+                let (copy_name, insert_name, click_name) = (name.clone(), name.clone(), name.clone());
+                let (insert_entity, click_entity, menu_entity) = (entity.clone(), entity.clone(), entity.clone());
                 let key = if c.primary_key {
                     "PK"
                 } else if d.is_foreign_key(&c.name) {
@@ -364,11 +539,21 @@ impl Inspector {
                     ""
                 };
                 h_flex()
-                    .id(ElementId::Name(format!("inspector-col-{}", c.name).into()))
+                    .id(ElementId::Name(group.clone()))
+                    .test_support()
+                    .group(group.clone())
+                    .relative()
                     .h(rems(1.75))
                     .px(rems(0.75))
                     .gap_2()
                     .text_sm()
+                    .hover(|style| style.bg(theme.list_hover))
+                    // Double-clicking a column puts its name in the editor.
+                    .on_click(move |event, _, cx| {
+                        if event.click_count() == 2 {
+                            _ = click_entity.update(cx, |this, cx| this.insert_name(&click_name, cx));
+                        }
+                    })
                     .child(
                         div()
                             .flex_none()
@@ -379,7 +564,8 @@ impl Inspector {
                             .child(key),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(c.name.clone()))
-                    // A long type gives way before the name does.
+                    // A long type gives way before the name does. Both give
+                    // way to the row's actions while it is hovered.
                     .child(
                         div()
                             .flex_none()
@@ -388,6 +574,7 @@ impl Inspector {
                             .font_family(mono.clone())
                             .text_xs()
                             .text_color(muted)
+                            .group_hover(group.clone(), |style| style.invisible())
                             .child(c.data_type.clone()),
                     )
                     .child(
@@ -397,11 +584,54 @@ impl Inspector {
                             .text_right()
                             .text_xs()
                             .text_color(muted)
+                            .group_hover(group.clone(), |style| style.invisible())
                             .child(if c.nullable { "null" } else { "not null" }),
+                    )
+                    .child(
+                        h_flex()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right(rems(0.375))
+                            .gap_0p5()
+                            .invisible()
+                            .group_hover(group.clone(), |style| style.visible())
+                            .child(
+                                Button::new(ElementId::Name(format!("inspector-copy-name-{}", c.name).into()))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(AppIcon::Copy)
+                                    .accessibility_label(format!("Copy name {}", c.name))
+                                    .tooltip("Copy name")
+                                    .on_click(move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(copy_name.clone()));
+                                    }),
+                            )
+                            .child(
+                                Button::new(ElementId::Name(format!("inspector-insert-{}", c.name).into()))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(AppIcon::Insert)
+                                    .accessibility_label(format!("Insert {} at the cursor", c.name))
+                                    .tooltip("Insert at cursor\nor double-click the name")
+                                    .on_click(move |_, _, cx| {
+                                        _ = insert_entity.update(cx, |this, cx| this.insert_name(&insert_name, cx));
+                                    }),
+                            ),
                     )
                     .when_some(c.default.clone(), |this, default| {
                         let tip: SharedString = format!("{} · default {default}", c.name).into();
                         this.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                    })
+                    .context_menu(move |menu, _, _| {
+                        let insert = menu_entity.clone();
+                        let (copy_name, insert_name) = (name.clone(), name.clone());
+                        menu.item(PopupMenuItem::new("Copy name").on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy_name.clone()));
+                        }))
+                        .item(PopupMenuItem::new("Insert at cursor").on_click(move |_, _, cx| {
+                            _ = insert.update(cx, |this, cx| this.insert_name(&insert_name, cx));
+                        }))
                     })
             }))
             .into_any_element()
@@ -575,6 +805,20 @@ impl Inspector {
     }
 }
 
+/// Test support (feature `test-support`): details as if they had loaded,
+/// for the headless UI suite, which has no database.
+#[cfg(any(test, feature = "test-support"))]
+impl Inspector {
+    pub fn show_loaded(&mut self, connection: Uuid, details: TableDetails, cx: &mut Context<Self>) {
+        self.object = Some((connection, details.schema.clone().into(), details.name.clone().into()));
+        self.kind = details.kind;
+        self.stale = false;
+        self.pending_ddl = details.ddl.clone().ok();
+        self.load = Load::Ready(Arc::new(details));
+        cx.notify();
+    }
+}
+
 impl Render for Inspector {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.stale {
@@ -589,6 +833,11 @@ impl Render for Inspector {
         let message = self.render_message(cx);
         let details = self.details().cloned();
         let tabs = self.object.is_some().then(|| self.render_tabs(cx).into_any_element());
+        let from_tab = self.object.is_some().then(|| self.render_from_tab(cx)).flatten();
+        let columns_bar = match (&details, self.tab) {
+            (Some(d), InspectorTab::Columns) => Some(self.render_columns_bar(d, cx)),
+            _ => None,
+        };
         let (content, footer) = match &details {
             Some(d) => {
                 let content = match self.tab {
@@ -611,6 +860,8 @@ impl Render for Inspector {
             .text_color(fg)
             .child(header)
             .children(tabs)
+            .children(from_tab)
+            .children(columns_bar)
             .children(message)
             .children(content.map(|content| {
                 if ddl {

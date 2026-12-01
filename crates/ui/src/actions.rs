@@ -45,6 +45,8 @@ actions!(
         // Results: copy in the remembered format, and the Raw view.
         CopyResults,
         ToggleRawResults,
+        // Table tabs: run the read-only table query from anywhere in the tab.
+        RunTableQuery,
     ]
 );
 
@@ -83,6 +85,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-enter", Box::new(RunStatement), Some(QUERY_CONTEXT), cx),
         key_binding("secondary-shift-enter", Box::new(RunScript), Some(QUERY_CONTEXT), cx),
         key_binding("escape", Box::new(CancelRun), Some(QUERY_CONTEXT), cx),
+        // ⌘0 is the table query of a table tab (a no-op in regular tabs).
+        key_binding("secondary-0", Box::new(RunTableQuery), Some(QUERY_CONTEXT), cx),
         key_binding("secondary-e", Box::new(ExplainStatement), Some(QUERY_CONTEXT), cx),
         key_binding("secondary-shift-e", Box::new(ExplainAnalyze), Some(QUERY_CONTEXT), cx),
         key_binding("secondary-c", Box::new(CopyCell), Some(RESULTS_CONTEXT), cx),
@@ -125,6 +129,7 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Preferences", Box::new(OpenPreferences), None),
         ("Run statement at cursor", Box::new(RunStatement), Some(QUERY_CONTEXT)),
         ("Run script", Box::new(RunScript), Some(QUERY_CONTEXT)),
+        ("Run table query (table tabs)", Box::new(RunTableQuery), Some(QUERY_CONTEXT)),
         ("Cancel running statement", Box::new(CancelRun), Some(QUERY_CONTEXT)),
         ("Explain statement", Box::new(ExplainStatement), Some(QUERY_CONTEXT)),
         ("Explain analyze (runs the statement)", Box::new(ExplainAnalyze), Some(QUERY_CONTEXT)),

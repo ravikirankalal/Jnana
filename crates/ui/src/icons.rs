@@ -50,6 +50,10 @@ pub enum AppIcon {
     Pin,
     /// Copy to the clipboard.
     Copy,
+    /// Insert into the editor at the cursor (inspector column rows).
+    Insert,
+    /// Something was just copied (the confirmation beside a copy command).
+    Copied,
     /// Results as plain text (the Raw view).
     RawText,
     /// Add a table to the sidebar's Favorites (an outline star).
@@ -96,7 +100,7 @@ pub enum AppIcon {
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 43] = [
+    pub const ALL: [AppIcon; 45] = [
         Self::Brand,
         Self::Schema,
         Self::SchemaOpen,
@@ -115,6 +119,8 @@ impl AppIcon {
         Self::Filter,
         Self::Pin,
         Self::Copy,
+        Self::Insert,
+        Self::Copied,
         Self::RawText,
         Self::Favorite,
         Self::Favorited,
@@ -174,6 +180,8 @@ impl IconNamed for AppIcon {
             Self::Filter => Lucide::ListFilter,
             Self::Pin => Lucide::Pin,
             Self::Copy => Lucide::Copy,
+            Self::Insert => Lucide::CornerDownLeft,
+            Self::Copied => Lucide::Check,
             Self::RawText => Lucide::Braces,
             Self::Favorite => Lucide::Star,
             Self::Favorited => Lucide::StarFill,

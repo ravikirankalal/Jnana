@@ -33,7 +33,7 @@ use jnana_db::{Connection, Engine, ErrorKind, Plan, ResultSet, StreamEvent, Stre
 use jnana_ui::{AppIcon, AppPrefs, OutputDock, PaneLayout, Shortcut};
 use jnana_ui::actions::{
     CancelRun, CopyCell, CopyResults, CopyRow, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput,
-    NewConnection, OpenPalette, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement, ShowHistory, TogglePinColumn,
+    NewConnection, OpenPalette, QUERY_CONTEXT, RESULTS_CONTEXT, RunScript, RunStatement, RunTableQuery, ShowHistory, TogglePinColumn,
     ToggleOutput, ToggleRawResults,
 };
 use uuid::Uuid;
@@ -55,6 +55,20 @@ static NEXT_QUERY_NUMBER: AtomicUsize = AtomicUsize::new(1);
 
 /// How often the elapsed time of a running statement is redrawn.
 const TICK: Duration = Duration::from_millis(100);
+
+/// Where a table query's text starts, so it lines up with the editor's text
+/// column below (past the editor's line-number gutter).
+const TABLE_QUERY_INSET_REMS: f32 = 3.5;
+
+/// Rows a table tab's table query fetches.
+const TABLE_QUERY_LIMIT: usize = 100;
+
+/// What an empty editor says (the run shortcut in the platform's words).
+const EMPTY_EDITOR_HINT: &str = if cfg!(target_os = "macos") {
+    "Write a query. ⌘↵ runs the statement at the cursor."
+} else {
+    "Write a query. Ctrl+Enter runs the statement at the cursor."
+};
 
 /// How long the Copy button says what it copied.
 const COPIED_FOR: Duration = Duration::from_secs(2);
@@ -100,10 +114,46 @@ pub enum OutputKind {
     Plan,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RunKind {
     Statement,
     Script,
+    /// The read-only table query of a table tab.
+    Table,
+}
+
+/// The table a table tab is tied to for its whole life (schema and name, as
+/// the server spells them), whatever SQL is typed below its table query.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TableTarget {
+    schema: SharedString,
+    name: SharedString,
+}
+
+impl TableTarget {
+    pub fn new(schema: impl Into<SharedString>, name: impl Into<SharedString>) -> Self {
+        Self { schema: schema.into(), name: name.into() }
+    }
+
+    pub fn schema(&self) -> &SharedString {
+        &self.schema
+    }
+
+    pub fn name(&self) -> &SharedString {
+        &self.name
+    }
+}
+
+/// A table tab's fixed first statement: `SELECT * FROM <table> LIMIT 100;`,
+/// shown read-only above the editor. It runs when the tab opens, with ⌘0 from
+/// anywhere in the tab, and with ⌘↵ or Run while it has the cursor.
+struct TableQuery {
+    target: TableTarget,
+    sql: SharedString,
+    focus: FocusHandle,
+    /// The block has the cursor (it was clicked after the editor): Run and
+    /// ⌘↵ run the table query.
+    active: bool,
 }
 
 /// One statement's output.
@@ -156,6 +206,13 @@ enum PanelSize {
 }
 
 pub struct QueryTab {
+    /// A table tab's table and its read-only table query; `None` in a
+    /// regular query tab.
+    table_query: Option<TableQuery>,
+    /// What each run asked for (the SQL of a table query, else the kind), so
+    /// headless tests can see a run that has no database to reach.
+    #[cfg(any(test, feature = "test-support"))]
+    run_requests: Vec<String>,
     /// Keeps keyboard focus in the tab while the editor is hidden (output
     /// maximized), so the tab's and the window's shortcuts keep working.
     focus_handle: FocusHandle,
@@ -227,6 +284,7 @@ impl QueryTab {
             EditorState::new(window, cx)
                 .language("sql")
                 .line_number(true)
+                .placeholder(EMPTY_EDITOR_HINT)
                 // SQL reads by its lines; Word wrap in the location row turns it on.
                 .soft_wrap(false)
                 .default_value(sql.clone())
@@ -269,9 +327,19 @@ impl QueryTab {
             cx.observe(&activity, |_, _, cx| cx.notify()),
             // The editor's font size is a preference; redraw when it changes.
             cx.observe_global::<AppPrefs>(|_, cx| cx.notify()),
+            // The cursor is back in the editor: Run runs the editor's statement.
+            cx.on_focus_in(&editor.focus_handle(cx), window, |this, _, cx| {
+                if let Some(table) = this.table_query.as_mut().filter(|t| t.active) {
+                    table.active = false;
+                    cx.notify();
+                }
+            }),
         ];
         let number = NEXT_QUERY_NUMBER.fetch_add(1, Ordering::Relaxed);
         let mut this = Self {
+            table_query: None,
+            #[cfg(any(test, feature = "test-support"))]
+            run_requests: Vec::new(),
             connection,
             number,
             title: SharedString::default(),
@@ -321,14 +389,80 @@ impl QueryTab {
         this
     }
 
+    /// A table tab on `connection`, tied to `target` for its whole life: its
+    /// read-only table query sits above an empty editor and runs at once.
+    pub fn new_table(connection: Uuid, target: TableTarget, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::new(Some(connection), String::new(), false, window, cx);
+        let engine = Connections::global(cx).read(cx).profile(connection).map(|p| p.engine).unwrap_or(Engine::Postgres);
+        let sql = crate::logic::table_query_sql(engine, target.schema(), target.name(), TABLE_QUERY_LIMIT);
+        this.table_query = Some(TableQuery { target, sql: sql.into(), focus: cx.focus_handle(), active: false });
+        this.title = this.compute_title(cx);
+        cx.defer_in(window, |this, window, cx| this.run_table_query(window, cx));
+        this
+    }
+
     pub fn title(&self) -> SharedString {
         self.title.clone()
     }
 
-    /// The table the tab's SQL is about (the first one it names), as
-    /// written: possibly schema-qualified or quoted.
+    /// The table a table tab is tied to; `None` for a regular query tab.
+    pub fn table_target(&self) -> Option<&TableTarget> {
+        self.table_query.as_ref().map(|t| &t.target)
+    }
+
+    pub fn is_table_tab(&self) -> bool {
+        self.table_query.is_some()
+    }
+
+    /// A table tab's read-only table query.
+    pub fn table_query_sql(&self) -> Option<SharedString> {
+        self.table_query.as_ref().map(|t| t.sql.clone())
+    }
+
+    /// Whether the table query has the cursor, so Run and ⌘↵ run it.
+    pub fn is_table_query_active(&self) -> bool {
+        self.table_query.as_ref().is_some_and(|t| t.active)
+    }
+
+    /// The table the tab is about: a table tab's own table (schema-qualified),
+    /// else the first one its SQL names, as written (possibly quoted).
     pub fn table(&self, cx: &App) -> Option<String> {
+        if let Some(target) = self.table_target() {
+            return Some(format!("{}.{}", target.schema(), target.name()));
+        }
         crate::logic::first_table_name(&self.editor.read(cx).value())
+    }
+
+    /// Runs a table tab's table query (⌘0); nothing in a regular tab.
+    pub fn run_table_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.table_query.is_some() {
+            self.start(RunKind::Table, window, cx);
+        }
+    }
+
+    /// Puts `text` into the editor at its cursor (replacing a selection) and
+    /// gives the editor the keyboard back.
+    pub fn insert_at_cursor(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(table) = self.table_query.as_mut() {
+            table.active = false;
+        }
+        let text = text.to_string();
+        self.editor.update(cx, |editor, cx| {
+            editor.replace(text, window, cx);
+            editor.focus(window, cx);
+        });
+        self.ran_range.clear(cx);
+        self.update_title(cx);
+        self.mark_extra_keywords(cx);
+        cx.notify();
+    }
+
+    /// Gives the table query the cursor (a click on it).
+    fn activate_table_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(table) = self.table_query.as_mut() else { return };
+        table.active = true;
+        table.focus.focus(window, cx);
+        cx.notify();
     }
 
     pub fn is_running(&self) -> bool {
@@ -508,16 +642,23 @@ impl QueryTab {
             }
             return;
         };
-        let editor = self.editor.read(cx);
-        let text = editor.value().to_string();
-        let selection = editor.selected_range();
-        let range = if selection.is_empty() {
-            jnana_db::sql::statement_at(&text, editor.cursor(), connection.engine())
-        } else {
-            Some(selection)
+        // The table query, when it has the cursor; else the editor's statement.
+        let table_sql = self.table_query.as_ref().filter(|t| t.active).map(|t| t.sql.trim_end_matches(';').to_string());
+        let (stmt, range) = match table_sql {
+            Some(sql) => (sql, None),
+            None => {
+                let editor = self.editor.read(cx);
+                let text = editor.value().to_string();
+                let selection = editor.selected_range();
+                let range = if selection.is_empty() {
+                    jnana_db::sql::statement_at(&text, editor.cursor(), connection.engine())
+                } else {
+                    Some(selection)
+                };
+                let Some(range) = range else { return };
+                (text[range.clone()].trim().to_string(), Some(range))
+            }
         };
-        let Some(range) = range else { return };
-        let stmt = text[range.clone()].trim().to_string();
         if stmt.is_empty() {
             return;
         }
@@ -542,8 +683,13 @@ impl QueryTab {
             });
             return;
         }
-        let color = cx.theme().primary.opacity(0.1);
-        self.ran_range.set(vec![RangeDecoration::new(range).with_style(RangeDecorationStyle::Fill).with_color(color)], cx);
+        match range {
+            Some(range) => {
+                let color = cx.theme().primary.opacity(0.1);
+                self.ran_range.set(vec![RangeDecoration::new(range).with_style(RangeDecorationStyle::Fill).with_color(color)], cx);
+            }
+            None => self.ran_range.clear(cx),
+        }
         let sql = stmt.clone();
         let work = jnana_ui::on_tokio(cx, async move { connection.explain(&sql, analyze).await });
         self.explaining = Some(cx.spawn_in(window, async move |this, cx| {
@@ -661,9 +807,11 @@ impl QueryTab {
         )
     }
 
-    /// Runs the selection when there is one, else the statement at the cursor.
+    /// Runs the selection when there is one, else the statement at the
+    /// cursor; the table query when it has the cursor.
     pub fn run_statement(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.start(RunKind::Statement, window, cx);
+        let kind = if self.is_table_query_active() { RunKind::Table } else { RunKind::Statement };
+        self.start(kind, window, cx);
     }
 
     pub fn run_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -704,6 +852,10 @@ impl QueryTab {
     fn compute_title(&self, cx: &App) -> SharedString {
         if let Some(title) = &self.custom_title {
             return title.clone();
+        }
+        // A table tab is named after its table; the schema is in the path bar.
+        if let Some(target) = self.table_target() {
+            return target.name().clone();
         }
         derive_title(&self.editor.read(cx).value())
             .unwrap_or_else(|| format!("Query {}", self.number))
@@ -764,6 +916,11 @@ impl QueryTab {
     }
 
     fn start(&mut self, kind: RunKind, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(any(test, feature = "test-support"))]
+        self.run_requests.push(match (kind, &self.table_query) {
+            (RunKind::Table, Some(table)) => table.sql.to_string(),
+            _ => format!("{kind:?}"),
+        });
         self.start_checked(kind, false, window, cx);
     }
 
@@ -795,6 +952,12 @@ impl QueryTab {
             return;
         };
         let row_limit = connections.read(cx).row_limit(cx);
+        if kind == RunKind::Table {
+            let Some(sql) = self.table_query.as_ref().map(|t| t.sql.to_string()) else { return };
+            self.ran_range.clear(cx);
+            self.launch(sql, 1, connection, row_limit, window, cx);
+            return;
+        }
         let editor = self.editor.read(cx);
         let text = editor.value().to_string();
         let selection = editor.selected_range();
@@ -805,7 +968,7 @@ impl QueryTab {
         let ran = match kind {
             RunKind::Statement if !selection.is_empty() => Some(selection.clone()),
             RunKind::Statement => jnana_db::sql::statement_at(&text, cursor, connection.engine()),
-            RunKind::Script => None,
+            RunKind::Script | RunKind::Table => None,
         };
         match &ran {
             Some(range) => {
@@ -821,7 +984,7 @@ impl QueryTab {
                 Some(range) => text[range.clone()].to_string(),
                 None => String::new(),
             },
-            RunKind::Script => text,
+            RunKind::Script | RunKind::Table => text,
         };
         let statements = jnana_db::sql::split_statements(&script, connection.engine());
         let total = statements.len();
@@ -1879,6 +2042,71 @@ impl QueryTab {
         }
     }
 
+    /// A table tab's read-only table query, in its own shaded line above the
+    /// editor: the SQL in the editor's font, coloured like the editor, and
+    /// the ⌘0 that runs it as quiet text at the end. A click gives it the
+    /// cursor (shown by the selection tint), so Run and ⌘↵ run it.
+    fn render_table_query(&self, font_size: Pixels, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let table = self.table_query.as_ref()?;
+        let theme = cx.theme();
+        let engine = self
+            .connection(cx)
+            .and_then(|id| Connections::global(cx).read(cx).profile(id).map(|p| p.engine))
+            .unwrap_or(Engine::Postgres);
+        let keyword = theme.highlight_theme.style("keyword").unwrap_or_default();
+        let number = theme.highlight_theme.style("number").unwrap_or_default();
+        let highlights: Vec<_> = crate::logic::keyword_and_number_ranges(&table.sql, engine)
+            .into_iter()
+            .map(|(range, is_keyword)| (range, if is_keyword { keyword } else { number }))
+            .collect();
+        let sql = gpui_kit::StyledText::new(table.sql.clone()).with_highlights(highlights);
+        let hint_color = theme.muted_foreground.opacity(0.7);
+        Some(
+            h_flex()
+                .id("table-query")
+                .test_support()
+                .track_focus(&table.focus)
+                .role(gpui_kit::Role::Group)
+                .aria_label("Table query, read-only")
+                .flex_none()
+                .w_full()
+                .py_1p5()
+                .pl(rems(TABLE_QUERY_INSET_REMS))
+                .pr_3()
+                .gap_3()
+                .bg(if table.active { theme.sidebar_accent } else { theme.tab_bar })
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_size(font_size)
+                        .line_height(relative(EDITOR_LINE_HEIGHT))
+                        .text_color(theme.foreground)
+                        .child(sql),
+                )
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(hint_color)
+                        .child(Shortcut::new(Box::new(RunTableQuery), Some(QUERY_CONTEXT)).plain()),
+                )
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new("Read-only table query")
+                        .action(&RunTableQuery, Some(QUERY_CONTEXT))
+                        .build(window, cx)
+                })
+                .on_mouse_down(gpui_kit::MouseButton::Left, cx.listener(|this, _, window, cx| {
+                    this.activate_table_query(window, cx);
+                }))
+                .into_any_element(),
+        )
+    }
+
     /// A fresh tab's output: what to do next, each with its shortcut, as the
     /// Claude desktop app lists its panes.
     fn render_start_commands(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2344,11 +2572,16 @@ impl Render for QueryTab {
             });
         // The font size is the user's preference, in points (13 by default).
         let font_size = px(AppPrefs::global(cx).prefs().editor_font_size);
-        let editor = Editor::new(&self.editor)
-            .bordered(false)
-            .h(relative(1.))
-            .text_size(font_size)
-            .line_height(relative(EDITOR_LINE_HEIGHT));
+        let table_query = self.render_table_query(font_size, cx);
+        let editor = v_flex().size_full().children(table_query).child(
+            div().flex_1().min_h_0().child(
+                Editor::new(&self.editor)
+                    .bordered(false)
+                    .h(relative(1.))
+                    .text_size(font_size)
+                    .line_height(relative(EDITOR_LINE_HEIGHT)),
+            ),
+        );
         let layout = PaneLayout::global(cx);
         let dock = layout.output_dock();
         let editor_height = layout.editor_height().unwrap_or(rems(15.5).to_pixels(rem));
@@ -2359,6 +2592,13 @@ impl Render for QueryTab {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_run_statement))
             .on_action(cx.listener(Self::on_run_script))
+            .on_action(cx.listener(|this, _: &RunTableQuery, window, cx| {
+                if this.is_table_tab() {
+                    this.run_table_query(window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(Self::on_cancel))
             .on_action(cx.listener(Self::on_explain))
             .on_action(cx.listener(Self::on_explain_analyze))

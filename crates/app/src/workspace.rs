@@ -1,5 +1,8 @@
 //! The window shell: connection tabs in the title bar, the sidebar slot, each
-//! connection's query tabs with the run commands, and the status bar. Feature
+//! connection's query tabs, and the status bar. Everything under the query
+//! tab bar belongs to the tab in front: its path bar (with Run, Explain and
+//! Cancel), its editor and output, and the inspector at the right edge, which
+//! shows the table of the front table tab (or of the last one used). Feature
 //! behavior stays in the feature crates; this view only routes commands to
 //! them.
 
@@ -38,7 +41,7 @@ use jnana_ui::{AppIcon, AppPrefs, PaneLayout, Shortcut};
 use uuid::Uuid;
 
 use jnana_explorer::{Explorer, ExplorerEvent, Inspector, InspectorEvent};
-use jnana_query::{OutputKind, QueryTab, QueryTabEvent};
+use jnana_query::{OutputKind, QueryTab, QueryTabEvent, TableTarget};
 
 use crate::conn_tabs::ConnTabs;
 use crate::nav::NavHistory;
@@ -89,6 +92,19 @@ const CONN_TAB_MIN_REMS: f32 = 8.;
 /// and some empty bar left to drag the window by.
 const TITLE_BAR_RESERVED_REMS: f32 = 18.;
 
+/// Query-tab row width that is not for tabs: the "+" after them and the
+/// inspector and Preferences buttons at the end.
+const QUERY_TAB_BAR_RESERVED_REMS: f32 = 6.;
+/// A query tab's width besides its label: mark, padding, close button.
+const QUERY_TAB_CHROME_REMS: f32 = 4.25;
+/// The tab in front also shows its menu chevron.
+const QUERY_TAB_MENU_REMS: f32 = 1.35;
+/// Tabs behind the front one shrink no further than this (about 96px);
+/// below it the row scrolls.
+const QUERY_TAB_MIN_REMS: f32 = 6.4;
+/// The tab in front keeps its whole title up to this width (about 300px).
+const QUERY_TAB_FRONT_MAX_REMS: f32 = 20.;
+
 pub struct Workspace {
     focus_handle: FocusHandle,
     explorer: Entity<Explorer>,
@@ -106,6 +122,9 @@ pub struct Workspace {
     /// Query tabs whose run finished while they were not in front; each
     /// carries a dot (and so does its connection's tab) until it is seen.
     unseen: HashSet<EntityId>,
+    /// The table tab last in front on each connection: with a regular tab in
+    /// front, the inspector and the sidebar keep showing its table.
+    last_table_tab: HashMap<Uuid, EntityId>,
     /// The schema under the pointer in the location row's schema menu, so the
     /// menu's note shows the statement that choice would run.
     schema_hover: Rc<std::cell::RefCell<Option<SharedString>>>,
@@ -127,6 +146,9 @@ impl Workspace {
                 ExplorerEvent::OpenQuery { connection, sql, run } => {
                     this.open_sql_on(*connection, sql.clone(), *run, window, cx)
                 }
+                ExplorerEvent::OpenTable { connection, schema, name } => {
+                    this.open_table_tab(*connection, schema.clone(), name.clone(), window, cx)
+                }
                 ExplorerEvent::ShowDetails { connection, schema, name } => {
                     let (connection, schema, name) = (*connection, schema.clone(), name.clone());
                     this.inspector.update(cx, |inspector, cx| inspector.show(connection, schema, name, cx));
@@ -136,6 +158,12 @@ impl Workspace {
             cx.subscribe_in(&inspector, window, |this, _, event: &InspectorEvent, window, cx| match event {
                 InspectorEvent::OpenSql { connection, sql } => this.open_sql_on(*connection, sql.clone(), false, window, cx),
                 InspectorEvent::Close => this.set_inspector_visible(false, cx),
+                InspectorEvent::GoToTab => this.go_to_last_table_tab(window, cx),
+                InspectorEvent::InsertText(text) => {
+                    if let Some(tab) = this.active_tab().cloned() {
+                        tab.update(cx, |tab, cx| tab.insert_at_cursor(text, window, cx));
+                    }
+                }
             }),
             cx.subscribe_in(&connections, window, |this, _, event: &ConnectionsEvent, window, cx| {
                 match event {
@@ -177,6 +205,7 @@ impl Workspace {
             show_inspector,
             nav: NavHistory::default(),
             unseen: HashSet::new(),
+            last_table_tab: HashMap::new(),
             schema_hover: Rc::default(),
             rename_subscription: None,
             cursor: (1, 1),
@@ -208,6 +237,16 @@ impl Workspace {
     /// Whether the inspector pane is shown (⌘I).
     pub fn is_inspector_visible(&self) -> bool {
         self.show_inspector
+    }
+
+    /// The sidebar's schema tree.
+    pub fn explorer(&self) -> &Entity<Explorer> {
+        &self.explorer
+    }
+
+    /// The inspector at the right edge of the query tab area.
+    pub fn inspector(&self) -> &Entity<Inspector> {
+        &self.inspector
     }
 
     // ----------------------------------------------------------------------
@@ -302,6 +341,90 @@ impl Workspace {
     /// Adds a query tab to the open connection `connection` and puts it in front.
     fn add_query_tab(&mut self, connection: Uuid, sql: String, run: bool, window: &mut Window, cx: &mut Context<Self>) {
         let tab = cx.new(|cx| QueryTab::new(Some(connection), sql, run, window, cx));
+        self.add_tab(connection, tab, window, cx);
+    }
+
+    /// Brings the table tab of `schema.name` on `connection` to the front,
+    /// opening one (which runs its table query) when there is none; a table
+    /// has at most one table tab per connection.
+    pub fn open_table_tab(
+        &mut self,
+        connection: Uuid,
+        schema: SharedString,
+        name: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if Connections::global(cx).read(cx).profile(connection).is_none() {
+            return;
+        }
+        let target = TableTarget::new(schema, name);
+        let existing = self.conns.get(connection).and_then(|c| {
+            c.queries.iter().find(|q| q.read(cx).table_target() == Some(&target)).cloned()
+        });
+        if let Some(tab) = existing {
+            self.conns.show_query(&tab);
+            Connections::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
+            self.sync_open_tables(cx);
+            self.focus_front(window, cx);
+            cx.notify();
+            return;
+        }
+        self.conns.open(connection);
+        Connections::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
+        let tab = cx.new(|cx| QueryTab::new_table(connection, target, window, cx));
+        self.add_tab(connection, tab, window, cx);
+    }
+
+    /// Brings the table tab the inspector's details come from to the front.
+    fn go_to_last_table_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.conns.active_id().and_then(|id| self.last_table_tab_of(id)) else { return };
+        if self.conns.show_query(&tab) {
+            self.focus_front(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// The table tab last in front on `connection`, while it is still open there.
+    fn last_table_tab_of(&self, connection: Uuid) -> Option<Entity<QueryTab>> {
+        let id = *self.last_table_tab.get(&connection)?;
+        self.conns.get(connection)?.queries.iter().find(|q| q.entity_id() == id).cloned()
+    }
+
+    /// Points the inspector and the sidebar at the table of the tab in
+    /// front: a table tab's own table, else (a regular tab) the table of the
+    /// last table tab used on the connection, which the inspector names.
+    fn sync_table_context(&mut self, cx: &mut Context<Self>) {
+        let Some(connection) = self.conns.active_id() else {
+            self.explorer.update(cx, |explorer, cx| explorer.reveal_table(None, cx));
+            return;
+        };
+        let front = self.active_tab().cloned();
+        let own = front.as_ref().and_then(|tab| tab.read(cx).table_target().cloned().map(|t| (tab.entity_id(), t)));
+        let (target, from_tab) = match own {
+            Some((id, target)) => {
+                self.last_table_tab.insert(connection, id);
+                (Some(target), None)
+            }
+            None => match self.last_table_tab_of(connection) {
+                Some(tab) => {
+                    let tab = tab.read(cx);
+                    (tab.table_target().cloned(), Some(tab.title()))
+                }
+                None => (None, None),
+            },
+        };
+        let object = target.map(|t| (connection, t.schema().clone(), t.name().clone()));
+        if let Some(object) = object.clone() {
+            self.inspector.update(cx, |inspector, cx| inspector.present(object, from_tab, cx));
+        } else {
+            self.inspector.update(cx, |inspector, cx| inspector.set_from_tab(None, cx));
+        }
+        self.explorer.update(cx, |explorer, cx| explorer.reveal_table(object, cx));
+    }
+
+    /// Puts a new query tab in front on `connection`.
+    fn add_tab(&mut self, connection: Uuid, tab: Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.conns.add_query(connection, tab.clone()) {
             return;
         }
@@ -341,6 +464,7 @@ impl Workspace {
 
     fn drop_queries(&mut self, queries: &[Entity<QueryTab>]) {
         for q in queries {
+            self.last_table_tab.retain(|_, id| *id != q.entity_id());
             self.query_subscriptions.remove(&q.entity_id());
             self.nav.remove(q.entity_id());
             self.unseen.remove(&q.entity_id());
@@ -382,6 +506,7 @@ impl Workspace {
                 self.focus_handle.focus(window, cx);
             }
         }
+        self.sync_table_context(cx);
     }
 
     /// Runs a shell command; the single owner of what each entry point does.
@@ -906,8 +1031,8 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Run, Explain, Cancel and Preferences, at the end of the query-tab row.
-    fn render_query_commands(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Cancel, Explain and Run, at the path bar's right end (Run last).
+    fn render_run_commands(&self, cx: &mut Context<Self>) -> AnyElement {
         let running = self.active_tab().is_some_and(|t| t.read(cx).is_running());
         let can_run = !running
             && self.active_tab().is_some()
@@ -915,7 +1040,16 @@ impl Workspace {
         h_flex()
             .flex_none()
             .gap_1()
-            .px_2()
+            .child(
+                Button::new("cancel-run")
+                    .ghost()
+                    .small()
+                    .icon(AppIcon::Stop)
+                    .label("Cancel")
+                    .disabled(!running)
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_run(cx))),
+            )
+            .child(self.render_explain_button(can_run, cx))
             .child(
                 Button::new("run")
                     .primary()
@@ -932,18 +1066,16 @@ impl Workspace {
                     .disabled(!can_run)
                     .on_click(self.listener_for(ShellCommand::RunStatement, cx)),
             )
-            .child(self.render_explain_button(can_run, cx))
-            .child(
-                Button::new("cancel-run")
-                    .ghost()
-                    .small()
-                    .icon(AppIcon::Stop)
-                    .label("Cancel")
-                    .disabled(!running)
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel_run(cx))),
-            )
-            // 1px: the toolbar's hairline divider between run commands and panes.
-            .child(div().flex_none().w(px(1.)).h(rems(1.)).mx_1().bg(cx.theme().border))
+            .into_any_element()
+    }
+
+    /// The window-level controls at the end of the query-tab row: the
+    /// inspector toggle and Preferences.
+    fn render_tab_bar_commands(&self, cx: &mut Context<Self>) -> AnyElement {
+        h_flex()
+            .flex_none()
+            .gap_0p5()
+            .px_2()
             .child(
                 Button::new("toggle-details")
                     .ghost()
@@ -968,18 +1100,30 @@ impl Workspace {
     }
 
     /// The query tabs of the connection in front, its "+", then the commands.
-    fn render_query_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
-        let commands = self.render_query_commands(cx);
+    /// Table tabs carry the table mark, regular ones the file mark. The tab
+    /// in front keeps its whole title; when the row runs out of room the
+    /// others share what is left, down to a minimum width, shortened in the
+    /// middle; every tab's tooltip has its whole name.
+    fn render_query_tabs(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let commands = self.render_tab_bar_commands(cx);
         let Some(conn) = self.conns.active() else {
             // No connection: nothing to run, but Preferences stays at hand.
             return TabBar::new("documents").suffix(commands).into_any_element();
         };
+        let titles: Vec<SharedString> = conn.queries.iter().map(|q| q.read(cx).title()).collect();
+        let labels = self.tab_labels(&titles, conn.front, window, cx);
         let tabs: Vec<Tab> = conn
             .queries
             .iter()
             .enumerate()
             .map(|(ix, tab)| {
-                let title = tab.read(cx).title();
+                let title = titles[ix].clone();
+                let label = labels[ix].clone();
+                let table = tab.read(cx).table_target().cloned();
+                let tip: SharedString = match &table {
+                    Some(t) => format!("{title}\n{} · table tab", t.schema()).into(),
+                    None => format!("{title}\nQuery tab").into(),
+                };
                 let group: SharedString = format!("query-tab-{}", tab.entity_id()).into();
                 let running = tab.read(cx).is_running();
                 let close = tab.clone();
@@ -990,16 +1134,20 @@ impl Workspace {
                 let theme = cx.theme().clone();
                 Tab::new()
                     .group(group.clone())
-                    .label(title)
+                    .label(label)
+                    .aria_label(title)
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     .when(unseen, |t| {
                         t.child(new_results_dot(ElementId::Name(format!("unseen-tab-{}", tab.entity_id()).into()), &theme))
                     })
-                    // A file mark like an editor's tab; a spinner while it runs.
+                    // A table mark on a table tab, a file mark on a query tab;
+                    // a spinner while it runs.
                     .prefix(div().pl_2().mr(rems(-0.375)).map(|this| {
                         if running {
                             this.child(gpui_kit::component::spinner::Spinner::new().xsmall())
                         } else {
-                            this.child(Icon::new(AppIcon::Query).xsmall().text_color(cx.theme().muted_foreground))
+                            let icon = if table.is_some() { AppIcon::Table } else { AppIcon::Query };
+                            this.child(Icon::new(icon).xsmall().text_color(cx.theme().muted_foreground))
                         }
                     }))
                     .suffix(
@@ -1051,10 +1199,51 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// Each query tab's label: whole titles while they fit the row; else the
+    /// tab in front keeps its title (up to a cap) and the others share what
+    /// is left down to a minimum width, shortened in the middle so the start
+    /// and the end of a long table name stay readable.
+    fn tab_labels(&self, titles: &[SharedString], front: usize, window: &Window, cx: &App) -> Vec<SharedString> {
+        let rem = window.rem_size();
+        let font_id = window.text_system().resolve_font(&gpui_kit::font(cx.theme().font_family.clone()));
+        // The kit's tab label size (text_sm).
+        let size = rems(0.875).to_pixels(rem);
+        let width = |text: &str| {
+            text.chars().map(|c| window.text_system().layout_width(font_id, size, c)).fold(px(0.), |a, b| a + b)
+        };
+        let sidebar = if self.show_sidebar {
+            PaneLayout::global(cx).sidebar_width().unwrap_or(rems(16.5).to_pixels(rem))
+        } else {
+            px(0.)
+        };
+        let room = window.viewport_size().width - sidebar - rem * QUERY_TAB_BAR_RESERVED_REMS;
+        let chrome = rem * QUERY_TAB_CHROME_REMS;
+        let front_extra = rem * QUERY_TAB_MENU_REMS;
+        let front_max = rem * QUERY_TAB_FRONT_MAX_REMS;
+        let natural: Vec<Pixels> = titles.iter().map(|t| chrome + width(t)).collect();
+        let mut labels = titles.to_vec();
+        if let Some(title) = titles.get(front) {
+            labels[front] = fit_middle(title, front_max - chrome - front_extra, &width).into();
+        }
+        let total = natural.iter().fold(front_extra, |sum, w| sum + *w);
+        if titles.len() < 2 || total <= room {
+            return labels;
+        }
+        let front_width = natural.get(front).copied().unwrap_or_default().min(front_max) + front_extra;
+        let share = ((room - front_width) / (titles.len() - 1) as f32).max(rem * QUERY_TAB_MIN_REMS);
+        for (ix, title) in titles.iter().enumerate() {
+            if ix != front && natural[ix] > share {
+                labels[ix] = fit_middle(title, share - chrome, &width).into();
+            }
+        }
+        labels
+    }
+
     /// Where the tab in front runs its statements, read like a file path:
-    /// connection / database / schema, the last part brightest; the schema
-    /// opens a menu that switches the session's schema. The editor's tools
-    /// (Format SQL, Word wrap, Find) sit at the row's right end.
+    /// connection / database / schema, and a table tab's table, the last
+    /// part brightest; the schema opens a menu that switches the session's
+    /// schema. The editor's tools (Format SQL, Word wrap, Find), then
+    /// Cancel, Explain and Run sit at the row's right end.
     fn render_location(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tab = self.active_tab()?.clone();
         let id = tab.read(cx).connection(cx)?;
@@ -1070,13 +1259,21 @@ impl Workspace {
         }
         let theme = cx.theme().clone();
         let show_schema = connected && (current.is_some() || !choices.is_empty());
+        // A table tab's table, schema-qualified when the session is elsewhere.
+        let table: Option<SharedString> = tab.read(cx).table_target().map(|t| {
+            if show_schema && current.as_ref() == Some(t.schema()) {
+                t.name().clone()
+            } else {
+                format!("{}.{}", t.schema(), t.name()).into()
+            }
+        });
         let last = parts.len() - 1;
         let mut path = h_flex().flex_1().min_w_0().gap_1().items_center();
         for (ix, part) in parts.into_iter().enumerate() {
             if ix > 0 {
                 path = path.child("/");
             }
-            let brightest = ix == last && !show_schema;
+            let brightest = ix == last && !show_schema && table.is_none();
             path = path.child(div().truncate().when(brightest, |d| d.text_color(theme.foreground)).child(part));
         }
         if show_schema {
@@ -1095,6 +1292,11 @@ impl Workspace {
                         schema_menu(menu, id, current.clone(), &choices, &hover, &workspace)
                     }),
             );
+        }
+        if let Some(table) = table {
+            path = path
+                .child("/")
+                .child(div().id("path-table").test_support().min_w_0().truncate().text_color(theme.foreground).child(table));
         }
         let (wrap, finding) = {
             let tab = tab.read(cx);
@@ -1132,14 +1334,17 @@ impl Workspace {
                     .selected(finding)
                     .tooltip_with_action("Find in SQL", &Search, Some("Input"))
                     .on_click(self.listener_for(ShellCommand::Find, cx)),
-            );
+            )
+            // 1px: the hairline divider between the editor's tools and the run commands.
+            .child(div().flex_none().w(px(1.)).h(rems(1.)).mx_1().bg(theme.border))
+            .child(self.render_run_commands(cx));
         Some(
             h_flex()
                 .flex_none()
                 .h(jnana_ui::BAR_HEIGHT)
                 .pl_3()
-                .pr_2()
-                .gap_2()
+                .pr_1p5()
+                .gap_3()
                 .items_center()
                 .text_sm()
                 .text_color(theme.muted_foreground)
@@ -1151,7 +1356,7 @@ impl Workspace {
         )
     }
 
-    fn render_documents(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_documents(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let has_profiles = !Connections::global(cx).read(cx).profiles().is_empty();
         if !has_profiles {
             return self.render_first_run(cx).into_any_element();
@@ -1173,12 +1378,54 @@ impl Workspace {
                 )
                 .into_any_element(),
         };
+        let tabs = self.render_query_tabs(window, cx);
+        let Some(_) = self.conns.active() else {
+            return v_flex().size_full().min_w_0().child(tabs).child(div().flex_1().min_h_0().child(body)).into_any_element();
+        };
+        // Under the query tab bar, all of it the front tab's: the path bar,
+        // editor and output on the left, the inspector at the right edge
+        // (its header in line with the path bar).
+        let theme = cx.theme().clone();
+        let rem = window.rem_size();
+        let layout = PaneLayout::global(cx);
+        let inspector_width = layout.inspector_width().unwrap_or(rems(21.25).to_pixels(rem));
+        let inspector_min = rems(17.5).to_pixels(rem);
+        let inspector_max = rems(37.5).to_pixels(rem);
+        let main = v_flex()
+            .size_full()
+            .min_w_0()
+            .children(self.render_location(cx))
+            .child(div().flex_1().min_h_0().child(body));
         v_flex()
             .size_full()
             .min_w_0()
-            .child(self.render_query_tabs(cx))
-            .children(self.render_location(cx))
-            .child(div().flex_1().min_h_0().child(body))
+            .child(tabs)
+            .child(
+                div().flex_1().min_h_0().child(
+                    h_resizable("tab-split")
+                        // Remember the width the user gives the inspector.
+                        .on_resize(|state, _, cx| {
+                            if let Some(width) = state.read(cx).sizes().get(1).copied() {
+                                PaneLayout::update(cx, |layout| layout.set_inspector_width(width));
+                            }
+                        })
+                        .child(resizable_panel().child(main))
+                        .child(
+                            resizable_panel()
+                                .visible(self.show_inspector)
+                                .size(inspector_width)
+                                .size_range(inspector_min..inspector_max)
+                                .fixed()
+                                .child(
+                                    v_flex()
+                                        .size_full()
+                                        .bg(theme.sidebar)
+                                        .text_color(theme.sidebar_foreground)
+                                        .child(self.inspector.clone()),
+                                ),
+                        ),
+                ),
+            )
             .into_any_element()
     }
 
@@ -1407,6 +1654,30 @@ fn state_label(status: &ConnStatus, lost: bool) -> &'static str {
 /// the strip scrolls instead.
 fn tab_width(share: Pixels, min: Pixels, max: Pixels) -> (Pixels, bool) {
     if share < min { (min, true) } else { (share.min(max), false) }
+}
+
+/// `name` cut to at most `max` characters in the middle ("nfs_acq…pute_txn"),
+/// so its start and end stay readable.
+fn middle_ellipsis(name: &str, max: usize) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() <= max {
+        return name.to_string();
+    }
+    let keep = max.saturating_sub(1);
+    let (head, tail) = (keep.div_ceil(2), keep / 2);
+    let mut out: String = chars[..head].iter().collect();
+    out.push('…');
+    out.extend(&chars[chars.len() - tail..]);
+    out
+}
+
+/// `name` shortened in the middle until `width` says it fits in `max`.
+fn fit_middle(name: &str, max: Pixels, width: &impl Fn(&str) -> Pixels) -> String {
+    if width(name) <= max {
+        return name.to_string();
+    }
+    let count = name.chars().count();
+    (1..count).rev().map(|n| middle_ellipsis(name, n)).find(|label| width(label) <= max).unwrap_or_else(|| "…".into())
 }
 
 /// Why closing a connection needs a yes, or `None` when nothing would be lost.
@@ -1686,9 +1957,6 @@ impl Render for Workspace {
         let sidebar_width = layout.sidebar_width().unwrap_or(rems(16.5).to_pixels(rem));
         let sidebar_min = rems(12.5).to_pixels(rem);
         let sidebar_max = rems(26.25).to_pixels(rem);
-        let inspector_width = layout.inspector_width().unwrap_or(rems(21.25).to_pixels(rem));
-        let inspector_min = rems(17.5).to_pixels(rem);
-        let inspector_max = rems(37.5).to_pixels(rem);
 
         let title_bar = self.render_title_bar(window, cx);
         let front_is_production = self.conns.active_id().is_some_and(|id| {
@@ -1763,17 +2031,11 @@ impl Render for Workspace {
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("workspace-split")
-                        // Remember the widths the user gives the side panes.
+                        // Remember the width the user gives the sidebar.
                         .on_resize(|state, _, cx| {
-                            let sizes = state.read(cx).sizes().clone();
-                            PaneLayout::update(cx, |layout| {
-                                if let Some(width) = sizes.first() {
-                                    layout.set_sidebar_width(*width);
-                                }
-                                if let Some(width) = sizes.get(2) {
-                                    layout.set_inspector_width(*width);
-                                }
-                            });
+                            if let Some(width) = state.read(cx).sizes().first().copied() {
+                                PaneLayout::update(cx, |layout| layout.set_sidebar_width(width));
+                            }
                         })
                         .child(
                             resizable_panel()
@@ -1789,23 +2051,7 @@ impl Render for Workspace {
                                         .child(self.explorer.clone()),
                                 ),
                         )
-                        .child(resizable_panel().child(documents))
-                        // The inspector, at the window's right edge (⌘I).
-                        .child(
-                            resizable_panel()
-                                // Nothing to inspect without a connection.
-                                .visible(self.show_inspector && !self.conns.is_empty())
-                                .size(inspector_width)
-                                .size_range(inspector_min..inspector_max)
-                                .fixed()
-                                .child(
-                                    v_flex()
-                                        .size_full()
-                                        .bg(theme.sidebar)
-                                        .text_color(theme.sidebar_foreground)
-                                        .child(self.inspector.clone()),
-                                ),
-                        ),
+                        .child(resizable_panel().child(documents)),
                 ),
             )
             .child(status_bar)
@@ -1846,6 +2092,17 @@ mod tests {
         assert!(txn.starts_with("A transaction is open"), "{txn}");
         let both = close_warning(&["a".into()], true).unwrap();
         assert!(both.contains("still running") && both.contains("transaction"), "{both}");
+    }
+
+    #[test]
+    fn long_titles_are_shortened_in_the_middle() {
+        assert_eq!(middle_ellipsis("orders", 14), "orders");
+        assert_eq!(middle_ellipsis("nfs_acquirer_fm_dispute_txn", 14), "nfs_acq…te_txn");
+        assert_eq!(middle_ellipsis("nfs_acquirer_fm_dispute_txn", 16), "nfs_acqu…ute_txn");
+        // Every character as wide as the next: the widest label that fits.
+        let width = |s: &str| px(s.chars().count() as f32 * 7.);
+        assert_eq!(fit_middle("nfs_pre_arbitration_acceptance", px(70.), &width), "nfs_p…ance");
+        assert_eq!(fit_middle("orders", px(70.), &width), "orders");
     }
 
     #[test]

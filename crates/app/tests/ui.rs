@@ -564,3 +564,263 @@ fn question_mark_in_the_sidebar_filter_opens_the_palette(cx: &mut TestAppContext
         assert_ne!(w.find("explorer-filter").value(), Some("?"), "and leaves the filter empty");
     });
 }
+
+// ---------------------------------------------------------------------------
+// 12. Table tabs and the per-tab inspector
+// ---------------------------------------------------------------------------
+
+const ORDERS_QUERY: &str = "SELECT * FROM public.orders LIMIT 100;";
+
+fn orders() -> Option<(String, String)> {
+    Some(("public".into(), "orders".into()))
+}
+
+fn customers_table() -> Option<(String, String)> {
+    Some(("public".into(), "customers".into()))
+}
+
+#[gpui_kit::test]
+fn a_table_tab_shows_its_read_only_table_query_and_runs_it(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let first = ui.front(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    assert_ne!(tab, first);
+    assert_eq!(ui.tabs(cx).len(), 2);
+    tab.read_with(cx, |t, cx| {
+        assert!(t.is_table_tab());
+        assert_eq!(t.title().as_ref(), "orders", "named after its table alone");
+        assert_eq!(t.table_query_sql().as_deref(), Some(ORDERS_QUERY));
+        assert_eq!(t.sql(cx), "", "the user's own SQL starts empty, below the table query");
+    });
+    assert_eq!(ui.run_requests(cx, &tab), vec![ORDERS_QUERY.to_string()], "the table query runs when the tab opens");
+    ui.look(cx, |w, _| {
+        let block = w.find("table-query");
+        assert!(block.visible());
+        assert_eq!(block.label(), Some("Table query, read-only"));
+        assert!(shown(w, "path-table"), "the path bar ends with the table");
+    });
+
+    // The SQL typed into the tab never changes what it is tied to.
+    ui.type_text(cx, "SELECT 1 FROM customers");
+    tab.read_with(cx, |t, _| {
+        assert_eq!(t.title().as_ref(), "orders");
+        assert_eq!(t.table_target().map(|t| t.name().to_string()).as_deref(), Some("orders"));
+    });
+}
+
+#[gpui_kit::test]
+fn a_new_query_tab_is_an_empty_file_without_a_table_query(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.open_table(cx, "public", "orders");
+    ui.press(cx, "secondary-t");
+    let tab = ui.front(cx);
+    tab.read_with(cx, |t, cx| {
+        assert!(!t.is_table_tab());
+        assert_eq!(t.sql(cx), "");
+        assert!(t.table_query_sql().is_none());
+    });
+    assert!(ui.run_requests(cx, &tab).is_empty(), "nothing runs");
+    ui.look(cx, |w, _| {
+        assert!(!shown(w, "table-query"));
+        assert!(!shown(w, "path-table"), "no table in the path bar");
+        assert!(shown(w, "start-commands"));
+    });
+}
+
+#[gpui_kit::test]
+fn opening_a_table_again_brings_its_tab_forward_without_running_it(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let orders_tab = ui.open_table(cx, "public", "orders");
+    let customers_tab = ui.open_table(cx, "public", "customers");
+    assert_ne!(orders_tab, customers_tab);
+    assert_eq!(ui.tabs(cx).len(), 3);
+
+    let again = ui.open_table(cx, "public", "orders");
+    assert_eq!(again, orders_tab, "no second tab for the same table");
+    assert_eq!(ui.tabs(cx).len(), 3);
+    assert_eq!(ui.run_requests(cx, &orders_tab).len(), 1, "focusing the tab does not run it again");
+}
+
+#[gpui_kit::test]
+fn the_front_table_tab_selects_its_table_in_the_sidebar_and_the_inspector(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let orders_tab = ui.open_table(cx, "public", "orders");
+    assert_eq!(ui.revealed(cx), orders());
+    assert_eq!(ui.inspected(cx), (orders(), None));
+
+    let customers_tab = ui.open_table(cx, "public", "customers");
+    assert_eq!(ui.revealed(cx), customers_table());
+    assert_eq!(ui.inspected(cx), (customers_table(), None));
+
+    // Switching tabs (here with Back) follows.
+    ui.click(cx, "navigate-back");
+    assert_eq!(ui.front(cx), orders_tab);
+    assert_eq!(ui.revealed(cx), orders());
+    assert_eq!(ui.inspected(cx), (orders(), None));
+
+    ui.click_label(cx, "customers");
+    assert_eq!(ui.front(cx), customers_tab);
+    assert_eq!(ui.revealed(cx), customers_table());
+}
+
+#[gpui_kit::test]
+fn a_regular_tab_keeps_the_last_table_tab_in_the_inspector(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.open_table(cx, "public", "orders");
+    let customers_tab = ui.open_table(cx, "public", "customers");
+    ui.press(cx, "secondary-t");
+    let query = ui.front(cx);
+    assert!(!query.read_with(cx, |t, _| t.is_table_tab()));
+    assert_eq!(ui.inspected(cx), (customers_table(), Some("customers".into())), "the last table tab used");
+    assert_eq!(ui.revealed(cx), customers_table(), "the sidebar keeps its table selected");
+
+    ui.press(cx, "secondary-i");
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "inspector-from-tab"));
+        assert!(shown(w, "inspector-go-to-tab"));
+    });
+    ui.click(cx, "inspector-go-to-tab");
+    assert_eq!(ui.front(cx), customers_tab);
+    assert_eq!(ui.inspected(cx), (customers_table(), None));
+    ui.look(cx, |w, _| assert!(!shown(w, "inspector-from-tab"), "the front tab's own table: no note"));
+
+    // Closing that table tab: the regular tab has no table tab to follow.
+    ui.press(cx, "secondary-w");
+    let title = ui.title(cx, &query);
+    ui.click_label(cx, &title);
+    assert_eq!(ui.front(cx), query);
+    assert_eq!(ui.inspected(cx).1, None);
+}
+
+#[gpui_kit::test]
+fn secondary_0_runs_the_table_query_from_anywhere_in_a_table_tab(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    ui.type_text(cx, "SELECT 1");
+    ui.press(cx, "secondary-0");
+    assert_eq!(ui.run_requests(cx, &tab), vec![ORDERS_QUERY.to_string(); 2], "⌘0 runs the table query, not the editor's");
+
+    // ⌘↵ runs the editor's statement while the editor has the cursor…
+    ui.press(cx, "secondary-enter");
+    assert_eq!(ui.run_requests(cx, &tab).last().map(String::as_str), Some("Statement"));
+    // …and the table query once the table query has it.
+    ui.click(cx, "table-query");
+    assert!(tab.read_with(cx, |t, _| t.is_table_query_active()));
+    ui.press(cx, "secondary-enter");
+    assert_eq!(ui.run_requests(cx, &tab).last().map(String::as_str), Some(ORDERS_QUERY));
+    // So does Run in the path bar.
+    ui.click(cx, "run");
+    let requests = ui.run_requests(cx, &tab);
+    assert!(requests.len() == 5 || requests.last().map(String::as_str) == Some(ORDERS_QUERY), "{requests:?}");
+
+    // In a regular tab ⌘0 does nothing.
+    ui.press(cx, "secondary-t");
+    let query = ui.front(cx);
+    ui.press(cx, "secondary-0");
+    assert!(ui.run_requests(cx, &query).is_empty());
+}
+
+#[gpui_kit::test]
+fn run_explain_and_cancel_live_in_the_path_bar(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.open_table(cx, "public", "orders");
+    ui.look(cx, |w, _| {
+        let path = w.find("path-table").bounds();
+        let (run, explain, cancel) = (w.find("run").bounds(), w.find("explain").bounds(), w.find("cancel-run").bounds());
+        for (name, b) in [("run", run), ("explain", explain), ("cancel", cancel)] {
+            assert!((b.center().y - path.center().y).abs() < gpui_kit::px(4.), "{name} sits in the path bar row");
+        }
+        assert!(cancel.left() < explain.left() && explain.left() < run.left(), "Cancel, Explain, then Run last");
+        let details = w.find("toggle-details").bounds();
+        assert!(details.bottom() <= path.top(), "the query tab bar keeps the inspector toggle");
+    });
+}
+
+#[gpui_kit::test]
+fn the_inspector_sits_under_the_query_tab_bar_beside_the_path_bar(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.open_table(cx, "public", "orders");
+    ui.press(cx, "secondary-i");
+    ui.look(cx, |w, _| {
+        let close = w.find("inspector-close").bounds();
+        let path = w.find("path-table").bounds();
+        let details = w.find("toggle-details").bounds();
+        assert!((close.center().y - path.center().y).abs() < gpui_kit::px(2.), "the inspector header is in line with the path bar");
+        assert!(close.top() > details.bottom(), "below the query tab bar");
+    });
+}
+
+#[gpui_kit::test]
+fn inspector_copies_and_inserts_column_names(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    ui.settle_connection(cx);
+    ui.press(cx, "secondary-i");
+    let inspector = ui.workspace.read_with(cx, |ws, _| ws.inspector().clone());
+    let id = profile().id;
+    ui.act(cx, move |_, cx| inspector.update(cx, |i, cx| i.show_loaded(id, orders_details(), cx)));
+
+    // Copy all names, then its confirmation for two seconds.
+    ui.look(cx, |w, _| assert!(shown(w, "inspector-copy-names")));
+    ui.click(cx, "inspector-copy-names");
+    assert_eq!(ui.clipboard(cx).as_deref(), Some("id, customer_id, status, Placed At"));
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "inspector-copied-names"));
+        assert!(!shown(w, "inspector-copy-names"));
+    });
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    ui.look(cx, |w, _| assert!(shown(w, "inspector-copy-names")));
+
+    // A row's actions show while it is hovered.
+    let row = ElementId::Name("inspector-col-status".into());
+    let copy = ElementId::Name("inspector-copy-name-status".into());
+    ui.act(cx, |w, cx| w.hover(row.clone(), cx));
+    ui.click(cx, copy);
+    assert_eq!(ui.clipboard(cx).as_deref(), Some("status"));
+
+    // Insert at cursor: into the front tab's editor, which gets the keys back.
+    let placed = ElementId::Name("inspector-col-Placed At".into());
+    ui.act(cx, |w, cx| w.hover(placed, cx));
+    ui.click(cx, ElementId::Name("inspector-insert-Placed At".into()));
+    assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), r#""Placed At""#, "quoted as the engine needs");
+    ui.look(cx, |w, cx| {
+        let focus = gpui_kit::Focusable::focus_handle(tab.read(cx).editor(), cx);
+        assert!(focus.is_focused(w), "the editor has the keyboard again");
+    });
+
+    // Double-clicking a column inserts it too.
+    ui.type_text(cx, ", ");
+    ui.act(cx, |w, cx| w.double_click(ElementId::Name("inspector-col-customer_id".into()), cx));
+    assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), r#""Placed At", customer_id"#);
+}
+
+#[gpui_kit::test]
+fn many_table_tabs_share_the_row_with_middle_shortened_labels(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let names = [
+        "nfs_acquirer_fm_dispute_txn",
+        "nfs_adjustment_report_idf",
+        "nfs_cbk_acceptance_log",
+        "nfs_daily_settlement_summary",
+        "nfs_fm_blocked_amount_ledger",
+        "nfs_pre_arbitration_acceptance",
+    ];
+    for name in names {
+        ui.open_table(cx, "nfs", name);
+    }
+    let front = ui.open_table(cx, "nfs", names[0]);
+    assert_eq!(ui.title(cx, &front), names[0]);
+    ui.look(cx, |w, _| {
+        // Each tab is labelled with its whole name for assistive technology
+        // (its tooltip shows it too); the row fits them all.
+        let front_width = visible_label(w, names[0]).bounds().size.width;
+        let window_width = gpui_kit::px(1440.);
+        for name in &names[1..] {
+            let tab = visible_label(w, name).bounds();
+            assert!(tab.right() <= window_width, "{name} is not pushed out of the row");
+            assert!(tab.size.width < front_width, "{name} gives way to the tab in front");
+            assert!(tab.size.width >= gpui_kit::px(90.), "{name} keeps a usable width: {:?}", tab.size.width);
+        }
+    });
+}

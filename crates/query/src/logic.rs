@@ -152,6 +152,30 @@ pub(crate) fn single_source_table(sql: &str, engine: jnana_db::Engine) -> Option
     }
 }
 
+/// A table tab's read-only table query on one line, in `engine`'s dialect:
+/// `SELECT * FROM <schema>.<name> LIMIT <limit>;` (Oracle: `FETCH FIRST`).
+pub fn table_query_sql(engine: jnana_db::Engine, schema: &str, name: &str, limit: usize) -> String {
+    let q = |s: &str| jnana_db::sql::quote_ident(s, engine);
+    let table = format!("{}.{}", q(schema), q(name));
+    match engine {
+        jnana_db::Engine::Oracle => format!("SELECT * FROM {table} FETCH FIRST {limit} ROWS ONLY;"),
+        _ => format!("SELECT * FROM {table} LIMIT {limit};"),
+    }
+}
+
+/// Byte ranges of the keywords and numbers in `sql`, for colouring a line
+/// of SQL drawn outside the editor (a table tab's table query).
+pub(crate) fn keyword_and_number_ranges(sql: &str, engine: jnana_db::Engine) -> Vec<(std::ops::Range<usize>, bool)> {
+    tokenize(sql, engine)
+        .into_iter()
+        .filter_map(|t| match t.kind {
+            TokenKind::Keyword => Some((t.start..t.end, true)),
+            TokenKind::Number => Some((t.start..t.end, false)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The dialect to tokenize with when the engine is unknown: backticks mean
 /// MySQL quoting, otherwise standard double quotes.
 pub(crate) fn dialect_hint(sql: &str) -> jnana_db::Engine {
@@ -525,6 +549,17 @@ impl RunTally {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_queries_quote_and_limit_per_engine() {
+        use jnana_db::Engine;
+        assert_eq!(table_query_sql(Engine::Postgres, "public", "orders", 100), "SELECT * FROM public.orders LIMIT 100;");
+        assert_eq!(table_query_sql(Engine::Postgres, "public", "Order Items", 100), r#"SELECT * FROM public."Order Items" LIMIT 100;"#);
+        assert_eq!(table_query_sql(Engine::MySql, "shop", "orders", 100), "SELECT * FROM `shop`.`orders` LIMIT 100;");
+        assert_eq!(table_query_sql(Engine::Oracle, "JNANA", "ORDERS", 100), "SELECT * FROM JNANA.ORDERS FETCH FIRST 100 ROWS ONLY;");
+        let marks = keyword_and_number_ranges("SELECT * FROM t LIMIT 100;", Engine::Postgres);
+        assert!(marks.contains(&(0..6, true)) && marks.contains(&(22..25, false)), "{marks:?}");
+    }
 
     #[test]
     fn single_source_table_only_for_plain_selects() {

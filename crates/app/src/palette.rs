@@ -25,7 +25,7 @@ use jnana_db::{DbObject, Engine, ObjectKind, fmt};
 use gpui_kit::component::input::Search;
 use jnana_ui::actions::{
     CloseTab, CopyResults, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput, NavigateBack,
-    NavigateForward, NewConnection, NewTab, OpenPreferences, RenameTab, RunScript, RunStatement, ShowHistory,
+    NavigateForward, NewConnection, NewTab, OpenPreferences, RenameTab, RunScript, RunStatement, RunTableQuery, ShowHistory,
     ToggleActivity, ToggleDetails, ToggleOutput, ToggleRawResults, ToggleSidebar,
 };
 use jnana_ui::{AppIcon, EngineBadge, OutputDock, PaneLayout, actions::{QUERY_CONTEXT, key_binding}};
@@ -34,15 +34,12 @@ use uuid::Uuid;
 use crate::workspace::{ShellCommand, Workspace};
 
 actions!(palette, [
-    /// Open the highlighted table and run its preview at once.
+    /// Open the highlighted table (its table tab runs its table query) or run the command.
     OpenAndRun,
 ]);
 
 /// Key context of the GPUI Kit `Command` component.
 const COMMAND_CONTEXT: &str = "Command";
-
-/// Rows a table preview fetches, the same as the explorer's preview.
-const PREVIEW_LIMIT: usize = 100;
 
 /// Most tables handed to `Command` at once.
 const TABLE_CAP: usize = 200;
@@ -90,6 +87,8 @@ fn commands() -> Vec<PaletteCommand> {
         // Both produce a plan; the label says which one also runs the statement.
         command("Explain", AppIcon::Explain, Route::Tab, Some(Box::new(ExplainStatement))),
         command("Explain analyze…", AppIcon::Explain, Route::Tab, Some(Box::new(ExplainAnalyze))),
+        // A table tab's read-only table query; nothing in a regular tab.
+        command("Run table query", AppIcon::Run, Route::Tab, Some(Box::new(RunTableQuery))),
         command("Format SQL", AppIcon::Format, Route::Shell(C::FormatSql), Some(Box::new(FormatSql))),
         // The shown result: copy in the format last chosen, or view it as text.
         command("Copy results", AppIcon::Copy, Route::Tab, Some(Box::new(CopyResults))),
@@ -226,22 +225,11 @@ fn table_meta(obj: &DbObject) -> String {
     }
 }
 
-/// Opens a preview tab for `obj` on `connection`, the connection it was listed from.
-fn open_table(
-    workspace: &WeakEntity<Workspace>,
-    connection: Uuid,
-    obj: &DbObject,
-    run: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let Some(engine) = Connections::global(cx).read(cx).profile(connection).map(|p| p.engine) else { return };
-    let sql = jnana_db::preview_sql(engine, obj, PREVIEW_LIMIT);
-    _ = workspace.update(cx, |ws, cx| ws.open_sql_on(connection, sql, run, window, cx));
-}
-
-fn mod_key() -> &'static str {
-    if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" }
+/// Opens the table tab of `obj` on `connection`, the connection it was
+/// listed from (or brings it forward); a new one runs its table query.
+fn open_table(workspace: &WeakEntity<Workspace>, connection: Uuid, obj: &DbObject, window: &mut Window, cx: &mut App) {
+    let (schema, name) = (obj.schema.clone().into(), obj.name.clone().into());
+    _ = workspace.update(cx, |ws, cx| ws.open_table_tab(connection, schema, name, window, cx));
 }
 
 /// Opens the palette. `open` lists the connections that have a tab; the
@@ -400,20 +388,21 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
             };
         }
 
-        // Enter opens the table's preview without running it; ⌘↵ opens and runs.
+        // Enter (and ⌘↵) open the table's table tab, or run the command.
         let confirm = {
             let workspace = workspace.clone();
             let tables = tables.clone();
             let saved = saved.clone();
             let current = current.clone();
-            Rc::new(move |path: IndexPath, run: bool, window: &mut Window, cx: &mut App| {
+            Rc::new(move |path: IndexPath, _run: bool, window: &mut Window, cx: &mut App| {
                 let Some(group) = current.group_at(path.section) else { return };
                 let Some(&ix) = current.rows(group).get(path.row) else { return };
                 match group {
                     Group::Tables => {
                         let Some(connection) = active else { return };
                         window.close_dialog(cx);
-                        open_table(&workspace, connection, &tables[ix], run, window, cx);
+                        // Enter and ⌘↵ alike: a table opens in its table tab.
+                        open_table(&workspace, connection, &tables[ix], window, cx);
                     }
                     Group::Panes | Group::Commands => {
                         let all = if group == Group::Panes { pane_commands(dock) } else { commands() };
@@ -461,7 +450,6 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
                     .text_color(cx.theme().muted_foreground)
                     .child("↑↓ to move")
                     .child("↵ to open")
-                    .child(format!("{}↵ to open and run", mod_key()))
                     .child(div().flex_1())
                     .child(
                         Button::new("palette-close")

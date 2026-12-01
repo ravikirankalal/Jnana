@@ -187,6 +187,88 @@ impl Ui {
     pub fn clipboard(&self, cx: &mut TestAppContext) -> Option<String> {
         cx.read_from_clipboard().and_then(|item| item.text())
     }
+
+    /// Opens (or brings forward) the table tab of `schema.name` on the test
+    /// connection, as a double-click on the table in the sidebar does
+    /// (`ExplorerEvent::OpenTable`; the headless suite has no schema tree).
+    pub fn open_table(&self, cx: &mut TestAppContext, schema: &str, name: &str) -> Entity<QueryTab> {
+        let workspace = self.workspace.clone();
+        let (schema, name) = (schema.to_string(), name.to_string());
+        self.act(cx, move |window, cx| {
+            workspace.update(cx, |ws, cx| ws.open_table_tab(profile().id, schema.into(), name.into(), window, cx));
+        });
+        self.front(cx)
+    }
+
+    /// What each run of `tab` asked for (see `QueryTab::run_requests`).
+    pub fn run_requests(&self, cx: &mut TestAppContext, tab: &Entity<QueryTab>) -> Vec<String> {
+        tab.read_with(cx, |t, _| t.run_requests().to_vec())
+    }
+
+    /// The table the sidebar was asked to select.
+    pub fn revealed(&self, cx: &mut TestAppContext) -> Option<(String, String)> {
+        self.workspace.read_with(cx, |ws, cx| {
+            ws.explorer().read(cx).revealed_table().map(|(_, s, n)| (s.to_string(), n.to_string()))
+        })
+    }
+
+    /// The table the inspector shows, and the table tab it names ("From tab …").
+    pub fn inspected(&self, cx: &mut TestAppContext) -> (Option<(String, String)>, Option<String>) {
+        self.workspace.read_with(cx, |ws, cx| {
+            let inspector = ws.inspector().read(cx);
+            (
+                inspector.object().map(|(_, s, n)| (s.to_string(), n.to_string())),
+                inspector.from_tab().map(|t| t.to_string()),
+            )
+        })
+    }
+
+    /// Waits until the test connection is no longer connecting. Its attempts
+    /// fail at once (nothing listens on its port) but finish on the database
+    /// runtime's threads; a failure clears the inspector, so tests that give
+    /// it details wait for the attempts a run started.
+    pub fn settle_connection(&self, cx: &mut TestAppContext) {
+        for _ in 0..400 {
+            cx.run_until_parked();
+            let connecting = cx.update(|cx| {
+                jnana_connections::Connections::global(cx).read(cx).status(profile().id)
+                    == jnana_connections::ConnStatus::Connecting
+            });
+            if !connecting {
+                cx.run_until_parked();
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the test connection kept connecting");
+    }
+}
+
+/// Details of `public.orders` as the inspector would load them.
+pub fn orders_details() -> jnana_db::TableDetails {
+    let column = |name: &str, data_type: &str, primary_key: bool| jnana_db::ColumnInfo {
+        name: name.into(),
+        data_type: data_type.into(),
+        nullable: false,
+        primary_key,
+        default: None,
+    };
+    jnana_db::TableDetails {
+        schema: "public".into(),
+        name: "orders".into(),
+        kind: jnana_db::ObjectKind::Table,
+        columns: vec![
+            column("id", "bigint", true),
+            column("customer_id", "bigint", false),
+            column("status", "text", false),
+            column("Placed At", "timestamptz", false),
+        ],
+        indexes: Vec::new(),
+        constraints: Vec::new(),
+        ddl: Ok("CREATE TABLE public.orders ();".into()),
+        row_estimate: None,
+        size_bytes: None,
+    }
 }
 
 /// The SQL of [`customers`].

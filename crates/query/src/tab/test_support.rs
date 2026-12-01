@@ -33,6 +33,13 @@ impl QueryTab {
         }
         self.complete_run(total, window, cx);
     }
+
+    /// What each run of this tab asked for, oldest first: a table query's
+    /// SQL, else the kind of run (`Statement`, `Script`). Recorded before the
+    /// connection is needed, so it shows runs a test has no database for.
+    pub fn run_requests(&self) -> &[String] {
+        &self.run_requests
+    }
 }
 
 fn done(stmt: usize, sql: &str, outcome: StreamOutcome) -> StreamEvent {

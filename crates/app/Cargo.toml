@@ -27,3 +27,4 @@ log.workspace = true
 # its test platform, and the query tab's no-database run fixture.
 gpui-kit = { workspace = true, features = ["test-support"] }
 jnana-query = { path = "../query", features = ["test-support"] }
+jnana-explorer = { path = "../explorer", features = ["test-support"] }

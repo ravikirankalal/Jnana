@@ -5,8 +5,9 @@
 //! Connections are tabs in the window's title bar; with none open the sidebar
 //! says where to open one.
 //!
-//! Tables and views open as a preview query (double-click, Enter, or the
-//! context menu). The tree is virtualised by `Tree`; only expanded branches
+//! Tables and views open in a table tab (double-click, Enter, or the context
+//! menu's Preview rows); the shell keeps one table tab per table and selects
+//! the front table tab's table here ([`Explorer::reveal_table`]). The tree is virtualised by `Tree`; only expanded branches
 //! are materialised, so schemas with thousands of tables stay fast.
 
 mod favorites;
@@ -67,6 +68,9 @@ const PREVIEW_LIMIT: usize = 100;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExplorerEvent {
     OpenQuery { connection: Uuid, sql: String, run: bool },
+    /// Open (or bring forward) the table tab of `schema.name` (double-click,
+    /// Enter, Preview rows).
+    OpenTable { connection: Uuid, schema: SharedString, name: SharedString },
     /// Show this table or view in the inspector (⌘I, row menu › Table details).
     ShowDetails { connection: Uuid, schema: SharedString, name: SharedString },
 }
@@ -165,6 +169,10 @@ pub struct Explorer {
     /// The table or view last handed to the inspector, so a selection is
     /// followed once.
     followed: Option<SharedString>,
+    /// The table of the table tab in front (or of the last one used): the
+    /// tree selects it, now or once its connection's tables are loaded.
+    revealed: Option<InspectedObject>,
+    reveal_pending: bool,
     window: WindowId,
     /// Rebuilds once a minute while Recent is shown, so "2m" keeps counting.
     _clock: Task<()>,
@@ -235,6 +243,8 @@ impl Explorer {
             open_tables: HashSet::new(),
             menu_open: None,
             followed: None,
+            revealed: None,
+            reveal_pending: false,
             window: window.window_handle().window_id(),
             _clock: clock,
             _subscriptions: subscriptions,
@@ -259,6 +269,56 @@ impl Explorer {
         let node = self.selected_node(cx)?;
         let (id, obj) = self.any_object(&node, cx)?;
         Some((id, obj.schema.into(), obj.name.into()))
+    }
+
+    /// Selects `object` in the tree and scrolls it into view, opening its
+    /// section: the table of the table tab in front. Waits for the tables of
+    /// its connection when they are not loaded yet.
+    pub fn reveal_table(&mut self, object: Option<InspectedObject>, cx: &mut Context<Self>) {
+        self.reveal_pending = object.is_some();
+        self.revealed = object;
+        self.apply_reveal(cx);
+    }
+
+    /// The table the shell asked the tree to select ([`Self::reveal_table`]).
+    pub fn revealed_table(&self) -> Option<&InspectedObject> {
+        self.revealed.as_ref()
+    }
+
+    fn apply_reveal(&mut self, cx: &mut Context<Self>) {
+        if !self.reveal_pending {
+            return;
+        }
+        let Some((connection, schema, name)) = self.revealed.clone() else { return };
+        if self.active(cx) != Some(connection) {
+            return;
+        }
+        let filtering = !self.query.is_empty();
+        let Some(view) = self.views.get_mut(&connection) else { return };
+        let Some(snapshot) = view.snapshot.clone() else { return };
+        self.reveal_pending = false;
+        let objects = schema::objects(&snapshot);
+        let Some(index) = objects.iter().position(|o| o.schema == schema.as_ref() && o.name == name.as_ref()) else {
+            return;
+        };
+        // Open the section that holds it.
+        let mut opened = false;
+        if let Some(group) = view.groups.iter().find(|g| g.objects.contains(&index)).map(|g| g.id()) {
+            opened = if filtering { view.collapsed_while_filtering.remove(&group) } else { view.expanded.insert(group) };
+        }
+        let node = model::object_id(&schema, &name);
+        // The shell shows this table in the inspector already.
+        self.followed = Some(node.clone());
+        if opened {
+            self.rebuild(cx);
+        }
+        self.tree.update(cx, |tree, cx| {
+            if let Some(ix) = tree.index_of(&node) {
+                tree.set_selected_index(Some(ix), cx);
+                tree.scroll_to_item(ix, gpui_kit::ScrollStrategy::Center);
+            }
+        });
+        cx.notify();
     }
 
     /// The inspector of this window follows the selected table or view.
@@ -678,6 +738,8 @@ impl Explorer {
                 tree.set_selected_index(ix, cx);
             }
         });
+        // A table tab's table waiting for its connection's tables.
+        self.apply_reveal(cx);
         cx.notify();
     }
 
@@ -728,11 +790,10 @@ impl Explorer {
         self.tree.read(cx).selected_item().map(|item| item.id.clone())
     }
 
+    /// Opens the table's table tab (or brings it forward).
     fn preview(&mut self, node: &SharedString, cx: &mut Context<Self>) {
         let Some((connection, obj)) = self.object(node, cx) else { return };
-        let Some(engine) = self.connections.read(cx).profile(connection).map(|p| p.engine) else { return };
-        let sql = jnana_db::preview_sql(engine, &obj, PREVIEW_LIMIT);
-        cx.emit(ExplorerEvent::OpenQuery { connection, sql, run: true });
+        cx.emit(ExplorerEvent::OpenTable { connection, schema: obj.schema.into(), name: obj.name.into() });
     }
 
     fn copy(&self, node: &SharedString, qualified: bool, cx: &mut Context<Self>) {
