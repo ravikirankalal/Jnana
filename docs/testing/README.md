@@ -120,7 +120,7 @@ the click point.
 - **Masks** (`tests/visual/masks.sh`, magenta in goldens): the backend pid in
   the status bar (every shot; its width also moves "Auto-commit"), statement
   durations in the output header and the expanded status row, and the
-  relative time of Recent entries. Durations are always 7 monospace
+  Activity count (the inspector's query can land before or after the shot). Durations are always 7 monospace
   characters below one second, so nothing beside them moves.
 - **Caret**: under Xvfb without a window manager no blinking caret shows up in
   the captures (checked by sampling the editor repeatedly). If one ever
