@@ -1045,3 +1045,12 @@ fn preferences_scripts_sets_where_new_scripts_are_saved(cx: &mut TestAppContext)
     ui.click(cx, "save-new-jnana");
     assert_eq!(ui.workspace.read_with(cx, |_, cx| save_new_mode(cx)), SaveNewMode::JnanaFolder);
 }
+
+#[gpui_kit::test]
+fn scripts_view_without_a_connection_says_how_to_get_one(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = profile().id;
+    ui.click(cx, ElementId::Name(format!("close-connection-{id}").into()));
+    ui.press(cx, "secondary-shift-e");
+    ui.look(cx, |w, _| assert!(has_visible_label(w, "Open a connection to see its scripts")));
+}

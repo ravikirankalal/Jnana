@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
     button::{Button, ButtonVariants as _},
@@ -929,7 +930,12 @@ impl ScriptsView {
         let muted = cx.theme().muted_foreground;
         let message = |text: SharedString| div().px_2().py_2().text_sm().text_color(muted).child(text);
         if self.connection.is_none() {
-            return message("Open a connection to see its scripts".into()).into_any_element();
+            let text = "Open a connection to see its scripts";
+            return message(text.into())
+                .id("scripts-no-connection")
+                .test_support()
+                .aria_label(text)
+                .into_any_element();
         }
         if !self.query.is_empty() && self.shown == 0 {
             let typed = self.filter.read(cx).value().trim().to_string();
@@ -942,7 +948,19 @@ impl ScriptsView {
             .size_full()
             .when_some(self.note.clone(), |this, note| {
                 // The front table tab has no script yet.
-                this.child(div().flex_none().px_2().pt_1().pb_2().text_xs().text_color(muted).child(note))
+                this.child(
+                    div()
+                        .id("scripts-no-file-note")
+                        .test_support()
+                        .aria_label(note.clone())
+                        .flex_none()
+                        .px_2()
+                        .pt_1()
+                        .pb_2()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(note),
+                )
             })
             .child(
                 div()

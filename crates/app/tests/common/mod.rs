@@ -89,9 +89,10 @@ pub fn boot_with(cx: &mut TestAppContext, reset: bool) -> Ui {
             PaneLayout::update(cx, |layout| *layout = PaneLayout::default());
             AppPrefs::update(cx, |prefs| *prefs = jnana_db::Preferences::default());
             // Script settings are shared on disk too: the default mode, and
-            // a Jnana folder inside the test directory (typing in a tab
-            // creates a script there).
-            let root = config_dir().join("Jnana");
+            // a Jnana folder of this test's own inside the test directory
+            // (typing in a tab creates a script there, and a table tab
+            // would load the one another test left).
+            let root = config_dir().join(format!("Jnana-{}", uuid::Uuid::new_v4()));
             jnana_scripts::Scripts::global(cx).update(cx, |s, cx| {
                 s.set_save_new_mode(jnana_scripts::SaveNewMode::JnanaFolder, cx);
                 s.set_root(Some(root), cx);

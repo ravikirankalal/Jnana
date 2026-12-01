@@ -1787,6 +1787,7 @@ impl Workspace {
         };
         v_flex()
             .id("sidebar-rail")
+            .test_support()
             .flex_none()
             // 40px: the rail's fixed width, as drawn.
             .w(rems(2.5))
