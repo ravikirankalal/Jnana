@@ -47,6 +47,7 @@ Contract points between `tab.rs` (editor) and the results view (grid): the grid 
 - `RefreshSidebar`: ⌘R and F5.
 - `FindInResults`: ⌘F while the grid has focus; the editor's own ⌘F still works there.
 - `ToggleEditMode`: no default key.
+- `SaveAll`: ⌘⌥S. It flushes every tab through `QueryTab::save_now`, and asks for a location for never-saved tabs in Ask mode. Quit and window close flush without dialogs.
 
 All of them also appear in the Preferences shortcut list and the palette.
 
