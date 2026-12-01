@@ -26,7 +26,8 @@ use super::style::{
     success_tint, warning_tint,
 };
 use super::{Attempt, CONTEXT, ConnectionDialog, Entry, Kind, Loading, Origin, SshKind, Step};
-use crate::core_api::{Fix, StageState};
+use super::RowState;
+use crate::core_api::Fix;
 
 fn title(this: &ConnectionDialog) -> String {
     match this.step {
@@ -482,7 +483,7 @@ impl ConnectionDialog {
                     })),
                 ));
                 if by == 2 {
-                    let path = crate::core_api::tnsnames_path(None).map(|p| crate::core_api::tilde(&p)).unwrap_or_default();
+                    let path = crate::core_api::tnsnames_label();
                     let help = if self.tns_aliases.is_empty() {
                         format!("No aliases found in {path}.")
                     } else {
@@ -645,22 +646,22 @@ impl ConnectionDialog {
         panel(theme).id("checklist").gap(cv(2.)).px_3().py_2().children(rows.iter().enumerate().map(|(ix, row)| {
             let (icon, label_color, detail, detail_color, busy): (AnyElement, _, String, _, bool) = match &row.state {
                 None => (wait_dot(theme), theme.muted_foreground, String::new(), theme.muted_foreground, false),
-                Some(StageState::Running) => (Spinner::new().xsmall().color(theme.primary).into_any_element(), theme.foreground, String::new(), theme.muted_foreground, true),
-                Some(StageState::Done(d)) => (
+                Some(RowState::Running) => (Spinner::new().xsmall().color(theme.primary).into_any_element(), theme.foreground, String::new(), theme.muted_foreground, true),
+                Some(RowState::Done(d)) => (
                     Icon::new(IconName::Check).xsmall().text_color(theme.success).into_any_element(),
                     theme.foreground,
                     d.clone(),
                     theme.muted_foreground,
                     false,
                 ),
-                Some(StageState::Failed(d)) => (
+                Some(RowState::Failed(d)) => (
                     Icon::new(IconName::Close).xsmall().text_color(theme.danger).into_any_element(),
                     theme.danger,
                     d.clone(),
                     theme.danger,
                     false,
                 ),
-                Some(StageState::Skipped(d)) => (wait_dot(theme), theme.muted_foreground, d.clone(), theme.muted_foreground, false),
+                Some(RowState::Skipped) => (wait_dot(theme), theme.muted_foreground, String::new(), theme.muted_foreground, false),
             };
             h_flex()
                 .id(("check-row", ix))
@@ -671,7 +672,7 @@ impl ConnectionDialog {
                     div()
                         .text_color(label_color)
                         .when(busy, |d| d.font_weight(FontWeight::MEDIUM))
-                        .child(logic::stage_label(&row.stage, engine)),
+                        .child(row.stage.label(engine)),
                 )
                 .child(div().flex_1())
                 .child(div().text_xs().text_color(detail_color).child(detail))
@@ -986,7 +987,7 @@ impl ConnectionDialog {
             .child(hint("The folder with ewallet.pem, for TLS with a wallet.", &theme))
             .into_any_element(),
             SectionKey::OraTns => {
-                let path = crate::core_api::tnsnames_path(None).map(|p| crate::core_api::tilde(&p)).unwrap_or_default();
+                let path = crate::core_api::tnsnames_label();
                 let text = match self.tns_aliases.len() {
                     0 => format!("No tnsnames.ora found at {path}. Set TNS_ADMIN to its folder."),
                     n => format!("{n} aliases from {path}. Choose one under Connect by, TNS alias."),
@@ -1013,8 +1014,8 @@ impl ConnectionDialog {
                         ix,
                         if r.ok { "✓" } else { "✕" },
                         if r.ok { theme.success } else { theme.danger },
-                        r.hop.clone(),
-                        r.ms.clone().or(r.error.clone()).unwrap_or_default(),
+                        r.label.clone(),
+                        r.ms.map(|ms| format!("{ms} ms")).or(r.error.clone()).unwrap_or_default(),
                         theme,
                     )
                     .into_any_element()

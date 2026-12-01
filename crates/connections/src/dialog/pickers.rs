@@ -99,7 +99,7 @@ pub struct TnsItem {
 
 impl From<&TnsAlias> for TnsItem {
     fn from(a: &TnsAlias) -> Self {
-        Self { name: a.name.clone().into(), address: a.address().into() }
+        Self { name: a.name.clone().into(), address: a.summary().into() }
     }
 }
 

@@ -274,8 +274,10 @@ fn unreachable_keeps_the_details_and_offers_save_without_connecting(cx: &mut Tes
             let rows = crate::core_api::stages(&profile).into_iter().map(|stage| Row { stage, state: None }).collect();
             d.attempt = Attempt::Running { rows, test_only: false };
             let error = ConnectError {
-                stage: Stage::Reach("db.prod.internal:5432".into()),
+                stage: Stage::Reach { host: "db.prod.internal".into(), port: 5432 },
                 kind: ConnectErrorKind::Unreachable,
+                title: "Can’t reach db.prod.internal:5432.".into(),
+                hint: "No answer within 5 s.".into(),
                 message: "timed out".into(),
                 fix: None,
             };

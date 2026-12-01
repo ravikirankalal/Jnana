@@ -39,6 +39,28 @@ use uuid::Uuid;
 
 use crate::Connections;
 use crate::core_api::{self, ConnectError, Fix, Found, HopResult, Listed, Stage, StageState, TnsAlias};
+
+/// A checklist row's state; `Done` and `Failed` carry the short detail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RowState {
+    Running,
+    Done(String),
+    Failed(String),
+    Skipped,
+}
+
+impl From<StageState> for RowState {
+    fn from(s: StageState) -> Self {
+        match s {
+            StageState::Running => RowState::Running,
+            StageState::Done { elapsed, detail } => {
+                RowState::Done(if detail.is_empty() { jnana_db::fmt::duration(elapsed) } else { detail })
+            }
+            StageState::Failed { detail, .. } => RowState::Failed(detail),
+            StageState::Skipped => RowState::Skipped,
+        }
+    }
+}
 use logic::{ErrorCopy, SectionKey};
 use pickers::{RecentHostsDelegate, TnsItem};
 pub use start::StartView;
@@ -178,7 +200,7 @@ pub(crate) enum Origin {
 #[derive(Debug, Clone)]
 pub(crate) struct Row {
     pub stage: Stage,
-    pub state: Option<StageState>,
+    pub state: Option<RowState>,
 }
 
 pub(crate) enum Attempt {
@@ -364,7 +386,7 @@ impl ConnectionDialog {
         let hosts = connections.read(cx).recent_hosts();
         let host_input = inputs.host.clone();
         let recent = cx.new(|cx| ListState::new(RecentHostsDelegate::new(hosts, host_input), window, cx));
-        let tns_aliases = core_api::aliases(None);
+        let tns_aliases = core_api::aliases();
         let items: Vec<TnsItem> = tns_aliases.iter().map(TnsItem::from).collect();
         let tns = cx.new(|cx| SelectState::new(items, None, window, cx));
         let start = cx.new(|cx| StartPanel::new(false, window, cx));
@@ -553,12 +575,12 @@ impl ConnectionDialog {
                 self.pending_focus = Some(Focus::Host);
             }
             Entry::Pasted(parsed) => {
-                let mut profile = ConnectionProfile::new(parsed.engine.unwrap_or(Engine::Postgres));
+                let mut profile = ConnectionProfile::new(parsed.engine);
                 profile.id = self.profile.id;
-                parsed.apply(&mut profile);
+                parsed.apply_to(&mut profile);
                 self.origin = Origin::Paste;
                 self.fill(&profile, window, cx);
-                self.port = parsed.port.or(Some(profile.port));
+                self.port = Some(parsed.port);
                 self.form_back = Some(Step::Start);
                 self.step = Step::Form;
                 self.pending_focus = Some(if parsed.password.is_empty() { Focus::Password } else { Focus::Host });
@@ -572,6 +594,9 @@ impl ConnectionDialog {
                     Engine::MySql => String::new(),
                     e => e.default_database().to_string(),
                 });
+                if let Some(user) = &found.user {
+                    profile.user = user.clone();
+                }
                 profile.tls_mode = TlsMode::default_for(found.engine);
                 self.origin = Origin::Local(match &found.version {
                     Some(v) => format!("{} {v}", found.product),
@@ -678,10 +703,7 @@ impl ConnectionDialog {
         if v.is_empty() {
             return None;
         }
-        Some(match v.strip_prefix("~/") {
-            Some(rest) => std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default().join(rest),
-            None => std::path::PathBuf::from(v),
-        })
+        Some(core_api::expand(&v))
     }
 
     /// The profile the form describes. `Err` names the field that can't be read.
@@ -794,7 +816,7 @@ impl ConnectionDialog {
     fn apply_alias(&mut self, alias: &TnsAlias) {
         self.profile.host = alias.host.clone();
         self.profile.port = alias.port;
-        self.profile.database = alias.service.clone();
+        self.profile.database = alias.service.clone().or(alias.sid.clone()).unwrap_or_default();
     }
 
     fn use_tns_alias(&mut self, name: String, cx: &mut Context<Self>) {
@@ -911,7 +933,8 @@ impl ConnectionDialog {
         };
         let Some(ssh) = profile.ssh.clone() else { return };
         self.tunnel_test = Loading::Busy;
-        let fut = on_tokio(cx, core_api::test_tunnel(ssh, profile.host.clone(), profile.port));
+        let (host, port) = (profile.host.clone(), profile.port);
+        let fut = on_tokio(cx, async move { jnana_db::test_tunnel_to(&ssh, &host, port).await });
         self.tasks.push(cx.spawn(async move |this, cx| {
             let result = fut.await;
             _ = this.update(cx, |this, cx| {
@@ -1044,7 +1067,7 @@ impl ConnectionDialog {
         let started = std::time::Instant::now();
         let fut = on_tokio(
             cx,
-            core_api::connect_staged(profile.clone(), log, move |stage, state| {
+            Connection::connect_staged(profile.clone(), log, move |stage, state| {
                 let _ = tx.unbounded_send((stage, state));
             }),
         );
@@ -1053,10 +1076,15 @@ impl ConnectionDialog {
             use futures::StreamExt as _;
             while let Some((stage, state)) = rx.next().await {
                 let alive = this.update(cx, |this, cx| {
-                    if let Attempt::Running { rows, .. } = &mut this.attempt
-                        && let Some(row) = rows.iter_mut().find(|r| r.stage == stage)
-                    {
-                        row.state = Some(state);
+                    if let Attempt::Running { rows, .. } = &mut this.attempt {
+                        match rows.iter_mut().find(|r| r.stage == stage) {
+                            Some(row) => row.state = Some(state.into()),
+                            // A stage the plan didn't name (an SSH hop): after the last one heard from.
+                            None => {
+                                let at = rows.iter().rposition(|r| r.state.is_some()).map_or(0, |i| i + 1);
+                                rows.insert(at, Row { stage, state: Some(state.into()) });
+                            }
+                        }
                         cx.notify();
                     }
                 });
@@ -1092,11 +1120,8 @@ impl ConnectionDialog {
             Ok(conn) => {
                 let summary = format!("Connected · {} · {}", conn.info.version, jnana_db::fmt::duration(elapsed));
                 let mut rows = rows;
-                for row in &mut rows {
-                    if row.state.is_none() {
-                        row.state = Some(StageState::Done(String::new()));
-                    }
-                }
+                // Planned rows the connect never reported weren't part of it.
+                rows.retain(|r| r.state.is_some());
                 if test_only {
                     close(conn, cx);
                     self.attempt = Attempt::Tested { rows, summary };
@@ -1110,15 +1135,28 @@ impl ConnectionDialog {
             Err(error) => {
                 let copy = logic::error_copy(&error, &profile);
                 let mut rows = rows;
-                let failed_at = rows.iter().position(|r| r.stage == error.stage);
-                for (ix, row) in rows.iter_mut().enumerate() {
-                    if failed_at.is_some_and(|f| ix > f) && !matches!(row.state, Some(StageState::Done(_))) {
-                        row.state = Some(StageState::Skipped(String::new()));
+                let failed_at = match rows.iter().position(|r| r.stage == error.stage) {
+                    Some(ix) => ix,
+                    None => {
+                        let at = rows.iter().rposition(|r| r.state.is_some()).map_or(0, |i| i + 1);
+                        rows.insert(at, Row { stage: error.stage.clone(), state: None });
+                        at
                     }
-                    if Some(ix) == failed_at {
-                        row.state = Some(StageState::Failed(copy.detail.clone()));
+                };
+                for (ix, row) in rows.iter_mut().enumerate() {
+                    if ix == failed_at {
+                        row.state = Some(RowState::Failed(copy.detail.clone()));
+                    } else if ix > failed_at && !matches!(row.state, Some(RowState::Done(_))) {
+                        row.state = Some(RowState::Skipped);
                     }
                 }
+                // Planned rows before the failure that were never reported weren't part of it.
+                let mut ix = 0;
+                rows.retain(|r| {
+                    let keep = ix >= failed_at || r.state.is_some();
+                    ix += 1;
+                    keep
+                });
                 self.pending_focus = Some(match copy.place {
                     logic::ErrorPlace::Host => Focus::Host,
                     logic::ErrorPlace::Password => Focus::Password,
@@ -1230,8 +1268,7 @@ impl ConnectionDialog {
             _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(list) => {
-                        let current = this.held.as_ref().map(|c| c.info.current_database.clone()).unwrap_or_default();
-                        let first = list.iter().find(|d| d.name == current).or(list.first()).map(|d| d.name.clone());
+                        let first = list.iter().find(|d| d.current).or(list.first()).map(|d| d.name.clone());
                         this.databases = Loading::Ready(list);
                         if let Some(db) = first {
                             this.pick_database(db, cx);
@@ -1259,7 +1296,7 @@ impl ConnectionDialog {
             _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(list) => {
-                        let first = list.iter().find(|s| s.name == "public").or(list.first()).map(|s| s.name.clone());
+                        let first = list.iter().find(|s| s.current).or(list.iter().find(|s| s.name == "public")).or(list.first()).map(|s| s.name.clone());
                         this.picked_schema = first;
                         this.schemas = Loading::Ready(list);
                     }

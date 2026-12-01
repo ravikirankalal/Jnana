@@ -359,12 +359,10 @@ pub struct ErrorCopy {
     pub detail: String,
 }
 
-/// The copy for a failed connect: what happened and what to do next.
+/// The copy for a failed connect: what happened and what to do next. The
+/// title and hint are core's; Unreachable and Timeout keep the canvas's
+/// "Are you on the VPN…", since the details are kept and can be saved.
 pub fn error_copy(e: &ConnectError, p: &ConnectionProfile) -> ErrorCopy {
-    let target = match &e.stage {
-        Stage::Reach(t) => t.clone(),
-        _ => format!("{}:{}", p.host, p.port),
-    };
     let fix = e.fix.map(|f| {
         let label = match f {
             Fix::UsePort(port) => format!("Use port {port} and retry"),
@@ -373,137 +371,27 @@ pub fn error_copy(e: &ConnectError, p: &ConnectionProfile) -> ErrorCopy {
         };
         (f, label)
     });
-    let copy = |place, title: String, body: &str, detail: &str| ErrorCopy {
-        place,
-        title,
-        body: body.to_string(),
-        fix: fix.clone(),
-        offer_save: false,
-        detail: detail.to_string(),
+    let unreachable = matches!(e.kind, ConnectErrorKind::Unreachable | ConnectErrorKind::Timeout)
+        && matches!(e.stage, Stage::Reach { .. });
+    let place = match &e.kind {
+        ConnectErrorKind::Unreachable | ConnectErrorKind::PortClosed { .. } if p.ssh.is_none() => ErrorPlace::Host,
+        ConnectErrorKind::Timeout if matches!(e.stage, Stage::Reach { .. }) && p.ssh.is_none() => ErrorPlace::Host,
+        ConnectErrorKind::AuthFailed => ErrorPlace::Password,
+        ConnectErrorKind::UnknownDatabase if p.engine != Engine::Oracle => ErrorPlace::Database,
+        _ => ErrorPlace::Checklist,
     };
-    match &e.kind {
-        ConnectErrorKind::Unreachable => ErrorCopy {
-            offer_save: true,
-            ..copy(
-                ErrorPlace::Host,
-                format!("Can’t reach {target}."),
-                "Are you on the VPN, and is the server running? Your details are kept.",
-                "No answer",
-            )
-        },
-        ConnectErrorKind::Timeout => ErrorCopy {
-            offer_save: true,
-            ..copy(
-                ErrorPlace::Host,
-                format!("{target} didn’t answer in time."),
-                "Are you on the VPN, and is the server running? Your details are kept.",
-                "Timed out",
-            )
-        },
-        ConnectErrorKind::PortClosed { .. } => copy(
-            ErrorPlace::Host,
-            format!("Nothing answers on {target}."),
-            &format!(
-                "Is the server running? {} usually listens on {}.",
-                engine_product(p.engine),
-                p.engine.default_port()
-            ),
-            "Refused",
-        ),
-        ConnectErrorKind::TlsRequired => copy(
-            ErrorPlace::Checklist,
-            "The server only accepts encrypted connections.".into(),
-            "Turn on TLS and Jnana connects again.",
-            "Required",
-        ),
-        ConnectErrorKind::TlsVerify => copy(
-            ErrorPlace::Checklist,
-            "The server’s certificate couldn’t be verified.".into(),
-            "Check the CA certificate under Advanced options, TLS.",
-            "Not verified",
-        ),
-        ConnectErrorKind::AuthFailed => copy(
-            ErrorPlace::Password,
-            format!("Rejected for user {}.", p.user),
-            &format!(
-                "Check the password. If it’s right, the server may not let {} sign in from this computer.",
-                p.user
-            ),
-            "Password rejected",
-        ),
-        ConnectErrorKind::UnknownDatabase => copy(
-            if p.engine == Engine::Oracle { ErrorPlace::Checklist } else { ErrorPlace::Database },
-            match p.engine {
-                Engine::Oracle => format!("The listener doesn’t know “{}”.", p.database),
-                _ => format!("There’s no database “{}” on this server.", p.database),
-            },
-            match p.engine {
-                Engine::Oracle => "Check the service name, or try it as a SID.",
-                _ => "Check the name, or leave it empty to choose after connecting.",
-            },
-            "Not found",
-        ),
-        ConnectErrorKind::TunnelFailed { hop } => copy(
-            ErrorPlace::Checklist,
-            format!("The tunnel couldn’t reach {hop}."),
-            "Check the SSH host and your key.",
-            "Failed",
-        ),
-        ConnectErrorKind::Other => copy(
-            ErrorPlace::Checklist,
-            e.message.lines().next().unwrap_or("Connecting failed.").to_string(),
-            "",
-            "Failed",
-        ),
-    }
+    let body = if unreachable {
+        "Are you on the VPN, and is the server running? Your details are kept.".to_string()
+    } else {
+        e.hint.clone()
+    };
+    let title = if e.title.is_empty() { e.message.lines().next().unwrap_or("Connecting failed.").to_string() } else { e.title.clone() };
+    ErrorCopy { place, title, body, fix, offer_save: unreachable, detail: e.short().to_string() }
 }
 
-/// PostgreSQL, MySQL, Oracle (for sentences).
-fn engine_product(engine: Engine) -> &'static str {
-    engine.label()
-}
-
-/// What "Copy details" puts on the clipboard: enough to report the problem,
-/// with the server's message verbatim and no password.
+/// What "Copy details" puts on the clipboard: core's report, no password.
 pub fn error_details(e: &ConnectError, p: &ConnectionProfile) -> String {
-    let stage = match &e.stage {
-        Stage::Reach(t) => format!("Reach {t}"),
-        Stage::Tunnel(h) => format!("Tunnel via {h}"),
-        Stage::Tls => "TLS".into(),
-        Stage::SignIn(u) => format!("Sign in as {u}"),
-        Stage::Open(d) => format!("Open {d}"),
-    };
-    let mut out = format!(
-        "Jnana {}\nEngine: {}\nTarget: {}\nUser: {}\nTLS: {}\nStep: {stage}\nError: {:?}\n",
-        env!("CARGO_PKG_VERSION"),
-        p.engine.label(),
-        p.target(),
-        p.user,
-        p.tls_mode.label(),
-        e.kind,
-    );
-    if let Some(ssh) = &p.ssh {
-        out.push_str(&format!("SSH: {}\n", ssh.hops().iter().map(|h| h.label()).collect::<Vec<_>>().join(" → ")));
-    }
-    out.push_str(&format!("Message: {}\n", e.message));
-    if !p.password.is_empty() {
-        out = out.replace(&p.password, "••••");
-    }
-    out
-}
-
-/// The label of a checklist row.
-pub fn stage_label(stage: &Stage, engine: Engine) -> String {
-    match stage {
-        Stage::Reach(t) => format!("Reach {t}"),
-        Stage::Tunnel(h) => format!("Tunnel via {h}"),
-        Stage::Tls => "TLS".into(),
-        Stage::SignIn(u) => format!("Sign in as {u}"),
-        Stage::Open(d) => match engine {
-            Engine::MySql => format!("Select {d}"),
-            _ => format!("Open {d}"),
-        },
-    }
+    e.details(p)
 }
 
 // ---------------------------------------------------------------------------
@@ -688,42 +576,38 @@ mod tests {
         assert_eq!(section_summary(SectionKey::Ssh, &p, 0), "Via bastion.nfs.internal");
     }
 
-    #[test]
-    fn explains_errors_where_they_belong() {
-        let p = pg();
-        let e = ConnectError {
-            stage: Stage::Reach("db.prod.internal:5432".into()),
-            kind: ConnectErrorKind::Unreachable,
-            message: "timed out".into(),
-            fix: None,
-        };
-        let c = error_copy(&e, &p);
-        assert_eq!((c.place, c.title.as_str(), c.offer_save), (ErrorPlace::Host, "Can’t reach db.prod.internal:5432.", true));
-        let mut local = pg();
-        local.host = "localhost".into();
-        local.port = 5433;
-        let e = ConnectError {
-            stage: Stage::Reach("localhost:5433".into()),
-            kind: ConnectErrorKind::PortClosed { suggest_port: Some(5432) },
-            message: "refused".into(),
-            fix: Some(Fix::UsePort(5432)),
-        };
-        let c = error_copy(&e, &local);
-        assert_eq!(c.title, "Nothing answers on localhost:5433.");
-        assert_eq!(c.body, "Is the server running? PostgreSQL usually listens on 5432.");
-        assert_eq!(c.fix.map(|f| f.1).as_deref(), Some("Use port 5432 and retry"));
-        let e = ConnectError { stage: Stage::SignIn("jnana".into()), kind: ConnectErrorKind::AuthFailed, message: String::new(), fix: None };
-        assert_eq!(error_copy(&e, &p).title, "Rejected for user jnana.");
+    fn error(stage: Stage, kind: ConnectErrorKind, title: &str, hint: &str, fix: Option<Fix>) -> ConnectError {
+        ConnectError { stage, kind, title: title.into(), hint: hint.into(), message: "verbatim".into(), fix }
     }
 
     #[test]
-    fn details_never_hold_the_password() {
-        let mut p = pg();
-        p.password = "hunter2".into();
-        let e = ConnectError { stage: Stage::SignIn("jnana".into()), kind: ConnectErrorKind::Other, message: "bad hunter2".into(), fix: None };
-        let d = error_details(&e, &p);
-        assert!(!d.contains("hunter2"), "{d}");
-        assert!(d.contains("Message: bad ••••"));
+    fn explains_errors_where_they_belong() {
+        let p = pg();
+        let e = error(
+            Stage::Reach { host: "db.prod.internal".into(), port: 5432 },
+            ConnectErrorKind::Unreachable,
+            "Can’t reach db.prod.internal:5432.",
+            "No answer within 5 s.",
+            None,
+        );
+        let c = error_copy(&e, &p);
+        assert_eq!((c.place, c.title.as_str(), c.offer_save), (ErrorPlace::Host, "Can’t reach db.prod.internal:5432.", true));
+        assert_eq!(c.body, "Are you on the VPN, and is the server running? Your details are kept.");
+        let e = error(
+            Stage::Reach { host: "localhost".into(), port: 5433 },
+            ConnectErrorKind::PortClosed { suggest_port: Some(5432) },
+            "Nothing answers on localhost:5433.",
+            "Is the server running? PostgreSQL answers on port 5432.",
+            Some(Fix::UsePort(5432)),
+        );
+        let c = error_copy(&e, &p);
+        assert_eq!((c.place, c.offer_save), (ErrorPlace::Host, false));
+        assert_eq!(c.fix.map(|f| f.1).as_deref(), Some("Use port 5432 and retry"));
+        let e = error(Stage::SignIn { user: "jnana".into() }, ConnectErrorKind::AuthFailed, "Rejected for user jnana.", "Check the password.", None);
+        assert_eq!(error_copy(&e, &p).place, ErrorPlace::Password);
+        let e = error(Stage::Tls, ConnectErrorKind::TlsRequired, "The server only accepts encrypted connections.", "Turn on TLS.", Some(Fix::EnableTls));
+        let c = error_copy(&e, &p);
+        assert_eq!((c.place, c.fix.map(|f| f.1)), (ErrorPlace::Checklist, Some("Turn on TLS and retry".to_string())));
     }
 
     #[test]

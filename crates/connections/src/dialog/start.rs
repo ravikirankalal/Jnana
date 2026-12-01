@@ -109,7 +109,7 @@ impl StartPanel {
 
     pub(crate) fn scan(&mut self, cx: &mut Context<Self>) {
         self.scan = Scan::Scanning;
-        let task = cx.background_spawn(async { core_api::local() });
+        let task = jnana_ui::on_tokio(cx, jnana_db::discover::local());
         self._scan_task = Some(cx.spawn(async move |this, cx| {
             let found = task.await;
             _ = this.update(cx, |this, cx| {
@@ -209,12 +209,7 @@ impl StartPanel {
                 let count = found.len();
                 let rows = found.iter().map(|f| {
                     let found = f.clone();
-                    let place = match (&f.container, &f.database) {
-                        (Some(c), Some(db)) => format!("Docker “{c}” · {} / {db}", f.port),
-                        (Some(c), None) => format!("Docker “{c}” · {}", f.port),
-                        (None, Some(db)) => format!("{}:{} · {db}", f.host, f.port),
-                        (None, None) => format!("{}:{}", f.host, f.port),
-                    };
+                    let place = f.location();
                     Button::new(gpui_kit::ElementId::Name(format!("found-{}", f.port).into()))
                         .ghost()
                         .w_full()
