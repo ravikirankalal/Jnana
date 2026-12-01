@@ -54,6 +54,7 @@ use crate::statements::Statements;
 
 mod file_tab;
 mod gutter;
+mod session_ui;
 pub use gutter::GutterBadge;
 mod statements_dialog;
 #[cfg(test)]
@@ -314,6 +315,18 @@ pub struct QueryTab {
     /// The table query bar, find, paging and edit mode around the results
     /// grid (see `table_query.rs`).
     results_ui: Entity<crate::table_query::ResultsControls>,
+    /// "Reconnected to nfs-prod. Your last statement did not run; run it
+    /// again." above the editor, until dismissed or run again.
+    notice: Option<SharedString>,
+    /// This tab's run found the session lost and asked for a reconnect.
+    awaiting_reconnect: bool,
+    /// The DDL question was answered Run for the run being started.
+    ddl_confirmed: bool,
+    /// Restored at launch: runs wait for the window to connect.
+    held: bool,
+    /// File statements (0-based) whose writes wait for Commit: the gutter's
+    /// pending marks.
+    pending_marks: Vec<usize>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -348,7 +361,9 @@ impl QueryTab {
         });
         let activity = cx.new(|cx| ActivityView::new(window, cx));
         let connections = Connections::global(cx);
+        let transactions = crate::txn::Transactions::ensure(cx);
         let subscriptions = vec![
+            cx.subscribe(&transactions, |this, _, event: &crate::txn::TxEvent, cx| this.on_tx_event(event, cx)),
             cx.subscribe_in(&editor, window, |this, _, event: &InputEvent, window, cx| {
                 // A completion list must not outlive focus: it would float
                 // over dialogs and the palette.
@@ -435,6 +450,11 @@ impl QueryTab {
             copied: None,
             focus_handle: cx.focus_handle(),
             results_ui,
+            notice: None,
+            awaiting_reconnect: false,
+            ddl_confirmed: false,
+            held: false,
+            pending_marks: Vec::new(),
             _subscriptions: subscriptions.into_iter().chain([results_sub]).collect(),
         };
         this.title = this.compute_title(cx);
@@ -972,6 +992,7 @@ impl QueryTab {
             self.refresh_text_marks(cx);
         }
         let ConnectionsEvent::StatusChanged(id) = event else { return };
+        self.on_session_status(*id, cx);
         let Some(kind) = self.pending else { return };
         if self.connection(cx) != Some(*id) {
             return;
@@ -1098,6 +1119,9 @@ impl QueryTab {
                     connections.update(cx, |c, cx| c.connect(id, cx));
                 }
                 _ => {
+                    if self.hold_run(kind, id, cx) {
+                        return;
+                    }
                     self.pending = Some(kind);
                     connections.update(cx, |c, cx| c.connect(id, cx));
                 }
@@ -1162,6 +1186,12 @@ impl QueryTab {
             && let Some((verb, table)) = statements.iter().find_map(|s| unbounded_write(s))
         {
             self.confirm_unbounded_write(kind, &verb, table.as_deref(), window, cx);
+            return;
+        }
+        // DDL that MySQL and Oracle commit at once, on a connection that
+        // confirms commits: asked about first.
+        if let Some((verb, label)) = self.implicit_commit_check(&statements, cx) {
+            self.confirm_ddl(kind, verb, label, window, cx);
             return;
         }
         self.launch(script, total, kind, base, connection, row_limit, window, cx);
@@ -1357,6 +1387,7 @@ impl QueryTab {
         self.output_kind = if failed || last_rows.is_none() { OutputKind::Messages } else { OutputKind::Results };
 
         Connections::global(cx).update(cx, |c, cx| c.notify_activity(cx));
+        self.after_run(cx);
         cx.emit(QueryTabEvent::RunningChanged);
         cx.notify();
     }
@@ -2442,6 +2473,7 @@ impl QueryTab {
         if self.messages.is_empty() {
             return empty_state("Each statement you run reports its outcome here.", cx).into_any_element();
         }
+        let pending_note = self.render_pending_note(cx);
         v_flex()
             .id("messages")
             .size_full()
@@ -2519,6 +2551,7 @@ impl QueryTab {
                             .child(SharedString::from(m.at.format("%H:%M:%S").to_string())),
                     )
             }))
+            .children(pending_note)
             .into_any_element()
     }
 }
@@ -2727,6 +2760,7 @@ impl Render for QueryTab {
         let running = self.running.is_some();
         let panel = self.panel;
         let status_row = self.render_status_row(cx);
+        let commit_strip = self.render_commit_strip(cx);
         let lower = v_flex()
             .size_full()
             .bg(theme.background)
@@ -2739,6 +2773,7 @@ impl Render for QueryTab {
                         .min_h_0()
                         .border_t_1()
                         .border_color(theme.border)
+                        .children(commit_strip)
                         .children(status_row)
                         .child(div().flex_1().min_h_0().child(output))
                         .when(running, |this| {
@@ -2756,7 +2791,7 @@ impl Render for QueryTab {
         // The font size is the user's preference, in points (13 by default).
         let font_size = px(AppPrefs::global(cx).prefs().editor_font_size);
         let gutter = self.render_gutter(window, cx);
-        let editor = v_flex().size_full().children(self.render_file_bars(cx)).child(
+        let editor = v_flex().size_full().children(self.render_session_notice(cx)).children(self.render_file_bars(cx)).child(
             div()
                 .relative()
                 .flex_1()

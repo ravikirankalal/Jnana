@@ -49,6 +49,8 @@ fn fixture() -> &'static Fixture {
         unsafe {
             std::env::set_var("JNANA_CONFIG_DIR", &dir);
             std::env::set_var("JNANA_NO_KEYCHAIN", "1");
+            // Windows of one binary share the folder: no session file.
+            std::env::set_var("JNANA_NO_SESSION", "1");
         }
         let mut profile = ConnectionProfile::new(Engine::Postgres);
         profile.name = PROFILE_NAME.into();

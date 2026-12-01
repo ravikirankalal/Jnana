@@ -214,6 +214,8 @@ impl Workspace {
     /// pending edits, without dialogs; never-saved tabs in Ask mode then get
     /// their close prompt, in turn. `then` runs unless one was cancelled.
     pub(super) fn flush_before_leaving(&mut self, window: &mut Window, cx: &mut Context<Self>, then: Then) {
+        // Which connections and tabs are open, for the next launch.
+        self.persist_session(cx);
         let tabs: Vec<Entity<QueryTab>> = self.conns.tabs().iter().flat_map(|c| c.queries.iter().cloned()).collect();
         let outcome = flush(&tabs, cx);
         if outcome.failed > 0 {
@@ -262,6 +264,19 @@ impl Workspace {
 
     /// Closes a query tab; in Ask mode a never-saved tab asks first.
     pub(super) fn request_close_query_tab(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        // The tab whose writes wait for Commit: Commit, Roll back or Cancel first.
+        if let Some(connection) = tab.read(cx).connection(cx)
+            && jnana_query::txn::Transactions::try_global(cx)
+                .and_then(|t| t.read(cx).pending(connection).map(|p| p.tab()))
+                == Some(Some(tab.entity_id()))
+        {
+            let this = cx.entity().downgrade();
+            let tab = tab.clone();
+            jnana_query::txn::guard(connection, jnana_query::txn::GuardReason::CloseTab, window, cx, move |window, cx| {
+                _ = this.update(cx, |this, cx| this.request_close_query_tab(&tab, window, cx));
+            });
+            return;
+        }
         if !scripts::needs_close_prompt(tab, cx) {
             self.close_query_tab(tab, window, cx);
             return;

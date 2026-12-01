@@ -15,6 +15,7 @@ mod plan;
 mod statements;
 mod tab;
 mod table_query;
+pub mod txn;
 
 pub use export::ExportFormat;
 pub use formats::{FormatOptions, ResultRows, TextFormat};
@@ -22,6 +23,7 @@ pub use grid::ResultsGrid;
 pub use plan::{PlanGrid, PlanNode};
 pub use file::SaveOutcome;
 pub use jnana_scripts::SaveState;
+pub use statements::{StatementKind, classify as classify_statement};
 pub use tab::{GutterBadge, OutputKind, QueryTab, QueryTabEvent, TableTarget};
 /// Fixtures for headless UI tests: a run without a database. See
 /// [`QueryTab::replay_run`].

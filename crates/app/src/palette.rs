@@ -20,7 +20,8 @@ use gpui_kit::{
     Action, App, AppContext as _, InteractiveElement as _, ParentElement as _, SharedString,
     Styled as _, WeakEntity, Window, actions, div, prelude::FluentBuilder as _, rems,
 };
-use jnana_connections::{ConnStatus, Connections, StatusIndicator};
+use jnana_connections::Connections;
+use jnana_ui::status::{ConnState, StatusMark};
 use jnana_db::{DbObject, Engine, ObjectKind, fmt};
 use gpui_kit::component::input::Search;
 use jnana_ui::actions::{
@@ -153,8 +154,8 @@ struct ConnectionEntry {
     id: Uuid,
     name: String,
     engine: Engine,
-    status: ConnStatus,
-    lost: bool,
+    /// Its state, in the window's words and shapes.
+    state: ConnState,
     /// It has a tab already: picking it switches to it.
     open: bool,
 }
@@ -273,8 +274,7 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
                 id: p.id,
                 name: p.display_name(),
                 engine: p.engine,
-                status: connections.status(p.id),
-                lost: connections.is_lost(p.id),
+                state: crate::session::state_of(connections, p.id),
                 open: open.contains(&p.id),
             })
             .collect(),
@@ -377,13 +377,12 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
         let connections_group = |command: Command| {
             let items = current.connections.iter().map(|&ix| {
                 let entry = &saved[ix];
-                let (name, engine, status, lost, open) =
-                    (entry.name.clone(), entry.engine, entry.status.clone(), entry.lost, entry.open);
+                let (name, engine, state, open) = (entry.name.clone(), entry.engine, entry.state.clone(), entry.open);
                 CommandItem::new().label(entry.name.clone()).child(move |_, cx| {
                     h_flex()
                         .w_full()
                         .gap_2()
-                        .child(StatusIndicator::new(status.clone()).lost(lost))
+                        .child(StatusMark::new(state.clone()))
                         .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                         .when(open, |row| {
                             row.child(div().text_xs().text_color(cx.theme().muted_foreground).child("open"))
@@ -620,8 +619,7 @@ mod tests {
             id: Uuid::new_v4(),
             name: name.into(),
             engine,
-            status: ConnStatus::Idle,
-            lost: false,
+            state: ConnState::Idle,
             open: false,
         };
         let keys: Vec<String> =

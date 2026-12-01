@@ -92,6 +92,22 @@ fn statements_are_numbered_and_the_cursor_statement_shows_run(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn writes_and_schema_changes_carry_their_kind_in_the_gutter(cx: &mut TestAppContext) {
+    use crate::StatementKind::{Ddl, Read, Write};
+    let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, FILE.into(), false, window, cx));
+    assert_eq!(tab.read_with(cx, |t, _| t.statement_kinds()), vec![Read, Read, Write]);
+    assert_eq!(super::gutter::run_label(3, Write), "Run statement 3 · writes data");
+    assert_eq!(super::gutter::run_label(4, Ddl), "Run statement 4 · changes schema");
+    assert_eq!(super::gutter::run_label(1, Read), "Run statement 1");
+    // A new statement at the end is classed as it is typed.
+    move_cursor_to(&tab, FILE.len(), cx);
+    focus_editor(&tab, cx);
+    cx.simulate_input("ALTER TABLE t ADD c int;");
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, _| t.statement_kinds()), vec![Read, Read, Write, Ddl]);
+}
+
+#[gpui_kit::test]
 fn secondary_digit_runs_statement_n(cx: &mut TestAppContext) {
     let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, FILE.into(), false, window, cx));
     focus_editor(&tab, cx);

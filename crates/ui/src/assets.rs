@@ -23,6 +23,7 @@ const OWN: &[(&str, &[u8])] = &[
     ("icons/jnana-materialized-view.svg", include_bytes!("../assets/icons/jnana-materialized-view.svg")),
     // A filled stop square, as the Run file button draws it while a file runs.
     ("icons/jnana-stop.svg", include_bytes!("../assets/icons/jnana-stop.svg")),
+    ("icons/jnana-power.svg", include_bytes!("../assets/icons/jnana-power.svg")),
 ];
 
 impl AssetSource for JnanaAssets {

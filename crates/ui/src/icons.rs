@@ -107,10 +107,13 @@ pub enum AppIcon {
     Refreshing,
     /// A filled square: cancel the file run (the Run file button while it runs).
     StopFile,
+    /// A connection that is not connected and waits for a click (the
+    /// Restore card's power mark).
+    Power,
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 50] = [
+    pub const ALL: [AppIcon; 51] = [
         Self::Brand,
         Self::Schema,
         Self::SchemaOpen,
@@ -161,6 +164,7 @@ impl AppIcon {
         Self::Refresh,
         Self::Refreshing,
         Self::StopFile,
+        Self::Power,
     ];
 
     /// The icon of a table, view or materialized view.
@@ -227,6 +231,7 @@ impl IconNamed for AppIcon {
             Self::Refresh => Lucide::RotateCw,
             Self::Refreshing => Lucide::LoaderCircle,
             Self::StopFile => return "icons/jnana-stop.svg".into(),
+            Self::Power => return "icons/jnana-power.svg".into(),
         };
         lucide.path()
     }
@@ -260,7 +265,7 @@ mod tests {
 
     #[test]
     fn own_glyphs_match_the_lucide_stroke() {
-        for path in ["icons/jnana-mark.svg", "icons/jnana-materialized-view.svg"] {
+        for path in ["icons/jnana-mark.svg", "icons/jnana-materialized-view.svg", "icons/jnana-power.svg"] {
             let bytes = JnanaAssets.load(path).unwrap().unwrap();
             let svg = std::str::from_utf8(&bytes).unwrap();
             for attribute in [r#"fill="none""#, r#"stroke-width="2""#, r#"stroke-linecap="round""#, r#"stroke-linejoin="round""#] {

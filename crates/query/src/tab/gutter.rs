@@ -54,6 +54,8 @@ pub enum GutterBadge {
     Done,
     /// A file run stopped at it with an error.
     Failed,
+    /// Its writes wait for Commit (a connection that confirms commits).
+    Pending,
 }
 
 /// The width of the strip the editor reserves for the badges.
@@ -77,6 +79,8 @@ impl QueryTab {
             .map(|ix| {
                 if Some(ix) == running {
                     GutterBadge::Cancel
+                } else if self.pending_marks.contains(&ix) {
+                    GutterBadge::Pending
                 } else if let Some(mark) = self.file_mark(ix) {
                     mark
                 } else if !file_running && (Some(ix) == self.cursor_statement || Some(ix) == self.gutter_hover) {
@@ -89,6 +93,12 @@ impl QueryTab {
     }
 
     /// The file statement being run, while a run of file statements is on.
+    /// Each statement's kind (read, write, schema change), in order: the
+    /// colour of its badge.
+    pub fn statement_kinds(&self) -> Vec<crate::StatementKind> {
+        self.statements.iter().map(|s| s.kind()).collect()
+    }
+
     pub(super) fn running_statement(&self) -> Option<usize> {
         self.running.as_ref()?;
         let base = self.run_base?;
@@ -187,6 +197,14 @@ impl QueryTab {
     fn render_badge(&self, ix: usize, badge: GutterBadge, current: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let number = ix + 1;
+        let kind = self.statements.get(ix).map(|s| s.kind()).unwrap_or(crate::StatementKind::Read);
+        // Writes and schema changes: warning text on a subtle warning tint;
+        // the run triangle and the cancel square take the same colour.
+        let (accent, fill) = if kind.is_change() {
+            (theme.warning, jnana_ui::tokens::warning_tint(cx))
+        } else {
+            (theme.primary, theme.muted)
+        };
         let shortcut_action: Option<Box<dyn gpui_kit::Action>> = if current {
             Some(Box::new(RunStatement))
         } else if number <= 9 {
@@ -206,20 +224,27 @@ impl QueryTab {
         match badge {
             GutterBadge::Number | GutterBadge::Run => {
                 let label: SharedString = format!("Run statement {number}").into();
-                let tooltip_label = label.clone();
+                let tooltip_label: SharedString = run_label(number, kind).into();
                 let content = if badge == GutterBadge::Run {
-                    Icon::empty().data(RUN_GLYPH).size(rems(0.5333)).text_color(theme.primary).into_any_element()
+                    Icon::empty().data(RUN_GLYPH).size(rems(0.5333)).text_color(accent).into_any_element()
                 } else {
+                    let color = if kind.is_change() {
+                        theme.warning
+                    } else if current {
+                        theme.foreground
+                    } else {
+                        theme.muted_foreground
+                    };
                     div()
                         .text_size(rems(0.6667))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if current { theme.foreground } else { theme.muted_foreground })
+                        .text_color(color)
                         .child(SharedString::from(number.to_string()))
                         .into_any_element()
                 };
                 base.role(gpui_kit::Role::Button)
                     .aria_label(label)
-                    .bg(theme.muted)
+                    .bg(fill)
                     .child(content)
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.set_gutter_hover(ix, *hovered, cx)))
                     // The editor under the strip must not move its cursor.
@@ -244,13 +269,28 @@ impl QueryTab {
                     .child(div().absolute().child(glyph(RING_TRACK).text_color(theme.border)))
                     .child(
                         div().absolute().child(
-                            Spinner::new().icon(glyph(RING_ARC)).color(theme.primary).with_size(Size::Size(ring)),
+                            Spinner::new().icon(glyph(RING_ARC)).color(accent).with_size(Size::Size(ring)),
                         ),
                     )
-                    .child(div().absolute().child(glyph(RING_STOP).text_color(theme.primary)))
+                    .child(div().absolute().child(glyph(RING_STOP).text_color(accent)))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _: &gpui_kit::ClickEvent, _, cx| this.cancel(cx)))
                     .tooltip(|window, cx| Tooltip::new("Cancel").action(&CancelRun, Some(QUERY_CONTEXT)).build(window, cx))
+                    .into_any_element()
+            }
+            GutterBadge::Pending => {
+                let label: SharedString = format!("Statement {number} pending commit").into();
+                base.role(gpui_kit::Role::Image)
+                    .aria_label(label)
+                    // An 8px hollow ring in the warning colour, as drawn.
+                    .child(
+                        div()
+                            .size(rems(0.5333))
+                            .rounded_full()
+                            .border(gpui_kit::px(1.5))
+                            .border_color(theme.warning),
+                    )
+                    .tooltip(|window, cx| Tooltip::new("Pending commit").build(window, cx))
                     .into_any_element()
             }
             GutterBadge::Done | GutterBadge::Failed => {
@@ -271,6 +311,11 @@ impl QueryTab {
             }
         }
     }
+}
+
+/// A run badge's tooltip text, before its keys: "Run statement 3 · writes data".
+pub(super) fn run_label(number: usize, kind: crate::StatementKind) -> String {
+    format!("Run statement {number}{}", kind.note())
 }
 
 /// Lays each badge out on its statement's first line, at the strip, using

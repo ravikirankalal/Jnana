@@ -28,7 +28,7 @@ enum Entry {
     /// A table tab's table query (⌘0).
     TableQuery,
     /// Statement `ix` (0-based) of the file.
-    Statement { ix: usize, line: usize, start: usize, first_line: SharedString },
+    Statement { ix: usize, line: usize, start: usize, first_line: SharedString, kind: crate::StatementKind },
 }
 
 pub(super) struct StatementsView {
@@ -60,6 +60,7 @@ impl QueryTab {
                 line: statement.first_line() + 1,
                 start: statement.range().start,
                 first_line: SharedString::from(first_line_of(&text, statement).to_string()),
+                kind: statement.kind(),
             });
         }
         let preselect = self
@@ -180,7 +181,8 @@ impl StatementsView {
         let selected = row == self.selected;
         let mono = theme.mono_font_family.clone();
         // The gutter's badge: number in a muted box, brighter when selected.
-        let badge = |content: gpui_kit::AnyElement| {
+        let tint = jnana_ui::tokens::warning_tint(cx);
+        let badge = |content: gpui_kit::AnyElement, change: bool| {
             div()
                 .flex()
                 .flex_none()
@@ -189,18 +191,18 @@ impl StatementsView {
                 .w(rems(1.2))
                 .h(rems(1.0667))
                 .rounded(rems(0.2667))
-                .bg(theme.muted)
+                .bg(if change { tint } else { theme.muted })
                 .child(content)
         };
         let (id, lead, body, line, keys): (SharedString, _, gpui_kit::AnyElement, Option<SharedString>, Shortcut) = match entry {
             Entry::TableQuery => (
                 "statement-row-table".into(),
-                badge(Icon::new(AppIcon::Table).xsmall().text_color(theme.muted_foreground).into_any_element()),
+                badge(Icon::new(AppIcon::Table).xsmall().text_color(theme.muted_foreground).into_any_element(), false),
                 div().flex_1().min_w_0().truncate().child("Table query").into_any_element(),
                 None,
                 Shortcut::new(Box::new(RunTableQuery), Some(QUERY_CONTEXT)).plain(),
             ),
-            Entry::Statement { ix, line, first_line, .. } => {
+            Entry::Statement { ix, line, first_line, kind, .. } => {
                 let keyword = theme.highlight_theme.style("keyword").unwrap_or_default();
                 let number = theme.highlight_theme.style("number").unwrap_or_default();
                 let highlights: Vec<_> = crate::logic::keyword_and_number_ranges(first_line, self.engine)
@@ -213,9 +215,16 @@ impl StatementsView {
                         div()
                             .text_size(rems(0.6667))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if selected { theme.foreground } else { theme.muted_foreground })
+                            .text_color(if kind.is_change() {
+                                theme.warning
+                            } else if selected {
+                                theme.foreground
+                            } else {
+                                theme.muted_foreground
+                            })
                             .child(SharedString::from((ix + 1).to_string()))
                             .into_any_element(),
+                        kind.is_change(),
                     ),
                     div()
                         .flex_1()
