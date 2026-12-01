@@ -763,12 +763,14 @@ fn live_safety_and_session_setup() {
             let r = one(&conn, "SELECT count(*) FROM customers", 10).await;
             rows(&r);
             // The session itself is read-only too.
-            let check = match engine {
-                Engine::Postgres => "SHOW default_transaction_read_only",
-                _ => "SELECT @@SESSION.transaction_read_only",
+            // MySQL 8 and MariaDB 11.1+ call it transaction_read_only, older
+            // MariaDB tx_read_only; SHOW finds whichever exists.
+            let (check, col) = match engine {
+                Engine::Postgres => ("SHOW default_transaction_read_only", 0),
+                _ => ("SHOW SESSION VARIABLES WHERE Variable_name IN ('tx_read_only', 'transaction_read_only')", 1),
             };
             let r = one(&conn, check, 10).await;
-            assert!(matches!(rows(&r).cell(0, 0), Some("on" | "1")), "{r:?}");
+            assert!(matches!(rows(&r).cell(0, col), Some("on" | "ON" | "1")), "{r:?}");
             // Session SQL ran.
             let r = match engine {
                 Engine::Postgres => one(&conn, "SHOW application_name", 10).await,
