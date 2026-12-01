@@ -2,7 +2,7 @@
 
 Today's dialog has Engine, Name, Environment, Host and port or a URL, User, Password (kept in the keychain), Require TLS, Test connection, and Save and connect.
 Every item below needs a mockup and the user's approval before it is built.
-Suggested core: 1–6, 7–8, 11, 12 (Touch ID unlock), 14–16, 19–21, 24.
+Suggested core: 1–6, 7–8, 11, 14–16, 19–21, 24.
 
 ## New connection: simple by default
 1. **Paste anything.** One field accepts a URL, a JDBC string, a `psql`/`mysql` command line or a `.env` line (`DATABASE_URL=…`), and fills in the form. The engine is detected automatically.
@@ -21,7 +21,7 @@ Suggested core: 1–6, 7–8, 11, 12 (Touch ID unlock), 14–16, 19–21, 24.
    - Oracle: service name or SID, TNS alias, `tnsnames.ora` import, wallet.
 10. **Session setup SQL.** Statements to run on every connect (`SET ROLE`, `ALTER SESSION SET NLS_DATE_FORMAT`, …).
 11. **Safety per connection.** Read-only mode, confirm commits (the Production behaviour, available for any connection), row limit, and statement timeout.
-12. **Credentials source.** Keychain, keychain unlocked with Touch ID or Windows Hello (recommended for Production; reconnects ask for a fingerprint instead of the password, falling back to the password on Linux), ask every time, an environment variable, or `.pgpass` / `.my.cnf`. Cloud IAM tokens (RDS, Cloud SQL) later.
+12. **Credentials source.** Keychain (read silently, without the login password each time), ask every time, an environment variable, or `.pgpass` / `.my.cnf`. Cloud IAM tokens (RDS, Cloud SQL) later. No fingerprint unlock (user decision).
 13. **Appearance.** A tab colour and label, beyond the amber Production marker.
 
 ## Edit connection
