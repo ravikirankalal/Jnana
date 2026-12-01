@@ -1728,13 +1728,17 @@ impl QueryTab {
             .dropdown_caret(true)
             .dropdown_menu(move |mut menu, window, _| {
                 menu = menu.min_w(rems(17.25).to_pixels(window.rem_size()));
+                let note = PopupMenuItem::element(move |_, cx| {
+                    div().text_xs().text_color(cx.theme().muted_foreground).child("The same text Copy puts on the clipboard.")
+                })
+                .disabled(true);
                 for f in TextFormat::RAW_ORDER {
                     let entity = entity.clone();
                     menu = menu.item(PopupMenuItem::new(f.label()).checked(f == format).on_click(move |_, _, cx| {
                         _ = entity.update(cx, |this, cx| this.set_raw_format(f, cx));
                     }));
                 }
-                menu.separator().label("The same text Copy puts on the clipboard.")
+                menu.separator().item(note)
             });
         let bar = h_flex()
             .flex_none()

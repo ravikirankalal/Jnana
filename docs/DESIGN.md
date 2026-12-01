@@ -264,3 +264,11 @@ mistake a SQL client allows, so the bar spends its colour only there.
 - Empty states are command lists with shortcuts; no connection lists saved connections.
 - Sidebar: Favorites, Recent, schemas; row "⋯" menu; Group and sort (by schema/type, by name/size).
 - Pane layout is remembered in `layout.json` beside the preferences.
+
+## Results: raw view and copy (approved canvas "Jnana results: raw view and copy")
+
+- Raw (Ctrl+Shift+R) swaps the grid for selectable mono text in one of six formats: text table (psql style), CSV, tab-separated, JSON, Markdown table, SQL INSERT. The same text is what Copy puts on the clipboard.
+- Copy (Ctrl+Shift+C): all fetched rows or the selected rows, in the remembered format, with column names and NULL options; the button confirms "Copied N rows as <format>".
+- Rows are picked with Shift+click (range) and Ctrl/⌘+click (toggle); Esc clears. The right-click menu has Copy cell, Copy N rows, Copy column, Copy N rows as ›.
+- Grid matches the mockups: 30px header without column dividers, 12px mono data, no row hairlines (`table.row.border` is transparent).
+- Copy and Raw cover the fetched rows (up to the row limit); Export shares the same format code.

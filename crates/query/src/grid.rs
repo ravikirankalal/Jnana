@@ -636,7 +636,11 @@ impl TableDelegate for ResultsGrid {
         let picked = self.is_picked(row_ix);
         div()
             .id(("row", row_ix))
-            .when(picked, |this| this.bg(cx.theme().table_active))
+            // A layer under the cells, not the row's background: the table
+            // paints its stripe over a row background after this returns.
+            .when(picked, |this| {
+                this.relative().child(div().absolute().inset_0().bg(cx.theme().table_active))
+            })
             .capture_any_mouse_down(cx.listener(move |table, e: &MouseDownEvent, _, cx| {
                 if e.button != MouseButton::Left || row_ix >= table.delegate().row_count() {
                     return;
