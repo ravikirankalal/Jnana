@@ -88,6 +88,11 @@ pub fn boot_with(cx: &mut TestAppContext, reset: bool) -> Ui {
         if reset {
             PaneLayout::update(cx, |layout| *layout = PaneLayout::default());
             AppPrefs::update(cx, |prefs| *prefs = jnana_db::Preferences::default());
+            // Script settings are shared on disk too: the default mode and root.
+            jnana_scripts::Scripts::global(cx).update(cx, |s, cx| {
+                s.set_save_new_mode(jnana_scripts::SaveNewMode::JnanaFolder, cx);
+                s.set_root(None, cx);
+            });
         }
     });
     let (window, workspace) = cx.update(|cx| {

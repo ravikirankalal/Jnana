@@ -219,6 +219,14 @@ impl Workspace {
                         this.open_script(connection, path, window, cx);
                     }
                 }
+                ScriptsViewEvent::Renamed { from, to } => {
+                    scripts::follow_rename(from, to, cx);
+                    this.sync_scripts(cx);
+                }
+                ScriptsViewEvent::Trashed(path) => {
+                    scripts::forget_trashed(path, cx);
+                    this.sync_scripts(cx);
+                }
             }),
             cx.subscribe_in(&explorer, window, |this, _, event: &ExplorerEvent, window, cx| match event {
                 ExplorerEvent::OpenQuery { connection, sql, run } => {
@@ -536,10 +544,16 @@ impl Workspace {
             (Some(tab), None) => tab.read(cx).table_target().map(|t| t.name().clone()),
             _ => None,
         };
+        let open: Vec<std::path::PathBuf> = self
+            .conns
+            .active()
+            .map(|c| c.queries.iter().filter_map(|q| scripts::tab_file(q, cx)).collect())
+            .unwrap_or_default();
         self.scripts_view.update(cx, |view, cx| {
             view.set_connection(connection, cx);
             view.reveal(file.as_deref(), cx);
             view.set_no_file_note(note, cx);
+            view.set_open_files(open, Vec::new(), cx);
         });
     }
 
@@ -572,12 +586,7 @@ impl Workspace {
     fn refresh_sidebar(&mut self, cx: &mut Context<Self>) {
         match self.sidebar_view {
             SidebarView::Database => self.explorer.update(cx, |explorer, cx| explorer.refresh(cx)),
-            SidebarView::Scripts => {
-                if let Some(connection) = self.conns.active_id() {
-                    scripts::refresh(connection, cx);
-                }
-                self.scripts_view.update(cx, |view, cx| view.reload(cx));
-            }
+            SidebarView::Scripts => self.scripts_view.update(cx, |view, cx| view.refresh(cx)),
         }
     }
 
@@ -1218,21 +1227,22 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Explain, then Run file at the path bar's right end; while the tab
+    /// Explain, then Run file at the path bar's right end; while the file
     /// runs, Run file becomes Cancel (Esc). A single statement runs from the
     /// editor's gutter (⌘↵, ⌘1–⌘9).
     fn render_run_commands(&self, cx: &mut Context<Self>) -> AnyElement {
         let running = self.active_tab().is_some_and(|t| t.read(cx).is_running());
+        let running_file = self.active_tab().is_some_and(|t| t.read(cx).is_running_file());
         let can_run = !running
             && self.active_tab().is_some()
             && Connections::global(cx).read(cx).active_connection().is_some();
-        let big = if running {
+        let big = if running_file {
             Button::new("cancel-run")
                 .primary()
                 .small()
                 .icon(AppIcon::Stop)
                 .label("Cancel")
-                .tooltip("Cancel the run")
+                .tooltip("Cancel the file run")
                 .child(div().ml_1().opacity(0.7).child(Shortcut::new(Box::new(CancelRun), Some(QUERY_CONTEXT)).plain()))
                 .on_click(cx.listener(|this, _, _, cx| this.cancel_run(cx)))
         } else {
@@ -1776,22 +1786,29 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The sidebar panel: the view's header (its name, the connection, Add
-    /// folder in Scripts, Refresh) over the view itself.
+    /// The sidebar panel. The Database view's header (its name, the
+    /// connection, Refresh) sits over the schema tree; the Scripts view draws
+    /// its own (with Add folder).
     fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        if self.sidebar_view == SidebarView::Scripts {
+            return v_flex()
+                .size_full()
+                .bg(theme.sidebar)
+                .text_color(theme.sidebar_foreground)
+                .child(self.scripts_view.clone())
+                .into_any_element();
+        }
         let connection = self.conns.active_id();
         let name: Option<SharedString> = connection
             .and_then(|id| Connections::global(cx).read(cx).profile(id).map(|p| p.display_name().into()));
-        let scripts = self.sidebar_view == SidebarView::Scripts;
-        let refreshing = !scripts && self.explorer.read(cx).is_refreshing(cx);
-        let title = if scripts { "Scripts" } else { "Database" };
+        let refreshing = self.explorer.read(cx).is_refreshing(cx);
         let header = h_flex()
             .id("sidebar-header")
             .flex_none()
             .h(jnana_ui::BAR_HEIGHT)
-            .pl_3()
-            .pr_1()
+            .pl(rems(0.75))
+            .pr(rems(0.25))
             .gap_2()
             .justify_between()
             .border_b_1()
@@ -1799,58 +1816,38 @@ impl Workspace {
             .child(
                 h_flex()
                     .min_w_0()
-                    .gap_1p5()
+                    .gap(rems(0.375))
                     .items_baseline()
                     .child(
                         div()
                             .id("sidebar-title")
                             .test_support()
-                            .aria_label(title)
+                            .aria_label("Database")
+                            .flex_none()
                             .text_sm()
                             .font_weight(gpui_kit::FontWeight::MEDIUM)
-                            .child(title),
+                            .child("Database"),
                     )
                     .children(name.map(|n| div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(n))),
             )
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap_0p5()
-                    .when(scripts && connection.is_some(), |this| {
-                        this.child(
-                            Button::new("scripts-add-folder")
-                                .ghost()
-                                .xsmall()
-                                .icon(AppIcon::Add)
-                                .accessibility_label("Add folder")
-                                .tooltip("Add folder…")
-                                .on_click(cx.listener(|this, _, window, cx| this.add_folder_dialog(window, cx))),
-                        )
-                    })
-                    .when(connection.is_some(), |this| {
-                        this.child(
-                            Button::new("sidebar-refresh")
-                                .ghost()
-                                .xsmall()
-                                .icon(AppIcon::Refresh)
-                                .loading(refreshing)
-                                .accessibility_label(if refreshing { "Refreshing" } else { "Refresh" })
-                                .tooltip_with_action("Refresh", &RefreshSidebar, None)
-                                .on_click(self.listener_for(ShellCommand::RefreshSidebar, cx)),
-                        )
-                    }),
-            );
-        let body: AnyElement = if scripts {
-            self.scripts_view.clone().into_any_element()
-        } else {
-            self.explorer.clone().into_any_element()
-        };
+            .when(connection.is_some(), |this| {
+                this.child(
+                    Button::new("sidebar-refresh")
+                        .ghost()
+                        .small()
+                        .icon(AppIcon::Refresh)
+                        .loading(refreshing)
+                        .accessibility_label(if refreshing { "Refreshing" } else { "Refresh" })
+                        .tooltip_with_action("Refresh", &RefreshSidebar, None)
+                        .on_click(self.listener_for(ShellCommand::RefreshSidebar, cx)),
+                )
+            });
         v_flex()
             .size_full()
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
             .child(header)
-            .child(div().flex_1().min_h_0().child(body))
+            .child(div().flex_1().min_h_0().child(self.explorer.clone()))
             .into_any_element()
     }
 

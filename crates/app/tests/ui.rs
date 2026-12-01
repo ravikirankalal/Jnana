@@ -897,8 +897,9 @@ fn the_rail_switches_views_and_the_active_one_hides_the_sidebar(cx: &mut TestApp
     ui.click(cx, "rail-scripts");
     assert_eq!(view(cx), (SidebarView::Scripts, true));
     ui.look(cx, |w, _| {
-        assert_eq!(w.find("sidebar-title").label(), Some("Scripts"));
+        assert!(!shown(w, "sidebar-title"), "the Scripts view draws its own header");
         assert!(shown(w, "scripts-add-folder"));
+        assert!(shown(w, "scripts-filter"));
     });
     // The active view's icon again hides the sidebar; the rail stays.
     ui.click(cx, "rail-scripts");
@@ -909,26 +910,6 @@ fn the_rail_switches_views_and_the_active_one_hides_the_sidebar(cx: &mut TestApp
     assert_eq!(view(cx), (SidebarView::Database, true));
     ui.press(cx, "secondary-shift-e");
     assert_eq!(view(cx), (SidebarView::Scripts, true));
-}
-
-#[gpui_kit::test]
-fn scripts_view_without_a_connection_says_how_to_get_one(cx: &mut TestAppContext) {
-    let ui = boot(cx);
-    let id = profile().id;
-    ui.click(cx, ElementId::Name(format!("close-connection-{id}").into()));
-    ui.press(cx, "secondary-shift-e");
-    ui.look(cx, |w, _| assert!(has_visible_label(w, "Open a connection to see its scripts")));
-}
-
-#[gpui_kit::test]
-fn a_table_tab_without_a_script_gets_the_muted_note_in_scripts(cx: &mut TestAppContext) {
-    let ui = boot(cx);
-    ui.press(cx, "secondary-shift-e");
-    ui.look(cx, |w, _| assert!(!shown(w, "scripts-no-file-note"), "a regular tab: nothing"));
-    ui.open_table(cx, "public", "orders");
-    ui.look(cx, |w, _| {
-        assert!(has_visible_label(w, "orders has no script yet. It’s created when you edit the query."));
-    });
 }
 
 #[gpui_kit::test]

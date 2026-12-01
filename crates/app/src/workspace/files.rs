@@ -100,30 +100,8 @@ impl Workspace {
             }
         }
         if added_folder {
-            self.scripts_view.update(cx, |view, cx| view.reload(cx));
             self.show_sidebar_view(SidebarView::Scripts, cx);
         }
-    }
-
-    /// The Scripts view's "+": picks a folder to add to the connection's scripts.
-    pub(super) fn add_folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(connection) = self.conns.active_id() else { return };
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Add folder".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Some(paths) = picked.await.ok().and_then(Result::ok).flatten() else { return };
-            _ = this.update(cx, |this, cx| {
-                for path in paths {
-                    scripts::add_folder(connection, path, cx);
-                }
-                this.scripts_view.update(cx, |view, cx| view.reload(cx));
-            });
-        })
-        .detach();
     }
 
     // ----------------------------------------------------------------------
@@ -167,7 +145,6 @@ impl Workspace {
                     Some(path) => match scripts::save_tab_as(&tab, &path, cx) {
                         Ok(()) => {
                             this.sync_scripts(cx);
-                            this.scripts_view.update(cx, |view, cx| view.reload(cx));
                             true
                         }
                         Err(e) => {

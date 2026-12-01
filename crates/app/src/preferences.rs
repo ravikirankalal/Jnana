@@ -223,7 +223,7 @@ impl PreferencesView {
         let theme = cx.theme().clone();
         let mode = crate::scripts::save_new_mode(cx);
         let root = crate::scripts::jnana_root(cx);
-        let root_label = tilde(&root);
+        let root_label = jnana_scripts::display_path(&root);
         let hint = |text: String| div().text_xs().text_color(theme.muted_foreground).child(text);
         let choice = |id: &'static str, checked: bool, label: &'static str, mode: crate::scripts::SaveNewMode| {
             Radio::new(id)
@@ -458,11 +458,3 @@ fn all_bindings(action: &dyn gpui_kit::Action, context: Option<&str>, window: &W
         .collect()
 }
 
-/// `/home/me/Documents/Jnana` → `~/Documents/Jnana`.
-fn tilde(path: &std::path::Path) -> String {
-    match dirs::home_dir().and_then(|home| path.strip_prefix(home).ok().map(std::path::Path::to_path_buf)) {
-        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
-        Some(rest) => format!("~/{}", rest.display()),
-        None => path.display().to_string(),
-    }
-}
