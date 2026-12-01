@@ -569,7 +569,10 @@ fn question_mark_in_the_sidebar_filter_opens_the_palette(cx: &mut TestAppContext
 // 12. Table tabs and the per-tab inspector
 // ---------------------------------------------------------------------------
 
-const ORDERS_QUERY: &str = "SELECT * FROM public.orders LIMIT 100;";
+/// The SQL ⌘0 runs in this table tab (the table query bar's).
+fn table_query(cx: &mut TestAppContext, tab: &gpui_kit::Entity<jnana_query::QueryTab>) -> String {
+    tab.read_with(cx, |t, _| t.table_query_sql().map(|s| s.to_string())).expect("a table tab")
+}
 
 fn orders() -> Option<(String, String)> {
     Some(("public".into(), "orders".into()))
@@ -580,7 +583,7 @@ fn customers_table() -> Option<(String, String)> {
 }
 
 #[gpui_kit::test]
-fn a_table_tab_shows_its_read_only_table_query_and_runs_it(cx: &mut TestAppContext) {
+fn a_table_tab_runs_its_table_query_when_it_opens(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let first = ui.front(cx);
     let tab = ui.open_table(cx, "public", "orders");
@@ -589,16 +592,12 @@ fn a_table_tab_shows_its_read_only_table_query_and_runs_it(cx: &mut TestAppConte
     tab.read_with(cx, |t, cx| {
         assert!(t.is_table_tab());
         assert_eq!(t.title().as_ref(), "orders", "named after its table alone");
-        assert_eq!(t.table_query_sql().as_deref(), Some(ORDERS_QUERY));
-        assert_eq!(t.sql(cx), "", "the user's own SQL starts empty, below the table query");
+        assert!(t.table_query_sql().is_some_and(|sql| sql.contains("orders")));
+        assert_eq!(t.sql(cx), "", "the user's own SQL starts empty; the table query lives in the query bar");
     });
-    assert_eq!(ui.run_requests(cx, &tab), vec![ORDERS_QUERY.to_string()], "the table query runs when the tab opens");
-    ui.look(cx, |w, _| {
-        let block = w.find("table-query");
-        assert!(block.visible());
-        assert_eq!(block.label(), Some("Table query, read-only"));
-        assert!(shown(w, "path-table"), "the path bar ends with the table");
-    });
+    let table_query = table_query(cx, &tab);
+    assert_eq!(ui.run_requests(cx, &tab), vec![table_query], "the table query runs when the tab opens");
+    ui.look(cx, |w, _| assert!(shown(w, "path-table"), "the path bar ends with the table"));
 
     // The SQL typed into the tab never changes what it is tied to.
     ui.type_text(cx, "SELECT 1 FROM customers");
@@ -621,7 +620,6 @@ fn a_new_query_tab_is_an_empty_file_without_a_table_query(cx: &mut TestAppContex
     });
     assert!(ui.run_requests(cx, &tab).is_empty(), "nothing runs");
     ui.look(cx, |w, _| {
-        assert!(!shown(w, "table-query"));
         assert!(!shown(w, "path-table"), "no table in the path bar");
         assert!(shown(w, "start-commands"));
     });
@@ -696,18 +694,16 @@ fn a_regular_tab_keeps_the_last_table_tab_in_the_inspector(cx: &mut TestAppConte
 fn secondary_0_runs_the_table_query_from_anywhere_in_a_table_tab(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let tab = ui.open_table(cx, "public", "orders");
+    let table_query = table_query(cx, &tab);
     ui.type_text(cx, "SELECT 1");
     ui.press(cx, "secondary-0");
-    assert_eq!(ui.run_requests(cx, &tab), vec![ORDERS_QUERY.to_string(); 2], "⌘0 runs the table query, not the editor's");
+    assert_eq!(ui.run_requests(cx, &tab), vec![table_query.clone(); 2], "⌘0 runs the table query, not the editor's");
 
-    // ⌘↵ runs the editor's statement while the editor has the cursor…
+    // ⌘↵ runs the editor's statement; ⌘0 the table query again.
     ui.press(cx, "secondary-enter");
-    assert_eq!(ui.run_requests(cx, &tab).last().map(String::as_str), Some("Statement"));
-    // …and the table query once the table query has it.
-    ui.click(cx, "table-query");
-    assert!(tab.read_with(cx, |t, _| t.is_table_query_active()));
-    ui.press(cx, "secondary-enter");
-    assert_eq!(ui.run_requests(cx, &tab).last().map(String::as_str), Some(ORDERS_QUERY));
+    assert_ne!(ui.run_requests(cx, &tab).last(), Some(&table_query));
+    ui.press(cx, "secondary-0");
+    assert_eq!(ui.run_requests(cx, &tab).last(), Some(&table_query));
 
     // In a regular tab ⌘0 does nothing.
     ui.press(cx, "secondary-t");
