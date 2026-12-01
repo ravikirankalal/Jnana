@@ -145,6 +145,21 @@ fn display_path_with_home(path: &Path, home: Option<&Path>) -> String {
     path.display().to_string()
 }
 
+/// `text` cut to at most `max` characters by replacing its middle with `…`,
+/// so both the start and the end of a path stay readable.
+pub fn middle_ellipsis(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max || max < 3 {
+        return text.to_string();
+    }
+    let keep = max - 1;
+    let head = keep / 2;
+    let tail = keep - head;
+    let start: String = text.chars().take(head).collect();
+    let end: String = text.chars().skip(count - tail).collect();
+    format!("{start}…{end}")
+}
+
 /// Whether `a` and `b` name the same place: equal once made absolute and
 /// `.`/`..` are resolved, or once both are canonicalized when they exist.
 pub fn same_path(a: &Path, b: &Path) -> bool {
@@ -252,6 +267,14 @@ mod tests {
         assert_eq!(display_path_with_home(home, Some(home)), "~");
         assert_eq!(display_path_with_home(Path::new("/srv/sql"), Some(home)), "/srv/sql");
         assert_eq!(display_path_with_home(Path::new("/home/user2"), Some(home)), "/home/user2");
+    }
+
+    #[test]
+    fn long_locations_lose_their_middle() {
+        assert_eq!(middle_ellipsis("~/repos", 24), "~/repos");
+        let cut = middle_ellipsis("/tmp/claude-0/-home-user-Jnana/fa6c49f0/scratchpad", 24);
+        assert_eq!(cut.chars().count(), 24);
+        assert!(cut.starts_with("/tmp/claude") && cut.ends_with("scratchpad") && cut.contains('…'));
     }
 
     #[test]

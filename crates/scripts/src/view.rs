@@ -33,7 +33,7 @@ use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, EventEmitter, Focusable as _,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, actions, div,
-    prelude::FluentBuilder as _, rems,
+    prelude::FluentBuilder as _, relative, rems,
 };
 use jnana_ui::{AppIcon, actions::key_binding};
 use uuid::Uuid;
@@ -133,6 +133,13 @@ enum NameAction {
 
 const SEP: char = '\u{1f}';
 
+/// Characters of a folder's location shown beside its name; longer ones lose
+/// their middle ("~/repos/…/reports").
+const ROOT_META_CHARS: usize = 24;
+
+/// The width of the row menus, as on the board (13.125rem = 210px at 16px).
+const MENU_WIDTH: f32 = 13.125;
+
 fn root_id(path: &Path) -> SharedString {
     format!("r{SEP}{}", path.display()).into()
 }
@@ -171,6 +178,9 @@ pub struct ScriptsView {
     dirty_files: HashSet<PathBuf>,
     /// The row whose "⋯" menu is open, so its button stays visible.
     menu_open: Option<SharedString>,
+    /// The row whose context menu was opened last: no tooltip until the
+    /// pointer leaves it.
+    context_menu_row: Option<SharedString>,
     /// Shown matches, for the "No scripts match" message.
     shown: usize,
     /// A refresh is reading folders.
@@ -219,6 +229,7 @@ impl ScriptsView {
             open_files: HashSet::new(),
             dirty_files: HashSet::new(),
             menu_open: None,
+            context_menu_row: None,
             shown: 0,
             refreshing: false,
             watcher,
@@ -251,6 +262,13 @@ impl ScriptsView {
     /// selects nothing.
     pub fn reveal(&mut self, path: Option<&Path>, cx: &mut Context<Self>) {
         let path = path.map(paths::normalize);
+        if path.is_none() {
+            // No file in front: nothing is selected, whatever was before.
+            self.revealed = None;
+            self.tree.update(cx, |tree, cx| tree.set_selected_index(None, cx));
+            cx.notify();
+            return;
+        }
         if self.revealed == path {
             return;
         }
@@ -445,7 +463,7 @@ impl ScriptsView {
             let scripts = self.scripts.read(cx);
             let folders = scripts.folders(conn);
             let conn_name = scripts.connection_name(conn);
-            let root_meta: SharedString = paths::display_path(&scripts.root()).into();
+            let root_meta: SharedString = paths::middle_ellipsis(&paths::display_path(&scripts.root()), ROOT_META_CHARS).into();
             let state = self.states.entry(conn).or_default();
             let filtering = !self.query.is_empty();
             for folder in folders {
@@ -456,7 +474,7 @@ impl ScriptsView {
                 } else {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
                     let parent = path.parent().map(paths::display_path).unwrap_or_default();
-                    (name.into(), parent.into())
+                    (name.into(), paths::middle_ellipsis(&parent, ROOT_META_CHARS).into())
                 };
                 watched.insert(path.clone());
                 let expanded = filtering || !state.collapsed_roots.contains(&path);
@@ -972,11 +990,17 @@ impl ScriptsView {
                     .on_action(cx.listener(Self::on_trash))
                     .child(
                         Tree::new(&self.tree, move |ix, entry, selected, _, cx| render_row(&weak, &tree, ix, entry, selected, cx))
-                            .context_menu(move |_, entry, menu, _, cx| {
+                            .context_menu(move |_, entry, menu, window, cx| {
                                 let Some(view) = menu_weak.upgrade() else { return menu };
-                                let node = view.read(cx).nodes.get(&entry.item().id).cloned();
+                                let id = entry.item().id.clone();
+                                let node = view.read(cx).nodes.get(&id).cloned();
+                                // The row's tooltip gives way to its menu.
+                                view.update(cx, |this, cx| {
+                                    this.context_menu_row = Some(id);
+                                    cx.notify();
+                                });
                                 match node.as_ref().and_then(ScriptsView::target_of) {
-                                    Some(target) => target_menu(&menu_weak, target, menu),
+                                    Some(target) => target_menu(&menu_weak, target, menu, window),
                                     None => menu,
                                 }
                             })
@@ -1167,25 +1191,29 @@ fn render_root(view: &WeakEntity<ScriptsView>, entry: &TreeEntry, node: &Node, s
                 .h_full()
                 .min_w_0()
                 .gap_1()
-                .child(div().min_w_0().truncate().child(item.label.clone()))
+                // The name keeps at most two thirds of the row and truncates;
+                // the chevron follows it.
+                .child(div().flex_none().max_w(relative(0.66)).truncate().child(item.label.clone()))
                 .child(
                     Icon::new(if entry.is_expanded() { IconName::ChevronDown } else { IconName::ChevronRight })
                         .xsmall()
                         .text_color(muted),
                 )
-                .child(div().flex_1())
+                // The location takes the rest (already middle-ellipsized), and
+                // the two buttons sit over it on hover, so they always fit.
                 .child(
                     div()
                         .relative()
-                        .flex_none()
-                        .h_full()
+                        .flex_1()
                         .min_w(rems(2.75))
+                        .h_full()
                         .flex()
                         .items_center()
                         .justify_end()
                         .child(
                             div()
-                                .flex_none()
+                                .min_w_0()
+                                .truncate()
                                 .font_weight(gpui_kit::FontWeight::NORMAL)
                                 .when(menu_open, |this| this.opacity(0.))
                                 .group_hover(group, |s| s.opacity(0.))
@@ -1206,7 +1234,7 @@ fn render_row(
     cx: &mut App,
 ) -> ListItem {
     let item = entry.item();
-    let (node, open, dirty, menu_open) = view
+    let (node, open, dirty, menu_open, quiet) = view
         .upgrade()
         .map(|v| {
             let v = v.read(cx);
@@ -1217,7 +1245,8 @@ fn render_row(
             };
             let open = path.as_ref().is_some_and(|p| v.open_files.contains(p));
             let dirty = path.as_ref().is_some_and(|p| v.dirty_files.contains(p));
-            (node, open, dirty, v.menu_open.as_ref() == Some(&item.id))
+            let quiet = v.menu_open.as_ref() == Some(&item.id) || v.context_menu_row.as_ref() == Some(&item.id);
+            (node, open, dirty, v.menu_open.as_ref() == Some(&item.id), quiet)
         })
         .unwrap_or_default();
     if let Some(root @ Node::Root { .. }) = &node {
@@ -1325,8 +1354,22 @@ fn render_row(
                         .truncate()
                         .when(is_note, |this| this.text_xs().text_color(muted))
                         .when(error, |this| this.text_color(theme.danger))
-                        .when_some(tip, |this, (text, line)| {
+                        .when_some(tip.filter(|_| !quiet), |this, (text, line)| {
                             this.tooltip(move |window, cx| script_tooltip(text.clone(), line.clone()).build(window, cx))
+                        })
+                        .when(quiet, |this| {
+                            let view = view.clone();
+                            let id = item.id.clone();
+                            this.on_hover(move |hovered, _, cx| {
+                                if !*hovered {
+                                    _ = view.update(cx, |this, cx| {
+                                        if this.context_menu_row.as_ref() == Some(&id) {
+                                            this.context_menu_row = None;
+                                            cx.notify();
+                                        }
+                                    });
+                                }
+                            })
                         })
                         .child(item.label.clone()),
                 )
@@ -1404,7 +1447,9 @@ fn more_button(view: &WeakEntity<ScriptsView>, id: &SharedString, target: Target
         .icon(AppIcon::More)
         .tooltip("More actions")
         .selected(open)
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| target_menu(&menu_view, target.clone(), menu))
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
+            target_menu(&menu_view, target.clone(), menu, window)
+        })
         .on_open_change(move |open, _, cx| {
             let id = open_id.clone();
             let open = *open;
@@ -1417,7 +1462,8 @@ fn more_button(view: &WeakEntity<ScriptsView>, id: &SharedString, target: Target
 }
 
 /// The commands for a connection folder, a subfolder or a script.
-fn target_menu(view: &WeakEntity<ScriptsView>, target: Target, menu: PopupMenu) -> PopupMenu {
+fn target_menu(view: &WeakEntity<ScriptsView>, target: Target, menu: PopupMenu, window: &Window) -> PopupMenu {
+    let menu = menu.min_w(rems(MENU_WIDTH).to_pixels(window.rem_size())).max_w(rems(MENU_WIDTH).to_pixels(window.rem_size()));
     let item = |label: &'static str, f: fn(&mut ScriptsView, &Target, &mut Window, &mut Context<ScriptsView>)| {
         let view = view.clone();
         let target = target.clone();
@@ -1435,13 +1481,27 @@ fn target_menu(view: &WeakEntity<ScriptsView>, target: Target, menu: PopupMenu) 
         let view = view.clone();
         let path = target.path().to_path_buf();
         PopupMenuItem::element(|_, cx| div().text_color(cx.theme().danger).child("Move to Trash"))
-            .action(Box::new(TrashScript))
             .on_click(move |_, window, cx| {
                 _ = view.update(cx, |this, cx| this.trash(&path, window, cx));
             })
     };
-    let rename = item("Rename", |this, t, window, cx| this.ask_name(NameAction::Rename(t.path().to_path_buf()), window, cx))
-        .action(Box::new(RenameScript));
+    // F2 works while the tree has focus; the menu shows it as on the board.
+    let rename = {
+        let view = view.clone();
+        let path = target.path().to_path_buf();
+        PopupMenuItem::element(|_, cx| {
+            h_flex()
+                .w_full()
+                .justify_between()
+                .gap_4()
+                .child("Rename")
+                .child(div().text_xs().text_color(cx.theme().muted_foreground).child("F2"))
+        })
+        .on_click(move |_, window, cx| {
+            let path = path.clone();
+            _ = view.update(cx, |this, cx| this.ask_name(NameAction::Rename(path), window, cx));
+        })
+    };
     match &target {
         Target::Root { jnana, .. } => {
             let menu = menu
