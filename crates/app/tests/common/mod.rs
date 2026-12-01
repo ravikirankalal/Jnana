@@ -28,6 +28,7 @@ use jnana_db::{ConnectionProfile, Engine, StreamEvent};
 use jnana_query::QueryTab;
 use jnana_ui::{AppPrefs, PaneLayout};
 
+#[allow(unused_imports)]
 pub use jnana_query::test_support::{affected, failed, rows};
 
 /// The saved profile every test window starts with.

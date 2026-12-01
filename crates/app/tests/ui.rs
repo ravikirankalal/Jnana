@@ -265,11 +265,12 @@ fn tab_menu_duplicates_and_closes_other_tabs(cx: &mut TestAppContext) {
     ui.click_label(cx, "Close other tabs");
     assert_eq!(ui.tabs(cx), vec![copy.clone()]);
 
-    // Alone, there is nothing else to close.
+    // Alone, there is nothing else to close: the item is disabled (menu
+    // items expose no disabled flag, so click it and see nothing happen).
     ui.click(cx, tab_menu_id(&copy));
-    ui.look(cx, |w, _| assert_eq!(visible_label(w, "Close other tabs").disabled(), Some(true)));
-    ui.press(cx, "escape");
-    assert_eq!(ui.tabs(cx).len(), 1);
+    ui.click_label(cx, "Close other tabs");
+    assert_eq!(ui.tabs(cx), vec![copy.clone()]);
+    assert_eq!(ui.front(cx), copy);
 }
 
 // ---------------------------------------------------------------------------
@@ -479,8 +480,13 @@ fn cell_menu_copies_the_picked_rows_as_csv(cx: &mut TestAppContext) {
     ui.act(cx, |w, cx| w.within("results-grid").click_with_modifiers(row(0), Modifiers::shift(), cx));
     ui.act(cx, |w, cx| w.within("results-grid").click_with_modifiers(row(1), Modifiers::shift(), cx));
 
-    ui.act(cx, |w, cx| w.within("results-grid").right_click(row(0), cx));
-    ui.look(cx, |w, _| assert!(has_visible_label(w, "Copy 2 rows"), "the menu counts the picked rows"));
+    // Right-click the first row's `id` cell (table column 0 holds the row numbers).
+    ui.act(cx, |w, cx| w.within("results-grid").right_click(ElementId::Name("table-cell-0:1".into()), cx));
+    ui.look(cx, |w, _| {
+        let items: Vec<String> =
+            w.find_all_by_role(gpui_kit::Role::MenuItem).iter().filter_map(|e| e.label().map(str::to_string)).collect();
+        assert!(items.iter().any(|l| l == "Copy 2 rows"), "the menu counts the picked rows: {items:?}");
+    });
     ui.hover_label(cx, "Copy 2 rows as");
     cx.executor().advance_clock(Duration::from_millis(300));
     cx.run_until_parked();
