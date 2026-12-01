@@ -142,4 +142,4 @@ Done in v2 so far: column types hidden by default (Preferences › Results, tool
 - Regular tabs open empty; the inspector keeps the last table tab's table ("From tab …", Go to tab).
 - Inspector columns: Copy name, Insert at cursor (also double-click), Copy all names.
 - Adaptive tab titles: front tab full; others shortened in the middle down to ~96px; tooltip with the full name.
-- No tab-switching shortcuts (user decision). ⌘0 is the table query; ⌘1–⌘9 run statement n; ⌘E lists the open file's statements (like ⌘Y).
+- Tab switching: ⌘[ ⌘] connection tabs, ⌘⇧[ ⌘⇧] query tabs (not ⌘`, macOS window switching); the editor loses ⌘[ ⌘] outdent/indent. ⌘0 is the table query; ⌘1–⌘9 run statement n; ⌘E lists the open file's statements (like ⌘Y).
