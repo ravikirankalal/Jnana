@@ -1025,7 +1025,8 @@ fn palette_finds_scripts_and_the_new_commands(cx: &mut TestAppContext) {
     ui.type_text(cx, "chargebacks");
     ui.look(cx, |w, _| assert!(has_visible_label(w, "chargebacks_daily.sql")));
     ui.press(cx, "enter");
-    assert_eq!(ui.title(cx, &ui.front(cx)), "chargebacks_daily.sql");
+    let front = ui.front(cx);
+    assert_eq!(ui.title(cx, &front), "chargebacks_daily.sql");
 
     ui.press(cx, "secondary-k");
     ui.type_text(cx, "save all");

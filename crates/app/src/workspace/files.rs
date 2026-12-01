@@ -16,7 +16,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    AppContext as _, Context, Entity, EntityId, ExternalPaths, ParentElement as _, PathPromptOptions, SharedString,
+    Context, Entity, EntityId, ExternalPaths, ParentElement as _, PathPromptOptions, SharedString,
     Styled as _, Window, div, rems,
 };
 use jnana_connections::Connections;
