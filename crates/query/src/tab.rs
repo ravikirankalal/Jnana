@@ -508,6 +508,13 @@ impl QueryTab {
         }
     }
 
+    /// The table query bar, find, paging and edit mode around the grid, for
+    /// headless tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn results_controls(&self) -> &Entity<crate::table_query::ResultsControls> {
+        &self.results_ui
+    }
+
     /// Whether the results shown came from the table query (not from the
     /// user's own SQL), so the grid can offer to edit them.
     pub fn results_from_table_query(&self) -> bool {
@@ -1051,6 +1058,17 @@ impl QueryTab {
     }
 
     fn start(&mut self, kind: RunKind, window: &mut Window, cx: &mut Context<Self>) {
+        // Your own SQL ends edit mode; with pending changes the grid asks
+        // first, and runs this again once they are discarded.
+        if kind != RunKind::Table {
+            let tab = cx.entity().downgrade();
+            let again = move |window: &mut Window, cx: &mut App| {
+                _ = tab.update(cx, |tab, cx| tab.start(kind, window, cx));
+            };
+            if !self.results_ui.update(cx, |c, cx| c.allow_user_run(again, window, cx)) {
+                return;
+            }
+        }
         #[cfg(any(test, feature = "test-support"))]
         self.run_requests.push(match (kind, &self.table) {
             (RunKind::Table, Some(table)) => table.sql.to_string(),
@@ -1958,15 +1976,14 @@ impl QueryTab {
                 // The fetch stopped at the row limit: the fetched rows, not the
                 // ones a local filter shows. The paging line says it instead
                 // when it offers more.
-                if grid.truncated() && !self.results_ui.read(cx).shows_paging() {
-                    let fetched = grid.fetched_rows();
+                if let Some(note) = crate::table_query::limit_note(grid, self.results_ui.read(cx).shows_paging()) {
                     row = row.child(
                         h_flex()
                             .px_1()
                             .gap_1()
                             .text_color(theme.warning)
                             .child(Icon::new(AppIcon::Stop).xsmall())
-                            .child(SharedString::from(format!("Stopped at the {}-row limit", fmt::count(fetched as u64)))),
+                            .child(SharedString::from(note)),
                     );
                 }
                 let selected = selected_rows(table.read(cx), false).len();

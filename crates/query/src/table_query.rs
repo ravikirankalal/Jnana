@@ -78,6 +78,14 @@ pub(crate) fn local_match(filter: &Filter, value: Option<&str>) -> bool {
     }
 }
 
+/// "Stopped at the 10,000-row limit" when the fetch stopped at the row
+/// limit: the rows fetched, not those a local filter shows. Nothing while the
+/// paging line offers more (it says the same).
+pub(crate) fn limit_note(grid: &ResultsGrid, paging: bool) -> Option<String> {
+    (grid.truncated() && !paging)
+        .then(|| format!("Stopped at the {}-row limit", jnana_db::fmt::count(grid.fetched_rows() as u64)))
+}
+
 /// "100", "1,000", "No limit".
 fn limit_label(limit: Option<usize>) -> String {
     match limit {
@@ -294,6 +302,10 @@ impl ResultsControls {
             _subscription: subscription,
         });
         self.paging = None;
+        // Your own results end edit mode (`allow_user_run` asked first).
+        if !from_table {
+            self.editing = false;
+        }
         if from_table {
             self.ensure_meta(cx);
             if self.editing {
@@ -566,6 +578,76 @@ impl ResultsControls {
             grid.update(cx, |t, cx| ResultsGrid::relayout(t, cx, |g| g.set_edit_session(None)));
         }
         cx.notify();
+    }
+
+    /// Before your own SQL runs: edit mode ends, at once without pending
+    /// changes (true: run), else after the Done prompt (false: not now;
+    /// Discard calls `again`).
+    pub fn allow_user_run(
+        &mut self,
+        again: impl Fn(&mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.editing {
+            return true;
+        }
+        let count = self.pending_changes(cx);
+        if count == 0 {
+            self.stop_editing(cx);
+            return true;
+        }
+        let me = cx.entity().downgrade();
+        edit::open_done_prompt(
+            count,
+            move |choice, window, cx| {
+                _ = me.update(cx, |this, cx| match choice {
+                    DoneChoice::Review => this.review(window, cx),
+                    DoneChoice::Discard => {
+                        this.discard(cx);
+                        this.stop_editing(cx);
+                    }
+                });
+                if choice == DoneChoice::Discard {
+                    again(window, cx);
+                }
+            },
+            window,
+            cx,
+        );
+        false
+    }
+
+    /// Turns edit mode on over the grid on show, as if the table query's
+    /// rows were shown and `keys` were the table's primary key (headless
+    /// tests have no server to ask).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn edit_for_test(&mut self, keys: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.meta = TableMeta::Ready { is_view: false, keys };
+        if let Some(shown) = self.shown.as_mut() {
+            shown.from_table = true;
+        }
+        self.toggle_edit(window, cx);
+    }
+
+    /// Marks the first shown row for deletion (a pending change), for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn delete_first_row_for_test(&mut self, cx: &mut Context<Self>) {
+        if let Some(grid) = self.grid() {
+            grid.update(cx, |t, cx| {
+                let row = t.delegate().data_row(0);
+                if let (Some(row), Some(s)) = (row, t.delegate_mut().edit_session_mut()) {
+                    s.set_deleted(row, true);
+                }
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn is_editing(&self) -> bool {
+        self.editing
     }
 
     /// Done: leaves edit mode, asking first when changes are pending.

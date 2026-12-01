@@ -1524,6 +1524,24 @@ mod tests {
     }
 
     #[test]
+    fn the_row_limit_note_counts_fetched_rows_and_yields_to_paging() {
+        use crate::table_query::limit_note;
+        let mut g = grid(&[[Some("1"), Some("paid")], [Some("2"), Some("refunded")], [Some("3"), Some("paid")]]);
+        assert_eq!(limit_note(&g, false), None, "not stopped at the limit");
+        g.set_truncated(true);
+        // A local filter shows one row; the note counts the three fetched.
+        g.set_local_query(Some(TableQuery {
+            filters: vec![Filter::new("note", "text", FilterOp::Eq, "refunded")],
+            any: false,
+            sorts: vec![],
+            limit: None,
+        }));
+        assert_eq!(g.row_count(), 1);
+        assert_eq!(limit_note(&g, false).as_deref(), Some("Stopped at the 3-row limit"));
+        assert_eq!(limit_note(&g, true), None, "the paging line says it");
+    }
+
+    #[test]
     fn untouched_cells_keep_their_value() {
         // A new row's default (and a NULL) left as it was stays out of the INSERT.
         assert_eq!(typed_value(None, ""), None);

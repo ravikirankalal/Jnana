@@ -139,3 +139,44 @@ fn the_cell_menu_filters_by_the_clicked_value(cx: &mut TestAppContext) {
         assert_eq!(w.find("fetched-note").label(), Some("on 3 fetched rows"));
     });
 }
+
+#[gpui_kit::test]
+fn your_own_query_ends_edit_mode_and_asks_first_with_changes(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let tab = ui.open_table(cx, "public", "orders");
+    let editing = |cx: &mut TestAppContext| tab.read_with(cx, |t, cx| t.results_controls().read(cx).is_editing());
+    let start_editing = |cx: &mut TestAppContext| {
+        ui.replay(cx, &tab, 1, orders(0));
+        let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+        ui.act(cx, move |window, cx| controls.update(cx, |c, cx| c.edit_for_test(vec!["id".into()], window, cx)));
+        cx.run_until_parked();
+    };
+    ui.type_text(cx, "SELECT status, count(*) FROM orders GROUP BY status");
+
+    // No pending changes: running your statement just leaves edit mode.
+    start_editing(cx);
+    assert!(editing(cx));
+    ui.look(cx, |w, _| assert!(shown(w, "edit-strip")));
+    let runs = ui.run_requests(cx, &tab).len();
+    ui.press(cx, "ctrl-enter");
+    cx.run_until_parked();
+    assert!(!editing(cx), "edit mode ends");
+    assert_eq!(ui.run_requests(cx, &tab).len(), runs + 1, "and the statement runs");
+    ui.look(cx, |w, _| assert!(!shown(w, "edit-strip")));
+
+    // Pending changes: the Done prompt first; Discard leaves and runs it.
+    ui.settle_connection(cx);
+    start_editing(cx);
+    let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
+    ui.act(cx, move |_, cx| controls.update(cx, |c, cx| c.delete_first_row_for_test(cx)));
+    let runs = ui.run_requests(cx, &tab).len();
+    ui.press(cx, "ctrl-enter");
+    cx.run_until_parked();
+    assert!(editing(cx), "nothing changes until you choose");
+    assert_eq!(ui.run_requests(cx, &tab).len(), runs, "and nothing runs yet");
+    ui.look(cx, |w, _| assert!(shown(w, "done-review"), "Review / Discard / Cancel"));
+    ui.click(cx, "done-discard");
+    cx.run_until_parked();
+    assert!(!editing(cx));
+    assert_eq!(ui.run_requests(cx, &tab).len(), runs + 1, "the statement runs once the changes are discarded");
+}
