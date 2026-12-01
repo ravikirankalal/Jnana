@@ -133,7 +133,7 @@ impl OraBackend {
         let mut cfg = Config::new(&p.host, p.port, &p.database, &p.user, &p.password)
             .stmtcachesize(0)
             .connect_timeout(CONNECT_TIMEOUT);
-        if p.tls {
+        if p.tls_mode.requires_tls() {
             cfg = cfg.with_tls().map_err(|e| anyhow!("{e}"))?;
         }
         Connection::connect_with_config(cfg).await.map_err(|e| anyhow!(describe_error(&e)))

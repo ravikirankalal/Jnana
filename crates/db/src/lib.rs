@@ -5,6 +5,7 @@ pub mod fmt;
 pub mod history;
 pub mod inspect;
 pub mod plan;
+mod profile;
 mod mysql;
 mod oracle;
 mod postgres;
@@ -16,9 +17,14 @@ mod url;
 pub use history::{History, HistoryEntry};
 pub use inspect::{ConstraintInfo, ConstraintKind, IndexInfo, TableDetails};
 pub use plan::{Plan, PlanNode};
+pub use profile::{
+    ConnectionProfile, DEFAULT_AUTO_ROLLBACK, DEFAULT_KEEP_ALIVE, EngineSettings, Environment, MySqlSettings,
+    OracleConnectAs, OracleConnectBy, OracleSettings, PasswordSource, PgSettings, SshAuth, SshHop, SshTunnel, TabColor,
+    TlsMode,
+};
 pub use store::{
-    ColumnPins, FavoriteTable, FavoriteTables, PasswordStorage, Preferences, SidebarGroup, SidebarPrefs, SidebarSort, Store,
-    ThemeMode,
+    ColumnPins, FavoriteTable, FavoriteTables, PasswordStorage, Preferences, RecentHost, RecentHosts, SidebarGroup,
+    SidebarPrefs, SidebarSort, Store, ThemeMode,
 };
 pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, StreamEvent, StreamOutcome, StreamSummary};
 
@@ -120,86 +126,6 @@ impl Engine {
             Engine::MySql => "",
             Engine::Oracle => "FREEPDB1",
         }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ConnectionProfile {
-    pub id: uuid::Uuid,
-    pub name: String,
-    pub engine: Engine,
-    pub host: String,
-    pub port: u16,
-    pub database: String,
-    pub user: String,
-    #[serde(default)]
-    pub password: String,
-    /// Require TLS for the connection.
-    #[serde(default)]
-    pub tls: bool,
-    /// What the database is for; production and staging are marked in the UI
-    /// so a statement is never run on the wrong one by accident.
-    #[serde(default)]
-    pub environment: Option<Environment>,
-}
-
-/// The role of a database, chosen by the user per connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Environment {
-    Production,
-    Staging,
-    Development,
-    Local,
-}
-
-impl Environment {
-    pub const ALL: [Environment; 4] =
-        [Environment::Production, Environment::Staging, Environment::Development, Environment::Local];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Environment::Production => "Production",
-            Environment::Staging => "Staging",
-            Environment::Development => "Development",
-            Environment::Local => "Local",
-        }
-    }
-
-    /// Production and staging carry a visible marker; the others stay quiet.
-    pub fn is_marked(self) -> bool {
-        matches!(self, Environment::Production | Environment::Staging)
-    }
-}
-
-impl ConnectionProfile {
-    pub fn new(engine: Engine) -> Self {
-        Self {
-            id: uuid::Uuid::new_v4(),
-            name: String::new(),
-            engine,
-            host: "localhost".into(),
-            port: engine.default_port(),
-            database: engine.default_database().into(),
-            user: engine.default_user().into(),
-            password: String::new(),
-            tls: false,
-            environment: None,
-        }
-    }
-
-    pub fn display_name(&self) -> String {
-        if self.name.trim().is_empty() {
-            format!("{}@{}", self.user, self.host)
-        } else {
-            self.name.clone()
-        }
-    }
-
-    /// Connection target without credentials, for display.
-    pub fn target(&self) -> String {
-        let db = if self.database.is_empty() { String::new() } else { format!("/{}", self.database) };
-        format!("{}:{}{}", self.host, self.port, db)
     }
 }
 
@@ -1188,29 +1114,5 @@ mod tests {
         let all = log.snapshot();
         assert!(all.windows(2).all(|w| w[0].seq < w[1].seq));
         assert_eq!(all.last().unwrap().seq, log.last_seq());
-    }
-}
-
-#[cfg(test)]
-mod environment_tests {
-    use super::*;
-
-    #[test]
-    fn profiles_without_environment_still_load() {
-        let json = r#"{"id":"6f1c3b1e-1111-4a3c-9d9f-0123456789ab","name":"shop","engine":"Postgres",
-            "host":"localhost","port":5432,"database":"shop","user":"postgres"}"#;
-        let p: ConnectionProfile = serde_json::from_str(json).unwrap();
-        assert_eq!(p.environment, None);
-    }
-
-    #[test]
-    fn environment_round_trips_in_lowercase() {
-        let mut p = ConnectionProfile::new(Engine::Postgres);
-        p.environment = Some(Environment::Production);
-        let json = serde_json::to_string(&p).unwrap();
-        assert!(json.contains(r#""environment":"production""#), "{json}");
-        let back: ConnectionProfile = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.environment, Some(Environment::Production));
-        assert!(Environment::Production.is_marked() && !Environment::Local.is_marked());
     }
 }

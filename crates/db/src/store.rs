@@ -2,10 +2,14 @@
 //! config directory (`<config_dir>/jnana/`), overridable with `JNANA_CONFIG_DIR`.
 //!
 //! Connection passwords live in the OS keychain (macOS Keychain, Secret Service
-//! on Linux, Windows Credential Manager), keyed by profile id, and
-//! `connections.json` stores them empty. Without a usable keychain (e.g. a
-//! headless Linux box without a Secret Service) they stay in the file, which
-//! [`Store::password_storage`] reports so the UI can say so.
+//! on Linux, Windows Credential Manager) in **one** item: a JSON map keyed by
+//! profile id (see [`vault`]). macOS asks once per item whenever the app's
+//! binary changes, so one item means at most one prompt per update, however
+//! many connections are saved. The item is read once per process and cached.
+//! `connections.json` stores the passwords empty. Without a usable keychain
+//! (e.g. a headless Linux box without a Secret Service) they stay in the file,
+//! which [`Store::password_storage`] reports so the UI can say so.
+//! [`PasswordSource::AskEachTime`] profiles store no password anywhere.
 //!
 //! Files are written atomically (temp file + rename) and, on Unix, with mode
 //! 0600 because they may contain passwords.
@@ -17,10 +21,14 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, anyhow};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use super::{ConnectionProfile, ObjectKind};
+use super::{ConnectionProfile, ObjectKind, PasswordSource};
+
+pub use vault::{SecretStore, Vault};
 
 const CONNECTIONS_FILE: &str = "connections.json";
-/// Keychain service name; the account is the profile id.
+const RECENT_HOSTS_FILE: &str = "recent-hosts.json";
+/// Keychain service name. The vault is the account [`vault::VAULT_ACCOUNT`];
+/// before phase 3 each profile had its own item, the account being its id.
 const KEYCHAIN_SERVICE: &str = "dev.jnana.connections";
 const PREFERENCES_FILE: &str = "preferences.json";
 pub(crate) const HISTORY_FILE: &str = "history.jsonl";
@@ -262,10 +270,19 @@ impl PasswordStorage {
 }
 
 /// A directory holding Jnana's settings files.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Store {
     dir: PathBuf,
-    passwords: std::sync::OnceLock<PasswordStorage>,
+    passwords: std::sync::Arc<std::sync::OnceLock<PasswordStorage>>,
+    /// The single keychain item; the OS one is shared by every `Store` of the
+    /// process, so it is read at most once.
+    vault: std::sync::Arc<Vault>,
+}
+
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Store").field("dir", &self.dir).field("passwords", &self.passwords.get()).finish()
+    }
 }
 
 impl Store {
@@ -284,7 +301,7 @@ impl Store {
 
     /// A store at an explicit directory (created on first save).
     pub fn at(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into(), passwords: std::sync::OnceLock::new() }
+        Self { dir: dir.into(), passwords: Default::default(), vault: Vault::os() }
     }
 
     /// Forces where passwords go instead of probing the keychain (tests, or a
@@ -292,20 +309,32 @@ impl Store {
     pub fn with_password_storage(self, storage: PasswordStorage) -> Self {
         let passwords = std::sync::OnceLock::new();
         let _ = passwords.set(storage);
-        Self { passwords, ..self }
+        Self { passwords: std::sync::Arc::new(passwords), ..self }
     }
 
-    /// Where passwords are kept, probing the keychain on first use.
+    /// Uses `secrets` instead of the OS keychain (tests).
+    pub fn with_secret_store(self, secrets: std::sync::Arc<dyn SecretStore>) -> Self {
+        Self { vault: std::sync::Arc::new(Vault::new(secrets)), passwords: Default::default(), ..self }
+    }
+
+    /// Where passwords are kept. The first call reads the keychain item (the
+    /// only keychain read of the process); a keychain that does not answer
+    /// means [`PasswordStorage::File`].
     pub fn password_storage(&self) -> PasswordStorage {
         *self.passwords.get_or_init(|| {
             if std::env::var_os("JNANA_NO_KEYCHAIN").is_some_and(|v| v == "1") {
                 PasswordStorage::File
-            } else if keychain::available() {
+            } else if self.vault.load() {
                 PasswordStorage::Keychain
             } else {
                 PasswordStorage::File
             }
         })
+    }
+
+    /// The saved password of profile `id`, from the cached keychain item.
+    pub fn password(&self, id: uuid::Uuid) -> Option<String> {
+        (self.password_storage() == PasswordStorage::Keychain).then(|| self.vault.get(&id.to_string())).flatten()
     }
 
     pub fn dir(&self) -> &Path {
@@ -332,47 +361,100 @@ impl Store {
     /// All saved profiles; empty when the file does not exist yet. A file that
     /// exists but cannot be parsed is an error, so it is never silently overwritten.
     ///
-    /// With the keychain, passwords are filled in from it; plaintext passwords
-    /// still in the file (older versions, or saved while no keychain was
-    /// available) are moved into the keychain and removed from the file.
+    /// With the keychain, passwords (and SSH secrets) are filled in from the
+    /// cached keychain item. The first time, the per-connection items of older
+    /// versions are moved into it and deleted. Plaintext passwords still in the
+    /// file (older versions, or saved while no keychain was available) are
+    /// moved into the item and removed from the file.
     pub fn load_profiles(&self) -> Result<Vec<ConnectionProfile>> {
         let mut profiles: Vec<ConnectionProfile> = read_json(&self.connections_path())?.unwrap_or_default();
         if self.password_storage() == PasswordStorage::Keychain {
-            let mut migrate = false;
+            if self.vault.needs_migration() {
+                let ids: Vec<uuid::Uuid> = profiles.iter().map(|p| p.id).collect();
+                self.vault.migrate_legacy(&ids);
+            }
+            let mut rewrite = false;
             for p in &mut profiles {
-                if p.password.is_empty() {
-                    if let Some(pw) = keychain::get(p.id) {
+                if p.password_source == PasswordSource::AskEachTime {
+                    rewrite |= !p.password.is_empty();
+                    p.password.clear();
+                } else if p.password.is_empty() {
+                    if let Some(pw) = self.vault.get(&p.id.to_string()) {
                         p.password = pw;
                     }
                 } else {
-                    migrate = true;
+                    rewrite = true;
+                }
+                let id = p.id;
+                if let Some(ssh) = &mut p.ssh {
+                    for (hop, secret) in ssh.secrets_mut() {
+                        if secret.is_empty() {
+                            if let Some(s) = self.vault.get(&ssh_key(id, &hop)) {
+                                *secret = s;
+                            }
+                        } else {
+                            rewrite = true;
+                        }
+                    }
                 }
             }
-            if migrate {
+            if rewrite {
                 // Best effort: on failure the passwords simply stay in the file.
                 let _ = self.save_profiles(&profiles);
+            }
+        } else {
+            for p in profiles.iter_mut().filter(|p| p.password_source == PasswordSource::AskEachTime) {
+                p.password.clear();
             }
         }
         Ok(profiles)
     }
 
-    /// Writes all profiles. With the keychain, each password goes there and the
-    /// file gets an empty one; a password the keychain refuses stays in the file.
+    /// Writes all profiles. With the keychain, the passwords and SSH secrets go
+    /// into the one keychain item (written only when something changed) and
+    /// the file gets them empty; if the keychain refuses, they stay in the
+    /// file. "Ask each time" profiles store no password at all.
     pub fn save_profiles(&self, profiles: &[ConnectionProfile]) -> Result<()> {
-        if self.password_storage() == PasswordStorage::File {
-            return write_json(&self.dir, CONNECTIONS_FILE, &profiles);
+        let mut stored: Vec<ConnectionProfile> = profiles.to_vec();
+        for p in &mut stored {
+            if p.password_source == PasswordSource::AskEachTime {
+                p.password.clear();
+            }
         }
-        let stored: Vec<ConnectionProfile> = profiles
-            .iter()
-            .map(|p| {
-                let mut p = p.clone();
-                let in_keychain = if p.password.is_empty() { keychain::delete(p.id) } else { keychain::set(p.id, &p.password) };
-                if in_keychain {
-                    p.password.clear();
+        if self.password_storage() == PasswordStorage::File {
+            return write_json(&self.dir, CONNECTIONS_FILE, &stored);
+        }
+        let in_keychain = self.vault.update(|map| {
+            for p in &mut stored {
+                let id = p.id.to_string();
+                // Secrets of this profile that are no longer used are dropped.
+                let prefix = format!("{id}/ssh/");
+                map.retain(|k, _| !k.starts_with(&prefix));
+                if p.password.is_empty() {
+                    map.remove(&id);
+                } else {
+                    map.insert(id, p.password.clone());
                 }
-                p
-            })
-            .collect();
+                let pid = p.id;
+                if let Some(ssh) = &mut p.ssh {
+                    for (hop, secret) in ssh.secrets_mut() {
+                        if !secret.is_empty() {
+                            map.insert(ssh_key(pid, &hop), secret.clone());
+                        }
+                    }
+                }
+            }
+        });
+        if in_keychain {
+            for p in &mut stored {
+                p.password.clear();
+                if let Some(ssh) = &mut p.ssh {
+                    for (_, secret) in ssh.secrets_mut() {
+                        secret.clear();
+                    }
+                }
+            }
+        }
         write_json(&self.dir, CONNECTIONS_FILE, &stored)
     }
 
@@ -388,7 +470,8 @@ impl Store {
         Ok(all)
     }
 
-    /// Removes the profile with `id` (no-op if absent). Returns the updated list.
+    /// Removes the profile with `id` (no-op if absent) and its saved secrets.
+    /// Returns the updated list.
     pub fn delete_profile(&self, id: uuid::Uuid) -> Result<Vec<ConnectionProfile>> {
         let mut all = self.load_profiles()?;
         let before = all.len();
@@ -397,9 +480,29 @@ impl Store {
             self.save_profiles(&all)?;
         }
         if self.password_storage() == PasswordStorage::Keychain {
-            keychain::delete(id);
+            let key = id.to_string();
+            let prefix = format!("{key}/");
+            self.vault.update(|map| map.retain(|k, _| *k != key && !k.starts_with(&prefix)));
         }
         Ok(all)
+    }
+
+    pub fn recent_hosts_path(&self) -> PathBuf {
+        self.dir.join(RECENT_HOSTS_FILE)
+    }
+
+    /// Hosts used recently, most recent first (see [`RecentHosts`]).
+    pub fn load_recent_hosts(&self) -> Result<RecentHosts> {
+        Ok(read_json(&self.recent_hosts_path())?.unwrap_or_default())
+    }
+
+    /// Records that `profile` connected (or was saved): its host moves to the
+    /// top of the recent hosts. Returns the updated list.
+    pub fn note_recent_host(&self, profile: &ConnectionProfile) -> Result<RecentHosts> {
+        let mut recent = self.load_recent_hosts().unwrap_or_default();
+        recent.note(profile);
+        write_json(&self.dir, RECENT_HOSTS_FILE, &recent)?;
+        Ok(recent)
     }
 
     /// Saved preferences, or defaults when none are saved. Unknown or missing
@@ -440,7 +543,229 @@ impl Store {
     }
 }
 
-/// Thin wrapper over the `keyring` crate; every failure means "not stored there".
+fn ssh_key(id: uuid::Uuid, hop: &str) -> String {
+    format!("{id}/ssh/{hop}")
+}
+
+/// The hosts the user connected to recently, for the host field's dropdown:
+/// each with the names of the connections that use it, most recent first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecentHosts {
+    hosts: Vec<RecentHost>,
+}
+
+/// One recent host: `host` (with `:port` when it is not the engine's default)
+/// and the names of the saved connections that use it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentHost {
+    pub host: String,
+    pub connections: Vec<String>,
+}
+
+impl RecentHosts {
+    /// Hosts kept.
+    pub const MAX: usize = 12;
+
+    /// Most recent first.
+    pub fn hosts(&self) -> &[RecentHost] {
+        &self.hosts
+    }
+
+    /// Moves the profile's host to the top and adds its name to the host's
+    /// connections.
+    pub fn note(&mut self, p: &ConnectionProfile) {
+        let host = p.host.trim();
+        if host.is_empty() {
+            return;
+        }
+        let host = if p.port == p.engine.default_port() { host.to_string() } else { format!("{host}:{}", p.port) };
+        let mut entry = match self.hosts.iter().position(|h| h.host == host) {
+            Some(i) => self.hosts.remove(i),
+            None => RecentHost { host, connections: Vec::new() },
+        };
+        let name = p.display_name();
+        if !entry.connections.contains(&name) {
+            entry.connections.push(name);
+        }
+        self.hosts.insert(0, entry);
+        self.hosts.truncate(Self::MAX);
+    }
+
+    /// Recent hosts as `(host, connection names)`, the latter joined with
+    /// ", ", optionally rebuilt from `profiles` so renamed or deleted
+    /// connections do not linger: a host no saved profile uses any more keeps
+    /// its old names.
+    pub fn list(&self, profiles: &[ConnectionProfile]) -> Vec<(String, String)> {
+        self.hosts
+            .iter()
+            .map(|h| {
+                let mut names: Vec<String> = profiles
+                    .iter()
+                    .filter(|p| {
+                        let label = if p.port == p.engine.default_port() { p.host.clone() } else { format!("{}:{}", p.host, p.port) };
+                        label == h.host
+                    })
+                    .map(|p| p.display_name())
+                    .collect();
+                if names.is_empty() {
+                    names = h.connections.clone();
+                }
+                (h.host.clone(), names.join(", "))
+            })
+            .collect()
+    }
+}
+
+/// The single keychain item holding every saved secret, and its in-memory cache.
+pub mod vault {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, OnceLock};
+
+    use parking_lot::Mutex;
+    use serde::{Deserialize, Serialize};
+
+    /// The keychain account of the one item.
+    pub const VAULT_ACCOUNT: &str = "saved-passwords";
+
+    /// A keychain-like store of named secrets. `get` returns `Ok(None)` when
+    /// there is no such item; errors mean the store did not answer.
+    pub trait SecretStore: Send + Sync {
+        fn get(&self, account: &str) -> Result<Option<String>, String>;
+        fn set(&self, account: &str, secret: &str) -> Result<(), String>;
+        /// Removing a missing item is not an error.
+        fn delete(&self, account: &str) -> Result<(), String>;
+    }
+
+    /// The item's content.
+    #[derive(Default, Serialize, Deserialize)]
+    struct Contents {
+        version: u32,
+        /// Profile id → password; `<id>/ssh/<user@host:port>` → SSH secret.
+        secrets: BTreeMap<String, String>,
+    }
+
+    enum State {
+        Unread,
+        /// Read (or found missing); `migrate` is set when there was no item,
+        /// so the old per-connection items may still exist.
+        Loaded { secrets: BTreeMap<String, String>, migrate: bool },
+        /// The store did not answer: nothing is read or written again.
+        Unavailable,
+    }
+
+    /// The cached keychain item. Read once, on first use; every later read is
+    /// served from memory, and writes replace the whole item.
+    pub struct Vault {
+        store: Arc<dyn SecretStore>,
+        state: Mutex<State>,
+    }
+
+    impl Vault {
+        pub fn new(store: Arc<dyn SecretStore>) -> Self {
+            Self { store, state: Mutex::new(State::Unread) }
+        }
+
+        /// The process-wide vault on the OS keychain.
+        pub fn os() -> Arc<Vault> {
+            static OS: OnceLock<Arc<Vault>> = OnceLock::new();
+            OS.get_or_init(|| Arc::new(Vault::new(Arc::new(super::keychain::Os)))).clone()
+        }
+
+        /// Reads the item if not read yet. False when the store does not answer.
+        pub fn load(&self) -> bool {
+            let mut state = self.state.lock();
+            if let State::Unread = *state {
+                *state = match self.store.get(VAULT_ACCOUNT) {
+                    Ok(Some(json)) => match serde_json::from_str::<Contents>(&json) {
+                        Ok(c) => State::Loaded { secrets: c.secrets, migrate: false },
+                        // An item we cannot read is never overwritten.
+                        Err(_) => State::Unavailable,
+                    },
+                    Ok(None) => State::Loaded { secrets: BTreeMap::new(), migrate: true },
+                    Err(_) => State::Unavailable,
+                };
+            }
+            matches!(*state, State::Loaded { .. })
+        }
+
+        pub fn get(&self, key: &str) -> Option<String> {
+            self.load();
+            match &*self.state.lock() {
+                State::Loaded { secrets, .. } => secrets.get(key).cloned(),
+                _ => None,
+            }
+        }
+
+        /// Whether the item did not exist when it was read.
+        pub(crate) fn needs_migration(&self) -> bool {
+            self.load();
+            matches!(*self.state.lock(), State::Loaded { migrate: true, .. })
+        }
+
+        /// Moves the pre-phase-3 per-connection items of `ids` into the vault,
+        /// writes it (also when nothing was found, so this runs once), then
+        /// deletes the old items. Each old item may cost one prompt, once.
+        pub(crate) fn migrate_legacy(&self, ids: &[uuid::Uuid]) {
+            let found: Vec<(String, String)> = ids
+                .iter()
+                .filter_map(|id| {
+                    let account = id.to_string();
+                    self.store.get(&account).ok().flatten().map(|pw| (account, pw))
+                })
+                .collect();
+            let written = self.write_with(|secrets| {
+                for (k, v) in &found {
+                    secrets.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+                true
+            });
+            if written {
+                if let State::Loaded { migrate, .. } = &mut *self.state.lock() {
+                    *migrate = false;
+                }
+                for (account, _) in &found {
+                    let _ = self.store.delete(account);
+                }
+            }
+        }
+
+        /// Applies `change` and writes the item if it changed anything. True
+        /// when the secrets are in the keychain afterwards.
+        pub fn update(&self, change: impl FnOnce(&mut BTreeMap<String, String>)) -> bool {
+            self.write_with(|secrets| {
+                let before = secrets.clone();
+                change(secrets);
+                *secrets != before
+            })
+        }
+
+        /// `change` returns whether to write.
+        fn write_with(&self, change: impl FnOnce(&mut BTreeMap<String, String>) -> bool) -> bool {
+            self.load();
+            let mut state = self.state.lock();
+            let State::Loaded { secrets, migrate } = &mut *state else { return false };
+            let mut next = secrets.clone();
+            if !change(&mut next) {
+                return true;
+            }
+            let json = match serde_json::to_string(&Contents { version: 1, secrets: next.clone() }) {
+                Ok(j) => j,
+                Err(_) => return false,
+            };
+            match self.store.set(VAULT_ACCOUNT, &json) {
+                Ok(()) => {
+                    *secrets = next;
+                    *migrate = false;
+                    true
+                }
+                Err(_) => false,
+            }
+        }
+    }
+}
+
+/// The OS keychain through the `keyring` crate.
 #[cfg(any(unix, windows))]
 mod keychain {
     use super::KEYCHAIN_SERVICE;
@@ -452,31 +777,30 @@ mod keychain {
     #[cfg(all(unix, not(target_os = "macos")))]
     pub const NAME: &str = "the Secret Service keyring";
 
-    fn entry(account: &str) -> Option<keyring::Entry> {
-        keyring::Entry::new(KEYCHAIN_SERVICE, account).ok()
+    pub struct Os;
+
+    fn entry(account: &str) -> Result<keyring::Entry, String> {
+        keyring::Entry::new(KEYCHAIN_SERVICE, account).map_err(|e| e.to_string())
     }
 
-    /// Whether the platform store answers at all (a missing entry is an answer).
-    pub fn available() -> bool {
-        match entry("availability-probe").map(|e| e.get_password()) {
-            Some(Ok(_)) | Some(Err(keyring::Error::NoEntry)) => true,
-            _ => false,
+    impl super::SecretStore for Os {
+        fn get(&self, account: &str) -> Result<Option<String>, String> {
+            match entry(account)?.get_password() {
+                Ok(s) => Ok(Some(s)),
+                Err(keyring::Error::NoEntry) => Ok(None),
+                Err(e) => Err(e.to_string()),
+            }
         }
-    }
 
-    pub fn get(id: uuid::Uuid) -> Option<String> {
-        entry(&id.to_string())?.get_password().ok()
-    }
+        fn set(&self, account: &str, secret: &str) -> Result<(), String> {
+            entry(account)?.set_password(secret).map_err(|e| e.to_string())
+        }
 
-    pub fn set(id: uuid::Uuid, password: &str) -> bool {
-        entry(&id.to_string()).is_some_and(|e| e.set_password(password).is_ok())
-    }
-
-    /// True when no entry is left.
-    pub fn delete(id: uuid::Uuid) -> bool {
-        match entry(&id.to_string()).map(|e| e.delete_credential()) {
-            Some(Ok(())) | Some(Err(keyring::Error::NoEntry)) => true,
-            _ => false,
+        fn delete(&self, account: &str) -> Result<(), String> {
+            match entry(account)?.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                Err(e) => Err(e.to_string()),
+            }
         }
     }
 }
@@ -484,17 +808,17 @@ mod keychain {
 #[cfg(not(any(unix, windows)))]
 mod keychain {
     pub const NAME: &str = "no keychain";
-    pub fn available() -> bool {
-        false
-    }
-    pub fn get(_: uuid::Uuid) -> Option<String> {
-        None
-    }
-    pub fn set(_: uuid::Uuid, _: &str) -> bool {
-        false
-    }
-    pub fn delete(_: uuid::Uuid) -> bool {
-        false
+    pub struct Os;
+    impl super::SecretStore for Os {
+        fn get(&self, _: &str) -> Result<Option<String>, String> {
+            Err("no keychain on this platform".into())
+        }
+        fn set(&self, _: &str, _: &str) -> Result<(), String> {
+            Err("no keychain on this platform".into())
+        }
+        fn delete(&self, _: &str) -> Result<(), String> {
+            Err("no keychain on this platform".into())
+        }
     }
 }
 
@@ -738,6 +1062,183 @@ mod tests {
         // Headless CI has no keychain; either answer is fine, it must not hang or panic.
         let s = Store::at(std::env::temp_dir()).password_storage();
         assert!(matches!(s, PasswordStorage::Keychain | PasswordStorage::File));
+    }
+
+    /// An in-memory keychain that counts reads, like macOS prompts would.
+    #[derive(Default)]
+    struct MockKeychain {
+        items: parking_lot::Mutex<std::collections::HashMap<String, String>>,
+        reads: std::sync::atomic::AtomicUsize,
+        writes: std::sync::atomic::AtomicUsize,
+        broken: bool,
+    }
+
+    impl SecretStore for MockKeychain {
+        fn get(&self, account: &str) -> Result<Option<String>, String> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.broken {
+                return Err("denied".into());
+            }
+            Ok(self.items.lock().get(account).cloned())
+        }
+        fn set(&self, account: &str, secret: &str) -> Result<(), String> {
+            if self.broken {
+                return Err("denied".into());
+            }
+            self.writes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.items.lock().insert(account.into(), secret.into());
+            Ok(())
+        }
+        fn delete(&self, account: &str) -> Result<(), String> {
+            self.items.lock().remove(account);
+            Ok(())
+        }
+    }
+
+    impl MockKeychain {
+        fn reads(&self) -> usize {
+            self.reads.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn writes(&self) -> usize {
+            self.writes.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    fn keychain_store(dir: &Path, kc: &std::sync::Arc<MockKeychain>) -> Store {
+        Store::at(dir).with_secret_store(kc.clone())
+    }
+
+    #[test]
+    fn one_keychain_item_read_once_and_migrated() {
+        let dir = std::env::temp_dir().join(format!("jnana-vault-test-{}", uuid::Uuid::new_v4().simple()));
+        let kc = std::sync::Arc::new(MockKeychain::default());
+        // Three profiles saved by an older version: one item each.
+        let profiles: Vec<ConnectionProfile> = (0..3)
+            .map(|i| {
+                let mut p = ConnectionProfile::new(Engine::Postgres);
+                p.name = format!("c{i}");
+                kc.items.lock().insert(p.id.to_string(), format!("pw{i}"));
+                p
+            })
+            .collect();
+        write_json(&dir, CONNECTIONS_FILE, &profiles).unwrap();
+
+        // First start of the new version: one vault read, then the old items once.
+        let store = keychain_store(&dir, &kc);
+        let loaded = store.load_profiles().unwrap();
+        assert_eq!(loaded.iter().map(|p| p.password.as_str()).collect::<Vec<_>>(), ["pw0", "pw1", "pw2"]);
+        assert_eq!(kc.reads(), 1 + 3);
+        let items = kc.items.lock().clone();
+        assert_eq!(items.len(), 1, "old items deleted, only the vault is left: {:?}", items.keys());
+        assert!(items.contains_key(vault::VAULT_ACCOUNT));
+
+        // Everything else this session comes from memory.
+        for _ in 0..5 {
+            store.load_profiles().unwrap();
+            store.upsert_profile(loaded[0].clone()).unwrap();
+        }
+        assert_eq!(store.password(loaded[1].id).as_deref(), Some("pw1"));
+        assert_eq!(kc.reads(), 4, "no further keychain reads");
+
+        // The next start (an update) reads exactly one item.
+        let kc_reads = kc.reads();
+        let store2 = keychain_store(&dir, &kc);
+        assert_eq!(store2.password_storage(), PasswordStorage::Keychain);
+        let again = store2.load_profiles().unwrap();
+        assert_eq!(again[2].password, "pw2");
+        assert_eq!(kc.reads() - kc_reads, 1);
+
+        // The file holds no password.
+        let text = fs::read_to_string(store.connections_path()).unwrap();
+        assert!(!text.contains("pw0") && !text.contains("pw2"), "{text}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ask_each_time_and_ssh_secrets() {
+        let dir = std::env::temp_dir().join(format!("jnana-vault-test-{}", uuid::Uuid::new_v4().simple()));
+        let kc = std::sync::Arc::new(MockKeychain::default());
+        let store = keychain_store(&dir, &kc);
+        let mut p = ConnectionProfile::new(Engine::MySql);
+        p.password = "dbpw".into();
+        let mut ssh = crate::SshTunnel::new("bastion", "deploy");
+        ssh.auth = crate::SshAuth::Password;
+        ssh.secret = "sshpw".into();
+        p.ssh = Some(ssh);
+        store.upsert_profile(p.clone()).unwrap();
+        let text = fs::read_to_string(store.connections_path()).unwrap();
+        assert!(!text.contains("dbpw") && !text.contains("sshpw"), "{text}");
+        let loaded = store.load_profiles().unwrap();
+        assert_eq!(loaded[0].password, "dbpw");
+        assert_eq!(loaded[0].ssh.as_ref().unwrap().secret, "sshpw");
+
+        // Saving the same thing again writes nothing.
+        let writes = kc.writes();
+        store.save_profiles(&loaded).unwrap();
+        assert_eq!(kc.writes(), writes);
+
+        // Ask each time: the password leaves the keychain and never lands in the file.
+        p.password_source = PasswordSource::AskEachTime;
+        store.upsert_profile(p.clone()).unwrap();
+        assert_eq!(store.password(p.id), None);
+        let text = fs::read_to_string(store.connections_path()).unwrap();
+        assert!(!text.contains("dbpw"), "{text}");
+        assert_eq!(store.load_profiles().unwrap()[0].password, "");
+
+        // Deleting the profile drops its secrets.
+        store.delete_profile(p.id).unwrap();
+        let vault = kc.items.lock().get(vault::VAULT_ACCOUNT).cloned().unwrap();
+        assert!(!vault.contains("sshpw") && !vault.contains(&p.id.to_string()), "{vault}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn unreadable_keychain_falls_back_to_the_file() {
+        let dir = std::env::temp_dir().join(format!("jnana-vault-test-{}", uuid::Uuid::new_v4().simple()));
+        let kc = std::sync::Arc::new(MockKeychain { broken: true, ..Default::default() });
+        let store = keychain_store(&dir, &kc);
+        assert_eq!(store.password_storage(), PasswordStorage::File);
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.password = "pw".into();
+        store.upsert_profile(p).unwrap();
+        assert_eq!(store.load_profiles().unwrap()[0].password, "pw");
+        assert_eq!(kc.reads(), 1, "asked once, never again");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn recent_hosts() {
+        let mut recent = RecentHosts::default();
+        let mut a = ConnectionProfile::new(Engine::Postgres);
+        a.name = "shop".into();
+        let mut b = a.clone();
+        b.name = "analytics".into();
+        let mut c = ConnectionProfile::new(Engine::MySql);
+        c.host = "10.0.4.12".into();
+        c.port = 3307;
+        c.name = "legacy-mysql".into();
+        recent.note(&a);
+        recent.note(&c);
+        recent.note(&b);
+        assert_eq!(recent.list(&[]), [
+            ("localhost".to_string(), "shop, analytics".to_string()),
+            ("10.0.4.12:3307".to_string(), "legacy-mysql".to_string())
+        ]);
+        // With the saved profiles, names follow renames.
+        b.name = "bi".into();
+        assert_eq!(recent.list(&[a.clone(), b.clone()])[0].1, "shop, bi");
+        for i in 0..20 {
+            let mut p = a.clone();
+            p.host = format!("h{i}");
+            recent.note(&p);
+        }
+        assert_eq!(recent.hosts().len(), RecentHosts::MAX);
+        assert_eq!(recent.hosts()[0].host, "h19");
+
+        let store = temp_store();
+        store.note_recent_host(&a).unwrap();
+        assert_eq!(store.load_recent_hosts().unwrap().hosts()[0].host, "localhost");
+        fs::remove_dir_all(store.dir()).unwrap();
     }
 
     #[test]

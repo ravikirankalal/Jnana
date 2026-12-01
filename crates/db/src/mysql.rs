@@ -53,7 +53,13 @@ impl MyBackend {
             .port(p.port)
             .username(&p.user)
             .password(&p.password)
-            .ssl_mode(if p.tls { MySqlSslMode::Required } else { MySqlSslMode::Preferred })
+            .ssl_mode(match p.tls_mode {
+                crate::TlsMode::Off => MySqlSslMode::Disabled,
+                crate::TlsMode::Prefer => MySqlSslMode::Preferred,
+                crate::TlsMode::Require => MySqlSslMode::Required,
+                crate::TlsMode::VerifyCa => MySqlSslMode::VerifyCa,
+                crate::TlsMode::VerifyFull => MySqlSslMode::VerifyIdentity,
+            })
             .disable_statement_logging();
         if !p.database.is_empty() {
             opts = opts.database(&p.database);

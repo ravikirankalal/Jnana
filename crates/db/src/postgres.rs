@@ -69,7 +69,13 @@ impl PgBackend {
             .password(&p.password)
             .database(if p.database.is_empty() { "postgres" } else { &p.database })
             .application_name("jnana")
-            .ssl_mode(if p.tls { PgSslMode::Require } else { PgSslMode::Prefer })
+            .ssl_mode(match p.tls_mode {
+                crate::TlsMode::Off => PgSslMode::Disable,
+                crate::TlsMode::Prefer => PgSslMode::Prefer,
+                crate::TlsMode::Require => PgSslMode::Require,
+                crate::TlsMode::VerifyCa => PgSslMode::VerifyCa,
+                crate::TlsMode::VerifyFull => PgSslMode::VerifyFull,
+            })
             .disable_statement_logging();
         let mut session = opts.connect().await.map_err(|e| anyhow::anyhow!(describe_error(&e)))?;
 
