@@ -2,7 +2,7 @@
 
 Today's dialog has Engine, Name, Environment, Host and port or a URL, User, Password (kept in the keychain), Require TLS, Test connection, and Save and connect.
 Every item below needs a mockup and the user's approval before it is built.
-Suggested core: 1–6, 7–8, 11, 14–16, 19–21, 24.
+Suggested core: 1–6, 7–8, 11, 12 (one keychain prompt per update), 14–16, 19–21, 24.
 
 ## New connection: simple by default
 1. **Paste anything.** One field accepts a URL, a JDBC string, a `psql`/`mysql` command line or a `.env` line (`DATABASE_URL=…`), and fills in the form. The engine is detected automatically.
@@ -22,6 +22,7 @@ Suggested core: 1–6, 7–8, 11, 14–16, 19–21, 24.
 10. **Session setup SQL.** Statements to run on every connect (`SET ROLE`, `ALTER SESSION SET NLS_DATE_FORMAT`, …).
 11. **Safety per connection.** Read-only mode, confirm commits (the Production behaviour, available for any connection), row limit, and statement timeout.
 12. **Credentials source.** Keychain (read silently, without the login password each time), ask every time, an environment variable, or `.pgpass` / `.my.cnf`. Cloud IAM tokens (RDS, Cloud SQL) later. No fingerprint unlock (user decision).
+    - **At most one keychain prompt per update (requirement).** macOS asks once per keychain item when the app binary changes, so N saved connections would mean N prompts. Store all saved passwords in one keychain item (a single encrypted entry, migrated from the per-connection items) and keep it in memory for the session, so an update costs one prompt ("Always Allow") and no more. Signed releases (V13) remove even that one.
 13. **Appearance.** A tab colour and label, beyond the amber Production marker.
 
 ## Edit connection
