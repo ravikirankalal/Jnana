@@ -1162,7 +1162,26 @@ impl Connection {
         match &*self.backend() {
             Backend::Postgres(b) => b.table_details(schema, name, &self.tracer).await,
             Backend::MySql(b) => b.table_details(schema, name, &self.tracer).await,
-            Backend::Oracle(b) => b.table_details(schema, name, kind, &self.tracer).await,
+            Backend::Oracle(b) => b.table_details(schema, name, kind, true, &self.tracer).await,
+        }
+    }
+
+    /// [`Connection::table_details`], except that where the DDL is slow to
+    /// read (Oracle's `DBMS_METADATA.GET_DDL`) it is left out and
+    /// `ddl_later` is set; [`Connection::table_ddl`] then reads it.
+    pub async fn table_details_quick(&self, schema: &str, name: &str, kind: ObjectKind) -> Result<TableDetails> {
+        match &*self.backend() {
+            Backend::Oracle(b) => b.table_details(schema, name, kind, false, &self.tracer).await,
+            _ => self.table_details(schema, name, kind).await,
+        }
+    }
+
+    /// The DDL that [`Connection::table_details_quick`] left out; `Err` with
+    /// the server's message when it could not be read.
+    pub async fn table_ddl(&self, schema: &str, name: &str, kind: ObjectKind) -> Result<String, String> {
+        match &*self.backend() {
+            Backend::Oracle(b) => b.ddl(schema, name, kind, &self.tracer).await.map_err(|e| format!("{e:#}")),
+            _ => self.table_details(schema, name, kind).await.map_err(|e| format!("{e:#}")).and_then(|d| d.ddl),
         }
     }
 

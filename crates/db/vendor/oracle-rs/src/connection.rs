@@ -2742,7 +2742,19 @@ impl Connection {
             // We need to re-execute with column defines
             // Create a modified statement with the define flag set
             let mut stmt_with_define = statement.clone();
-            stmt_with_define.set_columns(result.columns.clone());
+            // jnana patch: with clobs_as_long, CLOB columns are defined as
+            // LONG so their text comes with the rows; read as locators, each
+            // value cost its own round trip (six CLOBs x 100 rows took 20 s
+            // on a remote server). NCLOB (csfrm 2) stays a locator.
+            let mut define_cols = result.columns.clone();
+            if self.config.clobs_as_long {
+                for col in &mut define_cols {
+                    if col.oracle_type == OracleType::Clob && col.csfrm == 1 {
+                        col.fetch_as_long = true;
+                    }
+                }
+            }
+            stmt_with_define.set_columns(define_cols);
             stmt_with_define.set_cursor_id(result.cursor_id);
             stmt_with_define.set_requires_define(true);
             stmt_with_define.set_no_prefetch(true);
@@ -3468,7 +3480,7 @@ impl Connection {
             } else if col.data_size == 0
                 && !col.is_lob()
                 && !matches!(
-                    col.oracle_type,
+                    col.fetch_type(),
                     OracleType::Long
                         | OracleType::LongRaw
                         | OracleType::Urowid
@@ -3489,7 +3501,7 @@ impl Connection {
                 // jnana patch: in fetched rows a LONG / LONG RAW value is
                 // followed by a null indicator (SB4) and a return code (UB4),
                 // as in python-oracledb's _process_column_data.
-                if matches!(col.oracle_type, OracleType::Long | OracleType::LongRaw) {
+                if matches!(col.fetch_type(), OracleType::Long | OracleType::LongRaw) {
                     buf.skip_ub4()?; // null indicator (sign bit is masked)
                     buf.skip_ub4()?; // return code
                 }
@@ -3526,8 +3538,9 @@ impl Connection {
             None => Ok(Value::Null),
             Some(bytes) if bytes.is_empty() => Ok(Value::Null),
             Some(bytes) => {
-                // Decode based on oracle type
-                match col.oracle_type {
+                // Decode based on oracle type (jnana patch: as fetched, so a
+                // CLOB defined as LONG decodes as text)
+                match col.fetch_type() {
                     OracleType::Number => {
                         // Oracle NUMBER format - decode to string
                         let num = crate::types::decode_oracle_number(&bytes)?;
@@ -4237,7 +4250,9 @@ impl Connection {
             let _oid = buf.read_bytes_with_length()?; // OID
             buf.skip_ub2()?; // version
             buf.skip_ub2()?; // charset_id
-            let _csfrm = buf.read_u8()?; // charset form
+            // jnana patch: kept (was discarded, so every column had csfrm 0):
+            // CLOB vs NCLOB for clobs_as_long, and the defines send it back.
+            let csfrm = buf.read_u8()?; // charset form
             let max_size = buf.read_ub4()?;
 
             // For TTC field version >= 12.2 (8), skip oaccolid
@@ -4292,6 +4307,7 @@ impl Connection {
             col.data_size = if max_size > 0 { max_size } else { buffer_size };
             col.precision = precision as i16;
             col.scale = scale as i16;
+            col.csfrm = csfrm;
             columns.push(col);
         }
 

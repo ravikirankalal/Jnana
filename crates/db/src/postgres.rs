@@ -457,6 +457,7 @@ ORDER BY i.indisprimary DESC, ic.relname"
             indexes,
             constraints,
             ddl: Ok(ddl),
+            ddl_later: false,
             // reltuples is -1 for never-analyzed tables
             row_estimate: rel[2].as_deref().and_then(|v| v.parse().ok()).filter(|n: &i64| *n >= 0),
             size_bytes: rel[3].as_deref().and_then(|v| v.parse().ok()),

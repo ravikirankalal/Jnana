@@ -385,6 +385,7 @@ ORDER BY FIELD(tc.CONSTRAINT_TYPE, 'PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY', 'CHEC
             indexes,
             constraints,
             ddl,
+            ddl_later: false,
             row_estimate: rel[1].as_deref().and_then(|v| v.parse().ok()),
             size_bytes: rel[2].as_deref().and_then(|v| v.parse().ok()),
         })

@@ -20,6 +20,10 @@ pub struct TableDetails {
     /// Oracle `DBMS_METADATA.GET_DDL`) or, for PostgreSQL, composed from the
     /// catalog; `Err` with the server's message when it could not be read.
     pub ddl: Result<String, String>,
+    /// The DDL was left out (`ddl` is empty) because reading it is slow
+    /// (Oracle's `GET_DDL` took 11 s on podimpl); `Connection::table_ddl`
+    /// reads it. Only from `Connection::table_details_quick`.
+    pub ddl_later: bool,
     /// Planner/statistics estimate, not an exact count.
     pub row_estimate: Option<i64>,
     /// Table plus its indexes, where the engine reports it.
@@ -408,6 +412,7 @@ CREATE INDEX orders_placed_at_idx
             indexes: vec![],
             constraints: vec![pk, fk.clone(), fk],
             ddl: Ok(String::new()),
+            ddl_later: false,
             row_estimate: None,
             size_bytes: None,
         };
