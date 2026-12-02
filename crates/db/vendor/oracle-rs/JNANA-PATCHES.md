@@ -163,3 +163,10 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     the LONG row format). `oracle_type` stays `Clob`; the parser goes by
     `fetch_type()`. NCLOB, BLOB and BFILE stay locators. An empty CLOB then
     reads as NULL, as an empty LONG does.
+22. **TCP keep-alive** (`Config::tcp_keepalive`, `connect_unbounded`). The
+    socket had no keep-alive, and a firewall/VPN on the way to a remote 19c
+    silently dropped sessions idle for ~10 minutes; the next call then hung
+    until the OS gave up (~40 s, "Operation timed out"). With the option
+    set (Jnana: 60 s) probes start after that much idle time, every 15 s,
+    like python-oracledb's `expire_time`. They also cover a session that
+    waits on a long-running statement.
