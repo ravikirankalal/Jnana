@@ -1,7 +1,8 @@
 //! Oracle via `oracle-rs`, a pure-Rust implementation of the TNS wire protocol —
 //! no Instant Client needed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
@@ -22,6 +23,15 @@ use super::{
 /// session's process; without a limit a stalled server left "connecting" forever.
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// How long a column list read is shared with later callers (the explorer
+/// and the inspector ask together when a table is opened).
+const COLUMNS_SHARED_FOR: std::time::Duration = std::time::Duration::from_secs(2);
+
+type SharedColumns = Arc<tokio::sync::OnceCell<Vec<ColumnInfo>>>;
+
+/// Idle time before TCP keep-alive probes start on a session's socket.
+const TCP_KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(60);
+
 pub struct OraBackend {
     session: Connection,
     /// Second session for schema browsing and the ALTER SYSTEM cancel fallback.
@@ -32,9 +42,13 @@ pub struct OraBackend {
     user: String,
     /// A call is in flight on `session` (a break is only sent then).
     running: AtomicBool,
-    /// Whether `ALL_TAB_COLUMNS.DATA_DEFAULT_VC` exists (23ai); looked up once.
-    /// Older servers only have the LONG column `DATA_DEFAULT`.
-    has_default_vc: tokio::sync::OnceCell<bool>,
+    /// Whether `ALL_TAB_COLUMNS.DATA_DEFAULT_VC` exists (23ai and later, from
+    /// the server version; the dictionary probe took up to 2.6 s on podimpl).
+    /// Older servers only have the LONG column `DATA_DEFAULT`, and naming the
+    /// new one there is ORA-00904.
+    has_default_vc: bool,
+    /// [`OraBackend::list_columns`] reads shared by calls close together.
+    columns_shared: parking_lot::Mutex<HashMap<(String, String), (Instant, SharedColumns)>>,
     /// `DBMS_METADATA` transform parameters set on `meta` (once per session).
     ddl_transforms: tokio::sync::OnceCell<()>,
 }
@@ -153,7 +167,10 @@ impl OraBackend {
             .stmtcachesize(0)
             .connect_timeout(CONNECT_TIMEOUT)
             .sysdba(o.connect_as == crate::OracleConnectAs::Sysdba)
-            .clobs_as_long(true);
+            .clobs_as_long(true)
+            // TCP keep-alive on both sessions: idle ones (the metadata side
+            // above all) were dropped by a firewall after ~10 minutes.
+            .tcp_keepalive(Some(TCP_KEEPALIVE));
         if p.tls_mode.requires_tls() || o.wallet.is_some() {
             let mut tls = oracle_rs::TlsConfig::new().with_server_name(ep.host.trim_matches(|c| c == '[' || c == ']'));
             if let Some(ca) = &p.ca_cert {
@@ -207,6 +224,9 @@ FROM dual";
             }
         };
         let server = session.server_info().await;
+        // DATA_DEFAULT_VC from 23ai; unknown versions take the LONG column,
+        // which every version has.
+        let major: u32 = server.version.split('.').next().and_then(|m| m.trim().parse().ok()).unwrap_or(0);
         let version = if server.version.is_empty() { "Oracle".to_string() } else { format!("Oracle {}", server.version) };
         let sid_serial = if serial.is_empty() { String::new() } else { format!("{sid},{serial}") };
         let info = ServerInfo {
@@ -221,7 +241,8 @@ FROM dual";
             sid_serial,
             user,
             running: AtomicBool::new(false),
-            has_default_vc: tokio::sync::OnceCell::new(),
+            has_default_vc: major >= 23,
+            columns_shared: parking_lot::Mutex::new(HashMap::new()),
             ddl_transforms: tokio::sync::OnceCell::new(),
         };
         Ok((backend, info))
@@ -306,9 +327,17 @@ FROM dual";
         Ok(Exec::Rows)
     }
 
-    /// Whether the session connection still answers.
+    /// Whether both sessions still answer. The keep-alive ping goes through
+    /// here, so the metadata session gets traffic too: pinging only the
+    /// statement session left `meta` idle, and a firewall dropped it after
+    /// ~10 minutes (the schema tree and inspector then failed).
     pub async fn ping(&self) -> bool {
-        !self.session.is_closed() && self.session.ping().await.is_ok()
+        for c in [&self.session, &self.meta] {
+            if c.is_closed() || c.ping().await.is_err() {
+                return false;
+            }
+        }
+        true
     }
 
     /// Cancels the running call with `ALTER SYSTEM CANCEL SQL` on the metadata
@@ -441,62 +470,54 @@ ORDER BY 1, 2";
             .collect())
     }
 
-    /// `ALL_TAB_COLUMNS.DATA_DEFAULT_VC` (the default as VARCHAR2) exists from
-    /// 23ai; 19c and earlier only have the LONG column `DATA_DEFAULT`, and
-    /// naming the new one there is ORA-00904. Asked once per connection.
-    async fn has_default_vc(&self, tracer: &Tracer) -> bool {
-        *self
-            .has_default_vc
-            .get_or_init(|| async {
-                let sql = "SELECT COUNT(*) FROM all_tab_columns
-WHERE owner = 'SYS' AND table_name = 'ALL_TAB_COLUMNS' AND column_name = 'DATA_DEFAULT_VC'";
-                match self.meta_query(sql, tracer).await {
-                    Ok(rows) => rows.first().and_then(|r| r[0].as_deref()).is_some_and(|n| n != "0"),
-                    Err(_) => false,
-                }
-            })
-            .await
+    /// The explorer and the inspector ask for the same table's columns at
+    /// once when it is opened, and the metadata session runs them one after
+    /// the other: calls within [`COLUMNS_SHARED_FOR`] share one read.
+    pub async fn list_columns(&self, schema: &str, table: &str, tracer: &Tracer) -> Result<Vec<ColumnInfo>> {
+        let cell = {
+            let mut shared = self.columns_shared.lock();
+            shared.retain(|_, (at, _)| at.elapsed() < COLUMNS_SHARED_FOR);
+            shared
+                .entry((schema.to_string(), table.to_string()))
+                .or_insert_with(|| (Instant::now(), Arc::new(tokio::sync::OnceCell::new())))
+                .1
+                .clone()
+        };
+        cell.get_or_try_init(|| self.read_columns(schema, table, tracer)).await.cloned()
     }
 
-    /// The dictionary is read with flat queries joined here, not correlated
-    /// subqueries: on a 19c with a large dictionary (podimpl, ~150k columns)
-    /// a primary-key subquery per column cost ~200 ms a column (26 s for 107
-    /// columns), the flat queries well under a second each.
-    pub async fn list_columns(&self, schema: &str, table: &str, tracer: &Tracer) -> Result<Vec<ColumnInfo>> {
+    /// The dictionary is read with flat queries, not correlated subqueries:
+    /// on a 19c with a large dictionary (podimpl, ~150k columns) a primary-key
+    /// subquery per column cost ~200 ms a column (26 s for 107 columns). The
+    /// primary key comes from a materialized WITH (one read, ~0.3 s).
+    async fn read_columns(&self, schema: &str, table: &str, tracer: &Tracer) -> Result<Vec<ColumnInfo>> {
         let (s, t) = (quote_literal(schema, Engine::Oracle), quote_literal(table, Engine::Oracle));
-        let has_vc = self.has_default_vc(tracer).await;
+        let has_vc = self.has_default_vc;
         let default_column = if has_vc { "c.data_default_vc" } else { "NULL" };
         let sql = format!(
-            "SELECT c.column_name,
+            "WITH pk AS (SELECT /*+ MATERIALIZE */ kc.column_name FROM all_cons_columns kc
+  WHERE kc.owner = {s} AND kc.table_name = {t}
+    AND kc.constraint_name IN (SELECT k.constraint_name FROM all_constraints k
+      WHERE k.owner = {s} AND k.table_name = {t} AND k.constraint_type = 'P'))
+SELECT c.column_name,
        c.data_type || CASE
          WHEN c.data_type IN ('VARCHAR2', 'NVARCHAR2', 'CHAR', 'NCHAR', 'RAW') THEN '(' || c.char_length || ')'
          WHEN c.data_type = 'NUMBER' AND c.data_precision IS NOT NULL THEN '(' || c.data_precision || ',' || c.data_scale || ')'
        END,
        c.nullable,
-       {default_column}
+       (SELECT 'Y' FROM pk WHERE pk.column_name = c.column_name AND ROWNUM = 1),
+       {default_column},
+       c.default_length
 FROM all_tab_columns c
 WHERE c.owner = {s} AND c.table_name = {t}
 ORDER BY c.column_id"
         );
         let rows = self.meta_query(&sql, tracer).await?;
-        let primary: HashSet<String> = self
-            .meta_query(
-                &format!(
-                    "SELECT kc.column_name FROM all_cons_columns kc
-WHERE kc.owner = {s} AND kc.table_name = {t}
-  AND kc.constraint_name IN (SELECT k.constraint_name FROM all_constraints k
-    WHERE k.owner = {s} AND k.table_name = {t} AND k.constraint_type = 'P')"
-                ),
-                tracer,
-            )
-            .await?
-            .into_iter()
-            .filter_map(|r| r.into_iter().next().flatten())
-            .collect();
         // Before 23ai the default is only in the LONG DATA_DEFAULT, which comes
         // a row per round trip; read it just for the columns that have one.
         let mut defaults: HashMap<String, String> = HashMap::new();
-        if !has_vc {
+        let any_default = rows.iter().any(|r| r[5].as_deref().is_some_and(|n| n != "0"));
+        if !has_vc && any_default {
             let rows = self
                 .meta_query(
                     &format!(
@@ -516,9 +537,9 @@ WHERE c.owner = {s} AND c.table_name = {t} AND c.default_length > 0"
             .into_iter()
             .map(|r| {
                 let name = r[0].clone().unwrap_or_default();
-                let default = r[3].clone().or_else(|| defaults.remove(&name));
+                let default = r[4].clone().or_else(|| defaults.remove(&name));
                 ColumnInfo {
-                    primary_key: primary.contains(&name),
+                    primary_key: r[3].as_deref() == Some("Y"),
                     data_type: r[1].clone().unwrap_or_default(),
                     nullable: r[2].as_deref() == Some("Y"),
                     default: default.map(|d| d.trim().to_string()),
@@ -542,53 +563,47 @@ WHERE c.owner = {s} AND c.table_name = {t} AND c.default_length > 0"
         tracer: &Tracer,
     ) -> Result<TableDetails> {
         let (s, t) = (quote_literal(schema, Engine::Oracle), quote_literal(name, Engine::Oracle));
-        let rel = self
-            .meta_query(
-                &format!(
-                    "SELECT (SELECT num_rows FROM all_tables WHERE owner = {s} AND table_name = {t}),
-       CASE WHEN {s} = USER THEN (SELECT SUM(bytes) FROM user_segments
-         WHERE segment_name = {t}
-            OR segment_name IN (SELECT index_name FROM user_indexes WHERE table_name = {t})) END
-FROM dual"
-                ),
-                tracer,
-            )
-            .await?;
-        let rel = rel.into_iter().next().unwrap_or_default();
-        let field = |i: usize| rel.get(i).cloned().flatten();
         let columns = self.list_columns(schema, name, tracer).await?;
+        let row_estimate = self
+            .meta_query(&format!("SELECT num_rows FROM all_tables WHERE owner = {s} AND table_name = {t}"), tracer)
+            .await?
+            .into_iter()
+            .next()
+            .and_then(|r| r.into_iter().next().flatten())
+            .and_then(|v| v.parse().ok());
 
-        // Constraints first: the primary key's index marks the primary index.
-        // Flat queries joined here, as in `list_columns` (the correlated
-        // LISTAGG subqueries took ~7 s each for indexes and constraints).
-        // SEARCH_CONDITION_VC is 12.2+; earlier servers only have the LONG column.
+        // Each part is one flat query, joined here: correlated subqueries per
+        // row took ~7 s each for indexes and constraints on podimpl, and every
+        // extra query waits its turn on the one metadata session.
+        // Constraints with their columns, one row per column. The primary
+        // key's index marks the primary index. SEARCH_CONDITION_VC is 12.2+;
+        // earlier servers only have the LONG column.
         let constraints_sql = |condition: &str| {
             format!(
                 "SELECT c.constraint_name, c.constraint_type, c.r_owner, c.r_constraint_name,
-       c.delete_rule, c.index_owner, c.index_name, {condition}
+       c.delete_rule, c.index_owner, c.index_name, {condition}, cc.column_name
 FROM all_constraints c
+LEFT JOIN all_cons_columns cc
+  ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name AND cc.table_name = c.table_name
 WHERE c.owner = {s} AND c.table_name = {t} AND c.constraint_type IN ('P', 'U', 'R', 'C')
-ORDER BY DECODE(c.constraint_type, 'P', 0, 'U', 1, 'R', 2, 3), c.constraint_name"
+ORDER BY DECODE(c.constraint_type, 'P', 0, 'U', 1, 'R', 2, 3), c.constraint_name, cc.position"
             )
         };
-        let cons = match self.meta_query(&constraints_sql("c.search_condition_vc"), tracer).await {
+        let cons_rows = match self.meta_query(&constraints_sql("c.search_condition_vc"), tracer).await {
             Ok(rows) => rows,
             Err(_) => self.meta_query(&constraints_sql("NULL"), tracer).await?,
         };
+        // One row per constraint (as ordered), its columns gathered.
+        let mut cons: Vec<Vec<Option<String>>> = Vec::new();
         let mut cons_columns: HashMap<String, Vec<String>> = HashMap::new();
-        for r in self
-            .meta_query(
-                &format!(
-                    "SELECT cc.constraint_name, cc.column_name FROM all_cons_columns cc
-WHERE cc.owner = {s} AND cc.table_name = {t}
-ORDER BY cc.constraint_name, cc.position"
-                ),
-                tracer,
-            )
-            .await?
-        {
-            if let [Some(constraint), Some(column)] = &r[..] {
-                cons_columns.entry(constraint.clone()).or_default().push(column.clone());
+        for mut r in cons_rows {
+            let column = r.pop().flatten();
+            let constraint = r[0].clone().unwrap_or_default();
+            if cons.last().is_none_or(|last| last[0] != r[0]) {
+                cons.push(r);
+            }
+            if let Some(column) = column {
+                cons_columns.entry(constraint).or_default().push(column);
             }
         }
         // Referenced keys (owner, constraint) -> (table, columns), only when
@@ -621,56 +636,68 @@ ORDER BY rc.owner, rc.constraint_name, rc.position"
             .find(|r| r[1].as_deref() == Some("P"))
             .and_then(|r| Some((r[5].clone().unwrap_or_else(|| schema.to_string()), r[6].clone()?)));
 
-        let idx = self
+        // Indexes with their columns, one row per column.
+        let idx_rows = self
             .meta_query(
                 &format!(
-                    "SELECT i.owner, i.index_name, i.uniqueness, i.index_type
+                    "SELECT i.owner, i.index_name, i.uniqueness, i.index_type, ic.column_name, ic.descend
 FROM all_indexes i
+LEFT JOIN all_ind_columns ic
+  ON ic.index_owner = i.owner AND ic.index_name = i.index_name
+ AND ic.table_owner = i.table_owner AND ic.table_name = i.table_name
 WHERE i.table_owner = {s} AND i.table_name = {t} AND i.index_type <> 'LOB'
-ORDER BY i.index_name"
+ORDER BY i.index_name, i.owner, ic.column_position"
                 ),
                 tracer,
             )
             .await?;
+        let mut idx: Vec<Vec<Option<String>>> = Vec::new();
         let mut idx_columns: HashMap<(String, String), Vec<String>> = HashMap::new();
-        let mut sizes: HashMap<String, i64> = HashMap::new();
-        if !idx.is_empty() {
-            for r in self
-                .meta_query(
-                    &format!(
-                        "SELECT ic.index_owner, ic.index_name, ic.column_name, ic.descend FROM all_ind_columns ic
-WHERE ic.table_owner = {s} AND ic.table_name = {t}
-ORDER BY ic.index_owner, ic.index_name, ic.column_position"
-                    ),
-                    tracer,
-                )
-                .await?
-            {
-                if let [Some(owner), Some(index), Some(column), descend] = &r[..] {
-                    let column = if descend.as_deref() == Some("DESC") { format!("{column} DESC") } else { column.clone() };
-                    idx_columns.entry((owner.clone(), index.clone())).or_default().push(column);
-                }
+        for mut r in idx_rows {
+            let descend = r.pop().flatten();
+            let column = r.pop().flatten();
+            let key = (r[0].clone().unwrap_or_default(), r[1].clone().unwrap_or_default());
+            if idx.last().is_none_or(|last| last[0] != r[0] || last[1] != r[1]) {
+                idx.push(r);
             }
-            // Sizes only for the user's own indexes (USER_SEGMENTS).
+            if let Some(column) = column {
+                let column = if descend.as_deref() == Some("DESC") { format!("{column} DESC") } else { column };
+                idx_columns.entry(key).or_default().push(column);
+            }
+        }
+
+        // Sizes from USER_SEGMENTS, so only for the user's own table and
+        // indexes; looked up by name (with a subquery on USER_INDEXES the
+        // query took 1-2 s on podimpl). The table's size includes its indexes.
+        let user = self.user.as_str();
+        let mut sizes: HashMap<String, i64> = HashMap::new();
+        let own_indexes: Vec<&str> =
+            idx.iter().filter(|r| r[0].as_deref() == Some(user)).filter_map(|r| r[1].as_deref()).collect();
+        if schema == user {
+            let names = std::iter::once(name)
+                .chain(own_indexes.iter().copied())
+                .map(|n| quote_literal(n, Engine::Oracle))
+                .collect::<Vec<_>>()
+                .join(", ");
             for r in self
                 .meta_query(
                     &format!(
-                        "SELECT g.segment_name, SUM(g.bytes) FROM user_segments g
-WHERE g.segment_name IN (SELECT i.index_name FROM user_indexes i WHERE i.table_owner = {s} AND i.table_name = {t})
-GROUP BY g.segment_name"
+                        "SELECT segment_name, SUM(bytes) FROM user_segments WHERE segment_name IN ({names}) GROUP BY segment_name"
                     ),
                     tracer,
                 )
                 .await?
             {
-                if let [Some(index), Some(bytes)] = &r[..] {
+                if let [Some(segment), Some(bytes)] = &r[..] {
                     if let Ok(bytes) = bytes.parse() {
-                        sizes.insert(index.clone(), bytes);
+                        sizes.insert(segment.clone(), bytes);
                     }
                 }
             }
         }
-        let user = self.user.as_str();
+        let size_bytes = sizes.contains_key(name).then(|| {
+            sizes[name] + own_indexes.iter().filter_map(|i| sizes.get(*i)).sum::<i64>()
+        });
         let mut indexes: Vec<IndexInfo> = idx
             .into_iter()
             .map(|r| {
@@ -740,8 +767,8 @@ GROUP BY g.segment_name"
             constraints,
             ddl,
             ddl_later: !with_ddl,
-            row_estimate: field(0).and_then(|v| v.parse().ok()),
-            size_bytes: field(1).and_then(|v| v.parse().ok()),
+            row_estimate,
+            size_bytes,
         })
     }
 

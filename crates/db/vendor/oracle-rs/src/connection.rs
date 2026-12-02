@@ -976,6 +976,16 @@ impl Connection {
 
         // Set TCP options
         tcp_stream.set_nodelay(true)?;
+        // jnana patch: TCP keep-alive. A firewall/VPN on the way to a
+        // remote server silently dropped sessions idle for ~10 minutes; the
+        // next call then hung until the OS gave up (~40 s, "Operation timed
+        // out"). Probes keep the flow alive, also while a long query runs.
+        if let Some(idle) = config.tcp_keepalive {
+            let keepalive = socket2::TcpKeepalive::new()
+                .with_time(idle)
+                .with_interval(std::time::Duration::from_secs(15));
+            socket2::SockRef::from(&tcp_stream).set_tcp_keepalive(&keepalive)?;
+        }
 
         // Wrap with TLS if configured
         let stream = if config.is_tls_enabled() {
