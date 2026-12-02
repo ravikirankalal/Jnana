@@ -81,6 +81,12 @@ const EMPTY_EDITOR_HINT: &str = if cfg!(target_os = "macos") {
 /// How long the Copy button says what it copied.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 
+/// Height of one statement row in the opened "Ran n statements" list (rem).
+const RUN_STEP_HEIGHT: f32 = 1.625;
+/// Statement rows the opened list shows before it scrolls, so the grid
+/// below keeps its room.
+const RUN_STEPS_VISIBLE: f32 = 8.;
+
 /// The SQL editor's rows: 20 px for the default 13 px font, in proportion
 /// for other sizes.
 const EDITOR_LINE_HEIGHT: f32 = 20. / 13.;
@@ -2401,13 +2407,13 @@ impl QueryTab {
                 cx.notify();
             }));
         let steps = open.then(|| {
-            v_flex()
+            // At most RUN_STEPS_VISIBLE rows, the rest scroll: a long script
+            // otherwise pushed the grid out of the output area.
+            let list = v_flex()
+                .id("run-steps")
                 .flex_none()
-                .pt_1()
-                .pb_1p5()
-                .bg(theme.title_bar)
-                .border_b_1()
-                .border_color(theme.border)
+                .max_h(rems(RUN_STEP_HEIGHT * RUN_STEPS_VISIBLE))
+                .overflow_y_scroll()
                 .children(self.outputs.iter().zip(marks.iter()).enumerate().map(|(ix, (output, mark))| {
                     let (icon, color) = match mark {
                         StepMark::Ok => (AppIcon::Success, theme.success),
@@ -2419,7 +2425,8 @@ impl QueryTab {
                     h_flex()
                         .id(("run-step", ix))
                         .test_support()
-                        .h(rems(1.625))
+                        .flex_none()
+                        .h(rems(RUN_STEP_HEIGHT))
                         .pl(rems(0.875))
                         .pr_3()
                         .gap_2p5()
@@ -2452,7 +2459,15 @@ impl QueryTab {
                                 .child(SharedString::from(fmt::duration(output.elapsed))),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| this.select_output(ix, window, cx)))
-                }))
+                }));
+            v_flex()
+                .flex_none()
+                .pt_1()
+                .pb_1p5()
+                .bg(theme.title_bar)
+                .border_b_1()
+                .border_color(theme.border)
+                .child(list)
                 .child(
                     div()
                         .pt_1()
