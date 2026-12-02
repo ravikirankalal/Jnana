@@ -1,0 +1,1468 @@
+//! The New / Edit / Duplicate connection dialog (approved canvas "Jnana v2
+//! phase 3: connections", `ConnDialog.dc.html`), and the start screen the
+//! shell shows on first run ([`StartView`]).
+//!
+//! One entity, [`ConnectionDialog`], walks the steps: Start (paste, an engine,
+//! find local databases, or enter details) → Which database? → the form
+//! (Connect runs the checklist inline) → Save this connection → Choose a
+//! database. Edit and Duplicate open on the form. The dialog surface is the
+//! kit's `Dialog`; its header and footer are built from the entity's state on
+//! every frame so they stay fixed while the body scrolls.
+
+mod logic;
+mod pickers;
+mod render;
+mod start;
+mod style;
+#[cfg(test)]
+mod ui_tests;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui_kit::component::{
+    ActiveTheme as _, WindowExt as _,
+    input::{InputEvent, InputState},
+    list::ListState,
+    select::{SelectEvent, SelectState},
+};
+use gpui_kit::{
+    App, AppContext as _, ClipboardItem, ParentElement as _, Styled as _, Context, Entity, FocusHandle, Focusable as _, SharedString, Subscription, Task,
+    Window, actions,
+};
+use jnana_db::{
+    Connection, ConnectionProfile, Engine, Environment, OracleConnectAs, OracleConnectBy, PasswordSource, SshAuth, SshHop,
+    SshTunnel, TabColor, TlsMode,
+};
+use jnana_ui::on_tokio;
+use uuid::Uuid;
+
+use crate::Connections;
+use crate::core_api::{self, ConnectError, Fix, Found, HopResult, Listed, Stage, StageState, TnsAlias};
+
+/// A checklist row's state; `Done` and `Failed` carry the short detail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RowState {
+    Running,
+    Done(String),
+    Failed(String),
+    Skipped,
+}
+
+impl From<StageState> for RowState {
+    fn from(s: StageState) -> Self {
+        match s {
+            StageState::Running => RowState::Running,
+            StageState::Done { elapsed, detail } => {
+                RowState::Done(if detail.is_empty() { jnana_db::fmt::duration(elapsed) } else { detail })
+            }
+            StageState::Failed { detail, .. } => RowState::Failed(detail),
+            StageState::Skipped => RowState::Skipped,
+        }
+    }
+}
+use logic::{ErrorCopy, SectionKey};
+use pickers::{RecentHostsDelegate, TnsItem};
+pub use start::StartView;
+use start::{StartEvent, StartPanel};
+
+actions!(connection_dialog, [
+    /// Fill the form from the clipboard (⌘V anywhere in the empty dialog).
+    PasteConnectionString
+]);
+
+/// The key context of the dialog and the start screen.
+pub(crate) const CONTEXT: &str = "ConnectionDialog";
+
+/// Binds ⌘V (Ctrl+V) to [`PasteConnectionString`] where no text field has
+/// focus; a focused field keeps its own paste.
+pub(crate) fn bind_keys(cx: &mut App) {
+    cx.bind_keys([jnana_ui::actions::key_binding("secondary-v", Box::new(PasteConnectionString), Some(CONTEXT), cx)]);
+}
+
+/// An Advanced section the Edit dialog can open on ("Edit SSH…" from a tunnel error).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Section {
+    Ssh,
+    Tls,
+    Safety,
+    /// The engine's own settings (PostgreSQL settings, character set, wallet).
+    Engine,
+    SessionSql,
+    PasswordSource,
+}
+
+/// What the dialog is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    New,
+    /// Edit a saved connection, optionally opened on one Advanced section.
+    Edit(Uuid, Option<Section>),
+    /// A copy of a saved connection, without its password.
+    Duplicate(Uuid),
+}
+
+/// The phase 2 signature: `None` is New, `Some(id)` is Edit.
+impl From<Option<Uuid>> for Mode {
+    fn from(edit: Option<Uuid>) -> Self {
+        match edit {
+            Some(id) => Mode::Edit(id, None),
+            None => Mode::New,
+        }
+    }
+}
+
+/// Opens the connection dialog. Accepts a [`Mode`], or the phase 2
+/// `Option<Uuid>` (`None` new, `Some(id)` edit).
+pub fn open_connection_dialog(mode: impl Into<Mode>, window: &mut Window, cx: &mut App) {
+    open_with(mode.into(), Entry::Start, false, window, cx);
+}
+
+#[cfg(test)]
+pub(crate) fn open_for_test(mode: Mode, window: &mut Window, cx: &mut App) -> Entity<ConnectionDialog> {
+    open_with(mode, Entry::Start, false, window, cx)
+}
+
+/// Where a New dialog starts.
+#[derive(Debug, Clone)]
+pub(crate) enum Entry {
+    Start,
+    /// "Enter details manually": choose the engine first.
+    ChooseEngine,
+    /// An engine tile: the empty form for it.
+    Engine(Engine),
+    /// A pasted string, already read.
+    Pasted(core_api::ParsedConnection),
+    /// A database found on this computer.
+    Local(Found),
+}
+
+/// Opens the dialog at `entry`; `connect` starts connecting at once (Enter on
+/// a typed string in the first-run window).
+pub(crate) fn open_with(mode: Mode, entry: Entry, connect: bool, window: &mut Window, cx: &mut App) -> Entity<ConnectionDialog> {
+    let dialog_view = cx.new(|cx| {
+        let mut this = ConnectionDialog::new(mode, entry, window, cx);
+        if connect && this.step == Step::Form {
+            this.connect(false, window, cx);
+        }
+        this
+    });
+    let width = style::cv(style::DIALOG_WIDTH).to_pixels(window.rem_size());
+    let view = dialog_view.clone();
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let ok = view.clone();
+        let cancel = view.clone();
+        let popover = cx.theme().popover;
+        dialog
+            .w(width)
+            .p_0()
+            .gap_0()
+            .bg(popover)
+            .close_button(false)
+            .title(render::header(&view, window, cx))
+            .footer(render::footer(&view, window, cx))
+            .on_ok(move |_, window, cx| {
+                ok.update(cx, |this, cx| this.confirm(window, cx));
+                false
+            })
+            .on_cancel(move |_, window, cx| cancel.update(cx, |this, cx| this.escape(window, cx)))
+            .child(view.clone())
+    });
+    dialog_view
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    Start,
+    Engine,
+    Form,
+    SaveAs,
+    Pick,
+}
+
+pub(crate) enum Kind {
+    New,
+    Edit { original: ConnectionProfile, open: bool },
+    Duplicate { source: String, from_edit: Option<Uuid> },
+}
+
+/// How the form was filled, for its note and subtitle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Origin {
+    Manual,
+    Paste,
+    /// "PostgreSQL 16.4".
+    Local(String),
+    Existing,
+}
+
+/// One checklist row; `None` is waiting.
+#[derive(Debug, Clone)]
+pub(crate) struct Row {
+    pub stage: Stage,
+    pub state: Option<RowState>,
+}
+
+pub(crate) enum Attempt {
+    Idle,
+    Running { rows: Vec<Row>, test_only: bool },
+    /// Test only succeeded.
+    Tested { rows: Vec<Row>, summary: String },
+    Failed { rows: Vec<Row>, error: ConnectError, copy: ErrorCopy, profile: ConnectionProfile },
+}
+
+impl Attempt {
+    pub fn rows(&self) -> Option<&[Row]> {
+        match self {
+            Attempt::Idle => None,
+            Attempt::Running { rows, .. } | Attempt::Tested { rows, .. } | Attempt::Failed { rows, .. } => Some(rows),
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        matches!(self, Attempt::Running { .. })
+    }
+
+    pub fn error(&self) -> Option<&ErrorCopy> {
+        match self {
+            Attempt::Failed { copy, .. } => Some(copy),
+            _ => None,
+        }
+    }
+}
+
+/// A list that loads.
+pub(crate) enum Loading<T> {
+    Idle,
+    Busy,
+    Ready(T),
+    Failed(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SshKind {
+    KeyFile,
+    Agent,
+    Password,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Focus {
+    Paste,
+    FirstEngine,
+    Name,
+    Host,
+    Database,
+    Password,
+    SshHost,
+    SaveName,
+    PickFilter,
+    Cancel,
+}
+
+/// The text fields, each a retained kit input.
+pub(crate) struct Inputs {
+    pub name: Entity<InputState>,
+    pub host: Entity<InputState>,
+    pub database: Entity<InputState>,
+    pub user: Entity<InputState>,
+    pub password: Entity<InputState>,
+    pub ssh_host: Entity<InputState>,
+    pub ssh_port: Entity<InputState>,
+    pub ssh_user: Entity<InputState>,
+    pub ssh_key: Entity<InputState>,
+    pub ssh_secret: Entity<InputState>,
+    pub jump: Entity<InputState>,
+    pub tls_ca: Entity<InputState>,
+    pub tls_cert: Entity<InputState>,
+    pub tls_key: Entity<InputState>,
+    pub row_limit: Entity<InputState>,
+    pub timeout: Entity<InputState>,
+    pub pg_search_path: Entity<InputState>,
+    pub pg_app_name: Entity<InputState>,
+    pub session_sql: Entity<InputState>,
+    pub my_charset: Entity<InputState>,
+    pub my_collation: Entity<InputState>,
+    pub my_time_zone: Entity<InputState>,
+    pub my_sql_mode: Entity<InputState>,
+    pub ora_wallet: Entity<InputState>,
+    pub nls_date: Entity<InputState>,
+    pub nls_timestamp: Entity<InputState>,
+    pub nls_numeric: Entity<InputState>,
+    pub save_name: Entity<InputState>,
+    pub pick_filter: Entity<InputState>,
+}
+
+/// The NLS settings the dialog offers, in order.
+pub(crate) const NLS_KEYS: [&str; 3] = ["NLS_DATE_FORMAT", "NLS_TIMESTAMP_FORMAT", "NLS_NUMERIC_CHARACTERS"];
+
+pub struct ConnectionDialog {
+    pub(crate) kind: Kind,
+    pub(crate) step: Step,
+    pub(crate) origin: Origin,
+    /// Where Back on the form goes.
+    pub(crate) form_back: Option<Step>,
+    /// Everything that isn't a text field: engine, TLS mode, SSH on/off,
+    /// switches, choices. Text fields are merged in by [`Self::collect`].
+    pub(crate) profile: ConnectionProfile,
+    /// A port that came with the details (pasted, found, saved), shown after
+    /// the host; typing `host:port` overrides it.
+    pub(crate) port: Option<u16>,
+    pub(crate) start: Entity<StartPanel>,
+    pub(crate) inputs: Inputs,
+    pub(crate) recent: Entity<ListState<RecentHostsDelegate>>,
+    pub(crate) tns: Entity<SelectState<Vec<TnsItem>>>,
+    pub(crate) tns_aliases: Vec<TnsAlias>,
+    pub(crate) advanced_open: bool,
+    pub(crate) open_section: Option<SectionKey>,
+    pub(crate) ssh_on: bool,
+    pub(crate) ssh_kind: SshKind,
+    pub(crate) jumps: Vec<SshHop>,
+    pub(crate) adding_jump: bool,
+    pub(crate) tunnel_test: Loading<Vec<HopResult>>,
+    pub(crate) attempt: Attempt,
+    /// A message for a field that can't be read ("Port must be…").
+    pub(crate) field_error: Option<(Focus, String)>,
+    pub(crate) advanced_error: Option<String>,
+    /// The session Connect opened, kept until Save and open.
+    pub(crate) held: Option<Arc<Connection>>,
+    /// "Connected · PostgreSQL 16.4 · 12 ms".
+    pub(crate) connected: Option<String>,
+    pub(crate) databases: Loading<Vec<Listed>>,
+    pub(crate) schemas: Loading<Vec<Listed>>,
+    pub(crate) picked_db: Option<String>,
+    pub(crate) picked_schema: Option<String>,
+    pub(crate) pending_focus: Option<Focus>,
+    pub(crate) pending_save_name: Option<String>,
+    pub(crate) first_engine: FocusHandle,
+    pub(crate) cancel_focus: FocusHandle,
+    pub(crate) focus_handle: FocusHandle,
+    pub(crate) copied_at: Option<std::time::Instant>,
+    tasks: Vec<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ConnectionDialog {
+    pub(crate) fn new(mode: Mode, entry: Entry, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let connections = Connections::global(cx);
+        let input = |placeholder: &str, window: &mut Window, cx: &mut Context<Self>| {
+            let placeholder = placeholder.to_string();
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+        };
+        let inputs = Inputs {
+            name: input("", window, cx),
+            host: input("localhost", window, cx),
+            database: input("Leave empty to choose after connecting", window, cx),
+            user: input("postgres", window, cx),
+            password: cx.new(|cx| InputState::new(window, cx).masked(true)),
+            ssh_host: input("bastion.example.com", window, cx),
+            ssh_port: input("22", window, cx),
+            ssh_user: input("", window, cx),
+            ssh_key: input("~/.ssh/id_ed25519", window, cx),
+            ssh_secret: cx.new(|cx| InputState::new(window, cx).masked(true)),
+            jump: input("user@jump.example.com:22", window, cx),
+            tls_ca: input("System certificates", window, cx),
+            tls_cert: input("Optional", window, cx),
+            tls_key: input("Optional", window, cx),
+            row_limit: input("", window, cx),
+            timeout: input("None", window, cx),
+            pg_search_path: input("Server’s default", window, cx),
+            pg_app_name: input("jnana", window, cx),
+            session_sql: input("SET ROLE reporting;", window, cx),
+            my_charset: input("utf8mb4", window, cx),
+            my_collation: input("Character set’s default", window, cx),
+            my_time_zone: input("Server’s", window, cx),
+            my_sql_mode: input("Server default", window, cx),
+            ora_wallet: input("Optional", window, cx),
+            nls_date: input("Session default", window, cx),
+            nls_timestamp: input("Session default", window, cx),
+            nls_numeric: input("Session default", window, cx),
+            save_name: input("", window, cx),
+            pick_filter: input("Filter", window, cx),
+        };
+        let row_limit = connections.read(cx).row_limit(cx);
+        inputs.row_limit.update(cx, |s, cx| s.set_placeholder(logic::thousands(row_limit), window, cx));
+
+        let hosts = connections.read(cx).recent_hosts();
+        let host_input = inputs.host.clone();
+        let recent = cx.new(|cx| ListState::new(RecentHostsDelegate::new(hosts, host_input), window, cx));
+        let tns_aliases = core_api::aliases();
+        let items: Vec<TnsItem> = tns_aliases.iter().map(TnsItem::from).collect();
+        let tns = cx.new(|cx| SelectState::new(items, None, window, cx));
+        let start = cx.new(|cx| StartPanel::new(false, window, cx));
+
+        let mut subscriptions = vec![
+            cx.subscribe_in(&start, window, |this, _, event: &StartEvent, window, cx| this.on_start_event(event.clone(), window, cx)),
+            cx.subscribe_in(&tns, window, |this, _, event: &SelectEvent<Vec<TnsItem>>, _, cx| {
+                let SelectEvent::Confirm(Some(name)) = event else { return };
+                this.use_tns_alias(name.to_string(), cx);
+            }),
+        ];
+        // Enter in any field is the step's default action; typing after a
+        // failed connect clears the failure so the fix can be retried.
+        let fields = [
+            &inputs.name,
+            &inputs.host,
+            &inputs.database,
+            &inputs.user,
+            &inputs.password,
+            &inputs.ssh_host,
+            &inputs.ssh_port,
+            &inputs.ssh_user,
+            &inputs.ssh_key,
+            &inputs.ssh_secret,
+            &inputs.tls_ca,
+            &inputs.tls_cert,
+            &inputs.tls_key,
+            &inputs.row_limit,
+            &inputs.timeout,
+            &inputs.pg_search_path,
+            &inputs.pg_app_name,
+            &inputs.session_sql,
+            &inputs.my_charset,
+            &inputs.my_collation,
+            &inputs.my_time_zone,
+            &inputs.my_sql_mode,
+            &inputs.ora_wallet,
+            &inputs.nls_date,
+            &inputs.nls_timestamp,
+            &inputs.nls_numeric,
+            &inputs.save_name,
+        ];
+        for field in fields {
+            subscriptions.push(cx.subscribe_in(field, window, |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.confirm(window, cx),
+                InputEvent::Change => this.on_field_changed(cx),
+                _ => {}
+            }));
+        }
+        subscriptions.push(cx.subscribe_in(&inputs.jump, window, |this, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                this.add_jump(window, cx);
+            }
+        }));
+        subscriptions.push(cx.subscribe_in(&inputs.pick_filter, window, |_, _, event: &InputEvent, _, cx| {
+            if let InputEvent::Change = event {
+                cx.notify();
+            }
+        }));
+
+        let mut this = Self {
+            kind: Kind::New,
+            step: Step::Start,
+            origin: Origin::Manual,
+            form_back: None,
+            profile: ConnectionProfile::new(Engine::Postgres),
+            port: None,
+            start,
+            inputs,
+            recent,
+            tns,
+            tns_aliases,
+            advanced_open: false,
+            open_section: None,
+            ssh_on: false,
+            ssh_kind: SshKind::Agent,
+            jumps: Vec::new(),
+            adding_jump: false,
+            tunnel_test: Loading::Idle,
+            attempt: Attempt::Idle,
+            field_error: None,
+            advanced_error: None,
+            held: None,
+            connected: None,
+            databases: Loading::Idle,
+            schemas: Loading::Idle,
+            picked_db: None,
+            picked_schema: None,
+            pending_focus: Some(Focus::Paste),
+            pending_save_name: None,
+            first_engine: cx.focus_handle(),
+            cancel_focus: cx.focus_handle(),
+            focus_handle: cx.focus_handle(),
+            copied_at: None,
+            tasks: Vec::new(),
+            _subscriptions: subscriptions,
+        };
+        match mode {
+            Mode::New => this.enter(entry, window, cx),
+            Mode::Edit(id, section) => {
+                let profile = connections.read(cx).profile(id).cloned();
+                if let Some(profile) = profile {
+                    let open = connections.read(cx).status(id) != crate::ConnStatus::Idle;
+                    this.kind = Kind::Edit { original: profile.clone(), open };
+                    this.origin = Origin::Existing;
+                    this.fill(&profile, window, cx);
+                    this.step = Step::Form;
+                    if let Some(section) = section {
+                        this.advanced_open = true;
+                        this.open_section = Some(this.section_key(section));
+                    }
+                    this.pending_focus = Some(if section == Some(Section::Ssh) { Focus::SshHost } else { Focus::Name });
+                } else {
+                    this.enter(Entry::Start, window, cx);
+                }
+            }
+            Mode::Duplicate(id) => {
+                let profile = connections.read(cx).profile(id).cloned();
+                match profile {
+                    Some(profile) => this.duplicate_of(profile, None, window, cx),
+                    None => this.enter(Entry::Start, window, cx),
+                }
+            }
+        }
+        this
+    }
+
+    fn section_key(&self, section: Section) -> SectionKey {
+        match (section, self.profile.engine) {
+            (Section::Ssh, _) => SectionKey::Ssh,
+            (Section::Tls, _) => SectionKey::Tls,
+            (Section::Safety, _) => SectionKey::Safety,
+            (Section::Engine, Engine::Postgres) => SectionKey::PgSettings,
+            (Section::Engine, Engine::MySql) => SectionKey::MyCharset,
+            (Section::Engine, Engine::Oracle) => SectionKey::OraWallet,
+            (Section::SessionSql, _) => SectionKey::SessionSql,
+            (Section::PasswordSource, _) => SectionKey::PasswordSource,
+        }
+    }
+
+    fn duplicate_of(&mut self, source: ConnectionProfile, from_edit: Option<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut copy = source.clone();
+        copy.id = Uuid::new_v4();
+        copy.name = format!("{} copy", source.display_name());
+        copy.password.clear();
+        if let Some(ssh) = &mut copy.ssh {
+            ssh.secret.clear();
+            for hop in &mut ssh.jumps {
+                hop.secret.clear();
+            }
+        }
+        self.kind = Kind::Duplicate { source: source.display_name(), from_edit };
+        self.origin = Origin::Existing;
+        self.fill(&copy, window, cx);
+        self.step = Step::Form;
+        self.attempt = Attempt::Idle;
+        self.pending_focus = Some(Focus::Host);
+        cx.notify();
+    }
+
+    /// Goes to the start of a New flow.
+    pub(crate) fn enter(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
+        self.attempt = Attempt::Idle;
+        self.field_error = None;
+        match entry {
+            Entry::Start => {
+                self.step = Step::Start;
+                self.pending_focus = Some(Focus::Paste);
+            }
+            Entry::ChooseEngine => {
+                self.step = Step::Engine;
+                self.pending_focus = Some(Focus::FirstEngine);
+            }
+            Entry::Engine(engine) => {
+                let from = if self.step == Step::Engine { Step::Engine } else { Step::Start };
+                let mut profile = ConnectionProfile::new(engine);
+                profile.id = self.profile.id;
+                profile.host.clear();
+                profile.database.clear();
+                profile.user.clear();
+                self.origin = Origin::Manual;
+                self.fill(&profile, window, cx);
+                self.port = None;
+                self.form_back = Some(from);
+                self.step = Step::Form;
+                self.pending_focus = Some(Focus::Host);
+            }
+            Entry::Pasted(parsed) => {
+                let mut profile = ConnectionProfile::new(parsed.engine);
+                profile.id = self.profile.id;
+                parsed.apply_to(&mut profile);
+                self.origin = Origin::Paste;
+                self.fill(&profile, window, cx);
+                self.port = Some(parsed.port);
+                self.form_back = Some(Step::Start);
+                self.step = Step::Form;
+                self.pending_focus = Some(if parsed.password.is_empty() { Focus::Password } else { Focus::Host });
+            }
+            Entry::Local(found) => {
+                let mut profile = ConnectionProfile::new(found.engine);
+                profile.id = self.profile.id;
+                profile.host = found.host.clone();
+                profile.port = found.port;
+                profile.database = found.database.clone().unwrap_or_else(|| match found.engine {
+                    Engine::MySql => String::new(),
+                    e => e.default_database().to_string(),
+                });
+                if let Some(user) = &found.user {
+                    profile.user = user.clone();
+                }
+                profile.tls_mode = TlsMode::default_for(found.engine);
+                self.origin = Origin::Local(match &found.version {
+                    Some(v) => format!("{} {v}", found.product),
+                    None => found.product.clone(),
+                });
+                self.fill(&profile, window, cx);
+                self.port = Some(found.port);
+                self.form_back = Some(Step::Start);
+                self.step = Step::Form;
+                self.pending_focus = Some(Focus::Password);
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_start_event(&mut self, event: StartEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            StartEvent::Pasted(parsed) => self.enter(Entry::Pasted(parsed), window, cx),
+            StartEvent::Submitted(parsed) => {
+                self.enter(Entry::Pasted(parsed), window, cx);
+                self.connect(false, window, cx);
+            }
+            StartEvent::Engine(engine) => self.enter(Entry::Engine(engine), window, cx),
+            StartEvent::Manual => self.enter(Entry::ChooseEngine, window, cx),
+            StartEvent::Local(found) => self.enter(Entry::Local(found), window, cx),
+        }
+    }
+
+    /// Writes a profile into the form.
+    pub(crate) fn fill(&mut self, p: &ConnectionProfile, window: &mut Window, cx: &mut Context<Self>) {
+        let set = |state: &Entity<InputState>, value: String, window: &mut Window, cx: &mut Context<Self>| {
+            state.update(cx, |s, cx| s.set_value(value, window, cx));
+        };
+        let i = &self.inputs;
+        set(&i.name, p.name.clone(), window, cx);
+        set(&i.host, p.host.clone(), window, cx);
+        set(&i.database, p.database.clone(), window, cx);
+        set(&i.user, p.user.clone(), window, cx);
+        set(&i.password, p.password.clone(), window, cx);
+        let ssh = p.ssh.clone();
+        set(&i.ssh_host, ssh.as_ref().map(|s| s.host.clone()).unwrap_or_default(), window, cx);
+        set(&i.ssh_port, ssh.as_ref().map(|s| s.port.to_string()).unwrap_or_else(|| "22".into()), window, cx);
+        set(&i.ssh_user, ssh.as_ref().map(|s| s.user.clone()).unwrap_or_default(), window, cx);
+        let key = match ssh.as_ref().map(|s| &s.auth) {
+            Some(SshAuth::KeyFile(path)) => core_api::tilde(path),
+            _ => String::new(),
+        };
+        set(&i.ssh_key, key, window, cx);
+        set(&i.ssh_secret, ssh.as_ref().map(|s| s.secret.clone()).unwrap_or_default(), window, cx);
+        let path = |p: &Option<std::path::PathBuf>| p.as_ref().map(|p| core_api::tilde(p)).unwrap_or_default();
+        set(&i.tls_ca, path(&p.ca_cert), window, cx);
+        set(&i.tls_cert, path(&p.client_cert), window, cx);
+        set(&i.tls_key, path(&p.client_key), window, cx);
+        set(&i.row_limit, p.row_limit.map(logic::thousands).unwrap_or_default(), window, cx);
+        set(&i.timeout, p.statement_timeout.map(logic::timeout_label).unwrap_or_default(), window, cx);
+        let es = &p.engine_settings;
+        set(&i.pg_search_path, es.postgres.search_path.clone(), window, cx);
+        set(&i.pg_app_name, es.postgres.application_name.clone(), window, cx);
+        set(&i.session_sql, p.session_sql.clone(), window, cx);
+        set(&i.my_charset, es.mysql.charset.clone(), window, cx);
+        set(&i.my_collation, es.mysql.collation.clone(), window, cx);
+        set(&i.my_time_zone, es.mysql.time_zone.clone(), window, cx);
+        set(&i.my_sql_mode, es.mysql.sql_mode.clone(), window, cx);
+        set(&i.ora_wallet, path(&es.oracle.wallet), window, cx);
+        let nls = |key: &str| es.oracle.nls.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.clone()).unwrap_or_default();
+        set(&i.nls_date, nls(NLS_KEYS[0]), window, cx);
+        set(&i.nls_timestamp, nls(NLS_KEYS[1]), window, cx);
+        set(&i.nls_numeric, nls(NLS_KEYS[2]), window, cx);
+        let user_placeholder = p.engine.default_user();
+        i.user.update(cx, |s, cx| s.set_placeholder(user_placeholder, window, cx));
+        let db_placeholder = match p.engine {
+            Engine::Oracle => "FREEPDB1",
+            _ => "Leave empty to choose after connecting",
+        };
+        i.database.update(cx, |s, cx| s.set_placeholder(db_placeholder, window, cx));
+        let pass_placeholder = match &self.origin {
+            Origin::Paste if p.password.is_empty() => "Not in the string".to_string(),
+            Origin::Local(_) => format!("Password for {}", if p.user.is_empty() { p.engine.default_user() } else { &p.user }),
+            _ => String::new(),
+        };
+        i.password.update(cx, |s, cx| s.set_placeholder(pass_placeholder, window, cx));
+        self.ssh_on = ssh.is_some();
+        self.ssh_kind = match ssh.as_ref().map(|s| &s.auth) {
+            Some(SshAuth::KeyFile(_)) => SshKind::KeyFile,
+            Some(SshAuth::Password) => SshKind::Password,
+            _ => SshKind::Agent,
+        };
+        self.jumps = ssh.map(|s| s.jumps).unwrap_or_default();
+        self.port = Some(p.port);
+        if let OracleConnectBy::Tns(alias) = &p.engine_settings.oracle.connect_by {
+            let ix = self.tns_aliases.iter().position(|a| &a.name == alias);
+            self.tns.update(cx, |s, cx| s.set_selected_index(ix.map(gpui_kit::component::IndexPath::new), window, cx));
+        }
+        self.profile = p.clone();
+        cx.notify();
+    }
+
+    fn value(state: &Entity<InputState>, cx: &App) -> String {
+        state.read(cx).value().trim().to_string()
+    }
+
+    fn path(state: &Entity<InputState>, cx: &App) -> Option<std::path::PathBuf> {
+        let v = Self::value(state, cx);
+        if v.is_empty() {
+            return None;
+        }
+        Some(core_api::expand(&v))
+    }
+
+    /// The profile the form describes. `Err` names the field that can't be read.
+    pub(crate) fn collect(&self, cx: &App) -> Result<ConnectionProfile, (Focus, String)> {
+        let i = &self.inputs;
+        let mut p = self.profile.clone();
+        p.name = Self::value(&i.name, cx);
+        let tns = matches!(p.engine_settings.oracle.connect_by, OracleConnectBy::Tns(_)) && p.engine == Engine::Oracle;
+        if !tns {
+            let (host, port) = logic::split_host_port(&Self::value(&i.host, cx)).map_err(|e| (Focus::Host, e))?;
+            p.host = host;
+            p.port = port.or(self.port).unwrap_or(p.engine.default_port());
+            p.database = Self::value(&i.database, cx);
+        }
+        p.user = Self::value(&i.user, cx);
+        if p.user.is_empty() {
+            p.user = p.engine.default_user().to_string();
+        }
+        p.password = i.password.read(cx).value().to_string();
+        p.ssh = if self.ssh_on {
+            let ssh_port = Self::value(&i.ssh_port, cx);
+            let port = if ssh_port.is_empty() {
+                22
+            } else {
+                ssh_port.parse::<u16>().map_err(|_| (Focus::SshHost, format!("“{ssh_port}” isn’t an SSH port.")))?
+            };
+            let auth = match self.ssh_kind {
+                SshKind::KeyFile => SshAuth::KeyFile(
+                    Self::path(&i.ssh_key, cx).unwrap_or_else(|| std::path::PathBuf::from("~/.ssh/id_ed25519")),
+                ),
+                SshKind::Agent => SshAuth::Agent,
+                SshKind::Password => SshAuth::Password,
+            };
+            Some(SshTunnel {
+                host: Self::value(&i.ssh_host, cx),
+                port,
+                user: Self::value(&i.ssh_user, cx),
+                auth,
+                secret: i.ssh_secret.read(cx).value().to_string(),
+                jumps: self.jumps.clone(),
+            })
+        } else {
+            None
+        };
+        p.ca_cert = Self::path(&i.tls_ca, cx);
+        p.client_cert = Self::path(&i.tls_cert, cx);
+        p.client_key = Self::path(&i.tls_key, cx);
+        p.row_limit = logic::parse_row_limit(&Self::value(&i.row_limit, cx)).map_err(|e| (Focus::Name, e))?;
+        p.statement_timeout = logic::parse_timeout(&Self::value(&i.timeout, cx)).map_err(|e| (Focus::Name, e))?;
+        let es = &mut p.engine_settings;
+        es.postgres.search_path = Self::value(&i.pg_search_path, cx);
+        es.postgres.application_name = Self::value(&i.pg_app_name, cx);
+        es.mysql.charset = Self::value(&i.my_charset, cx);
+        es.mysql.collation = Self::value(&i.my_collation, cx);
+        es.mysql.time_zone = Self::value(&i.my_time_zone, cx);
+        es.mysql.sql_mode = Self::value(&i.my_sql_mode, cx);
+        es.oracle.wallet = Self::path(&i.ora_wallet, cx);
+        let mut nls: Vec<(String, String)> =
+            es.oracle.nls.iter().filter(|(k, _)| !NLS_KEYS.iter().any(|n| n.eq_ignore_ascii_case(k))).cloned().collect();
+        for (key, input) in NLS_KEYS.iter().zip([&i.nls_date, &i.nls_timestamp, &i.nls_numeric]) {
+            let v = Self::value(input, cx);
+            if !v.is_empty() {
+                nls.push((key.to_string(), v));
+            }
+        }
+        es.oracle.nls = nls;
+        p.session_sql = i.session_sql.read(cx).value().trim().to_string();
+        Ok(p)
+    }
+
+    /// The profile as far as it can be read, for the live preview.
+    pub(crate) fn preview_profile(&self, cx: &App) -> ConnectionProfile {
+        self.collect(cx).unwrap_or_else(|_| self.profile.clone())
+    }
+
+    /// Whether the form's four fields are all empty (paste anywhere fills it).
+    pub(crate) fn form_is_empty(&self, cx: &App) -> bool {
+        let i = &self.inputs;
+        [&i.host, &i.database, &i.user, &i.password].iter().all(|f| f.read(cx).value().trim().is_empty())
+    }
+
+    fn on_field_changed(&mut self, cx: &mut Context<Self>) {
+        self.field_error = None;
+        self.advanced_error = None;
+        if matches!(self.attempt, Attempt::Failed { .. } | Attempt::Tested { .. }) {
+            self.attempt = Attempt::Idle;
+        }
+        cx.notify();
+    }
+
+    // -----------------------------------------------------------------------
+    // Choices that aren't text
+    // -----------------------------------------------------------------------
+
+    pub(crate) fn set_oracle_by(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.profile.engine_settings.oracle.connect_by = match ix {
+            0 => OracleConnectBy::Service,
+            1 => OracleConnectBy::Sid,
+            _ => {
+                let alias = self.tns_aliases.first().map(|a| a.name.clone()).unwrap_or_default();
+                if let Some(a) = self.tns_aliases.first().cloned() {
+                    self.apply_alias(&a);
+                }
+                OracleConnectBy::Tns(alias)
+            }
+        };
+        cx.notify();
+    }
+
+    fn apply_alias(&mut self, alias: &TnsAlias) {
+        self.profile.host = alias.host.clone();
+        self.profile.port = alias.port;
+        self.profile.database = alias.service.clone().or(alias.sid.clone()).unwrap_or_default();
+    }
+
+    fn use_tns_alias(&mut self, name: String, cx: &mut Context<Self>) {
+        if let Some(a) = self.tns_aliases.iter().find(|a| a.name == name).cloned() {
+            self.apply_alias(&a);
+        }
+        self.profile.engine_settings.oracle.connect_by = OracleConnectBy::Tns(name);
+        self.on_field_changed(cx);
+    }
+
+    pub(crate) fn set_oracle_as(&mut self, sysdba: bool, cx: &mut Context<Self>) {
+        self.profile.engine_settings.oracle.connect_as = if sysdba { OracleConnectAs::Sysdba } else { OracleConnectAs::Normal };
+        cx.notify();
+    }
+
+    pub(crate) fn set_password_source(&mut self, source: PasswordSource, cx: &mut Context<Self>) {
+        self.profile.password_source = source;
+        cx.notify();
+    }
+
+    pub(crate) fn set_environment(&mut self, env: Option<Environment>, cx: &mut Context<Self>) {
+        self.profile.environment = env;
+        if env == Some(Environment::Production) {
+            self.profile.confirm_commits = true;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_color(&mut self, color: Option<TabColor>, cx: &mut Context<Self>) {
+        self.profile.color = color;
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_advanced(&mut self, cx: &mut Context<Self>) {
+        self.advanced_open = !self.advanced_open;
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_section(&mut self, key: SectionKey, cx: &mut Context<Self>) {
+        self.open_section = if self.open_section == Some(key) { None } else { Some(key) };
+        cx.notify();
+    }
+
+    pub(crate) fn set_ssh_on(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.ssh_on = on;
+        if on {
+            self.pending_focus = Some(Focus::SshHost);
+            if Self::value(&self.inputs.ssh_user, cx).is_empty() {
+                let user = std::env::var("USER").unwrap_or_default();
+                self.inputs.ssh_user.update(cx, |s, cx| s.set_value(user, window, cx));
+            }
+        }
+        self.on_field_changed(cx);
+    }
+
+    pub(crate) fn add_jump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = Self::value(&self.inputs.jump, cx);
+        if text.is_empty() {
+            self.adding_jump = false;
+            cx.notify();
+            return;
+        }
+        let (user, hostport) = match text.split_once('@') {
+            Some((u, h)) => (u.to_string(), h.to_string()),
+            None => (Self::value(&self.inputs.ssh_user, cx), text.clone()),
+        };
+        let (host, port) = match logic::split_host_port(&hostport) {
+            Ok(v) => v,
+            Err(e) => {
+                self.advanced_error = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        self.jumps.push(SshHop { host, port: port.unwrap_or(22), user, auth: SshAuth::Agent, secret: String::new() });
+        self.inputs.jump.update(cx, |s, cx| s.set_value("", window, cx));
+        self.adding_jump = false;
+        self.on_field_changed(cx);
+    }
+
+    pub(crate) fn remove_jump(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix < self.jumps.len() {
+            self.jumps.remove(ix);
+        }
+        self.on_field_changed(cx);
+    }
+
+    /// Asks the system file picker for a path and writes it into `target`.
+    pub(crate) fn choose_file(&mut self, target: Entity<InputState>, directories: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: !directories,
+            directories,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        self.tasks.push(cx.spawn_in(window, async move |this, cx| {
+            let Some(mut paths) = picked.await.ok().and_then(Result::ok).flatten() else { return };
+            let Some(path) = paths.pop() else { return };
+            _ = this.update_in(cx, |this, window, cx| {
+                target.update(cx, |s, cx| s.set_value(core_api::tilde(&path), window, cx));
+                this.on_field_changed(cx);
+            });
+        }));
+    }
+
+    pub(crate) fn test_tunnel(&mut self, cx: &mut Context<Self>) {
+        let profile = match self.collect(cx) {
+            Ok(p) => p,
+            Err((_, e)) => {
+                self.advanced_error = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        let Some(ssh) = profile.ssh.clone() else { return };
+        self.tunnel_test = Loading::Busy;
+        let (host, port) = (profile.host.clone(), profile.port);
+        let fut = on_tokio(cx, async move { jnana_db::test_tunnel_to(&ssh, &host, port).await });
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let result = fut.await;
+            _ = this.update(cx, |this, cx| {
+                this.tunnel_test = Loading::Ready(result);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    // -----------------------------------------------------------------------
+    // Keyboard and paste
+    // -----------------------------------------------------------------------
+
+    /// Enter: the step's default action.
+    pub(crate) fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.step {
+            Step::Start => self.start.update(cx, |s, cx| s.submit(window, cx)),
+            Step::Engine => self.enter(Entry::Engine(Engine::Postgres), window, cx),
+            Step::Form => {
+                if self.attempt.is_running() {
+                    return;
+                }
+                match self.kind {
+                    Kind::Edit { .. } => self.save_edit(window, cx),
+                    _ => self.connect(false, window, cx),
+                }
+            }
+            Step::SaveAs => self.save_and_open(window, cx),
+            Step::Pick => self.open_picked(window, cx),
+        }
+    }
+
+    /// Esc: cancels a connect in progress, otherwise closes the dialog.
+    /// Returns whether the dialog should close.
+    pub(crate) fn escape(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.attempt.is_running() {
+            self.cancel_connect(cx);
+            return false;
+        }
+        self.drop_held();
+        true
+    }
+
+    /// ⌘V where no field has focus: in the empty dialog, the string fills the form.
+    pub(crate) fn paste(&mut self, _: &PasteConnectionString, window: &mut Window, cx: &mut Context<Self>) {
+        let empty_form = self.step == Step::Form && matches!(self.kind, Kind::New) && self.form_is_empty(cx);
+        if !matches!(self.step, Step::Start | Step::Engine) && !empty_form {
+            cx.propagate();
+            return;
+        }
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
+        self.paste_text(&text, window, cx);
+    }
+
+    /// Reads `text` as a connection string and fills the form, or shows why not.
+    pub(crate) fn paste_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match core_api::connection_string(text) {
+            Ok(parsed) => self.enter(Entry::Pasted(parsed), window, cx),
+            Err(_) => {
+                self.enter(Entry::Start, window, cx);
+                let text = text.to_string();
+                self.start.update(cx, |s, cx| s.show_text(&text, window, cx));
+            }
+        }
+    }
+
+    pub(crate) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_connect(cx);
+        match self.step {
+            Step::Engine => self.enter(Entry::Start, window, cx),
+            Step::Form => match &self.kind {
+                Kind::Duplicate { from_edit: Some(id), .. } => {
+                    let id = *id;
+                    if let Some(profile) = Connections::global(cx).read(cx).profile(id).cloned() {
+                        let open = Connections::global(cx).read(cx).status(id) != crate::ConnStatus::Idle;
+                        self.kind = Kind::Edit { original: profile.clone(), open };
+                        self.fill(&profile, window, cx);
+                        self.pending_focus = Some(Focus::Name);
+                    }
+                }
+                _ => {
+                    let to = self.form_back.unwrap_or(Step::Start);
+                    self.kind = Kind::New;
+                    self.enter(if to == Step::Engine { Entry::ChooseEngine } else { Entry::Start }, window, cx);
+                }
+            },
+            Step::SaveAs | Step::Pick => {
+                self.drop_held();
+                self.step = Step::Form;
+                self.attempt = Attempt::Idle;
+                self.pending_focus = Some(Focus::Host);
+            }
+            Step::Start => {}
+        }
+        cx.notify();
+    }
+
+    // -----------------------------------------------------------------------
+    // Connect
+    // -----------------------------------------------------------------------
+
+    /// Runs the checklist. `test_only` keeps the form open and closes the
+    /// session afterwards; otherwise success moves on to Save.
+    pub(crate) fn connect(&mut self, test_only: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = window;
+        let profile = match self.collect(cx) {
+            Ok(p) => p,
+            Err(e) => {
+                self.pending_focus = Some(e.0);
+                self.field_error = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        let tns = matches!(profile.engine_settings.oracle.connect_by, OracleConnectBy::Tns(_)) && profile.engine == Engine::Oracle;
+        if profile.host.is_empty() && !tns {
+            self.field_error = Some((Focus::Host, "Enter the server’s host name or address.".into()));
+            self.pending_focus = Some(Focus::Host);
+            cx.notify();
+            return;
+        }
+        self.drop_held();
+        let rows = core_api::stages(&profile).into_iter().map(|stage| Row { stage, state: None }).collect();
+        self.attempt = Attempt::Running { rows, test_only };
+        self.field_error = None;
+        self.pending_focus = Some(Focus::Cancel);
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<(Stage, StageState)>();
+        let log = Connections::global(cx).read(cx).activity().clone();
+        let started = std::time::Instant::now();
+        let fut = on_tokio(
+            cx,
+            Connection::connect_staged(profile.clone(), log, move |stage, state| {
+                let _ = tx.unbounded_send((stage, state));
+            }),
+        );
+        self.tasks.clear();
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            use futures::StreamExt as _;
+            while let Some((stage, state)) = rx.next().await {
+                let alive = this.update(cx, |this, cx| {
+                    if let Attempt::Running { rows, .. } = &mut this.attempt {
+                        match rows.iter_mut().find(|r| r.stage == stage) {
+                            Some(row) => row.state = Some(state.into()),
+                            // A stage the plan didn't name (an SSH hop): after the last one heard from.
+                            None => {
+                                let at = rows.iter().rposition(|r| r.state.is_some()).map_or(0, |i| i + 1);
+                                rows.insert(at, Row { stage, state: Some(state.into()) });
+                            }
+                        }
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        }));
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let result = fut.await;
+            let elapsed = started.elapsed();
+            _ = this.update(cx, |this, cx| this.finish_connect(profile, result, elapsed, cx));
+        }));
+        cx.notify();
+    }
+
+    pub(crate) fn finish_connect(
+        &mut self,
+        profile: ConnectionProfile,
+        result: Result<Arc<Connection>, ConnectError>,
+        elapsed: Duration,
+        cx: &mut Context<Self>,
+    ) {
+        let Attempt::Running { rows, test_only } = std::mem::replace(&mut self.attempt, Attempt::Idle) else {
+            // Cancelled meanwhile: a session that opened anyway is closed.
+            if let Ok(conn) = result {
+                close(conn, cx);
+            }
+            return;
+        };
+        Connections::global(cx).update(cx, |c, cx| c.notify_activity(cx));
+        match result {
+            Ok(conn) => {
+                let summary = format!("Connected · {} · {}", conn.info.version, jnana_db::fmt::duration(elapsed));
+                let mut rows = rows;
+                // Planned rows the connect never reported weren't part of it.
+                rows.retain(|r| r.state.is_some());
+                if test_only {
+                    close(conn, cx);
+                    self.attempt = Attempt::Tested { rows, summary };
+                } else {
+                    self.held = Some(conn);
+                    self.connected = Some(summary);
+                    self.profile = profile.clone();
+                    self.enter_save(&profile, cx);
+                }
+            }
+            Err(error) => {
+                let copy = logic::error_copy(&error, &profile);
+                let mut rows = rows;
+                let failed_at = match rows.iter().position(|r| r.stage == error.stage) {
+                    Some(ix) => ix,
+                    None => {
+                        let at = rows.iter().rposition(|r| r.state.is_some()).map_or(0, |i| i + 1);
+                        rows.insert(at, Row { stage: error.stage.clone(), state: None });
+                        at
+                    }
+                };
+                for (ix, row) in rows.iter_mut().enumerate() {
+                    if ix == failed_at {
+                        row.state = Some(RowState::Failed(copy.detail.clone()));
+                    } else if ix > failed_at && !matches!(row.state, Some(RowState::Done(_))) {
+                        row.state = Some(RowState::Skipped);
+                    }
+                }
+                // Planned rows before the failure that were never reported weren't part of it.
+                let mut ix = 0;
+                rows.retain(|r| {
+                    let keep = ix >= failed_at || r.state.is_some();
+                    ix += 1;
+                    keep
+                });
+                self.pending_focus = Some(match copy.place {
+                    logic::ErrorPlace::Host => Focus::Host,
+                    logic::ErrorPlace::Password => Focus::Password,
+                    logic::ErrorPlace::Database => Focus::Database,
+                    logic::ErrorPlace::Checklist => Focus::Host,
+                });
+                self.attempt = Attempt::Failed { rows, error, copy, profile };
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_connect(&mut self, cx: &mut Context<Self>) {
+        if self.attempt.is_running() {
+            self.tasks.clear();
+            self.attempt = Attempt::Idle;
+            self.pending_focus = Some(Focus::Host);
+            cx.notify();
+        }
+    }
+
+    /// Applies the error's fix and connects again.
+    pub(crate) fn apply_fix(&mut self, fix: Fix, window: &mut Window, cx: &mut Context<Self>) {
+        match fix {
+            Fix::UsePort(port) => {
+                let host = Self::value(&self.inputs.host, cx);
+                let host = logic::split_host_port(&host).map(|(h, _)| h).unwrap_or(host);
+                self.inputs.host.update(cx, |s, cx| s.set_value(host, window, cx));
+                self.port = Some(port);
+            }
+            Fix::EnableTls => {
+                if !self.profile.tls_mode.requires_tls() {
+                    self.profile.tls_mode = TlsMode::Require;
+                }
+            }
+            Fix::EditSsh => {
+                self.advanced_open = true;
+                self.open_section = Some(SectionKey::Ssh);
+                self.attempt = Attempt::Idle;
+                self.pending_focus = Some(Focus::SshHost);
+                cx.notify();
+                return;
+            }
+        }
+        let test_only = matches!(self.kind, Kind::Edit { .. });
+        self.connect(test_only, window, cx);
+    }
+
+    pub(crate) fn copy_details(&mut self, cx: &mut Context<Self>) {
+        if let Attempt::Failed { error, profile, .. } = &self.attempt {
+            cx.write_to_clipboard(ClipboardItem::new_string(logic::error_details(error, profile)));
+            self.copied_at = Some(std::time::Instant::now());
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn copy_connection_string(&mut self, cx: &mut Context<Self>) {
+        let p = self.preview_profile(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string(logic::copy_string(&p)));
+    }
+
+    fn drop_held(&mut self) {
+        if let Some(conn) = self.held.take() {
+            jnana_db::spawn(async move { conn.close().await });
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Save and pick
+    // -----------------------------------------------------------------------
+
+    pub(crate) fn enter_save(&mut self, profile: &ConnectionProfile, cx: &mut Context<Self>) {
+        let name = if profile.name.trim().is_empty() { logic::suggested_name(profile) } else { profile.name.clone() };
+        // The window isn't at hand in an async completion: the name is set on the next frame.
+        self.pending_save_name = Some(name);
+        if !matches!(self.kind, Kind::Duplicate { .. }) || self.profile.environment.is_none() {
+            let guess = logic::guess_environment(&profile.host);
+            self.set_environment(guess, cx);
+        }
+        self.step = Step::SaveAs;
+        self.pending_focus = Some(Focus::SaveName);
+    }
+
+    /// Whether Save and open needs the database chosen first.
+    fn needs_pick(&self) -> bool {
+        self.held.is_some() && self.profile.engine != Engine::Oracle && self.profile.database.trim().is_empty()
+    }
+
+    pub(crate) fn save_and_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = Self::value(&self.inputs.save_name, cx);
+        self.profile.name = if name.is_empty() { logic::suggested_name(&self.profile) } else { name };
+        if self.needs_pick() {
+            self.step = Step::Pick;
+            self.pending_focus = Some(Focus::PickFilter);
+            self.load_databases(cx);
+            cx.notify();
+            return;
+        }
+        let profile = self.profile.clone();
+        self.finish(profile, None, true, window, cx);
+    }
+
+    fn load_databases(&mut self, cx: &mut Context<Self>) {
+        let Some(conn) = self.held.clone() else { return };
+        self.databases = Loading::Busy;
+        let fut = on_tokio(cx, async move { core_api::list_databases(&conn).await });
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let result = fut.await;
+            _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(list) => {
+                        let first = list.iter().find(|d| d.current).or(list.first()).map(|d| d.name.clone());
+                        this.databases = Loading::Ready(list);
+                        if let Some(db) = first {
+                            this.pick_database(db, cx);
+                        }
+                    }
+                    Err(e) => this.databases = Loading::Failed(e),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(crate) fn pick_database(&mut self, db: String, cx: &mut Context<Self>) {
+        self.picked_db = Some(db.clone());
+        self.picked_schema = None;
+        if self.profile.engine != Engine::Postgres {
+            cx.notify();
+            return;
+        }
+        let Some(conn) = self.held.clone() else { return };
+        self.schemas = Loading::Busy;
+        let fut = on_tokio(cx, async move { core_api::list_schemas(&conn, &db).await });
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let result = fut.await;
+            _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(list) => {
+                        let first = list.iter().find(|s| s.current).or(list.iter().find(|s| s.name == "public")).or(list.first()).map(|s| s.name.clone());
+                        this.picked_schema = first;
+                        this.schemas = Loading::Ready(list);
+                    }
+                    Err(e) => this.schemas = Loading::Failed(e),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(crate) fn pick_schema(&mut self, schema: String, cx: &mut Context<Self>) {
+        self.picked_schema = Some(schema);
+        cx.notify();
+    }
+
+    pub(crate) fn open_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut profile = self.profile.clone();
+        if let Some(db) = &self.picked_db {
+            profile.database = db.clone();
+        }
+        let schema = self.picked_schema.clone();
+        if profile.engine == Engine::Postgres
+            && let Some(schema) = &schema
+            && profile.engine_settings.postgres.search_path.is_empty()
+            && schema != "public"
+        {
+            profile.engine_settings.postgres.search_path = schema.clone();
+        }
+        self.finish(profile, schema, true, window, cx);
+    }
+
+    /// Saves the profile, opens it, and closes the dialog.
+    fn finish(&mut self, profile: ConnectionProfile, schema: Option<String>, connect: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // The session Connect opened served the checklist; the saved
+        // connection opens its own, under its final name.
+        self.drop_held();
+        let id = profile.id;
+        Connections::global(cx).update(cx, |c, cx| {
+            c.save_profile(profile.clone(), cx);
+            c.note_recent_host(&profile);
+            if connect {
+                c.set_active(id, cx);
+            } else {
+                c.activate_idle(id, cx);
+            }
+            if let Some(schema) = schema {
+                c.switch_schema_when_connected(id, schema.into(), cx);
+            }
+        });
+        window.close_dialog(cx);
+    }
+
+    /// Unreachable: keep the details and connect later from its tab.
+    pub(crate) fn save_without_connecting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut profile = match self.collect(cx) {
+            Ok(p) => p,
+            Err(e) => {
+                self.field_error = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        if profile.name.trim().is_empty() {
+            profile.name = logic::suggested_name(&profile);
+        }
+        if profile.environment.is_none() {
+            profile.environment = logic::guess_environment(&profile.host);
+            if profile.environment == Some(Environment::Production) {
+                profile.confirm_commits = true;
+            }
+        }
+        self.finish(profile, None, false, window, cx);
+    }
+
+    /// Edit: save, and reconnect when the connection is open.
+    pub(crate) fn save_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let profile = match self.collect(cx) {
+            Ok(p) => p,
+            Err(e) => {
+                self.pending_focus = Some(e.0);
+                self.field_error = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        let open = matches!(self.kind, Kind::Edit { open: true, .. });
+        let id = profile.id;
+        Connections::global(cx).update(cx, |c, cx| {
+            c.save_profile(profile.clone(), cx);
+            c.note_recent_host(&profile);
+            if open {
+                c.disconnect(id, cx);
+                c.connect(id, cx);
+            }
+        });
+        window.close_dialog(cx);
+    }
+
+    pub(crate) fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Kind::Edit { original, .. } = &self.kind else { return };
+        let id = original.id;
+        let title: SharedString = format!("Delete “{}”?", original.display_name()).into();
+        let open = matches!(self.kind, Kind::Edit { open: true, .. });
+        let description: SharedString = if open {
+            "Its session closes and its query tabs close with it. Saved scripts stay on disk.".into()
+        } else {
+            "Its saved password is removed too. Saved scripts stay on disk.".into()
+        };
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            dialog
+                .confirm()
+                .title(title.clone())
+                .description(description.clone())
+                .ok_text("Delete")
+                .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                .cancel_text("Cancel")
+                .on_ok(move |_, window, cx| {
+                    Connections::global(cx).update(cx, |c, cx| c.delete_profile(id, cx));
+                    // The alert closes itself; the Edit dialog under it goes too.
+                    window.defer(cx, |window, cx| window.close_dialog(cx));
+                    true
+                })
+        });
+    }
+
+    pub(crate) fn duplicate_from_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Kind::Edit { original, .. } = &self.kind else { return };
+        let source = self.collect(cx).unwrap_or_else(|_| original.clone());
+        let from = original.id;
+        self.duplicate_of(source, Some(from), window, cx);
+    }
+
+    /// Applies the focus a step change asked for (needs the window).
+    pub(crate) fn apply_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(name) = self.pending_save_name.take() {
+            self.inputs.save_name.update(cx, |s, cx| s.set_value(name, window, cx));
+        }
+        let Some(focus) = self.pending_focus.take() else { return };
+        let handle = match focus {
+            Focus::Paste => self.start.read(cx).focus_handle(cx),
+            Focus::FirstEngine => self.first_engine.clone(),
+            Focus::Name => self.inputs.name.focus_handle(cx),
+            Focus::Host => {
+                let tns = matches!(self.profile.engine_settings.oracle.connect_by, OracleConnectBy::Tns(_))
+                    && self.profile.engine == Engine::Oracle;
+                if tns { self.inputs.user.focus_handle(cx) } else { self.inputs.host.focus_handle(cx) }
+            }
+            Focus::Database => self.inputs.database.focus_handle(cx),
+            Focus::Password => self.inputs.password.focus_handle(cx),
+            Focus::SshHost => self.inputs.ssh_host.focus_handle(cx),
+            Focus::SaveName => self.inputs.save_name.focus_handle(cx),
+            Focus::PickFilter => self.inputs.pick_filter.focus_handle(cx),
+            Focus::Cancel => self.cancel_focus.clone(),
+        };
+        handle.focus(window, cx);
+    }
+}
+
+fn close(conn: Arc<Connection>, cx: &mut App) {
+    let _ = cx;
+    jnana_db::spawn(async move { conn.close().await });
+}
+
+impl gpui_kit::Focusable for ConnectionDialog {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}

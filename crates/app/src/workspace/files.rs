@@ -11,13 +11,16 @@ use gpui_kit::component::{
     WindowExt as _,
     button::{Button, ButtonVariants as _},
     dialog::DialogFooter,
+    input::{Input, InputEvent, InputState},
     notification::Notification,
     v_flex,
 };
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    Context, Entity, EntityId, ExternalPaths, ParentElement as _, PathPromptOptions, SharedString,
-    Styled as _, Window, div, rems,
+    App, AppContext as _, Context, Entity, EntityId, ExternalPaths, Focusable as _, InteractiveElement as _,
+    ParentElement as _, PathPromptOptions, StatefulInteractiveElement as _,
+    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::Connections;
 use jnana_query::QueryTab;
@@ -28,6 +31,16 @@ use crate::scripts::{self, SaveNewMode};
 
 /// What the user chose in a prompt that can stop what was asked.
 type Then = Box<dyn FnOnce(&mut Workspace, bool, &mut Window, &mut Context<Workspace>)>;
+
+/// Why the script name dialog asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ScriptName {
+    /// Rename (F2, the tab menu) on a script tab: renames its file.
+    Rename,
+    /// The first ⌘S of a script Jnana named itself (`Query 3.sql`): the
+    /// user confirms or changes the name.
+    FirstSave,
+}
 
 /// How long the status bar shows "Saved 3 files in nfs-prod".
 const SAVE_STATUS_SECS: u64 = 4;
@@ -105,17 +118,135 @@ impl Workspace {
     // ----------------------------------------------------------------------
 
     /// ⌘S: writes the front tab's pending edits (a new tab gets its file in
-    /// the Jnana folder); in Ask mode a never-saved tab asks where. ⌘⇧S
-    /// (`as_new`) always asks.
+    /// the Jnana folder), then, the first time, asks to confirm the name
+    /// Jnana gave it (`Query 3.sql`); in Ask mode a never-saved tab asks
+    /// where. ⌘⇧S (`as_new`) always asks where.
     pub(super) fn save_front(&mut self, as_new: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active_tab().cloned() else { return };
         if !as_new && !scripts::needs_close_prompt(&tab, cx) {
             if let Err(e) = scripts::save_now(&tab, cx) {
                 self.set_save_status(SaveStatus::failed(1, None, Some(tab.entity_id()), e.to_string()), window, cx);
+                return;
+            }
+            if tab.read(cx).needs_name() {
+                self.ask_script_name(tab, ScriptName::FirstSave, window, cx);
             }
             return;
         }
         self.save_as_dialog(tab, window, cx, Box::new(|_, _, _, _| {}));
+    }
+
+    /// Asks for the name of the tab's script file and renames the file to
+    /// it, in its folder: Rename on a script tab, or the first ⌘S confirming
+    /// the name Jnana gave it. Enter or the primary button applies; a name
+    /// that is taken or invalid is explained in the dialog, which stays.
+    /// Cancel keeps the current name (a first save stays saved under it, and
+    /// the next ⌘S asks again).
+    pub(super) fn ask_script_name(
+        &mut self,
+        tab: Entity<QueryTab>,
+        purpose: ScriptName,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = scripts::tab_file(&tab, cx) else { return };
+        let name = file_name(&path);
+        let stem = scripts::name_without_extension(&name);
+        let folder = path.parent().map(scripts::display_path).unwrap_or_default();
+        let (title, hint, ok, ok_id, cancel_id): (SharedString, SharedString, &'static str, &'static str, &'static str) =
+            match purpose {
+                ScriptName::Rename => (
+                    "Rename script".into(),
+                    format!("Renames {name} in {folder}.").into(),
+                    "Rename",
+                    "rename-ok",
+                    "rename-cancel",
+                ),
+                ScriptName::FirstSave => {
+                    ("Save script".into(), format!("Saves to {folder}.").into(), "Save", "save-name-ok", "save-name-cancel")
+                }
+            };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(stem));
+        input.update(cx, |input, cx| input.select_all(window, cx));
+        let error: Rc<RefCell<Option<SharedString>>> = Rc::default();
+        // Applies the typed name; `true` when done (the dialog closes), else
+        // the dialog stays open with the reason. The button and Enter (the
+        // dialog's Confirm, which the single-line input passes on) both come
+        // here, never from inside an update of the workspace.
+        let apply = {
+            let this = cx.entity().downgrade();
+            let input = input.clone();
+            let error = error.clone();
+            Rc::new(move |window: &mut Window, cx: &mut App| -> bool {
+                let typed = input.read(cx).value().to_string();
+                match tab.update(cx, |tab, cx| tab.rename_file(&typed, cx)) {
+                    Ok(moved) => {
+                        _ = this.update(cx, |this, cx| {
+                            // Other tabs showing the same file follow it.
+                            if let Some((from, to)) = moved {
+                                let tabs = this.all_query_tabs();
+                                scripts::follow_rename(&tabs, &from, &to, cx);
+                            }
+                            this.sync_scripts(cx);
+                            this.persist_session(cx);
+                        });
+                        true
+                    }
+                    Err(message) => {
+                        *error.borrow_mut() = Some(message.into());
+                        window.refresh();
+                        false
+                    }
+                }
+            })
+        };
+        let clear = error.clone();
+        // A new name clears the last error.
+        self.rename_subscription = Some(cx.subscribe_in(&input, window, move |_, _, event: &InputEvent, window, _| {
+            if matches!(event, InputEvent::Change) && clear.borrow_mut().take().is_some() {
+                window.refresh();
+            }
+        }));
+        let first = std::cell::Cell::new(true);
+        let width = rems(25.).to_pixels(window.rem_size());
+        window.open_dialog(cx, move |dialog, window, cx| {
+            if first.replace(false) {
+                input.read(cx).focus_handle(cx).focus(window, cx);
+            }
+            let (apply, on_ok) = (apply.clone(), apply.clone());
+            let message = error.borrow().clone();
+            let theme = cx.theme();
+            dialog
+                .w(width)
+                .title(title.clone())
+                .on_ok(move |_, window, cx| on_ok(window, cx))
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .child(Input::new(&input))
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(hint.clone()))
+                        .when_some(message, |this, message| {
+                            this.child(
+                                div()
+                                    .id("script-name-error")
+                                    .test_support()
+                                    .aria_label(message.clone())
+                                    .text_xs()
+                                    .text_color(theme.danger)
+                                    .child(message),
+                            )
+                        }),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .child(Button::new(cancel_id).label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(Button::new(ok_id).primary().label(ok).on_click(move |_, window, cx| {
+                            if apply(window, cx) {
+                                window.close_dialog(cx);
+                            }
+                        })),
+                )
+        });
     }
 
     /// Asks where to save `tab` and saves it there; `then` learns whether it was saved.
@@ -214,6 +345,8 @@ impl Workspace {
     /// pending edits, without dialogs; never-saved tabs in Ask mode then get
     /// their close prompt, in turn. `then` runs unless one was cancelled.
     pub(super) fn flush_before_leaving(&mut self, window: &mut Window, cx: &mut Context<Self>, then: Then) {
+        // Which connections and tabs are open, for the next launch.
+        self.persist_session(cx);
         let tabs: Vec<Entity<QueryTab>> = self.conns.tabs().iter().flat_map(|c| c.queries.iter().cloned()).collect();
         let outcome = flush(&tabs, cx);
         if outcome.failed > 0 {
@@ -262,6 +395,19 @@ impl Workspace {
 
     /// Closes a query tab; in Ask mode a never-saved tab asks first.
     pub(super) fn request_close_query_tab(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        // The tab whose writes wait for Commit: Commit, Roll back or Cancel first.
+        if let Some(connection) = tab.read(cx).connection(cx)
+            && jnana_query::txn::Transactions::try_global(cx)
+                .and_then(|t| t.read(cx).pending(connection).map(|p| p.tab()))
+                == Some(Some(tab.entity_id()))
+        {
+            let this = cx.entity().downgrade();
+            let tab = tab.clone();
+            jnana_query::txn::guard(connection, jnana_query::txn::GuardReason::CloseTab, window, cx, move |window, cx| {
+                _ = this.update(cx, |this, cx| this.request_close_query_tab(&tab, window, cx));
+            });
+            return;
+        }
         if !scripts::needs_close_prompt(tab, cx) {
             self.close_query_tab(tab, window, cx);
             return;

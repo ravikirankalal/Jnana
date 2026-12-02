@@ -4,11 +4,14 @@
 //! them into the window shell.
 
 mod conn_tabs;
+pub mod dialogs;
 mod history;
 mod nav;
 mod palette;
 mod preferences;
 pub mod scripts;
+pub mod restore;
+mod session;
 pub mod workspace;
 
 pub use workspace::{ShellCommand, Workspace};
@@ -21,6 +24,7 @@ use jnana_ui::actions::Quit;
 pub fn init(cx: &mut App) {
     jnana_ui::init(cx);
     jnana_connections::init(cx);
+    jnana_query::txn::init(cx);
     jnana_explorer::init(cx);
     palette::init(cx);
     scripts::init(cx);

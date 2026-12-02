@@ -518,11 +518,18 @@ impl ResultsControls {
     }
 
     /// Whether the Edit toggle shows, and whether it can be used.
+    ///
+    /// Disabled with its reason for a read-only connection, a view, a
+    /// table without a primary key, or results that miss a key column.
     pub fn edit_availability(&self, cx: &App) -> EditAvailability {
         let Some(table) = &self.table else { return EditAvailability::Hidden };
         let name = table.target.display();
         if self.shown.as_ref().is_some_and(|s| !s.from_table) {
             return EditAvailability::FromQuery(name.into());
+        }
+        // A read-only connection refuses writes: say so before anything else.
+        if let Some(reason) = self.connection.and_then(|id| read_only_reason(id, cx)) {
+            return EditAvailability::Disabled(reason.into());
         }
         match &self.meta {
             TableMeta::Ready { is_view: true, .. } => {
@@ -1858,4 +1865,11 @@ mod tests {
         assert_eq!(limit_label(Some(10_000)), "10,000");
         assert_eq!(limit_label(None), "No limit");
     }
+}
+
+/// Why rows can't be edited on connection `id`: "nfs-prod is read-only, so
+/// rows can’t be edited." `None` when the connection allows writes.
+pub(crate) fn read_only_reason(id: Uuid, cx: &App) -> Option<String> {
+    let profile = Connections::global(cx).read(cx).profile(id)?;
+    profile.read_only.then(|| format!("{} is read-only, so rows can’t be edited.", profile.display_name()))
 }

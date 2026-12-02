@@ -30,7 +30,7 @@ pub use autosave::{AutosaveEvent, Autosaver, SaveState, read_script, write_scrip
 pub use header::{ScriptHeader, parse_header, write_header};
 pub use settings::SaveNewMode;
 pub use view::{SCRIPTS_TREE_CONTEXT, ScriptsView, ScriptsViewEvent};
-pub use watch::{DiskChange, FileWatch, forget_contents, note_contents, watch};
+pub use watch::{DiskChange, FileWatch, forget_contents, move_contents, note_contents, watch};
 
 struct GlobalScripts(Entity<Scripts>);
 impl Global for GlobalScripts {}
@@ -56,8 +56,11 @@ pub enum ScriptsEvent {
     FoldersChanged(Option<Uuid>),
     /// Read the connection's folders from disk again.
     Refresh(Uuid),
-    /// Jnana wrote this file (autosave or a first save).
+    /// Jnana wrote this file (autosave, a first save or Save as).
     FileWritten(PathBuf),
+    /// Jnana renamed this script or folder (the Scripts view, or a script
+    /// tab's Rename or first save).
+    Renamed { from: PathBuf, to: PathBuf },
     /// The save-new mode changed.
     SaveNewModeChanged,
 }
@@ -269,11 +272,48 @@ impl Scripts {
 
 /// Tells the Scripts views that Jnana wrote `path`, so a new file shows up
 /// in its folder at once.
-pub(crate) fn note_written(path: &Path, cx: &mut App) {
+pub fn note_written(path: &Path, cx: &mut App) {
     if let Some(scripts) = Scripts::try_global(cx) {
         let path = path.to_path_buf();
         scripts.update(cx, |_, cx| cx.emit(ScriptsEvent::FileWritten(path)));
     }
+}
+
+/// Tells the Scripts views that Jnana renamed `from` to `to`, so the tree
+/// shows the new name at once and keeps it open and selected.
+pub fn note_renamed(from: &Path, to: &Path, cx: &mut App) {
+    if let Some(scripts) = Scripts::try_global(cx) {
+        let (from, to) = (from.to_path_buf(), to.to_path_buf());
+        scripts.update(cx, |_, cx| cx.emit(ScriptsEvent::Renamed { from, to }));
+    }
+}
+
+/// Renames the script at `from` to the name the user typed (`.sql` added
+/// when it has no extension), in the same folder, and returns its new path
+/// (`from` itself when the name did not change). `Err` is the message for
+/// the name dialog: an empty or path-like name, a name already taken, or the
+/// file system's refusal. A change of case alone is allowed.
+pub fn rename_script(from: &Path, typed: &str) -> Result<PathBuf, String> {
+    let name = paths::script_file_name(typed).ok_or_else(|| "Enter a name without slashes.".to_string())?;
+    rename_entry(from, &name)
+}
+
+/// Renames the file or folder at `from` to `name` in the same folder; see
+/// [`rename_script`].
+pub(crate) fn rename_entry(from: &Path, name: &str) -> Result<PathBuf, String> {
+    let to = from.parent().map(Path::to_path_buf).unwrap_or_default().join(name);
+    if to == from {
+        return Ok(to);
+    }
+    // A rename that only changes case is allowed on case-insensitive disks.
+    let case_only = from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase();
+    if to.exists() && !case_only {
+        return Err(format!("“{name}” already exists in this folder."));
+    }
+    std::fs::rename(from, &to).map_err(|e| format!("Couldn’t rename: {e}"))?;
+    // What Jnana knew of the file is now true of its new path.
+    move_contents(from, &to);
+    Ok(to)
 }
 
 /// Whether the script at `path` is a table tab's script, and for which table

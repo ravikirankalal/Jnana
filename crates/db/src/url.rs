@@ -3,16 +3,18 @@
 
 use anyhow::{Result, anyhow, bail};
 
-use super::{ConnectionProfile, Engine};
+use super::{ConnectionProfile, Engine, TlsMode};
 
 const SCHEMES_HINT: &str = "Use postgres://, mysql:// or oracle://";
 
 impl ConnectionProfile {
     /// Parses a connection URL; the scheme picks the engine.
     ///
-    /// - `postgres://` or `postgresql://`; `?sslmode=require|verify-ca|verify-full` turns on TLS.
-    /// - `mysql://` or `mariadb://`; `?ssl-mode=REQUIRED|VERIFY_CA|VERIFY_IDENTITY` or
-    ///   `?ssl=true` turns on TLS. The database may be empty.
+    /// - `postgres://` or `postgresql://`; `?sslmode=` sets the [`TlsMode`]
+    ///   (`disable`, `allow`/`prefer`, `require`, `verify-ca`, `verify-full`).
+    /// - `mysql://` or `mariadb://`; `?ssl-mode=` (`DISABLED`, `PREFERRED`,
+    ///   `REQUIRED`, `VERIFY_CA`, `VERIFY_IDENTITY`) or `?ssl=true|false` sets
+    ///   it. The database may be empty.
     /// - `oracle://user:pass@host:port/SERVICE`; `tcps://…` is Oracle over TLS.
     ///
     /// User, password and database are percent-decoded, IPv6 hosts go in
@@ -52,11 +54,11 @@ impl ConnectionProfile {
     /// The profile as a URL. With `include_password == false` the password is
     /// left out entirely (no placeholder).
     pub fn to_url(&self, include_password: bool) -> String {
-        let scheme = match (self.engine, self.tls) {
-            (Engine::Postgres, _) => "postgres",
-            (Engine::MySql, _) => "mysql",
-            (Engine::Oracle, false) => "oracle",
-            (Engine::Oracle, true) => "tcps",
+        let scheme = match self.engine {
+            Engine::Postgres => "postgres",
+            Engine::MySql => "mysql",
+            Engine::Oracle if self.tls_mode.requires_tls() => "tcps",
+            Engine::Oracle => "oracle",
         };
         let mut out = format!("{scheme}://");
         if !self.user.is_empty() || (include_password && !self.password.is_empty()) {
@@ -77,20 +79,29 @@ impl ConnectionProfile {
             out.push('/');
             out.push_str(&encode(&self.database));
         }
-        if self.tls {
-            match self.engine {
-                Engine::Postgres => out.push_str("?sslmode=require"),
-                Engine::MySql => out.push_str("?ssl-mode=REQUIRED"),
-                Engine::Oracle => {}
-            }
+        let mode = match (self.engine, self.tls_mode) {
+            (Engine::Oracle, _) | (_, TlsMode::Prefer) => None,
+            (Engine::Postgres, TlsMode::Off) => Some("?sslmode=disable"),
+            (Engine::Postgres, TlsMode::Require) => Some("?sslmode=require"),
+            (Engine::Postgres, TlsMode::VerifyCa) => Some("?sslmode=verify-ca"),
+            (Engine::Postgres, TlsMode::VerifyFull) => Some("?sslmode=verify-full"),
+            (Engine::MySql, TlsMode::Off) => Some("?ssl-mode=DISABLED"),
+            (Engine::MySql, TlsMode::Require) => Some("?ssl-mode=REQUIRED"),
+            (Engine::MySql, TlsMode::VerifyCa) => Some("?ssl-mode=VERIFY_CA"),
+            (Engine::MySql, TlsMode::VerifyFull) => Some("?ssl-mode=VERIFY_IDENTITY"),
+        };
+        if let Some(mode) = mode {
+            out.push_str(mode);
         }
         out
     }
 }
 
-fn parse(engine: Engine, rest: &str, scheme_tls: bool) -> Result<ConnectionProfile> {
+pub(crate) fn parse(engine: Engine, rest: &str, scheme_tls: bool) -> Result<ConnectionProfile> {
     let mut p = ConnectionProfile::new(engine);
-    p.tls = scheme_tls;
+    if scheme_tls {
+        p.tls_mode = TlsMode::Require;
+    }
     let (main, query) = match rest.split_once('?') {
         Some((m, q)) => (m, Some(q)),
         None => (rest, None),
@@ -155,25 +166,31 @@ fn parse(engine: Engine, rest: &str, scheme_tls: bool) -> Result<ConnectionProfi
         let value = decode(v, "parameter")?;
         match (engine, key.as_str()) {
             (Engine::Postgres, "sslmode") => {
-                p.tls = match value.to_ascii_lowercase().as_str() {
-                    "require" | "verify-ca" | "verify-full" => true,
-                    "disable" | "allow" | "prefer" => false,
+                p.tls_mode = match value.to_ascii_lowercase().as_str() {
+                    "disable" => TlsMode::Off,
+                    "allow" | "prefer" => TlsMode::Prefer,
+                    "require" => TlsMode::Require,
+                    "verify-ca" => TlsMode::VerifyCa,
+                    "verify-full" => TlsMode::VerifyFull,
                     other => bail!("Unknown sslmode “{other}”. Use disable, prefer, require, verify-ca or verify-full."),
                 }
             }
             (Engine::MySql, "ssl-mode" | "sslmode" | "ssl_mode") => {
-                p.tls = match value.to_ascii_uppercase().as_str() {
-                    "REQUIRED" | "VERIFY_CA" | "VERIFY_IDENTITY" => true,
-                    "DISABLED" | "PREFERRED" => false,
+                p.tls_mode = match value.to_ascii_uppercase().as_str() {
+                    "DISABLED" => TlsMode::Off,
+                    "PREFERRED" => TlsMode::Prefer,
+                    "REQUIRED" => TlsMode::Require,
+                    "VERIFY_CA" => TlsMode::VerifyCa,
+                    "VERIFY_IDENTITY" => TlsMode::VerifyFull,
                     other => bail!(
                         "Unknown ssl-mode “{other}”. Use DISABLED, PREFERRED, REQUIRED, VERIFY_CA or VERIFY_IDENTITY."
                     ),
                 }
             }
             (Engine::MySql, "ssl") => {
-                p.tls = match value.to_ascii_lowercase().as_str() {
-                    "true" | "1" | "yes" => true,
-                    "false" | "0" | "no" => false,
+                p.tls_mode = match value.to_ascii_lowercase().as_str() {
+                    "true" | "1" | "yes" => TlsMode::Require,
+                    "false" | "0" | "no" => TlsMode::Off,
                     other => bail!("Unknown ssl value “{other}”. Use true or false."),
                 }
             }
@@ -183,7 +200,7 @@ fn parse(engine: Engine, rest: &str, scheme_tls: bool) -> Result<ConnectionProfi
     Ok(p)
 }
 
-fn encode(s: &str) -> String {
+pub(crate) fn encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
@@ -195,7 +212,7 @@ fn encode(s: &str) -> String {
     out
 }
 
-fn decode(s: &str, what: &str) -> Result<String> {
+pub(crate) fn decode(s: &str, what: &str) -> Result<String> {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -227,8 +244,8 @@ mod tests {
         let url = p.to_url(true);
         let q = ConnectionProfile::from_url(&url).unwrap_or_else(|e| panic!("{url}: {e}"));
         assert_eq!(
-            (q.engine, &q.host, q.port, &q.database, &q.user, &q.password, q.tls),
-            (p.engine, &p.host, p.port, &p.database, &p.user, &p.password, p.tls),
+            (q.engine, &q.host, q.port, &q.database, &q.user, &q.password, q.tls_mode),
+            (p.engine, &p.host, p.port, &p.database, &p.user, &p.password, p.tls_mode),
             "{url}"
         );
     }
@@ -238,7 +255,7 @@ mod tests {
         let p = ConnectionProfile::from_url("postgresql://app:s%40cr%3At@db.example.com:6543/shop?sslmode=verify-full&application_name=x").unwrap();
         assert_eq!(p.engine, Engine::Postgres);
         assert_eq!((p.user.as_str(), p.password.as_str()), ("app", "s@cr:t"));
-        assert_eq!((p.host.as_str(), p.port, p.database.as_str(), p.tls), ("db.example.com", 6543, "shop", true));
+        assert_eq!((p.host.as_str(), p.port, p.database.as_str(), p.tls_mode), ("db.example.com", 6543, "shop", TlsMode::VerifyFull));
         let d = ConnectionProfile::from_url("postgres://localhost").unwrap();
         assert_eq!((d.port, d.user.as_str(), d.database.as_str()), (5432, "postgres", "postgres"));
         roundtrip(&p);
@@ -247,9 +264,9 @@ mod tests {
     #[test]
     fn mysql() {
         let p = ConnectionProfile::from_url("mariadb://jnana:jnana@127.0.0.1/?ssl=true").unwrap();
-        assert_eq!((p.engine, p.port, p.database.as_str(), p.tls), (Engine::MySql, 3306, "", true));
+        assert_eq!((p.engine, p.port, p.database.as_str(), p.tls_mode), (Engine::MySql, 3306, "", TlsMode::Require));
         let q = ConnectionProfile::from_url("mysql://u@h:3307/shop?ssl-mode=VERIFY_IDENTITY").unwrap();
-        assert!(q.tls);
+        assert_eq!(q.tls_mode, TlsMode::VerifyFull);
         assert_eq!(q.password, "");
         roundtrip(&p);
         roundtrip(&q);
@@ -258,9 +275,9 @@ mod tests {
     #[test]
     fn oracle() {
         let p = ConnectionProfile::from_url("oracle://jnana:jnana@localhost:1521/FREEPDB1").unwrap();
-        assert_eq!((p.engine, p.database.as_str(), p.tls), (Engine::Oracle, "FREEPDB1", false));
+        assert_eq!((p.engine, p.database.as_str(), p.tls_mode), (Engine::Oracle, "FREEPDB1", TlsMode::Off));
         let t = ConnectionProfile::from_url("tcps://scott@db:2484/ORCL").unwrap();
-        assert!(t.tls);
+        assert_eq!(t.tls_mode, TlsMode::Require);
         assert_eq!(t.to_url(false), "tcps://scott@db:2484/ORCL");
         let ez = ConnectionProfile::from_url_for(Engine::Oracle, "dbhost:1522/SALES.example.com").unwrap();
         assert_eq!((ez.host.as_str(), ez.port, ez.database.as_str()), ("dbhost", 1522, "SALES.example.com"));

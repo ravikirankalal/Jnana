@@ -6,7 +6,9 @@
 //! behavior stays in the feature crates; this view only routes commands to
 //! them.
 
+mod connection;
 mod files;
+mod restore_ui;
 
 use gpui_kit::base::TestSupportExt as _;
 use std::cell::Cell;
@@ -32,7 +34,8 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px, rems,
 };
-use jnana_connections::{ConnStatus, Connections, ConnectionsEvent, StatusIndicator, open_connection_dialog};
+use jnana_connections::{ConnStatus, Connections, ConnectionsEvent};
+use jnana_ui::status::{ConnState, StatusMark};
 use jnana_db::fmt;
 use jnana_ui::actions::{
     CancelRun, CloseTab, CloseWindow, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput,
@@ -146,8 +149,9 @@ impl SaveStatus {
     }
 }
 
-/// Connection tabs never get wider than this; a short name keeps its own width.
-const CONN_TAB_MAX_REMS: f32 = 15.;
+/// Connection tabs never get wider than this (room for a name, its role and
+/// the Uncommitted pill); a short name keeps its own width.
+const CONN_TAB_MAX_REMS: f32 = 20.;
 /// Below this width per tab the strip scrolls and offers its overflow menu.
 const CONN_TAB_MIN_REMS: f32 = 8.;
 /// Title-bar width that is not for tabs: the macOS window buttons, the "+"
@@ -202,6 +206,30 @@ pub struct Workspace {
     cursor: (usize, usize),
     /// The connection tab last right-clicked, for its context menu.
     menu_target: Rc<Cell<Option<Uuid>>>,
+    /// Each connection's state and how long it has lasted, for the tabs,
+    /// the sidebar header and the status bar.
+    sessions: crate::session::SessionWatch,
+    /// The settings each open connection's session was opened with, to
+    /// notice an edit that needs a reconnect.
+    applied: HashMap<Uuid, String>,
+    /// Open connections edited since their session opened ("Reconnect to
+    /// apply"), and those whose notice bar was dismissed.
+    apply_pending: HashSet<Uuid>,
+    apply_dismissed: HashSet<Uuid>,
+    /// Connections restored at launch that have not been connected yet:
+    /// their tabs hold their runs.
+    held: HashSet<Uuid>,
+    /// The connections restored at launch, in tab order (the Restore card
+    /// lists them).
+    restored: Vec<Uuid>,
+    /// While restoring, nothing is written back.
+    restoring: bool,
+    /// The Restore card's "Connect nfs-prod" has the default focus.
+    restore_focus: FocusHandle,
+    restore_focus_first: Rc<Cell<bool>>,
+    /// The first-run start view (the connection dialog's), made on first use.
+    start_view: Option<gpui_kit::AnyView>,
+    _session_poll: gpui_kit::Task<()>,
     _subscriptions: Vec<Subscription>,
     query_subscriptions: HashMap<EntityId, Subscription>,
 }
@@ -262,7 +290,12 @@ impl Workspace {
                     ConnectionsEvent::ActiveChanged(Some(id)) if this.conns.active_id() != Some(*id) => {
                         this.open_connection(*id, window, cx);
                     }
+                    ConnectionsEvent::StatusChanged(_) | ConnectionsEvent::ActivityChanged => {
+                        let _ = this.refresh_sessions(cx);
+                        this.check_applied(cx);
+                    }
                     ConnectionsEvent::ProfilesChanged => {
+                        this.check_applied(cx);
                         let known: HashSet<Uuid> =
                             Connections::global(cx).read(cx).profiles().iter().map(|p| p.id).collect();
                         let removed = this.conns.retain(|id| known.contains(&id));
@@ -304,14 +337,77 @@ impl Workspace {
             rename_subscription: None,
             cursor: (1, 1),
             menu_target: Rc::default(),
+            sessions: Default::default(),
+            applied: HashMap::new(),
+            apply_pending: HashSet::new(),
+            apply_dismissed: HashSet::new(),
+            held: HashSet::new(),
+            restored: Vec::new(),
+            restoring: true,
+            restore_focus: cx.focus_handle(),
+            restore_focus_first: Rc::new(Cell::new(true)),
+            start_view: None,
+            _session_poll: cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                    if this.update(cx, |this, cx| this.poll_sessions(cx)).is_err() {
+                        break;
+                    }
+                }
+            }),
             _subscriptions: subscriptions,
             query_subscriptions: HashMap::new(),
         };
-        // The connection opened at startup (the first saved one) gets a tab.
-        if let Some(id) = Connections::global(cx).read(cx).active() {
-            this.open_connection(id, window, cx);
-        }
+        // What was open comes back, without connecting by itself.
+        this.restore_on_launch(window, cx);
+        this.restoring = false;
         this
+    }
+
+    /// Re-reads the state of every open connection (and the one in front).
+    fn refresh_sessions(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut ids = self.open_connections();
+        ids.extend(Connections::global(cx).read(cx).active());
+        let connections = Connections::global(cx);
+        let mut changed = false;
+        for id in ids {
+            changed |= self.sessions.refresh(id, connections.read(cx));
+            // Connected some other way (the sidebar, a run): its restored tabs run again.
+            if self.held.contains(&id) && self.connection_state(id, cx) == ConnState::Connected {
+                self.release_held(id, cx);
+            }
+        }
+        changed
+    }
+
+    /// Once a second: what the sessions did by themselves (a keep-alive ping
+    /// that found one lost, a reconnect, an auto-rollback) reaches the window.
+    fn poll_sessions(&mut self, cx: &mut Context<Self>) {
+        let changed = self.refresh_sessions(cx);
+        for id in self.open_connections() {
+            let Some(conn) = Connections::global(cx).read(cx).connection(id) else { continue };
+            let notices = conn.take_notices();
+            if notices.is_empty() {
+                continue;
+            }
+            // The tab in front on that connection says it.
+            if let Some(tab) = self.conns.get(id).and_then(|t| t.front_query().cloned()) {
+                tab.update(cx, |tab, cx| {
+                    for notice in &notices {
+                        tab.apply_session_notice(notice, cx);
+                    }
+                });
+            }
+        }
+        if changed {
+            self.check_applied(cx);
+            cx.notify();
+        }
+    }
+
+    /// The connection's state now, as every surface shows it.
+    pub fn connection_state(&self, id: Uuid, cx: &App) -> ConnState {
+        crate::session::state_of(Connections::global(cx).read(cx), id)
     }
 
     fn active_tab(&self) -> Option<&Entity<QueryTab>> {
@@ -381,14 +477,19 @@ impl Workspace {
         if self.conns.open(id) {
             self.add_query_tab(id, String::new(), false, window, cx);
         }
+        // Brought forward by the user: it connects, restored tabs included.
+        self.release_held(id, cx);
         Connections::global(cx).update(cx, |c, cx| c.set_active(id, cx));
         self.focus_front(window, cx);
+        self.persist_session(cx);
         cx.notify();
     }
 
     fn select_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if self.conns.activate(id) {
+            self.release_held(id, cx);
             Connections::global(cx).update(cx, |c, cx| c.set_active(id, cx));
+            self.persist_session(cx);
             self.sync_open_tables(cx);
             self.focus_front(window, cx);
             cx.notify();
@@ -401,11 +502,17 @@ impl Workspace {
         let Some(tab) = self.conns.get(id) else { return };
         let running: Vec<SharedString> =
             tab.queries.iter().filter(|q| q.read(cx).is_running()).map(|q| q.read(cx).title()).collect();
+        // A transaction open: Commit, Roll back or Cancel first.
+        if connection::has_open_transaction(id, cx) {
+            let this = cx.entity().downgrade();
+            jnana_query::txn::guard(id, jnana_query::txn::GuardReason::CloseConnection, window, cx, move |window, cx| {
+                _ = this.update(cx, |this, cx| this.close_connection(id, window, cx));
+            });
+            return;
+        }
         let connections = Connections::global(cx).read(cx);
-        let in_transaction =
-            !connections.is_lost(id) && connections.connection(id).is_some_and(|c| c.in_transaction());
         let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
-        let Some(description) = close_warning(&running, in_transaction) else {
+        let Some(description) = close_warning(&running, false) else {
             self.close_connection(id, window, cx);
             return;
         };
@@ -432,8 +539,15 @@ impl Workspace {
     fn close_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.conns.close(id) else { return };
         self.drop_queries(&tab.queries);
+        self.held.remove(&id);
+        self.applied.remove(&id);
+        self.apply_pending.remove(&id);
+        self.sessions.forget(id);
+        jnana_query::txn::Transactions::ensure(cx).update(cx, |t, cx| t.forget(id, cx));
         Connections::global(cx).update(cx, |c, cx| c.disconnect(id, cx));
+        self.restored.retain(|r| *r != id);
         self.sync_active(window, cx);
+        self.persist_session(cx);
         cx.notify();
     }
 
@@ -621,6 +735,11 @@ impl Workspace {
             if matches!(event, QueryTabEvent::FileChanged | QueryTabEvent::SaveStateChanged) {
                 this.sync_scripts(cx);
             }
+            // A first save, Save as or a rename: the next launch reopens the
+            // file under its new name, even after a crash.
+            if matches!(event, QueryTabEvent::FileChanged) {
+                this.persist_session(cx);
+            }
             if matches!(event, QueryTabEvent::TitleChanged) {
                 this.sync_open_tables(cx);
                 // A first save names the tab after its new file.
@@ -638,6 +757,7 @@ impl Workspace {
             cx.notify();
         });
         self.query_subscriptions.insert(tab.entity_id(), subscription);
+        self.persist_session(cx);
         self.sync_open_tables(cx);
         self.focus_front(window, cx);
         cx.notify();
@@ -665,6 +785,7 @@ impl Workspace {
     fn close_query_tab(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(removed) = self.conns.remove_query(tab) {
             self.drop_queries(&[removed]);
+            self.persist_session(cx);
             self.sync_open_tables(cx);
             self.focus_front(window, cx);
             cx.notify();
@@ -724,7 +845,7 @@ impl Workspace {
                     self.request_close_connection(id, window, cx);
                 }
             }
-            ShellCommand::NewConnection => open_connection_dialog(None, window, cx),
+            ShellCommand::NewConnection => crate::dialogs::new_connection(window, cx),
             ShellCommand::Preferences => crate::preferences::open_preferences(window, cx),
             ShellCommand::ToggleSidebar => self.set_sidebar_visible(!self.show_sidebar, cx),
             ShellCommand::ShowDatabaseView => self.show_sidebar_view(SidebarView::Database, cx),
@@ -857,9 +978,15 @@ impl Workspace {
         self.conns.tabs().iter().flat_map(|t| t.queries.iter()).find(|q| q.entity_id() == id).cloned()
     }
 
-    /// Asks for the query tab's new name (F2). An empty name goes back to the
-    /// title its SQL gives it.
+    /// Asks for the query tab's new name (F2). A script is named after its
+    /// file, so its file is renamed (the Scripts tree follows); a table tab
+    /// or a tab without a file gets the name as its title, and an empty name
+    /// goes back to the title its SQL gives it.
     pub fn rename_tab(&mut self, tab: Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        if scripts::tab_file(&tab, cx).is_some() && !tab.read(cx).is_table_tab() {
+            self.ask_script_name(tab, files::ScriptName::Rename, window, cx);
+            return;
+        }
         let current = tab.read(cx).title();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(current.clone()));
         input.update(cx, |input, cx| input.select_all(window, cx));
@@ -1067,34 +1194,39 @@ impl Workspace {
             id: Uuid,
             name: SharedString,
             environment: Option<jnana_db::Environment>,
-            status: ConnStatus,
-            lost: bool,
+            state: ConnState,
+            uncommitted: bool,
+            note: Option<SharedString>,
             tip: SharedString,
         }
+        let transactions = jnana_query::txn::Transactions::try_global(cx);
         let infos: Vec<TabInfo> = self
             .conns
             .tabs()
             .iter()
             .filter_map(|t| {
                 let profile = connections.profile(t.id)?;
-                let status = connections.status(t.id);
-                let lost = connections.is_lost(t.id) && status != ConnStatus::Connecting;
-                let state = state_label(&status, lost);
-                // The tooltip says everything the tab abbreviates.
+                let state = crate::session::state_of(connections, t.id);
+                // The tooltip says everything the tab abbreviates, its state last.
                 let mut tip = format!("{}\n{} · {}", profile.display_name(), profile.engine.label(), profile.target());
                 if let Some(env) = profile.environment {
                     tip.push_str(&format!("\n{}", env.label()));
                 }
-                tip.push_str(&format!("\n{}", capitalize(state)));
-                if let ConnStatus::Failed(error) = &status {
-                    tip.push_str(&format!(": {}", first_line(error)));
-                }
+                let production = profile.environment == Some(jnana_db::Environment::Production);
+                let words = if production && state == ConnState::Idle {
+                    "Production. Not connected; click to connect".to_string()
+                } else {
+                    state.tooltip(crate::session::latency_of(connections, t.id))
+                };
+                tip.push_str(&format!("\n{words}"));
+                let uncommitted = transactions.as_ref().is_some_and(|tx| tx.read(cx).pending(t.id).is_some());
                 Some(TabInfo {
                     id: t.id,
                     name: profile.display_name().into(),
                     environment: profile.environment,
-                    status,
-                    lost,
+                    state,
+                    uncommitted,
+                    note: self.apply_pending.contains(&t.id).then(|| "Reconnect to apply".into()),
                     tip: tip.into(),
                 })
             })
@@ -1122,7 +1254,7 @@ impl Workspace {
                 // a ring when closed, a spinner while connecting, the error
                 // mark when it failed or the server dropped it. A tab that is
                 // down offers Reconnect right on the tab.
-                let down = info.lost || matches!(info.status, ConnStatus::Idle | ConnStatus::Failed(_));
+                let down = info.state.is_down();
                 let marked = info.environment.filter(|e| e.is_marked());
                 let group: SharedString = format!("connection-tab-{id}").into();
                 Tab::new()
@@ -1137,10 +1269,24 @@ impl Workspace {
                         };
                         tab.child(div().ml_1p5().text_xs().text_color(color).child(env.label()))
                     })
+                    // "Reconnect to apply" after the open connection was edited.
+                    .when_some(info.note.clone(), |tab, note| {
+                        tab.child(div().ml_1p5().text_xs().text_color(theme.muted_foreground).child(note))
+                    })
+                    // A transaction waits for Commit or Roll back.
+                    .when(info.uncommitted, |tab| tab.child(uncommitted_pill(id, cx)))
                     .when(unseen.contains(&id), |tab| tab.child(new_results_dot(ElementId::Name(format!("unseen-{id}").into()), &theme)))
                     // Drawn into the label's leading padding, so the mark sits
                     // close to the name it belongs to.
-                    .prefix(div().pl_2().mr(rems(-0.375)).child(StatusIndicator::new(info.status.clone()).lost(info.lost)))
+                    .prefix(
+                        div()
+                            .id(ElementId::Name(format!("connection-state-{id}").into()))
+                            .test_support()
+                            .aria_label(SharedString::from(info.state.words()))
+                            .pl_2()
+                            .mr(rems(-0.375))
+                            .child(StatusMark::new(info.state.clone())),
+                    )
                     .suffix(
                         h_flex()
                             .items_center()
@@ -1152,9 +1298,9 @@ impl Workspace {
                                         .icon(AppIcon::Reconnect)
                                         .accessibility_label(format!("Reconnect {}", info.name))
                                         .tooltip("Reconnect")
-                                        .on_click(move |_, _, cx| {
-                                            Connections::global(cx).update(cx, |c, cx| c.reconnect(id, cx));
-                                        }),
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.request_reconnect(id, window, cx)
+                                        })),
                                 )
                             })
                             .child(tab_close(
@@ -1484,6 +1630,8 @@ impl Workspace {
         let connections = Connections::global(cx).read(cx);
         let profile = connections.profile(id)?;
         let connected = connections.connection(id).is_some();
+        let read_only: Option<SharedString> =
+            profile.read_only.then(|| format!("{} is read-only: statements that write are refused.", profile.display_name()).into());
         let current = connections.current_schema(id);
         let choices = schema_choices(connections, id, current.as_ref());
         let mut parts: Vec<SharedString> = vec![profile.display_name().into()];
@@ -1600,16 +1748,24 @@ impl Workspace {
                 .border_b_1()
                 .border_color(theme.border)
                 .child(path)
+                // A quiet word for a read-only connection, the reason on hover.
+                .children(read_only.map(|reason| {
+                    div()
+                        .id("path-read-only")
+                        .test_support()
+                        .aria_label("Read-only")
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("Read-only")
+                        .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
+                }))
                 .child(tools)
                 .into_any_element(),
         )
     }
 
     fn render_documents(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let has_profiles = !Connections::global(cx).read(cx).profiles().is_empty();
-        if !has_profiles {
-            return self.render_first_run(cx).into_any_element();
-        }
         let body: AnyElement = match (self.conns.active(), self.active_tab()) {
             (None, _) => self.render_no_connection(cx),
             (Some(_), Some(tab)) => div().size_full().child(tab.clone()).into_any_element(),
@@ -1640,11 +1796,15 @@ impl Workspace {
         let inspector_width = layout.inspector_width().unwrap_or(rems(21.25).to_pixels(rem));
         let inspector_min = rems(17.5).to_pixels(rem);
         let inspector_max = rems(37.5).to_pixels(rem);
+        let restore_card = self.render_restore_card(window, cx);
         let main = v_flex()
+            .relative()
             .size_full()
             .min_w_0()
             .children(self.render_location(cx))
-            .child(div().flex_1().min_h_0().child(body));
+            .children(self.render_apply_notice(cx))
+            .child(div().flex_1().min_h_0().child(body))
+            .children(restore_card);
         v_flex()
             .size_full()
             .min_w_0()
@@ -1682,17 +1842,17 @@ impl Workspace {
     /// each with its state, environment and engine, then New connection….
     fn render_no_connection(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let saved: Vec<(Uuid, String, jnana_db::Engine, Option<jnana_db::Environment>, ConnStatus, bool)> = {
+        let saved: Vec<(Uuid, String, jnana_db::Engine, Option<jnana_db::Environment>, ConnState)> = {
             let connections = Connections::global(cx).read(cx);
             connections
                 .profiles()
                 .iter()
-                .map(|p| (p.id, p.display_name(), p.engine, p.environment, connections.status(p.id), connections.is_lost(p.id)))
+                .map(|p| (p.id, p.display_name(), p.engine, p.environment, crate::session::state_of(connections, p.id)))
                 .collect()
         };
         let rows: Vec<AnyElement> = saved
             .into_iter()
-            .map(|(id, name, engine, environment, status, lost)| {
+            .map(|(id, name, engine, environment, state)| {
                 let environment = environment.filter(|e| e.is_marked());
                 let env_color = match environment {
                     Some(jnana_db::Environment::Production) => theme.danger,
@@ -1704,7 +1864,7 @@ impl Workspace {
                     .h(rems(2.125))
                     .justify_start()
                     .accessibility_label(format!("Open {name}"))
-                    .child(div().flex_none().w(rems(1.25)).child(StatusIndicator::new(status).lost(lost)))
+                    .child(div().flex_none().w(rems(1.25)).child(StatusMark::new(state)))
                     .child(div().flex_1().min_w_0().truncate().text_left().child(name))
                     .child(
                         div()
@@ -1765,34 +1925,10 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// First run: the task is writing SQL, so the only call to action is a connection.
-    fn render_first_run(&self, cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_4()
-            // The one place the mark appears: the app introducing itself.
-            .child(Icon::new(AppIcon::Brand).size_8().text_color(cx.theme().primary))
-            .child(
-                v_flex()
-                    .items_center()
-                    .gap_1()
-                    .child(div().text_lg().font_weight(gpui_kit::FontWeight::SEMIBOLD).child("Connect to a database"))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("PostgreSQL, MySQL and Oracle. Jnana talks to the server directly."),
-                    ),
-            )
-            .child(
-                Button::new("first-connection")
-                    .primary()
-                    .label("Add connection…")
-                    .on_click(self.listener_for(ShellCommand::NewConnection, cx)),
-            )
-        .into_any_element()
+    /// First run: the connection dialog's start view fills the window.
+    fn render_first_run(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let view = crate::dialogs::start_view(&mut self.start_view, window, cx);
+        div().size_full().children(view).into_any_element()
     }
 
     /// The view rail at the window's left edge: Database and Scripts.
@@ -1843,6 +1979,13 @@ impl Workspace {
         let name: Option<SharedString> = connection
             .and_then(|id| Connections::global(cx).read(cx).profile(id).map(|p| p.display_name().into()));
         let refreshing = self.explorer.read(cx).is_refreshing(cx);
+        let state = connection.map(|id| self.connection_state(id, cx));
+        let note = state.as_ref().and_then(|s| s.note().map(|n| (n, s.text_color(cx))));
+        let down = state.as_ref().is_some_and(|s| s.is_down());
+        let fix = match &state {
+            Some(ConnState::Failed(error)) => Some(crate::dialogs::fix_section(error)),
+            _ => None,
+        };
         let header = h_flex()
             .id("sidebar-header")
             .flex_none()
@@ -1868,9 +2011,40 @@ impl Workspace {
                             .font_weight(gpui_kit::FontWeight::MEDIUM)
                             .child("Database"),
                     )
-                    .children(name.map(|n| div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(n))),
+                    .children(name.map(|n| div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(n)))
+                    // The session's state in words, as on the tab and in the status bar.
+                    .children(note.map(|(note, color)| {
+                        div()
+                            .id("sidebar-connection-state")
+                            .test_support()
+                            .aria_label(note)
+                            .flex_none()
+                            .text_xs()
+                            .text_color(color)
+                            .child(note)
+                    })),
             )
-            .when(connection.is_some(), |this| {
+            // A connect that failed: open the dialog where it is fixed.
+            .when_some(connection.zip(fix), |this, (id, section)| {
+                this.child(
+                    Button::new("sidebar-edit-connection")
+                        .ghost()
+                        .xsmall()
+                        .label(section.command_label())
+                        .on_click(move |_, window, cx| crate::dialogs::edit_connection(id, section, window, cx)),
+                )
+            })
+            .when_some(connection.filter(|_| down), |this, id| {
+                this.child(
+                    Button::new("sidebar-reconnect")
+                        .ghost()
+                        .xsmall()
+                        .label("Reconnect")
+                        .text_color(theme.primary)
+                        .on_click(cx.listener(move |this, _, window, cx| this.request_reconnect(id, window, cx))),
+                )
+            })
+            .when(connection.is_some() && !down, |this| {
                 if refreshing {
                     // A primary arc that spins in the button's place, as drawn.
                     this.child(
@@ -1954,11 +2128,33 @@ impl Workspace {
         let mut bar = StatusBar::new();
         // 11px meta text, as in the mockup's status bar.
         let segment = |text: SharedString| div().px_2().text_xs().child(text);
+        let now = std::time::Instant::now();
+        // The state's mark and words lead the bar, as on the tab and in the sidebar.
+        let state_segment = |id: Uuid, state: ConnState, text: Option<String>, cx: &App| {
+            let color = state.text_color(cx);
+            let tip: SharedString =
+                state.tooltip(crate::session::latency_of(connections, id)).into();
+            h_flex()
+                .id("status-connection-state")
+                .test_support()
+                .aria_label(SharedString::from(text.clone().unwrap_or_else(|| state.words().to_string())))
+                .px_2()
+                .gap_1p5()
+                .text_xs()
+                .text_color(color)
+                .child(StatusMark::new(state))
+                .children(text)
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        };
         match connections.active().map(|id| (id, connections.connection(id), connections.status(id))) {
             Some((id, Some(conn), _)) => {
                 // The live session, so a reconnect shows its new pid at once.
                 let info = &conn.server_info();
-                let lost = connections.is_lost(id);
+                let state = crate::session::state_of(connections, id);
+                let lost = state == ConnState::Lost;
+                let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
+                let words = (state != ConnState::Connected).then(|| state.status_text(&name, self.sessions.since(id, now)));
+                bar = bar.left(state_segment(id, state, words, cx));
                 let full_version: SharedString = info.version.clone().into();
                 bar = bar
                     .left(
@@ -1979,15 +2175,7 @@ impl Workspace {
                     .left(segment(info.current_user.clone().into()).text_color(muted))
                     .left(segment(session_label(conn.engine(), &info.session_id)).text_color(muted));
                 bar = if lost {
-                    bar.left(
-                        h_flex()
-                            .px_2()
-                            .gap_1()
-                            .text_xs()
-                            .text_color(cx.theme().danger)
-                            .child(Icon::new(AppIcon::Error).xsmall())
-                            .child("Connection lost: reconnect from the sidebar or the connection tab’s menu"),
-                    )
+                    bar
                 } else if conn.in_transaction() {
                     bar.left(
                         h_flex()
@@ -2002,27 +2190,11 @@ impl Workspace {
                     bar.left(segment("Auto-commit".into()).text_color(muted))
                 };
             }
-            Some((id, None, status)) => {
+            Some((id, None, _)) => {
                 let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
-                let text: SharedString = match status {
-                    ConnStatus::Connecting => format!("Connecting to {name}…").into(),
-                    ConnStatus::Failed(ref e) => format!("Couldn’t connect to {name}: {}", first_line(&e)).into(),
-                    _ => format!("{name} is not connected").into(),
-                };
-                let failed = matches!(status, ConnStatus::Failed(_));
-                bar = if failed {
-                    bar.left(
-                        h_flex()
-                            .px_2()
-                            .gap_1()
-                            .text_xs()
-                            .text_color(cx.theme().danger)
-                            .child(Icon::new(AppIcon::Error).xsmall())
-                            .child(text),
-                    )
-                } else {
-                    bar.left(segment(text))
-                };
+                let state = crate::session::state_of(connections, id);
+                let text = state.status_text(&name, self.sessions.since(id, now));
+                bar = bar.left(state_segment(id, state, Some(text), cx));
             }
             None => bar = bar.left(segment("No connection".into()).text_color(muted)),
         }
@@ -2052,21 +2224,39 @@ impl Workspace {
     }
 }
 
-fn capitalize(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
+/// The Uncommitted pill on a connection tab: warning text on its tint.
+fn uncommitted_pill(id: Uuid, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    div()
+        .id(ElementId::Name(format!("uncommitted-{id}").into()))
+        .test_support()
+        .aria_label("Uncommitted")
+        .ml_1p5()
+        .flex_none()
+        .flex()
+        .items_center()
+        // 16px tall, 4px corners, as drawn.
+        .h(rems(1.0667))
+        .px_1p5()
+        .rounded(rems(0.2667))
+        .text_xs()
+        .font_weight(gpui_kit::FontWeight::MEDIUM)
+        .text_color(theme.warning)
+        .bg(jnana_ui::tokens::warning_tint(cx))
+        .child("Uncommitted")
+        .tooltip(|window, cx| {
+            Tooltip::new("A transaction in this connection is waiting for Commit or Roll back").build(window, cx)
+        })
 }
 
-/// A connection's state as words ("connection lost", "failed", …).
-fn state_label(status: &ConnStatus, lost: bool) -> &'static str {
-    match status {
-        _ if lost => "connection lost",
-        ConnStatus::Idle => "disconnected",
-        _ => status.label(),
-    }
+/// What a profile connects with: everything but its name, role and colour,
+/// so editing those does not ask for a reconnect.
+fn connection_settings(profile: &jnana_db::ConnectionProfile) -> String {
+    let mut p = profile.clone();
+    p.name.clear();
+    p.environment = None;
+    p.color = None;
+    format!("{p:?}")
 }
 
 /// The width each connection tab may take, and whether the strip overflows:
@@ -2127,8 +2317,8 @@ fn connection_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, cx: &App)
     for profile in connections.profiles().iter().filter(|p| !open.contains(&p.id)) {
         let id = profile.id;
         // Not open yet, so a closed session needs no word here.
-        let status = connections.status(id);
-        let state = if status == ConnStatus::Idle { "" } else { state_label(&status, connections.is_lost(id)) };
+        let state = crate::session::state_of(connections, id);
+        let state = if state == ConnState::Idle { "" } else { state.words() };
         // Name the role of production and staging before the tab is even open.
         let mut label = format!("{} — {}", profile.display_name(), profile.engine.label());
         if let Some(env) = profile.environment.filter(|e| e.is_marked()) {
@@ -2149,7 +2339,7 @@ fn connection_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, cx: &App)
     menu.item(
         PopupMenuItem::new("New connection…")
             .action(Box::new(NewConnection))
-            .on_click(|_, window, cx| open_connection_dialog(None, window, cx)),
+            .on_click(|_, window, cx| crate::dialogs::new_connection(window, cx)),
     )
 }
 
@@ -2162,17 +2352,25 @@ fn connection_tab_menu(menu: PopupMenu, id: Option<Uuid>, workspace: &WeakEntity
     let can_reconnect = status != ConnStatus::Connecting;
     let can_disconnect = status == ConnStatus::Connected;
     let ws = workspace.clone();
+    let reconnect_ws = workspace.clone();
     menu.when(can_reconnect, |menu| {
-        menu.item(PopupMenuItem::new("Reconnect").on_click(move |_, _, cx| {
-            Connections::global(cx).update(cx, |c, cx| c.reconnect(id, cx));
+        menu.item(PopupMenuItem::new("Reconnect").on_click(move |_, window, cx| {
+            _ = reconnect_ws.update(cx, |ws, cx| ws.request_reconnect(id, window, cx));
         }))
     })
     .when(can_disconnect, |menu| {
-        menu.item(PopupMenuItem::new("Disconnect").on_click(move |_, _, cx| {
-            Connections::global(cx).update(cx, |c, cx| c.disconnect(id, cx));
+        let ws = workspace.clone();
+        menu.item(PopupMenuItem::new("Disconnect").on_click(move |_, window, cx| {
+            _ = ws.update(cx, |ws, cx| ws.request_disconnect(id, window, cx));
         }))
     })
-    .item(PopupMenuItem::new("Edit connection…").on_click(move |_, window, cx| open_connection_dialog(Some(id), window, cx)))
+    .separator()
+    .item(PopupMenuItem::new("Edit connection…").on_click(move |_, window, cx| {
+        crate::dialogs::edit_connection(id, crate::dialogs::EditSection::Connection, window, cx)
+    }))
+    .item(PopupMenuItem::new("Duplicate connection…").on_click(move |_, window, cx| {
+        crate::dialogs::duplicate_connection(id, window, cx)
+    }))
     .separator()
     .item(PopupMenuItem::new("Close connection").on_click(move |_, window, cx| {
         _ = ws.update(cx, |ws, cx| ws.request_close_connection(id, window, cx));
@@ -2365,10 +2563,6 @@ fn short_version(version: &str) -> String {
     head.trim().to_string()
 }
 
-fn first_line(s: &str) -> String {
-    s.lines().next().unwrap_or_default().to_string()
-}
-
 impl Focusable for Workspace {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -2392,6 +2586,39 @@ impl Render for Workspace {
         let sidebar_min = rems(12.5).to_pixels(rem);
         let sidebar_max = rems(26.25).to_pixels(rem);
 
+        // First run: no saved connections. The start screen is the window:
+        // the title bar with Preferences, and the start view.
+        if Connections::global(cx).read(cx).profiles().is_empty() {
+            let start = self.render_first_run(window, cx);
+            return v_flex()
+                .id("workspace")
+                .key_context("Workspace")
+                .track_focus(&self.focus_handle)
+                .size_full()
+                .bg(theme.background)
+                .text_color(theme.foreground)
+                .on_action(cx.listener(|this, _: &NewConnection, window, cx| {
+                    this.run_command(ShellCommand::NewConnection, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &OpenPreferences, window, cx| {
+                    this.run_command(ShellCommand::Preferences, window, cx)
+                }))
+                .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
+                .child(
+                    TitleBar::new().child(
+                        h_flex().flex_1().h_full().justify_end().pr_2().child(
+                            Button::new("first-run-preferences")
+                                .ghost()
+                                .small()
+                                .icon(AppIcon::Preferences)
+                                .accessibility_label("Preferences")
+                                .tooltip_with_action("Preferences…", &OpenPreferences, None)
+                                .on_click(self.listener_for(ShellCommand::Preferences, cx)),
+                        ),
+                    ),
+                )
+                .child(div().id("first-run").test_support().flex_1().min_h_0().child(start));
+        }
         let title_bar = self.render_title_bar(window, cx);
         let front_is_production = self.conns.active_id().is_some_and(|id| {
             Connections::global(cx).read(cx).profile(id).and_then(|p| p.environment)

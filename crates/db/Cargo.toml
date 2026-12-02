@@ -12,7 +12,7 @@ sqlx.workspace = true
 # error used to drop the connection) and for error-message parsing on 20c+
 # servers. Changes are marked "jnana patch"; see vendor/oracle-rs/JNANA-PATCHES.md.
 oracle-rs = { path = "vendor/oracle-rs" }
-tokio.workspace = true
+tokio = { workspace = true, features = ["net", "io-util"] }
 anyhow.workspace = true
 serde.workspace = true
 chrono = { workspace = true, features = ["serde"] }
@@ -22,6 +22,15 @@ parking_lot.workspace = true
 serde_json.workspace = true
 dirs.workspace = true
 log.workspace = true
+# TLS probe and certificate preview: the same rustls / tokio-rustls / roots the
+# drivers already use (ring provider), so nothing new is compiled.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
+tokio-rustls = "0.26"
+webpki-roots = "0.26"
+rustls-pemfile = "2"
+ring = "0.17"
+# SSH tunnels: pure Rust, ring crypto (no aws-lc build), RSA keys supported.
+russh = { version = "=0.65.1", default-features = false, features = ["ring", "rsa"] }
 
 # OS keychain for connection passwords. Platform stores are opt-in features in
 # keyring 3 (without them it silently uses an in-memory mock), so enable the
@@ -35,3 +44,8 @@ keyring = { version = "3.6.3", features = ["windows-native"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 keyring = { version = "3.6.3", features = ["async-secret-service", "async-io", "crypto-rust"] }
+
+[dev-dependencies]
+# The in-process SSH server of the tunnel tests needs a host key; the same
+# rand russh already builds.
+rand = { version = "0.10", features = ["thread_rng"] }

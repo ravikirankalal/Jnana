@@ -65,6 +65,12 @@ pub struct Connections {
     /// Each session's current schema as last announced, so a change found
     /// after a statement is announced once (`SessionSchemaChanged`).
     session_schemas: HashMap<Uuid, Option<String>>,
+    /// Connections made active without connecting ("Save without
+    /// connecting"): the next `set_active` leaves them idle.
+    hold: std::collections::HashSet<Uuid>,
+    /// Schemas to switch to once the connection opens (the dialog's
+    /// "Choose a database" step).
+    pending_schema: HashMap<Uuid, SharedString>,
 }
 
 struct GlobalConnections(Entity<Connections>);
@@ -72,11 +78,9 @@ impl Global for GlobalConnections {}
 
 impl EventEmitter<ConnectionsEvent> for Connections {}
 
-/// Loads saved profiles and installs the global. With `JNANA_DEV_CONNECT` set to a
-/// URL such as `postgres://user:pass@host:5432/db`, also opens that connection
-/// (not saved) so a development build reaches a live session at once.
-pub fn init(cx: &mut App) {
-    let store = Store::open_default().ok();
+/// Creates the global [`Connections`] with `store` (none: nothing is read or
+/// written). `restore` opens the first saved connection, as at launch.
+pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Entity<Connections> {
     let (profiles, store_error) = match store.as_ref().map(|s| s.load_profiles()) {
         Some(Ok(p)) => (p, None),
         Some(Err(e)) => (Vec::new(), Some(format!("Couldn’t read saved connections: {e:#}").into())),
@@ -96,15 +100,31 @@ pub fn init(cx: &mut App) {
         store_error,
         tasks: HashMap::new(),
         session_schemas: HashMap::new(),
+        hold: Default::default(),
+        pending_schema: HashMap::new(),
     });
     cx.set_global(GlobalConnections(entity.clone()));
     // Pick up where the user left off: open the first saved connection.
     entity.update(cx, |this, cx| {
-        if let Some(id) = this.active {
+        if let Some(id) = this.active.filter(|_| restore) {
             this.connect(id, cx);
         }
     });
 
+    entity
+}
+
+/// For headless tests: no store, no keychain, nothing restored or connected.
+#[cfg(test)]
+pub(crate) fn init_for_test(cx: &mut App) {
+    install(cx, None, false);
+}
+
+/// Loads saved profiles and installs the global. With `JNANA_DEV_CONNECT` set to a
+/// URL such as `postgres://user:pass@host:5432/db`, also opens that connection
+/// (not saved) so a development build reaches a live session at once.
+pub fn init(cx: &mut App) {
+    let entity = install(cx, Store::open_default().ok(), true);
     if let Ok(url) = std::env::var("JNANA_DEV_CONNECT")
         && let Some(profile) = parse_dev_url(&url)
     {
@@ -280,7 +300,7 @@ impl Connections {
         if self.profile(id).is_none() {
             return;
         }
-        if !matches!(self.sessions.get(&id), Some(Session::Connected(_) | Session::Connecting)) {
+        if !self.hold.remove(&id) && !matches!(self.sessions.get(&id), Some(Session::Connected(_) | Session::Connecting)) {
             self.connect(id, cx);
         }
         if self.active != Some(id) {
@@ -288,6 +308,63 @@ impl Connections {
             cx.emit(ConnectionsEvent::ActiveChanged(Some(id)));
         }
         cx.notify();
+    }
+
+    /// Makes `id` the active connection without connecting it: its tab opens
+    /// idle and connects when the user asks ("Save without connecting").
+    pub fn activate_idle(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if self.profile(id).is_none() {
+            return;
+        }
+        self.hold.insert(id);
+        if self.active != Some(id) {
+            self.active = Some(id);
+            cx.emit(ConnectionsEvent::ActiveChanged(Some(id)));
+        }
+        cx.notify();
+    }
+
+    /// Hosts used recently, most recent first, with the saved connections on
+    /// each (the Host field's suggestions).
+    pub fn recent_hosts(&self) -> Vec<jnana_db::RecentHost> {
+        let mut hosts: Vec<jnana_db::RecentHost> = self
+            .store
+            .as_ref()
+            .and_then(|s| s.load_recent_hosts().ok())
+            .map(|r| r.hosts().to_vec())
+            .unwrap_or_default();
+        // Saved connections whose host isn't listed yet come after.
+        for p in &self.profiles {
+            if p.host.is_empty() {
+                continue;
+            }
+            let host = if p.port == p.engine.default_port() { p.host.clone() } else { format!("{}:{}", p.host, p.port) };
+            match hosts.iter_mut().find(|h| h.host == host) {
+                Some(h) => {
+                    if !h.connections.contains(&p.display_name()) {
+                        h.connections.push(p.display_name());
+                    }
+                }
+                None => hosts.push(jnana_db::RecentHost { host, connections: vec![p.display_name()] }),
+            }
+        }
+        hosts
+    }
+
+    /// Records that `profile` was saved or connected, for [`Self::recent_hosts`].
+    pub fn note_recent_host(&self, profile: &ConnectionProfile) {
+        if let Some(store) = &self.store {
+            let _ = store.note_recent_host(profile);
+        }
+    }
+
+    /// Switches the session to `schema` as soon as `id` is connected (now, if it is).
+    pub fn switch_schema_when_connected(&mut self, id: Uuid, schema: SharedString, cx: &mut Context<Self>) {
+        if self.connection(id).is_some() {
+            self.set_current_schema(id, schema, cx);
+        } else {
+            self.pending_schema.insert(id, schema);
+        }
     }
 
     /// Leaves no connection active, as when the last connection tab closes.
@@ -352,8 +429,14 @@ impl Connections {
                     Ok(conn) => Session::Connected(conn),
                     Err(e) => Session::Failed(format!("{e:#}")),
                 };
+                let connected = matches!(status, Session::Connected(_));
                 this.sessions.insert(id, status);
                 this.tasks.remove(&id);
+                if let Some(schema) = this.pending_schema.remove(&id)
+                    && connected
+                {
+                    this.set_current_schema(id, schema, cx);
+                }
                 cx.emit(ConnectionsEvent::StatusChanged(id));
                 this.check_session_schemas(cx);
                 cx.emit(ConnectionsEvent::ActivityChanged);

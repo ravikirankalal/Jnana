@@ -132,6 +132,8 @@ pub struct Config {
     pub ncharset_id: u16,
     /// Statement cache size (0 = disabled)
     pub stmtcachesize: usize,
+    /// jnana patch: log on AS SYSDBA.
+    pub sysdba: bool,
 }
 
 impl Config {
@@ -156,6 +158,7 @@ impl Config {
             charset_id: charset::UTF8,
             ncharset_id: charset::UTF16,
             stmtcachesize: DEFAULT_STMTCACHESIZE,
+            sysdba: false,
         }
     }
 
@@ -180,6 +183,7 @@ impl Config {
             charset_id: charset::UTF8,
             ncharset_id: charset::UTF16,
             stmtcachesize: DEFAULT_STMTCACHESIZE,
+            sysdba: false,
         }
     }
 
@@ -315,6 +319,12 @@ impl Config {
         self
     }
 
+    /// jnana patch: log on AS SYSDBA (the administrator sign-in).
+    pub fn sysdba(mut self, on: bool) -> Self {
+        self.sysdba = on;
+        self
+    }
+
     /// Set statement cache size
     ///
     /// Set to 0 to disable statement caching.
@@ -384,6 +394,7 @@ impl Default for Config {
             charset_id: charset::UTF8,
             ncharset_id: charset::UTF16,
             stmtcachesize: DEFAULT_STMTCACHESIZE,
+            sysdba: false,
         }
     }
 }

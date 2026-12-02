@@ -1,0 +1,304 @@
+//! Headless UI tests of the connection dialog: the start choices, paste
+//! (in the field and anywhere), the engine step, Esc, Edit opening on a
+//! section with its Changes list, Duplicate, the Save step's guesses, and
+//! Unreachable with "Save without connecting". No test reaches a server.
+
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Bounds, Styled as _, ClipboardItem, Context, Entity, IntoElement, Render, TestAppContext, Window,
+    WindowBounds, WindowOptions, div, px, size,
+};
+use jnana_db::{ConnectionProfile, Engine, Environment, SshTunnel, TlsMode};
+
+use super::{Attempt, ConnectionDialog, Kind, Mode, Origin, Row, Section, Step, open_for_test};
+use crate::Connections;
+use crate::core_api::{ConnectError, ConnectErrorKind, Stage};
+
+struct Blank;
+
+impl Render for Blank {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full()
+    }
+}
+
+fn setup(cx: &mut TestAppContext) -> AnyWindowHandle {
+    static CONFIG: OnceLock<PathBuf> = OnceLock::new();
+    CONFIG.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("jnana-dialog-tests-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("create a temp folder");
+        // SAFETY: set once, before any App of this process reads them.
+        unsafe {
+            std::env::set_var("JNANA_CONFIG_DIR", &dir);
+            std::env::set_var("JNANA_NO_KEYCHAIN", "1");
+            std::env::set_var("TNS_ADMIN", &dir);
+        }
+        dir
+    });
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        jnana_ui::init(cx);
+        // No store and nothing restored: no test reaches a server or the disk.
+        crate::model::init_for_test(cx);
+        super::bind_keys(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (handle, _) = cx.update(|cx| {
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(Default::default(), size(px(1440.), px(900.))))),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, |_, cx| cx.new(|_| Blank)).expect("open the test window")
+    });
+    handle.into()
+}
+
+fn open(cx: &mut TestAppContext, mode: Mode) -> (AnyWindowHandle, Entity<ConnectionDialog>) {
+    let window = setup(cx);
+    let view = cx.update_window(window, |_, window, cx| open_for_test(mode, window, cx)).unwrap();
+    cx.run_until_parked();
+    (window, view)
+}
+
+fn act(cx: &mut TestAppContext, window: AnyWindowHandle, f: impl FnOnce(&mut Window, &mut gpui_kit::App)) {
+    cx.update_window(window, |_, window, cx| f(window, cx)).unwrap();
+    cx.run_until_parked();
+}
+
+fn look<R>(cx: &mut TestAppContext, window: AnyWindowHandle, f: impl FnOnce(&mut Window, &mut gpui_kit::App) -> R) -> R {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        f(window, cx)
+    })
+    .unwrap()
+}
+
+fn value(cx: &mut TestAppContext, view: &Entity<ConnectionDialog>, f: impl Fn(&ConnectionDialog) -> &Entity<gpui_kit::component::input::InputState>) -> String {
+    view.read_with(cx, |d, cx| f(d).read(cx).value().to_string())
+}
+
+fn saved(cx: &mut TestAppContext, name: &str) -> ConnectionProfile {
+    let mut p = ConnectionProfile::new(Engine::Postgres);
+    p.name = name.into();
+    p.host = "db.internal".into();
+    p.database = "shop".into();
+    p.user = "nfs_ops".into();
+    p.password = "secretpw".into();
+    p.tls_mode = TlsMode::VerifyFull;
+    p.ssh = Some(SshTunnel::new("bastion.nfs.internal", "deploy"));
+    let saved = p.clone();
+    cx.update(|cx| Connections::global(cx).update(cx, |c, cx| c.save_profile(saved, cx)));
+    p
+}
+
+#[gpui_kit::test]
+fn start_offers_paste_engines_find_and_manual(cx: &mut TestAppContext) {
+    let (window, view) = open(cx, Mode::New);
+    look(cx, window, |window, _| {
+        assert!(window.find("paste").focused() == Some(true), "the paste field has focus");
+        for id in ["engine-tile-PG", "engine-tile-MY", "engine-tile-OR", "find-local", "enter-manually", "cancel"] {
+            assert!(window.try_find(id).is_some(), "{id} is shown");
+        }
+        assert!(window.try_find("back").is_none(), "Start has no Back");
+    });
+    assert_eq!(view.read_with(cx, |d, _| d.step), Step::Start);
+}
+
+#[gpui_kit::test]
+fn an_engine_tile_opens_the_empty_form_with_host_focused(cx: &mut TestAppContext) {
+    let (window, view) = open(cx, Mode::New);
+    act(cx, window, |window, cx| window.click("engine-tile-PG", cx));
+    view.read_with(cx, |d, _| {
+        assert_eq!(d.step, Step::Form);
+        assert_eq!(d.origin, Origin::Manual);
+        assert_eq!(d.profile.engine, Engine::Postgres);
+    });
+    look(cx, window, |window, _| {
+        assert_eq!(window.find("host").focused(), Some(true));
+        assert!(window.try_find("connect").is_some() && window.try_find("test-only").is_some());
+        assert!(window.try_find("preview").is_some(), "the live connection string");
+    });
+    // Back returns to Start.
+    act(cx, window, |window, cx| window.click("back", cx));
+    assert_eq!(view.read_with(cx, |d, _| d.step), Step::Start);
+}
+
+#[gpui_kit::test]
+fn enter_details_manually_asks_for_the_engine_first(cx: &mut TestAppContext) {
+    let (window, view) = open(cx, Mode::New);
+    act(cx, window, |window, cx| window.click("enter-manually", cx));
+    assert_eq!(view.read_with(cx, |d, _| d.step), Step::Engine);
+    act(cx, window, |window, cx| window.click("engine-MY", cx));
+    view.read_with(cx, |d, _| {
+        assert_eq!(d.step, Step::Form);
+        assert_eq!(d.profile.engine, Engine::MySql);
+        assert_eq!(d.profile.tls_mode, TlsMode::Prefer);
+    });
+    act(cx, window, |window, cx| window.click("back", cx));
+    assert_eq!(view.read_with(cx, |d, _| d.step), Step::Engine, "Back from the form goes to the engine step");
+}
+
+#[gpui_kit::test]
+fn a_pasted_string_fills_the_form_and_leaves_the_password(cx: &mut TestAppContext) {
+    let (window, view) = open(cx, Mode::New);
+    act(cx, window, |window, cx| {
+        view.update(cx, |d, cx| d.paste_text("postgres://jnana@db.prod.internal:5432/shop?sslmode=require", window, cx))
+    });
+    view.read_with(cx, |d, _| {
+        assert_eq!(d.step, Step::Form);
+        assert_eq!(d.origin, Origin::Paste);
+        assert_eq!(d.profile.tls_mode, TlsMode::Require);
+        assert_eq!(d.port, Some(5432));
+    });
+    assert_eq!(value(cx, &view, |d| &d.inputs.host), "db.prod.internal");
+    assert_eq!(value(cx, &view, |d| &d.inputs.user), "jnana");
+    let preview = view.read_with(cx, |d, cx| super::logic::preview(&d.preview_profile(cx)));
+    assert_eq!(preview, "postgres://jnana@db.prod.internal:5432/shop?sslmode=require");
+    let summary = view.read_with(cx, |d, cx| super::logic::advanced_summary(&d.preview_profile(cx)));
+    assert_eq!(summary, "TLS required");
+    look(cx, window, |window, _| {
+        assert_eq!(window.find("password").focused(), Some(true), "only the password is left");
+        assert!(window.try_find("filled-note").is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn pasting_anywhere_in_the_empty_dialog_lands_in_the_form(cx: &mut TestAppContext) {
+    let (window, view) = open(cx, Mode::New);
+    act(cx, window, |window, cx| window.click("enter-manually", cx));
+    cx.write_to_clipboard(ClipboardItem::new_string("mysql -h 10.0.4.12 -P 3307 -u legacy crm".into()));
+    act(cx, window, |window, cx| window.press("secondary-v", cx));
+    view.read_with(cx, |d, _| {
+        assert_eq!(d.step, Step::Form);
+        assert_eq!(d.profile.engine, Engine::MySql);
+        assert_eq!(d.port, Some(3307));
+    });
+    assert_eq!(value(cx, &view, |d| &d.inputs.database), "crm");
+}
+
+#[gpui_kit::test]
+fn a_string_that_cant_be_read_says_why_and_stays_on_start(cx: &mut TestAppContext) {
+    let (window, view) = open(cx, Mode::New);
+    act(cx, window, |window, cx| view.update(cx, |d, cx| d.paste_text("hello there", window, cx)));
+    assert_eq!(view.read_with(cx, |d, _| d.step), Step::Start);
+}
+
+#[gpui_kit::test]
+fn escape_closes_the_dialog(cx: &mut TestAppContext) {
+    let (window, _) = open(cx, Mode::New);
+    assert!(look(cx, window, |window, cx| window.has_active_dialog(cx)));
+    act(cx, window, |window, cx| window.press("escape", cx));
+    assert!(!look(cx, window, |window, cx| window.has_active_dialog(cx)));
+}
+
+#[gpui_kit::test]
+fn edit_opens_on_the_ssh_section_and_lists_changes(cx: &mut TestAppContext) {
+    let window = setup(cx);
+    let profile = saved(cx, "nfs-prod");
+    let view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(profile.id, Some(Section::Ssh)), window, cx)).unwrap();
+    cx.run_until_parked();
+    view.read_with(cx, |d, _| {
+        assert!(matches!(d.kind, Kind::Edit { .. }));
+        assert!(d.advanced_open);
+        assert_eq!(d.open_section, Some(super::logic::SectionKey::Ssh));
+    });
+    look(cx, window, |window, _| {
+        assert_eq!(window.find("ssh-host").focused(), Some(true));
+        assert!(window.try_find("changes").is_none(), "nothing changed yet");
+        assert!(window.try_find("save").is_some() && window.try_find("more").is_some());
+    });
+    act(cx, window, |window, cx| {
+        let input = view.read(cx).inputs.ssh_host.clone();
+        input.update(cx, |s, cx| s.set_value("bastion-2.nfs.internal", window, cx));
+    });
+    let changes = view.read_with(cx, |d, cx| {
+        let Kind::Edit { original, .. } = &d.kind else { unreachable!() };
+        super::logic::changes(original, &d.preview_profile(cx))
+    });
+    assert_eq!(changes.len(), 1);
+    assert_eq!((changes[0].old.as_str(), changes[0].new.as_str()), ("bastion.nfs.internal", "bastion-2.nfs.internal"));
+    look(cx, window, |window, _| assert!(window.try_find("changes").is_some()));
+    // Save writes it.
+    act(cx, window, |window, cx| window.click("save", cx));
+    let host = cx.update(|cx| Connections::global(cx).read(cx).profile(profile.id).and_then(|p| p.ssh.clone()).map(|s| s.host));
+    assert_eq!(host.as_deref(), Some("bastion-2.nfs.internal"));
+}
+
+#[gpui_kit::test]
+fn duplicate_copies_everything_but_the_password(cx: &mut TestAppContext) {
+    let window = setup(cx);
+    let profile = saved(cx, "nfs-prod");
+    let view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Duplicate(profile.id), window, cx)).unwrap();
+    cx.run_until_parked();
+    view.read_with(cx, |d, _| {
+        assert!(matches!(d.kind, Kind::Duplicate { .. }));
+        assert_ne!(d.profile.id, profile.id);
+        assert_eq!(d.profile.tls_mode, TlsMode::VerifyFull);
+        assert!(d.ssh_on);
+    });
+    assert_eq!(value(cx, &view, |d| &d.inputs.name), "nfs-prod copy");
+    assert_eq!(value(cx, &view, |d| &d.inputs.password), "");
+    look(cx, window, |window, _| assert_eq!(window.find("host").focused(), Some(true)));
+}
+
+#[gpui_kit::test]
+fn save_guesses_production_and_confirms_commits(cx: &mut TestAppContext) {
+    let (window, view) = open(cx, Mode::New);
+    let mut p = ConnectionProfile::new(Engine::Postgres);
+    p.host = "db.prod.internal".into();
+    p.database = "shop".into();
+    act(cx, window, |_, cx| view.update(cx, |d, cx| d.enter_save(&p, cx)));
+    look(cx, window, |window, _| assert_eq!(window.find("save-name").focused(), Some(true)));
+    assert_eq!(value(cx, &view, |d| &d.inputs.save_name), "shop on db.prod.internal");
+    view.read_with(cx, |d, _| {
+        assert_eq!(d.step, Step::SaveAs);
+        assert_eq!(d.profile.environment, Some(Environment::Production));
+        assert!(d.profile.confirm_commits);
+    });
+    look(cx, window, |window, _| assert!(window.try_find("production-line").is_some()));
+}
+
+#[gpui_kit::test]
+fn unreachable_keeps_the_details_and_offers_save_without_connecting(cx: &mut TestAppContext) {
+    let (window, view) = open(cx, Mode::New);
+    act(cx, window, |window, cx| window.click("engine-tile-PG", cx));
+    act(cx, window, |window, cx| {
+        let host = view.read(cx).inputs.host.clone();
+        host.update(cx, |s, cx| s.set_value("db.prod.internal", window, cx));
+    });
+    let profile = view.read_with(cx, |d, cx| d.collect(cx).unwrap());
+    act(cx, window, |_, cx| {
+        view.update(cx, |d, cx| {
+            let rows = crate::core_api::stages(&profile).into_iter().map(|stage| Row { stage, state: None }).collect();
+            d.attempt = Attempt::Running { rows, test_only: false };
+            let error = ConnectError {
+                stage: Stage::Reach { host: "db.prod.internal".into(), port: 5432 },
+                kind: ConnectErrorKind::Unreachable,
+                title: "Can’t reach db.prod.internal:5432.".into(),
+                hint: "No answer within 5 s.".into(),
+                message: "timed out".into(),
+                fix: None,
+            };
+            d.finish_connect(profile.clone(), Err(error), std::time::Duration::from_secs(5), cx);
+        })
+    });
+    look(cx, window, |window, _| {
+        assert!(window.try_find("checklist").is_some());
+        assert!(window.try_find("error-Host").is_some(), "the error sits under Host");
+        assert!(window.try_find("save-without-connecting").is_some());
+        assert_eq!(window.find("host").value(), Some("db.prod.internal"), "details are kept");
+    });
+    act(cx, window, |window, cx| window.click("save-without-connecting", cx));
+    let (name, status) = cx.update(|cx| {
+        let c = Connections::global(cx).read(cx);
+        let p = c.profile(profile.id).cloned().expect("saved");
+        (p.name, c.status(profile.id))
+    });
+    assert_eq!(name, "db.prod.internal", "the suggested name: no database, so the host");
+    assert_eq!(status, crate::ConnStatus::Idle, "not connected");
+    assert!(!look(cx, window, |window, cx| window.has_active_dialog(cx)));
+}

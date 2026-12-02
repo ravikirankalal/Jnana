@@ -1,0 +1,268 @@
+//! Headless UI tests of the phase 3 shell: connection states in the tab, the
+//! sidebar header and the status bar; restore on launch with Production
+//! waiting for a click; the Production commit strip, the Uncommitted pill,
+//! pending gutter marks and the open-transaction guard; the DDL question;
+//! the keep-alive notice; read-only connections.
+//!
+//! Besides the shared test profile (`shop (test)`, which fails to connect at
+//! once), these tests save a second one, `nfs-prod` (Production, read-only),
+//! with a fixed id, also on a port where nothing listens. Saving it again is
+//! harmless, so tests of this binary may run in any order.
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::*;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::TestAppContext;
+use jnana_connections::Connections;
+use jnana_db::{ConnectionProfile, Engine, Environment};
+use jnana_query::txn::{RunWrites, Transactions};
+use jnana_query::{GutterBadge, QueryTab};
+use jnana::restore::{SavedConnection, SavedSession, SavedTab};
+use uuid::Uuid;
+
+const PROD_ID: Uuid = Uuid::from_u128(0x6e66_7370_726f_6400_0000_0000_0000_0001);
+
+/// Saves the Production profile (idempotent) and returns its id.
+fn add_prod(cx: &mut TestAppContext) -> Uuid {
+    cx.update(|cx| {
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.id = PROD_ID;
+        p.name = "nfs-prod".into();
+        p.host = "127.0.0.1".into();
+        p.port = 1;
+        p.database = "shop".into();
+        p.environment = Some(Environment::Production);
+        p.read_only = true;
+        Connections::global(cx).update(cx, |c, cx| c.save_profile(p, cx));
+    });
+    PROD_ID
+}
+
+/// Brings back `shop (test)` and `nfs-prod` as if relaunched, Production in front.
+fn restore_with_prod_in_front(ui: &Ui, cx: &mut TestAppContext) -> Uuid {
+    let prod = add_prod(cx);
+    let session = SavedSession {
+        connections: vec![
+            SavedConnection { id: profile().id, tabs: Vec::new() },
+            SavedConnection { id: prod, tabs: vec![SavedTab::Table { schema: "public".into(), name: "orders".into() }] },
+        ],
+        front: Some(prod),
+    };
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.restore_session(session, window, cx)));
+    prod
+}
+
+fn state_label(ui: &Ui, cx: &mut TestAppContext, id: Uuid) -> String {
+    ui.look(cx, |window, _| {
+        window.find(gpui_kit::ElementId::Name(format!("connection-state-{id}").into())).label().unwrap_or_default().to_string()
+    })
+}
+
+fn record_writes(cx: &mut TestAppContext, connection: Uuid, tab: &gpui_kit::Entity<QueryTab>, marks: Vec<usize>) {
+    let tab_id = tab.entity_id();
+    cx.update(|cx| {
+        Transactions::ensure(cx).update(cx, |t, cx| {
+            let run = RunWrites {
+                writes: vec![("UPDATE orders SET status = 'refunded' WHERE id < 43".into(), 42)],
+                marks,
+                tab: Some(tab_id),
+                auto_rollback: Some(Duration::from_secs(300)),
+            };
+            t.record(connection, run, Instant::now(), cx)
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn each_state_shows_its_shape_and_words_in_the_tab_the_sidebar_and_the_status_bar(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    // Nothing listens on the test port: the connect failed.
+    assert_eq!(state_label(&ui, cx, profile().id), "Couldn’t connect");
+    ui.look(cx, |window, _| {
+        assert_eq!(window.find("sidebar-connection-state").label(), Some("Couldn’t connect"));
+        let status = window.find("status-connection-state");
+        assert!(status.label().unwrap().starts_with("Couldn’t connect to shop (test)"), "{status:?}");
+        assert!(shown(window, "sidebar-reconnect"), "a failed connection offers Reconnect in the sidebar");
+    });
+    // Reconnect from the sidebar: connecting again, then failed again.
+    ui.click(cx, "sidebar-reconnect");
+    ui.settle_connection(cx);
+    assert_eq!(state_label(&ui, cx, profile().id), "Couldn’t connect");
+}
+
+#[gpui_kit::test]
+fn production_restored_at_launch_waits_for_a_click(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let prod = restore_with_prod_in_front(&ui, cx);
+    // Restored, not connected, and in front: the card asks.
+    assert_eq!(state_label(&ui, cx, prod), "Not connected");
+    assert!(ui.workspace.read_with(cx, |ws, cx| ws.shows_restore_card(cx)));
+    ui.look(cx, |window, _| {
+        assert!(shown(window, "restore-card"));
+        assert!(has_visible_label(window, "nfs-prod · Waits for you"));
+        // The primary button has the default focus.
+        assert_eq!(window.find("restore-connect-front").focused(), Some(true));
+    });
+    // Its table tab holds its table query until connected.
+    let front = ui.front(cx);
+    assert!(front.read_with(cx, |t, _| t.is_held()));
+    // Connect all except Production leaves Production waiting.
+    ui.click(cx, "restore-connect-others");
+    ui.settle_connection(cx);
+    assert_eq!(state_label(&ui, cx, prod), "Not connected");
+    // The click connects it, and its tabs run again.
+    ui.click(cx, "restore-connect-front");
+    assert!(!front.read_with(cx, |t, _| t.is_held()));
+    assert_ne!(state_label(&ui, cx, prod), "Not connected");
+    assert!(!ui.workspace.read_with(cx, |ws, cx| ws.shows_restore_card(cx)));
+}
+
+#[gpui_kit::test]
+fn pending_writes_show_the_pill_the_strip_and_gutter_marks_until_rolled_back(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    let tab = ui.front(cx);
+    ui.type_text(cx, "SELECT 1;\nUPDATE orders SET status = 'refunded' WHERE id < 43;");
+    record_writes(cx, id, &tab, vec![1]);
+    cx.run_until_parked();
+    ui.look(cx, |window, _| {
+        assert!(shown(window, gpui_kit::ElementId::Name(format!("uncommitted-{id}").into())), "the Uncommitted pill");
+        let strip = window.find("commit-strip");
+        assert_eq!(strip.label(), Some("Not committed yet. UPDATE changed 42 rows in shop (test)."));
+        assert!(has_visible_label(window, "Roll back") || shown(window, "commit-strip-rollback"));
+        assert!(shown(window, "commit-strip-commit"));
+    });
+    assert_eq!(tab.read_with(cx, |t, _| t.gutter_badges()[1]), GutterBadge::Pending);
+    // The countdown reads minutes and seconds.
+    let remaining = cx.update(|cx| Transactions::global(cx).read(cx).pending(id).unwrap().remaining(Instant::now()).unwrap());
+    assert!(remaining > Duration::from_secs(290) && remaining <= Duration::from_secs(300), "{remaining:?}");
+    // No session to roll back on: the pending commit is dropped, and with it the strip.
+    ui.click(cx, "commit-strip-rollback");
+    ui.look(cx, |window, _| {
+        assert!(!shown(window, "commit-strip"));
+        assert!(!shown(window, gpui_kit::ElementId::Name(format!("uncommitted-{id}").into())));
+    });
+    assert_ne!(tab.read_with(cx, |t, _| t.gutter_badges()[1]), GutterBadge::Pending);
+}
+
+#[gpui_kit::test]
+fn a_pending_commit_rolls_back_by_itself_when_its_time_runs_out(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    let tab = ui.front(cx);
+    record_writes(cx, id, &tab, vec![]);
+    cx.update(|cx| {
+        Transactions::global(cx).update(cx, |t, cx| {
+            t.set_deadline(id, Instant::now());
+            t.tick(Instant::now() + Duration::from_millis(1), cx);
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|cx| Transactions::global(cx).read(cx).pending(id).is_none()));
+}
+
+#[gpui_kit::test]
+fn closing_with_writes_pending_asks_with_cancel_focused(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    let tab = ui.front(cx);
+    record_writes(cx, id, &tab, vec![]);
+    ui.press(cx, "secondary-w");
+    ui.look(cx, |window, _| {
+        let body = window.find("tx-guard-body").label().unwrap_or_default().to_string();
+        assert!(
+            body.starts_with("Transaction open on shop (test). Commit or roll back before closing this tab. Cancel keeps it open. Otherwise it rolls back by itself in 4:5")
+                || body.ends_with("in 5:00."),
+            "{body}"
+        );
+        assert_eq!(window.find("tx-guard-cancel").focused(), Some(true), "Cancel has the default focus, never Commit");
+        assert!(shown(window, "tx-guard-rollback") && shown(window, "tx-guard-commit"));
+    });
+    // Cancel keeps the tab and the pending commit.
+    ui.press(cx, "enter");
+    assert!(ui.tabs(cx).contains(&tab));
+    assert!(cx.update(|cx| Transactions::global(cx).read(cx).pending(id).is_some()));
+    // Roll back, then the tab closes.
+    ui.press(cx, "secondary-w");
+    ui.click(cx, "tx-guard-rollback");
+    assert!(!ui.tabs(cx).contains(&tab));
+}
+
+#[gpui_kit::test]
+fn implicit_commit_ddl_asks_before_it_runs(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+    let flag = ran.clone();
+    ui.act(cx, move |window, cx| {
+        let verb = jnana_query::txn::implicit_commit(Engine::Oracle, "ALTER TABLE disputes ADD reviewed_by VARCHAR2(30)").unwrap();
+        jnana_query::txn::confirm_implicit_commit(&verb, Engine::Oracle, "nfs-ora (Production)", window, cx, move |_, _| {
+            flag.set(true)
+        });
+    });
+    ui.look(cx, |window, _| {
+        assert_eq!(
+            window.find("implicit-commit-body").label(),
+            Some("ALTER TABLE commits immediately on Oracle and can’t be rolled back. Run it on nfs-ora (Production)?")
+        );
+        assert_eq!(window.find("implicit-commit-cancel").focused(), Some(true));
+    });
+    ui.click(cx, "implicit-commit-run");
+    assert!(ran.get());
+}
+
+#[gpui_kit::test]
+fn a_reconnected_session_says_once_that_the_statement_did_not_run(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let tab = ui.front(cx);
+    let t = tab.clone();
+    ui.act(cx, move |_, cx| t.update(cx, |t, cx| t.note_reconnected("nfs-prod", cx)));
+    ui.look(cx, |window, _| {
+        assert_eq!(
+            window.find("session-notice").label(),
+            Some("Reconnected to nfs-prod. Your last statement did not run; run it again.")
+        );
+        assert!(shown(window, "session-notice-run"));
+    });
+    ui.click(cx, "session-notice-dismiss");
+    ui.look(cx, |window, _| assert!(!shown(window, "session-notice")));
+    assert!(tab.read_with(cx, |t, _| t.session_notice().is_none()));
+}
+
+#[gpui_kit::test]
+fn a_read_only_connection_says_so_and_disables_edit(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let prod = add_prod(cx);
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_table_tab(prod, "public".into(), "orders".into(), window, cx)));
+    ui.look(cx, |window, _| assert!(shown(window, "path-read-only"), "the quiet Read-only label"));
+    let tab = ui.front(cx);
+    let availability = tab.read_with(cx, |t, cx| t.results_controls().read(cx).edit_availability(cx));
+    let availability = format!("{availability:?}");
+    assert!(availability.starts_with("Disabled") && availability.contains("nfs-prod is read-only, so rows can’t be edited."), "{availability}");
+}
+
+#[gpui_kit::test]
+fn the_tab_menu_reconnects_and_offers_edit_and_duplicate(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    ui.act(cx, |window, cx| {
+        window.right_click(gpui_kit::ElementId::Name(format!("connection-state-{id}").into()), cx)
+    });
+    ui.look(cx, |window, _| {
+        for label in ["Reconnect", "Edit connection…", "Duplicate connection…", "Close connection"] {
+            assert!(has_visible_label(window, label), "{label}");
+        }
+    });
+}

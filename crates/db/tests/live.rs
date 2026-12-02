@@ -398,9 +398,18 @@ fn live_mysql() {
     });
 }
 
+/// Whether the Oracle container answers; its tests are skipped otherwise.
+fn oracle_up() -> bool {
+    let up = std::net::TcpStream::connect_timeout(&"127.0.0.1:1521".parse().unwrap(), Duration::from_secs(1)).is_ok();
+    if !up {
+        eprintln!("skipped: Oracle is not running on localhost:1521 (docker start oracle)");
+    }
+    up
+}
+
 #[test]
 fn live_oracle() {
-    if !enabled() {
+    if !enabled() || !oracle_up() {
         return;
     }
     block_on(async {
@@ -442,14 +451,20 @@ async fn detects_dropped_session(engine: Engine, kill: impl Fn(&str) -> String) 
     assert!(!matches!(r.outcome, Outcome::Error(_)), "{r:?}");
     tokio::time::sleep(Duration::from_millis(300)).await;
     let r = one(&victim, "SELECT 1", 10).await;
-    error(&r);
+    let msg = error(&r).to_string();
     assert_eq!(r.error_kind, Some(jnana_db::ErrorKind::SessionLost), "{r:?}");
-    assert!(!victim.is_alive(), "dropped session must be detected");
-    // Known dead: fails fast without sending anything.
-    let r = one(&victim, "SELECT 2", 10).await;
-    assert_eq!(r.error_kind, Some(jnana_db::ErrorKind::SessionLost));
-    // Reconnect in place; the same Arc works again, with a new session.
+    // Detected on this use, reconnected once, the statement not retried.
+    assert!(msg.contains("Your last statement did not run"), "{msg}");
+    assert!(victim.is_alive(), "reconnected in place");
+    let notices = victim.take_notices();
+    assert!(
+        matches!(notices.as_slice(), [jnana_db::SessionNotice::Reconnected { statement: Some(s), transaction_lost: false }] if s == "SELECT 1"),
+        "{notices:?}"
+    );
+    assert!(victim.take_notices().is_empty(), "one notice");
     let old_session = victim.server_info().session_id;
+    assert_ne!(old_session, victim.info.session_id);
+    // An explicit reconnect still works, with yet another session.
     step("reconnect", victim.reconnect()).await.expect("reconnect");
     assert!(victim.is_alive());
     assert_ne!(victim.server_info().session_id, old_session);
@@ -489,6 +504,9 @@ fn live_fetch_timing() {
     ];
     block_on(async {
         for (engine, sql) in queries {
+            if engine == Engine::Oracle && !oracle_up() {
+                continue;
+            }
             let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
             let started = Instant::now();
             let r = tokio::time::timeout(Duration::from_secs(120), conn.run_script(sql, N)).await.expect("collect");
@@ -633,6 +651,9 @@ fn live_table_query_and_edits() {
             "DROP TABLE IF EXISTS jnana_edit_test",
         )
         .await;
+        if !oracle_up() {
+            return;
+        }
         table_query_and_edits(
             Engine::Oracle,
             TableRef::new("JNANA", "JNANA_EDIT_TEST"),
@@ -645,5 +666,236 @@ fn live_table_query_and_edits() {
             "DROP TABLE jnana_edit_test",
         )
         .await;
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3: staged connect, safety, transactions, keep-alive, pick database
+// ---------------------------------------------------------------------------
+
+use jnana_db::{ConnectErrorKind, Fix, SessionNotice, Stage, StageState};
+
+/// Connects with `p`, collecting the reported stages.
+async fn staged(p: ConnectionProfile) -> (Result<Arc<Connection>, jnana_db::ConnectError>, Vec<(Stage, StageState)>) {
+    let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    let r = step("connect_staged", Connection::connect_staged(p, ActivityLog::default(), move |s, st| sink.lock().push((s, st)))).await;
+    let seen = seen.lock().clone();
+    (r, seen)
+}
+
+fn final_state<'a>(seen: &'a [(Stage, StageState)], pred: impl Fn(&Stage) -> bool) -> &'a StageState {
+    &seen.iter().rev().find(|(s, _)| pred(s)).unwrap_or_else(|| panic!("stage not reported: {seen:?}")).1
+}
+
+#[test]
+fn live_connect_staged() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        for engine in [Engine::Postgres, Engine::MySql] {
+            // Success: every stage reported, Open with the server version.
+            let (r, seen) = staged(profile(engine)).await;
+            let conn = r.unwrap_or_else(|e| panic!("{engine:?}: {e}"));
+            assert!(matches!(final_state(&seen, |s| matches!(s, Stage::Reach { .. })), StageState::Done { .. }), "{seen:?}");
+            assert!(matches!(final_state(&seen, |s| matches!(s, Stage::SignIn { .. })), StageState::Done { .. }));
+            match final_state(&seen, |s| matches!(s, Stage::Open { .. })) {
+                StageState::Done { detail, .. } => assert!(detail.contains(&conn.info.version), "{detail}"),
+                other => panic!("{other:?}"),
+            }
+            assert!(conn.latency().is_some());
+            assert_eq!(conn.status(), jnana_db::SessionStatus::Connected);
+
+            // Pick database / schema.
+            let dbs = step("list_databases", conn.list_databases()).await.expect("databases");
+            assert!(dbs.iter().any(|d| d.name == "shop" && d.current), "{dbs:?}");
+            let schemas = step("list_schemas", conn.list_schemas("shop")).await.expect("schemas");
+            assert!(schemas.iter().any(|s| s.tables > 0), "{schemas:?}");
+            step("close", conn.close()).await;
+
+            // Wrong password: SignIn fails, classified.
+            let mut bad = profile(engine);
+            bad.password = "wrong-password".into();
+            let (r, seen) = staged(bad.clone()).await;
+            let e = r.err().expect("must fail");
+            assert_eq!(e.kind, ConnectErrorKind::AuthFailed, "{e:?}");
+            assert!(matches!(final_state(&seen, |s| matches!(s, Stage::SignIn { .. })), StageState::Failed { .. }));
+            assert!(!e.details(&bad).contains("wrong-password"));
+
+            // Unknown database.
+            let mut nodb = profile(engine);
+            nodb.database = "no_such_db_jnana".into();
+            let e = staged(nodb).await.0.err().expect("must fail");
+            assert_eq!(e.kind, ConnectErrorKind::UnknownDatabase, "{e:?}");
+            assert!(matches!(e.stage, Stage::Open { .. }));
+
+            // Nothing on the port: PortClosed, with the real port suggested.
+            let mut closed = profile(engine);
+            closed.port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            closed.host = "127.0.0.1".into();
+            let e = staged(closed).await.0.err().expect("must fail");
+            assert!(matches!(e.kind, ConnectErrorKind::PortClosed { .. }), "{e:?}");
+            assert_eq!(e.fix, Some(Fix::UsePort(engine.default_port())), "{e:?}");
+        }
+    });
+}
+
+#[test]
+fn live_safety_and_session_setup() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        for engine in [Engine::Postgres, Engine::MySql] {
+            let mut p = profile(engine);
+            p.name = "nfs-prod".into();
+            p.read_only = true;
+            p.statement_timeout = Some(Duration::from_secs(1));
+            p.session_sql = match engine {
+                Engine::Postgres => "SET application_name = 'jnana-live'".into(),
+                _ => "SET @jnana_live = 42".into(),
+            };
+            let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+            // The statement check refuses writes before sending them.
+            let r = one(&conn, "UPDATE customers SET email = email WHERE 1 = 0", 10).await;
+            assert!(error(&r).starts_with("nfs-prod is read-only."), "{r:?}");
+            let r = one(&conn, "SELECT count(*) FROM customers", 10).await;
+            rows(&r);
+            // The session itself is read-only too.
+            // MySQL 8 and MariaDB 11.1+ call it transaction_read_only, older
+            // MariaDB tx_read_only; SHOW finds whichever exists.
+            let (check, col) = match engine {
+                Engine::Postgres => ("SHOW default_transaction_read_only", 0),
+                _ => ("SHOW SESSION VARIABLES WHERE Variable_name IN ('tx_read_only', 'transaction_read_only')", 1),
+            };
+            let r = one(&conn, check, 10).await;
+            assert!(matches!(rows(&r).cell(0, col), Some("on" | "ON" | "1")), "{r:?}");
+            // Session SQL ran.
+            let r = match engine {
+                Engine::Postgres => one(&conn, "SHOW application_name", 10).await,
+                _ => one(&conn, "SELECT @jnana_live", 10).await,
+            };
+            assert!(matches!(rows(&r).cell(0, 0), Some("jnana-live" | "42")), "{r:?}");
+            // Statement timeout.
+            let sleep = match engine {
+                Engine::Postgres => "SELECT pg_sleep(3)",
+                _ => "SELECT SLEEP(3) FROM customers LIMIT 1",
+            };
+            let started = Instant::now();
+            let r = one(&conn, sleep, 10).await;
+            assert!(started.elapsed() < Duration::from_millis(2800), "timeout applied: {r:?} after {:?}", started.elapsed());
+            step("close", conn.close()).await;
+        }
+    });
+}
+
+#[test]
+fn live_confirm_commits() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        for engine in [Engine::Postgres, Engine::MySql] {
+            let setup = profile(engine);
+            let admin = step("connect", Connection::open(setup, ActivityLog::default())).await.expect("connect");
+            let ddl = match engine {
+                Engine::Postgres => "CREATE TABLE IF NOT EXISTS jnana_tx_test (id int PRIMARY KEY, v int)",
+                _ => "CREATE TABLE IF NOT EXISTS jnana_tx_test (id int PRIMARY KEY, v int) ENGINE=InnoDB",
+            };
+            one(&admin, ddl, 0).await;
+            one(&admin, "DELETE FROM jnana_tx_test", 0).await;
+            one(&admin, "INSERT INTO jnana_tx_test VALUES (1, 1), (2, 2)", 0).await;
+
+            let mut p = profile(engine);
+            p.environment = Some(jnana_db::Environment::Production);
+            p.auto_rollback = Some(Duration::from_secs(2));
+            let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+            // Reads do not open a transaction.
+            one(&conn, "SELECT * FROM jnana_tx_test", 10).await;
+            assert!(conn.pending_commit().is_none() && !conn.in_transaction());
+            // A run with writes waits for Commit.
+            let r = step("run", conn.run_script("UPDATE jnana_tx_test SET v = 10 WHERE id = 1; UPDATE jnana_tx_test SET v = 20", 10)).await;
+            assert!(r.iter().all(|r| !matches!(r.outcome, Outcome::Error(_))), "{r:?}");
+            let pending = conn.pending_commit().expect("pending commit");
+            assert_eq!((pending.statements, pending.rows_changed), (2, 3), "{pending:?}");
+            assert!(pending.auto_rollback_in.unwrap() <= Duration::from_secs(2));
+            // Not visible elsewhere yet.
+            let r = one(&admin, "SELECT v FROM jnana_tx_test WHERE id = 1", 10).await;
+            assert_eq!(rows(&r).cell(0, 0), Some("1"));
+            step("commit", conn.commit()).await.expect("commit");
+            assert!(conn.pending_commit().is_none());
+            let r = one(&admin, "SELECT v FROM jnana_tx_test WHERE id = 1", 10).await;
+            assert_eq!(rows(&r).cell(0, 0), Some("20"));
+
+            // Left alone, it rolls back by itself, with one notice.
+            one(&conn, "UPDATE jnana_tx_test SET v = 99", 10).await;
+            assert!(conn.pending_commit().is_some());
+            tokio::time::sleep(Duration::from_millis(3500)).await;
+            assert!(!conn.in_transaction(), "auto-rollback");
+            let notices = conn.take_notices();
+            assert!(notices.iter().any(|n| matches!(n, SessionNotice::AutoRolledBack { statements: 1, .. })), "{notices:?}");
+            let r = one(&admin, "SELECT max(v) FROM jnana_tx_test", 10).await;
+            assert_eq!(rows(&r).cell(0, 0), Some("20"));
+
+            // DDL is flagged before the run where it commits by itself.
+            let flagged = conn.implicit_commits("UPDATE jnana_tx_test SET v = 1; ALTER TABLE jnana_tx_test ADD COLUMN w int");
+            assert_eq!(flagged.len(), usize::from(engine == Engine::MySql), "{flagged:?}");
+
+            one(&admin, "DROP TABLE jnana_tx_test", 0).await;
+            step("close", conn.close()).await;
+            step("close", admin.close()).await;
+        }
+    });
+}
+
+#[test]
+fn live_keep_alive_marks_lost() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let mut p = profile(Engine::Postgres);
+        p.keep_alive = Some(Duration::from_secs(1));
+        let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+        let killer = step("connect", Connection::open(profile(Engine::Postgres), ActivityLog::default())).await.expect("connect");
+        assert!(step("ping", conn.ping()).await.is_some());
+        one(&killer, &format!("SELECT pg_terminate_backend({})", conn.info.session_id), 10).await;
+        let mut changes = conn.subscribe();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while conn.status() != jnana_db::SessionStatus::Lost {
+            assert!(Instant::now() < deadline, "keep-alive did not notice");
+            let _ = tokio::time::timeout(Duration::from_secs(1), changes.changed()).await;
+        }
+        // Nothing reconnects until the next use, which reconnects once.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(conn.status(), jnana_db::SessionStatus::Lost);
+        let r = one(&conn, "SELECT 1", 10).await;
+        assert!(error(&r).contains("did not run"), "{r:?}");
+        assert_eq!(conn.status(), jnana_db::SessionStatus::Connected);
+        let r = one(&conn, "SELECT 1", 10).await;
+        assert_eq!(rows(&r).cell(0, 0), Some("1"));
+        step("close", conn.close()).await;
+        step("close", killer.close()).await;
+    });
+}
+
+#[test]
+fn live_oracle_staged() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let (r, _) = staged(profile(Engine::Oracle)).await;
+        let conn = r.expect("connect");
+        let schemas = step("list_schemas", conn.list_schemas("")).await.expect("schemas");
+        assert!(schemas.iter().any(|s| s.name == "JNANA"), "{schemas:?}");
+        step("close", conn.close()).await;
+        let mut bad = profile(Engine::Oracle);
+        bad.password = "nope".into();
+        assert_eq!(staged(bad).await.0.err().unwrap().kind, ConnectErrorKind::AuthFailed);
+        let mut svc = profile(Engine::Oracle);
+        svc.database = "NOSUCHSVC".into();
+        assert_eq!(staged(svc).await.0.err().unwrap().kind, ConnectErrorKind::UnknownDatabase);
     });
 }
