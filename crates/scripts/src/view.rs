@@ -331,6 +331,11 @@ impl ScriptsView {
         cx.notify();
     }
 
+    /// The selected row's script or folder, if one is selected.
+    pub fn selected_path(&self, cx: &App) -> Option<PathBuf> {
+        self.selected_node(cx).as_ref().and_then(Self::target_of).map(|t| t.path().to_path_buf())
+    }
+
     /// Whether a refresh is still reading folders (the header's button spins).
     pub fn is_refreshing(&self) -> bool {
         self.refreshing
@@ -745,17 +750,16 @@ impl ScriptsView {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(initial));
         input.update(cx, |input, cx| input.select_all(window, cx));
         let error: Rc<RefCell<Option<SharedString>>> = Rc::default();
-        let apply = {
-            let this = cx.entity().downgrade();
+        // Applies the typed name on the view itself: Enter arrives while
+        // the view is already being updated (its own subscription), the
+        // button through `apply` below, which updates it first.
+        let commit = {
             let input = input.clone();
             let error = error.clone();
             let action = action.clone();
-            Rc::new(move |window: &mut Window, cx: &mut App| {
+            Rc::new(move |this: &mut ScriptsView, window: &mut Window, cx: &mut Context<ScriptsView>| {
                 let typed = input.read(cx).value().to_string();
-                let result = this
-                    .update(cx, |this, cx| this.apply_name(&action, &typed, cx))
-                    .unwrap_or(Ok(()));
-                match result {
+                match this.apply_name(&action, &typed, cx) {
                     Ok(()) => window.close_dialog(cx),
                     Err(message) => {
                         *error.borrow_mut() = Some(message);
@@ -764,10 +768,16 @@ impl ScriptsView {
                 }
             })
         };
-        let on_enter = apply.clone();
+        let apply = {
+            let this = cx.entity().downgrade();
+            let commit = commit.clone();
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                _ = this.update(cx, |this, cx| commit(this, window, cx));
+            })
+        };
         let clear = error.clone();
-        let subscription = cx.subscribe_in(&input, window, move |_, _, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { .. } => on_enter(window, cx),
+        let subscription = cx.subscribe_in(&input, window, move |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => commit(this, window, cx),
             // A new name clears the last error.
             InputEvent::Change => {
                 if clear.borrow_mut().take().is_some() {
@@ -1491,6 +1501,9 @@ fn target_menu(view: &WeakEntity<ScriptsView>, target: Target, menu: PopupMenu, 
         let path = target.path().to_path_buf();
         PopupMenuItem::element(|_, cx| {
             h_flex()
+                .id("scripts-menu-rename")
+                .test_support()
+                .aria_label("Rename")
                 .w_full()
                 .justify_between()
                 .gap_4()
@@ -1666,6 +1679,32 @@ mod tests {
         let renamed = view.update(cx, |v, cx| v.apply_name(&NameAction::Rename(jnana.join("daily.sql")), "weekly", cx));
         assert!(renamed.is_ok());
         assert!(jnana.join("weekly.sql").is_file() && !jnana.join("daily.sql").exists());
+    }
+
+    #[gpui_kit::test]
+    fn enter_in_the_rename_dialog_renames(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let (window, view, jnana) = boot(cx);
+        let from = jnana.join("a.sql");
+        let renamed = Rc::new(RefCell::new(Vec::new()));
+        let sink = renamed.clone();
+        cx.update(|cx| {
+            cx.subscribe(&view, move |_, event: &ScriptsViewEvent, _| sink.borrow_mut().push(event.clone())).detach();
+        });
+        let v = view.clone();
+        let ask = from.clone();
+        cx.update_window(window, move |_, window, cx| v.update(cx, |v, cx| v.ask_name(NameAction::Rename(ask), window, cx)))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.input("b", cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let to = jnana.join("b.sql");
+        assert!(to.is_file() && !from.exists(), "Enter renames the script");
+        assert_eq!(renamed.borrow().as_slice(), [ScriptsViewEvent::Renamed { from, to }]);
     }
 
     #[gpui_kit::test]
