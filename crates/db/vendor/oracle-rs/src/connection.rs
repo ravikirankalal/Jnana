@@ -400,6 +400,17 @@ impl ConnectionInner {
         // jnana patch: close finished cursors along with this request.
         let with_piggyback = self.with_close_cursors_piggyback(data)?;
         let data = with_piggyback.as_deref().unwrap_or(data);
+        // jnana patch: a DATA packet longer than the negotiated SDU (a long
+        // statement, e.g. a 30 KB script) must go out as several packets. Sent
+        // as one, the server dropped the connection ("Broken pipe").
+        if data.len() > self.sdu_size as usize
+            && data.len() > PACKET_HEADER_SIZE + 2
+            && data[4] == PacketType::Data as u8
+        {
+            let data_flags = u16::from_be_bytes([data[PACKET_HEADER_SIZE], data[PACKET_HEADER_SIZE + 1]]);
+            let payload = data[PACKET_HEADER_SIZE + 2..].to_vec();
+            return self.send_multi_packet(&payload, data_flags).await;
+        }
         if let Some(stream) = &mut self.stream {
             stream.write_all(data).await?;
             stream.flush().await?;

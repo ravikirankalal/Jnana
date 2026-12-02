@@ -140,3 +140,11 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     explicit crypto provider (the process default, else ring): with both
     ring and aws-lc-rs features unified into rustls, `ClientConfig::builder()`
     found no default and panicked.
+19. **Requests longer than the SDU** (`ConnectionInner::send`). A request was
+    always written as one DATA packet, however long. Past the negotiated SDU
+    (8 KB on the 19c tested) the server closed the connection: any statement
+    longer than about 8 KB failed with "Broken pipe" / "Connection reset by
+    peer", and Jnana reconnected without running it. A DATA packet longer
+    than the SDU now goes out through `send_multi_packet`, split into
+    SDU-sized packets that keep the data flags (after the close-cursors
+    piggyback, which is only added when it fits in one packet).
