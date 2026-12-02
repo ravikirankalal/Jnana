@@ -277,6 +277,7 @@ pub fn orders_details() -> jnana_db::TableDetails {
         indexes: Vec::new(),
         constraints: Vec::new(),
         ddl: Ok("CREATE TABLE public.orders ();".into()),
+        ddl_later: false,
         row_estimate: None,
         size_bytes: None,
     }

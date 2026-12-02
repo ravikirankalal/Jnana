@@ -505,7 +505,12 @@ impl<'a> ExecuteMessage<'a> {
             let mut cont_flag: u64 = 0;
             let mut lob_prefetch_length: u32 = 0;
 
-            if col.oracle_type == OracleType::Blob || col.oracle_type == OracleType::Clob {
+            if col.fetch_as_long {
+                // jnana patch: a CLOB defined as LONG; the rows carry the
+                // text (python-oracledb's fetch_lobs=False). No LOB flags.
+                ora_type_num = OracleType::Long as u8;
+                buffer_size = MAX_LONG_LENGTH;
+            } else if col.oracle_type == OracleType::Blob || col.oracle_type == OracleType::Clob {
                 cont_flag = lob_flags::PREFETCH;
             } else if col.oracle_type == OracleType::Json {
                 cont_flag = lob_flags::PREFETCH;

@@ -99,6 +99,9 @@ pub struct Inspector {
     ddl: Entity<EditorState>,
     /// DDL text to put in the editor at the next render (it needs the window).
     pending_ddl: Option<String>,
+    /// Reads the DDL after the rest of the details (`ddl_later`), so a slow
+    /// `GET_DDL` does not hold back the columns.
+    ddl_load: Option<Task<()>>,
     /// The object changed while following the tree's selection: load when
     /// next rendered, so a hidden pane sends nothing to the server.
     stale: bool,
@@ -125,6 +128,7 @@ impl Inspector {
             load: Load::Idle,
             ddl,
             pending_ddl: None,
+            ddl_load: None,
             stale: false,
             from_tab: None,
             copied_names: None,
@@ -285,7 +289,9 @@ impl Inspector {
             return;
         };
         let kind = self.kind;
-        let fut = on_tokio(cx, async move { conn.table_details(&schema, &name, kind).await });
+        self.ddl_load = None;
+        let details_conn = conn.clone();
+        let fut = on_tokio(cx, async move { details_conn.table_details_quick(&schema, &name, kind).await });
         self.load = Load::Loading(cx.spawn(async move |this, cx| {
             let result = fut.await;
             _ = this.update(cx, |this, cx| {
@@ -297,6 +303,9 @@ impl Inspector {
                             Ok(ddl) => ddl.clone(),
                             Err(_) => String::new(),
                         };
+                        if details.ddl_later {
+                            this.load_ddl(conn, &details, cx);
+                        }
                         this.load = Load::Ready(Arc::new(details));
                         this.pending_ddl = Some(text);
                     }
@@ -308,6 +317,27 @@ impl Inspector {
         cx.notify();
     }
 
+    /// Reads the DDL that the details left out and puts it into them. A new
+    /// `load` drops this task, so a late answer never lands on another object.
+    fn load_ddl(&mut self, conn: Arc<jnana_db::Connection>, details: &TableDetails, cx: &mut Context<Self>) {
+        let (schema, name, kind) = (details.schema.clone(), details.name.clone(), details.kind);
+        let fut = on_tokio(cx, async move { conn.table_ddl(&schema, &name, kind).await });
+        self.ddl_load = Some(cx.spawn(async move |this, cx| {
+            let ddl = fut.await;
+            _ = this.update(cx, |this, cx| {
+                this.ddl_load = None;
+                this.connections.update(cx, |c, cx| c.notify_activity(cx));
+                if let Load::Ready(details) = &mut this.load {
+                    let details = Arc::make_mut(details);
+                    this.pending_ddl = Some(ddl.clone().unwrap_or_default());
+                    details.ddl = ddl;
+                    details.ddl_later = false;
+                }
+                cx.notify();
+            });
+        }));
+    }
+
     fn details(&self) -> Option<&Arc<TableDetails>> {
         match &self.load {
             Load::Ready(d) => Some(d),
@@ -316,7 +346,7 @@ impl Inspector {
     }
 
     fn ddl_text(&self) -> Option<String> {
-        self.details().and_then(|d| d.ddl.clone().ok())
+        self.details().filter(|d| !d.ddl_later).and_then(|d| d.ddl.clone().ok())
     }
 
     fn copy_ddl(&mut self, cx: &mut Context<Self>) {
@@ -750,6 +780,7 @@ impl Inspector {
             .border_b_1()
             .border_color(theme.border)
             .child(div().flex_1().min_w_0().truncate().child(match d.ddl {
+                _ if d.ddl_later => "Reading the server’s definition…",
                 // PostgreSQL has no DDL function: Jnana composes it.
                 Ok(_) if composed => "Built from the catalog",
                 Ok(_) => "The server’s own definition",
@@ -760,7 +791,7 @@ impl Inspector {
                     .ghost()
                     .xsmall()
                     .label("Copy")
-                    .disabled(d.ddl.is_err())
+                    .disabled(d.ddl.is_err() || d.ddl_later)
                     .on_click(cx.listener(|this, _, _, cx| this.copy_ddl(cx))),
             )
             .child(
@@ -768,10 +799,18 @@ impl Inspector {
                     .ghost()
                     .xsmall()
                     .label("Open in tab")
-                    .disabled(d.ddl.is_err())
+                    .disabled(d.ddl.is_err() || d.ddl_later)
                     .on_click(cx.listener(|this, _, _, cx| this.open_ddl(cx))),
             );
         let body = match &d.ddl {
+            _ if d.ddl_later => h_flex()
+                .p_3()
+                .gap_2()
+                .text_xs()
+                .text_color(muted)
+                .child(Spinner::new().xsmall())
+                .child("Loading DDL…")
+                .into_any_element(),
             Ok(_) => div()
                 .flex_1()
                 .min_h_0()

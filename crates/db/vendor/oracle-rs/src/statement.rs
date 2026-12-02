@@ -346,6 +346,10 @@ pub struct ColumnInfo {
     pub vector_format: Option<u8>,
     /// Element type for collections (VARRAY, Nested Table)
     pub element_type: Option<OracleType>,
+    /// jnana patch: a CLOB column defined as LONG (`Config::clobs_as_long`),
+    /// so its rows carry the text instead of a locator. `oracle_type` stays
+    /// `Clob` for display; parsing goes by [`ColumnInfo::fetch_type`].
+    pub fetch_as_long: bool,
 }
 
 impl ColumnInfo {
@@ -369,12 +373,20 @@ impl ColumnInfo {
             vector_dimensions: None,
             vector_format: None,
             element_type: None,
+            fetch_as_long: false,
         }
     }
 
     /// Check if this column is a LOB type (CLOB, BLOB, BFILE, JSON, or VECTOR)
+    /// fetched as a LOB (not a CLOB defined as LONG).
     pub fn is_lob(&self) -> bool {
-        self.oracle_type.is_lob()
+        self.oracle_type.is_lob() && !self.fetch_as_long
+    }
+
+    /// jnana patch: the type the row data arrives as (LONG for a CLOB
+    /// defined as LONG, else the column type).
+    pub fn fetch_type(&self) -> OracleType {
+        if self.fetch_as_long { OracleType::Long } else { self.oracle_type }
     }
 
     /// Check if this column requires no prefetch (LOB types)

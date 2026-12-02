@@ -148,3 +148,18 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     than the SDU now goes out through `send_multi_packet`, split into
     SDU-sized packets that keep the data flags (after the close-cursors
     piggyback, which is only added when it fits in one packet).
+20. **Charset form of query columns** (`parse_describe_info`). The column
+    describe of the query path read the charset form and dropped it, so
+    every column had `csfrm` 0: CLOB and NCLOB could not be told apart, and
+    the LOB defines sent 0 for character columns. It is now kept.
+21. **CLOBs fetched inline** (`Config::clobs_as_long`, `ColumnInfo::fetch_as_long`
+    and `fetch_type`, `execute_query_with_params`, `write_column_defines`,
+    `parse_row_data_with_bitvector`, `parse_column_value`). A CLOB came
+    back as a locator, and reading it cost a round trip per value: a
+    `SELECT *` of 100 rows with six CLOB columns took 20 s against a remote
+    19c, the rows arriving one at a time. With the flag on, the LOB define
+    step defines CLOB (csfrm 1) columns as LONG, like python-oracledb's
+    `fetch_lobs=False`, so the text comes with the rows (patch 14 handles
+    the LONG row format). `oracle_type` stays `Clob`; the parser goes by
+    `fetch_type()`. NCLOB, BLOB and BFILE stay locators. An empty CLOB then
+    reads as NULL, as an empty LONG does.
