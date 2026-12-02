@@ -287,6 +287,55 @@ fn a_header_for_a_table_that_is_gone_opens_a_query_tab(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn a_script_jnana_named_asks_for_its_name_and_renaming_moves_pending_text(cx: &mut TestAppContext) {
+    let conn = Uuid::new_v4();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::new(Some(conn), String::new(), false, window, cx));
+    focus_editor(&tab, cx);
+    cx.simulate_input("SELECT 1;");
+    cx.run_until_parked();
+    let given = tab.read_with(cx, |t, _| t.file_path().map(|p| p.to_path_buf())).expect("the first edit made a file");
+    assert!(tab.read_with(cx, |t, _| t.needs_name()), "Jnana chose `{}`", given.display());
+    // An edit still waiting for autosave when the name is confirmed.
+    cx.simulate_input(" SELECT 2;");
+    let moved = tab.update(cx, |t, cx| t.rename_file("daily", cx)).expect("renamed");
+    let named = given.with_file_name("daily.sql");
+    assert_eq!(moved, Some((given.clone(), named.clone())));
+    tab.read_with(cx, |t, _| {
+        assert_eq!(t.file_path(), Some(named.as_path()));
+        assert_eq!(t.title().as_ref(), "daily.sql");
+        assert!(!t.needs_name(), "the name is the user's now");
+    });
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(!given.exists(), "nothing is left under the old name");
+    assert_eq!(std::fs::read_to_string(&named).unwrap(), "SELECT 1; SELECT 2;");
+    // A taken name is refused; nothing moves.
+    std::fs::write(named.with_file_name("taken.sql"), "").unwrap();
+    let refused = tab.update(cx, |t, cx| t.rename_file("taken", cx));
+    assert_eq!(refused, Err("“taken.sql” already exists in this folder.".to_string()));
+    assert_eq!(tab.read_with(cx, |t, _| t.file_path().map(|p| p.to_path_buf())), Some(named.clone()));
+    // Confirming the same name keeps it.
+    assert_eq!(tab.update(cx, |t, cx| t.rename_file("daily", cx)), Ok(None));
+}
+
+#[gpui_kit::test]
+fn a_name_given_before_the_first_edit_names_the_script(cx: &mut TestAppContext) {
+    let conn = Uuid::new_v4();
+    let (tab, cx) = open(cx, move |window, cx| QueryTab::new(Some(conn), String::new(), false, window, cx));
+    tab.update(cx, |t, cx| t.set_custom_title(Some("Orders report".into()), cx));
+    focus_editor(&tab, cx);
+    cx.simulate_input("SELECT 1;");
+    cx.run_until_parked();
+    let path = tab.read_with(cx, |t, _| t.file_path().map(|p| p.to_path_buf())).expect("the first edit made a file");
+    assert_eq!(path.file_name().unwrap(), "Orders report.sql");
+    tab.read_with(cx, |t, _| {
+        assert!(!t.needs_name(), "the user named it");
+        assert_eq!(t.title().as_ref(), "Orders report.sql", "titled after its file, as the Scripts tree shows it");
+        assert!(t.custom_title().is_none());
+    });
+}
+
+#[gpui_kit::test]
 fn a_tab_follows_its_file_when_renamed_and_keeps_its_text_when_trashed(cx: &mut TestAppContext) {
     let dir = temp_dir("rename");
     let path = dir.join("a.sql");

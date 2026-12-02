@@ -42,6 +42,24 @@ pub fn forget_contents(path: &Path) {
     }
 }
 
+/// Carries what [`note_contents`] recorded for `from` (or for files under it,
+/// when it is a folder) over to `to`: Jnana renamed it, so its contents are
+/// still Jnana's own and the watcher of the new path must not report them.
+pub fn move_contents(from: &Path, to: &Path) {
+    let (from, to) = (known_key(from), known_key(to));
+    if let Ok(mut known) = KNOWN.lock() {
+        let moved: Vec<(PathBuf, u64)> = known
+            .iter()
+            .filter_map(|(path, print)| {
+                let rest = path.strip_prefix(&from).ok()?;
+                Some((if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) }, *print))
+            })
+            .collect();
+        known.retain(|path, _| !path.starts_with(&from));
+        known.extend(moved);
+    }
+}
+
 /// Whether the file's `bytes` are what Jnana itself last wrote or loaded.
 pub fn is_own_contents(path: &Path, bytes: &[u8]) -> bool {
     KNOWN.lock().is_ok_and(|known| known.get(&known_key(path)) == Some(&fsio::fingerprint(bytes)))
@@ -212,5 +230,18 @@ mod tests {
         assert!(!is_own_contents(path, b"SELECT 2;"));
         forget_contents(path);
         assert!(!is_own_contents(path, b"SELECT 1;"));
+    }
+
+    #[test]
+    fn a_rename_carries_what_jnana_knows_of_its_files() {
+        let (dir, renamed) = (Path::new("/tmp/jnana-scripts-move/recon"), Path::new("/tmp/jnana-scripts-move/reconcile"));
+        note_contents(&dir.join("a.sql"), b"SELECT 1;");
+        note_contents(Path::new("/tmp/jnana-scripts-move/reconx.sql"), b"SELECT 2;");
+        move_contents(dir, renamed);
+        assert!(is_own_contents(&renamed.join("a.sql"), b"SELECT 1;"));
+        assert!(!is_own_contents(&dir.join("a.sql"), b"SELECT 1;"));
+        assert!(is_own_contents(Path::new("/tmp/jnana-scripts-move/reconx.sql"), b"SELECT 2;"), "a sibling stays");
+        move_contents(&renamed.join("a.sql"), &renamed.join("b.sql"));
+        assert!(is_own_contents(&renamed.join("b.sql"), b"SELECT 1;"));
     }
 }

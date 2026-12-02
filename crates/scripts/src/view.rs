@@ -173,6 +173,9 @@ pub struct ScriptsView {
     nodes: HashMap<SharedString, Node>,
     /// The front tab's file (selected in the tree).
     revealed: Option<PathBuf>,
+    /// A script or folder to select once its folder lists it (a rename's
+    /// new name), unless the front tab's file is selected.
+    select: Option<PathBuf>,
     note: Option<SharedString>,
     open_files: HashSet<PathBuf>,
     dirty_files: HashSet<PathBuf>,
@@ -225,6 +228,7 @@ impl ScriptsView {
             searching: HashSet::new(),
             nodes: HashMap::new(),
             revealed: None,
+            select: None,
             note: None,
             open_files: HashSet::new(),
             dirty_files: HashSet::new(),
@@ -404,7 +408,39 @@ impl ScriptsView {
                 self.searches.clear();
                 self.rebuild(cx);
             }
+            ScriptsEvent::Renamed { from, to } => self.on_renamed(from, to, cx),
             ScriptsEvent::SaveNewModeChanged => {}
+        }
+    }
+
+    /// Jnana renamed `from` to `to` (here or from a tab): open branches,
+    /// the front tab's file and the selection follow the new name, and both
+    /// folders are read again so no stale row stays.
+    fn on_renamed(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
+        let moved = |path: &Path| -> Option<PathBuf> {
+            let rest = path.strip_prefix(from).ok()?;
+            Some(if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) })
+        };
+        for state in self.states.values_mut() {
+            let expanded: HashSet<PathBuf> = state.expanded.iter().map(|p| moved(p).unwrap_or_else(|| p.clone())).collect();
+            state.expanded = expanded;
+        }
+        if let Some(revealed) = self.revealed.as_deref().and_then(moved) {
+            self.revealed = Some(revealed);
+        }
+        if let Some(selected) = self.selected_path(cx).as_deref().and_then(moved) {
+            self.select = Some(selected);
+        }
+        let dirs: Vec<PathBuf> = [from.parent(), to.parent()].into_iter().flatten().map(Path::to_path_buf).collect();
+        for dir in dirs {
+            // Its new parent opens to show it, as a new script's does.
+            if let Some(conn) = self.connection
+                && dir_is_subfolder(&dir, &self.scripts, conn, cx)
+                && to.starts_with(&dir)
+            {
+                self.states.entry(conn).or_default().expanded.insert(dir.clone());
+            }
+            self.refresh_folder(&dir, cx);
         }
     }
 
@@ -533,13 +569,21 @@ impl ScriptsView {
         self.shown = shown;
         self.watcher.set_folders(&watched);
         let revealed = self.revealed.as_ref().map(|p| script_id(p));
-        self.tree.update(cx, |tree, cx| {
+        let pending = self.select.as_ref().map(|p| [script_id(p), folder_id(p)]);
+        let listed = self.tree.update(cx, |tree, cx| {
             tree.set_items(items, cx);
-            // The front tab's file wins; else keep the user's selection.
-            let id = revealed.filter(|id| tree.index_of(id).is_some()).or(selected);
+            let pending = pending.and_then(|ids| ids.into_iter().find(|id| tree.index_of(id).is_some()));
+            let listed = pending.is_some();
+            // The front tab's file wins; then a renamed row once its folder
+            // lists it; else keep the user's selection.
+            let id = revealed.filter(|id| tree.index_of(id).is_some()).or(pending).or(selected);
             let ix = id.and_then(|id| tree.index_of(&id));
             tree.set_selected_index(ix, cx);
+            listed
         });
+        if listed {
+            self.select = None;
+        }
         self.load(needed, cx);
         self.search(search, cx);
         cx.notify();
@@ -750,41 +794,34 @@ impl ScriptsView {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(initial));
         input.update(cx, |input, cx| input.select_all(window, cx));
         let error: Rc<RefCell<Option<SharedString>>> = Rc::default();
-        // Applies the typed name on the view itself: Enter arrives while
-        // the view is already being updated (its own subscription), the
-        // button through `apply` below, which updates it first.
-        let commit = {
+        // Applies the typed name; `true` when done (the dialog closes), else
+        // the dialog stays open with the reason. The button and Enter (the
+        // dialog's Confirm, which the single-line input passes on) both come
+        // here, never from inside an update of this view.
+        let apply = {
+            let this = cx.entity().downgrade();
             let input = input.clone();
             let error = error.clone();
             let action = action.clone();
-            Rc::new(move |this: &mut ScriptsView, window: &mut Window, cx: &mut Context<ScriptsView>| {
+            Rc::new(move |window: &mut Window, cx: &mut App| -> bool {
                 let typed = input.read(cx).value().to_string();
-                match this.apply_name(&action, &typed, cx) {
-                    Ok(()) => window.close_dialog(cx),
+                let result = this.update(cx, |this, cx| this.apply_name(&action, &typed, cx)).unwrap_or(Ok(()));
+                match result {
+                    Ok(()) => true,
                     Err(message) => {
                         *error.borrow_mut() = Some(message);
                         window.refresh();
+                        false
                     }
                 }
             })
         };
-        let apply = {
-            let this = cx.entity().downgrade();
-            let commit = commit.clone();
-            Rc::new(move |window: &mut Window, cx: &mut App| {
-                _ = this.update(cx, |this, cx| commit(this, window, cx));
-            })
-        };
         let clear = error.clone();
-        let subscription = cx.subscribe_in(&input, window, move |this, _, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { .. } => commit(this, window, cx),
-            // A new name clears the last error.
-            InputEvent::Change => {
-                if clear.borrow_mut().take().is_some() {
-                    window.refresh();
-                }
+        // A new name clears the last error.
+        let subscription = cx.subscribe_in(&input, window, move |_, _, event: &InputEvent, window, _| {
+            if matches!(event, InputEvent::Change) && clear.borrow_mut().take().is_some() {
+                window.refresh();
             }
-            _ => {}
         });
         let first = std::cell::Cell::new(true);
         let width = rems(25.).to_pixels(window.rem_size());
@@ -795,23 +832,36 @@ impl ScriptsView {
             if first.replace(false) {
                 input.read(cx).focus_handle(cx).focus(window, cx);
             }
-            let apply = apply.clone();
+            let (apply, on_ok) = (apply.clone(), apply.clone());
             let message = error.borrow().clone();
             dialog
                 .w(width)
                 .title(title.clone())
+                .on_ok(move |_, window, cx| on_ok(window, cx))
                 .child(
                     v_flex()
                         .gap_2()
                         .child(Input::new(&input))
                         .when_some(message, |this, message| {
-                            this.child(div().text_xs().text_color(cx.theme().danger).child(message))
+                            this.child(
+                                div()
+                                    .id("scripts-name-error")
+                                    .test_support()
+                                    .aria_label(message.clone())
+                                    .text_xs()
+                                    .text_color(cx.theme().danger)
+                                    .child(message),
+                            )
                         }),
                 )
                 .footer(
                     DialogFooter::new()
                         .child(Button::new("scripts-name-cancel").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(Button::new("scripts-name-ok").primary().label(ok).on_click(move |_, window, cx| apply(window, cx))),
+                        .child(Button::new("scripts-name-ok").primary().label(ok).on_click(move |_, window, cx| {
+                            if apply(window, cx) {
+                                window.close_dialog(cx);
+                            }
+                        })),
                 )
         });
     }
@@ -825,28 +875,32 @@ impl ScriptsView {
         };
         let name = if script { paths::script_file_name(typed) } else { paths::plain_name(typed) }
             .ok_or_else(|| SharedString::from("Enter a name without slashes."))?;
-        let (dir, from) = match action {
-            NameAction::NewScript(dir) | NameAction::NewFolder(dir) => (dir.clone(), None),
-            NameAction::Rename(path) => (path.parent().map(Path::to_path_buf).unwrap_or_default(), Some(path.clone())),
+        let dir = match action {
+            NameAction::NewScript(dir) | NameAction::NewFolder(dir) => dir.clone(),
+            NameAction::Rename(from) => {
+                let to = crate::rename_entry(from, &name).map_err(SharedString::from)?;
+                if to != *from {
+                    // The renamed row stays selected; open tabs follow (the
+                    // workspace), and every Scripts view shows the new name
+                    // (`on_renamed`).
+                    self.select = Some(to.clone());
+                    cx.emit(ScriptsViewEvent::Renamed { from: from.clone(), to: to.clone() });
+                    crate::note_renamed(from, &to, cx);
+                }
+                return Ok(());
+            }
         };
         let to = dir.join(&name);
-        if from.as_deref() == Some(to.as_path()) {
-            return Ok(());
-        }
-        // A rename that only changes case is allowed on case-insensitive disks.
-        let case_only = from.as_ref().is_some_and(|f| f.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase());
-        if to.exists() && !case_only {
+        if to.exists() {
             return Err(format!("“{name}” already exists in this folder.").into());
         }
         let result = match action {
-            NameAction::NewScript(_) => {
-                std::fs::create_dir_all(&dir).and_then(|_| std::fs::OpenOptions::new().write(true).create_new(true).open(&to).map(|_| ()))
-            }
             NameAction::NewFolder(_) => std::fs::create_dir_all(&to),
-            NameAction::Rename(from) => std::fs::rename(from, &to),
+            _ => std::fs::create_dir_all(&dir)
+                .and_then(|_| std::fs::OpenOptions::new().write(true).create_new(true).open(&to).map(|_| ())),
         };
         if let Err(e) = result {
-            return Err(format!("Couldn’t {}: {e}", if from.is_some() { "rename" } else { "create it" }).into());
+            return Err(format!("Couldn’t create it: {e}").into());
         }
         if let Some(conn) = self.connection {
             let state = self.states.entry(conn).or_default();
@@ -865,18 +919,8 @@ impl ScriptsView {
                     self.states.entry(conn).or_default().expanded.insert(to.clone());
                 }
             }
-            NameAction::Rename(from) => {
-                if let Some(conn) = self.connection {
-                    let state = self.states.entry(conn).or_default();
-                    if state.expanded.remove(from) {
-                        state.expanded.insert(to.clone());
-                    }
-                }
-                if self.revealed.as_deref() == Some(from.as_path()) {
-                    self.revealed = Some(to.clone());
-                }
-                cx.emit(ScriptsViewEvent::Renamed { from: from.clone(), to: to.clone() });
-            }
+            // Done above.
+            NameAction::Rename(_) => {}
         }
         self.refresh_folder(&dir, cx);
         Ok(())
@@ -1704,7 +1748,51 @@ mod tests {
         cx.run_until_parked();
         let to = jnana.join("b.sql");
         assert!(to.is_file() && !from.exists(), "Enter renames the script");
+        assert!(has(&view, cx, script_id(&to)), "the tree lists the new name");
+        assert!(!has(&view, cx, script_id(&from)), "and not the old one");
+        assert_eq!(view.read_with(cx, |v, cx| v.selected_path(cx)), Some(to.clone()), "the renamed row is selected");
         assert_eq!(renamed.borrow().as_slice(), [ScriptsViewEvent::Renamed { from, to }]);
+    }
+
+    #[gpui_kit::test]
+    fn enter_with_a_taken_name_keeps_the_dialog_open_and_says_why(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let (window, view, jnana) = boot(cx);
+        let from = jnana.join("a.sql");
+        std::fs::write(jnana.join("taken.sql"), "").unwrap();
+        let v = view.clone();
+        let ask = from.clone();
+        cx.update_window(window, move |_, window, cx| v.update(cx, |v, cx| v.ask_name(NameAction::Rename(ask), window, cx)))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| window.input("taken", cx)).unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| window.press("enter", cx)).unwrap();
+        cx.run_until_parked();
+        assert!(from.is_file(), "nothing is renamed");
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("scripts-name-ok").is_some(), "the dialog stays open");
+            assert_eq!(window.find("scripts-name-error").label(), Some("“taken.sql” already exists in this folder."));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_folder_renamed_elsewhere_keeps_its_branches_open(cx: &mut TestAppContext) {
+        let (_, view, jnana) = boot(cx);
+        let (from, to) = (jnana.join("shop"), jnana.join("store"));
+        let orders = from.join("public/orders.sql");
+        view.update(cx, |v, cx| v.reveal(Some(&orders), cx));
+        cx.run_until_parked();
+        // A tab's Rename (or any other part of Jnana) renames on disk and says so.
+        crate::rename_entry(&from, "store").unwrap();
+        cx.update(|cx| crate::note_renamed(&from, &to, cx));
+        cx.run_until_parked();
+        let moved = to.join("public/orders.sql");
+        assert!(has(&view, cx, script_id(&moved)), "the branch stays open under its new name");
+        assert!(!has(&view, cx, folder_id(&from)));
+        assert_eq!(view.read_with(cx, |v, cx| v.selected_path(cx)), Some(moved));
     }
 
     #[gpui_kit::test]

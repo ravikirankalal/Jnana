@@ -735,6 +735,11 @@ impl Workspace {
             if matches!(event, QueryTabEvent::FileChanged | QueryTabEvent::SaveStateChanged) {
                 this.sync_scripts(cx);
             }
+            // A first save, Save as or a rename: the next launch reopens the
+            // file under its new name, even after a crash.
+            if matches!(event, QueryTabEvent::FileChanged) {
+                this.persist_session(cx);
+            }
             if matches!(event, QueryTabEvent::TitleChanged) {
                 this.sync_open_tables(cx);
                 // A first save names the tab after its new file.
@@ -973,9 +978,15 @@ impl Workspace {
         self.conns.tabs().iter().flat_map(|t| t.queries.iter()).find(|q| q.entity_id() == id).cloned()
     }
 
-    /// Asks for the query tab's new name (F2). An empty name goes back to the
-    /// title its SQL gives it.
+    /// Asks for the query tab's new name (F2). A script is named after its
+    /// file, so its file is renamed (the Scripts tree follows); a table tab
+    /// or a tab without a file gets the name as its title, and an empty name
+    /// goes back to the title its SQL gives it.
     pub fn rename_tab(&mut self, tab: Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        if scripts::tab_file(&tab, cx).is_some() && !tab.read(cx).is_table_tab() {
+            self.ask_script_name(tab, files::ScriptName::Rename, window, cx);
+            return;
+        }
         let current = tab.read(cx).title();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(current.clone()));
         input.update(cx, |input, cx| input.select_all(window, cx));

@@ -67,6 +67,16 @@ pub fn sanitize(title: &str) -> String {
     if name.is_empty() { "Untitled".into() } else { name }
 }
 
+/// A script's file name as the name dialog shows it: `.sql` dropped.
+pub fn name_without_extension(name: &str) -> String {
+    jnana_scripts::paths::strip_sql_extension(name).to_string()
+}
+
+/// `path` for display, with the home folder written as `~`.
+pub fn display_path(path: &Path) -> String {
+    jnana_scripts::display_path(path)
+}
+
 /// Every `.sql` file of the connection's folders, for the palette; hidden
 /// folders are skipped and the walk stops after a few thousand files.
 pub fn script_files(connection: Uuid, cx: &App) -> Vec<PathBuf> {

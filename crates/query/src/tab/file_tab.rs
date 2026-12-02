@@ -127,8 +127,21 @@ impl QueryTab {
             // Its text is in the new file; nothing more goes to the old one.
             old.saver.update(cx, |saver, cx| saver.discard(cx));
         }
-        self.file = Some(ScriptFile { path, saver, header, _watch: watch, disk_change: None, _subscriptions: subscriptions });
+        self.file = Some(ScriptFile {
+            path,
+            saver,
+            header,
+            _watch: watch,
+            disk_change: None,
+            auto_named: false,
+            _subscriptions: subscriptions,
+        });
         self.file_detached = false;
+        // A script is named after its file, as the Scripts tree shows it; a
+        // name given before the first save became the file's name.
+        if self.table.is_none() {
+            self.custom_title = None;
+        }
         self.update_title(cx);
         cx.emit(QueryTabEvent::FileChanged);
         cx.emit(QueryTabEvent::SaveStateChanged);
@@ -144,14 +157,18 @@ impl QueryTab {
         Some(jnana_scripts::watch(path.to_path_buf(), cx, |this: &mut Self, change, cx| this.on_disk_change(change, cx)))
     }
 
-    /// The tab's file was renamed or moved (the Scripts view): the tab
-    /// follows it, keeping its save state; pending text goes to the new path.
+    /// The tab's file was renamed or moved (the Scripts view, Rename): the
+    /// tab follows it, keeping its save state; pending text goes to the new
+    /// path. The new name is the user's own.
     pub fn set_file_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let Some(file) = self.file.as_mut() else { return };
+        file.auto_named = false;
         if file.path == path {
             return;
         }
-        jnana_scripts::forget_contents(&file.path);
+        // Its text is still Jnana's own: the new path's watcher must not
+        // take it for a change made elsewhere.
+        jnana_scripts::move_contents(&file.path, &path);
         file.saver.update(cx, |saver, cx| saver.set_path(path.clone(), cx));
         file._watch = Self::watch_file(&path, cx);
         if let Some(file) = self.file.as_mut() {
@@ -160,6 +177,41 @@ impl QueryTab {
         self.update_title(cx);
         cx.emit(QueryTabEvent::FileChanged);
         cx.notify();
+    }
+
+    /// Whether the tab's file still has the name Jnana gave it (`Query
+    /// 3.sql`): the first ⌘S asks the user to confirm or change it.
+    pub fn needs_name(&self) -> bool {
+        self.file.as_ref().is_some_and(|f| f.auto_named)
+    }
+
+    /// Renames the tab's file in its folder to the name the user typed
+    /// (Rename, or confirming the name on a first ⌘S) and follows it.
+    /// Returns the old and new path, `None` when the name did not change
+    /// (it counts as confirmed). `Err` is the message for the name dialog.
+    /// The Scripts views are told; other tabs on the file are the caller's.
+    pub fn rename_file(&mut self, typed: &str, cx: &mut Context<Self>) -> Result<Option<(PathBuf, PathBuf)>, String> {
+        let Some(from) = self.file_path().map(Path::to_path_buf) else {
+            return Err("This tab has no file to rename.".into());
+        };
+        if !from.exists() {
+            // Its first write is still on the way: write it now, so there
+            // is a file to rename.
+            let body = self.sql(cx);
+            if let SaveOutcome::Failed(reason) = self.write_file_now(&body, cx) {
+                return Err(format!("Couldn’t save it: {reason}."));
+            }
+        }
+        let to = jnana_scripts::rename_script(&from, typed)?;
+        if let Some(file) = self.file.as_mut() {
+            file.auto_named = false;
+        }
+        if to == from {
+            return Ok(None);
+        }
+        self.set_file_path(to.clone(), cx);
+        jnana_scripts::note_renamed(&from, &to, cx);
+        Ok(Some((from, to)))
     }
 
     /// The tab's file went away (moved to the Trash): the tab keeps its
@@ -178,11 +230,13 @@ impl QueryTab {
     }
 
     /// The file a first edit creates: a table tab's script (with its
-    /// header), else `Query N.sql` in the connection's Jnana folder. `None`
-    /// in "Ask where to save" mode (and without the Scripts model).
-    fn new_file_target(&self, cx: &gpui_kit::App) -> Option<(PathBuf, Option<ScriptHeader>)> {
+    /// header), else a script in the connection's Jnana folder named after
+    /// the name the user gave the tab, or `Query N.sql` (then `true`: Jnana
+    /// chose the name, the first ⌘S asks to confirm it). `None` in "Ask
+    /// where to save" mode (and without the Scripts model).
+    fn new_file_target(&self, cx: &gpui_kit::App) -> Option<(PathBuf, Option<ScriptHeader>, bool)> {
         if self.table.is_some() {
-            return self.table_script(cx).map(|(path, header)| (path, Some(header)));
+            return self.table_script(cx).map(|(path, header)| (path, Some(header), false));
         }
         let scripts = Scripts::try_global(cx)?;
         let scripts = scripts.read(cx);
@@ -190,7 +244,19 @@ impl QueryTab {
             return None;
         }
         let connection = self.connection(cx)?;
-        Some((scripts.new_script_path(connection, &format!("Query {}", self.number), cx), None))
+        let (title, auto_named) = match &self.custom_title {
+            Some(title) => (title.to_string(), false),
+            None => (format!("Query {}", self.number), true),
+        };
+        Some((scripts.new_script_path(connection, &title, cx), None, auto_named))
+    }
+
+    /// Makes the tab's first file (see [`Self::new_file_target`]).
+    fn attach_new_file(&mut self, path: PathBuf, header: Option<ScriptHeader>, auto_named: bool, cx: &mut Context<Self>) {
+        self.attach_file(path, header, cx);
+        if let Some(file) = self.file.as_mut() {
+            file.auto_named = auto_named;
+        }
     }
 
     /// After an edit: the file saves once typing pauses; the first edit
@@ -211,9 +277,9 @@ impl QueryTab {
         if body.trim().is_empty() || self.file_detached {
             return;
         }
-        let Some((path, header)) = self.new_file_target(cx) else { return };
+        let Some((path, header, auto_named)) = self.new_file_target(cx) else { return };
         let text = file_text(header.as_ref(), &body);
-        self.attach_file(path, header, cx);
+        self.attach_new_file(path, header, auto_named, cx);
         if let Some(file) = &self.file {
             file.saver.update(cx, |saver, cx| saver.save_now(text, cx));
         }
@@ -262,8 +328,8 @@ impl QueryTab {
             if body.trim().is_empty() {
                 return SaveOutcome::NothingToSave;
             }
-            let Some((path, header)) = self.new_file_target(cx) else { return SaveOutcome::NothingToSave };
-            self.attach_file(path, header, cx);
+            let Some((path, header, auto_named)) = self.new_file_target(cx) else { return SaveOutcome::NothingToSave };
+            self.attach_new_file(path, header, auto_named, cx);
         } else if !self.is_unsaved(cx) {
             return SaveOutcome::NothingToSave;
         }
@@ -278,6 +344,9 @@ impl QueryTab {
         let text = file_text(header.as_ref(), &body);
         match jnana_scripts::write_script(&path, &text) {
             Ok(()) => {
+                // The Scripts tree lists it at once, even in a folder that
+                // did not exist until now.
+                jnana_scripts::note_written(&path, cx);
                 self.attach_file(path, header, cx);
                 SaveOutcome::Saved
             }
@@ -293,6 +362,8 @@ impl QueryTab {
         let outcome = match jnana_scripts::write_script(&file.path, &text) {
             Ok(()) => {
                 file.saver.update(cx, |saver, cx| saver.discard(cx));
+                let path = file.path.clone();
+                jnana_scripts::note_written(&path, cx);
                 SaveOutcome::Saved
             }
             Err(e) => {
