@@ -155,7 +155,11 @@ impl Autosaver {
         self.write = None;
         match result {
             Ok(()) => {
-                crate::note_written(&path, cx);
+                if path != self.path {
+                    self.settle_moved_write(&path, &text);
+                }
+                let written = self.path.clone();
+                crate::note_written(&written, cx);
                 if self.pending.is_some() {
                     // Newer text arrived meanwhile: write it unless its
                     // debounce is still running.
@@ -178,6 +182,27 @@ impl Autosaver {
                 self.set_state(SaveState::Failed(reason.clone()), cx);
                 cx.emit(AutosaveEvent::Failed(reason));
             }
+        }
+    }
+
+    /// The file was renamed (the Scripts view, a tab's Rename) while `text`
+    /// was being written to its old path `old`, which the write may have put
+    /// back. That copy must not linger as a second script: it moves to the
+    /// new path when its text is the one Jnana means the new path to hold
+    /// (or nothing is there yet), else it goes (the new path holds newer
+    /// text, written since).
+    fn settle_moved_write(&self, old: &Path, text: &str) {
+        if !std::fs::read(old).is_ok_and(|bytes| bytes == text.as_bytes()) {
+            return;
+        }
+        let result = if watch::is_own_contents(&self.path, text.as_bytes()) || !self.path.exists() {
+            watch::note_contents(&self.path, text.as_bytes());
+            std::fs::rename(old, &self.path)
+        } else {
+            std::fs::remove_file(old)
+        };
+        if let Err(e) = result {
+            log::warn!("scripts: couldn't tidy {} after a rename: {e}", old.display());
         }
     }
 }
@@ -219,4 +244,68 @@ pub fn read_script(path: &Path) -> std::io::Result<String> {
     let bytes = std::fs::read(path)?;
     watch::note_contents(path, &bytes);
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    //! A write still running when the file is renamed: the background
+    //! write lands on the old path only once the test lets it run.
+
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+
+    fn dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("jnana-autosave-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn read(path: &Path) -> String {
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    #[gpui_kit::test]
+    fn a_write_racing_a_rename_ends_up_at_the_new_path(cx: &mut TestAppContext) {
+        let dir = dir();
+        let (old, new) = (dir.join("Query 1.sql"), dir.join("daily.sql"));
+        std::fs::write(&old, "v1").unwrap();
+        let saver = cx.new(|_| Autosaver::new(old.clone()));
+        saver.update(cx, |s, cx| s.save_now("v2".into(), cx));
+        // The Scripts view renames the file before the write lands.
+        crate::rename_entry(&old, "daily.sql").unwrap();
+        saver.update(cx, |s, cx| s.set_path(new.clone(), cx));
+        cx.run_until_parked();
+        assert!(!old.exists(), "no second copy under the old name");
+        assert_eq!(read(&new), "v2", "the newest text is at the new path");
+        assert_eq!(saver.read_with(cx, |s, _| s.state().clone()), SaveState::Saved);
+    }
+
+    #[gpui_kit::test]
+    fn an_older_write_never_replaces_newer_text_after_a_rename(cx: &mut TestAppContext) {
+        let dir = dir();
+        let (old, new) = (dir.join("Query 1.sql"), dir.join("daily.sql"));
+        std::fs::write(&old, "v1").unwrap();
+        let saver = cx.new(|_| Autosaver::new(old.clone()));
+        saver.update(cx, |s, cx| s.save_now("v2".into(), cx));
+        // ⌘S writes the newest text at once, then the name is confirmed.
+        write_script(&old, "v3").unwrap();
+        crate::rename_entry(&old, "daily.sql").unwrap();
+        saver.update(cx, |s, cx| s.set_path(new.clone(), cx));
+        cx.run_until_parked();
+        assert!(!old.exists(), "no second copy under the old name");
+        assert_eq!(read(&new), "v3");
+    }
+
+    #[gpui_kit::test]
+    fn a_write_to_a_path_renamed_before_it_existed_moves_there(cx: &mut TestAppContext) {
+        let dir = dir();
+        let (old, new) = (dir.join("Query 1.sql"), dir.join("daily.sql"));
+        let saver = cx.new(|_| Autosaver::new(old.clone()));
+        saver.update(cx, |s, cx| s.save_now("v1".into(), cx));
+        saver.update(cx, |s, cx| s.set_path(new.clone(), cx));
+        cx.run_until_parked();
+        assert!(!old.exists());
+        assert_eq!(read(&new), "v1");
+    }
 }
