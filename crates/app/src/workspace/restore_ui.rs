@@ -93,7 +93,12 @@ impl Workspace {
                         })
                     }
                 };
-                query.update(cx, |q, cx| q.set_held(true, cx));
+                query.update(cx, |q, cx| {
+                    q.set_held(true, cx);
+                    // A table tab reads the server when it is first shown,
+                    // not all at once at launch.
+                    q.run_when_shown();
+                });
                 self.add_tab(id, query, window, cx);
                 opened += 1;
             }

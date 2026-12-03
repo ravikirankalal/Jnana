@@ -239,6 +239,52 @@ fn a_reconnected_session_says_once_that_the_statement_did_not_run(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn restored_table_tabs_run_their_query_only_once_shown(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let prod = add_prod(cx);
+    let table = |name: &str| SavedTab::Table { schema: "public".into(), name: name.into() };
+    let session = SavedSession {
+        connections: vec![
+            SavedConnection { id: profile().id, tabs: Vec::new() },
+            SavedConnection { id: prod, tabs: vec![table("orders"), table("customers"), table("products")] },
+        ],
+        front: Some(prod),
+    };
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.restore_session(session, window, cx)));
+    ui.look(cx, |_, _| ());
+    cx.run_until_parked();
+
+    let front = ui.front(cx);
+    let tabs: Vec<_> = ui.tabs(cx).into_iter().filter(|t| t.read_with(cx, |t, _| t.is_table_tab())).collect();
+    assert_eq!(tabs.len(), 3, "the three restored table tabs");
+    for tab in &tabs {
+        let asked = ui.run_requests(cx, tab).len();
+        if *tab == front {
+            assert_eq!(asked, 1, "the tab in front runs its table query");
+        } else {
+            assert_eq!(asked, 0, "{}: a tab not yet shown runs nothing", ui.title(cx, tab));
+            assert!(tab.read_with(cx, |t, _| t.waits_to_be_shown()));
+        }
+    }
+
+    // Brought forward, a hidden one runs, once.
+    let hidden = tabs.iter().find(|t| **t != front).cloned().expect("a hidden table tab");
+    let target = hidden.read_with(cx, |t, _| t.table_target().cloned()).expect("a table tab");
+    let ws = ui.workspace.clone();
+    let (schema, name) = (target.schema().to_string(), target.name().to_string());
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_table_tab(prod, schema.into(), name.into(), window, cx)));
+    assert_eq!(ui.front(cx), hidden);
+    ui.look(cx, |_, _| ());
+    cx.run_until_parked();
+    ui.look(cx, |_, _| ());
+    cx.run_until_parked();
+    assert_eq!(ui.run_requests(cx, &hidden).len(), 1, "shown, it runs its table query once");
+    assert!(!hidden.read_with(cx, |t, _| t.waits_to_be_shown()));
+}
+
+#[gpui_kit::test]
 fn a_read_only_connection_says_so_and_disables_edit(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.settle_connection(cx);
