@@ -311,7 +311,7 @@ html { scroll-behavior: smooth; }
         <dl>
           <dt>Decision</dt><dd>All server I/O runs on a dedicated async runtime with a small worker pool. UI code hands work to it and applies the result when it returns.</dd>
           <dt>Why</dt><dd>GPUI owns all UI state on one thread; any blocking there freezes the window. The work is network-bound, so a few async workers serve every connection.</dd>
-          <dt>Trade-off</dt><dd>Two executors to reason about. Dropping the UI side of a task does not stop the database side; stopping work is always an explicit cancel.</dd>
+          <dt>Trade-off</dt><dd>Two executors to reason about. The database side of a task is never aborted. Every run returns a handle owned by its tab: dropping the handle (for example by closing the tab) cancels the run when the connection can cancel, then lets it drain to its end. Metadata work always drains. Closing a connection is the only place a call is cut, and only after a bounded wait (5 s).</dd>
         </dl>
       </div>
 
@@ -325,11 +325,11 @@ html { scroll-behavior: smooth; }
       </div>
 
       <div class="dec">
-        <h4><span>D3</span>Two channels per connection: a user session and a metadata channel</h4>
+        <h4><span>D3</span>A control lane, a metadata lane and sessions per tab</h4>
         <dl>
-          <dt>Decision</dt><dd>Your statements run on one session per connection, shared by all its tabs and run one at a time. Its transaction is a first-class, identified object: commit and rollback name the transaction they mean, and a stale one is refused. Jnana's own work (schema reads, cancel) runs on a separate small metadata channel.</dd>
-          <dt>Why</dt><dd>Session state the user expects (transaction, variables, search path) stays in one place. Schema browsing and cancel do not wait behind a long query.</dd>
-          <dt>Trade-off</dt><dd>Tabs of one connection share one transaction and queue behind each other. A commit aimed at a transaction that has already ended does nothing and says so. The metadata channel is small, so heavy browsing queues there.</dd>
+          <dt>Decision</dt><dd>A connection is one transport (host, tunnel, TLS) shared by three kinds of server session. On connections that confirm commits, each tab gets its own user session, up to the profile's limit (default 4, range 1 to 16); tabs can opt in to share one session as a group. Other connections keep one user session shared by all tabs, run one at a time. A session's transaction is a first-class, identified object: commit and rollback name the transaction they mean, and a stale one is refused. A control lane is reserved for cancel and carries nothing else. Jnana's own schema reads go to one metadata session behind a scheduler with priorities, de-duplication and latest-wins slots.</dd>
+          <dt>Why</dt><dd>Session state the user expects (transaction, variables, search path) belongs to the tab that made it, so a Commit in one tab never commits another tab's writes. Cancel and schema browsing do not wait behind a long query, and cancel does not wait behind schema browsing.</dd>
+          <dt>Trade-off</dt><dd>More server sessions: each one is one more connection on the server, and session variables are per tab. Tabs that choose to share a session still share its transaction and queue behind each other. A commit aimed at a transaction that has already ended does nothing and says so. The metadata session is a single one, so heavy browsing queues there, in priority order.</dd>
         </dl>
       </div>
 
@@ -363,7 +363,7 @@ html { scroll-behavior: smooth; }
       <div class="dec">
         <h4><span>D7</span>Read the server only when the user is looking</h4>
         <dl>
-          <dt>Decision</dt><dd>Restored tabs connect and query only when shown; details panels read one part at a time, one table at a time, and cache briefly; checks that need a server wait until a tab has stayed in front.</dd>
+          <dt>Decision</dt><dd>Restored tabs connect and query only when shown; details panels cache briefly; readers do not limit themselves: the metadata scheduler's priorities and latest-wins slots decide what is read, so a part or check that is no longer wanted is replaced before it starts.</dd>
           <dt>Why</dt><dd>Production servers and slow dictionaries (Oracle) should not pay for tabs the user only passes through.</dd>
           <dt>Trade-off</dt><dd>A first view of something may wait for a read.</dd>
         </dl>
@@ -392,11 +392,11 @@ html { scroll-behavior: smooth; }
       <h2>6. Runtime model</h2>
       <div class="cards">
         <div class="card"><h4>UI thread</h4><p>Owns every piece of UI and application state. Handles input, renders, and applies results. File I/O for scripts and exports goes to GPUI's background executor.</p></div>
-        <div class="card"><h4>Database runtime</h4><p>A small async worker pool shared by all connections. Runs connects, statements, streaming, introspection, cancel and periodic upkeep.</p></div>
+        <div class="card"><h4>Database runtime</h4><p>A small async worker pool shared by all connections. Runs connects, statements, streaming, the metadata scheduler, cancel and periodic upkeep.</p></div>
         <div class="card"><h4>Bridge</h4><p>UI code starts a database task and awaits its result inside a UI task; the result is applied on the UI thread. Rows stream back over a bounded channel. Each connection also has one event task on the UI side that reads the session's event stream and applies it to the shared models.</p></div>
       </div>
-      <div class="note"><b>Cancellation policy.</b> Work on the database runtime is not cancelled when the UI stops waiting for it; a call already on the wire finishes. Stopping a statement is an explicit cancel sent to the server. Components that could start many reads (details panel, edit checks) therefore limit how many they start, rather than relying on dropping them.</div>
-      <p>Background loops: each connection runs one upkeep task in the database layer (keep-alive ping, automatic rollback of an idle transaction); it is the only sender of an automatic ROLLBACK. Its timers run on an injected clock, so tests drive time. The UI does not poll: connection status and transactions arrive as session events. A short UI timer only repaints the pending-commit countdown, and script folders are watched for outside changes.</p>
+      <div class="note"><b>Cancellation policy.</b> Work on the database runtime is never aborted. Every run (statement, script, explain, table page) returns a handle that its tab owns; the run's result arrives separately. Dropping the handle, which is what closing the tab does, sends one cancel through the control lane if a statement is on the wire, then lets the run drain; a run still waiting for its session's run lock never starts. When the connection cannot cancel, a dropped run only drains. Explicit Cancel (button, Esc) is the same cancel on the handle. Cancel is sent only while the session is running that very run, so it never reaches another tab's statement. Metadata work always drains: dropping a ticket withdraws a queued request, and a running one finishes and its result is discarded. Closing the connection cancels unfinished runs and waits up to 5 s for them to drain before it closes the sockets; this is the only place a call is cut.</div>
+      <p>Background loops: each user session runs one upkeep task in the database layer (keep-alive ping, automatic rollback of an idle transaction); it is the only sender of an automatic ROLLBACK. The control lane and the metadata session are kept alive on their own pings. Its timers run on an injected clock, so tests drive time. The UI does not poll: connection status and transactions arrive as session events. A short UI timer only repaints the pending-commit countdown, and script folders are watched for outside changes.</p>
     </section>
 
     <section id="connection">
@@ -436,16 +436,18 @@ html { scroll-behavior: smooth; }
             <text class="t-md" x="480" y="245" text-anchor="middle">Lost</text>
           </svg>
         </div>
-        <figcaption>The session reports its link as Connected, Reconnecting, Lost or Closed; the figure's Idle, Connecting and Failed belong to the connection before it has a session. A Lost session reconnects on next use, or, on a profile set to manual reconnect (the default for Production), stays Lost until the user reconnects. Each reconnect starts a new epoch (+1); the session publishes SessionLost, saying what was lost, when it finds the loss and Reconnected when the new session is up. A transaction open at the loss ends as rolled back (cause: session lost), and a statement in flight ends as Outcome unknown. The new session gets only Jnana's setup again; the user's own settings are reported as not restored, and Replay runs them again. Connecting passes through visible stages: reach the host, open each SSH hop, negotiate TLS, sign in, open the session, apply session setup (read-only mode, timeouts). A restored Production connection stays Idle until the user connects it.</figcaption>
+        <figcaption>The session reports its link as Connected, Reconnecting, Lost or Closed; the figure's Idle, Connecting and Failed belong to the connection before it has a session. A Lost session reconnects on next use, or, on a profile set to manual reconnect (the default for Production), stays Lost until the user reconnects. Each user session has its own epoch and its own loss: a reconnect starts a new epoch (+1) for that session only, and the others are unaffected until they find their own loss (a dead SSH tunnel marks every session lost; the transport is re-established first, once). the session publishes SessionLost, saying what was lost, when it finds the loss and Reconnected when the new session is up. A transaction open at the loss ends as rolled back (cause: session lost), and a statement in flight ends as Outcome unknown. The new session gets only Jnana's setup again; the user's own settings are reported as not restored, and Replay runs them again. Connecting passes through visible stages: reach the host, open each SSH hop, negotiate TLS, sign in, open the session, apply session setup (read-only mode, timeouts). A restored Production connection stays Idle until the user connects it. Connecting reaches the host once (the transport: tunnel, TLS, endpoint, shared by every session), opens the first user session with the stages above, then opens the control and metadata lanes without stages; a failure of either lane does not fail the connect.</figcaption>
       </figure>
       <div class="tbl"><table>
-        <thead><tr><th>Engine</th><th>User session</th><th>Metadata channel</th><th>Cancel</th></tr></thead>
+        <thead><tr><th>Engine</th><th>User sessions</th><th>Metadata (one session, scheduled)</th><th>Cancel lane</th><th>How cancel capability is detected</th></tr></thead>
         <tbody>
-          <tr><td>PostgreSQL</td><td>One dedicated session</td><td>Small pool</td><td>Server-side cancel of the user session, sent on the metadata channel</td></tr>
-          <tr><td>MySQL / MariaDB</td><td>One dedicated session</td><td>Small pool</td><td>Kill the running query, sent on the metadata channel</td></tr>
-          <tr><td>Oracle</td><td>One dedicated session</td><td>One session</td><td>Cancel by session id, sent on the metadata channel; needs a system privilege</td></tr>
+          <tr><td>PostgreSQL</td><td>One per tab on confirm-commit connections (up to the limit); else one shared</td><td>One session</td><td>Dedicated control session: server-side cancel of the user session's backend</td><td>Open the control session at connect; if it fails, cancel is unavailable (retried on the next cancel)</td></tr>
+          <tr><td>MySQL / MariaDB</td><td>As above</td><td>One session</td><td>Dedicated control session: kill the running query</td><td>As PostgreSQL</td></tr>
+          <tr><td>Oracle</td><td>As above</td><td>One session</td><td>Dedicated control session issuing ALTER SYSTEM CANCEL SQL by session id and serial. The protocol break on the session's own socket replaces it only once verified on a server (not yet)</td><td>Read the session's id and serial and the ALTER SYSTEM privilege on the first session. Unavailable without the privilege, without a readable serial, or on a server older than 18c</td></tr>
         </tbody>
       </table></div>
+      <p><b>Sessions.</b> The first session (S1) opens at connect and stays open while the connection does; others open on demand when a tab first needs one (its first run or table query) and close when their last tab leaves. A tab reuses an idle session with no transaction before a new one is opened. With every session in use, a new query or file tab asks which session to join, and table and restored tabs join the one with no open transaction and the fewest tabs. Groups are not persisted; restored tabs attach again on first use. The tab strip tags attached tabs S1, S2 and so on (grouped tabs are highlighted), and the status bar names the front tab's session and opens the session list. The limit is the profile's Sessions setting in Safety; it is read when the connection opens, so a change applies through Save and reconnect.</p>
+      <p><b>Cancel unavailable.</b> Cancel capability is detected at connect and published with the connection, so the interface knows before a statement runs. When it is unavailable, the status bar shows "Cancel unavailable", the Cancel button is disabled with a tooltip giving the reason (for Oracle without the privilege: the ALTER SYSTEM privilege is missing, the statement runs until it finishes, closing the tab does not stop it, ask your DBA or set a statement timeout), and Esc does nothing.</p>
     </section>
 
     <section id="state">
