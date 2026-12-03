@@ -675,13 +675,18 @@ impl Connections {
             return;
         }
         let conn = conn.clone();
+        let started_on = conn.clone();
         let fut = on_tokio(cx, async move { conn.reconnect().await.map_err(|e| format!("{e:#}")) });
         cx.spawn(async move |this, cx| {
             let result = fut.await;
             _ = this.update(cx, |this, cx| {
                 // Success arrives as session events; a failure ends the
-                // session as the user sees it.
-                if let Err(e) = result {
+                // session as the user sees it, unless it is no longer `id`'s
+                // session (disconnected and connected again meanwhile).
+                let current = matches!(this.sessions.get(&id), Some(Session::Connected(c)) if Arc::ptr_eq(c, &started_on));
+                if let Err(e) = result
+                    && current
+                {
                     let had_txn = this.projection.remove(id).is_some_and(|s| s.txn.is_some());
                     this.sessions.insert(id, Session::Failed(e));
                     cx.emit(ConnectionsEvent::StatusChanged(id));

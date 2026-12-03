@@ -592,6 +592,11 @@ impl QueryTab {
 
     /// Binds the tab to a connection (`None` follows the active connection).
     pub fn set_connection(&mut self, connection: Option<Uuid>, cx: &mut Context<Self>) {
+        if connection != self.connection {
+            // A Reconnect (and run again) of the old connection stays with it:
+            // its statements must never run on the new one.
+            self.awaiting_reconnect = None;
+        }
         self.connection = connection;
         self.refresh_text_marks(cx);
         cx.notify();
@@ -1094,7 +1099,9 @@ impl QueryTab {
     /// Starts a run; `confirmed` skips the check for writes without WHERE.
     fn start_checked(&mut self, kind: RunKind, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_completions(cx);
-        if self.running.is_some() {
+        // While Reconnect (and run again) waits, a new run would replace the
+        // statements it replays (and race the reconnect).
+        if self.running.is_some() || self.awaiting_reconnect.is_some() {
             return;
         }
         let Some(id) = self.connection(cx) else {

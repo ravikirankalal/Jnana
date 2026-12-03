@@ -765,8 +765,10 @@ pub fn guard(
 }
 
 /// Commits or rolls back `txn` on `connection`, then runs `then` once the
-/// session answered without error. A transaction that already ended (or
-/// none at all) needs no answer: `then` runs at once.
+/// session answered without error. A transaction that already ended, with
+/// none open since, needs no answer: `then` runs at once. If another one
+/// opened meanwhile, the answer was not about it: `then` does not run (the
+/// next close or reconnect asks about that one).
 fn finish_then(
     transactions: &Entity<Transactions>,
     connection: Uuid,
@@ -778,7 +780,9 @@ fn finish_then(
 ) {
     let open = transactions.read(cx).open(connection).map(|p| p.id());
     let Some(txn) = txn.filter(|t| Some(*t) == open) else {
-        if let Some(then) = then {
+        if open.is_none()
+            && let Some(then) = then
+        {
             then(window, cx);
         }
         return;

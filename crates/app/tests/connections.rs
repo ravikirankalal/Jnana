@@ -245,6 +245,39 @@ fn closing_with_writes_pending_asks_with_cancel_focused(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn the_guards_answer_never_covers_a_transaction_opened_since(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let (id, tab) = confirming_session(&ui, cx);
+    let a = open_txn(cx, id, &tab, vec![]);
+    ui.press(cx, "secondary-w");
+    // While the dialog is up, A ends and B opens (another run on the connection).
+    let b = TxnId::for_test(2);
+    let now = Instant::now();
+    let info = TxnInfo {
+        id: b,
+        opened_by: TxnOrigin::Implicit,
+        opened_at: now,
+        last_activity: now,
+        deadline: None,
+        writes: Writes::for_test(vec![UPDATE.into()]),
+        rows_changed: 1,
+    };
+    push(
+        cx,
+        id,
+        vec![
+            SessionEvent::TxnRolledBack { txn: a, cause: RollbackCause::Timeout, statements: 1, rows_changed: 42 },
+            SessionEvent::TxnOpened(b),
+            SessionEvent::State(snap(2, Some(info))),
+        ],
+    );
+    // Rolling back A, as answered, does not close the tab with B open.
+    ui.click(cx, "tx-guard-rollback");
+    assert!(ui.tabs(cx).contains(&tab));
+    assert!(cx.update(|cx| Transactions::global(cx).read(cx).open(id).is_some_and(|p| p.id() == b)));
+}
+
+#[gpui_kit::test]
 fn implicit_commit_ddl_asks_before_it_runs(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let ran = std::rc::Rc::new(std::cell::Cell::new(false));
