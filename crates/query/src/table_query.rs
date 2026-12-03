@@ -34,7 +34,7 @@ use gpui_kit::{
 };
 use jnana_connections::Connections;
 use jnana_db::sql::{Filter, FilterKind, FilterOp, LIMIT_CHOICES, TableQuery, TableRef};
-use jnana_db::{Column, Engine, ObjectKind, Outcome, ValueKind};
+use jnana_db::{Column, Engine, Gated, ObjectKind, Outcome, RunRequest, ValueKind};
 use jnana_ui::AppIcon;
 use jnana_ui::actions::{QUERY_CONTEXT, RunTableQuery};
 use uuid::Uuid;
@@ -864,7 +864,7 @@ impl ResultsControls {
 
     /// Whether the paging line shows: more rows can be fetched.
     pub fn shows_paging(&self) -> bool {
-        self.shown.as_ref().is_some_and(|s| s.has_more && (s.from_table || jnana_db::plan::is_read_only(&s.sql, s.engine)))
+        self.shown.as_ref().is_some_and(|s| s.has_more && (s.from_table || jnana_db::gate::is_plain_read(&s.sql, s.engine)))
     }
 
     fn load_more(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -893,8 +893,8 @@ impl ResultsControls {
         let task = cx.spawn_in(window, async move |this, cx| {
             let total = if all {
                 let conn = connection.clone();
-                let r = jnana_ui::on_tokio(&(), async move { conn.run_script_unrecorded(&count_sql, 1).await }).await;
-                match r.into_iter().next().map(|r| r.outcome) {
+                let r = jnana_ui::on_tokio(&(), async move { conn.run_script_unrecorded(&count_sql, 1, RunRequest::default()).await }).await;
+                match r.ran().unwrap_or_default().into_iter().next().map(|r| r.outcome) {
                     Some(Outcome::Rows(rs)) => rs.cell(0, 0).and_then(|v| v.parse::<u64>().ok()),
                     _ => None,
                 }
@@ -911,7 +911,7 @@ impl ResultsControls {
                     } else {
                         (page_sql(0, 0), 0, fetched + rows)
                     };
-                    let work = jnana_ui::on_tokio(&(), async move { connection.run_script_unrecorded(&sql, limit).await });
+                    let work = jnana_ui::on_tokio(&(), async move { connection.run_script_unrecorded(&sql, limit, RunRequest::default()).await });
                     let me = me.clone();
                     let grid_weak = grid_weak.clone();
                     cx.spawn(async move |cx| {
@@ -919,7 +919,14 @@ impl ResultsControls {
                         _ = me.update(cx, |this, cx| {
                             this.paging = None;
                             let Some(grid) = grid_weak.upgrade() else { return };
-                            match result.into_iter().next().map(|r| r.outcome) {
+                            // Paging re-runs a plain read: the gate lets it go, or
+                            // says why not (a lost session), as an error.
+                            let outcome = match result {
+                                Gated::Ran(results) => results.into_iter().next().map(|r| r.outcome),
+                                Gated::Refused(refusal) => Some(Outcome::Error(refusal.message)),
+                                Gated::NeedsConfirmation(_) => None,
+                            };
+                            match outcome {
                                 Some(Outcome::Rows(rs)) => {
                                     let got = rs.row_count();
                                     let truncated = rs.truncated;
@@ -936,7 +943,7 @@ impl ResultsControls {
                                         shown.has_more = if from_table { got >= rows } else { truncated };
                                     }
                                 }
-                                Some(Outcome::Error(e)) => {
+                                Some(Outcome::Error(e) | Outcome::Unknown(e)) => {
                                     if let Some(window) = cx.active_window() {
                                         _ = window.update(cx, |_, window, cx| {
                                             window.push_notification(

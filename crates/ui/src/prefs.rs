@@ -17,7 +17,15 @@ pub(crate) fn init(cx: &mut App) {
         Some(Err(e)) => (Preferences::default(), Some(format!("{e:#}"))),
         None => (Preferences::default(), None),
     };
+    hand_to_gate(&prefs);
     cx.set_global(AppPrefs { prefs, store, load_error });
+}
+
+/// The session's gate reads the preferences that decide what needs a yes
+/// (an UPDATE or DELETE without WHERE); it gets them at start and on every
+/// change.
+fn hand_to_gate(prefs: &Preferences) {
+    jnana_db::gate::set_prefs(jnana_db::gate::GatePrefs { confirm_unbounded_writes: prefs.confirm_unbounded_writes });
 }
 
 impl AppPrefs {
@@ -60,6 +68,7 @@ impl AppPrefs {
     pub fn update(cx: &mut App, edit: impl FnOnce(&mut Preferences)) {
         let this = cx.global_mut::<Self>();
         edit(&mut this.prefs);
+        hand_to_gate(&this.prefs);
         if let Some(store) = &this.store
             && let Err(e) = store.save_preferences(&this.prefs)
         {

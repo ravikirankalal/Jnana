@@ -65,9 +65,11 @@ Phase 4 implements the architecture review in `docs/HLD-REVIEW.md` (findings R1�
 ## Definition of done for the phase (QA phase)
 
 ### QA checklist carried from earlier work
+- The `regression` workflow is disabled (owner, 3 Dec) until phase 4 is complete: re-enable it (`gh api -X PUT repos/ravikirankalal/Jnana/actions/workflows/regression.yml/enable`) and update the goldens in the QA phase.
 - Step 1 review fixes (PR #59): run jnana-db `session::tests` and `sql::tests`, the oracle-rs piggyback test (`cargo test --manifest-path crates/db/vendor/oracle-rs/Cargo.toml`), app `tests/connections.rs::the_guards_answer_never_covers_a_transaction_opened_since`, and `live`.
 - By hand (no automated test): a late failure of an old reconnect never marks the new session Failed; moving a tab during "Reconnect and run again" doesn't replay on the other database; runs are refused while a tab waits for reconnect.
 - Headless explorer DDL-reload tests (need an explorer test hook).
+- PR #60 review: run the new gate (`WITH … UPDATE`), Run again (`StreamSummary.sent`) and status-Reconnect tests. Known gaps to decide in QA: a writable CTE without WHERE (`WITH x AS (DELETE FROM t RETURNING id) SELECT …`) is not confirmed; a SET rolled back inside a transaction is still offered in "not restored" after a reconnect (CodeRabbit 4791357516, deferred).
 
 - `cargo test --workspace --all-targets` passes; live tests pass against local PostgreSQL, MariaDB and Oracle; visual regression passes; the app is checked at 2x against the approved mockups.
 
@@ -764,6 +766,8 @@ ReconnectFailed { message: String },                                  // unchang
 - **Batch B** Step 4: cancel on drop for runs; metadata calls drain. Step 5: one session per tab on confirm-commit connections, per-profile maximum 4 (configurable), opt-in shared tab groups; other connections keep one shared session.
 - **Batch C** Step 6: generated edits use bind variables; review and log show SQL, bound values and a literal preview.
 
+- **Mockups approved (3 Dec 2026):** canvas "Jnana v2 phase 4: safety and sessions" (https://claude.ai/artifact/Sh4trRLqkMxpbJJShRTcCv), all artboards and their copy. Approved behaviours: Replay continues past a refused setting and reports "k of K settings restored"; with every session in use, a new tab asks which session to join (batch B).
+
 ### Decisions for the project owner (before code, as asked)
 
 1. **D1. Reads on confirm-commit (PostgreSQL, MySQL).** Proposal: every read outside a transaction runs in a server read-only transaction (`BEGIN READ ONLY … ROLLBACK`). No pending transaction appears, and a misclassified write fails on the server instead of committing.
@@ -837,6 +841,698 @@ ReconnectFailed { message: String },                                  // unchang
    - Cancel first in focus, as in the existing implicit-commit dialog.
 7. **Refusal and lost-transaction copy, as text only.** The D7 refusal messages, `TxnError::Lost` (D11) and the `SessionReplaced` refusal. These use existing message styles, so they need copy approval only, not a visual mockup.
 
+## Contract: batch B (steps 4 and 5)
+
+**Today (phase4/batch-A, 58766aa).**
+
+*Cancel and runs (R5)*
+- **Cancel shares the metadata lane.**
+  - PostgreSQL sends `SELECT pg_cancel_backend(pid)` on the metadata pool (`PgBackend::meta`, `PgPoolOptions::max_connections(2)`). MySQL sends `KILL QUERY id` on `MyBackend::meta`, also a pool of 2.
+  - Oracle sends `ALTER SYSTEM CANCEL SQL 'sid,serial'` on `OraBackend::meta`, the one session that also serves every dictionary query. So Cancel waits behind schema browsing.
+  - The same lane carries PostgreSQL's early-stop cancel (`PgBackend::execute`, a sink stopped early outside a transaction) and Oracle's statement-timeout watchdog (`Connection::send` → `cancel_backend`).
+- **The Oracle break exists but is unused.** The vendored `BreakHandle::send_break` (plain TCP only) is marked EXPERIMENTAL in `oracle-rs/src/connection.rs`. On Oracle Free 23ai the server ignored the in-band marker during `DBMS_SESSION.SLEEP`, and with an urgent byte the session hung. The reset handshake is not implemented.
+- **Cancel capability is not known up front.**
+  - Oracle `cancel()` fails only when used. Its message is "cancel needs this session's serial number…", or the server's error for a missing ALTER SYSTEM.
+  - Nothing is detected at connect, and the UI cannot show it.
+- **Runs have no owner.**
+  - `QueryTab::launch` runs the work through `jnana_ui::on_tokio`, which is `jnana_db::spawn` plus a JoinHandle. Dropping the tab drops the UI task, but the database task keeps running.
+  - Closing a running tab leaves its statement on the server. Under D3 that statement blocks every other tab of the connection, because they all share `PgBackend::session: Mutex<PgConnection>` and its MySQL and Oracle equivalents.
+- **Readers throttle themselves.**
+  - The inspector reads one part at a time (`Inspector::in_flight`, `waiting`, the "passed-over tables" comment).
+  - The table tab's edit check waits until the tab has stayed in front for 1 s (`EDIT_CHECK_AFTER`, `meta_waiting`, `meta_due`, `meta_asked`).
+  - Oracle shares column reads for 2 s (`COLUMNS_SHARED_FOR`, `columns_shared`).
+  - The explorer (`load_objects`, `load_columns`), completion (`complete.rs`) and the connection dialog (`list_databases`, `list_schemas`) call the metadata functions directly.
+  - Oracle `explain` runs `EXPLAIN PLAN` plus `COMMIT` on the metadata session.
+
+*Sessions (R1)*
+- **One session per connection.** `Connection` holds one `session::Session` actor and one `Backend`. All tabs of the connection share its transaction, epoch, token book, current schema and serial queue.
+- **The UI is keyed by connection only.**
+  - `Connections`: `Projection` is a `HashMap<Uuid, SessionSnapshot>`, and the bridge is per connection.
+  - `Transactions` (`Book.open: HashMap<Uuid, OpenTxn>`) and the workspace's `last_ran: HashMap<Uuid, …>` are keyed the same way.
+  - `QueryTab` knows its connection (`connection: Option<Uuid>`), not its session.
+  - So in tab B, a COMMIT (or DDL that commits implicitly on MySQL or Oracle) commits tab A's writes.
+- **No limit setting.** `ConnectionProfile` has no session count.
+
+**After batch B.**
+- **Control lane.** Each connection has a control lane that carries only cancel. On PostgreSQL and MySQL it is a dedicated session opened at connect. On Oracle it is the protocol break once verified, otherwise a dedicated control session.
+- **Cancel capability.** It is detected at connect and published. The UI shows "Cancel unavailable" from the approved mockup.
+- **Metadata.** The metadata channel is one session per connection behind a scheduler with priorities, de-duplication and latest-wins slots. Metadata calls always drain and are never aborted.
+- **Owned runs.** Every run returns a `RunHandle` owned by its tab. Dropping the handle cancels the run (when cancel is available), then lets it drain. Closing a tab cancels its run.
+- **Sessions per tab.**
+  - On confirm-commit connections a connection holds up to `max_sessions` user sessions (default 4). Each session has its own Session actor, transaction, epoch, tokens, upkeep and events.
+  - A tab attaches to a session. Tabs can share one in an opt-in group.
+  - Other connections keep the single shared session, as today.
+- **The UI follows the sessions.** Transactions, pending commits, notices and status are kept per session. The profile setting, the session tags, the session list and the shared-group state follow the approved mockups.
+
+---
+
+### `jnana-db`
+
+#### 1. Profile setting (step 5)
+
+```rust
+// crates/db/src/profile.rs
+pub const DEFAULT_MAX_SESSIONS: u8 = 4;
+pub const MAX_SESSIONS_RANGE: std::ops::RangeInclusive<u8> = 1..=16;
+
+pub struct ConnectionProfile { /* … */ pub max_sessions: u8 }   // serde default DEFAULT_MAX_SESSIONS; loaded values clamped to the range
+impl ConnectionProfile {
+    /// Sessions this connection may hold: `max_sessions` when it confirms
+    /// commits, else 1 (other connections keep one shared session).
+    pub fn session_limit(&self) -> u8;
+}
+```
+- **Storage.** `ProfileFile` gains `#[serde(default = "default_max_sessions")] max_sessions: u8`, so older files load with 4. Out-of-range values are clamped on load.
+- **When a change applies.** The limit is read when the connection opens. A change saved on a connected profile applies through the dialog's existing "Save and reconnect".
+
+#### 2. Lanes and the session split (steps 4 and 5)
+
+A connection becomes one transport, a control lane, a metadata lane and 1..=limit user sessions:
+
+```rust
+// crates/db/src/lib.rs
+pub struct Connection {
+    pub profile: ConnectionProfile,
+    transport: Transport,                       // resolved profile, SSH tunnel, cert, endpoint; shared by every lane
+    control: control::ControlLane,              // cancel only
+    meta: meta::MetaScheduler,                  // one metadata session
+    sessions: parking_lot::RwLock<Vec<Arc<UserSession>>>,   // S1 opened at connect; others on demand
+    capabilities: parking_lot::RwLock<Capabilities>,
+    ids: Arc<IdSource>,                         // TxnId and RunId counters shared by all sessions: unique per Connection
+    fanout: Fanout,                             // connection-level subscribers (see 5)
+    /* tracer, history, log */
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SessionId(u8);                       // 1-based; lowest free number reused
+impl SessionId { pub const FIRST: SessionId; pub fn number(self) -> u8; }
+impl fmt::Display for SessionId { /* "S1" */ }
+
+pub struct UserSession {                        // one server session with its own Session actor
+    pub id: SessionId,
+    actor: session::Session,                    // core, TokenBook, subscribers, upkeep (renamed from today's `Session`)
+    backend: parking_lot::RwLock<Arc<SessionBackend>>,
+    run_lock: tokio::sync::Mutex<()>,           // held for a whole run, see 4
+    info: parking_lot::RwLock<ServerInfo>,      // its own pid / thread / SID,serial
+    session_schema: parking_lot::RwLock<SessionSchema>,
+    address: parking_lot::RwLock<control::Target>,   // what the control lane cancels
+}
+```
+- **Connect splits into steps.** `connect::establish` becomes:
+  - `establish_transport` (resolve, reach, tunnel, TLS probe; the stages as today);
+  - `open_session(&Transport) -> SessionBackend` (sign in, open, `run_setup`, the post-setup checks);
+  - `open_meta(&Transport)`;
+  - `open_control(&Transport, &ServerInfo)`.
+- **What `connect_staged` does.** It runs `establish_transport`, opens S1 with its stages reported as today, then opens the control and metadata lanes without reporting stages. A failure of either lane is not fatal; see 3.
+- **Backends.** `Backend` splits into:
+  - `SessionBackend::{Postgres(PgSession), MySql(MySession), Oracle(OraSession)}`, one user connection each;
+  - `meta::MetaBackend::{Postgres(PgConnection), MySql(MySqlConnection), Oracle(OraMeta)}`;
+  - `control::ControlLane`.
+- **Dictionary code moves.** The dictionary readers (`list_objects`, `list_columns`, `table_details`, `*_part`, `ddl`, `explain` for Oracle, and `meta_query*`) become functions over `MetaBackend`, in `crates/db/src/meta/{postgres,mysql,oracle}.rs`. This prepares the Catalog split in step 6.
+  - Oracle's `has_default_vc`, `has_identity`, `user` and `ddl_transforms` move to `OraMeta`.
+- **The PostgreSQL and MySQL pools go.** No `PgPool` or `MySqlPool` remains. `list_schemas` for another PostgreSQL database keeps its short-lived connection, as a metadata job.
+
+#### 3. Control lane and cancel capability (step 4)
+
+```rust
+// crates/db/src/control.rs (new, pub mod control)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CancelPath {
+    ControlSession,                 // PG pg_cancel_backend / MySQL KILL QUERY / Oracle ALTER SYSTEM CANCEL SQL, on the lane's own session
+    Break,                          // Oracle TNS break + reset on the user session's socket (plain TCP, verified servers only)
+    Unavailable(CancelUnavailable),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CancelUnavailable {
+    NoPrivilege { privilege: &'static str, user: String },   // Oracle without ALTER SYSTEM (approved copy)
+    SessionIdUnknown { user: String },                        // Oracle serial not readable (DBMS_DEBUG_JDWP revoked)
+    ServerTooOld { version: String },                         // Oracle < 18c: no ALTER SYSTEM CANCEL SQL
+    LaneFailed { message: String },                           // the control session could not be opened (any engine); retried on the next cancel
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Capabilities { pub cancel: CancelPath, pub session_limit: u8 }
+
+/// Pure: which cancel path a connection has (unit-tested table).
+pub fn cancel_path(engine: Engine, version: &str, serial_known: bool, has_alter_system: Option<bool>,
+                   break_usable: bool, lane: Result<(), String>, user: &str) -> CancelPath;
+
+pub(crate) enum Target { Pid(i32), Thread(u64), OracleSidSerial(String), OracleBreak(/* BreakHandle */) }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CancelError { Unavailable(CancelUnavailable), NotRunning, Failed(String) }
+```
+- **Detection at connect.**
+  - **PostgreSQL / MySQL.** Open the control session (same options, no session setup). The result is `ControlSession`, or `Unavailable(LaneFailed)`.
+  - **Oracle.** The path is `Break` only when all of these hold:
+    - `break_handle()` is `Some` (plain TCP);
+    - `control::ORACLE_BREAK_VERIFIED` (a `const bool`, `false` in this batch) is true;
+    - the vendored driver implements the break *and the reset handshake*. The orchestrator sets the const to true in QA once the live break test passes.
+  - **Oracle without a break.** Read the following on S1 as Internal, logged:
+
+    ```sql
+    SELECT COUNT(*) FROM session_privs WHERE privilege = 'ALTER SYSTEM'
+    ```
+
+    Then decide:
+    - `0` → `NoPrivilege { privilege: "ALTER SYSTEM", user }`;
+    - empty `sid_serial` → `SessionIdUnknown`;
+    - major version < 18 → `ServerTooOld`;
+    - otherwise open a dedicated control session → `ControlSession`, or `LaneFailed`.
+  - **Capability is per connection.** It is computed once from S1. A later session whose serial cannot be read gets `SessionIdUnknown` from `RunHandle::cancel`.
+- **What the lane carries.** Only cancel requests and its own keep-alive ping, sent by the connection's upkeep at the profile's keep-alive interval. It carries nothing else. Every cancel is logged as Internal, as today.
+- **Statements that move onto the lane.**
+  - PostgreSQL's early-stop cancel in `execute`.
+  - The Oracle statement-timeout watchdog. With `Unavailable`, the watchdog sends nothing and logs `-- statement timeout: cancel unavailable` once.
+- **`LaneFailed` retries.** The next cancel reopens the lane once. Success publishes the new `Capabilities`.
+- **Vendored driver work** (`crates/db/vendor/oracle-rs`). Implement the reset handshake after `send_break`, as python-oracledb does: read until the RESET marker, send RESET, and discard the ORA-01013 response, so the session stays usable.
+  - Keep it behind `ORACLE_BREAK_VERIFIED`.
+  - Update the EXPERIMENTAL note to say what was verified and what was not.
+
+#### 4. `RunHandle`: cancel on drop, then drain (step 4, decided)
+
+```rust
+// crates/db/src/run.rs (new)
+pub struct RunHandle { shared: Arc<RunShared>, session: SessionId }       // not Clone
+pub struct RunDone<T>(/* oneshot::Receiver<T> */);                         // runtime-agnostic Future<Output = Result<T, RunDropped>>
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct RunDropped;
+
+impl RunHandle {
+    pub fn session(&self) -> SessionId;
+    pub fn is_finished(&self) -> bool;
+    /// Explicit Cancel (button, Esc). Idempotent. The run then ends with
+    /// the server's cancellation error, as today.
+    pub async fn cancel(&self) -> Result<(), CancelError>;
+}
+impl Drop for RunHandle { /* not finished → mark dropped; spawn: cancel_if_running(); never abort the run task */ }
+
+impl UserSession {
+    pub fn start_streaming(self: &Arc<Self>, script: &str, row_limit: usize, req: RunRequest,
+                           tx: mpsc::Sender<StreamEvent>) -> (RunHandle, RunDone<Gated<()>>);           // Source::Typed
+    pub fn start_streaming_unrecorded(…same…) -> (RunHandle, RunDone<Gated<()>>);                      // Source::Generated
+    pub fn start_script(…) -> (RunHandle, RunDone<Gated<Vec<StatementResult>>>);
+    pub fn start_script_unrecorded(…) -> (RunHandle, RunDone<Gated<Vec<StatementResult>>>);
+    pub fn start_statement_at(…) -> (RunHandle, RunDone<Gated<Option<(Range<usize>, StatementResult)>>>);
+    pub fn start_explain(&self, sql: &str, analyze: bool, req: RunRequest) -> (RunHandle, RunDone<Result<Gated<Plan>>>);
+}
+```
+- **Semantics.**
+  - The run task is spawned on the database runtime and is never aborted.
+  - Before each statement, guard statements included, it checks `dropped`. Once the handle is dropped, nothing more is sent.
+  - A run whose handle is dropped while it still waits for `run_lock` never starts. Nothing is sent or logged.
+  - A run whose handle is dropped during a statement gets exactly one cancel request through the control lane, then drains to its end. Its closing guard `ROLLBACK` (for `ReadTxn`) still runs, and the core sees every statement finish.
+  - With `CancelPath::Unavailable` it only drains. This is what the mockup says: "Closing the tab doesn't stop it either."
+- **Cancel targeting.**
+  - A run holds its session's `run_lock` from its first statement to its last.
+  - Cancel is sent only when, under the session lock, `snapshot().running` is a `RunId` of *this* run. A cancel therefore never reaches another tab's run.
+  - A cancel that arrives after the statement ended is harmless: idle `pg_cancel_backend` and `KILL QUERY` do nothing, and Oracle's error is logged and ignored.
+- **Other users of `run_lock`.** `commit`, `rollback`, `apply_edits`, `set_current_schema`, `replay_settings`, `refresh_current_schema` and the upkeep's automatic ROLLBACK take it too. In a shared group, a Commit therefore waits for the other tab's script to finish instead of slipping between its statements.
+- **What does not get a handle, and drains.** `commit`, `rollback`, `apply_edits` (a failure rolls the edits back, as today), `set_current_schema` and `replay_settings`.
+- **Removed from the public API:** `Connection::{run_streaming, run_streaming_unrecorded, run_script, run_script_unrecorded, run_statement_at, explain, cancel}`. `UserSession` keeps `pub(crate)` async forms for the start functions and for tests.
+- **Closing.** `Connection::close` cancels every unfinished run, waits for the drains for at most 5 s, then rolls back open transactions and logs off as today. Past 5 s, it closes the sockets.
+  - This is the one place a call is cut. It cannot desync a session, because the session ends.
+
+#### 5. Session actors per tab (step 5)
+
+```rust
+impl Connection {
+    pub fn capabilities(&self) -> Capabilities;
+    pub fn session_limit(&self) -> u8;                              // profile.session_limit()
+    pub fn sessions(&self) -> Vec<Arc<UserSession>>;                // open ones, by id
+    pub fn session(&self, id: SessionId) -> Option<Arc<UserSession>>;
+    /// Opens the next session (lowest free id): sign in, setup, checks,
+    /// upkeep. Logged "-- open session S2 …". Refused at the limit.
+    pub async fn open_session(&self) -> Result<Arc<UserSession>, OpenSessionError>;
+    /// Rolls back an open transaction (Internal, cause SessionLost), logs
+    /// off, publishes SessionClosed. Never S1 while the connection is open.
+    pub async fn close_session(&self, id: SessionId);
+    /// Reconnects every lost session (status bar Reconnect).
+    pub async fn reconnect_lost(&self) -> Result<(), ConnectError>;
+    pub fn events(&self) -> ConnectionEvents;
+    pub async fn close(&self);
+}
+
+pub enum OpenSessionError { Limit { limit: u8 }, Connect(ConnectError) }
+
+impl UserSession {          // everything that depends on one server session moves here from Connection
+    pub fn snapshot(&self) -> SessionSnapshot;
+    pub fn server_info(&self) -> ServerInfo;
+    pub fn current_schema(&self) -> Option<String>;
+    pub fn search_path(&self) -> Option<String>;
+    pub fn schema_switch_sql(&self, schema: &str) -> String;
+    pub async fn set_current_schema(&self, schema: &str) -> Result<()>;
+    pub async fn commit(&self, txn: TxnId) -> Result<(), TxnError>;
+    pub async fn rollback(&self, txn: TxnId) -> Result<(), TxnError>;
+    pub async fn apply_edits(…) -> Result<AppliedEdits>;
+    pub async fn replay_settings(&self, epoch: Epoch, req: RunRequest) -> Gated<Vec<StatementResult>>;
+    pub fn dismiss_not_restored(&self, epoch: Epoch);
+    pub async fn reconnect_staged(&self, progress: impl Fn(Stage, StageState) + Send + Sync) -> Result<(), ConnectError>;
+    pub async fn check_alive(&self) -> bool;
+    /* start_* from 4 */
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectionEvent {
+    Capabilities(Capabilities),                                        // first item; again on change
+    SessionOpened { session: SessionId, info: ServerInfo },            // then that session's State
+    Session { session: SessionId, event: SessionEvent },               // unchanged SessionEvent
+    SessionClosed { session: SessionId },                              // last item for that session
+}
+pub struct ConnectionEvents(/* merged, unbounded */);   // recv(), try_recv(), impl Stream; first: Capabilities, then Opened + State per open session
+```
+- **What is per session.** Each `UserSession` has its own:
+  - `SessionCore`, link, transaction, running statement, latency;
+  - epoch (starting at `Epoch::FIRST` when that session opens);
+  - `not_restored`, `settings` and `temp_objects`;
+  - `TokenBook`, upkeep task (keep-alive, auto-rollback) and backend.
+- **Shared by all sessions.** `TxnId` and `RunId` come from the connection's shared counters, so an id never appears in two sessions. The `ActivityLog`, history, tunnel and profile are shared too.
+- **Event order.** Each session keeps its own order on the merged stream. A session's events never come before its `SessionOpened`, and `SessionClosed` is its last.
+  - Lock order: a session's lock, then the fanout lock, never the reverse.
+- **Loss and reconnect, per session.**
+  - A session found dead publishes its own `TxnRolledBack{SessionLost}` and `SessionLost` and bumps only its own epoch. The other sessions are unaffected until they find their own loss.
+  - A dead SSH tunnel marks every session lost. Each reconnect first re-establishes the transport if it is down, once, under the existing `reconnecting` lock.
+  - `ReconnectMode::Manual` applies per session.
+- **Setup.** Every session runs the full setup: safety statements last, the profile's session SQL through `Source::Setup`, and the post-setup checks. The drift re-check after a `Session`/`Transaction` statement runs on the session that ran it.
+- **Limit.** The limit is enforced in `jnana-db` (`OpenSessionError::Limit`). The UI decides which tab attaches where (`jnana-connections`, below).
+- **Activity.** `ActivityEntry` and `Tracer` gain `session: Option<SessionId>` (`None` for the metadata and control lanes). This is data only: Activity does not show it in this batch.
+- **Thin wrappers.** `Connection::{snapshot, events, in_transaction, is_alive, status, latency, auto_rollback_in, server_info, current_schema}` either go or read S1, marked `TODO(step 7)`. The review rule says UI crates never call them.
+
+#### 6. How batch A's gate, tokens and epochs extend per session
+- **`GateState`.** It is `{ epoch, txn }` of *the session the run goes to*. `gate::evaluate` and `gate::guard` stay pure and unchanged.
+- **Tokens.** A token is issued and checked by its session's `TokenBook`. Presented to another session, it is consumed nowhere and simply not found, so the result is a new question. A new token test covers this.
+- **`RunRequest::expect_epoch` / `expect_txn`.** They name the epoch and transaction of the tab's own session. `Refuse(SessionReplaced)` compares with that session's epoch only.
+- **`TxnError::Gone`.** `commit(txn)` on a session that does not hold `txn` → `Gone`. `TxnError::Lost` is per session.
+- **One automatic ROLLBACK.** It is still sent from one function (`session::start_upkeep`), which now runs once per session.
+- **`gated_run` and `exec` move to `UserSession`.** The backend `execute` call sites stay `exec`, `session_row` and `run_setup`, as in batch A, all on `UserSession` or `SessionBackend`.
+
+#### 7. Metadata scheduler (step 4)
+
+```rust
+// crates/db/src/meta.rs (new, pub mod meta) — pure queue core + one worker per connection
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MetaPriority { Later, Soon, Now }          // Now first; FIFO within a priority
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MetaSlot(u64);                           // a reader's latest-wins slot; MetaSlot::new() is unique
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MetaRequest { pub priority: MetaPriority, pub slot: Option<MetaSlot> }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MetaError { Superseded, Failed(String) }
+
+pub struct MetaTicket<T>(/* shared oneshot */);     // Future<Output = Result<T, MetaError>>; runtime-agnostic (await it from GPUI directly)
+
+impl Connection {
+    pub fn list_objects(&self, r: MetaRequest) -> MetaTicket<Arc<Vec<DbObject>>>;
+    pub fn list_columns(&self, schema: &str, table: &str, r: MetaRequest) -> MetaTicket<Arc<Vec<ColumnInfo>>>;
+    pub fn table_details_part(&self, schema: &str, name: &str, kind: ObjectKind, part: DetailsPart, r: MetaRequest)
+        -> MetaTicket<Arc<PartialDetails>>;
+    pub fn list_databases(&self, r: MetaRequest) -> MetaTicket<Arc<Vec<DatabaseInfo>>>;
+    pub fn list_schemas(&self, db: &str, r: MetaRequest) -> MetaTicket<Arc<Vec<SchemaInfo>>>;
+}
+
+// pure core, unit-tested without a runtime
+pub(crate) struct MetaQueue { /* jobs by priority, waiters per job, slot → queued job */ }
+impl MetaQueue {
+    pub fn push(&mut self, key: MetaKey, req: MetaRequest) -> (JobId, WaiterId, Vec<(WaiterId, MetaError)> /* superseded */);
+    pub fn withdraw(&mut self, waiter: WaiterId);   // ticket dropped
+    pub fn next(&mut self) -> Option<(JobId, MetaKey)>;
+    pub fn finish(&mut self, job: JobId) -> Vec<WaiterId>;
+}
+pub(crate) enum MetaKey { Objects, Columns(String, String), Part(String, String, ObjectKind, DetailsPart),
+                          Databases, Schemas(String), Explain(u64 /* unique: never shared */), Ping }
+```
+- **One metadata session.** Each engine opens its metadata session lazily at the first job. One worker task runs one job at a time.
+- **De-duplication.** A request with the same `MetaKey` as a queued or running job shares that job's result. A higher priority raises the queued job. This replaces Oracle's `columns_shared` and `COLUMNS_SHARED_FOR`, which go.
+- **Latest wins.** A request in a slot replaces that slot's *queued* job if no other waiter shares it. The replaced ticket resolves `Err(Superseded)`. The slot's *running* job is never replaced: it drains and delivers. So a slot has at most one running and one queued job.
+- **Drain, never abort (decided).**
+  - Dropping a ticket withdraws it from a queued job. When no waiters are left, the job is removed before it starts.
+  - Dropping the ticket of a *running* job discards the result; the job always runs to its end.
+  - Nothing in `meta.rs` calls `abort()` or drops a job's future before it ends.
+- **Failure.** If the metadata session fails a job and its ping fails, the worker reopens it once and retries that job once; internal reads are idempotent. A second failure fails the job.
+  - Metadata loss never publishes a `SessionEvent`: the metadata session holds no user state.
+- **Jobs that join the queue.**
+  - Oracle `EXPLAIN PLAN` (a `Now` job with a unique key, never shared).
+  - The metadata keep-alive ping (`Later`, key `Ping`). It replaces Oracle `ping()` pinging `meta` beside the session.
+  - `list_schemas` of another PostgreSQL database.
+- **Priorities callers use.**
+
+  | Caller | Priority | Slot |
+  |---|---|---|
+  | Inspector, the part on show | `Now` | one per inspector |
+  | Table tab edit check (front tab) | `Now` | one static slot for all table tabs |
+  | Completion columns | `Now` | one per query tab |
+  | Connection dialog database / schema lists | `Now` | one per dialog |
+  | Oracle explain | `Now` | none |
+  | Explorer tree load / reload of the active connection; column expand | `Soon` | none (de-dup) |
+  | Reload of a stale, non-active connection; metadata ping | `Later` | none |
+
+---
+
+### `jnana-connections` (shell)
+
+- **Bridge.** There is one bridge per connection, reading `Connection::events()` (`ConnectionEvents`).
+- **Projection** (`projection.rs`). It is keyed by:
+
+  ```rust
+  #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+  pub struct SessionKey { pub connection: Uuid, pub session: SessionId }
+  ```
+
+  - Per key: `SessionSnapshot` and `ServerInfo`.
+  - Per connection: `Capabilities` and the set of open sessions.
+  - `Projection::apply` takes `ConnectionEvent`s. The rule for `keep: false` (the last word of a closing session) stays, per session.
+- **Aggregate link** for the dot, the tab and the sidebar. It is the worst over the open sessions: `Lost` > `Reconnecting` > `Connected` (`Closed` only when none is open). `session::state_of` uses it.
+- **`ConnectionsEvent` changes.**
+  - `TxnChanged(SessionKey)`, `TxnEnded(SessionKey, TxnEnding)` and `SessionNotice(SessionKey, SessionNotice)` are now keyed by session.
+  - `StatusChanged(Uuid)` fires on any session's status change, a session opened or closed, or capabilities changed.
+  - New: `SessionsChanged(Uuid)`, for a session opened or closed, or an attachment or group changed.
+  - `DdlExecuted(Uuid)` stays per connection, because the schema cache is per connection.
+- **New reads.**
+  - `snapshot(key)`, `txn(key)`, `server_info(key)`, `current_schema(key)`.
+  - `capabilities(id) -> Option<&Capabilities>`.
+  - `sessions(id) -> Vec<SessionView>`, where `SessionView { key, info, state, tabs }`. They are ordered by id, for the popover rows and the picker.
+  - `session_limit(id)`.
+- **Attachments** (new `crates/connections/src/sessions.rs`). The pure planning logic is unit-tested; the methods sit on `Connections`.
+
+  ```rust
+  pub enum TabRole { Query, File, Table, Restored }
+  pub enum Plan { Use(SessionKey), Open, Ask, AutoJoin(SessionKey) }
+  /// Pure: where a tab that needs a session goes.
+  pub fn plan_attach(open: &[SessionSlot], limit: u8, role: TabRole) -> Plan;
+  pub struct SessionSlot { pub id: SessionId, pub tabs: usize, pub txn_open: bool }
+
+  impl Connections {
+      pub fn session_of(&self, tab: EntityId) -> Option<SessionKey>;
+      pub fn attach(&mut self, tab: EntityId, connection: Uuid, role: TabRole, cx) -> Task<Result<SessionKey, AttachError>>;
+      pub fn join(&mut self, tab: EntityId, key: SessionKey, cx);          // explicit choice (picker, Share)
+      pub fn leave_group(&mut self, tab: EntityId, cx) -> Result<(), LeaveError>;   // to a fresh session; Err(AtLimit)
+      pub fn detach(&mut self, tab: EntityId, cx);   // last tab out: close_session (not S1)
+      pub fn tabs_of(&self, key: SessionKey) -> Vec<EntityId>;
+  }
+  ```
+
+  - **When a tab attaches.** Lazily, when it first needs a session: its first run, or its table query. A tab that has not attached shows no tag.
+  - **`plan_attach` rules.**
+    - With `limit == 1`, every tab goes to S1.
+    - Otherwise, reuse an open session with no tabs and no transaction (lowest id). Else `Open` if open < limit. Else `Ask` for `Query`/`File` tabs the user created ("with all sessions in use, a new tab asks which session to join", approved).
+    - For `Table` and `Restored` tabs at the limit: `AutoJoin` the session with no open transaction and the fewest tabs, lowest id.
+    - Until the picker mockup is approved, `Ask` falls back to `AutoJoin`.
+  - **Detaching.** It happens on close, move to another connection, or Leave. When the last tab leaves a session other than S1, the session is closed. S1 stays open while the connection is.
+  - **Groups.** They are not persisted. Restored tabs attach again on first use.
+- **Dialog, Safety section** (approved `SessionsSetting` / ConnDialog `sessionsSafety`).
+  - Label "Sessions"; row "One per tab, up to [n] on the server" (numeric input, 56px, clamped to 1–16 on blur).
+  - Hint when enabled: "Each tab gets its own session and transaction, so Commit in one tab never commits another tab’s writes. Tabs you group share one. Each session is one more connection on the server."
+  - Disabled, with hint "Only for connections that confirm commits. Here, all tabs share one session.", when Confirm commits is off. On Production, Confirm commits stays locked with "Production connections always confirm commits."
+  - `section_summary(Safety)` adds "{n} sessions" when Confirm commits is on: "Confirm commits · Manual reconnect · 4 sessions".
+  - `diff` adds `Sessions` from → to (e.g. "4" → "2").
+  - Pure logic in `dialog/logic.rs`: `sessions_field(&ConnectionProfile) -> SessionsField { enabled, value, hint }`.
+
+### `jnana-query`
+
+- **Tabs own their runs.** `Running` holds `handle: RunHandle` and `_task` awaits the `RunDone`.
+  - `launch` calls `session.start_streaming[_unrecorded](…)` on the tab's session, attaching first.
+  - `on_tokio` is no longer used for runs.
+  - Dropping the tab drops `Running`, so closing a tab cancels its run, then drains (decided).
+  - `QueryTab::cancel` calls `handle.cancel()`. The messages "Cancel requested" and "Couldn’t cancel the statement" stay as they are.
+  - Changing a running tab's connection or session drops the handle the same way.
+- **Other paths that get a handle.** Explain (`start_explain`), table paging, and "Load 100 more" / "Load all" (`start_script_unrecorded`). The table query (`start_streaming_unrecorded`) also returns a `RunHandle` held by the tab.
+- **Cancel unavailable** (approved `CancelUnavailable`, Shell `p4="noCancel"`). The tab reads `Connections::capabilities(id)`.
+  - **Cancel button.** It is drawn disabled with `aria-disabled` and described by a tooltip:
+    - title "Cancel isn’t available on {name}";
+    - lines from `CancelUnavailable`. For `NoPrivilege`, the approved lines are:
+      - "Stopping a statement on this server needs the ALTER SYSTEM privilege, and {user} doesn’t have it."
+      - "The statement runs until it finishes. Closing the tab doesn’t stop it either."
+      - "Ask your DBA for the privilege, or set a statement timeout in Safety." (see blocker B1)
+    - The other reasons use the copy in C1 below.
+  - **Running statement's gutter badge.** It uses the `busy` state: a ring spinner, `aria-label` "Statement {n} running; cancel unavailable", title "Running. Cancel isn’t available on this connection". This replaces the Cancel badge ("Cancel  Esc").
+  - **Esc and the Cancel action.** They do nothing.
+  - **The file-run Cancel button** in the path bar follows the same rule.
+- **Transactions per session** (`txn.rs`).
+  - The `Book` maps (`open`, `unbound`, `ending`, `closed`) and `Transactions::{pending, open, is_busy, record, forget, commit, rollback}` are keyed by `SessionKey`. `TxEvent::connection()` becomes `key()`.
+  - Commit and Roll back call `UserSession::commit/rollback` on that session.
+- **Strip copy.** With `session_limit > 1`, the strip names the session: "2 statements changed 57 rows in session 2 of nfs-prod (Production)." `OpenTxn::summary` receives "session {k} of {label}".
+- **Uncommitted pill.** The connection tab's pill shows when any session of the connection has a pending transaction.
+- **Close guard.**
+  - `guard` takes a `SessionKey`. It asks only when the closing tab is the last tab attached to a session with an open transaction.
+  - Closing a connection asks once per session with an open transaction, in id order.
+  - Leaving a session (move, Leave the group) as its last tab with a transaction open uses `GuardReason::LeaveSession` (copy C1).
+- **Epochs and tokens.** `run_request` takes `expect_epoch` / `expect_txn` from the tab's own session (`Connections::snapshot(key)`). The gate dialogs, refusals, `TxnError::Lost`, outcome-unknown and not-restored handling from batch A are unchanged, now for that session.
+- **Notices.** `apply_session_notice` is unchanged; the workspace routes notices by session.
+- **Table tabs.**
+  - The edit check reads through the scheduler: `list_columns(…, MetaRequest { priority: Now, slot: Some(EDIT_CHECK_SLOT) })`, where `EDIT_CHECK_SLOT` is a static shared by every table tab.
+  - `EDIT_CHECK_AFTER`, `STILL_IN_FRONT`, `meta_waiting`, `meta_due`, `meta_asked`, `_meta_wait` and `check_in_front`'s timer go.
+  - `Superseded` puts `TableMeta` back to `Unknown`, so the check runs again when the tab is in front. The test-support `edit_check_state` reports "idle", "loading", "superseded" and "started".
+- **Completion** (`complete.rs`). It uses `list_columns` with `Now` and a slot per tab, one request per missing table. The `on_tokio` loop goes.
+- **Tab tag** (Shell `p4="sessions"`). With `session_limit > 1`, an attached tab shows a tag "S{n}" after its label.
+  - Title "Session {n}, this tab only", or for a group "Session {n}, shared by {a} and {b}" (titles of all its tabs, joined).
+  - Grouped tabs use the primary colour on a selection-tinted tag and an inset 2px primary line at the tab's top. Solo tags are muted.
+
+### `jnana-explorer`
+
+- **Inspector.** It reads through `Connection::table_details_part(…, MetaRequest { priority: Now, slot: Some(self.slot) })`, where `slot` is one `MetaSlot` per inspector.
+  - `in_flight`, `waiting`, `reading()` and `unblock_waiting` go, and so does their comment.
+  - Every shown part asks; the slot keeps at most one queued read.
+  - `Superseded` leaves the part unread, and it is asked again when shown.
+  - The 2-minute cache (`Entry`, `needs_read`, `evict`) stays.
+- **Explorer.** `load_objects` uses `Soon` for the active connection and `Later` otherwise. `load_columns` uses `Soon`. Both await `MetaTicket` directly, without `on_tokio`. DDL invalidation is unchanged.
+- **Palette** (`crates/app/src/palette.rs`). It reads only the schema cache. Nothing changes unless it calls metadata, in which case it uses `Soon`.
+
+### `jnana-app` / `jnana-ui` (shell)
+
+- **Workspace.**
+  - `last_ran` becomes `HashMap<SessionKey, WeakEntity<QueryTab>>`.
+  - `route_session_notice(key, …)` sends to the tab of that session that last ran, else that session's front-most attached tab, else the connection's front tab.
+  - Tab close, move and `drop_queries` call `Connections::detach`.
+  - `request_close_connection` keeps `close_warning` and asks per session (above).
+- **Status bar** (Shell `p4="sessions"`, `p4="noCancel"`).
+  - The pid / thread / SID segment, the current schema, and "Transaction open" / "Auto-commit" read the front tab's session (`SessionKey`), or S1 when it is not attached.
+  - With `session_limit > 1`, a segment shows the front tab's session:
+    - "Session {n} · shared by {k} tabs" in primary, weight 500, for a group;
+    - "Session {n}", muted, otherwise.
+  - Clicking the segment opens the session list.
+  - When `Capabilities::cancel` is `Unavailable`, a plain muted "Cancel unavailable" segment shows while connected. The mockup draws it during a run; it shows always so the user knows before running.
+  - The status bar's Reconnect calls `Connection::reconnect_lost` (every lost session).
+- **Session list popover.** Role dialog, label "Sessions on {name}", 440px wide, anchored above the status bar.
+  - Header: "Sessions on {name}" and "{open} of {limit}".
+  - One row per open session:
+    - the tag;
+    - its tabs (comma-separated titles);
+    - its state, one of:
+      - "Idle" (muted);
+      - "Uncommitted · {rows} rows" (ochre);
+      - "Running statement {n}…" (primary);
+      - "Session lost" (red; the existing lost words);
+    - its pid / thread / SID.
+  - The front tab's row is highlighted.
+  - Below a separator, the text: "Each tab has its own session, so Commit in one tab never commits another tab’s writes. Tabs in a group share one session and its transaction."
+  - Buttons "Leave the group" (for a grouped front tab) and "Share with another tab…".
+  - Footer: "With all {limit} in use, a new tab asks which session to join. The limit is in the connection’s Safety settings."
+- **Connection tab header.** With `session_limit > 1`, a muted note "{open} of {limit} sessions" follows the environment label (`tabNote`).
+
+### Docs (orchestrator)
+- **HLD D1.** The trade-off changes: dropping a run's handle cancels it, then drains. Metadata work always drains. Close is the only cut, and only after a bounded drain.
+- **HLD D3.** It is rewritten as "A control lane, a metadata lane and sessions per tab":
+  - one user session per tab on confirm-commit connections, up to the profile's limit (default 4), with opt-in shared groups; one shared session elsewhere;
+  - a control lane reserved for cancel;
+  - one metadata session behind a scheduler.
+  - Trade-off: more server sessions, and session variables are per tab.
+- **HLD D7.** Readers no longer limit themselves. The scheduler's priorities and latest-wins slots do it, and the edit-check wait is gone.
+- **HLD 6.** The cancellation policy is rewritten: `RunHandle`, cancel on drop then drain, metadata drains, the scheduler. The "components limit how many they start" sentence goes.
+- **HLD 7.** The engine table gets four columns: user sessions, metadata (one session, scheduled), cancel lane, and how capability is detected. It also gets the per-session epoch and loss, the shared transport, and "Cancel unavailable".
+- **HLD 8.** It covers:
+  - the Connections projection per session (`SessionKey`), capabilities, attachments and groups;
+  - Transactions per session;
+  - notice routing per session;
+  - `SessionsChanged`.
+- **HLD 9.** The "Running a statement" flow gains the handle and the run lock.
+- **This file.** Add an "As built (batch B)" note after the build, then the tracker for 4.x and 5.x.
+
+---
+
+### Tests to write (nothing is run until the QA phase)
+
+**`jnana-db` unit tests (pure).**
+- **`control::cancel_path` table.**
+  - PostgreSQL / MySQL: lane ok → `ControlSession`; lane error → `LaneFailed`.
+  - Oracle:
+    - break usable and verified → `Break`;
+    - TLS, or break not verified, and ALTER SYSTEM present → `ControlSession`;
+    - `has_alter_system = Some(false)` → `NoPrivilege`;
+    - empty serial → `SessionIdUnknown`;
+    - version "Oracle 12.2.0.1" → `ServerTooOld`.
+- **`MetaQueue`.**
+  - Ordering:
+    - `Now` before `Soon` before `Later`, FIFO within;
+    - the same key shares one job and raises its priority.
+  - Slots:
+    - a slot replaces its queued job and the old waiter gets `Superseded`;
+    - a slot never replaces its running job;
+    - a shared queued job is not superseded while another waiter holds it.
+  - Withdrawing:
+    - withdrawing the last waiter removes a queued job;
+    - withdrawing from a running job leaves it running and `finish` returns no waiters;
+    - `Explain` keys are never shared.
+- **`RunShared` state.**
+  - Dropped before start → never starts.
+  - Dropped during statement k → one cancel request for k, no statement k+1, guard ROLLBACK still sent.
+  - Dropped after finish → no request.
+  - `Unavailable` → drains with no request.
+  - Cancel after the statement ended → no request.
+  - `cancel()` twice → one request.
+- **Sessions.**
+  - `TxnId`s from two sessions never collide.
+  - A token issued by S2 and presented to S3 → new question.
+  - S2's `LinkLost` bumps S2's epoch only.
+  - `expect_epoch` checks the run's own session.
+  - `commit` of another session's `TxnId` → `Gone`.
+  - `open_session` at the limit → `Limit`.
+  - Session ids reuse the lowest free number.
+  - The merged `ConnectionEvents` order: `Capabilities`, then `Opened` + `State` per session; a session's events never come before its `Opened`; `Closed` is last.
+- **Profile.**
+  - A missing `max_sessions` → 4; out-of-range values are clamped.
+  - `session_limit()` = 1 without confirm commits, `max_sessions` with it (Production always).
+
+**Live tests** (`crates/db/tests/live.rs`, `JNANA_LIVE_TESTS=1`, local Docker only):
+- **PostgreSQL / MariaDB.**
+  - Server sessions after connect: S1 + control, plus the metadata session after the first metadata call (`pg_stat_activity` / `information_schema.PROCESSLIST` by application name or user).
+  - `RunHandle::cancel` on `pg_sleep(30)` / `SLEEP(30)` ends it within 2 s.
+  - Dropping the handle mid-run cancels; the next `SELECT 1` on that session succeeds.
+  - With 20 `table_details` queued, a cancel still lands within 2 s.
+  - A sink stopped early cancels through the control lane: the Activity line comes from the lane.
+- **Oracle** (local Free):
+  - as SYSTEM → `ControlSession`, and cancel of `DBMS_SESSION.SLEEP(30)` works;
+  - as a user without ALTER SYSTEM → `Unavailable(NoPrivilege)`, and dropping the handle during `SLEEP(3)` drains, leaving the session usable;
+  - `oracle_break_interrupts_sleep_and_session_stays_usable` (plain TCP, reset handshake): its pass is what sets `ORACLE_BREAK_VERIFIED` in QA;
+  - the metadata session survives a dropped ticket mid-`DBMS_METADATA` (the next `ddl` call works).
+- **Sessions per tab, every engine, confirm-commit, limit 3.**
+  - Open S1–S3, and the 4th → `Limit`.
+  - An UPDATE in S2 is invisible to S3. Commit in S3 commits nothing of S2's: a second connection still sees the old row. Then roll back S2.
+  - Kill S2's backend → `SessionLost` for S2 only; S3's epoch is still 1.
+  - `close_session(S3)` with an open transaction → the row is not committed.
+
+**Headless UI tests** (`crates/app/tests`). These use test-support hooks: `RunHandle::for_test()` with a probe (cancel requested or dropped), a fake metadata replay on `Connections`, and `Connections::simulate_session(key)`.
+- Closing a running tab requests one cancel, and the tab is gone at once.
+- Cancel unavailable:
+  - the Cancel button is disabled with the tooltip lines;
+  - the gutter badge reads "Statement 4 running; cancel unavailable";
+  - the status bar shows "Cancel unavailable";
+  - Esc does nothing.
+- Inspector: clicking through 10 tables sends at most one running and one queued read, and the last table's part is shown.
+- Table tabs: switching through 5 sends no edit check for the tabs passed, and the front one is checked without a 1 s wait.
+- Sessions (limit 4, confirm-commit):
+  - tags S1–S3 and their titles;
+  - "3 of 4 sessions" on the connection tab;
+  - the popover rows and copy;
+  - group tags and the status segment "Session 2 · shared by 2 tabs";
+  - the strip "… in session 2 of nfs-prod (Production).";
+  - Commit in S2's strip leaves S3's pending commit;
+  - closing a solo tab with a transaction asks, and closing one tab of a group does not;
+  - with limit 1, no tags, note or segment.
+- Notices: a `SessionLost` for S2 goes to S2's last-run tab, not the front tab of S1.
+
+**Unit tests in `connections`.**
+- `plan_attach`: reuse an empty session, open, `Ask` versus `AutoJoin` by role, limit 1, prefer no transaction.
+- The projection's aggregate link.
+- `dialog/logic.rs`: `sessions_field` enabled and disabled with both hints, the summary "Confirm commits · Manual reconnect · 4 sessions", the diff "Sessions 4 → 2", and the clamp.
+
+### Review rules (orchestrator, with grep)
+
+Each grep below must find nothing outside the stated exceptions.
+
+- **Cancel only on the control lane:**
+
+  ```
+  rg "pg_cancel_backend|KILL QUERY|CANCEL SQL|send_break" crates/db/src
+  ```
+
+  Allowed only in `control.rs` and the vendored driver.
+- **No pools; metadata reads only in the metadata module:**
+
+  ```
+  rg "PgPool|MySqlPool|max_connections|meta_query" crates/db/src
+  ```
+
+  Allowed only in `meta.rs` and `meta/*`.
+- **Never abort a run or a metadata job:**
+
+  ```
+  rg "\.abort\(\)" crates/db/src
+  ```
+
+  Allowed only for upkeep tasks and the Oracle timeout watchdog's timer.
+- **The old run and cancel calls are gone from UI crates:**
+
+  ```
+  rg "\.(run_streaming|run_script|run_statement_at|explain)\(|connection\.cancel\(|conn\.cancel\(" crates/{query,app,connections,explorer,scripts,ui}/src
+  ```
+
+  Runs use `start_*`; cancel is `RunHandle::cancel`.
+- **The readers' own limits are gone:**
+
+  ```
+  rg "in_flight|waiting:|EDIT_CHECK_AFTER|STILL_IN_FRONT|meta_waiting|meta_due|COLUMNS_SHARED_FOR|columns_shared" crates/{explorer,query}/src crates/db/src/oracle.rs
+  ```
+
+  The exceptions are `InFlight` / `lost_in_flight` from batch A, which are a different thing.
+- **No metadata call through `on_tokio`:**
+
+  ```
+  rg "on_tokio\(.*(list_columns|list_objects|table_details|list_databases|list_schemas)" crates
+  ```
+- **Transactions keyed by session:**
+
+  ```
+  rg "HashMap<Uuid, (OpenTxn|RunWrites|T::Id)|last_ran: HashMap<Uuid" crates/{query,app}/src
+  ```
+- **Thin wrappers stay out of UI crates:**
+
+  ```
+  rg "\.(snapshot|in_transaction|is_alive|status|latency|auto_rollback_in|server_info|current_schema)\(\)" crates/{query,app,connections,explorer,ui}/src
+  ```
+
+  Nothing may hit `jnana_db::Connection`. UI crates read the projection by `SessionKey`.
+- **Batch A rules still hold, per session:**
+  - one `gate::guard`;
+  - one automatic ROLLBACK sender (`session::start_upkeep`);
+  - backend `execute` only in `exec`, `session_row` and `run_setup`;
+  - every user-text path through `gated_run`.
+
+### Build order (one agent)
+1. **Profile.** `max_sessions`, `session_limit()`, serde and clamp, with tests.
+2. **Split connect and backends** (`jnana-db`): `Transport`, `SessionBackend`, `MetaBackend`, and the dictionary readers moved to `meta/*`. S1 behaves exactly as today. Run `cargo check`.
+3. **Control lane.** `control.rs`, `cancel_path` (pure, with tests), detection at connect, `Capabilities`. The PostgreSQL early-stop cancel and the Oracle watchdog move onto the lane. The vendored break plus reset goes behind `ORACLE_BREAK_VERIFIED = false`.
+4. **Metadata scheduler.** The `MetaQueue` pure core with its tests, then the worker. Route every metadata call through it; remove the pools and `columns_shared`; ping through it.
+5. **`RunHandle`.** `run_lock`, `RunShared` (pure state, with tests), the `start_*` API, and close with the bounded drain.
+6. **`UserSession` and the per-session actors.** Move the session-bound API, add `open_session` / `close_session`, the merged `ConnectionEvents`, per-session upkeep, tokens and epochs, shared id counters, the tunnel-aware reconnect and `reconnect_lost`, and `ActivityEntry.session`.
+7. **Live tests written.** Steps 1–6 are `jnana-db` only and compile on their own.
+8. **Connections.** The projection by `SessionKey`, capabilities, the new events, `sessions.rs` (`plan_attach` pure, with tests), and the dialog Sessions field (logic first, then render per the mockup).
+9. **Query.** `Running` owns the `RunHandle`; cancel through the handle; cancel-unavailable button, tooltip and gutter; `Transactions` by `SessionKey`; strip copy; guards; attach before the first run; per-session `expect_epoch`; the edit-check slot; completion.
+10. **Explorer.** The inspector and explorer use the scheduler; the reader limits are removed.
+11. **App/UI.** Workspace attach, detach and routing; the status bar segments; the session popover with Leave the group and Share; the tab tags; the connection tab note; the guards per session.
+12. **Gated surfaces.** Build these only after approval (below): the join picker (until then, `Ask` → `AutoJoin`), the Share menu (until then the button is hidden), and the C1 copy (until then the strings are marked `TODO(C1)`).
+13. **Docs.** HLD and tracker.
+
+### Remaining before build (orchestrator → owner). No other product questions
+- **Answered 3 Dec 2026 (project owner):** B1 approved (line 3 = "Ask your DBA for the privilege."); B2 approved (both pickers as a popover-row list with Cancel; drawn on the canvas before build step 12); C1 copy approved as drafted. Pickers drawn as canvas boards 5.1 (join a session) and 5.2 (share with another tab) and approved 3 Dec 2026. Batch A copy (lost/reconnecting lines, "Not run…", Oracle advice placeholders, "Session lost" rename) approved as built.
+- **B1. Copy conflict in the approved cancel-unavailable tooltip.** Line 3 says "…or set a statement timeout in Safety", but on Oracle Jnana's statement timeout is enforced through the same cancel path (the watchdog sends `ALTER SYSTEM CANCEL SQL`). Without ALTER SYSTEM, and until the break is verified, a timeout cannot stop the statement either.
+  - Proposal: line 3 becomes "Ask your DBA for the privilege."
+  - 4.3 builds the first two lines now and line 3 after the answer.
+- **B2. Two pickers were approved as behaviour but not drawn.**
+  - The "which session to join" picker for a new tab at the limit.
+  - What "Share with another tab…" opens.
+  - Proposal for both: a small list in the popover's row style (tag, tabs, state), with Cancel.
+  - The orchestrator draws them in the existing canvas before build step 12. The fallbacks above keep the build moving.
+- **C1. Drafted copy (text only, existing styles; like batch A's D7).**
+  - **Cancel unavailable, the other reasons' first line:**
+    - `SessionIdUnknown`: "Stopping a statement on this server needs the session’s serial number, and {user} can’t read it (DBMS_DEBUG_JDWP isn’t available)."
+    - `ServerTooOld`: "Stopping a statement needs Oracle 18c or later; this server is {version}."
+    - `LaneFailed`: "Jnana couldn’t open the extra connection it uses to stop statements. It tries again on the next Cancel." plus the server's message.
+  - **Guard title with sessions:** "Transaction open in session {n} of {name}" (only when the limit is above 1).
+  - **`LeaveSession` body:** "Commit or roll back before this tab leaves session {n}. Cancel keeps it there."
+  - **Leave the group at the limit**, a disabled tooltip: "All {limit} sessions are in use. Close a tab, or raise the limit in Safety."
+
 ## Tracker
 
 Each ticket is a GitHub issue labelled `phase-4` and `owner:<name>` (number in brackets); owner subagents are defined in `.claude/agents/`.
@@ -849,14 +1545,14 @@ Each ticket is a GitHub issue labelled `phase-4` and `owner:<name>` (number in b
 | 1.3 (#29) | query-owner | done | b21c945. Transactions projection; commit/rollback by TxnId. query tests 106/106 |
 | 1.4 (#30) | explorer-owner | done | c737614. Reload on DdlExecuted. explorer tests 20/20. Headless DDL-reload tests need an explorer test hook (follow-up) |
 | 1.5 (#31) | orchestrator (docs agent) | done | 0160568. HLD 5 (D2, D3), 6, 7, 8 |
-| step 1 | orchestrator | done | 3 Dec: workspace 746 passed, 0 failed; live 12/12 (PostgreSQL, MariaDB, Oracle). Review rules hold |
-| 2.1 (#32) | db-owner | to do | |
-| 2.2 (#33) | query-owner | to do | |
-| 2.3 (#34) | shell-owner | to do | mockup first |
+| step 1 | orchestrator | done (PR #59, squash 8152a45) | 3 Dec: workspace 746 passed, 0 failed; live 12/12 (PostgreSQL, MariaDB, Oracle). Review rules hold |
+| 2.1 (#32) | db-owner (batch A) | built, tests not run | 39e4961. Gate, server-side safety, setup order and post-setup checks, drift re-check. Check clean |
+| 2.2 (#33) | query-owner (batch A) | built, tests not run | 210dc4c, 53c7084. UI checks removed; gate-driven dialogs, refusals, set_prefs wiring |
+| 2.3 (#34) | shell-owner (batch A) | built, tests not run | 9196af9. Oracle advice + enforced note from the approved mockups |
 | 2.4 (#35) | orchestrator | to do | |
 | 3.0 (#36) | orchestrator | to do | mockups |
-| 3.1 (#37) | db-owner | to do | |
-| 3.2 (#38) | shell-owner, query-owner | to do | |
+| 3.1 (#37) | db-owner (batch A) | built, tests not run | 39e4961. Epoch (reuses the u64), SessionLost/Reconnected, Unknown outcomes, replay_settings, ReconnectMode (D9–D11) |
+| 3.2 (#38) | shell-owner, query-owner (batch A) | built, tests not run | 9196af9, 210dc4c, 53c7084. Lost strip, outcome unknown, not restored + Replay, manual reconnect, Session lost |
 | 3.3 (#39) | orchestrator | to do | |
 | 4.0 (#40) | orchestrator | to do | decision + mockup |
 | 4.1 (#41) | db-owner | to do | |

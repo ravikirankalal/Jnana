@@ -1,0 +1,895 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Connection dialogs, phase 4</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+
+  <sc-if value="{{scrim}}" hint-placeholder-val="{{ true }}"><div style="{{s.scrim}}"></div></sc-if>
+
+  <!-- First run: no saved connections, the start screen is the window -->
+  <sc-if value="{{firstrun}}" hint-placeholder-val="{{ false }}">
+    <div style="{{s.frame}}">
+      <div style="{{s.titleBar}}">
+        <div style="display: flex; gap: 8px; padding: 0 12px 0 16px; align-items: center"><span aria-hidden="true" style="{{s.light}}"></span><span aria-hidden="true" style="{{s.light}}"></span><span aria-hidden="true" style="{{s.light}}"></span></div>
+        <span style="flex: 1"></span>
+        <button type="button" aria-label="Preferences" style="{{s.icon}} margin-right: 8px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg></button>
+      </div>
+      <div style="flex: 1; display: flex; align-items: center; justify-content: center">
+        <div style="width: 560px; display: flex; flex-direction: column; gap: 20px">
+          <div style="display: flex; flex-direction: column; gap: 6px">
+            <span style="{{s.bigTitle}}">Where’s your database?</span>
+            <span style="{{s.sub}}">Jnana talks to PostgreSQL, MySQL, MariaDB and Oracle directly. Nothing else to install.</span>
+          </div>
+
+          <!-- Start: where is your database? -->
+          <div style="{{s.field}}">
+            <label for="cn-paste" style="{{s.label}}">Paste a connection string</label>
+            <a id="cn-paste" href="PasteFilled.dc.html" aria-label="Paste a connection string" style="{{pasteBigStyle}}">postgres://user@host:5432/database</a>
+            <span style="{{s.hint}}">A URL, JDBC string, psql or mysql command, or a .env line. Pasting anywhere in this window lands here.</span>
+          </div>
+          <div style="{{s.field}}">
+            <span style="{{s.label}}">Or start with an engine</span>
+            <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px">
+              <sc-for list="{{engines}}" as="e" hint-placeholder-count="3">
+                <a href="Manual.dc.html" style="{{e.style}}"><span style="font-weight: 500">{{e.name}}</span><span style="{{s.tileMeta}}">{{e.meta}}</span></a>
+              </sc-for>
+            </div>
+          </div>
+          <div style="{{actionsStyle}}">
+            <a href="LocalScanning.dc.html" style="{{findBtn}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>Find local databases</a>
+            <a href="ManualEngine.dc.html" style="{{s.quiet}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>Enter details manually</a>
+          </div>
+          <sc-if value="{{scanning}}" hint-placeholder-val="{{ false }}">
+            <a href="LocalFind.dc.html" aria-label="Scanning; continue to the results" style="{{s.scanPanel}}">
+              <span style="{{s.spin}}"></span>
+              <span style="display: flex; flex-direction: column; gap: 2px; flex: 1"><span style="font-weight: 500">Checking localhost and Docker…</span><span style="{{s.hint}}">Ports 5432, 3306 and 1521, and running containers</span></span>
+              <span style="{{s.progress}}"><span style="{{s.progressFill}}"></span></span>
+            </a>
+          </sc-if>
+          <sc-if value="{{localNone}}" hint-placeholder-val="{{ false }}">
+            <div role="status" style="{{s.nonePanel}}">
+              <span style="font-weight: 500">Nothing found on this computer.</span>
+              <span style="{{s.hint}}">Is the database running in Docker or on another port?</span>
+              <span style="display: flex; gap: 8px; padding-top: 4px"><a href="ManualEngine.dc.html" style="{{s.outlineA}}">Enter details manually</a><a href="LocalScanning.dc.html" style="{{s.quietA}}">Scan again</a></span>
+            </div>
+          </sc-if>
+          <sc-if value="{{local}}" hint-placeholder-val="{{ false }}">
+            <div style="{{s.panel}}">
+              <div style="{{s.panelHead}}">
+                <span style="font-weight: 500">Found 3 on this computer</span>
+                <button type="button" aria-label="Scan again" title="Scan again" style="{{s.iconSm}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>
+              </div>
+              <div style="display: flex; flex-direction: column; padding: 4px">
+                <sc-for list="{{found}}" as="f" hint-placeholder-count="3">
+                  <a href="LocalFilled.dc.html" style="{{f.style}}">
+                    <span style="{{s.engineGlyph}}">{{f.glyph}}</span>
+                    <span style="display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; text-align: left">
+                      <span><span style="font-weight: 500">{{f.name}}</span><span style="{{s.mutedSpan}}"> · {{f.version}}</span></span>
+                      <span style="{{s.monoMuted}}">{{f.where}}</span>
+                    </span>
+                    <span style="{{s.mutedIcon}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></span>
+                  </a>
+                </sc-for>
+              </div>
+              <span style="{{s.panelFoot}}">Scanned ports 5432, 3306 and 1521 and running Docker containers.</span>
+            </div>
+          </sc-if>
+
+        </div>
+      </div>
+      <div style="{{s.statusBar}}"><span>No connections yet</span><span>Jnana 0.1.0-alpha.6</span></div>
+    </div>
+  </sc-if>
+
+  <!-- Connection dialog -->
+  <sc-if value="{{dialog}}" hint-placeholder-val="{{ true }}">
+    <div style="{{s.center}}">
+      <div role="dialog" aria-label="{{title}}" style="{{s.dialog}}">
+        <div style="{{s.head}}">
+          <div style="display: flex; align-items: flex-start; gap: 6px">
+            <sc-if value="{{back}}" hint-placeholder-val="{{ false }}"><a href="{{backHref}}" aria-label="Back" style="{{s.icon}} margin: -3px 0 0 -6px"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></a></sc-if>
+            <div style="display: flex; flex-direction: column; gap: 4px">
+              <span style="{{s.title}}">{{title}}</span>
+              <sc-if value="{{subtitle}}" hint-placeholder-val="{{ false }}"><span style="{{s.sub}}">{{subtitle}}</span></sc-if>
+            </div>
+          </div>
+          <div style="display: flex; align-items: center; gap: 2px">
+            <sc-if value="{{isEdit}}" hint-placeholder-val="{{ false }}"><button type="button" aria-label="More" aria-haspopup="menu" style="{{s.iconOn}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button></sc-if>
+            <button type="button" aria-label="Close" style="{{s.icon}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+          </div>
+        </div>
+
+        <sc-if value="{{isEdit}}" hint-placeholder-val="{{ false }}">
+          <div role="status" style="{{s.banner}}">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="{{s.primaryC}}"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>
+            <span>nfs-prod is open. Changes apply when you reconnect; unsaved work in its tabs is kept.</span>
+          </div>
+        </sc-if>
+
+        <div style="{{bodyStyle}}">
+          <div style="{{innerStyle}}">
+            <sc-if value="{{start}}" hint-placeholder-val="{{ true }}">
+              <!-- Start: where is your database? -->
+              <div style="{{s.field}}">
+                <label for="cn-paste" style="{{s.label}}">Paste a connection string</label>
+                <a id="cn-paste" href="PasteFilled.dc.html" aria-label="Paste a connection string" style="{{pasteBigStyle}}">postgres://user@host:5432/database</a>
+                <span style="{{s.hint}}">A URL, JDBC string, psql or mysql command, or a .env line. Pasting anywhere in this window lands here.</span>
+              </div>
+              <div style="{{s.field}}">
+                <span style="{{s.label}}">Or start with an engine</span>
+                <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px">
+                  <sc-for list="{{engines}}" as="e" hint-placeholder-count="3">
+                    <a href="Manual.dc.html" style="{{e.style}}"><span style="font-weight: 500">{{e.name}}</span><span style="{{s.tileMeta}}">{{e.meta}}</span></a>
+                  </sc-for>
+                </div>
+              </div>
+              <div style="{{actionsStyle}}">
+                <a href="LocalScanning.dc.html" style="{{findBtn}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>Find local databases</a>
+                <a href="ManualEngine.dc.html" style="{{s.quiet}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>Enter details manually</a>
+              </div>
+              <sc-if value="{{scanning}}" hint-placeholder-val="{{ false }}">
+            <a href="LocalFind.dc.html" aria-label="Scanning; continue to the results" style="{{s.scanPanel}}">
+              <span style="{{s.spin}}"></span>
+              <span style="display: flex; flex-direction: column; gap: 2px; flex: 1"><span style="font-weight: 500">Checking localhost and Docker…</span><span style="{{s.hint}}">Ports 5432, 3306 and 1521, and running containers</span></span>
+              <span style="{{s.progress}}"><span style="{{s.progressFill}}"></span></span>
+            </a>
+          </sc-if>
+          <sc-if value="{{localNone}}" hint-placeholder-val="{{ false }}">
+            <div role="status" style="{{s.nonePanel}}">
+              <span style="font-weight: 500">Nothing found on this computer.</span>
+              <span style="{{s.hint}}">Is the database running in Docker or on another port?</span>
+              <span style="display: flex; gap: 8px; padding-top: 4px"><a href="ManualEngine.dc.html" style="{{s.outlineA}}">Enter details manually</a><a href="LocalScanning.dc.html" style="{{s.quietA}}">Scan again</a></span>
+            </div>
+          </sc-if>
+          <sc-if value="{{local}}" hint-placeholder-val="{{ false }}">
+                <div style="{{s.panel}}">
+                  <div style="{{s.panelHead}}">
+                    <span style="font-weight: 500">Found 3 on this computer</span>
+                    <button type="button" aria-label="Scan again" title="Scan again" style="{{s.iconSm}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>
+                  </div>
+                  <div style="display: flex; flex-direction: column; padding: 4px">
+                    <sc-for list="{{found}}" as="f" hint-placeholder-count="3">
+                      <a href="LocalFilled.dc.html" style="{{f.style}}">
+                        <span style="{{s.engineGlyph}}">{{f.glyph}}</span>
+                        <span style="display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; text-align: left">
+                          <span><span style="font-weight: 500">{{f.name}}</span><span style="{{s.mutedSpan}}"> · {{f.version}}</span></span>
+                          <span style="{{s.monoMuted}}">{{f.where}}</span>
+                        </span>
+                        <span style="{{s.mutedIcon}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></span>
+                      </a>
+                    </sc-for>
+                  </div>
+                  <span style="{{s.panelFoot}}">Scanned ports 5432, 3306 and 1521 and running Docker containers.</span>
+                </div>
+              </sc-if>
+            </sc-if>
+            <sc-if value="{{engineOnly}}" hint-placeholder-val="{{ false }}">
+              <div role="radiogroup" aria-label="Engine" style="display: flex; flex-direction: column; gap: 8px">
+                <sc-for list="{{engineRows}}" as="e" hint-placeholder-count="3">
+                  <a href="Manual.dc.html" role="radio" aria-checked="false" style="{{e.style}}"><span style="{{s.engineGlyph}}">{{e.glyph}}</span><span style="display: flex; flex-direction: column; gap: 2px; flex: 1"><span style="font-weight: 500">{{e.name}}</span><span style="{{s.hint}}">{{e.note}}</span></span><span style="{{s.mutedIcon}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></span></a>
+                </sc-for>
+              </div>
+            </sc-if>
+            <sc-if value="{{form}}" hint-placeholder-val="{{ false }}">
+              <sc-if value="{{showFields}}" hint-placeholder-val="{{ true }}">
+              <!-- Form: only what is needed to connect -->
+              <sc-if value="{{filledNote}}" hint-placeholder-val="{{ false }}">
+                <div style="{{s.filledNote}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span>{{filledText}}</span></div>
+              </sc-if>
+              <sc-if value="{{showNameEnv}}" hint-placeholder-val="{{ false }}">
+                <div style="{{s.field}}"><label for="cn-name" style="{{s.label}}">Name</label><input id="cn-name" value="{{nameValue}}" style="{{s.input}}"></div>
+              </sc-if>
+              <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px">
+                <sc-if value="{{showHost}}" hint-placeholder-val="{{ true }}">
+                <div style="{{s.field}} grid-column: span 2; position: relative">
+                  <label for="cn-host" style="{{s.label}}">Host</label>
+                  <span style="{{hostBox}}"><input id="cn-host" value="{{v.host}}" placeholder="localhost" style="{{s.bare}}"><sc-if value="{{v.port}}" hint-placeholder-val="{{ false }}"><span style="{{s.portSuffix}}">{{v.port}}</span></sc-if></span>
+                  <sc-if value="{{hostHint}}" hint-placeholder-val="{{ true }}"><span style="{{s.hint}}">{{hostHintText}}</span></sc-if>
+                  <sc-if value="{{hostErr}}" hint-placeholder-val="{{ false }}">
+                    <div style="{{s.fieldErr}} margin-top: 0"><span style="font-weight: 500">Can’t reach db.prod.internal:5432.</span><span style="{{s.errFix}}">Are you on the VPN, and is the server running? Your details are kept.</span><a href="#" style="{{s.copyLink}}">Copy details</a></div>
+                  </sc-if>
+                  <sc-if value="{{recent}}" hint-placeholder-val="{{ false }}">
+                    <div role="listbox" aria-label="Recent hosts" style="{{s.dropdown}}">
+                      <span style="{{s.dropHead}}">Recent hosts</span>
+                      <sc-for list="{{recentHosts}}" as="h" hint-placeholder-count="4">
+                        <button type="button" role="option" style="{{h.style}}"><span style="{{s.mono}} flex: 1; text-align: left">{{h.host}}</span><span style="{{s.tileMeta}}">{{h.meta}}</span></button>
+                      </sc-for>
+                    </div>
+                  </sc-if>
+                </div>
+                </sc-if>
+                <sc-if value="{{showDb}}" hint-placeholder-val="{{ true }}">
+                  <div style="{{s.field}} grid-column: span 2"><label for="cn-db" style="{{s.label}}">Database <span style="{{dbOptStyle}}">{{dbOptional}}</span></label><input id="cn-db" value="{{v.db}}" placeholder="Leave empty to choose after connecting" style="{{s.input}}"><sc-if value="{{dbHint}}" hint-placeholder-val="{{ false }}"><span style="{{s.hint}}">{{dbHint}}</span></sc-if></div>
+                </sc-if>
+                <sc-if value="{{oracle}}" hint-placeholder-val="{{ false }}">
+                  <div style="{{s.field}} grid-column: span 2">
+                    <span style="{{s.label}}">Connect by</span>
+                    <div role="radiogroup" aria-label="Connect by" style="{{s.segFull}}"><sc-for list="{{connectBy}}" as="c" hint-placeholder-count="3"><button type="button" role="radio" aria-checked="{{c.on}}" style="{{c.style}}">{{c.name}}</button></sc-for></div>
+                  </div>
+                  <sc-if value="{{byService}}" hint-placeholder-val="{{ true }}">
+                    <div style="{{s.field}} grid-column: span 2"><label for="cn-svc" style="{{s.label}}">Service name</label><input id="cn-svc" value="FREEPDB1" style="{{s.inputMono}}"><span style="{{s.hint}}">The name the database registers with its listener. A SID is the older way to name it.</span></div>
+                  </sc-if>
+                  <sc-if value="{{byTns}}" hint-placeholder-val="{{ false }}">
+                    <div style="{{s.field}} grid-column: span 2; position: relative">
+                      <label for="cn-tns" style="{{s.label}}">TNS alias</label>
+                      <button id="cn-tns" type="button" aria-haspopup="listbox" style="{{s.selectFocus}}"><span style="{{s.mono}} flex: 1; text-align: left">NFSPROD</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+                      <span style="{{s.hint}}">From ~/oracle/network/admin/tnsnames.ora. The alias sets host, port and service.</span>
+                      <div role="listbox" aria-label="TNS aliases" style="{{s.dropdown}}">
+                        <span style="{{s.dropHead}}">tnsnames.ora</span>
+                        <sc-for list="{{aliases}}" as="h" hint-placeholder-count="4">
+                          <button type="button" role="option" aria-selected="{{h.on}}" style="{{h.style}}"><span style="{{s.mono}} flex: 1; text-align: left">{{h.name}}</span><span style="{{s.monoMuted}}">{{h.where}}</span></button>
+                        </sc-for>
+                      </div>
+                    </div>
+                  </sc-if>
+                </sc-if>
+                <div style="{{s.field}}"><label for="cn-user" style="{{s.label}}">User</label><input id="cn-user" value="{{v.user}}" placeholder="postgres" style="{{s.input}}"></div>
+                <div style="{{s.field}}">
+                  <span style="display: flex; align-items: center; justify-content: space-between"><label for="cn-pass" style="{{s.label}}">Password</label>
+                    
+                  </span>
+                  <input id="cn-pass" type="password" value="{{v.pass}}" placeholder="{{v.passPh}}" style="{{passStyle}}">
+                </div>
+                <sc-if value="{{oracle}}" hint-placeholder-val="{{ false }}">
+                  <div style="{{s.field}} grid-column: span 2">
+                    <span style="{{s.label}}">Connect as <span style="{{s.mutedSpan}}">(optional)</span></span>
+                    <div style="display: flex; align-items: center; gap: 10px">
+                      <div role="radiogroup" aria-label="Connect as" style="{{s.seg}}"><button type="button" role="radio" aria-checked="true" style="{{s.segOnF}} flex: none">Normal</button><button type="button" role="radio" aria-checked="false" style="{{s.segOffF}} flex: none">SYSDBA</button></div>
+                      <span style="{{s.hint}}">SYSDBA is the administrator sign-in.</span>
+                    </div>
+                  </div>
+                </sc-if>
+                <sc-if value="{{passErr}}" hint-placeholder-val="{{ false }}">
+                  <div style="{{s.fieldErr}} grid-column: span 2"><span style="font-weight: 500">Rejected for user jnana.</span><span style="{{s.errFix}}">Check the password. If it’s right, the server may not let jnana sign in from this computer.</span><a href="#" style="{{s.copyLink}}">Copy details</a></div>
+                </sc-if>
+                <sc-if value="{{passHint}}" hint-placeholder-val="{{ true }}">
+                  <div style="{{s.field}} grid-column: span 2">
+                    <span style="{{s.label}}">Keep the password</span>
+                    <div role="radiogroup" aria-label="Keep the password" style="{{s.segFull}}"><sc-for list="{{keepOpts}}" as="k" hint-placeholder-count="3"><button type="button" role="radio" aria-checked="{{k.on}}" title="{{k.title}}" style="{{k.style}}">{{k.name}}</button></sc-for></div>
+                    <span style="{{s.hint}}">{{keepHint}}</span>
+                  </div>
+                </sc-if>
+              </div>
+              </sc-if>
+
+              <!-- Advanced options -->
+              <button type="button" aria-expanded="{{advOpen}}" style="{{s.advToggle}}"><span>Advanced options</span><span style="{{s.mutedSpan}}">{{advSummary}}</span><span style="flex: 1"></span><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="{{advChevron}}"><path d="m6 9 6 6 6-6"/></svg></button>
+              <sc-if value="{{advOpen}}" hint-placeholder-val="{{ false }}">
+                <div style="display: flex; flex-direction: column; border: 1px solid {{s.borderColor}}; border-radius: 8px; overflow: hidden">
+                  <sc-for list="{{sections}}" as="x" hint-placeholder-count="5">
+                    <div style="{{x.wrap}}">
+                      <button type="button" aria-expanded="{{x.open}}" style="{{s.secHead}}">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="{{x.chev}}"><path d="m9 18 6-6-6-6"/></svg>
+                        <span style="font-weight: 500">{{x.name}}</span><span style="flex: 1"></span><span style="{{x.sumStyle}}">{{x.summary}}</span>
+                      </button>
+
+                      <!-- SSH tunnel -->
+                      <sc-if value="{{x.ssh}}" hint-placeholder-val="{{ false }}">
+                        <div style="{{s.secBody}}">
+                          <label style="{{s.check}}"><input type="checkbox" checked="checked" style="{{s.cb}}">Connect through an SSH tunnel</label>
+                          <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px">
+                            <div style="{{s.field}} grid-column: span 3"><label for="ssh-host" style="{{s.label}}">SSH host</label><input id="ssh-host" value="{{sshHost}}" style="{{sshHostStyle}}"></div>
+                            <div style="{{s.field}}"><label for="ssh-port" style="{{s.label}}">Port</label><input id="ssh-port" value="22" style="{{s.inputMono}}"></div>
+                            <div style="{{s.field}} grid-column: span 2"><label for="ssh-user" style="{{s.label}}">User</label><input id="ssh-user" value="deploy" style="{{s.input}}"></div>
+                            <div style="{{s.field}} grid-column: span 2">
+                              <span style="{{s.label}}">Sign in with</span>
+                              <div role="radiogroup" aria-label="SSH sign-in" style="{{s.segFull}}"><button type="button" role="radio" aria-checked="true" style="{{s.segOnF}}">Key file</button><button type="button" role="radio" aria-checked="false" style="{{s.segOffF}}">Agent</button><button type="button" role="radio" aria-checked="false" style="{{s.segOffF}}">Password</button></div>
+                            </div>
+                            <div style="{{s.field}} grid-column: span 4"><label for="ssh-key" style="{{s.label}}">Key file</label><span style="display: flex; gap: 8px"><input id="ssh-key" value="~/.ssh/id_ed25519" style="{{s.inputMono}} flex: 1"><button type="button" style="{{s.outline}}">Choose…</button></span></div>
+                          </div>
+                          <div style="{{s.field}}">
+                            <span style="{{s.label}}">Jump hosts</span>
+                            <div style="{{s.hopRow}}"><span style="{{s.monoMuted}}">1</span><span style="{{s.mono}} flex: 1">deploy@jump.corp.example:22</span><button type="button" aria-label="Remove jump host" style="{{s.iconSm}}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+                            <button type="button" style="{{s.ghostLeft}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add jump host</button>
+                          </div>
+                          <div style="{{s.field}}">
+                            <div style="display: flex; align-items: center; justify-content: space-between"><span style="{{s.label}}">Route</span><button type="button" style="{{s.outlineSm}}">Test tunnel</button></div>
+                            <sc-for list="{{hops}}" as="h" hint-placeholder-count="3">
+                              <div style="{{s.hopRow}}"><span style="{{h.markStyle}}">{{h.mark}}</span><span style="{{s.mono}} flex: 1">{{h.name}}</span><span style="{{h.noteStyle}}">{{h.note}}</span></div>
+                            </sc-for>
+                          </div>
+                        </div>
+                      </sc-if>
+
+                      <!-- TLS -->
+                      <sc-if value="{{x.tls}}" hint-placeholder-val="{{ false }}">
+                        <div style="{{s.secBody}}">
+                          <div style="{{s.field}}">
+                            <span style="{{s.label}}">Verify the server</span>
+                            <div role="radiogroup" aria-label="TLS verify mode" style="{{s.segFull}}"><button type="button" role="radio" aria-checked="false" style="{{s.segOffF}}">Off</button><button type="button" role="radio" aria-checked="false" style="{{s.segOffF}}">CA</button><button type="button" role="radio" aria-checked="true" style="{{s.segOnF}}">Full</button></div>
+                            <span style="{{s.hint}}">Full checks the certificate chain and that it was issued for this host.</span>
+                          </div>
+                          <div style="{{s.field}}"><label for="tls-ca" style="{{s.label}}">CA certificate</label><span style="display: flex; gap: 8px"><input id="tls-ca" value="~/certs/nfs-internal-ca.pem" style="{{s.inputMono}} flex: 1"><button type="button" style="{{s.outline}}">Choose…</button></span></div>
+                          <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px">
+                            <div style="{{s.field}}"><label for="tls-cert" style="{{s.label}}">Client certificate</label><input id="tls-cert" placeholder="Optional" style="{{s.inputMono}}"></div>
+                            <div style="{{s.field}}"><label for="tls-key" style="{{s.label}}">Client key</label><input id="tls-key" placeholder="Optional" style="{{s.inputMono}}"></div>
+                          </div>
+                          <div style="{{s.certCard}}">
+                            <div style="display: flex; align-items: center; justify-content: space-between"><span style="font-weight: 500">Server certificate</span><span style="display: flex; align-items: center; gap: 4px; font-size: 12px; color: {{s.greenColor}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Matches db.internal</span></div>
+                            <sc-for list="{{certRows}}" as="c" hint-placeholder-count="4">
+                              <div style="display: flex; gap: 12px; font-size: 12px"><span style="{{s.certKey}}">{{c.k}}</span><span style="{{c.vStyle}}">{{c.v}}</span></div>
+                            </sc-for>
+                          </div>
+                        </div>
+                      </sc-if>
+
+                      <!-- Safety -->
+                      <sc-if value="{{x.safety}}" hint-placeholder-val="{{ false }}">
+                        <div style="{{s.secBody}}">
+                          <sc-for list="{{toggles}}" as="g" hint-placeholder-count="2">
+                            <div style="display: flex; flex-direction: column; gap: 10px">
+                              <div style="display: flex; align-items: flex-start; gap: 12px">
+                                <span style="display: flex; flex-direction: column; gap: 2px; flex: 1"><span>{{g.name}}</span><span style="{{s.hint}}">{{g.hint}}</span></span>
+                                <button type="button" role="switch" aria-checked="{{g.on}}" aria-label="{{g.name}}" disabled="{{g.locked}}" style="{{g.track}}"><span style="{{g.knob}}"></span></button>
+                              </div>
+                              <sc-if value="{{g.enforced}}" hint-placeholder-val="{{ false }}">
+                                <div style="{{s.enforced}}"><span style="{{s.greenC}} margin-top: 2px"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span><span>{{g.enforced}}</span></div>
+                              </sc-if>
+                              <sc-if value="{{g.advice}}" hint-placeholder-val="{{ false }}">
+                                <div role="note" style="{{s.advice}}">
+                                  <span style="display: flex; align-items: center; gap: 8px; font-weight: 500"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="{{s.primaryC}}"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h0"/></svg>Use a read-only database user</span>
+                                  <span>Oracle has no read-only mode for a whole session. Jnana reads each statement and blocks writes, but it can’t see inside procedures and functions, so a statement that calls one can still change data.</span>
+                                  <span>A user with only SELECT privileges is the reliable guard. This connection signs in as <span style="{{s.mono}}">{{oraUser}}</span>.</span>
+                                  <div style="{{s.grantBox}}">
+                                    <div style="display: flex; flex-direction: column; flex: 1; min-width: 0">
+                                      <sc-for list="{{grantLines}}" as="l" hint-placeholder-count="3"><span style="white-space: pre">{{l.text}}</span></sc-for>
+                                    </div>
+                                    <button type="button" aria-label="Copy" title="Copy" style="{{s.iconSm}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg></button>
+                                  </div>
+                                  <span style="{{s.hint}}">A DBA can create one like this. Grant SELECT on each table you need, then sign in here as nfs_ro.</span>
+                                </div>
+                              </sc-if>
+                            </div>
+                          </sc-for>
+                          <sc-if value="{{p4}}" hint-placeholder-val="{{ false }}">
+                            <div style="{{s.field}}">
+                              <span style="display: flex; align-items: center; gap: 8px"><span style="{{s.label}}">Reconnect after a lost session</span><sc-if value="{{rcTag}}" hint-placeholder-val="{{ false }}"><span style="{{s.tag}}">{{rcTag}}</span></sc-if></span>
+                              <div role="radiogroup" aria-label="Reconnect after a lost session" style="{{s.segFull}}"><sc-for list="{{rcOpts}}" as="o" hint-placeholder-count="2"><button type="button" role="radio" aria-checked="{{o.on}}" style="{{o.style}}">{{o.name}}</button></sc-for></div>
+                              <span style="{{s.hint}}">Manual: after a lost session nothing runs until you choose Reconnect, and you see what was lost first. Automatic: the next statement reconnects. Production connections start on Manual.</span>
+                            </div>
+                            <div style="{{s.field}}">
+                              <label for="sf-sessions" style="{{sessLabel}}">Sessions</label>
+                              <div style="display: flex; align-items: center; gap: 10px; font-size: 13px; {{sessRowStyle}}"><span>One per tab, up to</span><input id="sf-sessions" value="4" disabled="{{sessOff}}" style="{{sessInput}}"><span style="{{s.mutedSpan}}">on the server</span></div>
+                              <span style="{{s.hint}}">{{sessHint}}</span>
+                            </div>
+                          </sc-if>
+                          <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px">
+                            <div style="{{s.field}}"><label for="sf-limit" style="{{s.label}}">Row limit</label><input id="sf-limit" value="10,000" style="{{s.inputMono}}"></div>
+                            <div style="{{s.field}}"><label for="sf-timeout" style="{{s.label}}">Statement timeout</label><input id="sf-timeout" value="{{timeoutVal}}" style="{{s.inputMono}}"></div>
+                          </div>
+                          <sc-if value="{{prodNote}}" hint-placeholder-val="{{ true }}"><span style="{{s.hint}}">Production connections always confirm commits.</span></sc-if>
+                        </div>
+                      </sc-if>
+                    </div>
+                  </sc-for>
+                </div>
+              </sc-if>
+
+              <!-- Connecting checklist -->
+              <sc-if value="{{checklist}}" hint-placeholder-val="{{ false }}">
+                <a href="{{checklistHref}}" role="status" aria-label="Connecting" style="{{s.checklistA}}">
+                  <sc-for list="{{steps}}" as="c" hint-placeholder-count="4">
+                    <div style="{{s.stepRow}}">
+                      <span style="{{s.stepIcon}}">
+                        <sc-if value="{{c.ok}}" hint-placeholder-val="{{ false }}"><span style="{{s.greenC}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span></sc-if>
+                        <sc-if value="{{c.busy}}" hint-placeholder-val="{{ false }}"><span aria-label="In progress" style="{{s.spin}}"></span></sc-if>
+                        <sc-if value="{{c.fail}}" hint-placeholder-val="{{ false }}"><span style="{{s.redC}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></span></sc-if>
+                        <sc-if value="{{c.wait}}" hint-placeholder-val="{{ false }}"><span style="{{s.waitDot}}"></span></sc-if>
+                      </span>
+                      <span style="{{c.labelStyle}}">{{c.label}}</span>
+                      <span style="flex: 1"></span>
+                      <span style="{{c.detailStyle}}">{{c.detail}}</span>
+                    </div>
+                  </sc-for>
+                </a>
+              </sc-if>
+
+              <!-- Live connection string -->
+              <sc-if value="{{preview}}" hint-placeholder-val="{{ true }}">
+                <div style="{{s.field}}">
+                  <span style="{{s.label}}">Connection string</span>
+                  <sc-if value="{{ezconnect}}" hint-placeholder-val="{{ false }}"><span style="{{s.hint}}">EZConnect <span style="{{s.mono}} font-size: 12px; color: {{s.fgColor}}">{{ezconnect}}</span></span></sc-if>
+                  <div style="{{s.previewBox}}"><span style="{{previewStyle}}">{{previewText}}</span><button type="button" aria-label="Copy connection string" title="Copy, password left out" style="{{s.iconSm}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg></button></div>
+                </div>
+              </sc-if>
+            </sc-if>
+            <sc-if value="{{saveas}}" hint-placeholder-val="{{ false }}">
+              <!-- Save as -->
+              <div style="{{s.okLineIn}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span>Connected · PostgreSQL 16.4 · 12 ms</span></div>
+              <div style="{{s.field}}"><label for="sv-name" style="{{s.label}}">Name</label><input id="sv-name" value="shop on db.prod.internal" style="{{s.inputFocusRing}}"></div>
+              <div style="{{s.field}}">
+                <span style="{{s.label}}">Environment</span>
+                <div role="radiogroup" aria-label="Environment" style="{{s.segFull}}">
+                  <sc-for list="{{envs}}" as="e" hint-placeholder-count="4"><button type="button" role="radio" aria-checked="{{e.on}}" style="{{e.style}}">{{e.name}}</button></sc-for>
+                </div>
+                <span style="{{s.hint}}">Guessed from the host.</span>
+              </div>
+              <div style="{{s.prodBox}}">
+                <span>Production: commits are confirmed. Change in Advanced.</span>
+                <sc-for list="{{prodToggles}}" as="g" hint-placeholder-count="2">
+                  <div style="display: flex; align-items: center; gap: 12px"><span style="flex: 1">{{g.name}}</span><button type="button" role="switch" aria-checked="true" aria-label="{{g.name}}" style="{{s.trackOn}}"><span style="{{s.knobOn}}"></span></button></div>
+                </sc-for>
+              </div>
+              <div style="{{s.field}}">
+                <span style="{{s.label}}">Tab colour <span style="{{s.mutedSpan}}">(optional)</span></span>
+                <div role="radiogroup" aria-label="Tab colour" style="display: flex; gap: 8px">
+                  <sc-for list="{{swatches}}" as="w" hint-placeholder-count="5"><button type="button" role="radio" aria-checked="{{w.on}}" aria-label="{{w.name}}" title="{{w.name}}" style="{{w.style}}"></button></sc-for>
+                </div>
+              </div>
+            </sc-if>
+            <sc-if value="{{pick}}" hint-placeholder-val="{{ false }}">
+              <div style="{{s.okLineIn}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span>Connected · PostgreSQL 16.4 · 12 ms</span></div>
+              <label style="{{s.searchBox}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input aria-label="Filter databases and schemas" placeholder="Filter" style="{{s.bare}}"></label>
+              <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px">
+                <div style="{{s.field}}">
+                  <span style="{{s.label}}">Database</span>
+                  <div role="listbox" aria-label="Database" style="{{s.list}}">
+                    <sc-for list="{{dbs}}" as="d" hint-placeholder-count="4"><button type="button" role="option" aria-selected="{{d.on}}" style="{{d.style}}"><span style="flex: 1">{{d.name}}</span><span style="{{s.tileMeta}}">{{d.meta}}</span></button></sc-for>
+                  </div>
+                </div>
+                <div style="{{s.field}}">
+                  <span style="{{s.label}}">Schema in shop</span>
+                  <div role="listbox" aria-label="Schema" style="{{s.list}}">
+                    <sc-for list="{{schemas}}" as="d" hint-placeholder-count="4"><button type="button" role="option" aria-selected="{{d.on}}" style="{{d.style}}"><span style="flex: 1">{{d.name}}</span><span style="{{s.tileMeta}}">{{d.meta}}</span></button></sc-for>
+                  </div>
+                </div>
+              </div>
+              <span style="{{s.hint}}">You can switch later from the path bar.</span>
+            </sc-if>
+          </div>
+          <sc-if value="{{scrolled}}" hint-placeholder-val="{{ false }}"><span aria-hidden="true" style="{{thumbStyle}}"></span></sc-if>
+        </div>
+
+        <sc-if value="{{isEdit}}" hint-placeholder-val="{{ false }}">
+          <div style="{{s.changes}}">
+            <span style="{{s.label}}">Changes</span>
+            <div style="display: flex; align-items: center; gap: 8px; font-size: 12px"><span style="width: 72px; color: {{s.mutedColor}}">SSH host</span><span style="{{s.mono}} text-decoration: line-through; color: {{s.mutedColor}}">bastion.nfs.internal</span><span style="color: {{s.mutedColor}}">→</span><span style="{{s.mono}}">bastion-2.nfs.internal</span></div>
+          </div>
+        </sc-if>
+
+        <sc-if value="{{p4Changes}}" hint-placeholder-val="{{ false }}">
+          <div style="{{s.changes}}">
+            <span style="{{s.label}}">Changes</span>
+            <sc-for list="{{p4Changes}}" as="c" hint-placeholder-count="1">
+              <div style="display: flex; align-items: center; gap: 8px; font-size: 12px"><span style="width: 72px; color: {{s.mutedColor}}">{{c.k}}</span><span style="text-decoration: line-through; color: {{s.mutedColor}}">{{c.from}}</span><span style="color: {{s.mutedColor}}">→</span><span>{{c.to}}</span></div>
+            </sc-for>
+          </div>
+        </sc-if>
+
+        <!-- Footer -->
+        <div style="display: flex; align-items: center; gap: 8px; padding: 4px 20px 20px">
+          <sc-if value="{{start}}" hint-placeholder-val="{{ true }}">
+            <span style="{{s.keys}}">Enter to connect · Esc to close</span>
+            <span style="flex: 1"></span>
+            <button type="button" style="{{s.ghost}}">Cancel</button>
+          </sc-if>
+          <sc-if value="{{engineOnly}}" hint-placeholder-val="{{ false }}">
+            <span style="flex: 1"></span>
+            <a href="Main.dc.html" style="{{s.ghostA}}">Cancel</a>
+          </sc-if>
+          <sc-if value="{{formFooter}}" hint-placeholder-val="{{ false }}">
+            <a href="TestErrors.dc.html" style="{{s.quietLinkA}}">Test only</a>
+            <span style="flex: 1"></span>
+            <sc-if value="{{saveAnyway}}" hint-placeholder-val="{{ false }}"><a href="Connected.dc.html" title="You can connect later from its tab" style="{{s.outlineA}}">Save without connecting</a></sc-if>
+            <a href="{{cancelHref}}" style="{{cancelStyle}}">Cancel</a>
+            <a href="{{connectHref}}" aria-disabled="{{connectBusy}}" style="{{connectStyle}}">{{connectLabel}}</a>
+          </sc-if>
+          <sc-if value="{{isEdit}}" hint-placeholder-val="{{ false }}">
+            <button type="button" style="{{s.quietLink}}">Test only</button>
+            <span style="flex: 1"></span>
+            <button type="button" style="{{s.ghost}}">Cancel</button>
+            <button type="button" style="{{s.primary}}">Save and reconnect</button>
+          </sc-if>
+          <sc-if value="{{p4}}" hint-placeholder-val="{{ false }}">
+            <button type="button" style="{{s.quietLink}}">Test only</button>
+            <span style="flex: 1"></span>
+            <button type="button" style="{{s.ghost}}">Cancel</button>
+            <button type="button" style="{{s.primary}}">{{saveLabel}}</button>
+          </sc-if>
+          <sc-if value="{{saveas}}" hint-placeholder-val="{{ false }}">
+            <a href="PasteFilled.dc.html" style="{{s.ghostA}}">Back</a>
+            <span style="flex: 1"></span>
+            <a href="Connected.dc.html" style="{{s.primaryA}}">Save and open</a>
+          </sc-if>
+          <sc-if value="{{pick}}" hint-placeholder-val="{{ false }}">
+            <button type="button" style="{{s.ghost}}">Back</button>
+            <span style="flex: 1"></span>
+            <button type="button" style="{{s.primary}}">Open shop / public</button>
+          </sc-if>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- Other failures, each tied to its field or step -->
+  <sc-if value="{{testErr}}" hint-placeholder-val="{{ false }}">
+    <div style="{{s.specimens}}">
+      <span style="{{s.specCaption}}">Other failures point at their field or step</span>
+      <sc-for list="{{otherErrs}}" as="e" hint-placeholder-count="3">
+        <div role="alert" style="{{s.errBoxPop}}">
+          <span style="{{s.errTag}}">{{e.where}}</span>
+          <span style="{{s.errTitle}}">{{e.title}}</span>
+          <span style="{{s.errBody}}">{{e.body}}</span>
+          <span style="display: flex; align-items: center; gap: 10px; padding-top: 2px"><a href="Connecting.dc.html" style="{{s.outlineSmA}}">{{e.action}}</a><a href="#" style="{{s.copyLink}}">Copy details</a></span>
+        </div>
+      </sc-for>
+    </div>
+  </sc-if>
+
+  <!-- Edit: ⋯ menu -->
+  <sc-if value="{{isEdit}}" hint-placeholder-val="{{ false }}">
+    <div role="menu" style="{{s.menu}}">
+      <button type="button" role="menuitem" style="{{s.menuItemHot}}">Duplicate connection</button>
+      <button type="button" role="menuitem" style="{{s.menuItem}}">Copy connection string</button>
+      <div role="separator" style="{{s.menuSep}}"></div>
+      <button type="button" role="menuitem" style="{{s.menuItemDanger}}">Delete connection…</button>
+    </div>
+  </sc-if>
+
+  <!-- Open-transaction guard -->
+  <sc-if value="{{txguard}}" hint-placeholder-val="{{ false }}">
+    <div style="{{s.center}}">
+      <div role="alertdialog" aria-label="Transaction open" style="{{s.dialogSm}}">
+        <div style="display: flex; flex-direction: column; gap: 6px">
+          <span style="{{s.title}}">Transaction open on nfs-prod</span>
+          <span style="{{s.sub}}">Commit or roll back before closing this tab. Cancel keeps it open. Otherwise it rolls back by itself in 4:32.</span>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px">
+          <button type="button" autofocus style="{{s.outlineFocus}}">Cancel</button>
+          <span style="flex: 1"></span>
+          <button type="button" style="{{s.outline}}">Roll back</button>
+          <button type="button" style="{{s.warn}}">Commit</button>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- Restore on launch: Production waits for a click -->
+  <sc-if value="{{restore}}" hint-placeholder-val="{{ false }}">
+    <div style="{{s.restoreCard}}">
+      <span style="{{s.restoreIcon}}"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v9"/><path d="M6.3 7.5a8 8 0 1 0 11.4 0"/></svg></span>
+      <span style="{{s.title}}">nfs-prod isn’t connected</span>
+      <span style="{{s.sub}} text-align: center">Production never reconnects on its own after a restart. Your tabs and scripts are here.</span>
+      <div style="{{s.restoreList}}">
+        <sc-for list="{{restored}}" as="c" hint-placeholder-count="3">
+          <div style="display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px"><span style="{{c.dot}}"></span><span style="font-weight: 500">{{c.name}}</span><span style="{{c.envStyle}}">{{c.env}}</span><span style="flex: 1"></span><span style="{{s.tileMeta}}">{{c.state}}</span></div>
+        </sc-for>
+      </div>
+      <div style="display: flex; gap: 8px"><button type="button" style="{{s.outline}}">Connect all except Production</button><button type="button" autofocus style="{{s.primaryFocus}}">Connect nfs-prod</button></div>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;theme&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;options&quot;:[&quot;dark&quot;,&quot;light&quot;],&quot;default&quot;:&quot;dark&quot;},&quot;state&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;options&quot;:[&quot;start&quot;,&quot;local&quot;,&quot;paste&quot;,&quot;manual&quot;,&quot;connecting&quot;,&quot;errors&quot;,&quot;saveas&quot;,&quot;pick&quot;,&quot;ssh&quot;,&quot;tls&quot;,&quot;safety&quot;,&quot;edit&quot;,&quot;firstrun&quot;,&quot;txguard&quot;,&quot;restore&quot;,&quot;manualEngine&quot;,&quot;localScanning&quot;,&quot;localNone&quot;,&quot;localFilled&quot;,&quot;unreachable&quot;,&quot;duplicate&quot;,&quot;mysql&quot;,&quot;oracle&quot;,&quot;oracleTns&quot;,&quot;oracleSafety&quot;,&quot;pgSafety&quot;,&quot;reconnectSafety&quot;,&quot;sessionsSafety&quot;],&quot;default&quot;:&quot;restore&quot;},&quot;$preview&quot;:{&quot;width&quot;:1440,&quot;height&quot;:900}}">
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.theme ?? 'dark') === 'dark';
+    const st = this.props.state ?? 'start';
+    const t = dark ? {
+      bg: '#17191E', chrome: '#1B1E24', muted: '#262A32', hover: '#22262D', border: '#2C3039', popover: '#1E2128',
+      fg: '#E4E2DC', mutedFg: '#9AA0AB', lineNo: '#5C6370', primary: '#7D9BF0', onPrimary: '#10131A', sel: 'rgba(125,155,240,0.16)',
+      green: '#6CC3A9', red: '#F07C72', ochre: '#E0AE5C', scrim: 'rgba(8,9,12,0.55)', shadow: 'rgba(0,0,0,0.45)',
+      errTint: 'rgba(240,124,114,0.12)', okTint: 'rgba(108,195,169,0.12)', warnTint: 'rgba(224,174,92,0.16)'
+    } : {
+      bg: '#F7F7F4', chrome: '#EFEFEA', muted: '#E5E5DF', hover: '#E9E9E3', border: '#DADAD2', popover: '#FBFBF9',
+      fg: '#1E222B', mutedFg: '#5B616C', lineNo: '#9A9EA6', primary: '#2D56C8', onPrimary: '#FFFFFF', sel: 'rgba(45,86,200,0.12)',
+      green: '#2E8070', red: '#B3362F', ochre: '#8F5A0D', scrim: 'rgba(30,34,43,0.28)', shadow: 'rgba(30,34,43,0.16)',
+      errTint: 'rgba(179,54,47,0.08)', okTint: 'rgba(46,128,112,0.10)', warnTint: 'rgba(143,90,13,0.12)'
+    };
+    const sans = 'Inter, sans-serif';
+    const mono = "'JetBrains Mono', monospace";
+    const pop = 'background: ' + t.popover + '; border: 1px solid ' + t.border + '; box-shadow: 0 24px 60px ' + t.shadow + ';';
+    const btn = 'display: flex; align-items: center; justify-content: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 6px; font: inherit; font-size: 13px; cursor: default; ';
+    const inputBase = 'height: 30px; box-sizing: border-box; padding: 0 10px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + '; outline: none; ';
+    const iconBase = 'display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: none; border-radius: 6px; cursor: default; ';
+    const segBtn = (on) => 'flex: 1; height: 26px; padding: 0 12px; border: none; border-radius: 5px; font: inherit; font-size: 13px; cursor: default; ' + (on ? 'font-weight: 500; color: ' + t.fg + '; background: ' + t.bg + ';' : 'color: ' + t.mutedFg + '; background: transparent;');
+    const s = {
+      root: 'position: relative; width: 1440px; height: 900px; overflow: hidden; font-family: ' + sans + '; font-size: 13px; color: ' + t.fg + ';',
+      scrim: 'position: absolute; inset: 0; background: ' + t.scrim + ';',
+      center: 'position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;',
+      dialog: 'width: 560px; max-height: 860px; box-sizing: border-box; display: flex; flex-direction: column; border-radius: 12px; overflow: hidden; ' + pop,
+      dialogSm: 'width: 440px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px; padding: 20px; border-radius: 12px; ' + pop,
+      head: 'display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 18px 16px 12px 20px;',
+      title: 'font-size: 15px; font-weight: 600;',
+      sub: 'font-size: 13px; line-height: 19px; color: ' + t.mutedFg + ';',
+      icon: iconBase + 'color: ' + t.mutedFg + '; background: transparent;',
+      iconOn: iconBase + 'color: ' + t.fg + '; background: ' + t.muted + ';',
+      iconSm: iconBase + 'width: 24px; height: 24px; color: ' + t.mutedFg + '; background: transparent;',
+      banner: 'display: flex; align-items: center; gap: 8px; margin: 0 20px 4px; padding: 8px 10px; border-radius: 6px; font-size: 12px; line-height: 17px; background: ' + t.sel + ';',
+      primaryC: 'color: ' + t.primary + '; flex: none;', greenC: 'color: ' + t.green + '; flex: none;',
+      field: 'display: flex; flex-direction: column; gap: 6px;',
+      label: 'font-size: 12px; font-weight: 500;',
+      hint: 'font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';',
+      input: inputBase + 'width: 100%; font: inherit; font-size: 13px;',
+      inputMono: inputBase + 'width: 100%; font-family: ' + mono + '; font-size: 12.5px;',
+      bare: 'flex: 1; min-width: 0; border: none; outline: none; background: transparent; font: inherit; font-size: 13px; color: ' + t.fg + ';',
+      bareMono: 'flex: 1; min-width: 0; border: none; outline: none; background: transparent; font-family: ' + mono + '; font-size: 12.5px; color: ' + t.fg + ';',
+      mono: 'font-family: ' + mono + '; font-size: 12.5px;',
+      monoMuted: 'font-family: ' + mono + '; font-size: 11.5px; color: ' + t.mutedFg + ';',
+      mutedSpan: 'color: ' + t.mutedFg + '; font-weight: 400;',
+      mutedColor: t.mutedFg, fgColor: t.fg, ochreColor: t.ochre, greenColor: t.green, borderColor: t.border,
+      link: 'height: 20px; padding: 0 2px; border: none; background: transparent; font: inherit; font-size: 12px; cursor: default; color: ' + t.primary + ';',
+      sep: 'height: 1px; background: ' + t.border + ';',
+      panel: 'display: flex; flex-direction: column; border-radius: 8px; border: 1px solid ' + t.border + '; background: ' + t.bg + ';',
+      panelHead: 'display: flex; align-items: center; justify-content: space-between; height: 34px; padding: 0 6px 0 12px; font-size: 12px; border-bottom: 1px solid ' + t.border + ';',
+      panelFoot: 'padding: 8px 12px; font-size: 11.5px; color: ' + t.mutedFg + '; border-top: 1px solid ' + t.border + ';',
+      foundRow: 'display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 12px;',
+      engineGlyph: 'width: 28px; height: 28px; flex: none; display: flex; align-items: center; justify-content: center; border-radius: 6px; font-family: ' + mono + '; font-size: 11px; font-weight: 500; color: ' + t.fg + '; background: ' + t.muted + ';',
+      tileMeta: 'font-size: 11px; font-weight: 400; color: ' + t.mutedFg + ';',
+      seg: 'display: flex; gap: 2px; padding: 2px; border-radius: 7px; background: ' + t.muted + ';',
+      segFull: 'display: flex; gap: 2px; padding: 2px; border-radius: 7px; background: ' + t.muted + ';',
+      segOnF: segBtn(true), segOffF: segBtn(false),
+      advToggle: 'display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 2px; border: none; background: transparent; font: inherit; font-size: 13px; font-weight: 500; cursor: default; color: ' + t.fg + ';',
+      secHead: 'display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0 12px; border: none; background: transparent; font: inherit; font-size: 13px; text-align: left; cursor: default; color: ' + t.fg + ';',
+      secBody: 'display: flex; flex-direction: column; gap: 14px; padding: 4px 14px 16px 32px;',
+      check: 'display: flex; align-items: center; gap: 10px; font-size: 13px;',
+      cb: 'width: 15px; height: 15px; margin: 0; accent-color: ' + t.primary + ';',
+      outline: btn + 'border: 1px solid ' + t.border + '; background: transparent; color: ' + t.fg + ';',
+      outlineSm: btn + 'height: 24px; padding: 0 8px; font-size: 12px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.fg + ';',
+      ghost: btn + 'border: none; background: transparent; color: ' + t.fg + ';',
+      ghostLeft: btn + 'height: 26px; padding: 0 6px; align-self: flex-start; font-size: 12px; border: none; background: transparent; color: ' + t.mutedFg + ';',
+      primary: btn + 'padding: 0 14px; border: none; font-weight: 500; background: ' + t.primary + '; color: ' + t.onPrimary + ';',
+      warn: btn + 'padding: 0 14px; border: none; font-weight: 600; background: ' + t.ochre + '; color: ' + t.onPrimary + ';',
+      hopRow: 'display: flex; align-items: center; gap: 10px; height: 30px; padding: 0 4px 0 10px; border-radius: 6px; background: ' + t.bg + '; border: 1px solid ' + t.border + ';',
+      certCard: 'display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 8px; background: ' + t.bg + '; border: 1px solid ' + t.border + ';',
+      certKey: 'width: 92px; flex: none; color: ' + t.mutedFg + ';',
+      okLine: 'display: flex; align-items: center; gap: 8px; margin: 0 20px 8px; padding: 8px 10px; border-radius: 6px; font-size: 13px; color: ' + t.green + '; background: ' + t.okTint + ';',
+      okLineIn: 'display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 6px; font-size: 13px; color: ' + t.green + '; background: ' + t.okTint + ';',
+      errBox: 'display: flex; flex-direction: column; gap: 4px; margin: 0 20px 8px; padding: 10px 12px; border-radius: 6px; background: ' + t.errTint + ';',
+      errBoxPop: 'display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 8px; ' + pop.replace('0 24px 60px', '0 6px 18px'),
+      errTitle: 'font-size: 13px; font-weight: 500; color: ' + t.red + ';',
+      errBody: 'font-size: 12px; line-height: 17px; color: ' + t.fg + ';',
+      specimens: 'position: absolute; left: 1032px; top: 250px; width: 320px; display: flex; flex-direction: column; gap: 10px;',
+      specCaption: 'font-size: 12px; color: ' + t.fg + '; opacity: 0.8;',
+      searchBox: inputBase + 'display: flex; align-items: center; gap: 8px; color: ' + t.mutedFg + ';',
+      list: 'display: flex; flex-direction: column; gap: 2px; padding: 4px; border-radius: 8px; border: 1px solid ' + t.border + '; background: ' + t.bg + ';',
+      thumb: 'position: absolute; right: 4px; top: 40px; width: 4px; height: 160px; border-radius: 2px; background: ' + t.border + ';',
+      menu: 'position: absolute; left: 746px; top: 136px; z-index: 5; width: 210px; box-sizing: border-box; display: flex; flex-direction: column; padding: 4px; border-radius: 8px; ' + pop.replace('0 24px 60px', '0 6px 18px'),
+      menuItem: 'height: 28px; padding: 0 8px; border: none; border-radius: 4px; font: inherit; font-size: 13px; text-align: left; cursor: default; color: ' + t.fg + '; background: transparent;',
+      menuItemHot: 'height: 28px; padding: 0 8px; border: none; border-radius: 4px; font: inherit; font-size: 13px; text-align: left; cursor: default; color: ' + t.fg + '; background: ' + t.hover + ';',
+      menuItemDanger: 'height: 28px; padding: 0 8px; border: none; border-radius: 4px; font: inherit; font-size: 13px; text-align: left; cursor: default; color: ' + t.red + '; background: transparent;',
+      menuSep: 'height: 1px; margin: 4px 0; background: ' + t.border + ';',
+      restoreCard: 'position: absolute; left: 634px; top: 200px; width: 460px; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 24px; border-radius: 12px; ' + pop.replace('0 24px 60px', '0 6px 18px'),
+      restoreIcon: 'width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; border-radius: 50%; color: ' + t.red + '; background: ' + t.errTint + ';'
+    };
+
+    Object.assign(s, {
+      frame: 'position: absolute; inset: 0; display: flex; flex-direction: column; background: ' + t.bg + ';',
+      titleBar: 'display: flex; align-items: center; height: 38px; flex: none; box-sizing: border-box; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      light: 'width: 12px; height: 12px; border-radius: 50%; background: ' + t.border + ';',
+      statusBar: 'display: flex; align-items: center; justify-content: space-between; height: 26px; flex: none; box-sizing: border-box; padding: 0 14px; font-size: 11px; color: ' + t.mutedFg + '; background: ' + t.chrome + '; border-top: 1px solid ' + t.border + ';',
+      bigTitle: 'font-size: 20px; font-weight: 600;',
+      pasteBig: 'width: 100%; height: 64px; box-sizing: border-box; resize: none; padding: 10px 12px; border-radius: 8px; border: 1px solid ' + t.primary + '; box-shadow: 0 0 0 3px ' + t.sel + '; background: ' + t.bg + '; color: ' + t.fg + '; outline: none; font-family: ' + mono + '; font-size: 13px; line-height: 20px;',
+      quiet: btn + 'height: 28px; padding: 0 8px; border: none; background: transparent; color: ' + t.mutedFg + ';',
+      quietLink: btn + 'height: 28px; padding: 0 6px; border: none; background: transparent; color: ' + t.primary + ';',
+      mutedIcon: 'display: flex; color: ' + t.mutedFg + ';',
+      filledNote: 'display: flex; align-items: center; gap: 8px; font-size: 12px; color: ' + t.green + ';',
+      portSuffix: 'font-family: ' + mono + '; font-size: 12.5px; color: ' + t.mutedFg + ';',
+      dropdown: 'position: absolute; left: 0; right: 0; top: 56px; z-index: 4; display: flex; flex-direction: column; padding: 4px; border-radius: 8px; ' + pop.replace('0 24px 60px', '0 6px 18px'),
+      dropHead: 'padding: 4px 8px 2px; font-size: 11px; color: ' + t.mutedFg + ';',
+      miniTrack: 'position: relative; width: 26px; height: 15px; padding: 0; border: none; border-radius: 8px; cursor: default; background: ' + t.muted + ';',
+      miniKnob: 'position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: ' + t.mutedFg + ';',
+      fieldErr: 'display: flex; flex-direction: column; gap: 2px; margin-top: -6px; font-size: 12px; line-height: 17px; color: ' + t.red + ';',
+      errFix: 'color: ' + t.fg + ';',
+      checklist: 'display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border-radius: 8px; background: ' + t.bg + '; border: 1px solid ' + t.border + ';',
+      stepRow: 'display: flex; align-items: center; gap: 10px; height: 26px; font-size: 13px;',
+      stepIcon: 'width: 14px; height: 14px; flex: none; display: flex; align-items: center; justify-content: center;',
+      spin: 'width: 12px; height: 12px; box-sizing: border-box; border-radius: 50%; border: 2px solid ' + t.primary + '; border-right-color: transparent;',
+      waitDot: 'width: 8px; height: 8px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid ' + t.lineNo + ';',
+      redC: 'display: flex; color: ' + t.red + ';',
+      previewBox: 'display: flex; align-items: center; gap: 8px; min-height: 30px; box-sizing: border-box; padding: 0 4px 0 10px; border-radius: 6px; background: ' + t.chrome + '; border: 1px solid ' + t.border + ';',
+      inputFocus: inputBase + 'width: 100%; font: inherit; font-size: 13px; border-color: ' + t.primary + ';',
+      errTag: 'font-size: 11px; font-weight: 500; color: ' + t.mutedFg + ';'
+    });
+    const ring = ' box-shadow: 0 0 0 3px ' + t.sel + '; border-color: ' + t.primary + ';';
+    const aBase = ' text-decoration: none; box-sizing: border-box;';
+    Object.assign(s, {
+      inputFocusRing: s.inputFocus + ' box-shadow: 0 0 0 3px ' + t.sel + ';',
+      selectFocus: 'display: flex; align-items: center; gap: 8px; height: 30px; box-sizing: border-box; padding: 0 10px; border-radius: 6px; font: inherit; cursor: default; color: ' + t.fg + '; background: ' + t.bg + '; border: 1px solid ' + t.primary + '; box-shadow: 0 0 0 3px ' + t.sel + ';',
+      copyLink: 'align-self: flex-start; font-size: 12px; color: ' + t.primary + '; text-decoration: none;',
+      scanPanel: 'display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: 8px; text-decoration: none; color: ' + t.fg + '; background: ' + t.bg + '; border: 1px solid ' + t.border + ';',
+      progress: 'width: 96px; height: 4px; flex: none; border-radius: 2px; overflow: hidden; background: ' + t.muted + ';',
+      progressFill: 'display: block; width: 55%; height: 100%; background: ' + t.primary + ';',
+      nonePanel: 'display: flex; flex-direction: column; gap: 4px; padding: 12px; border-radius: 8px; background: ' + t.bg + '; border: 1px solid ' + t.border + ';',
+      outlineA: s.outline + aBase, quietA: s.quiet + aBase, ghostA: s.ghost + aBase, primaryA: s.primary + aBase, quietLinkA: s.quietLink + aBase, outlineSmA: s.outlineSm + aBase,
+      outlineFocus: s.outline + ' outline: 2px solid ' + t.primary + '; outline-offset: 2px;',
+      primaryFocus: s.primary + ' outline: 2px solid ' + t.primary + '; outline-offset: 2px;',
+      checklistA: 'display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; border-radius: 8px; text-decoration: none; color: ' + t.fg + '; background: ' + t.bg + '; border: 1px solid ' + t.border + ';',
+      prodBox: 'display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; border-radius: 8px; font-size: 12px; line-height: 17px; background: ' + t.warnTint + ';',
+      trackOn: 'position: relative; width: 32px; height: 18px; flex: none; padding: 0; border: none; border-radius: 9px; cursor: default; background: ' + t.primary + ';',
+      knobOn: 'position: absolute; top: 2px; left: 16px; width: 14px; height: 14px; border-radius: 50%; background: ' + t.onPrimary + ';',
+      changes: 'display: flex; flex-direction: column; gap: 6px; margin: 0 20px 8px; padding: 10px 12px; border-radius: 8px; background: ' + t.chrome + '; border: 1px solid ' + t.border + ';',
+      keys: 'font-size: 12px; color: ' + t.mutedFg + ';',
+      restoreList: 'align-self: stretch; display: flex; flex-direction: column; padding: 4px 0; border-radius: 8px; font-size: 13px; background: ' + t.bg + '; border: 1px solid ' + t.border + ';'
+    });
+    s.greenC = 'display: flex; color: ' + t.green + '; flex: none;';
+    Object.assign(s, {
+      enforced: 'display: flex; align-items: flex-start; gap: 8px; font-size: 12px; line-height: 17px; color: ' + t.fg + ';',
+      advice: 'display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 8px; font-size: 12px; line-height: 18px; background: ' + t.bg + '; border: 1px solid ' + t.border + ';',
+      grantBox: 'display: flex; align-items: flex-start; gap: 6px; padding: 6px 4px 6px 10px; border-radius: 6px; font-family: ' + mono + '; font-size: 11.5px; line-height: 19px; background: ' + t.chrome + '; border: 1px solid ' + t.border + ';',
+      tag: 'display: flex; align-items: center; height: 16px; padding: 0 6px; border-radius: 4px; font-size: 11px; color: ' + t.red + '; background: ' + t.errTint + ';'
+    });
+
+    const P4S = ['oracleSafety', 'pgSafety', 'reconnectSafety', 'sessionsSafety'];
+    const p4 = P4S.includes(st);
+    const engState = { mysql: 'mysql', oracle: 'oracle', oracleTns: 'oracle', oracleSafety: 'oracle' }[st] || 'pg';
+    const engRows = engState !== 'pg';
+    const formStates = [...P4S, 'mysql', 'oracle', 'oracleTns', 'paste', 'manual', 'connecting', 'errors', 'ssh', 'tls', 'safety', 'edit', 'localFilled', 'unreachable', 'duplicate'];
+    const form = formStates.includes(st);
+    const advOpen = p4 || ['ssh', 'tls', 'safety', 'edit'].includes(st);
+    const dupe = st === 'duplicate';
+    const start = ['start', 'local', 'localScanning', 'localNone'].includes(st);
+    const v = engRows ? { host: 'db.prod.internal', port: engState === 'mysql' ? ':3306' : ':1521', db: 'shop', user: 'jnana', pass: 'secretpw', passPh: '' }
+      : st === 'manual' ? { host: '', port: '', db: '', user: '', pass: '', passPh: '' }
+      : st === 'localFilled' ? { host: 'localhost', port: ':5432', db: 'shop', user: 'postgres', pass: '', passPh: 'Password for postgres' }
+      : dupe ? { host: 'db.internal', port: ':5432', db: 'shop', user: 'nfs_ops', pass: 'secretpw', passPh: '' }
+      : st === 'paste' ? { host: 'db.prod.internal', port: ':5432', db: 'shop', user: 'jnana', pass: '', passPh: 'Not in the string' }
+      : advOpen ? { host: 'db.internal', port: ':5432', db: 'shop', user: 'nfs_ops', pass: 'secretpw', passPh: '' }
+      : { host: 'db.prod.internal', port: ':5432', db: 'shop', user: 'jnana', pass: 'secretpw', passPh: '' };
+
+    const engines = [['PostgreSQL', '5432'], ['MySQL / MariaDB', '3306'], ['Oracle', '1521']].map(([name, meta]) => ({
+      name, meta,
+      style: 'display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; height: 52px; box-sizing: border-box; text-decoration: none; padding: 0 12px; border-radius: 8px; font: inherit; font-size: 13px; text-align: left; cursor: default; color: ' + t.fg + '; background: ' + t.bg + '; border: 1px solid ' + t.border + ';'
+    }));
+    const found = [
+      { glyph: 'PG', name: 'PostgreSQL', version: '16.4', where: 'localhost:5432 · shop' },
+      { glyph: 'My', name: 'MariaDB', version: '11.4', where: 'localhost:3306 · shop' },
+      { glyph: 'Or', name: 'Oracle Free', version: '23ai', where: 'Docker “oracle” · 1521 / FREEPDB1' }
+    ].map((f, i) => ({ ...f, style: 'display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px; border: none; border-radius: 6px; font: inherit; font-size: 13px; cursor: default; color: ' + t.fg + '; background: ' + (i === 0 ? t.hover : 'transparent') + ';' + (i === 0 ? ' outline: 2px solid ' + t.primary + '; outline-offset: -2px;' : '') + ' text-decoration: none;' }));
+
+    const envOn = 'Production';
+    const envs = ['None', 'Development', 'Staging', 'Production'].map((name) => ({ name, on: name === envOn, style: segBtn(name === envOn) }));
+    const swatch = (name, color, on) => ({ name, on, style: 'width: 22px; height: 22px; padding: 0; border-radius: 50%; cursor: default; ' + (color ? 'background: ' + color + '; border: none;' : 'background: transparent; border: 1.5px dashed ' + t.mutedFg + ';') + (on ? ' box-shadow: 0 0 0 2px ' + t.popover + ', 0 0 0 4px ' + t.primary + ';' : '') });
+    const swatches = [swatch('No colour', '', true), swatch('Blue', t.primary, false), swatch('Green', t.green, false), swatch('Amber', t.ochre, false), swatch('Red', t.red, false)];
+
+    const openKey = st === 'edit' ? 'ssh' : p4 ? 'safety' : st;
+    const sec = (key, name, summary) => {
+      const open = key === openKey;
+      return {
+        name, summary, open, ssh: open && key === 'ssh', tls: open && key === 'tls', safety: open && key === 'safety',
+        chev: 'color: ' + t.mutedFg + '; flex: none;' + (open ? ' transform: rotate(90deg);' : ''),
+        sumStyle: 'font-size: 12px; color: ' + t.mutedFg + ';',
+        wrap: 'border-bottom: 1px solid ' + t.border + ';' + (open ? ' background: ' + t.chrome + ';' : '')
+      };
+    };
+    const askEach = false;
+    const sections = engState === 'mysql' ? [
+      sec('ssh', 'SSH tunnel', 'Off'), sec('tls', 'TLS', 'Preferred'), sec('safety', 'Safety', 'Defaults'),
+      sec('charset', 'Character set and collation', 'utf8mb4 · utf8mb4_0900_ai_ci'), sec('tz', 'Time zone', 'Server’s'), sec('sqlmode', 'sql_mode: how strict MySQL is', 'Server default')
+    ] : engState === 'oracle' ? [
+      sec('ssh', 'SSH tunnel', 'Off'), sec('tls', 'TLS', 'Off'), sec('safety', 'Safety', st === 'oracleSafety' ? 'Read-only, checked by Jnana' : 'Defaults'),
+      sec('wallet', 'Wallet: stored credentials and certificates', 'None'), sec('tns', 'Import tnsnames.ora', st === 'oracleTns' ? '4 aliases' : 'Not imported'), sec('nls', 'NLS: date and number formats', 'Session defaults')
+    ] : [
+      sec('ssh', 'SSH tunnel', 'Via bastion.nfs.internal'),
+      sec('tls', 'TLS', 'Required · verify full'),
+      sec('safety', 'Safety', st === 'pgSafety' ? 'Read-only, enforced by the server' : ['reconnectSafety', 'sessionsSafety'].includes(st) ? 'Confirm commits · Manual reconnect · 4 sessions' : 'Read-only · 10,000 rows'),
+      sec('engine', 'PostgreSQL settings', 'Default'),
+      sec('setup', 'Session setup SQL', 'None'),
+      sec('cred', 'Password source', askEach ? 'Ask each time' : 'Keychain')
+    ];
+    sections[sections.length - 1].wrap = sections[sections.length - 1].wrap.replace('border-bottom: 1px solid ' + t.border + ';', '');
+    const hopMark = (ok) => 'width: 14px; flex: none; font-size: 12px; color: ' + (ok ? t.green : t.mutedFg) + ';';
+    const hops = [['jump.corp.example:22', '24 ms'], ['bastion.nfs.internal:22', '31 ms'], ['db.internal:5432', '12 ms']].map(([name, note]) => ({ name, note, mark: '✓', markStyle: hopMark(true), noteStyle: 'font-size: 12px; color: ' + t.mutedFg + ';' }));
+    const certRows = [['Issued to', 'db.internal'], ['Issued by', 'NFS Internal CA'], ['Valid until', '14 Mar 2027'], ['SHA-256', '4F:9A:21:7C:…:D0:3E:C2']].map(([k, val]) => ({ k, v: val, vStyle: k === 'SHA-256' ? 'font-family: ' + mono + '; font-size: 11.5px;' : '' }));
+    const toggle = (name, hint, on) => ({
+      name, hint, on,
+      track: 'position: relative; width: 32px; height: 18px; flex: none; margin-top: 1px; padding: 0; border: none; border-radius: 9px; cursor: default; background: ' + (on ? t.primary : t.muted) + ';',
+      knob: 'position: absolute; top: 2px; left: ' + (on ? 16 : 2) + 'px; width: 14px; height: 14px; border-radius: 50%; background: ' + (on ? t.onPrimary : t.mutedFg) + ';'
+    });
+    const roOn = ['safety', 'oracleSafety', 'pgSafety'].includes(st) || !p4;
+    const ccOn = ['reconnectSafety', 'sessionsSafety'].includes(st);
+    const toggles = [
+      { ...toggle('Read-only', 'Only statements that read run here. Writes are blocked.', roOn), locked: false,
+        enforced: st === 'pgSafety' ? 'PostgreSQL enforces this: the session is read-only on the server, checked after every connect.' : '',
+        advice: st === 'oracleSafety' },
+      { ...toggle('Confirm commits', st === 'sessionsSafety' ? 'Production connections always confirm commits.' : 'Writes run in a transaction and wait for Commit or Roll back.', ccOn), locked: st === 'sessionsSafety', enforced: '', advice: false }
+    ];
+    const rcManual = ['reconnectSafety', 'sessionsSafety'].includes(st);
+    const sessOff = !ccOn;
+    const listItem = (name, meta, on) => ({ name, meta, on, style: 'display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border: none; border-radius: 5px; font: inherit; font-size: 13px; text-align: left; cursor: default; color: ' + t.fg + '; background: ' + (on ? t.sel : 'transparent') + ';' });
+    const dbs = [listItem('shop', '31 MB', true), listItem('analytics', '1.2 GB', false), listItem('postgres', '8 MB', false), listItem('nfs_archive', '4.6 GB', false)];
+    const schemas = [listItem('public', '5 tables', true), listItem('analytics', '1 view', false), listItem('nfs', '7 tables', false)];
+    const recentHosts = [['localhost', 'shop, analytics'], ['db.internal', 'nfs-prod'], ['db.staging.internal', 'crm'], ['10.0.4.12:3306', 'legacy-mysql']].map(([host, meta], i) => ({ host, meta, style: 'display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border: none; border-radius: 5px; font: inherit; cursor: default; color: ' + t.fg + '; background: ' + (i === 0 ? t.hover : 'transparent') + ';' }));
+
+    const step = (label, state, detail) => ({ label, detail, ok: state === 'ok', busy: state === 'busy', fail: state === 'fail', wait: state === 'wait' || state === 'skip',
+      labelStyle: 'color: ' + (state === 'skip' || state === 'wait' ? t.mutedFg : state === 'fail' ? t.red : t.fg) + ';' + (state === 'busy' ? ' font-weight: 500;' : ''),
+      detailStyle: 'font-size: 12px; color: ' + (state === 'fail' ? t.red : t.mutedFg) + ';' });
+    const steps = st === 'unreachable'
+      ? [step('Reach db.prod.internal:5432', 'fail', 'No answer'), step('TLS', 'skip', ''), step('Sign in as jnana', 'skip', ''), step('Open shop', 'skip', '')]
+      : st === 'errors'
+      ? [step('Reach db.prod.internal:5432', 'ok', '8 ms'), step('TLS', 'ok', 'Verified'), step('Sign in as jnana', 'fail', 'Password rejected'), step('Open shop', 'skip', '')]
+      : [step('Reach db.prod.internal:5432', 'ok', '8 ms'), step('TLS', 'ok', 'Verified'), step('Sign in as jnana', 'busy', ''), step(engState === 'oracle' ? 'Open FREEPDB1' : engState === 'mysql' ? 'Select shop' : 'Open shop', 'wait', '')];
+    const otherErrs = [
+      { where: 'Host field', title: 'Nothing answers on localhost:5433.', body: 'Is the server running? PostgreSQL usually listens on 5432.', action: 'Use port 5432 and retry' },
+      { where: 'TLS step', title: 'The server only accepts encrypted connections.', body: 'Turn on TLS and Jnana connects again.', action: 'Turn on TLS and retry' },
+      { where: 'SSH tunnel step', title: 'The tunnel couldn’t reach bastion.nfs.internal.', body: 'Check the SSH host and your key.', action: 'Edit SSH and retry' }
+    ];
+
+    const masked = v.pass ? 'jnana:••••' : 'jnana';
+    const previewText = engState === 'mysql' ? 'mysql://jnana:••••@db.prod.internal:3306/shop' : engState === 'oracle' ? (st === 'oracleTns' ? 'oracle://jnana:••••@NFSPROD' : 'oracle://jnana:••••@db.prod.internal:1521/FREEPDB1') : st === 'manual' ? 'postgres://user@host:5432/database' : 'postgres://' + (advOpen ? 'nfs_ops:••••@db.internal' : masked + '@db.prod.internal') + ':5432/shop?sslmode=require';
+    const scroll = advOpen ? (st === 'edit' ? 150 : 210) : 0;
+    const bodyH = advOpen ? (st === 'edit' ? 560 : 620) : 0;
+    const titles = { mysql: 'Connect to MySQL or MariaDB', oracle: 'Connect to Oracle', oracleTns: 'Connect to Oracle', manualEngine: 'Which database?', localScanning: 'Where’s your database?', localNone: 'Where’s your database?', localFilled: 'Connect to PostgreSQL', unreachable: 'Connect to PostgreSQL', duplicate: 'Duplicate connection', start: 'Where’s your database?', local: 'Where’s your database?', paste: 'Connect to PostgreSQL', manual: 'Connect to PostgreSQL', connecting: 'Connect to PostgreSQL', errors: 'Connect to PostgreSQL', ssh: 'Connect to PostgreSQL', tls: 'Connect to PostgreSQL', safety: 'Connect to PostgreSQL', edit: 'Edit connection', saveas: 'Save this connection', pick: 'Choose a database' };
+    const busy = st === 'connecting';
+    const p4Titles = { oracleSafety: ['Edit connection', 'nfs-ora · Oracle 23ai'], pgSafety: ['Edit connection', 'reports · PostgreSQL 16.4'], reconnectSafety: ['Edit connection', 'nfs-uat · Staging'], sessionsSafety: ['Edit connection', 'nfs-prod · Production'] };
+    const p4Vals = !p4 ? { p4: false, showFields: true, p4Changes: false, prodNote: true, thumbStyle: s.thumb, timeoutVal: '30 s', rcOpts: [], rcTag: '', oraUser: '', grantLines: [], saveLabel: '', sessHint: '', sessInput: '', sessLabel: '', sessRowStyle: '', sessOff: true } : {
+      p4: true, showFields: false, preview: false, formFooter: false, back: false, scrolled: true, prodNote: false,
+      title: p4Titles[st][0], subtitle: p4Titles[st][1],
+      bodyStyle: 'position: relative; flex: 1 1 auto; min-height: 0; overflow: hidden; height: ' + (st === 'reconnectSafety' ? 560 : 640) + 'px;',
+      innerStyle: 'display: flex; flex-direction: column; gap: 16px; padding: 8px 20px 16px;',
+      thumbStyle: s.thumb.replace('top: 40px', 'top: 250px'),
+      advSummary: st === 'oracleSafety' ? 'Read-only' : st === 'pgSafety' ? 'Read-only' : 'Confirm commits · Manual reconnect',
+      timeoutVal: st === 'oracleSafety' ? 'None' : '30 s',
+      oraUser: 'nfs_ops',
+      grantLines: ['CREATE USER nfs_ro IDENTIFIED BY "choose-a-password";', 'GRANT CREATE SESSION TO nfs_ro;', 'GRANT SELECT ON nfs_ops.nfs_cbk_acceptance_log TO nfs_ro;'].map((text) => ({ text })),
+      rcOpts: ['Automatic', 'Manual'].map((name) => { const on = (name === 'Manual') === rcManual; return { name, on, style: segBtn(on) }; }),
+      rcTag: st === 'sessionsSafety' ? 'Production default' : '',
+      sessOff, sessLabel: s.label + (sessOff ? ' color: ' + t.mutedFg + ';' : ''),
+      sessRowStyle: sessOff ? 'color: ' + t.mutedFg + ';' : '',
+      sessInput: 'width: 56px; height: 30px; box-sizing: border-box; padding: 0 10px; border-radius: 6px; font-family: ' + mono + '; font-size: 12.5px; text-align: right; outline: none; color: ' + (sessOff ? t.lineNo : t.fg) + '; background: ' + t.bg + '; border: 1px solid ' + (st === 'sessionsSafety' ? t.primary + '; box-shadow: 0 0 0 3px ' + t.sel : t.border) + ';',
+      sessHint: sessOff ? 'Only for connections that confirm commits. Here, all tabs share one session.' : 'Each tab gets its own session and transaction, so Commit in one tab never commits another tab’s writes. Tabs you group share one. Each session is one more connection on the server.',
+      p4Changes: st === 'reconnectSafety' ? [{ k: 'Reconnect', from: 'Automatic', to: 'Manual' }] : false,
+      saveLabel: 'Save and reconnect'
+    };
+    return {
+      s, v, engines, envs, swatches, sections, hops, certRows, toggles, dbs, schemas, found, recentHosts, steps, otherErrs,
+      title: titles[st] || '', subtitle: start ? 'Jnana talks to the server directly. Nothing else to install.' : st === 'manual' ? 'Only these four are needed. The rest has sensible defaults.' : st === 'manualEngine' ? 'You can change it later.' : dupe ? 'A copy of nfs-prod. The password isn’t copied.' : '',
+      back: !start && st !== 'edit', backHref: { manualEngine: 'Main.dc.html', manual: 'ManualEngine.dc.html', localFilled: 'LocalFind.dc.html', saveas: 'PasteFilled.dc.html', pick: 'PasteFilled.dc.html' }[st] || 'Main.dc.html',
+      isEdit: st === 'edit', firstrun: st === 'firstrun',
+      scrim: !['restore', 'firstrun'].includes(st), dialog: !['txguard', 'restore', 'firstrun'].includes(st),
+      start, local: st === 'local', scanning: st === 'localScanning', localNone: st === 'localNone', engineOnly: st === 'manualEngine', form, saveas: st === 'saveas', pick: st === 'pick',
+      formFooter: form && st !== 'edit',
+      showHost: st !== 'oracleTns', showDb: engState !== 'oracle', oracle: engState === 'oracle', byService: st === 'oracle', byTns: st === 'oracleTns',
+      hostHintText: 'Add :port if it isn’t ' + (engState === 'mysql' ? '3306' : engState === 'oracle' ? '1521' : '5432') + '.',
+      dbOptional: engState === 'mysql' ? '(optional)' : '', dbOptStyle: 'font-weight: 400; color: ' + t.mutedFg + ';',
+      dbHint: engState === 'mysql' ? 'In MySQL the database is where tables live; there are no schemas inside it. Leave it empty to pick one after connecting.' : '',
+      connectBy: ['Service name', 'SID', 'TNS alias'].map((name) => { const on = (name === 'TNS alias') === (st === 'oracleTns'); return { name, on, style: segBtn(on) }; }),
+      aliases: [['NFSPROD', 'db.prod.internal:1521/NFSPROD'], ['NFSUAT', 'db.uat.internal:1521/NFSUAT'], ['FREEPDB1', 'localhost:1521/FREEPDB1'], ['REPORTS', 'rpt.internal:1522/RPT']].map(([name, where], i) => ({ name, where, on: i === 0, style: 'display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border: none; border-radius: 5px; font: inherit; cursor: default; color: ' + t.fg + '; background: ' + (i === 0 ? t.sel : 'transparent') + ';' })),
+      ezconnect: st === 'oracle' ? 'db.prod.internal:1521/FREEPDB1' : '',
+      engineRows: [['PG', 'PostgreSQL', 'Port 5432 unless you say otherwise'], ['My', 'MySQL or MariaDB', 'Port 3306'], ['Or', 'Oracle', 'Port 1521, service name or SID']].map(([glyph, name, note], i) => ({ glyph, name, note, style: 'display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 8px; text-decoration: none; color: ' + t.fg + '; background: ' + t.bg + '; border: 1px solid ' + (i === 0 ? t.primary : t.border) + ';' + (i === 0 ? ' box-shadow: 0 0 0 3px ' + t.sel + ';' : '') })),
+      pasteBigStyle: s.pasteBig + ' display: block; text-decoration: none; color: ' + t.lineNo + ';' + (st === 'start' ? '' : ' border-color: ' + t.border + '; box-shadow: none;'),
+      filledText: st === 'localFilled' ? 'Filled from PostgreSQL 16.4 on this computer.' : 'Filled from the connection string.',
+      nameValue: dupe ? 'shop copy' : 'nfs-prod',
+      hostHint: st !== 'unreachable', hostErr: st === 'unreachable', saveAnyway: st === 'unreachable',
+      sshHost: st === 'edit' ? 'bastion-2.nfs.internal' : 'bastion.nfs.internal',
+      checklistHref: st === 'errors' ? 'Connecting.dc.html' : 'SaveAs.dc.html',
+      cancelHref: st === 'connecting' ? 'PasteFilled.dc.html' : 'Main.dc.html', cancelStyle: s.ghostA + (st === 'connecting' ? ' outline: 2px solid ' + t.primary + '; outline-offset: 2px;' : ''),
+      connectHref: st === 'connecting' ? 'SaveAs.dc.html' : 'Connecting.dc.html',
+      prodToggles: [{ name: 'Confirm commits' }],
+      restored: [['nfs-prod', 'Production', 'Waits for you', t.red], ['orders', '', 'Connects on first use', ''], ['crm', 'Staging', 'Connects on first use', t.ochre]].map(([name, env, state, c]) => ({ name, env, state, envStyle: 'font-size: 11px; color: ' + c + ';', dot: 'width: 7px; height: 7px; box-sizing: border-box; border-radius: 50%; flex: none; border: 1.5px solid ' + t.mutedFg + ';' })),
+      filledNote: st === 'paste' || st === 'localFilled', showNameEnv: st === 'edit' || dupe,
+      hostBox: 'display: flex; align-items: center; gap: 2px; height: 30px; box-sizing: border-box; padding: 0 10px; border-radius: 6px; background: ' + t.bg + '; border: 1px solid ' + (st === 'unreachable' ? t.red : t.border) + ';' + (['manual', 'duplicate', 'unreachable'].includes(st) ? (st === 'unreachable' ? ' box-shadow: 0 0 0 3px ' + t.errTint + ';' : ring) : ''),
+      recent: st === 'manual',
+      passStyle: s.input + (st === 'errors' ? ' border-color: ' + t.red + '; box-shadow: 0 0 0 3px ' + t.errTint + ';' : ['paste', 'localFilled'].includes(st) ? ring : ''),
+      passErr: st === 'errors', passHint: st !== 'errors',
+      advOpen: advOpen || engRows, advSummary: engState === 'mysql' ? 'TLS preferred · utf8mb4' : engState === 'oracle' ? 'Session defaults' : ['manual', 'localFilled'].includes(st) ? 'None' : ['paste', 'connecting', 'errors', 'unreachable'].includes(st) ? 'TLS required' : 'SSH via bastion · TLS full · Read-only',
+      advChevron: 'color: ' + t.mutedFg + ';' + (advOpen || engRows ? ' transform: rotate(180deg);' : ''),
+      checklist: ['connecting', 'errors', 'unreachable'].includes(st), preview: form && !['connecting', 'errors', 'unreachable'].includes(st),
+      previewText, previewStyle: 'flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-family: ' + mono + '; font-size: 12px; color: ' + (st === 'manual' ? t.lineNo : t.fg) + ';',
+      connectLabel: busy ? 'Connecting…' : 'Connect', connectBusy: busy, connectStyle: s.primary + (busy ? ' opacity: 0.6;' : ''),
+      actionsStyle: 'display: flex; align-items: center; gap: 8px;',
+      findBtn: st === 'firstrun' ? s.outline : s.quiet,
+      sshHostStyle: s.input + (st === 'edit' ? ring : ''),
+      bodyStyle: 'position: relative; flex: 1 1 auto; min-height: 0; overflow: hidden;' + (bodyH ? ' height: ' + bodyH + 'px;' : ''),
+      innerStyle: 'display: flex; flex-direction: column; gap: 16px; padding: 8px 20px 16px; margin-top: -' + scroll + 'px;',
+      scrolled: scroll > 0,
+      testErr: st === 'errors', unreachable: st === 'unreachable',
+      txguard: st === 'txguard', restore: st === 'restore',
+      keepOpts: [['Keychain', 'Saved in your system keychain'], ['Ask each time', 'Nothing is saved']].map(([name, title], i) => { const on = askEach ? i === 1 : i === 0; return { name, title, on, style: segBtn(on) }; }),
+      keepHint: 'Saved in your system keychain. Jnana reads it without asking for your login password.',
+      ...p4Vals
+    };
+  }
+}
+</script>
+</body>
+</html>

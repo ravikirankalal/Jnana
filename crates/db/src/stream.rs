@@ -38,6 +38,12 @@ pub struct StreamSummary {
     pub first_rows_after: Option<Duration>,
     /// Why the statement failed, when `outcome` is an error.
     pub error_kind: Option<crate::ErrorKind>,
+    /// Something to say about a statement that ran (the read-only drift it
+    /// caused was restored).
+    pub note: Option<String>,
+    /// Whether the statement reached the server. `false` when it was
+    /// refused, or not sent because the session was lost or replaced.
+    pub sent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +51,9 @@ pub enum StreamOutcome {
     Rows { count: usize, truncated: bool },
     Affected(u64),
     Error(String),
+    /// The link dropped while the statement ran: it may or may not have
+    /// taken effect (the driver's error; see the session's `SessionLost`).
+    Unknown(String),
 }
 
 pub(crate) struct Sink<'a> {

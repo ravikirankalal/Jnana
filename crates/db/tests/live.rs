@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use jnana_db::{
-    ActivityLog, Connection, ConnectionProfile, Engine, FIRST_CHUNK_ROWS, Link, ObjectKind, Origin, Outcome, ResultSet,
-    RollbackCause, SessionEvent, SessionEvents, StatementResult, StreamEvent, StreamOutcome, TxnError, TxnId, TxnOrigin,
-    ValueKind,
+    ActivityLog, Connection, ConnectionProfile, Engine, Epoch, ErrorKind, FIRST_CHUNK_ROWS, Gated, InFlight, Link,
+    ObjectKind, Origin, Outcome, Reason, ReconnectMode, RefuseReason, ResultSet, RollbackCause, RunRequest, SessionEvent,
+    SessionEvents, StatementResult, StreamEvent, StreamOutcome, TxnError, TxnId, TxnOrigin, ValueKind,
 };
 
 fn enabled() -> bool {
@@ -52,8 +52,45 @@ async fn step<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
     tokio::time::timeout(STEP, f).await.unwrap_or_else(|_| panic!("{what}: no answer within {STEP:?}"))
 }
 
+/// Runs `sql` as typed, answering the gate's questions with yes (resubmits
+/// once with the token). Panics on a refusal.
+async fn script(conn: &Connection, sql: &str, limit: usize) -> Vec<StatementResult> {
+    match step(sql, conn.run_script(sql, limit, RunRequest::default())).await {
+        Gated::Ran(r) => r,
+        Gated::NeedsConfirmation(c) => match step(sql, conn.run_script(sql, limit, RunRequest::with_token(Some(c.token)))).await {
+            Gated::Ran(r) => r,
+            other => panic!("{sql}: confirmed, but {other:?}"),
+        },
+        Gated::Refused(r) => panic!("{sql}: refused: {r}"),
+    }
+}
+
+/// The gate's answer to typed `sql`, with nothing sent unless it ran.
+async fn gated(conn: &Connection, sql: &str) -> Gated<Vec<StatementResult>> {
+    step(sql, conn.run_script(sql, 10, RunRequest::default())).await
+}
+
+fn refusal(g: Gated<Vec<StatementResult>>) -> RefuseReason {
+    match g {
+        Gated::Refused(r) => r.reason,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+/// [`Connection::explain`] answering the gate's questions with yes.
+async fn explain(conn: &Connection, sql: &str, analyze: bool) -> anyhow::Result<jnana_db::Plan> {
+    match step(sql, conn.explain(sql, analyze, RunRequest::default())).await? {
+        Gated::Ran(p) => Ok(p),
+        Gated::NeedsConfirmation(c) => match step(sql, conn.explain(sql, analyze, RunRequest::with_token(Some(c.token)))).await? {
+            Gated::Ran(p) => Ok(p),
+            other => panic!("{sql}: confirmed, but {other:?}"),
+        },
+        Gated::Refused(r) => Err(r.into()),
+    }
+}
+
 async fn one(conn: &Connection, sql: &str, limit: usize) -> StatementResult {
-    let mut r = step(sql, conn.run_script(sql, limit)).await;
+    let mut r = script(conn, sql, limit).await;
     assert_eq!(r.len(), 1, "{sql}: {r:?}");
     r.pop().unwrap()
 }
@@ -158,8 +195,8 @@ async fn exercise(case: Case) -> Arc<Connection> {
     assert_eq!(names, ["id", "email"], "{:?}", rs.columns);
 
     // Error includes the server's code; the script stops at the error.
-    let script = format!("{};\n{}", case.missing_table, case.ping);
-    let results = step("script", conn.run_script(&script, 100)).await;
+    let sql = format!("{};\n{}", case.missing_table, case.ping);
+    let results = script(&conn, &sql, 100).await;
     assert_eq!(results.len(), 1, "script must stop at the first error");
     let msg = error(&results[0]);
     assert!(msg.contains(case.error_code), "{msg}");
@@ -178,7 +215,7 @@ async fn exercise(case: Case) -> Arc<Connection> {
     let runner = conn.clone();
     let sleep = case.sleep.to_string();
     let started = Instant::now();
-    let task = jnana_db::spawn(async move { runner.run_script(&sleep, 100).await });
+    let task = jnana_db::spawn(async move { runner.run_script(&sleep, 100, RunRequest::default()).await.ran().expect("ran") });
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let cancelled = step("cancel", conn.cancel()).await;
     let results = tokio::time::timeout(Duration::from_secs(20), task).await.expect("query hung after cancel").unwrap();
@@ -203,7 +240,7 @@ async fn exercise(case: Case) -> Arc<Connection> {
     let (tx, mut rx) = tokio::sync::mpsc::channel(16);
     let runner = conn.clone();
     let script = format!("{};\n{}", case.big_select, case.zero_rows);
-    let task = jnana_db::spawn(async move { runner.run_streaming(&script, 5_000, tx).await });
+    let task = jnana_db::spawn(async move { runner.run_streaming(&script, 5_000, RunRequest::default(), tx).await });
     let mut chunks: Vec<usize> = Vec::new();
     let mut ncols = Vec::new();
     let mut done = Vec::new();
@@ -279,11 +316,11 @@ async fn exercise(case: Case) -> Arc<Connection> {
     assert_eq!(rows(&r).row_count(), 5);
 
     // Query plans.
-    let plan = step("explain", conn.explain(case.typed_select, false)).await.expect("explain");
+    let plan = explain(&conn, case.typed_select, false).await.expect("explain");
     eprintln!("{}: plan root {:?} ({} nodes)", case.engine.label(), plan.root.op, plan.root.iter().len());
     assert!(!plan.raw.is_empty() && !plan.root.op.is_empty() && !plan.analyzed);
     assert!(plan.root.iter().iter().any(|n| n.est_rows.is_some()), "{plan:#?}");
-    let analyzed = step("explain analyze", conn.explain(case.typed_select, true)).await;
+    let analyzed = explain(&conn, case.typed_select, true).await;
     if case.engine == Engine::Oracle {
         let e = analyzed.expect_err("Oracle analyze must be refused").to_string();
         assert!(e.contains("not available for Oracle"), "{e}");
@@ -292,9 +329,11 @@ async fn exercise(case: Case) -> Arc<Connection> {
         assert!(plan.analyzed);
         assert!(plan.root.iter().iter().any(|n| n.actual_rows.is_some()), "{plan:#?}");
     }
-    let e = step("explain analyze dml", conn.explain("DELETE FROM customers WHERE 1 = 0", true)).await;
-    assert!(e.expect_err("must refuse DML analyze outside a transaction").to_string().contains("BEGIN"));
-    assert!(step("explain two", conn.explain("SELECT 1; SELECT 2", false)).await.is_err());
+    if case.engine != Engine::Oracle {
+        let e = explain(&conn, "DELETE FROM customers WHERE 1 = 0", true).await;
+        assert!(e.expect_err("must refuse DML analyze outside a transaction").to_string().contains("BEGIN"));
+    }
+    assert!(step("explain two", conn.explain("SELECT 1; SELECT 2", false, RunRequest::default())).await.is_err());
 
     // Activity log has both origins.
     let entries = log.snapshot();
@@ -378,7 +417,7 @@ fn live_postgres() {
         let r = one(&conn, "SELECT * FROM orders", 10).await;
         assert!(rows(&r).truncated);
         // Inside the transaction, EXPLAIN ANALYZE of DML is allowed (and rolled back below).
-        let plan = step("analyze dml", conn.explain("DELETE FROM jnana_t WHERE a = 3", true)).await.expect("analyze in txn");
+        let plan = explain(&conn, "DELETE FROM jnana_t WHERE a = 3", true).await.expect("analyze in txn");
         assert!(plan.analyzed && plan.root.op == "ModifyTable", "{:?}", plan.root.op);
         step("rollback", conn.rollback(open_txn(&conn))).await.expect("rollback");
         assert!(!conn.in_transaction());
@@ -391,7 +430,11 @@ fn live_postgres() {
 
         // Statement at cursor
         let src = "SELECT 1 AS a;\nSELECT 2 AS b;";
-        let (range, r) = step("statement_at", conn.run_statement_at(src, 18, 10)).await.expect("statement");
+        let (range, r) = step("statement_at", conn.run_statement_at(src, 18, 10, RunRequest::default()))
+            .await
+            .ran()
+            .flatten()
+            .expect("statement");
         assert_eq!(&src[range], "SELECT 2 AS b");
         assert_eq!(rows(&r).cell(0, 0), Some("2"));
         step("close", conn.close()).await;
@@ -490,14 +533,22 @@ async fn detects_dropped_session(engine: Engine, kill: impl Fn(&str) -> String) 
     assert!(!matches!(r.outcome, Outcome::Error(_)), "{r:?}");
     tokio::time::sleep(Duration::from_millis(300)).await;
     let r = one(&victim, "SELECT 1", 10).await;
-    let msg = error(&r).to_string();
-    assert_eq!(r.error_kind, Some(jnana_db::ErrorKind::SessionLost), "{r:?}");
-    // Detected on this use, reconnected once, the statement not retried.
-    assert!(msg.contains("Your last statement did not run"), "{msg}");
+    // Sent on the dead session: its outcome is unknown, and it is not retried.
+    assert!(matches!(r.outcome, Outcome::Unknown(_)), "{r:?}");
+    assert_eq!(r.error_kind, Some(ErrorKind::OutcomeUnknown), "{r:?}");
     assert!(victim.is_alive(), "reconnected in place");
     let seen = drain(&mut events);
+    let lost: Vec<_> = typed(&seen).into_iter().filter(|e| matches!(e, SessionEvent::SessionLost { .. })).collect();
+    assert!(
+        matches!(lost.as_slice(), [SessionEvent::SessionLost { epoch, txn: None, in_flight: Some(InFlight::Unknown { statement }), .. }]
+            if *epoch == Epoch::FIRST && statement == "SELECT 1"),
+        "one loss: {seen:?}"
+    );
     let reconnected: Vec<_> = typed(&seen).into_iter().filter(|e| matches!(e, SessionEvent::Reconnected { .. })).collect();
-    assert_eq!(reconnected, [SessionEvent::Reconnected { statement: Some("SELECT 1".into()), lost_txn: None }], "one notice: {seen:?}");
+    assert!(
+        matches!(reconnected.as_slice(), [SessionEvent::Reconnected { epoch, not_restored }] if epoch.get() == 2 && not_restored.is_empty()),
+        "one notice: {seen:?}"
+    );
     // Lost, reconnecting, then connected again.
     let links: Vec<Link> = states(&seen).iter().map(|s| s.link).collect();
     assert!(links.contains(&Link::Lost) && links.contains(&Link::Reconnecting), "{links:?}");
@@ -549,7 +600,11 @@ fn live_fetch_timing() {
             }
             let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
             let started = Instant::now();
-            let r = tokio::time::timeout(Duration::from_secs(120), conn.run_script(sql, N)).await.expect("collect");
+            let r = tokio::time::timeout(Duration::from_secs(120), conn.run_script(sql, N, RunRequest::default()))
+                .await
+                .expect("collect")
+                .ran()
+                .expect("ran");
             let collect = started.elapsed();
             let rs = rows(&r[0]);
             assert_eq!(rs.row_count(), N);
@@ -557,7 +612,7 @@ fn live_fetch_timing() {
             let (tx, mut rx) = tokio::sync::mpsc::channel(32);
             let runner = conn.clone();
             let started = Instant::now();
-            let task = jnana_db::spawn(async move { runner.run_streaming(sql, N, tx).await });
+            let task = jnana_db::spawn(async move { runner.run_streaming(sql, N, RunRequest::default(), tx).await });
             let (mut first, mut cells) = (None, 0usize);
             while let Some(ev) = step("stream event", rx.recv()).await {
                 if let StreamEvent::Rows { cells: c, .. } = ev {
@@ -590,7 +645,7 @@ fn live_fetch_timing() {
 async fn table_query_and_edits(engine: Engine, target: jnana_db::sql::TableRef, create: &[&str], drop: &str) {
     use jnana_db::sql::{Filter, FilterOp, RowChange, TableQuery, table_count_query, table_query, table_query_page};
     let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
-    let _ = step("drop old", conn.run_script(drop, 10)).await;
+    let _ = step("drop old", conn.run_script(drop, 10, RunRequest::default())).await;
     for sql in create {
         let r = one(&conn, sql, 10).await;
         assert!(!matches!(r.outcome, Outcome::Error(_)), "{r:?}");
@@ -662,7 +717,7 @@ async fn table_query_and_edits(engine: Engine, target: jnana_db::sql::TableRef, 
     let err = step("apply missing", conn.apply_edits(&target, &columns, &[0], &changes)).await.expect_err("no row");
     assert!(format!("{err:#}").contains("matched no row"), "{err:#}");
 
-    let _ = step("drop", conn.run_script(drop, 10)).await;
+    let _ = step("drop", conn.run_script(drop, 10, RunRequest::default())).await;
     step("close", conn.close()).await;
 }
 
@@ -842,7 +897,7 @@ async fn session_events(engine: Engine) {
         Engine::MySql => ("DROP TABLE IF EXISTS jnana_tx_test", "CREATE TABLE jnana_tx_test (id int PRIMARY KEY, v int) ENGINE=InnoDB"),
         Engine::Oracle => ("DROP TABLE IF EXISTS jnana_tx_test", "CREATE TABLE jnana_tx_test (id NUMBER PRIMARY KEY, v NUMBER)"),
     };
-    let _ = step("drop old", admin.run_script(drop, 0)).await;
+    let _ = step("drop old", admin.run_script(drop, 0, RunRequest::default())).await;
     one(&admin, ddl, 0).await;
     one(&admin, "INSERT INTO jnana_tx_test (id, v) VALUES (1, 1)", 0).await;
     one(&admin, "INSERT INTO jnana_tx_test (id, v) VALUES (2, 2)", 0).await;
@@ -860,21 +915,25 @@ async fn session_events(engine: Engine) {
     let first = drain(&mut events);
     assert!(matches!(first.as_slice(), [SessionEvent::State(s)] if s.link == Link::Connected && s.txn.is_none()), "{first:?}");
 
-    // A read: running, then not; logged; no transaction.
+    // A read: running, then not; logged; no transaction. On PostgreSQL and
+    // MySQL it runs inside BEGIN READ ONLY … ROLLBACK (decision D1).
     let before = log.last_seq();
     one(&conn, "SELECT * FROM jnana_tx_test", 10).await;
     let seen = drain(&mut events);
-    assert_eq!(typed(&seen), [SessionEvent::LogAppended { seq: before + 1 }], "{seen:?}");
+    let statements = if engine == Engine::Oracle { 1 } else { 3 };
+    let appended: Vec<SessionEvent> = (1..=statements).map(|i| SessionEvent::LogAppended { seq: before + i }).collect();
+    assert_eq!(typed(&seen), appended, "{seen:?}");
     let running: Vec<bool> = states(&seen).iter().map(|s| s.running.is_some()).collect();
-    assert_eq!(running, [true, false], "{seen:?}");
+    assert_eq!(running, [true, false].repeat(statements as usize), "{seen:?}");
     assert!(states(&seen).windows(2).all(|w| w[1].rev == w[0].rev + 1));
     assert!(!conn.in_transaction());
 
     // A run with writes waits for Commit: Jnana's BEGIN (Oracle: the first
     // DML) opens the transaction, every statement is logged.
-    let r = step("run", conn.run_script("UPDATE jnana_tx_test SET v = 10 WHERE id = 1; UPDATE jnana_tx_test SET v = 20", 10)).await;
+    let r = script(&conn, "UPDATE jnana_tx_test SET v = 10 WHERE id = 1; UPDATE jnana_tx_test SET v = 20", 10).await;
     assert!(r.iter().all(|r| !matches!(r.outcome, Outcome::Error(_))), "{r:?}");
-    let seen = typed(&drain(&mut events));
+    // The confirmed unbounded UPDATE's audit line comes first.
+    let seen: Vec<SessionEvent> = typed(&drain(&mut events)).into_iter().skip(1).collect();
     let txn = conn.snapshot().txn.expect("pending commit");
     let logged = if engine == Engine::Oracle { 2 } else { 3 };
     assert_eq!(seen[0], SessionEvent::TxnOpened(txn.id), "{seen:?}");
@@ -900,6 +959,7 @@ async fn session_events(engine: Engine) {
 
     // Left alone, it rolls back by itself, once.
     one(&conn, "UPDATE jnana_tx_test SET v = 99", 10).await;
+    let auto_from = log.last_seq();
     let second = open_txn(&conn);
     assert_ne!(second, txn.id);
     let seen = wait_for(&mut events, "auto-rollback", |e| matches!(e, SessionEvent::TxnRolledBack { .. })).await;
@@ -912,14 +972,26 @@ async fn session_events(engine: Engine) {
     assert!(later.iter().all(|e| matches!(e, SessionEvent::LogAppended { .. })), "{later:?}");
     assert!(!conn.in_transaction());
     assert_eq!(step("rollback", conn.rollback(second)).await, Err(TxnError::Gone));
-    let rollbacks = log.snapshot().iter().filter(|e| e.sql == "ROLLBACK").count();
+    let rollbacks = log.since(auto_from).iter().filter(|e| e.sql == "ROLLBACK").count();
     assert_eq!(rollbacks, 1, "one automatic ROLLBACK");
     let r = one(&admin, "SELECT max(v) FROM jnana_tx_test", 10).await;
     assert_eq!(rows(&r).cell(0, 0), Some("20"));
 
-    // DDL is flagged before the run where it commits by itself.
-    let flagged = conn.implicit_commits("UPDATE jnana_tx_test SET v = 1; ALTER TABLE jnana_tx_test ADD w int");
-    assert_eq!(flagged.len(), usize::from(engine != Engine::Postgres), "{flagged:?}");
+    // DDL that commits by itself is asked about before anything is sent.
+    let sent = log.last_seq();
+    let asked = gated(&conn, "UPDATE jnana_tx_test SET v = 1 WHERE id = 1; ALTER TABLE jnana_tx_test ADD w int").await;
+    let flagged = match asked {
+        Gated::NeedsConfirmation(c) => c.reasons.iter().any(|r| matches!(r, Reason::ImplicitCommit { .. })),
+        Gated::Ran(_) => false,
+        Gated::Refused(r) => panic!("{r}"),
+    };
+    assert_eq!(flagged, engine != Engine::Postgres);
+    if flagged {
+        assert_eq!(log.last_seq(), sent, "asking sends and logs nothing");
+    } else {
+        // PostgreSQL ran it, in Jnana's transaction: roll it back.
+        step("rollback ddl", conn.rollback(open_txn(&conn))).await.expect("rollback");
+    }
 
     // The user's DDL is announced.
     let mut admin_events = admin.events();
@@ -996,4 +1068,312 @@ fn live_oracle_staged() {
         svc.database = "NOSUCHSVC".into();
         assert_eq!(staged(svc).await.0.err().unwrap().kind, ConnectErrorKind::UnknownDatabase);
     });
+}
+
+// ---------------------------------------------------------------------------
+// Batch A (phase 4): server-side safety, the gate, loss and epochs
+// ---------------------------------------------------------------------------
+
+/// A fresh scratch table `name` with rows 1 and 2, created by `admin`.
+async fn scratch(admin: &Connection, engine: Engine, name: &str) {
+    let _ = step("drop old", admin.run_script(&format!("DROP TABLE IF EXISTS {name}"), 0, RunRequest::default())).await;
+    let ddl = match engine {
+        Engine::Oracle => format!("CREATE TABLE {name} (id NUMBER PRIMARY KEY, v NUMBER)"),
+        _ => format!("CREATE TABLE {name} (id int PRIMARY KEY, v int)"),
+    };
+    one(admin, &ddl, 0).await;
+    one(admin, &format!("INSERT INTO {name} (id, v) VALUES (1, 1)"), 0).await;
+    one(admin, &format!("INSERT INTO {name} (id, v) VALUES (2, 2)"), 0).await;
+    if let Some(t) = admin.snapshot().txn {
+        step("commit seed", admin.commit(t.id)).await.expect("commit seed");
+    }
+}
+
+async fn count(conn: &Connection, sql: &str) -> String {
+    let r = one(conn, sql, 10).await;
+    rows(&r).cell(0, 0).unwrap_or_default().to_string()
+}
+
+/// A connect that must fail at Open, naming `statement`.
+async fn connect_fails_naming(p: ConnectionProfile, statement: &str) {
+    let e = step("connect", Connection::open(p, ActivityLog::default())).await.err().expect("connect must fail");
+    let e = jnana_db::ConnectError::from_anyhow(&e).expect("a ConnectError").clone();
+    assert!(matches!(e.stage, jnana_db::Stage::Open { .. }), "{e:?}");
+    assert_eq!(e.title, "The session setup failed.");
+    assert!(e.message.contains(statement), "{e:?}");
+}
+
+#[test]
+fn live_postgres_read_only_on_the_server() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let admin = step("connect", Connection::open(profile(Engine::Postgres), ActivityLog::default())).await.expect("connect");
+        scratch(&admin, Engine::Postgres, "jnana_ro").await;
+        one(&admin, "CREATE OR REPLACE FUNCTION jnana_ro_f() RETURNS int LANGUAGE sql AS 'INSERT INTO jnana_ro VALUES (9, 9) RETURNING 1'", 0).await;
+        let mut p = profile(Engine::Postgres);
+        p.read_only = true;
+        let log = ActivityLog::default();
+        let conn = step("connect", Connection::open(p.clone(), log.clone())).await.expect("connect");
+        assert_eq!(count(&conn, "SHOW default_transaction_read_only").await, "on");
+        // A typed INSERT is refused with nothing sent: Activity shows only the refusal.
+        let before = log.last_seq();
+        assert_eq!(refusal(gated(&conn, "INSERT INTO jnana_ro VALUES (3, 3)").await), RefuseReason::ReadOnly);
+        let after = log.since(before);
+        assert!(matches!(after.as_slice(), [e] if e.origin == Origin::User && e.status.is_err()), "{after:?}");
+        // A function that writes, behind a SELECT, fails on the server.
+        let r = one(&conn, "SELECT jnana_ro_f()", 10).await;
+        assert!(error(&r).contains("read-only transaction"), "{r:?}");
+        // Still read-only after a reconnect.
+        step("reconnect", conn.reconnect()).await.expect("reconnect");
+        assert_eq!(count(&conn, "SHOW default_transaction_read_only").await, "on");
+        // Session SQL that turns it off fails the connect at Open, naming it.
+        p.session_sql = "SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE".into();
+        connect_fails_naming(p, "SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE").await;
+        step("close", conn.close()).await;
+        one(&admin, "DROP FUNCTION jnana_ro_f()", 0).await;
+        one(&admin, "DROP TABLE jnana_ro", 0).await;
+        step("close", admin.close()).await;
+    });
+}
+
+#[test]
+fn live_postgres_confirm_commits() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let admin = step("connect", Connection::open(profile(Engine::Postgres), ActivityLog::default())).await.expect("connect");
+        scratch(&admin, Engine::Postgres, "jnana_cc").await;
+        one(&admin, "CREATE OR REPLACE FUNCTION jnana_cc_f() RETURNS int LANGUAGE sql AS 'INSERT INTO jnana_cc VALUES (9, 9) RETURNING 1'", 0).await;
+        let mut p = profile(Engine::Postgres);
+        p.confirm_commits = true;
+        let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+        let mut events = conn.events();
+        drain(&mut events);
+        // A SELECT leaves no transaction open, on the server either.
+        let pid = conn.server_info().session_id;
+        one(&conn, "SELECT * FROM jnana_cc", 10).await;
+        assert!(conn.snapshot().txn.is_none());
+        assert!(!typed(&drain(&mut events)).iter().any(|e| matches!(e, SessionEvent::TxnOpened(_))));
+        assert_eq!(count(&admin, &format!("SELECT state FROM pg_stat_activity WHERE pid = {pid}")).await, "idle");
+        // A writing function behind SELECT fails; nothing changed.
+        let r = one(&conn, "SELECT jnana_cc_f()", 10).await;
+        assert!(error(&r).contains("read-only transaction"), "{r:?}");
+        assert_eq!(count(&admin, "SELECT count(*) FROM jnana_cc").await, "2");
+        // A CTE that deletes opens Jnana's transaction; others still see the row.
+        one(&conn, "WITH d AS (DELETE FROM jnana_cc WHERE id = 1 RETURNING *) SELECT * FROM d", 10).await;
+        let t = conn.snapshot().txn.expect("open");
+        assert_eq!(t.opened_by, TxnOrigin::Confirming);
+        assert_eq!(count(&admin, "SELECT count(*) FROM jnana_cc").await, "2");
+        step("rollback", conn.rollback(t.id)).await.expect("rollback");
+        assert_eq!(count(&conn, "SELECT count(*) FROM jnana_cc").await, "2");
+        // VACUUM is refused (decision D3).
+        assert!(matches!(refusal(gated(&conn, "VACUUM jnana_cc").await), RefuseReason::OutsideTransaction { .. }));
+        step("close", conn.close()).await;
+        one(&admin, "DROP FUNCTION jnana_cc_f()", 0).await;
+        one(&admin, "DROP TABLE jnana_cc", 0).await;
+        step("close", admin.close()).await;
+    });
+}
+
+fn mysql_read_only_var(conn: &Connection) -> &'static str {
+    let v = conn.server_info().version;
+    let old_maria = v.starts_with("MariaDB 10.") || v.starts_with("MariaDB 11.0");
+    if old_maria { "SELECT @@session.tx_read_only" } else { "SELECT @@session.transaction_read_only" }
+}
+
+#[test]
+fn live_mysql_read_only_and_confirm_commits() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let admin = step("connect", Connection::open(profile(Engine::MySql), ActivityLog::default())).await.expect("connect");
+        scratch(&admin, Engine::MySql, "jnana_my").await;
+        let _ = step("drop f", admin.run_script("DROP FUNCTION IF EXISTS jnana_my_f", 0, RunRequest::default())).await;
+        one(&admin, "CREATE FUNCTION jnana_my_f() RETURNS int MODIFIES SQL DATA BEGIN INSERT INTO jnana_my VALUES (9, 9); RETURN 1; END", 0).await;
+
+        // Read-only.
+        let mut p = profile(Engine::MySql);
+        p.read_only = true;
+        let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+        let var = mysql_read_only_var(&conn);
+        assert_eq!(count(&conn, var).await, "1");
+        let r = one(&conn, "SELECT jnana_my_f()", 10).await;
+        assert!(error(&r).contains("1792"), "{r:?}");
+        assert_eq!(refusal(gated(&conn, "/*!50000 DELETE FROM jnana_my */").await), RefuseReason::ReadOnly);
+        step("reconnect", conn.reconnect()).await.expect("reconnect");
+        assert_eq!(count(&conn, var).await, "1");
+        step("close", conn.close()).await;
+
+        // Confirm commits: autocommit off; a DELETE waits for Commit.
+        let mut p = profile(Engine::MySql);
+        p.confirm_commits = true;
+        let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+        assert_eq!(count(&conn, "SELECT @@autocommit").await, "0");
+        one(&conn, "DELETE FROM jnana_my WHERE id = 1", 10).await;
+        let t = conn.snapshot().txn.expect("open");
+        assert_eq!(count(&admin, "SELECT count(*) FROM jnana_my").await, "2");
+        step("commit", conn.commit(t.id)).await.expect("commit");
+        assert_eq!(count(&admin, "SELECT count(*) FROM jnana_my").await, "1");
+        assert_eq!(refusal(gated(&conn, "SET autocommit = 1").await), RefuseReason::AutocommitSwitch);
+        match gated(&conn, "ALTER TABLE jnana_my ADD w int").await {
+            Gated::NeedsConfirmation(c) => assert!(matches!(c.reasons.as_slice(), [Reason::ImplicitCommit { .. }])),
+            other => panic!("{other:?}"),
+        }
+        step("close", conn.close()).await;
+        one(&admin, "DROP FUNCTION jnana_my_f", 0).await;
+        one(&admin, "DROP TABLE jnana_my", 0).await;
+        step("close", admin.close()).await;
+    });
+}
+
+#[test]
+fn live_oracle_safety() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(async {
+        let admin = step("connect", Connection::open(profile(Engine::Oracle), ActivityLog::default())).await.expect("connect");
+        scratch(&admin, Engine::Oracle, "jnana_ora").await;
+        // Read-only refuses DML and a PL/SQL block.
+        let mut p = profile(Engine::Oracle);
+        p.read_only = true;
+        let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+        assert_eq!(refusal(gated(&conn, "UPDATE jnana_ora SET v = 0 WHERE id = 1").await), RefuseReason::ReadOnly);
+        assert_eq!(refusal(gated(&conn, "BEGIN UPDATE jnana_ora SET v = 0; END;").await), RefuseReason::ReadOnly);
+        step("close", conn.close()).await;
+        // Confirm commits: a block that updates opens an implicit transaction.
+        let mut p = profile(Engine::Oracle);
+        p.confirm_commits = true;
+        let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+        one(&conn, "BEGIN UPDATE jnana_ora SET v = 0 WHERE id = 1; END;", 10).await;
+        let t = conn.snapshot().txn.expect("open");
+        assert_eq!(t.opened_by, TxnOrigin::Implicit);
+        assert_eq!(count(&admin, "SELECT v FROM jnana_ora WHERE id = 1").await, "1");
+        step("rollback", conn.rollback(t.id)).await.expect("rollback");
+        assert_eq!(count(&conn, "SELECT v FROM jnana_ora WHERE id = 1").await, "1");
+        // Closing with an open transaction commits nothing.
+        one(&conn, "UPDATE jnana_ora SET v = 7 WHERE id = 2", 10).await;
+        step("close", conn.close()).await;
+        assert_eq!(count(&admin, "SELECT v FROM jnana_ora WHERE id = 2").await, "2");
+        one(&admin, "DROP TABLE jnana_ora", 0).await;
+        step("close", admin.close()).await;
+    });
+}
+
+/// Kills `victim`'s session from `killer`.
+async fn kill(engine: Engine, killer: &Connection, victim: &Connection) {
+    let id = victim.server_info().session_id;
+    let sql = match engine {
+        Engine::Postgres => format!("SELECT pg_terminate_backend({id})"),
+        Engine::MySql => format!("KILL {id}"),
+        Engine::Oracle => format!("ALTER SYSTEM KILL SESSION '{id}' IMMEDIATE"),
+    };
+    let r = one(killer, &sql, 10).await;
+    assert!(!matches!(r.outcome, Outcome::Error(_)), "{r:?}");
+}
+
+async fn loss(engine: Engine) {
+    let log = ActivityLog::default();
+    let admin = step("connect", Connection::open(profile(engine), log.clone())).await.expect("connect");
+    let table = "jnana_loss";
+    scratch(&admin, engine, table).await;
+    let ping = if engine == Engine::Postgres { "SELECT 1" } else { "SELECT 1 FROM DUAL" };
+    let sleep = match engine {
+        Engine::Postgres => "SELECT pg_sleep(5)",
+        Engine::MySql => "SELECT SLEEP(5)",
+        Engine::Oracle => "BEGIN DBMS_SESSION.SLEEP(5); END;",
+    };
+
+    // Killed while a statement runs in autocommit: its outcome is unknown.
+    let conn = step("connect", Connection::open(profile(engine), log.clone())).await.expect("connect");
+    let mut events = conn.events();
+    let runner = conn.clone();
+    let task = jnana_db::spawn(async move { runner.run_script(sleep, 10, RunRequest::default()).await.ran().expect("ran") });
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    kill(engine, &admin, &conn).await;
+    let r = step("in flight", task).await.expect("task");
+    assert!(matches!(r[0].outcome, Outcome::Unknown(_)), "{r:?}");
+    let seen = typed(&drain(&mut events));
+    assert!(
+        seen.iter().any(|e| matches!(e, SessionEvent::SessionLost { in_flight: Some(InFlight::Unknown { .. }), .. })),
+        "{seen:?}"
+    );
+
+    // Killed with a transaction of 2 writes: lost with it; a new epoch;
+    // Commit of the old one says Lost. A SET before is not restored.
+    let set = match engine {
+        Engine::Postgres => "SET application_name = 'jnana_loss'",
+        Engine::MySql => "SET @jnana_loss = 1",
+        Engine::Oracle => "ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY'",
+    };
+    one(&conn, set, 10).await;
+    let epoch = conn.snapshot().epoch;
+    if engine != Engine::Oracle {
+        one(&conn, "BEGIN", 10).await;
+    }
+    one(&conn, &format!("UPDATE {table} SET v = 5 WHERE id = 1"), 10).await;
+    one(&conn, &format!("UPDATE {table} SET v = 6 WHERE id = 2"), 10).await;
+    let txn = conn.snapshot().txn.expect("open").id;
+    kill(engine, &admin, &conn).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drain(&mut events);
+    let r = one(&conn, ping, 10).await;
+    assert!(matches!(r.outcome, Outcome::Unknown(_)), "{r:?}");
+    let seen = typed(&drain(&mut events));
+    assert!(
+        seen.iter().any(|e| matches!(e, SessionEvent::SessionLost { txn: Some(t), .. } if t.id == txn && t.statements == 2)),
+        "{seen:?}"
+    );
+    let now = conn.snapshot();
+    assert_eq!(now.epoch.get(), epoch.get() + 1);
+    assert_eq!(now.not_restored, [set]);
+    assert!(matches!(step("commit old", conn.commit(txn)).await, Err(TxnError::Lost { txn: t, epoch: e }) if t == txn && e == epoch));
+    // Replay restores the setting.
+    let replayed = step("replay", conn.replay_settings(now.epoch, RunRequest::default())).await.ran().expect("ran");
+    assert!(replayed.iter().all(|r| !matches!(r.outcome, Outcome::Error(_))), "{replayed:?}");
+    assert!(conn.snapshot().not_restored.is_empty());
+    if engine == Engine::Postgres {
+        assert_eq!(count(&conn, "SHOW application_name").await, "jnana_loss");
+    }
+    step("close", conn.close()).await;
+
+    // A manual profile stays lost until Reconnect.
+    let mut p = profile(engine);
+    p.reconnect = ReconnectMode::Manual;
+    let conn = step("connect", Connection::open(p, log.clone())).await.expect("connect");
+    kill(engine, &admin, &conn).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let r = one(&conn, ping, 10).await;
+    assert!(matches!(r.outcome, Outcome::Unknown(_)), "{r:?}");
+    assert_eq!(conn.snapshot().link, Link::Lost, "no reconnect by itself");
+    assert_eq!(refusal(gated(&conn, ping).await), RefuseReason::SessionLost);
+    step("reconnect", conn.reconnect()).await.expect("reconnect");
+    assert_eq!(conn.snapshot().link, Link::Connected);
+    step("close", conn.close()).await;
+    one(&admin, &format!("DROP TABLE {table}"), 0).await;
+    step("close", admin.close()).await;
+}
+
+#[test]
+fn live_loss_and_epochs() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        loss(Engine::Postgres).await;
+        loss(Engine::MySql).await;
+    });
+}
+
+/// Needs ALTER SYSTEM for the kill; run as a user that has it.
+#[test]
+fn live_oracle_loss_and_epochs() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(loss(Engine::Oracle));
 }

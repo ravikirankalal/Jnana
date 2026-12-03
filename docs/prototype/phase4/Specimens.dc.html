@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Message specimens</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="display: flex; flex-direction: column; gap: 4px">
+    <span style="{{s.heading}}">{{heading}}</span>
+    <sc-if value="{{sub}}" hint-placeholder-val="{{ false }}"><span style="{{s.sub}}">{{sub}}</span></sc-if>
+  </div>
+  <div style="{{gridStyle}}">
+    <sc-for list="{{cards}}" as="c" hint-placeholder-count="3">
+      <div style="display: flex; flex-direction: column; gap: 8px; min-width: 0">
+        <span style="{{s.caption}}">{{c.caption}}</span>
+
+        <!-- A Messages pane, as in the tab's output -->
+        <sc-if value="{{c.msgs}}" hint-placeholder-val="{{ true }}">
+          <div style="{{s.pane}}">
+            <div style="{{s.outBar}}"><span style="{{s.otab}}">Results</span><span style="{{s.otabSel}}">Messages<span style="{{s.count}}">{{c.count}}</span></span><span style="{{s.otab}}">Activity</span><span style="flex: 1"></span><span style="{{s.connMeta}}">{{c.conn}}</span></div>
+            <div role="log" aria-label="Messages" style="display: flex; flex-direction: column; padding: 6px 0 10px">
+              <sc-for list="{{c.rows}}" as="m" hint-placeholder-count="1">
+                <div style="{{s.msgRow}}"><span style="{{s.gut}}"><span style="{{m.badgeStyle}}">{{m.n}}</span></span><span style="{{s.msgVerb}}">{{m.verb}}</span><span style="{{s.dotSep}}">{{m.sep}}</span><span style="{{m.detailStyle}}">{{m.detail}}</span><span style="flex: 1"></span><span style="{{s.receiptMono}}">{{m.time}}</span></div>
+              </sc-for>
+              <sc-if value="{{c.block}}" hint-placeholder-val="{{ false }}">
+                <div style="{{s.msgBlock}}">
+                  <sc-if value="{{c.block.title}}" hint-placeholder-val="{{ true }}"><span style="font-weight: 600">{{c.block.title}}</span></sc-if>
+                  <span style="{{s.msgBody}}">{{c.block.body}}</span>
+                  <sc-if value="{{c.block.sql}}" hint-placeholder-val="{{ true }}"><div style="{{s.msgSql}}"><sc-for list="{{c.block.segs}}" as="g"><span style="{{g.style}}">{{g.text}}</span></sc-for></div></sc-if>
+                  <sc-if value="{{c.block.action}}" hint-placeholder-val="{{ false }}"><span style="display: flex; gap: 6px; padding-top: 2px"><button type="button" style="{{s.outlineSm}}">{{c.block.action}}</button></span></sc-if>
+                </div>
+              </sc-if>
+              <sc-if value="{{c.note}}" hint-placeholder-val="{{ false }}"><div style="{{s.msgNote}}">{{c.note}}</div></sc-if>
+            </div>
+          </div>
+        </sc-if>
+
+        <!-- A strip at the top of the output -->
+        <sc-if value="{{c.strip}}" hint-placeholder-val="{{ false }}">
+          <div style="{{s.pane}}">
+            <div role="alert" style="{{c.strip.style}}">
+              <span style="{{c.strip.iconStyle}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h0"/></svg></span>
+              <span style="flex: 1; min-width: 0"><span style="font-weight: 600">{{c.strip.bold}}</span> {{c.strip.text}}</span>
+              <span style="display: flex; align-items: center; gap: 6px; flex: none">
+                <sc-if value="{{c.strip.primary}}" hint-placeholder-val="{{ false }}"><button type="button" style="{{s.primarySm}}">{{c.strip.primary}}</button></sc-if>
+                <sc-if value="{{c.strip.dismiss}}" hint-placeholder-val="{{ false }}"><button type="button" aria-label="Dismiss" style="{{s.iconSm}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></sc-if>
+              </span>
+            </div>
+          </div>
+        </sc-if>
+
+        <!-- The settings-not-restored panel -->
+        <sc-if value="{{c.panel}}" hint-placeholder-val="{{ false }}">
+          <div style="{{s.pane}}">
+            <div role="status" style="{{s.panel}}">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 26px">
+                <span style="{{c.panel.titleStyle}}">{{c.panel.title}}</span>
+                <span style="display: flex; align-items: center; gap: 6px; flex: none">
+                  <sc-for list="{{c.panel.buttons}}" as="b" hint-placeholder-count="1"><button type="button" style="{{b.style}}">{{b.label}}</button></sc-for>
+                </span>
+              </div>
+              <sc-if value="{{c.panel.body}}" hint-placeholder-val="{{ false }}"><span style="{{s.msgBody}}">{{c.panel.body}}</span></sc-if>
+              <sc-if value="{{c.panel.rows}}" hint-placeholder-val="{{ true }}">
+                <div style="{{s.rpList}}">
+                  <sc-for list="{{c.panel.rows}}" as="r" hint-placeholder-count="4">
+                    <div style="display: flex; flex-direction: column">
+                      <div style="display: flex; align-items: center; gap: 8px"><span style="{{r.markStyle}}">{{r.mark}}</span><span style="white-space: pre"><sc-for list="{{r.segs}}" as="g"><span style="{{g.style}}">{{g.text}}</span></sc-for></span></div>
+                      <sc-if value="{{r.err}}" hint-placeholder-val="{{ false }}"><span style="{{s.rowErr}}">{{r.err}}</span></sc-if>
+                    </div>
+                  </sc-for>
+                </div>
+              </sc-if>
+              <sc-if value="{{c.panel.foot}}" hint-placeholder-val="{{ false }}"><span style="{{s.foot}}">{{c.panel.foot}}</span></sc-if>
+            </div>
+          </div>
+        </sc-if>
+      </div>
+    </sc-for>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"set":{"editor":"enum","options":["refusals","unknown","replay","lost"],"default":"refusals"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.theme ?? 'dark') === 'dark';
+    const set = this.props.set ?? 'refusals';
+    const t = dark ? {
+      bg: '#17191E', chrome: '#1B1E24', muted: '#262A32', hover: '#22262D', border: '#2C3039', popover: '#1E2128',
+      fg: '#E4E2DC', mutedFg: '#9AA0AB', lineNo: '#5C6370', primary: '#7D9BF0', onPrimary: '#10131A', sel: 'rgba(125,155,240,0.16)',
+      green: '#6CC3A9', red: '#F07C72', ochre: '#E0AE5C', kw: '#8EA8F5', str: '#6CC3A9', num: '#E0AE5C',
+      editTint: 'rgba(224,174,92,0.16)', errTint: 'rgba(240,124,114,0.12)'
+    } : {
+      bg: '#F7F7F4', chrome: '#EFEFEA', muted: '#E5E5DF', hover: '#E9E9E3', border: '#DADAD2', popover: '#FBFBF9',
+      fg: '#1E222B', mutedFg: '#5B616C', lineNo: '#9A9EA6', primary: '#2D56C8', onPrimary: '#FFFFFF', sel: 'rgba(45,86,200,0.12)',
+      green: '#2E8070', red: '#B3362F', ochre: '#8F5A0D', kw: '#2D56C8', str: '#2E7A6B', num: '#8F5A0D',
+      editTint: 'rgba(143,90,13,0.12)', errTint: 'rgba(179,54,47,0.08)'
+    };
+    const sans = 'Inter, sans-serif';
+    const mono = "'JetBrains Mono', monospace";
+    const btn = 'display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 6px; border: none; font: inherit; font-size: 12px; cursor: default; ';
+    const tabS = (sel) => 'display: flex; align-items: center; gap: 6px; box-sizing: border-box; height: 31px; padding: 0 10px 0 12px; font-size: 13px; color: ' + (sel ? t.fg : t.mutedFg) + '; background: ' + (sel ? t.bg : 'transparent') + '; border-left: 1px solid ' + (sel ? t.border : 'transparent') + '; border-right: 1px solid ' + (sel ? t.border : 'transparent') + ';';
+    const H = { refusals: 900, unknown: 300, replay: 400, lost: 340 }[set];
+    const s = {
+      root: 'width: 1440px; height: ' + H + 'px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px; padding: ' + (set === 'refusals' ? '56px 64px' : '28px 40px') + '; overflow: hidden; font-family: ' + sans + '; font-size: 13px; color: ' + t.fg + '; background: ' + t.chrome + '; border-top: 1px solid ' + t.border + ';',
+      heading: 'font-size: ' + (set === 'refusals' ? 15 : 13) + 'px; font-weight: 600;',
+      sub: 'font-size: 13px; color: ' + t.mutedFg + ';',
+      caption: 'font-size: 12px; font-weight: 500; color: ' + t.mutedFg + ';',
+      pane: 'display: flex; flex-direction: column; border-radius: 8px; overflow: hidden; background: ' + t.bg + '; border: 1px solid ' + t.border + ';',
+      outBar: 'display: flex; align-items: stretch; height: 32px; flex: none; box-sizing: border-box; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      otab: tabS(false), otabSel: tabS(true),
+      count: 'font-size: 11px; color: ' + t.mutedFg + '; margin-left: 2px;',
+      connMeta: 'display: flex; align-items: center; padding: 0 12px; font-size: 11px; color: ' + t.mutedFg + ';',
+      msgRow: 'display: flex; align-items: flex-start; gap: 8px; min-height: 30px; box-sizing: border-box; padding: 6px 12px; font-size: 13px; line-height: 18px;',
+      gut: 'width: 18px; flex: none; display: flex; align-items: center; justify-content: center; height: 18px;',
+      msgVerb: 'font-family: ' + mono + '; font-size: 12.5px; font-weight: 500; flex: none;',
+      dotSep: 'flex: none;',
+      receiptMono: 'font-family: ' + mono + '; font-size: 12px; color: ' + t.mutedFg + '; flex: none;',
+      msgNote: 'padding: 6px 12px 0 38px; font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';',
+      msgBlock: 'display: flex; flex-direction: column; gap: 6px; margin: 4px 12px 0 38px; padding: 10px 12px; border-radius: 6px; font-size: 12px; line-height: 18px; background: ' + t.chrome + '; border: 1px solid ' + t.border + ';',
+      msgBody: 'font-size: 12px; line-height: 18px; color: ' + t.fg + ';',
+      msgSql: 'white-space: pre; overflow: hidden; text-overflow: ellipsis; font-family: ' + mono + '; font-size: 12px; line-height: 20px; padding: 4px 8px; border-radius: 4px; background: ' + t.bg + ';',
+      outlineSm: btn + 'color: ' + t.fg + '; border: 1px solid ' + t.border + '; background: ' + t.bg + ';',
+      ghostSm: btn + 'color: ' + t.fg + '; background: transparent;',
+      primarySm: btn + 'font-weight: 500; color: ' + t.onPrimary + '; background: ' + t.primary + ';',
+      iconSm: btn + 'width: 24px; padding: 0; justify-content: center; color: ' + t.mutedFg + '; background: transparent;',
+      panel: 'display: flex; flex-direction: column; gap: 6px; box-sizing: border-box; padding: 6px 6px 10px 12px; font-size: 12px; color: ' + t.fg + '; background: ' + t.sel + ';',
+      rpList: 'display: flex; flex-direction: column; gap: 2px; margin-right: 6px; padding: 6px 8px; border-radius: 6px; font-family: ' + mono + '; font-size: 12px; line-height: 20px; background: ' + t.bg + '; border: 1px solid ' + t.border + ';',
+      rowErr: 'padding-left: 22px; font-family: ' + sans + '; font-size: 12px; line-height: 17px; color: ' + t.red + ';',
+      foot: 'font-size: 12px; color: ' + t.mutedFg + ';'
+    };
+    const KW = /^(SELECT|FROM|WHERE|SET|SESSION|CHARACTERISTICS|AS|TRANSACTION|READ|WRITE|UPDATE|DELETE|INSERT|INTO|VACUUM|ANALYZE|COMMIT|ROLE|TO|TIME|ZONE|AND|OR|NOT|IN|GROUP|BY|ORDER|WITH|TRUE|FALSE|ON)$/i;
+    const hl = (line) => {
+      const out = []; const re = /('[^']*'|\b\d+\b|\b[A-Za-z_]+\b|[^'A-Za-z_\d]+)/g; let m;
+      while ((m = re.exec(line))) {
+        const x = m[0];
+        const style = x.startsWith("'") ? 'color: ' + t.str + ';' : /^\d+$/.test(x) ? 'color: ' + t.num + ';' : KW.test(x) && x === x.toUpperCase() ? 'color: ' + t.kw + ';' : 'color: ' + t.fg + ';';
+        out.push({ text: x, style });
+      }
+      return out;
+    };
+    const badge = (tone) => 'width: 18px; height: 16px; border-radius: 4px; font-size: 10px; font-weight: 600; line-height: 16px; text-align: center; '
+      + (tone === 'err' ? 'color: ' + t.red + '; background: ' + t.errTint + ';' : tone === 'unk' ? 'color: ' + t.ochre + '; background: ' + t.editTint + ';' : 'color: ' + t.mutedFg + '; background: ' + t.muted + ';');
+    const dStyle = (tone) => tone === 'err' ? 'color: ' + t.red + ';' : tone === 'unk' ? 'color: ' + t.ochre + '; font-weight: 500;' : tone === 'warn' ? 'color: ' + t.ochre + ';' : 'color: ' + t.mutedFg + ';';
+    const row = (n, verb, detail, tone, time) => ({ n, verb, detail, sep: verb ? '·' : '', time: time || '', badgeStyle: badge(tone), detailStyle: dStyle(tone) + ' min-width: 0;' });
+    const msgs = (caption, conn, rows, block, note) => ({ caption, msgs: true, strip: false, panel: false, conn, count: String(rows.length), rows,
+      block: block ? { title: '', sql: '', action: '', ...block, segs: block.sql ? hl(block.sql) : [] } : false, note: note || '' });
+    const strip = (caption, o) => ({ caption, msgs: false, panel: false, strip: { primary: '', dismiss: false, ...o,
+      style: 'display: flex; align-items: center; gap: 10px; min-height: 40px; box-sizing: border-box; padding: 8px 8px 8px 12px; font-size: 12px; line-height: 17px; color: ' + t.fg + '; background: ' + (o.tone === 'info' ? t.sel : t.errTint) + ';',
+      iconStyle: 'display: flex; flex: none; color: ' + (o.tone === 'info' ? t.primary : t.red) + ';' } });
+    const mark = (k) => ({ mark: { ok: '✓', run: '', err: '✕', wait: '·' }[k],
+      markStyle: 'width: 14px; flex: none; display: flex; align-items: center; justify-content: center; font-family: ' + sans + '; font-size: 12px; color: ' + (k === 'ok' ? t.green : k === 'err' ? t.red : t.mutedFg) + ';'
+        + (k === 'run' ? ' width: 10px; height: 10px; box-sizing: border-box; margin: 0 2px; border-radius: 50%; border: 2px solid ' + t.primary + '; border-right-color: transparent;' : '') });
+    const SETS = ["SET search_path TO nfs, public;", 'SET ROLE recon_analyst;', "SET statement_timeout = '5min';", "SET TIME ZONE 'Asia/Kolkata';"];
+    const prow = (sql, k, err) => ({ segs: hl(sql), err: err || '', ...mark(k) });
+    const panel = (caption, o) => ({ caption, msgs: false, strip: false, panel: { body: '', foot: '', rows: false, ...o,
+      titleStyle: 'font-size: 12px; ' + (o.tone === 'ok' ? 'color: ' + t.green + '; font-weight: 500;' : o.tone === 'err' ? 'color: ' + t.fg + '; font-weight: 500;' : 'color: ' + t.fg + ';'),
+      buttons: (o.buttons || []).map(([label, kind]) => ({ label, style: kind === 'primary' ? s.primarySm : kind === 'outline' ? s.outlineSm : s.ghostSm })) } });
+
+    let heading = '', sub = '', cards = [], cols = 3;
+    if (set === 'refusals') {
+      heading = 'Refusals and lost transactions, in the Messages pane';
+      sub = 'Same message style as today’s read-only error: the statement’s badge, the verb, the reason. Nothing in a refused run is sent (D4).';
+      cards = [
+        msgs('Read-only: a statement that would turn it off', 'reports · Read-only', [row(1, 'SET', 'reports is read-only. This statement would turn read-only mode off, so it was not run.', 'err', '14:02')],
+          { sql: 'SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE;' }, 'Nothing in this run was sent.'),
+        msgs('Confirm commits: a statement that would turn autocommit on (MySQL)', 'shop-mysql · Staging', [row(2, 'SET', 'shop-mysql confirms commits. This statement would turn autocommit on, so it was not run.', 'err', '14:05')],
+          { sql: 'SET autocommit = 1;' }, 'Nothing in this run was sent.'),
+        msgs('Confirm commits on PostgreSQL: a statement that can’t run in a transaction (D3)', 'nfs-prod · Production', [row(1, 'VACUUM', 'nfs-prod confirms commits, and VACUUM can’t run inside a transaction. Run it on a connection without Confirm commits.', 'err', '14:09')],
+          { sql: 'VACUUM ANALYZE nfs.nfs_cbk_acceptance_log;' }, 'Nothing in this run was sent.'),
+        msgs('Commit of a transaction the session lost (D11)', 'nfs-prod · Production', [row('', 'COMMIT', 'Not committed. Transaction 7 was lost with nfs-prod’s session.', 'err', '14:36')],
+          { body: 'The server rolled back its 3 writes (42 rows) when the session was lost. Run them again on the new session if you still need them.', action: 'Show the writes in Activity' }),
+        msgs('A statement that continued a transaction from the lost session', 'nfs-prod · Production', [row(4, 'DELETE', 'Not run. Transaction 7 ended when nfs-prod lost its session, and this statement belonged to it.', 'err', '14:37')],
+          { sql: 'DELETE FROM nfs.nfs_recon_exception_queue WHERE reviewed;' }, 'Running it now would commit on its own, outside the transaction you saw.'),
+        msgs('Read-only drift restored (D7, approved)', 'legacy-maria · Read-only', [row(1, 'SET', 'Done', 'ok', '14:12'), row('', '', 'The server’s read-only mode was turned off by this statement and has been turned back on.', 'warn', '')],
+          { sql: 'SET @@tx_read_only = 0;' })
+      ];
+      cards[5].rows[1].badgeStyle = 'width: 18px;';
+      cards[5].rows[1].verb = ''; cards[5].rows[1].sep = '';
+    } else if (set === 'unknown') {
+      heading = 'The other outcomes of a statement in flight';
+      cards = [
+        msgs('COMMIT in flight', 'nfs-uat', [row('', 'COMMIT', 'Outcome unknown', 'unk', '14:32')],
+          { title: 'The connection dropped while COMMIT ran.', body: 'Transaction 9 (3 writes, 42 rows) may or may not be committed. Check the data before you redo any of it.' }),
+        msgs('Inside an open transaction', 'nfs-uat', [row(3, 'UPDATE', 'Rolled back with transaction 7', 'muted', '14:32')],
+          { title: 'The connection dropped while this statement ran.', body: 'It ran inside transaction 7, which the server rolled back, so it has no effect. Neither do the transaction’s other 2 writes.' }),
+        msgs('For comparison: the session was already lost, so nothing was sent', 'nfs-dev', [row(3, 'UPDATE', 'Did not run', 'muted', '14:32')],
+          { body: 'Reconnected to nfs-dev. Your last statement did not run; run it again.', action: 'Run again' })
+      ];
+    } else if (set === 'replay') {
+      heading = 'Replay, step by step';
+      cols = 4;
+      cards = [
+        panel('Replay running', { title: 'Replaying 4 settings on nfs-uat…', buttons: [], rows: [prow(SETS[0], 'ok'), prow(SETS[1], 'ok'), prow(SETS[2], 'run'), prow(SETS[3], 'wait')] }),
+        panel('Replay done', { tone: 'ok', title: '✓ Restored 4 settings on nfs-uat.', buttons: [['Dismiss', 'ghost']], rows: false, foot: 'Temporary tables tmp_late_disputes and tmp_recon_diff are still gone.' }),
+        panel('A statement refused (Read-only was turned on in Edit connection)', { tone: 'err', title: '3 of 4 settings restored on nfs-uat.', buttons: [['Dismiss', 'ghost']],
+          rows: [prow(SETS[0], 'ok'), prow("SET default_transaction_read_only = off;", 'err', 'nfs-uat is read-only. This statement would turn read-only mode off, so it was not run.'), prow(SETS[1], 'ok'), prow(SETS[2], 'ok')] }),
+        panel('The session was lost again before Replay', { tone: 'err', title: 'Nothing was replayed.', buttons: [['Copy statements', 'outline'], ['Dismiss', 'ghost']], rows: false,
+          body: 'nfs-uat lost its session again before Replay ran. Run the settings yourself if you still need them.' })
+      ];
+    } else {
+      heading = 'Other session-lost states';
+      cols = 1;
+      cards = [
+        strip('Automatic reconnect, no transaction open', { tone: 'info', bold: 'nfs-uat lost its session and reconnected.', text: 'No transaction was open, so nothing was undone.', dismiss: true }),
+        strip('Reconnect failed', { bold: 'Couldn’t reconnect to nfs-uat.', text: 'db.uat.internal:5432 refused the connection. Your tabs and scripts are kept.', primary: 'Try again' }),
+        strip('Manual reconnect, with a transaction lost', { bold: 'Transaction 12 was rolled back by the server.', text: 'nfs-prod lost its session, so its 2 writes (7 rows) are undone. Reconnect to continue.', primary: 'Reconnect' })
+      ];
+    }
+    const gridStyle = 'display: grid; grid-template-columns: repeat(' + cols + ', minmax(0, 1fr)); gap: ' + (set === 'refusals' ? '28px 24px' : '12px 20px') + '; align-items: start;';
+    return { s, heading, sub, cards, gridStyle };
+  }
+}
+</script>
+</body>
+</html>

@@ -1,7 +1,9 @@
-//! Headless tests of the shell on session events (phase 4, 1.2): the
-//! connection's state in the tab, the sidebar header and the status bar
+//! Headless tests of the shell on session events (phase 4, 1.2 and 3.0):
+//! the connection's state in the tab, the sidebar header and the status bar
 //! follows only what the session publishes, and a session notice reaches
-//! the tab that last ran on the connection (else its front tab). The
+//! the tab that last ran on the connection (else its front tab): the lost
+//! strip, the not-restored panel with Replay, refusals, unknown outcomes
+//! and the drift note. The
 //! session is simulated (`Connections::simulate_session`): no server, no
 //! background threads.
 
@@ -21,7 +23,7 @@ fn state_label(ui: &Ui, cx: &mut TestAppContext, id: Uuid) -> String {
 }
 
 fn snap(rev: u64, link: Link) -> SessionSnapshot {
-    SessionSnapshot { rev, link, txn: None, running: None, latency: None }
+    SessionSnapshot { rev, link, txn: None, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![] }
 }
 
 fn push(ui: &Ui, cx: &mut TestAppContext, id: Uuid, events: Vec<SessionEvent>) {
@@ -44,11 +46,13 @@ fn the_state_follows_the_session_s_events(cx: &mut TestAppContext) {
     assert_eq!(state_label(&ui, cx, id), "Connected");
     // Found lost by its keep-alive: every surface says so, with no poll.
     push(&ui, cx, id, vec![SessionEvent::State(snap(1, Link::Lost))]);
-    assert_eq!(state_label(&ui, cx, id), "Connection lost");
+    assert_eq!(state_label(&ui, cx, id), "Session lost");
     ui.look(cx, |window, _| {
-        assert_eq!(window.find("sidebar-connection-state").label(), Some("Connection lost"));
+        assert_eq!(window.find("sidebar-connection-state").label(), Some("Session lost"));
         let status = window.find("status-connection-state");
-        assert!(status.label().unwrap().starts_with("Connection lost"), "{status:?}");
+        assert!(status.label().unwrap().starts_with("Session lost"), "{status:?}");
+        // Reconnect beside it (3.0d).
+        assert!(window.try_find("status-reconnect").is_some());
     });
     push(&ui, cx, id, vec![SessionEvent::State(snap(2, Link::Reconnecting))]);
     assert_eq!(state_label(&ui, cx, id), "Reconnecting…");
@@ -56,8 +60,125 @@ fn the_state_follows_the_session_s_events(cx: &mut TestAppContext) {
     assert_eq!(state_label(&ui, cx, id), "Connected");
 }
 
+fn lost(txn: Option<jnana_db::LostTxn>, settings: Vec<String>, temp_objects: Vec<String>) -> SessionEvent {
+    SessionEvent::SessionLost { epoch: jnana_db::Epoch::FIRST, txn, in_flight: None, settings, temp_objects }
+}
+
+fn reconnected(not_restored: Vec<String>) -> SessionEvent {
+    SessionEvent::Reconnected { epoch: jnana_db::Epoch::for_test(2), not_restored }
+}
+
+fn lost_txn(id: u64, writes: &[&str], rows: u64) -> jnana_db::LostTxn {
+    jnana_db::LostTxn {
+        id: jnana_db::TxnId::for_test(id),
+        statements: writes.len(),
+        rows_changed: rows,
+        writes: jnana_db::Writes::for_test(writes.iter().map(|w| w.to_string()).collect()),
+    }
+}
+
 #[gpui_kit::test]
-fn a_reconnect_notice_goes_to_the_front_tab_without_a_run(cx: &mut TestAppContext) {
+fn an_automatic_reconnect_without_a_transaction_is_news_in_the_front_tab(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = simulated(&ui, cx);
+    let tab = ui.front(cx);
+    push(&ui, cx, id, vec![lost(None, vec![], vec![]), reconnected(vec![]), SessionEvent::State(snap(1, Link::Connected))]);
+    let text = tab.read_with(cx, |t, _| t.lost_strip().map(|s| (s.text(), s.is_info())));
+    assert_eq!(
+        text,
+        Some((("shop (test) lost its session and reconnected.".to_string(), "No transaction was open, so nothing was undone.".to_string()), true))
+    );
+    ui.look(cx, |window, _| assert!(window.try_find("lost-strip").is_some()));
+    // Nothing to restore: no panel.
+    assert!(tab.read_with(cx, |t, _| t.not_restored().is_none()));
+    ui.click(cx, "lost-strip-dismiss");
+    assert!(tab.read_with(cx, |t, _| t.lost_strip().is_none()));
+}
+
+#[gpui_kit::test]
+fn a_lost_transaction_says_what_the_server_undid(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = simulated(&ui, cx);
+    let tab = ui.front(cx);
+    let txn = lost_txn(7, &["UPDATE a SET x = 1", "DELETE FROM b WHERE y", "UPDATE c SET z = 2"], 42);
+    push(&ui, cx, id, vec![lost(Some(txn), vec![], vec![]), reconnected(vec![])]);
+    let (bold, text) = tab.read_with(cx, |t, _| t.lost_strip().unwrap().text());
+    assert_eq!(bold, "Transaction 7 was rolled back by the server.");
+    assert!(text.starts_with("shop (test) lost its session at "), "{text}");
+    assert!(text.ends_with(", so its 3 writes (42 rows) are undone. Jnana reconnected; nothing has run since."), "{text}");
+    ui.look(cx, |window, _| assert!(window.try_find("lost-strip-activity").is_some()));
+    ui.click(cx, "lost-strip-activity");
+    assert_eq!(tab.read_with(cx, |t, _| t.output_kind()), jnana_query::OutputKind::Activity);
+}
+
+#[gpui_kit::test]
+fn settings_a_fresh_session_did_not_restore_offer_replay(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = simulated(&ui, cx);
+    let tab = ui.front(cx);
+    let settings: Vec<String> = [
+        "SET search_path TO nfs, public",
+        "SET ROLE recon_analyst",
+        "SET statement_timeout = '5min'",
+        "SET TIME ZONE 'Asia/Kolkata'",
+        "SET work_mem = '64MB'",
+        "SET application_name = 'recon'",
+    ]
+    .map(String::from)
+    .to_vec();
+    let temp = vec!["tmp_late_disputes".to_string(), "tmp_recon_diff".to_string()];
+    push(&ui, cx, id, vec![lost(None, settings.clone(), temp), reconnected(settings)]);
+    let (title, foot) = tab.read_with(cx, |t, _| {
+        let p = t.not_restored().expect("the panel shows");
+        (p.title(), p.foot())
+    });
+    assert_eq!(title, "Reconnected to shop (test). 6 session settings and 2 temporary tables weren’t restored.");
+    assert_eq!(foot.as_deref(), Some("Temporary tables are gone and aren’t replayed: tmp_late_disputes, tmp_recon_diff."));
+    ui.look(cx, |window, _| {
+        assert!(window.try_find("not-restored-replay").is_some());
+        assert!(window.try_find("not-restored-more").is_some(), "4 shown, then Show 2 more");
+    });
+    ui.click(cx, "not-restored-more");
+    assert!(tab.read_with(cx, |t, _| t.not_restored().unwrap().expanded));
+    // A refused setting does not stop the rest: "k of K settings restored".
+    let result = |sql: &str, err: Option<&str>| jnana_db::StatementResult {
+        sql: sql.into(),
+        outcome: match err {
+            Some(e) => jnana_db::Outcome::Error(e.into()),
+            None => jnana_db::Outcome::Affected(0),
+        },
+        elapsed: std::time::Duration::ZERO,
+        error_kind: err.map(|_| jnana_db::ErrorKind::Refused),
+        note: None,
+    };
+    let results = vec![
+        result("SET search_path TO nfs, public", None),
+        result("SET ROLE recon_analyst", Some("shop (test) is read-only. This statement would turn read-only mode off, so it was not run.")),
+        result("SET statement_timeout = '5min'", None),
+        result("SET TIME ZONE 'Asia/Kolkata'", None),
+        result("SET work_mem = '64MB'", None),
+        result("SET application_name = 'recon'", None),
+    ];
+    ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.apply_replay(jnana_db::Gated::Ran(results), cx)));
+    assert_eq!(
+        tab.read_with(cx, |t, _| t.not_restored().unwrap().replay_title()),
+        Some("5 of 6 settings restored on shop (test).".to_string())
+    );
+    // Lost again before Replay ran: nothing was replayed.
+    let refusal = jnana_db::Refusal {
+        reason: jnana_db::RefuseReason::SessionLost,
+        statement: String::new(),
+        message: "shop (test) lost its session. Reconnect to continue.".into(),
+    };
+    ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.apply_replay(jnana_db::Gated::Refused(refusal), cx)));
+    assert_eq!(tab.read_with(cx, |t, _| t.not_restored().unwrap().replay_title()), Some("Nothing was replayed.".to_string()));
+    ui.look(cx, |window, _| assert!(window.try_find("not-restored-copy").is_some()));
+    ui.click(cx, "not-restored-dismiss");
+    assert!(tab.read_with(cx, |t, _| t.not_restored().is_none()));
+}
+
+#[gpui_kit::test]
+fn a_failed_reconnect_offers_try_again(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = simulated(&ui, cx);
     let tab = ui.front(cx);
@@ -65,13 +186,111 @@ fn a_reconnect_notice_goes_to_the_front_tab_without_a_run(cx: &mut TestAppContex
         &ui,
         cx,
         id,
-        vec![
-            SessionEvent::Reconnected { statement: Some("SELECT 1".into()), lost_txn: None },
-            SessionEvent::State(snap(1, Link::Connected)),
-        ],
+        vec![lost(None, vec![], vec![]), SessionEvent::ReconnectFailed { message: "db.internal:5432 refused the connection".into() }],
     );
+    let strip = tab.read_with(cx, |t, _| t.lost_strip().cloned()).expect("the strip shows");
     assert_eq!(
-        tab.read_with(cx, |t, _| t.session_notice().map(|n| n.to_string())),
-        Some("Reconnected to shop (test). Your last statement did not run; run it again.".to_string())
+        strip.text(),
+        ("Couldn’t reconnect to shop (test).".to_string(), "db.internal:5432 refused the connection. Your tabs and scripts are kept.".to_string())
     );
+    assert_eq!(strip.action(), Some("Try again"));
+    ui.look(cx, |window, _| assert!(window.try_find("lost-strip-reconnect").is_some()));
+}
+
+#[gpui_kit::test]
+fn a_refused_run_says_nothing_was_sent(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    simulated(&ui, cx);
+    let tab = ui.front(cx);
+    let refusal = jnana_db::Refusal {
+        reason: jnana_db::RefuseReason::OutsideTransaction { verb: "VACUUM".into() },
+        statement: "VACUUM ANALYZE nfs.nfs_cbk_acceptance_log".into(),
+        message: "nfs-prod confirms commits, and VACUUM can’t run inside a transaction. Run it on a connection without Confirm commits.".into(),
+    };
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.replay_gate(jnana_db::Gated::Refused(refusal), 1, window, cx)));
+    let last = tab.read_with(cx, |t, _| t.messages().last().cloned()).expect("a message");
+    assert_eq!(last.tone, jnana_query::Tone::Error);
+    assert!(last.title.contains("VACUUM can’t run inside a transaction"));
+    assert_eq!(last.sql.as_deref(), Some("VACUUM ANALYZE nfs.nfs_cbk_acceptance_log"));
+    assert_eq!(last.note.as_deref(), Some("Nothing in this run was sent."));
+    assert_eq!(tab.read_with(cx, |t, _| t.output_kind()), jnana_query::OutputKind::Messages);
+}
+
+#[gpui_kit::test]
+fn a_statement_in_flight_when_the_link_dropped_reads_outcome_unknown(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = simulated(&ui, cx);
+    let tab = ui.front(cx);
+    let sql = "UPDATE nfs.queue SET reviewed = true WHERE created_at < current_date - 90";
+    ui.act(cx, |window, cx| {
+        tab.update(cx, |t, cx| t.replay_run(jnana_db::Engine::Postgres, 1, jnana_query::test_support::unknown(0, sql), window, cx))
+    });
+    let m = tab.read_with(cx, |t, _| t.messages().first().cloned()).expect("a message");
+    assert_eq!((m.tone, m.title.as_str()), (jnana_query::Tone::Unknown, "Outcome unknown"));
+    assert_eq!(m.detail.as_ref().unwrap().title, "The connection dropped while this statement ran.");
+    assert!(m.copy_sql);
+    // The session says it ran inside transaction 7: undone with it.
+    let in_flight = jnana_db::InFlight::RolledBack { statement: sql.into(), txn: jnana_db::TxnId::for_test(7) };
+    let txn = lost_txn(7, &[sql, "DELETE FROM b WHERE y", "UPDATE c SET z = 2"], 42);
+    push(
+        &ui,
+        cx,
+        id,
+        vec![SessionEvent::SessionLost {
+            epoch: jnana_db::Epoch::FIRST,
+            txn: Some(txn),
+            in_flight: Some(in_flight),
+            settings: vec![],
+            temp_objects: vec![],
+        }],
+    );
+    let m = tab.read_with(cx, |t, _| t.messages().first().cloned()).unwrap();
+    assert_eq!((m.tone, m.title.as_str()), (jnana_query::Tone::Muted, "Rolled back with transaction 7"));
+    assert_eq!(
+        m.detail.unwrap().body,
+        "It ran inside transaction 7, which the server rolled back, so it has no effect. Neither do the transaction’s other 2 writes."
+    );
+}
+
+#[gpui_kit::test]
+fn a_drift_note_follows_its_statement(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    simulated(&ui, cx);
+    let tab = ui.front(cx);
+    let note = "The server’s read-only mode was turned off by this statement and has been turned back on.";
+    ui.act(cx, |window, cx| {
+        tab.update(cx, |t, cx| {
+            t.replay_run(jnana_db::Engine::MySql, 1, jnana_query::test_support::with_drift(0, "SET @@tx_read_only = 0", note), window, cx)
+        })
+    });
+    let titles: Vec<_> = tab.read_with(cx, |t, _| t.messages().iter().map(|m| (m.tone, m.title.clone())).collect());
+    assert_eq!(titles.len(), 2);
+    assert_eq!(titles[1], (jnana_query::Tone::Warning, note.to_string()));
+}
+
+#[gpui_kit::test]
+fn run_again_is_offered_only_when_nothing_of_the_run_was_sent(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = simulated(&ui, cx);
+    let tab = ui.front(cx);
+    // Statement 1 ran (and committed); statement 2 found the session lost.
+    let mut events = jnana_query::test_support::affected(0, "INSERT INTO t VALUES (1)", 1);
+    events.extend(jnana_query::test_support::not_sent(1, "SELECT 1"));
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.replay_run(jnana_db::Engine::Postgres, 2, events, window, cx)));
+    let lost = tab.read_with(cx, |t, _| t.messages().iter().find(|m| m.session_lost).cloned()).expect("the lost message");
+    assert!(!lost.offers_run_again, "the INSERT already ran: no Run again of the whole run");
+    push(&ui, cx, id, vec![lost_event_free_reconnect()]);
+    assert_eq!(tab.read_with(cx, |t, _| t.session_notice().cloned()), None, "no \"did not run; run it again\" notice");
+    // Nothing sent at all: Run again is offered.
+    ui.act(cx, |window, cx| {
+        tab.update(cx, |t, cx| t.replay_run(jnana_db::Engine::Postgres, 1, jnana_query::test_support::not_sent(0, "SELECT 1"), window, cx))
+    });
+    let lost = tab.read_with(cx, |t, _| t.messages().iter().find(|m| m.session_lost).cloned()).expect("the lost message");
+    assert!(lost.offers_run_again);
+}
+
+/// A reconnect after a loss the session found between runs (no statement
+/// in flight).
+fn lost_event_free_reconnect() -> SessionEvent {
+    reconnected(vec![])
 }

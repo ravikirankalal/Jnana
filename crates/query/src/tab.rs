@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::input::{
@@ -32,7 +32,7 @@ use gpui_kit::{
 };
 use jnana_activity::ActivityView;
 use jnana_connections::{ConnStatus, Connections, ConnectionsEvent};
-use jnana_db::{Connection, Engine, ErrorKind, Plan, ResultSet, StreamEvent, StreamOutcome, fmt};
+use jnana_db::{Connection, Engine, Epoch, ErrorKind, Gated, Plan, ResultSet, RunRequest, StreamEvent, StreamOutcome, TxnId, fmt};
 use jnana_ui::{AppIcon, AppPrefs, OutputDock, PaneLayout, Shortcut};
 use jnana_ui::actions::{
     CancelRun, CopyCell, CopyResults, CopyRow, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput,
@@ -46,16 +46,18 @@ use crate::complete::SqlCompletions;
 use crate::export::ExportFormat;
 use crate::formats::{FormatOptions, ResultRows, TextFormat};
 use crate::plan::PlanGrid;
-use crate::logic::{RunTally, StepMark, derive_title, extra_keyword_ranges, first_table_name, format_sql, unbounded_write};
+use crate::logic::{RunTally, StepMark, derive_title, extra_keyword_ranges, first_table_name, format_sql};
 use crate::messages::{self, Message, Tone};
 use crate::pins;
 use crate::file::ScriptFile;
 use crate::statements::Statements;
 
 mod file_tab;
+mod gate_ui;
 mod gutter;
 mod session_ui;
 pub use gutter::GutterBadge;
+pub use session_ui::{LostStrip, NotRestored, Replay};
 mod statements_dialog;
 #[cfg(test)]
 mod ui_tests;
@@ -194,6 +196,19 @@ enum OutputBody {
     Error,
 }
 
+/// A run as sent, to send again with a confirmation's token.
+#[derive(Clone)]
+struct Relaunch {
+    script: String,
+    total: usize,
+    kind: RunKind,
+    base: Option<usize>,
+    connection: Arc<Connection>,
+    row_limit: usize,
+    expect_epoch: Option<Epoch>,
+    expect_txn: Option<TxnId>,
+}
+
 struct Running {
     connection: Arc<Connection>,
     cancelling: bool,
@@ -328,8 +343,19 @@ pub struct QueryTab {
     /// What the session said during the current run about its recovery
     /// (`true`: reconnected), so the run's lost message can follow it.
     run_notice: Option<bool>,
-    /// The DDL question was answered Run for the run being started.
-    ddl_confirmed: bool,
+    /// What the session lost, shown under the output bar (3.0a, 3.0d).
+    lost_strip: Option<session_ui::LostStrip>,
+    /// Settings and temporary tables a fresh session did not restore,
+    /// with Replay (3.0c).
+    not_restored: Option<session_ui::NotRestored>,
+    /// The statement the last lost session had in flight, as it said.
+    lost_in_flight: Option<jnana_db::InFlight>,
+    /// Writes of the transaction the last lost session took with it.
+    lost_writes: Option<(usize, u64)>,
+    /// Temporary tables the last lost session took with it.
+    lost_temp: Vec<String>,
+    /// Statements of the current (or last) run that reached the server.
+    run_sent: usize,
     /// Restored at launch: runs wait for the window to connect.
     held: bool,
     /// A restored table tab: its table query runs when the tab is first
@@ -463,7 +489,12 @@ impl QueryTab {
             notice: None,
             awaiting_reconnect: None,
             run_notice: None,
-            ddl_confirmed: false,
+            lost_strip: None,
+            not_restored: None,
+            lost_in_flight: None,
+            lost_writes: None,
+            lost_temp: Vec::new(),
+            run_sent: 0,
             held: false,
             run_when_shown: false,
             pending_marks: Vec::new(),
@@ -710,6 +741,11 @@ impl QueryTab {
         self.output_kind
     }
 
+    /// The Messages entries, oldest first.
+    pub fn messages(&self) -> &[Message] {
+        &self.messages
+    }
+
     /// Shows one of the outputs (the shell's ⌘J shows Activity).
     pub fn set_output_kind(&mut self, kind: OutputKind, cx: &mut Context<Self>) {
         self.output_kind = kind;
@@ -741,10 +777,14 @@ impl QueryTab {
     /// `analyze` the server runs it; a statement that may write asks first
     /// (the server also refuses writes outside a transaction).
     pub fn explain(&mut self, analyze: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.explain_checked(analyze, false, window, cx);
+        let req = self.run_request(cx);
+        self.explain_with(analyze, req, window, cx);
     }
 
-    fn explain_checked(&mut self, analyze: bool, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Explains through the session's gate: EXPLAIN ANALYZE of a statement
+    /// that may write asks first (yes explains again with the token), and
+    /// is refused where it can't be undone.
+    fn explain_with(&mut self, analyze: bool, req: RunRequest, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_completions(cx);
         if self.running.is_some() || self.explaining.is_some() {
             return;
@@ -776,27 +816,6 @@ impl QueryTab {
         if stmt.is_empty() {
             return;
         }
-        let verb = messages::verb(&stmt);
-        let reads = matches!(verb.as_str(), "SELECT" | "WITH" | "VALUES" | "TABLE" | "SHOW");
-        if analyze && !reads && !confirmed {
-            let this = cx.entity().downgrade();
-            let title = format!("Run {verb} to measure its plan?");
-            window.open_alert_dialog(cx, move |dialog, _, _| {
-                let this = this.clone();
-                dialog
-                    .confirm()
-                    .title(SharedString::from(title.clone()))
-                    .description("Explain analyze executes the statement on the server, with its effects.")
-                    .ok_text("Explain analyze")
-                    .ok_variant(ButtonVariant::Danger)
-                    .cancel_text("Cancel")
-                    .on_ok(move |_, window, cx| {
-                        _ = this.update(cx, |this, cx| this.explain_checked(true, true, window, cx));
-                        true
-                    })
-            });
-            return;
-        }
         match range {
             Some(range) => {
                 let color = cx.theme().primary.opacity(0.1);
@@ -805,13 +824,31 @@ impl QueryTab {
             None => self.ran_range.clear(cx),
         }
         let sql = stmt.clone();
-        let work = jnana_ui::on_tokio(cx, async move { connection.explain(&sql, analyze).await });
+        let (expect_epoch, expect_txn) = (req.expect_epoch, req.expect_txn);
+        let work = jnana_ui::on_tokio(cx, async move { connection.explain(&sql, analyze, req).await });
         self.explaining = Some(cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
             _ = this.update_in(cx, |this, window, cx| {
                 this.explaining = None;
                 match result {
-                    Ok(plan) => this.show_plan(plan, window, cx),
+                    Ok(Gated::Ran(plan)) => this.show_plan(plan, window, cx),
+                    Ok(Gated::Refused(refusal)) => {
+                        this.messages.clear();
+                        this.show_refusal(&refusal, cx);
+                        // Reconnect only: the tab's last run is not this Explain.
+                        if let Some(m) = this.messages.last_mut() {
+                            m.offers_run_again = false;
+                        }
+                    }
+                    Ok(Gated::NeedsConfirmation(confirmation)) => {
+                        let tab = cx.entity().downgrade();
+                        this.ask_confirmation(confirmation, window, cx, move |token, window, cx| {
+                            _ = tab.update(cx, |tab, cx| {
+                                let req = RunRequest { token: Some(token), expect_epoch, expect_txn };
+                                tab.explain_with(analyze, req, window, cx);
+                            });
+                        });
+                    }
                     Err(e) => {
                         let what = if analyze { "Explain analyze failed" } else { "Explain failed" };
                         this.show_problem(what, Some(format!("{e:#}")), cx);
@@ -1093,11 +1130,12 @@ impl QueryTab {
             (RunKind::Numbered(ix), _) => format!("Statement {}", ix + 1),
             _ => format!("{kind:?}"),
         });
-        self.start_checked(kind, false, window, cx);
+        self.start_checked(kind, window, cx);
     }
 
-    /// Starts a run; `confirmed` skips the check for writes without WHERE.
-    fn start_checked(&mut self, kind: RunKind, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Starts a run. What needs a yes or is refused, the session's gate
+    /// says when the run comes back ([`Self::finish_gated`]).
+    fn start_checked(&mut self, kind: RunKind, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_completions(cx);
         // While Reconnect (and run again) waits, a new run would replace the
         // statements it replays (and race the reconnect).
@@ -1132,7 +1170,8 @@ impl QueryTab {
         if kind == RunKind::Table {
             let Some(sql) = self.table.as_ref().map(|t| t.sql.to_string()) else { return };
             self.ran_range.clear(cx);
-            self.launch(sql, 1, kind, None, connection, row_limit, window, cx);
+            let req = self.run_request(cx);
+            self.launch(sql, 1, kind, None, connection, row_limit, req, window, cx);
             return;
         }
         let editor = self.editor.read(cx);
@@ -1181,22 +1220,12 @@ impl QueryTab {
             cx.notify();
             return;
         }
-        if !confirmed && AppPrefs::global(cx).is_confirm_unsafe_dml()
-            && let Some((verb, table)) = statements.iter().find_map(|s| unbounded_write(s))
-        {
-            self.confirm_unbounded_write(kind, &verb, table.as_deref(), window, cx);
-            return;
-        }
-        // DDL that MySQL and Oracle commit at once, on a connection that
-        // confirms commits: asked about first.
-        if let Some((verb, label)) = self.implicit_commit_check(&statements, cx) {
-            self.confirm_ddl(kind, verb, label, window, cx);
-            return;
-        }
-        self.launch(script, total, kind, base, connection, row_limit, window, cx);
+        let req = self.run_request(cx);
+        self.launch(script, total, kind, base, connection, row_limit, req, window, cx);
     }
 
-    /// Sends `script` (already checked and confirmed) and streams its results.
+    /// Sends `script` through the session's gate and streams its results.
+    /// A run that needs a yes or is refused comes back unsent.
     #[allow(clippy::too_many_arguments)]
     fn launch(
         &mut self,
@@ -1206,11 +1235,22 @@ impl QueryTab {
         base: Option<usize>,
         connection: Arc<Connection>,
         row_limit: usize,
+        req: RunRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.last_script = Some(script.clone());
         self.run_notice = None;
+        let relaunch = Relaunch {
+            script: script.clone(),
+            total,
+            kind,
+            base,
+            connection: connection.clone(),
+            row_limit,
+            expect_epoch: req.expect_epoch,
+            expect_txn: req.expect_txn,
+        };
         // Rows arrive in chunks while the statement runs; the grid grows in place.
         let (tx, mut rx) = tokio::sync::mpsc::channel::<StreamEvent>(16);
         let conn = connection.clone();
@@ -1218,9 +1258,9 @@ impl QueryTab {
         let unrecorded = kind == RunKind::Table;
         let work = jnana_ui::on_tokio(cx, async move {
             if unrecorded {
-                conn.run_streaming_unrecorded(&script, row_limit, tx).await
+                conn.run_streaming_unrecorded(&script, row_limit, req, tx).await
             } else {
-                conn.run_streaming(&script, row_limit, tx).await
+                conn.run_streaming(&script, row_limit, req, tx).await
             }
         });
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -1229,8 +1269,8 @@ impl QueryTab {
                     return;
                 }
             }
-            work.await;
-            _ = this.update_in(cx, |this, window, cx| this.finish(total, window, cx));
+            let gated = work.await;
+            _ = this.update_in(cx, |this, window, cx| this.finish_gated(gated, relaunch, window, cx));
         });
         let ticker = cx.spawn(async move |this, cx| {
             loop {
@@ -1262,6 +1302,7 @@ impl QueryTab {
     /// Clears the last run's output for a run of `total` statements.
     fn begin_outputs(&mut self, total: usize) {
         self.outputs.clear();
+        self.run_sent = 0;
         self.selected_output = 0;
         self.table_subscription = None;
         self.messages.clear();
@@ -1273,27 +1314,38 @@ impl QueryTab {
         }
     }
 
-    /// Asks before an UPDATE or DELETE that has no WHERE clause.
-    fn confirm_unbounded_write(&mut self, kind: RunKind, verb: &str, table: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        let title = match table {
-            Some(t) => format!("Run {verb} on every row of {t}?"),
-            None => format!("Run {verb} on every row?"),
-        };
-        let this = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let this = this.clone();
-            dialog
-                .confirm()
-                .title(SharedString::from(title.clone()))
-                .description("The statement has no WHERE clause, so it changes the whole table.")
-                .ok_text("Run anyway")
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Cancel")
-                .on_ok(move |_, window, cx| {
-                    _ = this.update(cx, |this, cx| this.start_checked(kind, true, window, cx));
-                    true
-                })
-        });
+    /// The end of a run, as the gate let it go: it ran (its results are
+    /// shown already), it waits for a yes (asked now; yes sends it again
+    /// with the token), or it was refused (nothing was sent).
+    fn finish_gated(&mut self, gated: Gated<()>, relaunch: Relaunch, window: &mut Window, cx: &mut Context<Self>) {
+        match gated {
+            Gated::Ran(()) => self.finish(relaunch.total, window, cx),
+            Gated::Refused(refusal) => {
+                if self.running.take().is_none() {
+                    return;
+                }
+                self.show_refusal(&refusal, cx);
+                self.complete_run(relaunch.total, window, cx);
+            }
+            Gated::NeedsConfirmation(confirmation) => {
+                if self.running.take().is_none() {
+                    return;
+                }
+                cx.emit(QueryTabEvent::RunningChanged);
+                cx.notify();
+                let this = cx.entity().downgrade();
+                self.ask_confirmation(confirmation, window, cx, move |token, window, cx| {
+                    let r = relaunch.clone();
+                    _ = this.update(cx, |this, cx| {
+                        if this.running.is_some() {
+                            return;
+                        }
+                        let req = RunRequest { token: Some(token), expect_epoch: r.expect_epoch, expect_txn: r.expect_txn };
+                        this.launch(r.script, r.total, r.kind, r.base, r.connection, r.row_limit, req, window, cx);
+                    });
+                });
+            }
+        }
     }
 
     fn on_stream_event(&mut self, event: StreamEvent, row_limit: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1346,9 +1398,25 @@ impl QueryTab {
                 });
             }
             StreamEvent::Done { stmt, summary } => {
-                let mut message = messages::for_summary(&summary, row_limit);
+                let mut message = match &summary.outcome {
+                    // The session may have said already what became of it.
+                    StreamOutcome::Unknown(_) => {
+                        let reconnected = self.lost_strip.as_ref().is_some_and(|s| s.reconnected());
+                        let in_flight = self.lost_in_flight.as_ref().filter(|f| session_ui::in_flight_statement(f) == summary.sql.trim());
+                        messages::for_unknown(&summary.sql, in_flight, self.lost_writes, reconnected)
+                    }
+                    _ => messages::for_summary(&summary, row_limit),
+                };
                 message.session_lost = summary.error_kind == Some(ErrorKind::SessionLost);
+                // Run again resends the whole run: only when none of it reached the server.
+                message.offers_run_again = self.run_sent == 0 && !summary.sent;
+                if summary.sent {
+                    self.run_sent += 1;
+                }
                 self.messages.push(message);
+                if let Some(note) = &summary.note {
+                    self.messages.push(messages::for_drift(note));
+                }
                 let Some(output) = self.outputs.get_mut(stmt) else { return };
                 output.elapsed = summary.elapsed;
                 match summary.outcome {
@@ -1361,7 +1429,7 @@ impl QueryTab {
                         }
                     }
                     StreamOutcome::Affected(n) => output.body = OutputBody::Affected(n),
-                    StreamOutcome::Error(_) => output.body = OutputBody::Error,
+                    StreamOutcome::Error(_) | StreamOutcome::Unknown(_) => output.body = OutputBody::Error,
                 }
             }
         }
@@ -2476,6 +2544,65 @@ impl QueryTab {
         Some(v_flex().flex_none().child(row).children(steps).into_any_element())
     }
 
+    /// Under a message: an unknown outcome's block (title, body), the
+    /// statement (with Copy statement), and the note ("Nothing in this run
+    /// was sent.").
+    fn render_message_block(&self, i: usize, m: &Message, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        if m.detail.is_none() && m.sql.is_none() && m.note.is_none() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let sql = m.sql.clone().map(|sql| {
+            div()
+                .id(("message-sql", i))
+                .font_family(theme.mono_font_family.clone())
+                .text_xs()
+                .whitespace_normal()
+                .child(SelectableText::new(("message-sql-text", i), SharedString::from(sql)))
+        });
+        let copy = m.sql.clone().filter(|_| m.copy_sql).map(|sql| {
+            Button::new(("message-copy-sql", i))
+                .outline()
+                .xsmall()
+                .icon(AppIcon::Copy)
+                .label("Copy statement")
+                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(sql.clone())))
+        });
+        let block = match &m.detail {
+            Some(detail) => v_flex()
+                .gap_1p5()
+                .mt_1()
+                .px_3()
+                .py_2p5()
+                .rounded_md()
+                .text_xs()
+                .bg(theme.title_bar)
+                .border_1()
+                .border_color(theme.border)
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(detail.title.clone())))
+                .child(div().child(SharedString::from(detail.body.clone())))
+                .children(sql)
+                .children(copy.map(|b| h_flex().child(b)))
+                .into_any_element(),
+            None => v_flex()
+                .gap_1()
+                .children(sql.map(|sql| {
+                    sql.px_2().py_1p5().rounded_md().bg(theme.title_bar).border_1().border_color(theme.border)
+                }))
+                .children(copy.map(|b| h_flex().child(b)))
+                .into_any_element(),
+        };
+        Some(
+            v_flex()
+                .gap_1()
+                .child(block)
+                .children(m.note.clone().map(|note| {
+                    div().text_xs().text_color(theme.muted_foreground).child(SharedString::from(note))
+                }))
+                .into_any_element(),
+        )
+    }
+
     fn render_messages(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         if self.messages.is_empty() {
@@ -2494,7 +2621,13 @@ impl QueryTab {
                 let (icon, color) = match m.tone {
                     Tone::Success => (AppIcon::Success, theme.success),
                     Tone::Error => (AppIcon::Error, theme.danger),
-                    Tone::Info => (AppIcon::Info, theme.muted_foreground),
+                    Tone::Info | Tone::Muted => (AppIcon::Info, theme.muted_foreground),
+                    Tone::Warning | Tone::Unknown => (AppIcon::Warning, theme.warning),
+                };
+                let title_color = match m.tone {
+                    Tone::Unknown => theme.warning,
+                    Tone::Muted => theme.muted_foreground,
+                    _ => theme.foreground,
                 };
                 h_flex()
                     .id(("message", i))
@@ -2509,6 +2642,7 @@ impl QueryTab {
                             .child(
                                 div()
                                     .font_weight(FontWeight::MEDIUM)
+                                    .text_color(title_color)
                                     .child(SelectableText::new(("message-title", i), SharedString::from(m.title.clone()))),
                             )
                             .children(m.body.as_ref().map(|body| {
@@ -2517,7 +2651,8 @@ impl QueryTab {
                                     .text_xs()
                                     .text_color(if m.tone == Tone::Error { theme.foreground } else { theme.muted_foreground })
                                     .child(SelectableText::new(("message-body", i), SharedString::from(body.clone())))
-                            })),
+                            }))
+                            .children(self.render_message_block(i, m, cx)),
                     )
                     .when(m.session_lost, |row| {
                         let busy = self.awaiting_reconnect.is_some();
@@ -2525,18 +2660,21 @@ impl QueryTab {
                             h_flex()
                                 .flex_none()
                                 .gap_2()
-                                .child(
-                                    Button::new(("reconnect-run", i))
-                                        .small()
-                                        .primary()
-                                        .label("Reconnect and run again")
-                                        .disabled(busy)
-                                        .on_click(cx.listener(|this, _, window, cx| this.reconnect(true, window, cx))),
-                                )
+                                .when(m.offers_run_again, |row| {
+                                    row.child(
+                                        Button::new(("reconnect-run", i))
+                                            .small()
+                                            .primary()
+                                            .label("Reconnect and run again")
+                                            .disabled(busy)
+                                            .on_click(cx.listener(|this, _, window, cx| this.reconnect(true, window, cx))),
+                                    )
+                                })
                                 .child(
                                     Button::new(("reconnect", i))
                                         .small()
-                                        .outline()
+                                        .when(!m.offers_run_again, |b| b.primary())
+                                        .when(m.offers_run_again, |b| b.outline())
                                         .label("Reconnect")
                                         .disabled(busy)
                                         .on_click(cx.listener(|this, _, window, cx| this.reconnect(false, window, cx))),
@@ -2774,6 +2912,7 @@ impl Render for QueryTab {
         let panel = self.panel;
         let status_row = self.render_status_row(cx);
         let commit_strip = self.render_commit_strip(cx);
+        let lost_strip = self.render_lost_strip(cx);
         let lower = v_flex()
             .size_full()
             .bg(theme.background)
@@ -2786,6 +2925,7 @@ impl Render for QueryTab {
                         .min_h_0()
                         .border_t_1()
                         .border_color(theme.border)
+                        .children(lost_strip)
                         .children(commit_strip)
                         .children(status_row)
                         .child(div().flex_1().min_h_0().child(output))
@@ -2804,7 +2944,12 @@ impl Render for QueryTab {
         // The font size is the user's preference, in points (13 by default).
         let font_size = px(AppPrefs::global(cx).prefs().editor_font_size);
         let gutter = self.render_gutter(window, cx);
-        let editor = v_flex().size_full().children(self.render_session_notice(cx)).children(self.render_file_bars(cx)).child(
+        let editor = v_flex()
+            .size_full()
+            .children(self.render_session_notice(cx))
+            .children(self.render_not_restored(cx))
+            .children(self.render_file_bars(cx))
+            .child(
             div()
                 .relative()
                 .flex_1()

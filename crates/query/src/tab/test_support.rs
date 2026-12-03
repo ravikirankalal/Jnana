@@ -13,7 +13,7 @@
 //! the Statements dialog), `Script` (⌘⇧↵) or the table query's SQL (⌘0).
 
 use gpui_kit::{Context, Window};
-use jnana_db::{Column, Engine, StreamEvent, StreamOutcome, StreamSummary};
+use jnana_db::{Column, Engine, Gated, StreamEvent, StreamOutcome, StreamSummary};
 use std::time::Duration;
 
 use super::QueryTab;
@@ -65,6 +65,22 @@ impl QueryTab {
         self.complete_run(total, window, cx);
     }
 
+    /// Plays a run of `total` statements that the session's gate stopped
+    /// before sending anything: refused (Messages says why) or waiting for
+    /// a yes (the question opens; its yes is a no-op here, with no
+    /// connection to send to).
+    pub fn replay_gate(&mut self, gated: Gated<()>, total: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin_outputs(total);
+        match gated {
+            Gated::Ran(()) => self.complete_run(total, window, cx),
+            Gated::Refused(refusal) => {
+                self.show_refusal(&refusal, cx);
+                self.complete_run(total, window, cx);
+            }
+            Gated::NeedsConfirmation(confirmation) => self.ask_confirmation(confirmation, window, cx, |_, _, _| {}),
+        }
+    }
+
     /// What each run of this tab asked for, oldest first: a table query's
     /// SQL, else the kind of run (`Statement`, `Script`). Recorded before the
     /// connection is needed, so it shows runs a test has no database for.
@@ -82,6 +98,8 @@ fn done(stmt: usize, sql: &str, outcome: StreamOutcome) -> StreamEvent {
             elapsed: Duration::from_millis(2),
             first_rows_after: None,
             error_kind: None,
+            note: None,
+            sent: true,
         },
     }
 }
@@ -112,4 +130,35 @@ pub fn affected(stmt: usize, sql: &str, n: u64) -> Vec<StreamEvent> {
 /// The events of statement `stmt` that the server rejected with `error`.
 pub fn failed(stmt: usize, sql: &str, error: &str) -> Vec<StreamEvent> {
     vec![StreamEvent::Started { stmt, sql: sql.to_string() }, done(stmt, sql, StreamOutcome::Error(error.to_string()))]
+}
+
+/// The events of statement `stmt` that was running when the connection
+/// dropped: its outcome is unknown.
+pub fn unknown(stmt: usize, sql: &str) -> Vec<StreamEvent> {
+    let mut done = done(stmt, sql, StreamOutcome::Unknown("connection reset by peer".into()));
+    if let StreamEvent::Done { summary, .. } = &mut done {
+        summary.error_kind = Some(jnana_db::ErrorKind::OutcomeUnknown);
+    }
+    vec![StreamEvent::Started { stmt, sql: sql.to_string() }, done]
+}
+
+/// The events of statement `stmt` that ran, after which the session turned
+/// a safety setting back on: `note` says so.
+pub fn with_drift(stmt: usize, sql: &str, note: &str) -> Vec<StreamEvent> {
+    let mut done = done(stmt, sql, StreamOutcome::Affected(0));
+    if let StreamEvent::Done { summary, .. } = &mut done {
+        summary.note = Some(note.to_string());
+    }
+    vec![StreamEvent::Started { stmt, sql: sql.to_string() }, done]
+}
+
+/// The events of statement `stmt` that was not sent: the session was found
+/// lost and reconnected first ("did not run").
+pub fn not_sent(stmt: usize, sql: &str) -> Vec<StreamEvent> {
+    let mut done = done(stmt, sql, StreamOutcome::Error("Reconnected to shop (test). Your last statement did not run; run it again.".into()));
+    if let StreamEvent::Done { summary, .. } = &mut done {
+        summary.error_kind = Some(jnana_db::ErrorKind::SessionLost);
+        summary.sent = false;
+    }
+    vec![StreamEvent::Started { stmt, sql: sql.to_string() }, done]
 }

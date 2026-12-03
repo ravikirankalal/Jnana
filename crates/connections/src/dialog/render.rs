@@ -938,6 +938,72 @@ impl ConnectionDialog {
                         |this, on| this.profile.read_only = on,
                         cx,
                     ))
+                    .children(logic::read_only_enforced_note(&self.profile).map(|note| {
+                        h_flex()
+                            .id("read-only-enforced")
+                            .items_start()
+                            .gap_2()
+                            .text_xs()
+                            .child(div().mt(cv(2.)).child(Icon::new(IconName::Check).xsmall().text_color(theme.success)))
+                            .child(div().flex_1().child(note))
+                    }))
+                    .children(logic::oracle_read_only_advice(&self.profile).map(|advice| {
+                        let grant = advice.grant.join("\n");
+                        v_flex()
+                            .id("oracle-read-only-advice")
+                            .test_support()
+                            .gap_2()
+                            .px_3()
+                            .py_2p5()
+                            .rounded_lg()
+                            .text_xs()
+                            .bg(theme.background)
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(Icon::new(IconName::Info).small().text_color(theme.primary))
+                                    .child(advice.title),
+                            )
+                            .child(advice.why)
+                            .child(
+                                div()
+                                    .child(advice.guard)
+                                    .child(div().font_family(mono.clone()).child(format!("{}.", advice.user))),
+                            )
+                            .child(
+                                h_flex()
+                                    .items_start()
+                                    .gap(cv(6.))
+                                    .py(cv(6.))
+                                    .pr_1()
+                                    .pl(cv(10.))
+                                    .rounded_md()
+                                    .bg(theme.title_bar)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .font_family(mono.clone())
+                                            .children(advice.grant.iter().map(|l| div().truncate().child(l.clone()))),
+                                    )
+                                    .child(
+                                        Button::new("oracle-advice-copy")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Copy)
+                                            .accessibility_label("Copy")
+                                            .on_click(move |_, _, cx| {
+                                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(grant.clone()))
+                                            }),
+                                    ),
+                            )
+                            .child(div().text_color(theme.muted_foreground).child(advice.foot))
+                    }))
                     .child(toggle(
                         "confirm-commits",
                         "Confirm commits",
@@ -946,6 +1012,39 @@ impl ConnectionDialog {
                         |this, on| this.profile.confirm_commits = on,
                         cx,
                     ))
+                    .child(
+                        field(
+                            h_flex()
+                                .gap_2()
+                                .child(label("Reconnect after a lost session"))
+                                .when(self.profile.environment == Some(Environment::Production), |row| {
+                                    row.child(
+                                        div()
+                                            .id("reconnect-production-default")
+                                            .px(cv(6.))
+                                            .rounded(cv(4.))
+                                            .text_xs()
+                                            .text_color(theme.danger)
+                                            .bg(theme.danger.opacity(if theme.is_dark() { 0.16 } else { 0.10 }))
+                                            .child("Production default"),
+                                    )
+                                }),
+                            segmented(
+                                "reconnect-mode",
+                                &["Automatic", "Manual"],
+                                usize::from(self.profile.reconnect == jnana_db::ReconnectMode::Manual),
+                                cx.listener(|this, ix: &usize, _, cx| {
+                                    this.set_reconnect(if *ix == 1 {
+                                        jnana_db::ReconnectMode::Manual
+                                    } else {
+                                        jnana_db::ReconnectMode::Automatic
+                                    });
+                                    this.on_field_changed(cx);
+                                }),
+                            ),
+                        )
+                        .child(hint(logic::RECONNECT_HINT, &theme)),
+                    )
                     .child(
                         h_flex()
                             .gap_3()

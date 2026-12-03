@@ -2115,6 +2115,14 @@ impl Workspace {
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        // Reconnect beside a lost session's state, whichever branch shows it.
+        let status_reconnect = |id: Uuid| {
+            Button::new("status-reconnect")
+                .ghost()
+                .xsmall()
+                .label("Reconnect")
+                .on_click(move |_, _, cx| Connections::global(cx).update(cx, |c, cx| c.reconnect(id, cx)))
+        };
         let foreground = cx.theme().foreground;
         let connections = Connections::global(cx).read(cx);
         let muted = cx.theme().muted_foreground;
@@ -2168,7 +2176,9 @@ impl Workspace {
                     .left(segment(info.current_user.clone().into()).text_color(muted))
                     .left(segment(session_label(conn.engine(), &info.session_id)).text_color(muted));
                 bar = if lost {
-                    bar
+                    // A lost session (Manual profiles wait here): Reconnect
+                    // right beside its state (approved mockup 3.0d).
+                    bar.left(status_reconnect(id))
                 } else if connections.txn(id).is_some() {
                     bar.left(
                         h_flex()
@@ -2187,7 +2197,8 @@ impl Workspace {
                 let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
                 let state = crate::session::state_of(connections, id);
                 let text = state.status_text(&name, self.sessions.since(id, now));
-                bar = bar.left(state_segment(id, state, Some(text), cx));
+                let lost = state == ConnState::Lost;
+                bar = bar.left(state_segment(id, state, Some(text), cx)).when(lost, |bar| bar.left(status_reconnect(id)));
             }
             None => bar = bar.left(segment("No connection".into()).text_color(muted)),
         }

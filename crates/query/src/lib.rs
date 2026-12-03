@@ -24,7 +24,8 @@ pub use plan::{PlanGrid, PlanNode};
 pub use file::SaveOutcome;
 pub use jnana_scripts::SaveState;
 pub use statements::{StatementKind, classify as classify_statement};
-pub use tab::{GutterBadge, OutputKind, QueryTab, QueryTabEvent, TableTarget};
+pub use messages::{Detail, Message, Tone};
+pub use tab::{GutterBadge, LostStrip, NotRestored, OutputKind, QueryTab, QueryTabEvent, Replay, TableTarget};
 /// Fixtures for headless UI tests: a run without a database. See
 /// [`QueryTab::replay_run`].
 #[cfg(any(test, feature = "test-support"))]

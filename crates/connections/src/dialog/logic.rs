@@ -2,7 +2,9 @@
 //! environment guess, Advanced summaries, error copy, the Changes list.
 //! Copy follows the approved canvas "Jnana v2 phase 3: connections".
 
-use jnana_db::{ConnectionProfile, Engine, Environment, OracleConnectBy, PasswordSource, SshAuth, TabColor, TlsMode};
+use jnana_db::{
+    ConnectionProfile, Engine, Environment, OracleConnectBy, PasswordSource, ReconnectMode, SshAuth, TabColor, TlsMode,
+};
 
 use crate::core_api::{ConnectError, ConnectErrorKind, Fix, Stage};
 
@@ -132,11 +134,75 @@ pub fn advanced_summary(p: &ConnectionProfile) -> String {
     if p.confirm_commits {
         parts.push("Confirm commits".into());
     }
+    if p.reconnect == ReconnectMode::Manual {
+        parts.push("Manual reconnect".into());
+    }
     if parts.is_empty() {
         return if p.engine == Engine::Oracle { "Session defaults".into() } else { "None".into() };
     }
     parts.join(" · ")
 }
+
+/// "Read-only" in the Safety summary: who enforces it (approved mockup 2.3).
+pub fn read_only_summary(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Postgres | Engine::MySql => "Read-only, enforced by the server",
+        Engine::Oracle => "Read-only, checked by Jnana",
+    }
+}
+
+/// Under the Read-only switch, when the server enforces it (PostgreSQL,
+/// MySQL); `None` otherwise.
+pub fn read_only_enforced_note(p: &ConnectionProfile) -> Option<String> {
+    let engine = match p.engine {
+        Engine::Postgres => "PostgreSQL",
+        Engine::MySql => "MySQL",
+        Engine::Oracle => return None,
+    };
+    p.read_only
+        .then(|| format!("{engine} enforces this: the session is read-only on the server, checked after every connect."))
+}
+
+/// The Oracle read-only advice: use a database user with only SELECT
+/// privileges (decisions D5, D6: static, always shown on Oracle read-only).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Advice {
+    pub title: &'static str,
+    pub why: &'static str,
+    /// "A user with only SELECT privileges is the reliable guard. This
+    /// connection signs in as " + `user` + "."
+    pub guard: &'static str,
+    /// The signed-in user (`profile.user`).
+    pub user: String,
+    /// A copyable example for a DBA.
+    pub grant: Vec<String>,
+    pub foot: String,
+}
+
+/// The advice for `p`: `None` unless it is an Oracle profile with Read-only on.
+pub fn oracle_read_only_advice(p: &ConnectionProfile) -> Option<Advice> {
+    if p.engine != Engine::Oracle || !p.read_only {
+        return None;
+    }
+    let user = if p.user.trim().is_empty() { "this user".to_string() } else { p.user.trim().to_string() };
+    let owner = if p.user.trim().is_empty() { "owner".to_string() } else { p.user.trim().to_ascii_lowercase() };
+    let ro = format!("{owner}_ro");
+    Some(Advice {
+        title: "Use a read-only database user",
+        why: "Oracle has no read-only mode for a whole session. Jnana reads each statement and blocks writes, but it can’t see inside procedures and functions, so a statement that calls one can still change data.",
+        guard: "A user with only SELECT privileges is the reliable guard. This connection signs in as ",
+        user,
+        grant: vec![
+            format!("CREATE USER {ro} IDENTIFIED BY \"choose-a-password\";"),
+            format!("GRANT CREATE SESSION TO {ro};"),
+            format!("GRANT SELECT ON {owner}.table_name TO {ro};"),
+        ],
+        foot: format!("A DBA can create one like this. Grant SELECT on each table you need, then sign in here as {ro}."),
+    })
+}
+
+/// The hint under "Reconnect after a lost session" (approved mockup 3.0d).
+pub const RECONNECT_HINT: &str = "Manual: after a lost session nothing runs until you choose Reconnect, and you see what was lost first. Automatic: the next statement reconnects. Production connections start on Manual.";
 
 /// The Advanced sections of an engine, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -269,10 +335,13 @@ pub fn section_summary(key: SectionKey, p: &ConnectionProfile, tns_count: usize)
         Safety => {
             let mut parts: Vec<String> = Vec::new();
             if p.read_only {
-                parts.push("Read-only".into());
+                parts.push(read_only_summary(p.engine).into());
             }
             if p.confirm_commits {
                 parts.push("Confirm commits".into());
+            }
+            if p.reconnect == ReconnectMode::Manual {
+                parts.push("Manual reconnect".into());
             }
             if let Some(n) = p.row_limit {
                 parts.push(format!("{} rows", thousands(n)));
@@ -460,6 +529,7 @@ pub fn changes(old: &ConnectionProfile, new: &ConnectionProfile) -> Vec<Change> 
     let on = |b: bool| if b { "On".to_string() } else { "Off".to_string() };
     push("Read-only", on(old.read_only), on(new.read_only));
     push("Confirm commits", on(old.confirm_commits), on(new.confirm_commits));
+    push("Reconnect", old.reconnect.label().into(), new.reconnect.label().into());
     let rows = |n: Option<usize>| n.map(thousands).unwrap_or_else(|| "Default".into());
     push("Row limit", rows(old.row_limit), rows(new.row_limit));
     let t = |d: Option<std::time::Duration>| d.map(timeout_label).unwrap_or_else(|| "None".into());
@@ -571,7 +641,7 @@ mod tests {
         assert_eq!(advanced_summary(&ConnectionProfile::new(Engine::MySql)), "TLS preferred · utf8mb4");
         assert_eq!(advanced_summary(&ConnectionProfile::new(Engine::Oracle)), "Session defaults");
         p.row_limit = Some(10_000);
-        assert_eq!(section_summary(SectionKey::Safety, &p, 0), "Read-only · 10,000 rows");
+        assert_eq!(section_summary(SectionKey::Safety, &p, 0), "Read-only, enforced by the server · 10,000 rows");
         assert_eq!(section_summary(SectionKey::Tls, &p, 0), "Required · verify full");
         assert_eq!(section_summary(SectionKey::Ssh, &p, 0), "Via bastion.nfs.internal");
     }
@@ -634,5 +704,44 @@ mod tests {
         assert_eq!(parse_timeout("2 min").unwrap(), Some(std::time::Duration::from_secs(120)));
         assert_eq!(timeout_label(std::time::Duration::from_secs(30)), "30 s");
         assert!(parse_timeout("soon").is_err());
+    }
+
+    #[test]
+    fn oracle_read_only_advice_only_for_oracle_read_only() {
+        let mut o = ConnectionProfile::new(Engine::Oracle);
+        o.user = "NFS_OPS".into();
+        assert_eq!(oracle_read_only_advice(&o), None, "read-only off");
+        o.read_only = true;
+        let a = oracle_read_only_advice(&o).expect("advice");
+        assert_eq!(a.title, "Use a read-only database user");
+        assert_eq!(a.user, "NFS_OPS");
+        assert_eq!(a.grant[0], "CREATE USER nfs_ops_ro IDENTIFIED BY \"choose-a-password\";");
+        assert_eq!(a.grant[2], "GRANT SELECT ON nfs_ops.table_name TO nfs_ops_ro;");
+        assert!(a.foot.ends_with("sign in here as nfs_ops_ro."));
+        // TNS and EZConnect profiles alike.
+        o.engine_settings.oracle.connect_by = OracleConnectBy::Tns("NFSPROD".into());
+        assert!(oracle_read_only_advice(&o).is_some());
+        let mut p = pg();
+        p.read_only = true;
+        assert_eq!(oracle_read_only_advice(&p), None, "PostgreSQL enforces it");
+        assert_eq!(
+            read_only_enforced_note(&p).as_deref(),
+            Some("PostgreSQL enforces this: the session is read-only on the server, checked after every connect.")
+        );
+        assert_eq!(read_only_enforced_note(&o), None);
+        assert_eq!(section_summary(SectionKey::Safety, &o, 0), "Read-only, checked by Jnana");
+    }
+
+    #[test]
+    fn reconnect_mode_in_summaries_and_changes() {
+        let mut p = pg();
+        p.confirm_commits = true;
+        let old = p.clone();
+        p.reconnect = ReconnectMode::Manual;
+        assert_eq!(section_summary(SectionKey::Safety, &p, 0), "Confirm commits · Manual reconnect");
+        assert_eq!(advanced_summary(&p), "Confirm commits · Manual reconnect");
+        let c = changes(&old, &p);
+        assert!(c.iter().any(|c| c.label == "Reconnect" && c.old == "Automatic" && c.new == "Manual"), "{c:?}");
+        assert_eq!(section_summary(SectionKey::Safety, &old, 0), "Confirm commits");
     }
 }
