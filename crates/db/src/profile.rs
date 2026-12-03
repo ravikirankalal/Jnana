@@ -74,6 +74,37 @@ pub struct ConnectionProfile {
     pub session_sql: String,
     /// Tab colour.
     pub color: Option<TabColor>,
+    /// Whether a lost session reconnects by itself on its next use, or
+    /// waits for Reconnect. Manual by default for Production (decision D9).
+    pub reconnect: ReconnectMode,
+}
+
+/// What happens after the session of a connection is lost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReconnectMode {
+    /// Jnana opens a fresh session on the next use (the statement that
+    /// found the loss is never re-run).
+    #[default]
+    Automatic,
+    /// The connection stays lost until the user reconnects.
+    Manual,
+}
+
+impl ReconnectMode {
+    pub const ALL: [ReconnectMode; 2] = [ReconnectMode::Automatic, ReconnectMode::Manual];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ReconnectMode::Automatic => "Automatic",
+            ReconnectMode::Manual => "Manual",
+        }
+    }
+
+    /// The default for a profile in `environment` (decision D9).
+    pub fn default_for(environment: Option<Environment>) -> Self {
+        if environment == Some(Environment::Production) { ReconnectMode::Manual } else { ReconnectMode::Automatic }
+    }
 }
 
 /// The role of a database, chosen by the user per connection.
@@ -272,6 +303,7 @@ impl std::fmt::Debug for ConnectionProfile {
             .field("engine_settings", &self.engine_settings)
             .field("session_sql", &self.session_sql)
             .field("color", &self.color)
+            .field("reconnect", &self.reconnect)
             .finish()
     }
 }
@@ -460,6 +492,7 @@ impl ConnectionProfile {
             engine_settings: EngineSettings::default(),
             session_sql: String::new(),
             color: None,
+            reconnect: ReconnectMode::Automatic,
         }
     }
 
@@ -583,6 +616,9 @@ struct ProfileFile {
     session_sql: String,
     #[serde(default)]
     color: Option<TabColor>,
+    /// Before phase 4: none; derived from the environment (D9).
+    #[serde(default)]
+    reconnect: Option<ReconnectMode>,
 }
 
 fn default_auto_rollback() -> Option<Duration> {
@@ -625,6 +661,7 @@ impl From<ProfileFile> for ConnectionProfile {
             engine_settings: f.engine_settings,
             session_sql: f.session_sql,
             color: f.color,
+            reconnect: f.reconnect.unwrap_or(ReconnectMode::default_for(f.environment)),
         }
     }
 }
@@ -691,6 +728,23 @@ mod tests {
         // A new field wins over the legacy one.
         let both = OLD.replace("\"tls\":true", "\"tls\":true,\"tls_mode\":\"verify_full\"");
         assert_eq!(serde_json::from_str::<ConnectionProfile>(&both).unwrap().tls_mode, TlsMode::VerifyFull);
+    }
+
+    #[test]
+    fn reconnect_mode_defaults_from_the_environment() {
+        // Saved before phase 4: Production waits for Reconnect (D9).
+        let p: ConnectionProfile = serde_json::from_str(OLD).unwrap();
+        assert_eq!(p.reconnect, ReconnectMode::Manual);
+        let dev = OLD.replace("production", "development");
+        assert_eq!(serde_json::from_str::<ConnectionProfile>(&dev).unwrap().reconnect, ReconnectMode::Automatic);
+        // A saved choice wins.
+        let mut p = p;
+        p.reconnect = ReconnectMode::Automatic;
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(json.contains("\"reconnect\":\"automatic\""), "{json}");
+        assert_eq!(serde_json::from_str::<ConnectionProfile>(&json).unwrap().reconnect, ReconnectMode::Automatic);
+        assert_eq!(ConnectionProfile::new(Engine::Postgres).reconnect, ReconnectMode::Automatic);
+        assert_eq!(ReconnectMode::default_for(Some(Environment::Production)), ReconnectMode::Manual);
     }
 
     #[test]

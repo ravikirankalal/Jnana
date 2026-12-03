@@ -1,0 +1,908 @@
+//! The policy gate: every statement whose text comes from the user passes
+//! here before anything is sent.
+//!
+//! - [`evaluate`] is pure. It reads the profile's [`Mode`], the app's
+//!   [`GatePrefs`], the session's [`GateState`] and where the text came from
+//!   ([`Source`]), and answers for the whole run: [`Verdict::Allow`],
+//!   [`Verdict::Confirm`] with the reasons to ask about, or
+//!   [`Verdict::Refuse`].
+//! - [`guard`] is pure too: how `exec` wraps one statement on a
+//!   confirm-commits connection ([`Guard`]).
+//! - The UI never decides; it shows the reasons and resubmits with the
+//!   [`ConfirmToken`] it was given ([`crate::Connection::run_streaming`]).
+
+use std::fmt;
+
+use parking_lot::Mutex;
+
+use crate::session::{Epoch, TxnId};
+use crate::sql::{self, TokenKind};
+use crate::{ConnectionProfile, Engine, Environment, StatementClass, plan, safety};
+
+// ---------------------------------------------------------------------------
+// Inputs
+// ---------------------------------------------------------------------------
+
+/// What the profile asks for (pure data from [`ConnectionProfile`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mode {
+    pub read_only: bool,
+    /// [`ConnectionProfile::confirms_commits`]: the flag, or Production.
+    pub confirm_commits: bool,
+    pub production: bool,
+}
+
+impl Mode {
+    pub fn of(p: &ConnectionProfile) -> Self {
+        Self {
+            read_only: p.read_only,
+            confirm_commits: p.confirms_commits(),
+            production: p.environment == Some(Environment::Production),
+        }
+    }
+}
+
+/// App-level preferences the gate applies (process-wide, set by the shell).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GatePrefs {
+    /// Ask before an UPDATE or DELETE without a WHERE clause.
+    pub confirm_unbounded_writes: bool,
+}
+
+impl Default for GatePrefs {
+    fn default() -> Self {
+        Self { confirm_unbounded_writes: crate::Preferences::default().confirm_unbounded_writes }
+    }
+}
+
+static PREFS: Mutex<Option<GatePrefs>> = Mutex::new(None);
+
+/// Sets the preferences the gate applies from now on (at startup and on
+/// every change of the app's preferences).
+pub fn set_prefs(p: GatePrefs) {
+    *PREFS.lock() = Some(p);
+}
+
+/// The preferences the gate applies; the defaults until [`set_prefs`].
+pub fn prefs() -> GatePrefs {
+    PREFS.lock().unwrap_or_default()
+}
+
+/// Where the text came from. Logging keeps using [`crate::Origin`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Source {
+    /// The editor: run, run statement, run script, Run again.
+    Typed,
+    /// Jnana SQL built from user input: table query, paging, the COUNT(*)
+    /// wrap, grid edits, schema switch, replay of user settings.
+    Generated,
+    Explain { analyze: bool },
+    /// The profile's session SQL at connect and reconnect.
+    Setup,
+    /// Fixed Jnana SQL only (guards, schema reads, ping): never gated.
+    Internal,
+}
+
+/// The session as the gate sees it (pure data from the session core).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GateState {
+    pub epoch: Epoch,
+    pub txn: Option<TxnId>,
+}
+
+// ---------------------------------------------------------------------------
+// Verdicts
+// ---------------------------------------------------------------------------
+
+/// Something to confirm before the run, in this order.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Reason {
+    /// UPDATE / DELETE without a top-level WHERE; only when the preference
+    /// asks for it, and only for typed SQL.
+    UnboundedWrite { verb: String, table: Option<String> },
+    /// DDL or LOCK TABLES that commits at once (MySQL, Oracle) on a
+    /// confirm-commits connection.
+    ImplicitCommit { verb: String, engine: Engine },
+    /// EXPLAIN ANALYZE of a statement that is not a plain read: it runs it.
+    AnalyzeRuns { verb: String },
+}
+
+impl Reason {
+    /// The kind, for de-duplication, ordering and the audit line.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Reason::UnboundedWrite { .. } => "unbounded write",
+            Reason::ImplicitCommit { .. } => "implicit commit",
+            Reason::AnalyzeRuns { .. } => "analyze runs",
+        }
+    }
+
+    fn rank(&self) -> u8 {
+        match self {
+            Reason::UnboundedWrite { .. } => 0,
+            Reason::ImplicitCommit { .. } => 1,
+            Reason::AnalyzeRuns { .. } => 2,
+        }
+    }
+}
+
+/// Why a run is refused (nothing of it is sent).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefuseReason {
+    /// A write or DDL on a read-only connection.
+    ReadOnly,
+    /// It would turn the server's read-only mode off (read-only connection).
+    ReadOnlySwitch,
+    /// It would turn autocommit on (MySQL confirm-commits connection).
+    AutocommitSwitch,
+    /// EXPLAIN ANALYZE of a write outside a transaction, without confirm-commits.
+    AnalyzeNeedsTxn,
+    /// EXPLAIN ANALYZE on Oracle.
+    AnalyzeUnavailable,
+    /// A PostgreSQL statement that cannot run in a transaction block, on a
+    /// confirm-commits connection (decision D3).
+    OutsideTransaction { verb: String },
+    /// The run continues a session that a reconnect has since replaced.
+    SessionReplaced { expected: Epoch, current: Epoch },
+    /// The session is lost and the profile reconnects only when asked.
+    SessionLost,
+}
+
+/// A refused run: the statement that was refused and the message to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub reason: RefuseReason,
+    pub statement: String,
+    pub message: String,
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// How `exec` wraps one statement (pure; recomputed per statement at exec time).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Guard {
+    /// Run as is: already in a transaction, a session or transaction
+    /// statement, or not a confirm-commits connection.
+    None,
+    /// PostgreSQL `BEGIN READ ONLY` / MySQL `START TRANSACTION READ ONLY`,
+    /// the statement, then `ROLLBACK` (decision D1).
+    ReadTxn,
+    /// PostgreSQL `BEGIN` / MySQL `START TRANSACTION`: the transaction
+    /// waits for Commit (`TxnOrigin::Confirming`).
+    Begin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    Allow,
+    /// The pure form; the connection turns it into a [`Confirmation`].
+    Confirm(Vec<Reason>),
+    Refuse(Refusal),
+}
+
+/// Proof that the user answered the gate's questions for one run. Not
+/// `Clone` or `Copy`: it is consumed when presented, valid or not.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ConfirmToken(pub(crate) u64);
+
+/// What the UI asks about, and the token to resubmit with once every reason
+/// is answered.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Confirmation {
+    pub reasons: Vec<Reason>,
+    pub token: ConfirmToken,
+}
+
+/// The outcome of a gated run.
+#[derive(Debug)]
+pub enum Gated<T> {
+    Ran(T),
+    NeedsConfirmation(Confirmation),
+    Refused(Refusal),
+}
+
+impl<T> Gated<T> {
+    /// The result, when it ran.
+    pub fn ran(self) -> Option<T> {
+        match self {
+            Gated::Ran(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Gated<U> {
+        match self {
+            Gated::Ran(t) => Gated::Ran(f(t)),
+            Gated::NeedsConfirmation(c) => Gated::NeedsConfirmation(c),
+            Gated::Refused(r) => Gated::Refused(r),
+        }
+    }
+}
+
+/// What a caller passes with a gated run.
+#[derive(Debug, Default)]
+pub struct RunRequest {
+    /// The token of an answered [`Confirmation`] for this exact run.
+    pub token: Option<ConfirmToken>,
+    /// The session the caller saw (when it continues a transaction it saw
+    /// open): a run on a newer session is refused with
+    /// [`RefuseReason::SessionReplaced`].
+    pub expect_epoch: Option<Epoch>,
+    /// The transaction the caller saw open with `expect_epoch`, named in
+    /// the refusal.
+    pub expect_txn: Option<TxnId>,
+}
+
+impl RunRequest {
+    pub fn with_token(token: Option<ConfirmToken>) -> Self {
+        Self { token, expect_epoch: None, expect_txn: None }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Copy
+// ---------------------------------------------------------------------------
+
+/// "{name} is read-only. This statement would turn read-only mode off, so it was not run." (D7)
+pub fn read_only_switch_message(name: &str) -> String {
+    format!("{name} is read-only. This statement would turn read-only mode off, so it was not run.")
+}
+
+/// "{name} confirms commits. This statement would turn autocommit on, so it was not run." (D7)
+pub fn autocommit_switch_message(name: &str) -> String {
+    format!("{name} confirms commits. This statement would turn autocommit on, so it was not run.")
+}
+
+/// Decision D3's refusal.
+pub fn outside_transaction_message(name: &str, verb: &str) -> String {
+    format!("{name} confirms commits, and {verb} can’t run inside a transaction. Run it on a connection without Confirm commits.")
+}
+
+/// EXPLAIN ANALYZE of a write outside a transaction (today's copy).
+pub const ANALYZE_NEEDS_TXN: &str = "EXPLAIN ANALYZE runs the statement, and this one may change data. Run BEGIN first \
+     (and ROLLBACK afterwards) to analyze it inside a transaction.";
+
+/// EXPLAIN ANALYZE on Oracle (today's copy).
+pub const ANALYZE_UNAVAILABLE: &str = "EXPLAIN ANALYZE is not available for Oracle: measured plans need \
+     V$SQL_PLAN_STATISTICS_ALL access. The estimated plan works without it.";
+
+/// A run that continued a transaction of a session since lost or replaced
+/// (approved copy, mockup "Refusals"). Without the transaction's number:
+/// the run was asked for on the old session.
+pub fn session_replaced_message(name: &str, txn: Option<TxnId>) -> String {
+    match txn {
+        Some(t) => format!("Not run. Transaction {t} ended when {name} lost its session, and this statement belonged to it."),
+        None => format!("Not run. {name} lost its session since this run was asked for."),
+    }
+}
+
+/// A run on a lost session of a manual-reconnect profile (approved, mockup 3.0d).
+pub fn session_lost_message(name: &str) -> String {
+    format!("{name} lost its session. Reconnect to continue.")
+}
+
+fn refusal(reason: RefuseReason, statement: &str, name: &str) -> Refusal {
+    let message = match &reason {
+        RefuseReason::ReadOnly => safety::read_only_message(name),
+        RefuseReason::ReadOnlySwitch => read_only_switch_message(name),
+        RefuseReason::AutocommitSwitch => autocommit_switch_message(name),
+        RefuseReason::AnalyzeNeedsTxn => ANALYZE_NEEDS_TXN.to_string(),
+        RefuseReason::AnalyzeUnavailable => ANALYZE_UNAVAILABLE.to_string(),
+        RefuseReason::OutsideTransaction { verb } => outside_transaction_message(name, verb),
+        RefuseReason::SessionReplaced { .. } => session_replaced_message(name, None),
+        RefuseReason::SessionLost => session_lost_message(name),
+    };
+    Refusal { reason, statement: statement.to_string(), message }
+}
+
+/// A refusal of `statement` for `reason`, with its copy (for the session
+/// checks the connection makes before the gate: epoch, manual reconnect).
+pub fn refuse(reason: RefuseReason, statement: &str, name: &str) -> Refusal {
+    refusal(reason, statement, name)
+}
+
+// ---------------------------------------------------------------------------
+// The gate
+// ---------------------------------------------------------------------------
+
+/// The pure gate: the whole run, before anything is sent. Folds the
+/// transaction state through the statements, so `BEGIN; ALTER …` on MySQL is
+/// seen as it will run.
+///
+/// 1. Refusals over the whole script: the first one wins, and nothing runs.
+/// 2. Then every reason over the whole script, one per kind, in the order
+///    of [`Reason`].
+pub fn evaluate(
+    mode: Mode,
+    engine: Engine,
+    prefs: GatePrefs,
+    state: GateState,
+    source: Source,
+    statements: &[String],
+    connection_name: &str,
+) -> Verdict {
+    if source == Source::Internal {
+        return Verdict::Allow;
+    }
+    let mut in_txn = state.txn.is_some();
+    for stmt in statements {
+        if let Some(r) = refusal_for(mode, engine, source, in_txn, stmt, connection_name) {
+            return Verdict::Refuse(r);
+        }
+        in_txn = fold(in_txn, stmt, engine);
+    }
+    let mut reasons: Vec<Reason> = Vec::new();
+    let mut add = |r: Reason| {
+        if !reasons.iter().any(|x| x.kind() == r.kind()) {
+            reasons.push(r);
+        }
+    };
+    for stmt in statements {
+        if source == Source::Typed
+            && prefs.confirm_unbounded_writes
+            && let Some((verb, table)) = unbounded_write(stmt)
+        {
+            add(Reason::UnboundedWrite { verb, table });
+        }
+        if mode.confirm_commits
+            && matches!(source, Source::Typed | Source::Generated)
+            && safety::implicit_commit(stmt, engine)
+        {
+            add(Reason::ImplicitCommit { verb: implicit_commit_verb(stmt), engine });
+        }
+        if source == (Source::Explain { analyze: true }) && !plan::is_read_only(stmt, engine) {
+            add(Reason::AnalyzeRuns { verb: verb_of(stmt) });
+        }
+    }
+    reasons.sort_by_key(Reason::rank);
+    if reasons.is_empty() { Verdict::Allow } else { Verdict::Confirm(reasons) }
+}
+
+/// The refusal for one statement now, if any (also re-checked by `exec`
+/// right before the statement is sent, as defence in depth).
+pub fn refusal_for(
+    mode: Mode,
+    engine: Engine,
+    source: Source,
+    in_txn: bool,
+    stmt: &str,
+    connection_name: &str,
+) -> Option<Refusal> {
+    if source == Source::Internal {
+        return None;
+    }
+    let refuse = |reason| Some(refusal(reason, stmt, connection_name));
+    let class = safety::classify(stmt, engine);
+    if mode.read_only {
+        let writes = match source {
+            Source::Typed | Source::Generated | Source::Explain { analyze: true } => class.writes(),
+            // The EXPLAIN of a write only plans it; analyze is above.
+            Source::Explain { analyze: false } | Source::Setup | Source::Internal => false,
+        };
+        // A write that turns read-only off (`DISCARD ALL`) is a switch first.
+        if switches_read_only_off(stmt, engine) {
+            return refuse(RefuseReason::ReadOnlySwitch);
+        }
+        if writes {
+            return refuse(RefuseReason::ReadOnly);
+        }
+    }
+    if mode.confirm_commits && engine == Engine::MySql && switches_autocommit_on(stmt, engine) {
+        return refuse(RefuseReason::AutocommitSwitch);
+    }
+    if let Source::Explain { analyze: true } = source {
+        if engine == Engine::Oracle {
+            return refuse(RefuseReason::AnalyzeUnavailable);
+        }
+        if !plan::is_read_only(stmt, engine) && !in_txn && !mode.confirm_commits {
+            return refuse(RefuseReason::AnalyzeNeedsTxn);
+        }
+    }
+    if mode.confirm_commits
+        && matches!(source, Source::Typed | Source::Generated)
+        && let Some(verb) = safety::outside_transaction_verb(stmt, engine)
+    {
+        return refuse(RefuseReason::OutsideTransaction { verb });
+    }
+    None
+}
+
+/// Whether a transaction is open after `stmt` ran, from before.
+fn fold(in_txn: bool, stmt: &str, engine: Engine) -> bool {
+    use crate::session::TxnStep;
+    match TxnStep::of(stmt, engine) {
+        TxnStep::Opens | TxnStep::CommitsAndOpens | TxnStep::RollsBackAndOpens => true,
+        TxnStep::Commits | TxnStep::RollsBack => false,
+        TxnStep::None => in_txn,
+    }
+}
+
+/// The wrap for one statement now (pure; decisions D1 and D2).
+///
+/// Only confirm-commits PostgreSQL and MySQL connections are wrapped
+/// (Oracle never autocommits), and only outside a transaction: reads run in
+/// a server read-only transaction, writes and PostgreSQL DDL open one that
+/// waits for Commit. Session and transaction statements run as they are (a
+/// PostgreSQL `SET` would be undone by the guard's ROLLBACK). A read-only
+/// connection has the server's read-only mode and needs no wrap.
+pub fn guard(mode: Mode, engine: Engine, class: StatementClass, in_txn: bool) -> Guard {
+    if !mode.confirm_commits || mode.read_only || engine == Engine::Oracle || in_txn {
+        return Guard::None;
+    }
+    match class {
+        StatementClass::Read => Guard::ReadTxn,
+        StatementClass::Write => Guard::Begin,
+        // MySQL DDL commits at once: a BEGIN before it would only open and
+        // commit an empty transaction.
+        StatementClass::Ddl if engine == Engine::Postgres => Guard::Begin,
+        StatementClass::Ddl | StatementClass::Transaction | StatementClass::Session => Guard::None,
+    }
+}
+
+/// The statements `exec` sends around a statement for `guard`: before and
+/// after (all fixed text, logged as Internal).
+pub(crate) fn guard_statements(guard: Guard, engine: Engine) -> (Option<&'static str>, Option<&'static str>) {
+    match (guard, engine) {
+        (Guard::None, _) | (_, Engine::Oracle) => (None, None),
+        (Guard::ReadTxn, Engine::Postgres) => (Some("BEGIN READ ONLY"), Some("ROLLBACK")),
+        (Guard::ReadTxn, Engine::MySql) => (Some("START TRANSACTION READ ONLY"), Some("ROLLBACK")),
+        (Guard::Begin, Engine::Postgres) => (Some("BEGIN"), None),
+        (Guard::Begin, Engine::MySql) => (Some("START TRANSACTION"), None),
+    }
+}
+
+/// Whether a generated wrap of `stmt` (the COUNT(*) of a result, paging)
+/// can be offered: it only reads.
+pub fn is_plain_read(stmt: &str, engine: Engine) -> bool {
+    plan::is_read_only(stmt, engine)
+}
+
+// ---------------------------------------------------------------------------
+// Lexical checks
+// ---------------------------------------------------------------------------
+
+/// The words of `stmt` for the switch checks: upper-cased, strings unquoted,
+/// without `@`-prefixes, dots and the `SESSION` / `LOCAL` scope words, so
+/// `SET @@session.transaction_read_only = 0` reads `SET
+/// TRANSACTION_READ_ONLY = 0`.
+fn switch_words(stmt: &str, engine: Engine) -> Vec<String> {
+    safety::lexemes(stmt, engine)
+        .into_iter()
+        .filter(|l| !(l.text.starts_with('@') || l.text == "." || l.text == "SESSION" || l.text == "LOCAL"))
+        .map(|l| if l.kind == TokenKind::QuotedIdent { l.text.trim_matches(['"', '`']).to_string() } else { l.text })
+        .collect()
+}
+
+/// Whether `stmt` sets one of `names` to one of `values` (`SET x = v`, `SET
+/// x TO v`, also in a list of assignments).
+fn assigns(w: &[String], names: &[&str], values: &[&str]) -> bool {
+    w.first().is_some_and(|f| f == "SET")
+        && w.windows(3).any(|p| {
+            names.contains(&p[0].as_str()) && matches!(p[1].as_str(), "=" | "TO" | ":=") && values.contains(&p[2].as_str())
+        })
+}
+
+fn has_pair(w: &[String], a: &str, b: &str) -> bool {
+    w.windows(2).any(|p| p[0] == a && p[1] == b)
+}
+
+/// Whether `stmt` would switch the server's read-only mode off (pure,
+/// lexical, per engine). Oracle has no session read-only mode (decision D5).
+pub fn switches_read_only_off(stmt: &str, engine: Engine) -> bool {
+    let w = switch_words(stmt, engine);
+    let first = w.first().map(String::as_str).unwrap_or("");
+    let second = w.get(1).map(String::as_str).unwrap_or("");
+    let read_write = has_pair(&w, "READ", "WRITE");
+    match engine {
+        Engine::Postgres => {
+            const NAMES: [&str; 2] = ["DEFAULT_TRANSACTION_READ_ONLY", "TRANSACTION_READ_ONLY"];
+            const OFF: [&str; 8] = ["OFF", "FALSE", "0", "NO", "N", "F", "DEFAULT", "OF"];
+            let set_config = w.windows(3).any(|p| {
+                p[0] == "SET_CONFIG" && p[1] == "(" && NAMES.contains(&p[2].trim().to_ascii_uppercase().as_str())
+            });
+            set_config
+                || (first == "SET" && (second == "CHARACTERISTICS" || second == "TRANSACTION") && read_write)
+                || (matches!(first, "BEGIN" | "START") && read_write)
+                || assigns(&w, &NAMES, &OFF)
+                || (first == "RESET" && (NAMES.contains(&second) || second == "ALL"))
+                || (first == "DISCARD" && second == "ALL")
+        }
+        Engine::MySql => {
+            const NAMES: [&str; 2] = ["TRANSACTION_READ_ONLY", "TX_READ_ONLY"];
+            const OFF: [&str; 4] = ["0", "OFF", "FALSE", "DEFAULT"];
+            (first == "SET" && w.iter().take(3).any(|x| x == "TRANSACTION") && read_write)
+                || (first == "START" && second == "TRANSACTION" && read_write)
+                || assigns(&w, &NAMES, &OFF)
+        }
+        Engine::Oracle => false,
+    }
+}
+
+/// Whether `stmt` would switch autocommit on (MySQL; pure, lexical).
+pub fn switches_autocommit_on(stmt: &str, engine: Engine) -> bool {
+    engine == Engine::MySql && assigns(&switch_words(stmt, engine), &["AUTOCOMMIT"], &["1", "ON", "TRUE", "DEFAULT"])
+}
+
+/// The verb the implicit-commit question names: "ALTER TABLE", "CREATE
+/// VIEW" (also for CREATE OR REPLACE VIEW), "TRUNCATE TABLE", "LOCK TABLES";
+/// else the first word.
+pub fn implicit_commit_verb(stmt: &str) -> String {
+    let words = sql::leading_keywords(stmt, 4);
+    let first = words.first().map(String::as_str).unwrap_or("");
+    let object = match words.get(1).map(String::as_str) {
+        Some("OR") => words.get(2).filter(|w| *w == "REPLACE").and(words.get(3)).filter(|w| is_object_word(w)).cloned(),
+        Some(w) if is_object_word(w) => Some(w.to_string()),
+        Some("TABLES") if matches!(first, "LOCK" | "UNLOCK") => Some("TABLES".into()),
+        _ if first == "TRUNCATE" => Some("TABLE".into()),
+        _ => None,
+    };
+    match object {
+        Some(object) => format!("{first} {object}"),
+        None if first.is_empty() => verb_of(stmt),
+        None => first.to_string(),
+    }
+}
+
+fn is_object_word(w: &str) -> bool {
+    matches!(
+        w,
+        "TABLE" | "VIEW" | "INDEX" | "SEQUENCE" | "PROCEDURE" | "FUNCTION" | "PACKAGE" | "TRIGGER" | "SYNONYM" | "USER"
+            | "SCHEMA" | "DATABASE" | "TYPE" | "MATERIALIZED" | "EVENT" | "ROLE" | "TABLESPACE"
+    )
+}
+
+/// The first word of `stmt`, upper-cased ("statement" when it has none).
+fn verb_of(stmt: &str) -> String {
+    let w = sql::first_keyword(stmt);
+    if w.is_empty() { "statement".into() } else { w }
+}
+
+/// `Some((verb, table))` for an UPDATE or DELETE with no WHERE at the top
+/// level (a WHERE inside a subquery does not count).
+pub fn unbounded_write(stmt: &str) -> Option<(String, Option<String>)> {
+    let tokens: Vec<_> = sql::tokenize(stmt, dialect_hint(stmt))
+        .into_iter()
+        .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
+        .collect();
+    let first = tokens.first()?;
+    let verb = stmt[first.start..first.end].to_ascii_uppercase();
+    if first.kind != TokenKind::Keyword || !matches!(verb.as_str(), "UPDATE" | "DELETE") {
+        return None;
+    }
+    let mut depth = 0i32;
+    for t in &tokens {
+        let text = &stmt[t.start..t.end];
+        match text {
+            "(" => depth += 1,
+            ")" => depth -= 1,
+            _ if depth == 0 && t.kind == TokenKind::Keyword && text.eq_ignore_ascii_case("WHERE") => return None,
+            _ => {}
+        }
+    }
+    Some((verb, first_table_name(stmt)))
+}
+
+fn dialect_hint(sql: &str) -> Engine {
+    if sql.contains('`') { Engine::MySql } else { Engine::Postgres }
+}
+
+fn unquote(ident: &str) -> String {
+    let b = ident.as_bytes();
+    if b.len() >= 2 && matches!((b[0], b[b.len() - 1]), (b'"', b'"') | (b'`', b'`') | (b'[', b']')) {
+        ident[1..ident.len() - 1].to_string()
+    } else {
+        ident.to_string()
+    }
+}
+
+/// The first (possibly qualified) name after FROM, INTO, UPDATE, JOIN or TABLE.
+fn first_table_name(sql: &str) -> Option<String> {
+    let tokens: Vec<_> = sql::tokenize(sql, dialect_hint(sql))
+        .into_iter()
+        .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
+        .collect();
+    let text = |i: usize| &sql[tokens[i].start..tokens[i].end];
+    let is_name = |i: usize| matches!(tokens[i].kind, TokenKind::Ident | TokenKind::QuotedIdent | TokenKind::Function);
+    for i in 0..tokens.len() {
+        if tokens[i].kind != TokenKind::Keyword {
+            continue;
+        }
+        let kw = text(i).to_ascii_uppercase();
+        if !matches!(kw.as_str(), "FROM" | "INTO" | "UPDATE" | "JOIN" | "TABLE") {
+            continue;
+        }
+        let mut j = i + 1;
+        while j < tokens.len()
+            && tokens[j].kind == TokenKind::Keyword
+            && matches!(text(j).to_ascii_uppercase().as_str(), "IF" | "NOT" | "EXISTS" | "ONLY")
+        {
+            j += 1;
+        }
+        if j >= tokens.len() || !is_name(j) {
+            continue;
+        }
+        let mut name = unquote(text(j));
+        while j + 2 < tokens.len() && text(j + 1) == "." && is_name(j + 2) {
+            name.push('.');
+            name.push_str(&unquote(text(j + 2)));
+            j += 2;
+        }
+        return Some(name);
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Engine::*;
+
+    const NAME: &str = "nfs-prod";
+
+    fn mode(read_only: bool, confirm_commits: bool) -> Mode {
+        Mode { read_only, confirm_commits, production: false }
+    }
+
+    const PLAIN: Mode = Mode { read_only: false, confirm_commits: false, production: false };
+    const RO: Mode = Mode { read_only: true, confirm_commits: false, production: false };
+    const CC: Mode = Mode { read_only: false, confirm_commits: true, production: false };
+    const ASK: GatePrefs = GatePrefs { confirm_unbounded_writes: true };
+    const QUIET: GatePrefs = GatePrefs { confirm_unbounded_writes: false };
+
+    fn idle() -> GateState {
+        GateState { epoch: Epoch::FIRST, txn: None }
+    }
+
+    fn in_txn() -> GateState {
+        GateState { epoch: Epoch::FIRST, txn: Some(TxnId::for_test(1)) }
+    }
+
+    fn eval(mode: Mode, engine: Engine, source: Source, script: &str) -> Verdict {
+        eval_in(mode, engine, idle(), source, script)
+    }
+
+    fn eval_in(mode: Mode, engine: Engine, state: GateState, source: Source, script: &str) -> Verdict {
+        let statements = sql::split_statements(script, engine);
+        evaluate(mode, engine, ASK, state, source, &statements, NAME)
+    }
+
+    fn refused(v: &Verdict) -> Option<RefuseReason> {
+        if let Verdict::Refuse(r) = v { Some(r.reason.clone()) } else { None }
+    }
+
+    fn reasons(v: Verdict) -> Vec<&'static str> {
+        match v {
+            Verdict::Confirm(r) => r.iter().map(Reason::kind).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn guard_of(mode: Mode, engine: Engine, stmt: &str) -> Guard {
+        guard(mode, engine, safety::classify(stmt, engine), false)
+    }
+
+    #[test]
+    fn r3_worst_cases() {
+        // A function that writes, behind a SELECT: allowed, but in a server
+        // read-only transaction on confirm-commits.
+        assert_eq!(eval(CC, Postgres, Source::Typed, "SELECT f()"), Verdict::Allow);
+        assert_eq!(guard_of(CC, Postgres, "SELECT f()"), Guard::ReadTxn);
+        assert_eq!(guard_of(CC, MySql, "SELECT f()"), Guard::ReadTxn);
+        // A CTE that deletes is a write.
+        let cte = "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d";
+        assert_eq!(safety::classify(cte, Postgres), StatementClass::Write);
+        assert_eq!(guard_of(CC, Postgres, cte), Guard::Begin);
+        assert_eq!(refused(&eval(RO, Postgres, Source::Typed, cte)), Some(RefuseReason::ReadOnly));
+        // CALL is a write everywhere (decision D2): Begin, or Oracle's implicit transaction.
+        assert_eq!(guard_of(CC, Postgres, "CALL p()"), Guard::Begin);
+        assert_eq!(guard_of(CC, MySql, "CALL p()"), Guard::Begin);
+        assert_eq!(guard_of(CC, Oracle, "CALL p()"), Guard::None);
+        assert_eq!(eval(CC, MySql, Source::Typed, "CALL p()"), Verdict::Allow, "no MayCommitItself (D2)");
+        // PL/SQL blocks write.
+        for block in ["BEGIN UPDATE t SET a=1; END;", "DECLARE n NUMBER; BEGIN UPDATE t SET a = n; END;"] {
+            assert_eq!(safety::classify(block, Oracle), StatementClass::Write);
+            assert_eq!(refused(&eval(RO, Oracle, Source::Typed, block)), Some(RefuseReason::ReadOnly));
+        }
+        // MySQL executable comments.
+        assert_eq!(refused(&eval(RO, MySql, Source::Typed, "/*!50000 DELETE FROM t */")), Some(RefuseReason::ReadOnly));
+        assert_eq!(guard_of(CC, MySql, "/*!50000 DELETE FROM t */"), Guard::Begin);
+    }
+
+    #[test]
+    fn guards() {
+        assert_eq!(guard_of(PLAIN, Postgres, "UPDATE t SET a = 1"), Guard::None);
+        assert_eq!(guard_of(CC, Postgres, "SET search_path TO x"), Guard::None);
+        assert_eq!(guard_of(CC, Postgres, "BEGIN"), Guard::None);
+        assert_eq!(guard_of(CC, Postgres, "CREATE TABLE x (a int)"), Guard::Begin);
+        assert_eq!(guard_of(CC, MySql, "CREATE TABLE x (a int)"), Guard::None);
+        assert_eq!(guard_of(CC, Oracle, "SELECT 1 FROM dual"), Guard::None);
+        assert_eq!(guard_of(mode(true, true), Postgres, "SELECT 1"), Guard::None, "the server is read-only");
+        assert_eq!(guard(CC, Postgres, StatementClass::Write, true), Guard::None, "inside a transaction");
+        assert_eq!(guard_statements(Guard::ReadTxn, Postgres), (Some("BEGIN READ ONLY"), Some("ROLLBACK")));
+        assert_eq!(guard_statements(Guard::ReadTxn, MySql), (Some("START TRANSACTION READ ONLY"), Some("ROLLBACK")));
+        assert_eq!(guard_statements(Guard::Begin, MySql), (Some("START TRANSACTION"), None));
+    }
+
+    #[test]
+    fn read_only_switches() {
+        let pg = [
+            "SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE",
+            "set default_transaction_read_only to off",
+            "SET SESSION default_transaction_read_only = false",
+            "SET LOCAL transaction_read_only = 0",
+            "SET default_transaction_read_only = 'off'",
+            "RESET default_transaction_read_only",
+            "RESET transaction_read_only",
+            "RESET ALL",
+            "DISCARD ALL",
+            "BEGIN READ WRITE",
+            "START TRANSACTION ISOLATION LEVEL SERIALIZABLE, READ WRITE",
+            "SET TRANSACTION READ WRITE",
+            "SELECT set_config('default_transaction_read_only', 'off', false)",
+            "select SET_CONFIG( 'transaction_read_only','on',true)",
+        ];
+        for s in pg {
+            assert!(switches_read_only_off(s, Postgres), "{s}");
+            for source in [Source::Typed, Source::Generated, Source::Setup, Source::Explain { analyze: false }] {
+                assert_eq!(refused(&eval(RO, Postgres, source, s)), Some(RefuseReason::ReadOnlySwitch), "{s} {source:?}");
+            }
+            assert_eq!(eval(RO, Postgres, Source::Internal, s), Verdict::Allow);
+        }
+        let my = [
+            "SET SESSION TRANSACTION READ WRITE",
+            "SET GLOBAL TRANSACTION READ WRITE",
+            "SET TRANSACTION READ WRITE",
+            "SET @@session.transaction_read_only = 0",
+            "SET @@transaction_read_only = OFF",
+            "SET SESSION tx_read_only = 0",
+            "set transaction_read_only=0",
+            "START TRANSACTION READ WRITE",
+            "/*!80000 SET SESSION transaction_read_only = 0 */",
+        ];
+        for s in my {
+            assert!(switches_read_only_off(s, MySql), "{s}");
+            assert_eq!(refused(&eval(RO, MySql, Source::Setup, s)), Some(RefuseReason::ReadOnlySwitch), "{s}");
+        }
+        // Near misses.
+        for s in ["SET search_path TO app", "SELECT set_config('search_path', 'app', false)", "SHOW transaction_read_only",
+            "SET default_transaction_read_only = on", "BEGIN READ ONLY", "SET TRANSACTION READ ONLY", "RESET search_path"]
+        {
+            assert!(!switches_read_only_off(s, Postgres), "{s}");
+            assert_eq!(eval(RO, Postgres, Source::Typed, s), Verdict::Allow, "{s}");
+        }
+        assert!(!switches_read_only_off("SET @@session.transaction_read_only = 1", MySql));
+        assert!(!switches_read_only_off("SET TRANSACTION READ WRITE", Oracle), "decision D5");
+        // Not refused without read-only.
+        assert_eq!(eval(PLAIN, Postgres, Source::Typed, "RESET ALL"), Verdict::Allow);
+    }
+
+    #[test]
+    fn autocommit_switches() {
+        for s in ["SET autocommit=1", "SET @@autocommit = ON", "SET SESSION autocommit = 1", "set @@session.autocommit=true"] {
+            assert!(switches_autocommit_on(s, MySql), "{s}");
+            assert_eq!(refused(&eval(CC, MySql, Source::Typed, s)), Some(RefuseReason::AutocommitSwitch), "{s}");
+            assert_eq!(refused(&eval(CC, MySql, Source::Setup, s)), Some(RefuseReason::AutocommitSwitch), "{s}");
+            assert_eq!(eval(PLAIN, MySql, Source::Typed, s), Verdict::Allow, "not without confirm-commits");
+        }
+        assert!(!switches_autocommit_on("SET autocommit = 0", MySql));
+        assert!(!switches_autocommit_on("SET autocommit = 1", Postgres));
+    }
+
+    #[test]
+    fn unbounded_writes() {
+        let v = eval(PLAIN, Postgres, Source::Typed, "DELETE FROM orders");
+        assert_eq!(v, Verdict::Confirm(vec![Reason::UnboundedWrite { verb: "DELETE".into(), table: Some("orders".into()) }]));
+        let statements = vec!["DELETE FROM orders".to_string()];
+        assert_eq!(evaluate(PLAIN, Postgres, QUIET, idle(), Source::Typed, &statements, NAME), Verdict::Allow, "preference off");
+        assert_eq!(eval(PLAIN, Postgres, Source::Generated, "DELETE FROM orders"), Verdict::Allow, "typed only");
+        // The moved tests.
+        assert_eq!(unbounded_write("DELETE FROM orders"), Some(("DELETE".into(), Some("orders".into()))));
+        assert_eq!(unbounded_write("update shop.t set a = (select 1 where true)"), Some(("UPDATE".into(), Some("shop.t".into()))));
+        assert_eq!(unbounded_write("DELETE FROM orders WHERE id = 1"), None);
+        assert_eq!(unbounded_write("-- note\nupdate t set a = 1 where b"), None);
+        assert_eq!(unbounded_write("SELECT * FROM t"), None);
+        assert_eq!(unbounded_write("INSERT INTO t VALUES (1)"), None);
+    }
+
+    #[test]
+    fn implicit_commits() {
+        let ask = |engine, sql| match eval(CC, engine, Source::Typed, sql) {
+            Verdict::Confirm(r) => r.into_iter().find_map(|r| match r {
+                Reason::ImplicitCommit { verb, engine: e } => {
+                    assert_eq!(e, engine);
+                    Some(verb)
+                }
+                _ => None,
+            }),
+            _ => None,
+        };
+        // Today's `txn::implicit_commit` table.
+        assert_eq!(ask(Oracle, "ALTER TABLE t ADD reviewed_by varchar2(30)").as_deref(), Some("ALTER TABLE"));
+        assert_eq!(ask(MySql, "drop index i on t").as_deref(), Some("DROP INDEX"));
+        assert_eq!(ask(MySql, "TRUNCATE t").as_deref(), Some("TRUNCATE TABLE"));
+        assert_eq!(ask(Oracle, "CREATE OR REPLACE VIEW v AS SELECT 1 FROM dual").as_deref(), Some("CREATE VIEW"));
+        assert_eq!(ask(MySql, "LOCK TABLES t WRITE").as_deref(), Some("LOCK TABLES"));
+        assert_eq!(ask(Postgres, "ALTER TABLE t ADD c int"), None);
+        assert_eq!(ask(Oracle, "UPDATE t SET a = 1 WHERE id = 1"), None);
+        assert_eq!(ask(Oracle, "SELECT 1 FROM dual"), None);
+        // Folded through the script: BEGIN first changes nothing.
+        assert_eq!(ask(MySql, "BEGIN; ALTER TABLE t ADD c int").as_deref(), Some("ALTER TABLE"));
+        // Only on confirm-commits, and only for typed and generated SQL.
+        assert_eq!(eval(PLAIN, MySql, Source::Typed, "ALTER TABLE t ADD c int"), Verdict::Allow);
+        assert_eq!(eval(CC, MySql, Source::Setup, "ALTER TABLE t ADD c int"), Verdict::Allow);
+        assert_eq!(reasons(eval(CC, MySql, Source::Generated, "ALTER TABLE t ADD c int")), ["implicit commit"]);
+    }
+
+    #[test]
+    fn explain() {
+        let analyze = Source::Explain { analyze: true };
+        let plain = Source::Explain { analyze: false };
+        assert_eq!(eval(RO, Postgres, plain, "DELETE FROM t"), Verdict::Allow, "a plan only");
+        assert_eq!(refused(&eval(RO, Postgres, analyze, "DELETE FROM t")), Some(RefuseReason::ReadOnly));
+        assert_eq!(refused(&eval(PLAIN, Postgres, analyze, "DELETE FROM t WHERE id = 1")), Some(RefuseReason::AnalyzeNeedsTxn));
+        assert_eq!(
+            eval_in(PLAIN, Postgres, in_txn(), analyze, "DELETE FROM t WHERE id = 1"),
+            Verdict::Confirm(vec![Reason::AnalyzeRuns { verb: "DELETE".into() }])
+        );
+        assert_eq!(reasons(eval(CC, MySql, analyze, "UPDATE t SET a = 1 WHERE id = 2")), ["analyze runs"]);
+        assert_eq!(eval(PLAIN, Postgres, analyze, "SELECT 1"), Verdict::Allow);
+        assert_eq!(refused(&eval(PLAIN, Oracle, analyze, "SELECT 1 FROM dual")), Some(RefuseReason::AnalyzeUnavailable));
+        assert_eq!(eval(PLAIN, Oracle, plain, "SELECT 1 FROM dual"), Verdict::Allow);
+    }
+
+    #[test]
+    fn outside_a_transaction_is_refused_on_confirm_commits() {
+        let v = eval(CC, Postgres, Source::Typed, "VACUUM t");
+        assert_eq!(refused(&v), Some(RefuseReason::OutsideTransaction { verb: "VACUUM".into() }));
+        if let Verdict::Refuse(r) = v {
+            assert_eq!(
+                r.message,
+                "nfs-prod confirms commits, and VACUUM can’t run inside a transaction. Run it on a connection without Confirm commits."
+            );
+            assert_eq!(r.statement, "VACUUM t");
+        }
+        assert_eq!(eval(PLAIN, Postgres, Source::Typed, "VACUUM t"), Verdict::Allow);
+    }
+
+    #[test]
+    fn reason_order_dedup_and_refusals_first() {
+        let script = "ALTER TABLE a ADD c int; DELETE FROM a; ALTER TABLE b ADD c int; UPDATE b SET c = 1";
+        let v = eval(CC, MySql, Source::Typed, script);
+        assert_eq!(
+            v,
+            Verdict::Confirm(vec![
+                Reason::UnboundedWrite { verb: "DELETE".into(), table: Some("a".into()) },
+                Reason::ImplicitCommit { verb: "ALTER TABLE".into(), engine: MySql },
+            ])
+        );
+        // A refusal anywhere wins over every reason, and names its statement.
+        let v = eval(mode(true, true), MySql, Source::Typed, "DELETE FROM a; SELECT 1; SET autocommit = 1");
+        match v {
+            Verdict::Refuse(r) => assert_eq!((r.reason, r.statement.as_str()), (RefuseReason::ReadOnly, "DELETE FROM a")),
+            other => panic!("{other:?}"),
+        }
+        // Internal is never gated.
+        assert_eq!(eval(RO, Postgres, Source::Internal, "DELETE FROM a"), Verdict::Allow);
+    }
+
+    #[test]
+    fn refusal_copy() {
+        let r = |reason| refuse(reason, "x", NAME).message;
+        assert!(r(RefuseReason::ReadOnly).starts_with("nfs-prod is read-only. This statement writes"));
+        assert_eq!(r(RefuseReason::ReadOnlySwitch), "nfs-prod is read-only. This statement would turn read-only mode off, so it was not run.");
+        assert_eq!(r(RefuseReason::AutocommitSwitch), "nfs-prod confirms commits. This statement would turn autocommit on, so it was not run.");
+        assert_eq!(r(RefuseReason::SessionLost), "nfs-prod lost its session. Reconnect to continue.");
+        assert_eq!(format!("{}", refuse(RefuseReason::AnalyzeUnavailable, "x", NAME)), ANALYZE_UNAVAILABLE);
+    }
+
+    #[test]
+    fn prefs_default_until_set() {
+        assert!(GatePrefs::default().confirm_unbounded_writes);
+    }
+}

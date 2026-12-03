@@ -686,13 +686,13 @@ pub(crate) async fn establish(
 
     progress(open_stage.clone(), StageState::Running);
     let t = Instant::now();
-    if let Err(msg) = super::run_setup(&backend, &p, &info, tracer).await {
+    if let Err(setup) = super::run_setup(&backend, &p, &info, tracer).await {
         let e = ConnectError::new(
             open_stage.clone(),
             ConnectErrorKind::Other,
             "The session setup failed.",
-            "A statement in Session setup SQL (or a safety or engine setting) was refused. Fix it in Advanced.",
-            msg,
+            setup.hint,
+            setup.message,
         );
         fail(open_stage, t, &e);
         super::close_backend(&backend).await;
