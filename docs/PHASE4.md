@@ -64,6 +64,11 @@ Phase 4 implements the architecture review in `docs/HLD-REVIEW.md` (findings R1â
 
 ## Definition of done for the phase (QA phase)
 
+### QA checklist carried from earlier work
+- Step 1 review fixes (PR #59): run jnana-db `session::tests` and `sql::tests`, the oracle-rs piggyback test (`cargo test --manifest-path crates/db/vendor/oracle-rs/Cargo.toml`), app `tests/connections.rs::the_guards_answer_never_covers_a_transaction_opened_since`, and `live`.
+- By hand (no automated test): a late failure of an old reconnect never marks the new session Failed; moving a tab during "Reconnect and run again" doesn't replay on the other database; runs are refused while a tab waits for reconnect.
+- Headless explorer DDL-reload tests (need an explorer test hook).
+
 - `cargo test --workspace --all-targets` passes; live tests pass against local PostgreSQL, MariaDB and Oracle; visual regression passes; the app is checked at 2x against the approved mockups.
 
 ## Steps
@@ -287,7 +292,8 @@ API differences from the contract above, accepted by the orchestrator:
 3. `Reconnected` / `ReconnectFailed` are published only for Jnana's own recovery after a loss. A user Reconnect publishes `State` (plus `TxnRolledBack{SessionLost}` if it dropped an open transaction).
 4. `close()` with an open transaction publishes `TxnRolledBack{SessionLost}`.
 5. `RunId` is per statement; `running` is set only while a statement runs.
-6. `RollbackCause::Server` is emitted only for a MySQL deadlock.
+6. `RollbackCause::Server` is emitted for a MySQL deadlock and for a failed COMMIT the server rolled back (PostgreSQL always, Oracle ORA-02091) â€” review fix b7db31c.
+7. `DdlExecuted` for DDL inside a transaction is sent after `TxnCommitted` and dropped on rollback or loss; DDL outside a transaction is announced at once. `COMMIT/ROLLBACK AND CHAIN` and MySQL `BEGIN` inside a transaction end the old transaction and open a new id. Results from a replaced backend (manual Reconnect) are ignored by epoch.
 
 Also: `conn.events()` returns `SessionEvents` (`recv().await`, `try_recv()`, `impl futures::Stream`); `TxnInfo::remaining(now)`; `ManualClock` under the `test-support` feature; `SessionStatus` is an alias of `Link`. `is_alive`, `in_transaction`, `status`, `latency`, `auto_rollback_in` remain as thin wrappers over `snapshot()` but UI crates must not use them (review rule).
 
