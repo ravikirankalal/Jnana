@@ -318,9 +318,9 @@ html { scroll-behavior: smooth; }
       <div class="dec">
         <h4><span>D2</span>A stable connection handle over a replaceable backend</h4>
         <dl>
-          <dt>Decision</dt><dd>Each connection is one long-lived handle. The engine backend inside it is replaced on reconnect; everyone holding the handle keeps working. The handle owns a Session, the only writer of the connection's state: link, open transaction, running statement, latency and the timers. It publishes every change as a typed event.</dd>
-          <dt>Why</dt><dd>Tabs, explorer and inspector never re-acquire a connection after a network drop. State that has one writer cannot disagree with itself, and the UI reads events instead of asking.</dd>
-          <dt>Trade-off</dt><dd>Reconnect is a transition every component must tolerate. A statement that found the session dead is never re-run automatically, because it may have written.</dd>
+          <dt>Decision</dt><dd>Each connection is one long-lived handle. The engine backend inside it is replaced on reconnect; everyone holding the handle keeps working. The handle owns a Session, the only writer of the connection's state: link, open transaction, running statement, latency and the timers. It publishes every change as a typed event. Each backend the session holds has an epoch, which goes up by one on every reconnect; a transaction, a pending question or a run belongs to one epoch and is refused if the session has been replaced since.</dd>
+          <dt>Why</dt><dd>Tabs, explorer and inspector never re-acquire a connection after a network drop. State that has one writer cannot disagree with itself, and the UI reads events instead of asking. A loss is never silent: the session publishes what went with the old session (its transaction, the statement in flight, the user's settings and temporary tables).</dd>
+          <dt>Trade-off</dt><dd>Reconnect is a transition every component must tolerate. A statement that found the session dead is never re-run automatically, because it may have written; a run that was in flight when the link dropped ends as Outcome unknown, since the server may or may not have applied it. A reconnect replays only Jnana's own setup, so settings the user made in the session (SET, USE, ALTER SESSION, SET ROLE) and temporary tables are reported as not restored, with a Replay action for the settings. A profile can make reconnect manual (the default for Production), so the connection stays lost until the user reconnects.</dd>
         </dl>
       </div>
 
@@ -370,11 +370,11 @@ html { scroll-behavior: smooth; }
       </div>
 
       <div class="dec">
-        <h4><span>D8</span>Enforce safety in the database layer, confirm in the UI</h4>
+        <h4><span>D8</span>Enforce safety in the database layer; the UI only shows its questions</h4>
         <dl>
-          <dt>Decision</dt><dd>The database layer classifies every statement and refuses writes on read-only connections before sending. The UI adds confirmations (writes without WHERE, implicit commits, pending commits).</dd>
-          <dt>Why</dt><dd>A rule enforced at the lowest layer holds for every feature, including ones not yet written.</dd>
-          <dt>Trade-off</dt><dd>Classification is lexical; the server's own read-only mode is the backstop.</dd>
+          <dt>Decision</dt><dd>Every statement whose text comes from the user, or from SQL Jnana generates for them, passes one policy gate inside the session's execute, before anything is sent. The gate answers Allow, NeedsConfirmation (with its reasons and a single-use token) or Refuse (with the reason). The UI only shows the reasons and resubmits the run with the token; it holds no safety rules of its own.</dd>
+          <dt>Why</dt><dd>A rule enforced at the lowest layer holds for every feature, including ones not yet written, and the UI cannot skip it or disagree with it.</dd>
+          <dt>Trade-off</dt><dd>Classification is lexical, so the gate is backed by server-side controls (read-only mode, autocommit off, a read-only transaction around reads) that hold even when the classifier is wrong. Oracle has no such session-wide control.</dd>
         </dl>
       </div>
 
@@ -405,7 +405,7 @@ html { scroll-behavior: smooth; }
         <div class="fig">
           <svg viewBox="0 0 620 290" role="img" aria-labelledby="cn-t cn-d">
             <title id="cn-t">Connection lifecycle</title>
-            <desc id="cn-d">Idle goes to Connecting on first use. Connecting goes to Connected when all stages pass, or to Failed. Failed can retry. Connected goes to Lost when a ping or a statement finds the session dead; the next use reconnects once without re-running the statement. Disconnect returns to Idle.</desc>
+            <desc id="cn-d">Idle goes to Connecting on first use. Connecting goes to Connected when all stages pass, or to Failed. Failed can retry. Connected goes to Lost when a ping or a statement finds the session dead; the next use (or the user's Reconnect, which a manual profile waits for) reconnects once without re-running the statement. Disconnect returns to Idle.</desc>
             <defs><marker id="m2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ah"/></marker></defs>
             <path class="edge" marker-end="url(#m2)" d="M140 110 L218 110"/>
             <text class="t-lbl" x="146" y="102">first use</text>
@@ -436,7 +436,7 @@ html { scroll-behavior: smooth; }
             <text class="t-md" x="480" y="245" text-anchor="middle">Lost</text>
           </svg>
         </div>
-        <figcaption>The session reports its link as Connected, Reconnecting, Lost or Closed; the figure's Idle, Connecting and Failed belong to the connection before it has a session. A Lost session reconnects on next use, or Jnana recovers it and announces that in a notice. A transaction open at the loss ends as rolled back (cause: session lost). Connecting passes through visible stages: reach the host, open each SSH hop, negotiate TLS, sign in, open the session, apply session setup (read-only mode, timeouts). A restored Production connection stays Idle until the user connects it.</figcaption>
+        <figcaption>The session reports its link as Connected, Reconnecting, Lost or Closed; the figure's Idle, Connecting and Failed belong to the connection before it has a session. A Lost session reconnects on next use, or, on a profile set to manual reconnect (the default for Production), stays Lost until the user reconnects. Each reconnect starts a new epoch (+1); the session publishes SessionLost, saying what was lost, when it finds the loss and Reconnected when the new session is up. A transaction open at the loss ends as rolled back (cause: session lost), and a statement in flight ends as Outcome unknown. The new session gets only Jnana's setup again; the user's own settings are reported as not restored, and Replay runs them again. Connecting passes through visible stages: reach the host, open each SSH hop, negotiate TLS, sign in, open the session, apply session setup (read-only mode, timeouts). A restored Production connection stays Idle until the user connects it.</figcaption>
       </figure>
       <div class="tbl"><table>
         <thead><tr><th>Engine</th><th>User session</th><th>Metadata channel</th><th>Cancel</th></tr></thead>
@@ -454,14 +454,14 @@ html { scroll-behavior: smooth; }
       <div class="tbl"><table>
         <thead><tr><th>Model</th><th>Owns</th><th>Publishes</th><th>Main subscribers</th></tr></thead>
         <tbody>
-          <tr><td>Connections</td><td>Profiles, which connection is active, schema cache, statement log, and a read-only projection of each session's state (link, running, latency, open transaction) built from its events</td><td>Profiles changed, status changed, active changed, activity changed (at most one per frame), schema changed, transaction changed, transaction ended (with cause), DDL executed, session notice</td><td>Shell, Explorer, Query, Activity</td></tr>
+          <tr><td>Connections</td><td>Profiles, which connection is active, schema cache, statement log, and a read-only projection of each session's state (link, running, latency, open transaction) built from its events</td><td>Profiles changed, status changed, active changed, activity changed (at most one per frame), schema changed, transaction changed, transaction ended (with cause), DDL executed, session notice (session lost with what went with it, reconnected with its epoch and the settings not restored, reconnect failed)</td><td>Shell, Explorer, Query, Activity</td></tr>
           <tr><td>Transactions</td><td>A projection of the sessions' open transactions, plus presentation state only (which tab made which write, pending dialogs, countdown display)</td><td>Pending commit changed, committed, rolled back (by you, on timeout, by the server or on session loss), failed</td><td>Shell (status bar), Query</td></tr>
           <tr><td>Scripts</td><td>Script folders and files</td><td>Folders changed, refresh</td><td>Scripts view, Shell</td></tr>
           <tr><td>Preferences, layout</td><td>User settings, pane sizes</td><td>Changed</td><td>All views</td></tr>
           <tr><td>Query tab (per tab)</td><td>Its SQL, file, run state, results</td><td>Title, running state, file and save state changed</td><td>Shell</td></tr>
         </tbody>
       </table></div>
-      <p>Session state has one writer, the Session in the database layer, and reaches the UI only as events through the per-connection bridge; the status bar, connection state and close guard read the projection, never the connection. There is no polling and no scanning of the statement log. Your DDL is announced by the session when it runs; the Explorer reloads the active connection's schema shortly after and marks other connections' schemas stale. Notices about a session's recovery go to the tab that last ran on the connection, else its front tab. The one UI timer repaints the countdown and never ends a transaction.</p>
+      <p>Session state has one writer, the Session in the database layer, and reaches the UI only as events through the per-connection bridge; the status bar, connection state and close guard read the projection, never the connection. There is no polling and no scanning of the statement log. Your DDL is announced by the session when it runs; the Explorer reloads the active connection's schema shortly after and marks other connections' schemas stale. A loss and a reconnect arrive as events of the session (SessionLost, Reconnected with the new epoch and the settings not restored). Notices about a session's recovery go to the tab that last ran on the connection, else its front tab. The one UI timer repaints the countdown and never ends a transaction.</p>
     </section>
 
     <section id="flows">
@@ -542,12 +542,11 @@ html { scroll-behavior: smooth; }
 
     <section id="safety">
       <h2>10. Safety model</h2>
-      <p>Independent layers, each enough on its own for its case:</p>
+      <p>Layers, each meant to hold when the one before it is wrong:</p>
       <ol class="layers">
-        <li><b>Read-only connections.</b> The database layer refuses writes before sending, and the session itself is put in read-only mode where the engine supports it.</li>
-        <li><b>Writes without WHERE.</b> UPDATE or DELETE without a WHERE clause asks first.</li>
-        <li><b>Implicit commits.</b> Statements that commit on their own (DDL on MySQL and Oracle) ask first on confirm-commit connections.</li>
-        <li><b>Confirm before commit.</b> Production connections open a transaction before your first write and keep it pending until you commit; a forgotten one rolls back automatically.</li>
+        <li><b>Server-side controls.</b> Set up last at connect, so the profile's own session SQL cannot undo them, and then checked: read-only connections put the PostgreSQL or MySQL session in read-only mode, and MySQL confirm-commit sessions run with autocommit off. If a check fails, the connect fails. After a statement that changes session settings, the setting is checked again and turned back on if the statement turned it off.</li>
+        <li><b>The gate.</b> One policy gate in the database layer (D8) sees every user statement before it is sent. It refuses writes on read-only connections, statements that would switch read-only off (<code>SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE</code>, <code>RESET ALL</code>, <code>DISCARD ALL</code>) and statements that would turn MySQL autocommit on, and, on PostgreSQL confirm-commit connections, statements that cannot run inside a transaction (VACUUM, CREATE INDEX CONCURRENTLY). A whole script is judged before anything runs. It asks first (NeedsConfirmation) for writes without WHERE and for statements that commit on their own (DDL on MySQL and Oracle) on confirm-commit connections.</li>
+        <li><b>Guards around a statement.</b> On confirm-commit PostgreSQL and MySQL connections, a read runs inside a server read-only transaction, so a write the classifier missed fails on the server instead of committing. Writes (and PostgreSQL DDL) run inside Jnana's own BEGIN, which stays pending until you commit; a forgotten one rolls back automatically. CALL and PL/SQL blocks count as writes. On Oracle there is no session-wide read-only mode: the lexical check applies, and the connection form recommends a database user with read-only privileges.</li>
         <li><b>Guarded edits.</b> Grid edits only on tables with a primary key, one row per statement, all or nothing.</li>
         <li><b>Visibility.</b> Every statement and its outcome is in the statement log; server errors are shown verbatim.</li>
       </ol>
