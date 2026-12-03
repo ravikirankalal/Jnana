@@ -1,0 +1,1241 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jnana window, phase 4</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+
+  <!-- Title bar: window controls, sidebar, back/forward, connection tabs -->
+  <div style="{{s.titleBar}}">
+    <div style="display: flex; gap: 8px; padding: 0 12px 0 16px; align-items: center">
+      <span aria-hidden="true" style="{{s.light}}"></span><span aria-hidden="true" style="{{s.light}}"></span><span aria-hidden="true" style="{{s.light}}"></span>
+    </div>
+    <div style="display: flex; align-items: center; gap: 2px; padding-right: 8px">
+      <button type="button" aria-label="Hide sidebar" title="Hide sidebar  Ctrl+B" style="{{s.icon}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></button>
+      <button type="button" aria-label="Back" style="{{s.icon}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button>
+      <button type="button" aria-label="Forward" disabled style="{{s.iconOff}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
+    </div>
+    <button type="button" style="{{s.connSel}}">
+      <span aria-label="{{frontLabel}}" title="{{frontLabel}}" style="{{frontDot}}">{{frontGlyph}}</span><span>{{connName}}</span><span style="{{envStyle}}">{{envLabel}}</span><sc-if value="{{tabNote}}" hint-placeholder-val="{{ false }}"><span style="{{s.tabNote}}">{{tabNote}}</span></sc-if>
+      <sc-if value="{{uncommitted}}" hint-placeholder-val="{{ false }}"><span title="A transaction in this connection is waiting for Commit or Roll back" style="{{s.uncommitted}}">Uncommitted</span></sc-if>
+      <sc-if value="{{tabAction}}" hint-placeholder-val="{{ false }}"><span role="button" title="Open a new session on this connection" style="{{s.tabAction}}">{{tabAction}}</span></sc-if>
+      <span aria-label="Close connection" style="{{s.x}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></span>
+    </button>
+    <button type="button" title="{{otherLabel}}" style="{{s.conn}}"><span aria-label="{{otherLabel}}" style="{{otherDot}}">{{otherGlyph}}</span><span>{{otherConn}}</span><span style="{{s.prod}}">Production</span></button>
+    <button type="button" aria-label="Open connection" style="{{s.plus}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+  </div>
+
+  <div style="display: flex; flex: 1; min-height: 0">
+
+    <!-- View rail: Database and Scripts -->
+    <div role="tablist" aria-label="Sidebar views" aria-orientation="vertical" style="{{s.rail}}">
+      <button type="button" role="tab" aria-label="Database" aria-selected="{{isDb}}" title="Database  Ctrl+Shift+D" style="{{s.railDb}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.5"/><path d="M4.5 5.5v13c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5v-13M4.5 12c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5"/></svg></button>
+      <button type="button" role="tab" aria-label="Scripts" aria-selected="{{isScripts}}" title="Scripts  Ctrl+Shift+E" style="{{s.railScripts}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg></button>
+    </div>
+
+    <!-- Sidebar panel: the active view -->
+    <div style="{{s.sidebar}}">
+      <div style="{{s.viewHead}}">
+        <div style="display: flex; align-items: baseline; gap: 6px; min-width: 0">
+          <span style="font-weight: 500">{{viewName}}</span><span style="{{s.meta}}">{{connName}}</span><sc-if value="{{sideNote}}" hint-placeholder-val="{{ false }}"><span style="{{sideNoteStyle}}">{{sideNote}}</span></sc-if>
+        </div>
+        <div style="display: flex; align-items: center; gap: 2px">
+          <sc-if value="{{isScripts}}" hint-placeholder-val="{{ true }}">
+            <button type="button" aria-label="Add folder" title="Add folder…" style="{{s.iconSm}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+          </sc-if>
+          <sc-if value="{{refreshing}}" hint-placeholder-val="{{ false }}">
+            <button type="button" aria-label="Refreshing" aria-busy="true" title="Refresh  Ctrl+R" style="{{s.iconSpin}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.2-8.56"/></svg></button>
+          </sc-if>
+          <sc-if value="{{notRefreshing}}" hint-placeholder-val="{{ true }}">
+            <button type="button" aria-label="Refresh" title="Refresh  Ctrl+R" style="{{s.iconSm}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>
+          </sc-if>
+        </div>
+      </div>
+      <div style="{{s.filterRow}}">
+        <label style="{{s.filterBox}}">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 6h18M7 12h10M10 18h4"/></svg>
+          <input aria-label="{{filterLabel}}" placeholder="{{filterPh}}" style="{{s.filterInput}}">
+        </label>
+      </div>
+      <div style="display: flex; flex-direction: column; padding: 6px; overflow: hidden">
+        <sc-for list="{{tree}}" as="t" hint-placeholder-count="10">
+          <sc-if value="{{t.note}}" hint-placeholder-val="{{ false }}">
+            <div style="{{s.treeNote}}">customers has no script yet. It’s created when you edit the query.</div>
+          </sc-if>
+          <sc-if value="{{t.head}}" hint-placeholder-val="{{ false }}">
+            <div style="{{t.style}}">
+              <span style="display: flex; align-items: center; gap: 4px; min-width: 0"><span style="{{s.ellipsis}}">{{t.name}}</span>
+                <sc-if value="{{t.down}}" hint-placeholder-val="{{ true }}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></sc-if>
+                <sc-if value="{{t.right}}" hint-placeholder-val="{{ false }}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></sc-if>
+              </span>
+              <sc-if value="{{t.calm}}" hint-placeholder-val="{{ true }}"><span style="{{s.metaWeak}}">{{t.meta}}</span></sc-if>
+              <sc-if value="{{t.hot}}" hint-placeholder-val="{{ false }}">
+                <span style="display: flex; gap: 2px">
+                  <button type="button" aria-label="{{t.refreshLabel}}" style="{{s.rowBtn}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>
+                  <sc-if value="{{t.menuBtn}}" hint-placeholder-val="{{ false }}"><button type="button" aria-label="More" aria-haspopup="menu" style="{{t.menuStyle}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button></sc-if>
+                </span>
+              </sc-if>
+            </div>
+          </sc-if>
+          <sc-if value="{{t.row}}" hint-placeholder-val="{{ true }}">
+            <div style="{{t.style}}">
+              <span style="{{s.chev}}">
+                <sc-if value="{{t.down}}" hint-placeholder-val="{{ false }}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></sc-if>
+                <sc-if value="{{t.right}}" hint-placeholder-val="{{ false }}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></sc-if>
+              </span>
+              <sc-if value="{{t.iTable}}" hint-placeholder-val="{{ false }}"><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="{{s.mutedC}}"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10"/></svg></sc-if>
+              <sc-if value="{{t.iView}}" hint-placeholder-val="{{ false }}"><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="{{s.mutedC}}"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></sc-if>
+              <sc-if value="{{t.iFolder}}" hint-placeholder-val="{{ false }}"><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" style="{{s.mutedC}}"><path d="M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/></svg></sc-if>
+              <sc-if value="{{t.iFile}}" hint-placeholder-val="{{ true }}"><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="{{s.mutedC}}"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg></sc-if>
+              <sc-if value="{{t.iHist}}" hint-placeholder-val="{{ false }}"><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="{{s.mutedC}}"><path d="M3 12a9 9 0 1 0 2.7-6.4L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg></sc-if>
+              <span style="{{t.nameStyle}}">{{t.name}}</span>
+              <sc-if value="{{t.calm}}" hint-placeholder-val="{{ true }}"><span style="{{s.metaWeak}}">{{t.meta}}</span></sc-if>
+              <sc-if value="{{t.dirty}}" hint-placeholder-val="{{ false }}"><span aria-label="Unsaved changes" title="Unsaved changes" style="{{s.dirtyDot}}"></span></sc-if>
+              <sc-if value="{{t.open}}" hint-placeholder-val="{{ false }}"><span aria-label="Open in a tab" title="Open in a tab" style="{{s.openDot}}"></span></sc-if>
+              <sc-if value="{{t.hot}}" hint-placeholder-val="{{ false }}"><button type="button" aria-label="More" aria-haspopup="menu" style="{{t.menuStyle}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button></sc-if>
+            </div>
+          </sc-if>
+        </sc-for>
+      </div>
+    </div>
+
+    <!-- Everything from here belongs to the query tab in front -->
+    <div style="display: flex; flex-direction: column; flex: 1; min-width: 0">
+
+      <!-- Query tab bar -->
+      <div style="{{s.queryBar}}">
+        <div style="display: flex; align-items: stretch; min-width: 0">
+          <sc-for list="{{qtabs}}" as="q" hint-placeholder-count="3">
+            <button type="button" title="{{q.full}}" style="{{q.style}}">
+              <sc-if value="{{q.isTable}}" hint-placeholder-val="{{ false }}"><svg aria-label="Table tab" role="img" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="{{s.mutedC}}"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10"/></svg></sc-if>
+              <sc-if value="{{q.isView}}" hint-placeholder-val="{{ false }}"><svg aria-label="View tab" role="img" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="{{s.mutedC}}"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></sc-if>
+              <sc-if value="{{q.isQuery}}" hint-placeholder-val="{{ false }}"><svg aria-label="Query tab" role="img" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="{{s.mutedC}}"><path d="M14 3v5h5M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="m10 13-2 2 2 2M14 13l2 2-2 2"/></svg></sc-if>
+              <sc-if value="{{q.isFile}}" hint-placeholder-val="{{ true }}"><svg aria-label="Script tab" role="img" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="{{s.mutedC}}"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg></sc-if>
+              <span style="{{s.tabLabel}}">{{q.label}}</span><sc-if value="{{q.sess}}" hint-placeholder-val="{{ false }}"><span title="{{q.sessTitle}}" style="{{q.sessStyle}}">{{q.sess}}</span></sc-if>
+              <sc-if value="{{q.dirty}}" hint-placeholder-val="{{ false }}"><span aria-label="Unsaved changes" style="{{s.dirtyDot}}"></span></sc-if>
+              <sc-if value="{{q.sel}}" hint-placeholder-val="{{ false }}"><span aria-label="Tab menu" style="{{s.x}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></span><span aria-label="Close tab" style="{{s.x}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></span></sc-if>
+            </button>
+          </sc-for>
+          <button type="button" aria-label="New query tab" style="{{s.plus}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+        </div>
+        <div style="display: flex; align-items: center; gap: 2px; padding: 0 8px">
+          <button type="button" aria-label="Table details" aria-pressed="{{inspector}}" title="Table details  Ctrl+I" style="{{s.inspBtn}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg></button>
+          <button type="button" aria-label="Preferences" style="{{s.icon}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg></button>
+        </div>
+      </div>
+
+      <div style="display: flex; flex: 1; min-height: 0">
+
+        <!-- Left: path bar, editor, output -->
+        <div style="display: flex; flex-direction: column; flex: 1; min-width: 0">
+          <div style="{{s.pathBar}}">
+            <div style="display: flex; align-items: center; gap: 6px; min-width: 0">
+              <span>{{connName}}</span><span>/</span><span>{{dbName}}</span><span>/</span>
+              <button type="button" aria-haspopup="menu" style="{{s.schemaBtn}}"><span>{{schema}}</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+              <sc-if value="{{pathTable}}" hint-placeholder-val="{{ false }}"><span>/</span><span style="{{s.fg}}">{{pathTable}}</span></sc-if>
+              <sc-if value="{{pathFile}}" hint-placeholder-val="{{ false }}"><span>/</span><span title="{{pathFull}}" style="{{s.fg}}">{{pathFile}}</span></sc-if>
+            </div>
+            <div style="display: flex; align-items: center; gap: 2px">
+              <button type="button" aria-label="Format SQL" title="Format SQL  Ctrl+Shift+F" style="{{s.iconSm}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M8 12h12M8 18h8M4 12h0M4 18h0"/></svg></button>
+              <button type="button" aria-label="Word wrap" style="{{s.iconSm}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M3 12h15a3 3 0 0 1 0 6h-4M16 16l-2 2 2 2M3 18h7"/></svg></button>
+              <button type="button" aria-label="Find" title="Find  Ctrl+F" style="{{s.iconSm}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button>
+              <span style="{{s.vsep}}"></span>
+              <sc-if value="{{cancelOff}}" hint-placeholder-val="{{ false }}"><button type="button" disabled aria-disabled="true" aria-describedby="cancel-tip" style="{{s.cancelOff}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m5.7 5.7 12.6 12.6"/></svg><span>Cancel</span></button></sc-if>
+              <button type="button" style="{{s.ghost}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 5h4M3 12h4M3 19h4M10 5h11M13 12h8M13 19h8M10 5v14"/></svg><span>Explain</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+              <sc-if value="{{fileIdle}}" hint-placeholder-val="{{ true }}"><button type="button" title="Run all statements in this file" style="{{s.run}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M7 4v16l13-8z"/></svg><span>Run file</span><span style="opacity: 0.7; font-weight: 400">Ctrl+Shift+Enter</span></button></sc-if>
+              <sc-if value="{{fileRunning}}" hint-placeholder-val="{{ false }}"><button type="button" title="Cancel the file run" style="{{s.runCancel}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg><span>Cancel</span><span style="opacity: 0.7; font-weight: 400">Esc</span></button></sc-if>
+            </div>
+          </div>
+
+          <!-- Script changed on disk while the tab has unsaved edits -->
+          <sc-if value="{{reconnected}}" hint-placeholder-val="{{ false }}">
+            <div role="status" style="{{s.noticeBar}}">
+              <span style="display: flex; align-items: center; gap: 8px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="{{s.primaryC}}"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg><span>{{reconnected}}</span></span>
+              <span style="display: flex; align-items: center; gap: 6px">
+                <button type="button" style="{{s.outlineSm}}">Run again</button>
+                <button type="button" aria-label="Dismiss" style="{{s.iconSm}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+              </span>
+            </div>
+          </sc-if>
+          <!-- Session settings not restored after a reconnect -->
+          <sc-if value="{{restorePanel}}" hint-placeholder-val="{{ false }}">
+            <div role="status" style="{{s.restorePanel}}">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 26px">
+                <span style="display: flex; align-items: center; gap: 8px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="{{s.primaryC}}"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg><span>{{rp.title}}</span></span>
+                <span style="display: flex; align-items: center; gap: 6px">
+                  <button type="button" title="Run these on the new session, in order" style="{{s.primarySm}}">Replay settings</button>
+                  <button type="button" style="{{s.ghostSm}}">Dismiss</button>
+                </span>
+              </div>
+              <div style="{{s.rpList}}">
+                <sc-for list="{{rp.rows}}" as="r" hint-placeholder-count="4">
+                  <div style="{{s.rpRow}}"><span style="{{s.rpNum}}">{{r.n}}</span><span style="white-space: pre"><sc-for list="{{r.segs}}" as="g"><span style="{{g.style}}">{{g.text}}</span></sc-for></span></div>
+                </sc-for>
+                <button type="button" style="{{s.linkBtn}} align-self: flex-start; margin-left: 22px">{{rp.more}}</button>
+              </div>
+              <span style="{{s.rpFoot}}">{{rp.temp}}</span>
+            </div>
+          </sc-if>
+          <sc-if value="{{failBar}}" hint-placeholder-val="{{ false }}">
+            <div role="alert" style="{{s.failBar}}">
+              <span style="display: flex; align-items: center; gap: 8px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="{{s.redC}}"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h0"/></svg><span>Couldn’t save chargebacks_daily.sql: permission denied.</span></span>
+              <button type="button" style="{{s.outlineSm}}">Retry</button>
+            </div>
+          </sc-if>
+          <sc-if value="{{diskBar}}" hint-placeholder-val="{{ false }}">
+            <div role="status" style="{{s.diskBar}}">
+              <span style="display: flex; align-items: center; gap: 8px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="{{s.ochreC}}"><path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17h0"/></svg><span>chargebacks_daily.sql changed on disk.</span></span>
+              <span style="display: flex; align-items: center; gap: 6px">
+                <button type="button" style="{{s.outlineSm}}">Reload</button>
+                <button type="button" style="{{s.ghostSm}}">Keep mine</button>
+              </span>
+            </div>
+          </sc-if>
+
+          <div style="{{s.editor}}">
+            <sc-if value="{{emptyEditor}}" hint-placeholder-val="{{ false }}">
+              <div style="{{s.curLine}}"><span style="{{s.gut}}"></span><span style="{{s.lineNo}}">1</span><span style="{{s.placeholder}}">Write a query. Ctrl+Enter runs the statement at the cursor.</span></div>
+            </sc-if>
+            <sc-for list="{{sql}}" as="l" hint-placeholder-count="6">
+              <div style="{{l.style}}"><span style="{{l.gut}}"><sc-if value="{{l.hasBadge}}" hint-placeholder-val="{{ false }}"><button type="button" aria-label="Run statement {{l.badge}}" title="{{l.numTitle}}" style="{{l.badgeStyle}}">{{l.badge}}</button></sc-if><sc-if value="{{l.hasCancel}}" hint-placeholder-val="{{ false }}"><button type="button" aria-label="Cancel statement {{l.badge}}" title="Cancel  Esc" style="{{l.cancelStyle}}"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="{{s.ringTrack}}" stroke-width="1.5"/><path d="M8 1.5a6.5 6.5 0 0 1 6.5 6.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><rect x="5.5" y="5.5" width="5" height="5" rx="1" fill="currentColor"/></svg></button></sc-if><sc-if value="{{l.hasPending}}" hint-placeholder-val="{{ false }}"><span role="img" aria-label="Statement {{l.badge}} pending commit" title="Pending commit" style="{{s.badgeDone}}"><span style="{{s.pendingDot}}"></span></span></sc-if><sc-if value="{{l.hasDone}}" hint-placeholder-val="{{ false }}"><span role="img" aria-label="Statement {{l.badge}} done" title="Statement {{l.badge}} done" style="{{s.badgeDone}}"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span></sc-if><sc-if value="{{l.hasErr}}" hint-placeholder-val="{{ false }}"><span role="img" aria-label="Statement {{l.badge}} failed" title="Statement {{l.badge}} failed" style="{{s.badgeErr}}"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></span></sc-if><sc-if value="{{l.hasBusy}}" hint-placeholder-val="{{ false }}"><span role="img" aria-label="Statement {{l.badge}} running; cancel unavailable" title="Running. Cancel isn’t available on this connection" style="{{s.badgeCancel}}"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="{{s.ringTrack}}" stroke-width="1.5"/><path d="M8 1.5a6.5 6.5 0 0 1 6.5 6.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span></sc-if><sc-if value="{{l.hasUnknown}}" hint-placeholder-val="{{ false }}"><span role="img" aria-label="Statement {{l.badge}}: outcome unknown" title="Outcome unknown: the connection dropped while it ran" style="{{s.badgeUnknown}}">?</span></sc-if><sc-if value="{{l.hasRun}}" hint-placeholder-val="{{ false }}"><button type="button" aria-label="Run statement {{l.badge}}" title="{{l.runTitle}}" style="{{l.runStyle}}"><svg width="8" height="8" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 3v18l15-9z"/></svg></button></sc-if></span><span style="{{s.lineNo}}">{{l.n}}</span><span style="white-space: pre"><sc-for list="{{l.segs}}" as="g"><span style="{{g.style}}">{{g.text}}</span></sc-for></span></div>
+            </sc-for>
+          </div>
+
+          <div style="{{s.output}}">
+            <div style="{{s.outBar}}">
+              <div style="display: flex; align-items: stretch">
+                <button type="button" style="{{resTab}}">Results</button>
+                <button type="button" style="{{msgTab}}">Messages<span style="{{s.count}}">{{msgCount}}</span></button>
+                <button type="button" style="{{s.otab}}">Activity<span style="{{s.count}}">9</span></button>
+              </div>
+              <sc-if value="{{stmtSel}}" hint-placeholder-val="{{ false }}">
+                <div style="display: flex; align-items: center; padding: 0 8px"><button type="button" aria-haspopup="menu" title="Results of the chosen statement" style="{{s.ghostSm}}">{{stmtLabel}}<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></div>
+              </sc-if>
+              <!-- Find in results (Ctrl+F with the grid focused) -->
+              <sc-if value="{{find}}" hint-placeholder-val="{{ false }}">
+                <div role="search" style="display: flex; align-items: center; gap: 4px; padding: 0 8px">
+                  <label style="{{s.findBox}}">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                    <input aria-label="Find in results" value="refunded" style="{{s.filterInput}}">
+                    <span style="{{s.findCount}}">3 of 12</span>
+                  </label>
+                  <button type="button" aria-label="Previous match" title="Previous  Shift+Enter" style="{{s.iconSm}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m18 15-6-6-6 6"/></svg></button>
+                  <button type="button" aria-label="Next match" title="Next  Enter" style="{{s.iconSm}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+                  <button type="button" aria-label="Close find" title="Close  Esc" style="{{s.iconSm}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+                </div>
+              </sc-if>
+              <span style="flex: 1"></span>
+              <div style="display: flex; align-items: center; gap: 2px; padding: 0 6px 0 10px">
+                <span style="display: flex; align-items: center; gap: 8px; padding-right: 8px"><span style="{{s.receipt}}">{{rowsLabel}}</span><span style="{{s.receiptMono}}">{{ms}}</span></span>
+                <sc-if value="{{showEdit}}" hint-placeholder-val="{{ false }}">
+                <button type="button" aria-pressed="{{editOn}}" disabled="{{editDisabled}}" title="{{editTitle}}" style="{{editBtn}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></svg>Edit</button>
+                  <span style="{{s.vsep}}"></span>
+                </sc-if>
+                <button type="button" style="{{s.ghostSm}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1M16 3h1a2 2 0 0 1 2 2v5a2 2 0 0 0 2 2 2 2 0 0 0-2 2v5a2 2 0 0 1-2 2h-1"/></svg>Raw</button>
+                <button type="button" style="{{s.ghostSm}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>Copy<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+                <button type="button" style="{{s.ghostSm}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>Export…</button>
+                <button type="button" aria-label="More" style="{{s.iconSm}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>
+                <button type="button" aria-label="Maximize results" style="{{s.iconSm}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button>
+              </div>
+            </div>
+
+            <!-- Session lost: what was lost, and what Jnana did -->
+            <sc-if value="{{oStrip}}" hint-placeholder-val="{{ false }}">
+              <div role="alert" style="{{oStrip.style}}">
+                <span style="{{oStrip.iconStyle}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h0"/></svg></span>
+                <span style="flex: 1; min-width: 0"><span style="font-weight: 600">{{oStrip.bold}}</span> {{oStrip.text}}</span>
+                <span style="display: flex; align-items: center; gap: 6px; flex: none">
+                  <sc-if value="{{oStrip.ghost}}" hint-placeholder-val="{{ false }}"><button type="button" style="{{s.outlineSm}}">{{oStrip.ghost}}</button></sc-if>
+                  <sc-if value="{{oStrip.primary}}" hint-placeholder-val="{{ false }}"><button type="button" style="{{s.primarySm}}">{{oStrip.primary}}</button></sc-if>
+                  <sc-if value="{{oStrip.dismiss}}" hint-placeholder-val="{{ false }}"><button type="button" aria-label="Dismiss" style="{{s.iconSm}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></sc-if>
+                </span>
+              </div>
+            </sc-if>
+
+            <!-- Production: writes wait for Commit -->
+            <sc-if value="{{prodStrip}}" hint-placeholder-val="{{ false }}">
+              <div role="alert" style="{{s.prodStrip}}">
+                <span style="display: flex; align-items: center; gap: 8px; min-width: 0"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="{{s.ochreC}}"><path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17h0"/></svg><span><span style="font-weight: 600">Not committed yet.</span> {{prodStrip}}</span></span>
+                <span style="display: flex; align-items: center; gap: 6px; flex: none">
+                  <button type="button" style="{{s.outlineSm}}">Roll back</button>
+                  <button type="button" style="{{s.commitBtn}}">Commit</button>
+                </span>
+                <span style="flex: 1"></span>
+                <span style="{{s.receipt}}">Rolls back in 4:32 if left open</span>
+              </div>
+            </sc-if>
+
+            <!-- Edit mode strip -->
+            <sc-if value="{{editOn}}" hint-placeholder-val="{{ false }}">
+              <div role="status" style="{{s.editStrip}}">
+                <span>Editing <span style="{{s.fgMono}}">public.orders</span>. Changes are reviewed before they run.</span>
+                <span style="display: flex; align-items: center; gap: 6px">
+                  <sc-if value="{{hasChanges}}" hint-placeholder-val="{{ true }}">
+                    <span style="font-weight: 500; padding-right: 4px">3 changes</span>
+                    <button type="button" style="{{s.ghostSm}}">Discard</button>
+                    <button type="button" style="{{s.primarySm}}">Review</button>
+                    <span style="{{s.vsep}}"></span>
+                  </sc-if>
+                  <button type="button" style="{{s.outlineSm}}">Done</button>
+                </span>
+              </div>
+            </sc-if>
+
+            <!-- Table query bar: the table query lives here (pills or SQL); regular tabs use it for local sort/filter -->
+            <sc-if value="{{fbar}}" hint-placeholder-val="{{ false }}">
+              <div role="toolbar" aria-label="Table query" style="{{s.fbar}}">
+                <sc-if value="{{userResults}}" hint-placeholder-val="{{ false }}">
+                  <span style="{{s.showing}}"><span>Showing statement 1</span><span>·</span><button type="button" style="{{s.linkBtn}}">Show table</button><span style="{{s.kbd}}">Ctrl+0</span></span>
+                </sc-if>
+                <div style="{{barMain}}">
+                  <sc-if value="{{pillsMode}}" hint-placeholder-val="{{ true }}">
+                    <sc-if value="{{tableNameChip}}" hint-placeholder-val="{{ false }}"><span style="{{s.tableName}}">{{tableNameChip}}</span></sc-if>
+                    <sc-for list="{{chips}}" as="c" hint-placeholder-count="2">
+                      <span style="{{s.chip}}"><button type="button" title="Edit filter" style="{{s.chipBody}}"><span>{{c.col}}</span><span style="{{s.chipOp}}">{{c.op}}</span><span style="{{s.chipVal}}">{{c.val}}</span></button><button type="button" aria-label="Remove filter on {{c.col}}" style="{{s.chipX}}"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></span>
+                    </sc-for>
+                    <sc-if value="{{sortChip}}" hint-placeholder-val="{{ false }}">
+                      <span style="{{s.chip}}"><button type="button" title="Sorted descending" style="{{s.chipBody}}"><span>{{sortChip}}</span><span style="{{s.chipOp}}"><svg aria-label="Descending" role="img" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"/></svg></span></button><button type="button" aria-label="Remove sort" style="{{s.chipX}}"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></span>
+                    </sc-if>
+                    <button type="button" aria-haspopup="dialog" style="{{addFilterBtn}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Filter</button>
+                    <sc-if value="{{limitChip}}" hint-placeholder-val="{{ false }}"><button type="button" aria-haspopup="menu" title="Row limit" style="{{s.limitChip}}"><span>Limit</span><span style="{{s.chipVal}}">100</span><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></sc-if>
+                    <span style="flex: 1"></span>
+                    <sc-if value="{{fetchedNote}}" hint-placeholder-val="{{ false }}"><span style="{{s.receipt}}">on 100 fetched rows</span></sc-if>
+                    <sc-if value="{{clearAll}}" hint-placeholder-val="{{ false }}"><button type="button" title="Clear filters and sort" style="{{s.ghostSm}}">Clear all</button></sc-if>
+                  </sc-if>
+                  <sc-if value="{{sqlMode}}" hint-placeholder-val="{{ false }}">
+                    <span title="{{lockedText}}" style="{{s.barSql}}"><sc-for list="{{locked}}" as="g"><span style="{{g.style}}">{{g.text}}</span></sc-for></span>
+                    <button type="button" aria-label="Copy query" title="Copy query" style="{{s.iconSm}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg></button>
+                  </sc-if>
+                </div>
+                <sc-if value="{{tableBar}}" hint-placeholder-val="{{ false }}">
+                  <span style="display: flex; align-items: center; gap: 4px; flex: none">
+                    <button type="button" aria-label="Run table query" title="Run table query  Ctrl+0" style="{{s.barRun}}"><svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 3v18l15-9z"/></svg></button>
+                    <div role="radiogroup" aria-label="Show the table query as" style="{{s.seg}}">
+                      <button type="button" role="radio" aria-checked="{{pillsMode}}" aria-label="Pills" title="Pills" style="{{segPills}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="8" width="9" height="8" rx="4"/><rect x="13" y="8" width="9" height="8" rx="4"/></svg></button>
+                      <button type="button" role="radio" aria-checked="{{sqlMode}}" aria-label="SQL" title="SQL" style="{{segSql}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 8-4 4 4 4M16 8l4 4-4 4"/></svg></button>
+                    </div>
+                  </span>
+                </sc-if>
+              </div>
+            </sc-if>
+
+            <sc-if value="{{showMessages}}" hint-placeholder-val="{{ false }}">
+              <div role="log" aria-label="Messages" style="display: flex; flex-direction: column; padding: 6px 0">
+                <sc-for list="{{messages}}" as="m" hint-placeholder-count="2">
+                  <div style="{{s.msgRow}}"><span style="{{s.gut}}"><span style="{{m.badgeStyle}}">{{m.n}}</span></span><span style="{{s.msgVerb}}">{{m.verb}}</span><span>·</span><span style="{{m.detailStyle}}">{{m.detail}}</span><span style="flex: 1"></span><span style="{{s.receiptMono}}">{{m.time}}</span></div>
+                </sc-for>
+                <sc-if value="{{msgBlock}}" hint-placeholder-val="{{ false }}">
+                  <div style="{{s.msgBlock}}">
+                    <span style="{{msgBlock.titleStyle}}">{{msgBlock.title}}</span>
+                    <span style="{{s.msgBody}}">{{msgBlock.body}}</span>
+                    <div style="{{s.msgSql}}"><sc-for list="{{msgBlock.segs}}" as="g"><span style="{{g.style}}">{{g.text}}</span></sc-for></div>
+                    <span style="display: flex; gap: 6px; padding-top: 2px"><button type="button" style="{{s.outlineSm}}">{{msgBlock.action}}</button></span>
+                  </div>
+                </sc-if>
+                <sc-if value="{{msgNoteText}}" hint-placeholder-val="{{ true }}"><div style="{{s.msgNote}}">{{msgNoteText}}</div></sc-if>
+              </div>
+            </sc-if>
+            <sc-if value="{{showGrid}}" hint-placeholder-val="{{ true }}">
+            <div style="{{s.gridHead}}">
+              <span style="{{s.cNum}}">#</span>
+              <sc-if value="{{editOn}}" hint-placeholder-val="{{ false }}"><span style="{{s.ckCell}}"><input type="checkbox" aria-label="Mark all rows for deletion" style="{{s.ck}}"></span></sc-if>
+              <sc-for list="{{gridCols}}" as="c" hint-placeholder-count="5">
+                <span style="{{c.style}}"><span>{{c.name}}</span>
+                  <sc-if value="{{c.desc}}" hint-placeholder-val="{{ false }}"><svg aria-label="Sorted descending" role="img" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="{{s.primaryC}}"><path d="M12 5v14M6 13l6 6 6-6"/></svg></sc-if>
+                  <sc-if value="{{c.hot}}" hint-placeholder-val="{{ false }}"><span style="flex: 1"></span><button type="button" aria-label="Column menu" aria-haspopup="menu" style="{{s.hdrBtn}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></sc-if>
+                </span>
+              </sc-for>
+            </div>
+            <div style="display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden">
+              <sc-for list="{{gridRows}}" as="r" hint-placeholder-count="10">
+                <div style="{{r.style}}"><span style="{{r.numStyle}}">{{r.n}}</span><sc-if value="{{r.ck}}" hint-placeholder-val="{{ false }}"><span style="{{s.ckCell}}"><input type="checkbox" aria-label="Mark row {{r.n}} for deletion" checked="{{r.checked}}" style="{{s.ck}}"></span></sc-if><sc-if value="{{r.ckBlank}}" hint-placeholder-val="{{ false }}"><span style="{{s.ckCell}}"></span></sc-if><sc-for list="{{r.cells}}" as="v" hint-placeholder-count="5"><span style="{{v.style}}"><sc-if value="{{v.plain}}" hint-placeholder-val="{{ true }}">{{v.text}}</sc-if><sc-if value="{{v.editing}}" hint-placeholder-val="{{ false }}"><span style="{{s.cellEdit}}"><span>{{v.text}}</span><span style="{{s.caretSm}}"></span></span></sc-if></span></sc-for></div>
+              </sc-for>
+              <sc-if value="{{addRow}}" hint-placeholder-val="{{ false }}">
+                <div style="display: flex; align-items: center; height: 32px; flex: none; padding-left: 70px">
+                  <button type="button" style="{{s.ghostSmMuted}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add row</button>
+                </div>
+              </sc-if>
+            </div>
+            </sc-if>
+            <!-- Paging status line -->
+            <sc-if value="{{paging}}" hint-placeholder-val="{{ false }}">
+              <div style="{{s.pageBar}}">
+                <span style="display: flex; align-items: center; gap: 6px"><span>100 rows</span><span>·</span><button type="button" style="{{s.linkBtn}}">Load 100 more</button><span>·</span><button type="button" title="Asks first above 100,000 rows" style="{{s.linkBtn}}">Load all</button></span>
+                <span>{{sortNote}}</span>
+              </div>
+            </sc-if>
+          </div>
+        </div>
+
+        <!-- Right: this tab's inspector -->
+        <sc-if value="{{inspector}}" hint-placeholder-val="{{ false }}">
+          <div style="{{s.inspector}}">
+            <div style="{{s.inspHead}}">
+              <div style="display: flex; align-items: center; gap: 8px">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="{{s.mutedC}}"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10"/></svg>
+                <span style="font-weight: 600">orders</span><span style="{{s.meta}}">public · table</span>
+              </div>
+              <button type="button" aria-label="Close details" style="{{s.icon}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+            </div>
+            <div style="{{s.inspTabs}}">
+              <button type="button" style="{{s.itabSel}}">Columns</button>
+              <button type="button" style="{{s.itab}}">Indexes<span style="{{s.count}}">2</span></button>
+              <button type="button" style="{{s.itab}}">Constraints<span style="{{s.count}}">1</span></button>
+              <button type="button" style="{{s.itab}}">DDL</button>
+            </div>
+            <div style="{{s.colBar}}">
+              <span style="{{s.meta}}">6 columns</span>
+              <button type="button" title="Copy all column names, comma-separated" style="{{s.ghostSm}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg><span>Copy all names</span></button>
+            </div>
+            <div style="display: flex; flex-direction: column; padding: 4px 0">
+              <sc-for list="{{cols}}" as="c" hint-placeholder-count="6">
+                <div style="{{s.colRow}}">
+                  <span style="{{s.keyMark}}">{{c.key}}</span>
+                  <span style="{{s.colName}}">{{c.name}}</span>
+                  <span style="{{s.colType}}">{{c.type}}</span><span style="{{s.colNull}}">{{c.nullable}}</span>
+                </div>
+              </sc-for>
+            </div>
+            <div style="{{s.inspFoot}}"><span>≈ 200k rows · 23.1 MB</span><span>References customers(id)</span></div>
+          </div>
+        </sc-if>
+      </div>
+    </div>
+  </div>
+
+  <!-- Status bar -->
+  <div style="{{s.status}}">
+    <div style="display: flex; gap: 16px"><sc-if value="{{statusConn}}" hint-placeholder-val="{{ false }}"><span style="{{statusConnStyle}}">{{statusConn}}</span></sc-if><sc-if value="{{statusAction}}" hint-placeholder-val="{{ false }}"><button type="button" style="{{s.statusLink}}">{{statusAction}}</button></sc-if><span style="{{s.fg}}">{{engine}}</span><span>{{dbName}}</span><span>{{schema}}</span><span>{{dbUser}}</span><span>{{pid}}</span><span>{{txMode}}</span><sc-for list="{{statusExtra}}" as="x" hint-placeholder-count="1"><span style="{{x.style}}">{{x.text}}</span></sc-for></div>
+    <div style="display: flex; gap: 16px"><sc-if value="{{stmtKey}}" hint-placeholder-val="{{ false }}"><span title="List statements">Statements  Ctrl+E</span></sc-if><sc-if value="{{saved}}" hint-placeholder-val="{{ false }}"><span>Saved</span></sc-if><span>{{cursor}}</span><span>Limit 10,000 rows</span></div>
+  </div>
+
+  <!-- Tooltip: disabled Cancel (no cancel privilege) -->
+  <sc-if value="{{cancelTip}}" hint-placeholder-val="{{ false }}">
+    <div id="cancel-tip" role="tooltip" style="{{s.cancelTip}}">
+      <span style="font-weight: 600">Cancel isn’t available on {{connName}}</span>
+      <sc-for list="{{cancelLines}}" as="c" hint-placeholder-count="3"><span>{{c.text}}</span></sc-for>
+    </div>
+  </sc-if>
+
+  <!-- Sessions of this connection, from the status bar -->
+  <sc-if value="{{sessPop}}" hint-placeholder-val="{{ false }}">
+    <div role="dialog" aria-label="Sessions on {{connName}}" style="{{s.sessPop}}">
+      <div style="display: flex; align-items: center; justify-content: space-between; padding: 2px 6px 6px"><span style="font-weight: 600">Sessions on {{connName}}</span><span style="{{s.receipt}}">3 of 4</span></div>
+      <sc-for list="{{sessRows}}" as="r" hint-placeholder-count="3">
+        <div style="{{r.style}}">
+          <span style="{{r.tagStyle}}">{{r.tag}}</span>
+          <span style="display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0"><span style="{{s.ellipsis}}">{{r.tabs}}</span><span style="{{r.stateStyle}}">{{r.state}}</span></span>
+          <span style="{{s.receiptMono}}">{{r.pid}}</span>
+        </div>
+      </sc-for>
+      <div role="separator" style="{{s.menuSep}}"></div>
+      <span style="{{s.popHint}}">Each tab has its own session, so Commit in one tab never commits another tab’s writes. Tabs in a group share one session and its transaction.</span>
+      <div style="display: flex; gap: 6px; padding: 6px 6px 4px"><button type="button" style="{{s.outlineSm}}">Leave the group</button><button type="button" style="{{s.ghostSm}}">Share with another tab…</button></div>
+      <span style="{{s.popHint}}">With all 4 in use, a new tab asks which session to join. The limit is in the connection’s Safety settings.</span>
+    </div>
+  </sc-if>
+
+  <!-- Tooltip: hover on a statement badge -->
+  <sc-if value="{{stmtTip}}" hint-placeholder-val="{{ false }}">
+    <div role="tooltip" style="{{s.stmtTip}}"><span>Run statement 2</span><span style="{{s.tipKeys}}">Ctrl+2</span></div>
+  </sc-if>
+
+  <!-- Tooltip: hover on a schema (Database) -->
+  <sc-if value="{{schemaTip}}" hint-placeholder-val="{{ false }}">
+    <div role="tooltip" style="{{s.schemaTip}}"><span>Refresh schema</span><span style="{{s.tipKeys}}">Reloads nfs tables and row estimates</span></div>
+  </sc-if>
+
+  <!-- Tooltip: hover on a table-tab script (Scripts) -->
+  <sc-if value="{{scriptTip}}" hint-placeholder-val="{{ false }}">
+    <div role="tooltip" style="{{s.scriptTip}}">
+      <span style="display: flex; align-items: center; gap: 6px"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="{{s.mutedC}}"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10"/></svg><span>Table tab for public.orders</span></span>
+      <span style="{{s.tipMono}}">-- jnana: table-tab connection=nfs-prod database=shop table=public.orders</span>
+    </div>
+  </sc-if>
+
+  <!-- Row menu (⋯) on a script or a folder -->
+  <sc-if value="{{menu}}" hint-placeholder-val="{{ false }}">
+    <div role="menu" style="{{menuStyle}}">
+      <sc-for list="{{menuItems}}" as="m" hint-placeholder-count="6">
+        <sc-if value="{{m.sep}}" hint-placeholder-val="{{ false }}"><div role="separator" style="{{s.menuSep}}"></div></sc-if>
+        <sc-if value="{{m.item}}" hint-placeholder-val="{{ true }}"><button type="button" role="menuitem" style="{{m.style}}"><span>{{m.label}}</span><span style="{{s.tipKeys}}">{{m.keys}}</span></button></sc-if>
+      </sc-for>
+    </div>
+  </sc-if>
+
+  <!-- Dialog: close a script with unsaved edits -->
+  <sc-if value="{{closeDialog}}" hint-placeholder-val="{{ false }}">
+    <div style="{{s.scrim}}">
+      <div role="alertdialog" aria-label="Query 3 isn’t saved yet" style="{{s.dialogSm}}">
+        <div style="display: flex; flex-direction: column; gap: 6px">
+          <span style="{{s.dialogTitle}}">Query 3 isn’t saved yet</span>
+          <span style="{{s.dialogBody}}">Save it to keep this query.</span>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px">
+          <button type="button" style="{{s.btnOutline}}">Don’t save</button>
+          <span style="flex: 1"></span>
+          <button type="button" style="{{s.btnOutline}}">Cancel</button>
+          <button type="button" style="{{s.btnPrimary}}">Save</button>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- Dialog: Ctrl+E statements of the open file (same frame as Ctrl+Y history) -->
+  <sc-if value="{{outline}}" hint-placeholder-val="{{ false }}">
+    <div style="{{s.scrim}}">
+      <div role="dialog" aria-label="Statements" style="{{s.outlineDlg}}">
+        <div style="display: flex; align-items: center; justify-content: space-between">
+          <span style="{{s.dialogTitle}}">Statements</span>
+          <button type="button" aria-label="Close" style="{{s.iconSm}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        </div>
+        <label style="{{s.searchBox}}">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input aria-label="Search statements" placeholder="Search statements" style="{{s.filterInput}}">
+        </label>
+        <div role="listbox" aria-label="Statements in chargebacks_daily.sql" style="height: 352px; display: flex; flex-direction: column; gap: 2px; overflow: hidden">
+          <sc-for list="{{outlineRows}}" as="o" hint-placeholder-count="5">
+            <button type="button" role="option" style="{{o.style}}">
+              <span style="{{s.gut}}"><span style="{{o.badgeStyle}}">{{o.n}}</span></span>
+              <span style="{{s.outlineSql}}"><sc-for list="{{o.segs}}" as="g"><span style="{{g.style}}">{{g.text}}</span></sc-for></span>
+              <span style="{{s.outlineLine}}">{{o.line}}</span>
+              <span style="{{s.outlineKeys}}">{{o.keys}}</span>
+            </button>
+          </sc-for>
+        </div>
+        <div style="display: flex; gap: 16px; font-size: 12px; color: {{s.mutedColor}}"><span>Enter runs</span><span>Alt+Enter goes to statement</span><span>Esc closes</span></div>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- Tooltip: disabled Edit toggle -->
+  <sc-if value="{{editTip}}" hint-placeholder-val="{{ false }}">
+    <div role="tooltip" style="{{s.editTip}}">
+      <sc-if value="{{editTipQuery}}" hint-placeholder-val="{{ false }}"><span>These results come from your query. Run the table query <span style="{{s.kbd}}">Ctrl+0</span> to edit public.orders.</span></sc-if>
+      <sc-if value="{{editTipPlain}}" hint-placeholder-val="{{ true }}"><span>{{editTitle}}</span></sc-if>
+    </div>
+  </sc-if>
+
+  <!-- Filter popover, anchored to + Filter -->
+  <sc-if value="{{popover}}" hint-placeholder-val="{{ false }}">
+    <div role="dialog" aria-label="Filter rows" style="{{s.fpop}}">
+      <div style="display: flex; align-items: center; gap: 8px; height: 28px">
+        <span style="{{s.receipt}}">Where</span>
+        <div role="radiogroup" aria-label="Match" style="{{s.seg}}">
+          <button type="button" role="radio" aria-checked="true" style="{{s.segOn}}">All of</button>
+          <button type="button" role="radio" aria-checked="false" style="{{s.segOff}}">Any of</button>
+        </div>
+        <span style="{{s.receipt}}">these conditions</span>
+      </div>
+      <sc-for list="{{conds}}" as="c" hint-placeholder-count="2">
+        <div style="display: flex; align-items: center; gap: 8px">
+          <button type="button" aria-haspopup="listbox" aria-label="Column" style="{{s.selCol}}"><span style="{{s.typeGlyph}}">{{c.glyph}}</span><span style="flex: 1; text-align: left">{{c.col}}</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+          <button type="button" aria-haspopup="listbox" aria-label="Operator" style="{{c.opStyle}}"><span style="flex: 1; text-align: left">{{c.op}}</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+          <input aria-label="Value" value="{{c.val}}" style="{{s.valInput}}">
+          <button type="button" aria-label="Remove condition" style="{{s.iconSm}}"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        </div>
+      </sc-for>
+      <div style="display: flex; align-items: center; justify-content: space-between; padding-top: 4px">
+        <button type="button" style="{{s.ghostSm}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add condition</button>
+        <button type="button" style="{{s.primarySm}}">Apply</button>
+      </div>
+    </div>
+    <div role="listbox" aria-label="Operators for total" style="{{s.opMenu}}">
+      <sc-for list="{{opItems}}" as="o" hint-placeholder-count="7">
+        <sc-if value="{{o.sep}}" hint-placeholder-val="{{ false }}"><div role="separator" style="{{s.menuSep}}"></div></sc-if>
+        <sc-if value="{{o.item}}" hint-placeholder-val="{{ true }}"><button type="button" role="option" aria-selected="{{o.on}}" style="{{o.style}}"><span style="{{o.monoStyle}}">{{o.label}}</span><sc-if value="{{o.on}}" hint-placeholder-val="{{ false }}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></sc-if></button></sc-if>
+      </sc-for>
+    </div>
+  </sc-if>
+
+  <!-- Dialog: leaving edit mode with pending changes -->
+  <sc-if value="{{doneDialog}}" hint-placeholder-val="{{ false }}">
+    <div style="{{s.scrim}}">
+      <div role="alertdialog" aria-label="Review changes before leaving edit mode" style="{{s.dialogSm}}">
+        <span style="{{s.dialogTitle}}">Review 3 changes before leaving edit mode?</span>
+        <div style="display: flex; align-items: center; gap: 8px">
+          <button type="button" style="{{s.btnOutline}}">Discard</button>
+          <span style="flex: 1"></span>
+          <button type="button" style="{{s.btnOutline}}">Cancel</button>
+          <button type="button" style="{{s.btnPrimary}}">Review</button>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- Dialog: DDL that commits implicitly (MySQL, Oracle) -->
+  <sc-if value="{{ddlDialog}}" hint-placeholder-val="{{ false }}">
+    <div style="{{s.scrim}}">
+      <div role="alertdialog" aria-label="Run DDL on Production" style="{{s.dialogSm}}">
+        <div style="display: flex; flex-direction: column; gap: 6px">
+          <span style="{{s.dialogTitle}}">ALTER TABLE commits immediately on Oracle and can’t be rolled back.</span>
+          <span style="{{s.dialogBody}}">Run it on nfs-ora (Production)?</span>
+        </div>
+        <div style="display: flex; align-items: center; justify-content: flex-end; gap: 8px">
+          <button type="button" style="{{s.btnOutline}}">Cancel</button>
+          <button type="button" style="{{s.btnWarn}}">Run</button>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- Dialog: review pending edits as SQL -->
+  <sc-if value="{{reviewDialog}}" hint-placeholder-val="{{ false }}">
+    <div style="{{s.scrim}}">
+      <div role="dialog" aria-label="Review changes" style="{{s.dialogLg}}">
+        <div style="display: flex; flex-direction: column; gap: 6px">
+          <span style="{{s.dialogTitle}}">Review changes</span>
+          <span style="{{s.dialogBody}}">3 changes to public.orders on orders (Production), in one transaction.</span>
+        </div>
+        <div style="{{s.sqlBox}}">
+          <sc-for list="{{reviewSql}}" as="l" hint-placeholder-count="6">
+            <div style="white-space: pre"><sc-for list="{{l.segs}}" as="g"><span style="{{g.style}}">{{g.text}}</span></sc-for></div>
+          </sc-for>
+        </div>
+        <sc-if value="{{reviewError}}" hint-placeholder-val="{{ false }}">
+          <div role="alert" style="{{s.errBox}}">
+            <span style="display: flex; align-items: center; gap: 8px; font-weight: 500"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h0"/></svg>Rolled back. Nothing was changed.</span>
+            <span style="{{s.errMono}}">insert or update on table "orders" violates foreign key constraint "orders_customer_id_fkey"</span>
+          </div>
+        </sc-if>
+        <div style="display: flex; align-items: center; justify-content: flex-end; gap: 8px">
+          <button type="button" style="{{s.btnOutline}}">Cancel</button>
+          <button type="button" style="{{s.btnPrimary}}">Apply</button>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+
+  <!-- Dialog: Preferences › Scripts -->
+  <sc-if value="{{prefsDialog}}" hint-placeholder-val="{{ false }}">
+    <div style="{{s.scrim}}">
+      <div role="dialog" aria-label="Preferences" style="{{s.prefs}}">
+        <nav aria-label="Preference sections" style="{{s.prefsNav}}">
+          <span style="padding: 4px 10px 10px; font-size: 15px; font-weight: 600">Preferences</span>
+          <sc-for list="{{prefNav}}" as="p" hint-placeholder-count="6">
+            <button type="button" style="{{p.style}}">{{p.label}}</button>
+          </sc-for>
+        </nav>
+        <div style="flex: 1; min-width: 0; padding: 18px 22px; display: flex; flex-direction: column; gap: 16px">
+          <span style="display: flex; flex-direction: column; gap: 4px"><span style="font-size: 14px; font-weight: 600">Scripts</span><span style="{{s.prefHint}}">Scripts save automatically as you edit.</span></span>
+          <div role="radiogroup" aria-labelledby="pf-save" style="display: flex; flex-direction: column; gap: 10px">
+            <span id="pf-save" style="font-size: 12px; font-weight: 500">When saving a new script</span>
+            <label style="display: flex; align-items: flex-start; gap: 10px; font-size: 13px">
+              <input type="radio" name="pf-save" checked="checked" style="{{s.radio}}">
+              <span style="display: flex; flex-direction: column; gap: 3px"><span>Save to the Jnana folder</span><span style="{{s.prefHint}}">~/Documents/Jnana/&lt;connection&gt;, named after the tab</span></span>
+            </label>
+            <label style="display: flex; align-items: flex-start; gap: 10px; font-size: 13px">
+              <input type="radio" name="pf-save" style="{{s.radio}}">
+              <span>Ask where to save</span>
+            </label>
+            <span style="{{s.prefHint}}">Ctrl+Shift+S always asks. Table tabs always save as &lt;database&gt;/&lt;schema&gt;/&lt;table&gt;.sql in the Jnana folder.</span>
+          </div>
+          <span style="flex: 1"></span>
+          <div style="display: flex; justify-content: flex-end"><button type="button" style="{{s.btnPrimary}}">Done</button></div>
+        </div>
+      </div>
+    </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"p4":{"editor":"enum","options":["none","lostTxn","manualLost","unknown","notRestored","noCancel","sessions"],"default":"none"},"env":{"editor":"enum","options":["production","staging","development"],"default":"production"},"conn":{"editor":"enum","options":["connected","connecting","reconnecting","lost","idle"],"default":"connected"},"other":{"editor":"enum","options":["connected","connecting","reconnecting","lost","idle"],"default":"connected"},"notice":{"editor":"enum","options":["none","reconnected"],"default":"none"},"fresh":{"editor":"boolean","default":false},"frontLabel":{"editor":null},"tabNote":{"editor":null},"scene":{"editor":"enum","options":["scripts","prodConfirm","prodConfirmFile","prodDDL","sortSql","editDisabled","statements","outline","running","runFile","filterPopover","headerMenu","editOff","editsDone","tableScript","tableScriptDb","tableNoFile","database","close","disk","saveFailed","fileMenu","folderMenu","prefs","sort","find","edits","review","reviewError","readonly"],"default":"statements"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.theme ?? 'dark') === 'dark';
+    const scene = this.props.scene ?? 'scripts';
+    const p4 = this.props.p4 ?? 'none';
+    const env = this.props.env ?? 'production';
+    const stmtScene = ['statements', 'outline', 'running', 'runFile', 'prodConfirm'].includes(scene);
+    const t = dark ? {
+      bg: '#17191E', chrome: '#1B1E24', muted: '#262A32', hover: '#22262D', border: '#2C3039', popover: '#1E2128',
+      fg: '#E4E2DC', mutedFg: '#9AA0AB', lineNo: '#5C6370', primary: '#7D9BF0', onPrimary: '#10131A', sel: 'rgba(125,155,240,0.16)',
+      green: '#6CC3A9', red: '#F07C72', ochre: '#E0AE5C', kw: '#8EA8F5', str: '#6CC3A9', num: '#E0AE5C', stripe: '#1A1D22', shadow: 'rgba(0,0,0,0.45)',
+      scrim: 'rgba(8,9,12,0.55)', editTint: 'rgba(224,174,92,0.16)', addTint: 'rgba(108,195,169,0.13)', delTint: 'rgba(240,124,114,0.13)',
+      warnTint: 'rgba(224,174,92,0.12)', match: 'rgba(224,174,92,0.24)', matchCur: 'rgba(224,174,92,0.5)', errTint: 'rgba(240,124,114,0.12)'
+    } : {
+      bg: '#F7F7F4', chrome: '#EFEFEA', muted: '#E5E5DF', hover: '#E9E9E3', border: '#DADAD2', popover: '#FBFBF9',
+      fg: '#1E222B', mutedFg: '#5B616C', lineNo: '#9A9EA6', primary: '#2D56C8', onPrimary: '#FFFFFF', sel: 'rgba(45,86,200,0.12)',
+      green: '#2E8070', red: '#B3362F', ochre: '#8F5A0D', kw: '#2D56C8', str: '#2E7A6B', num: '#8F5A0D', stripe: '#F1F1EC', shadow: 'rgba(30,34,43,0.16)',
+      scrim: 'rgba(30,34,43,0.28)', editTint: 'rgba(143,90,13,0.12)', addTint: 'rgba(46,128,112,0.12)', delTint: 'rgba(179,54,47,0.10)',
+      warnTint: 'rgba(143,90,13,0.09)', match: 'rgba(143,90,13,0.16)', matchCur: 'rgba(143,90,13,0.34)', errTint: 'rgba(179,54,47,0.08)'
+    };
+    const sans = 'Inter, sans-serif';
+    const mono = "'JetBrains Mono', monospace";
+
+    // Scene setup
+    const scriptsGroup = ['prodConfirm', 'prodConfirmFile', 'prodDDL', 'scripts', 'statements', 'outline', 'running', 'runFile', 'tableScript', 'tableNoFile', 'close', 'disk', 'saveFailed', 'fileMenu', 'folderMenu', 'prefs'].includes(scene);
+    const nfsConn = scriptsGroup || scene === 'tableScriptDb';
+    const view = scriptsGroup ? 'scripts' : 'database';
+    const tableScript = scene === 'tableScript' || scene === 'tableScriptDb';
+    const tableNoFile = scene === 'tableNoFile';
+    const front = tableScript ? 'orders' : tableNoFile ? 'customers' : scene === 'close' ? 'Query 3' : scene === 'prodConfirmFile' ? 'recon_cleanup.sql' : scene === 'prodDDL' ? 'add_reviewed_by.sql' : scriptsGroup ? 'chargebacks_daily.sql'
+      : scene === 'find' ? 'Query 3' : scene === 'readonly' ? 'revenue_by_country' : 'orders';
+    const isTableTab = ['orders', 'customers', 'revenue_by_country'].includes(front);
+    const inspector = scene === 'database' || tableScript;
+    const gridKey = scene === 'prodConfirmFile' ? 'returning' : scene === 'prodDDL' ? 'none' : tableNoFile ? 'customers' : scene === 'editDisabled' ? 'statusAgg' : tableScript || scene === 'database' ? 'orders'
+      : scene === 'editOff' ? 'orders'
+      : ['sort', 'sortSql', 'filterPopover', 'headerMenu'].includes(scene) ? 'sorted' : scene === 'find' ? 'find'
+      : ['edits', 'review', 'reviewError', 'editsDone'].includes(scene) ? 'edits'
+      : scene === 'readonly' ? 'revenue' : scene === 'close' ? 'query3' : scene === 'running' ? 'pending' : scene === 'runFile' ? 'status' : stmtScene ? 'late' : 'scripts';
+
+    const btn = 'display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; border-radius: 6px; border: none; font: inherit; font-size: 13px; cursor: default; background: transparent; ';
+    const iconBase = btn + 'width: 26px; padding: 0; justify-content: center; ';
+    const tabS = (sel, h) => 'display: flex; align-items: center; gap: 6px; box-sizing: border-box; height: ' + h + 'px; padding: 0 6px 0 12px; border: none; margin: 0; font: inherit; font-size: 13px; cursor: default; color: ' + (sel ? t.fg : t.mutedFg) + '; background: ' + (sel ? t.bg : 'transparent') + '; border-left: 1px solid ' + (sel ? t.border : 'transparent') + '; border-right: 1px solid ' + (sel ? t.border : 'transparent') + ';';
+    const railBtn = (on) => iconBase + 'width: 28px; height: 28px; color: ' + (on ? t.fg : t.mutedFg) + '; background: ' + (on ? t.muted : 'transparent') + ';';
+    const pop = 'background: ' + t.popover + '; border: 1px solid ' + t.border + '; box-shadow: 0 6px 18px ' + t.shadow + ';';
+    const btnLg = 'display: flex; align-items: center; height: 30px; padding: 0 12px; border-radius: 6px; font: inherit; font-size: 13px; cursor: default; ';
+
+    const s = {
+      root: 'position: relative; width: 1440px; height: 900px; display: flex; flex-direction: column; overflow: hidden; font-family: ' + sans + '; font-size: 13px; color: ' + t.fg + '; background: ' + t.bg + ';',
+      titleBar: 'display: flex; align-items: stretch; height: 38px; flex: none; box-sizing: border-box; background: ' + t.chrome + '; border-bottom: 2px solid ' + t.red + ';',
+      light: 'width: 12px; height: 12px; border-radius: 50%; background: ' + t.border + ';',
+      connSel: tabS(true, 36), conn: tabS(false, 36),
+      okDot: 'width: 7px; height: 7px; border-radius: 50%; flex: none; background: ' + t.green + ';',
+      prod: 'font-size: 11px; color: ' + t.red + ';',
+      x: 'display: flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 4px; color: ' + t.mutedFg + ';',
+      plus: iconBase + 'align-self: center; margin-left: 4px; color: ' + t.mutedFg + ';',
+      icon: iconBase + 'color: ' + t.mutedFg + ';', iconOff: iconBase + 'color: ' + t.lineNo + ';',
+      iconSm: iconBase + 'height: 24px; width: 24px; color: ' + t.mutedFg + ';',
+      iconSpin: iconBase + 'height: 24px; width: 24px; color: ' + t.primary + ';',
+      inspBtn: iconBase + 'color: ' + (inspector ? t.fg : t.mutedFg) + '; background: ' + (inspector ? t.muted : 'transparent') + ';',
+      rail: 'width: 40px; flex: none; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: 4px; padding-top: 6px; background: ' + t.chrome + '; border-right: 1px solid ' + t.border + ';',
+      railDb: railBtn(view === 'database'), railScripts: railBtn(view === 'scripts'),
+      sidebar: 'width: 248px; flex: none; display: flex; flex-direction: column; background: ' + t.chrome + '; border-right: 1px solid ' + t.border + ';',
+      viewHead: 'height: 32px; flex: none; box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px 0 12px; border-bottom: 1px solid ' + t.border + ';',
+      filterRow: 'height: 32px; flex: none; box-sizing: border-box; display: flex; align-items: center; padding: 0 8px; border-bottom: 1px solid ' + t.border + ';',
+      filterBox: 'flex: 1; height: 24px; box-sizing: border-box; display: flex; align-items: center; gap: 6px; padding: 0 8px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.mutedFg + ';',
+      filterInput: 'flex: 1; min-width: 0; border: none; outline: none; background: transparent; font: inherit; font-size: 13px; color: ' + t.fg + ';',
+      meta: 'font-size: 11px; color: ' + t.mutedFg + ';', metaWeak: 'flex: none; font-size: 11px; color: ' + t.mutedFg + ';',
+      mutedC: 'color: ' + t.mutedFg + '; flex: none;', fg: 'color: ' + t.fg + ';', ochreC: 'color: ' + t.ochre + '; flex: none;', primaryC: 'color: ' + t.primary + '; flex: none;',
+      mutedSpan: 'color: ' + t.mutedFg + ';',
+      ellipsis: 'min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;',
+      chev: 'width: 12px; flex: none; display: flex; align-items: center; color: ' + t.mutedFg + ';',
+      openDot: 'width: 6px; height: 6px; border-radius: 50%; flex: none; background: ' + t.primary + ';',
+      dirtyDot: 'width: 7px; height: 7px; border-radius: 50%; flex: none; background: ' + t.fg + ';',
+      rowBtn: iconBase + 'height: 20px; width: 22px; border-radius: 4px; color: ' + t.fg + ';',
+      queryBar: 'display: flex; align-items: stretch; justify-content: space-between; height: 32px; flex: none; box-sizing: border-box; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      tabLabel: 'min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;',
+      pathBar: 'display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 32px; flex: none; box-sizing: border-box; padding: 0 6px 0 12px; color: ' + t.mutedFg + '; border-bottom: 1px solid ' + t.border + ';',
+      schemaBtn: btn + 'height: 24px; padding: 0 6px; gap: 4px; color: ' + t.fg + ';',
+      vsep: 'width: 1px; height: 16px; margin: 0 4px; background: ' + t.border + ';',
+      run: btn + 'height: 24px; background: ' + t.primary + '; color: ' + t.onPrimary + '; font-weight: 500;',
+      ghost: btn + 'height: 24px; color: ' + t.fg + ';',
+      ghostSm: btn + 'height: 24px; font-size: 12px; color: ' + t.fg + ';',
+      ghostSmMuted: btn + 'height: 24px; font-size: 12px; color: ' + t.mutedFg + ';',
+      outlineSm: btn + 'height: 24px; font-size: 12px; color: ' + t.fg + '; border: 1px solid ' + t.border + '; background: ' + t.bg + ';',
+      primarySm: btn + 'height: 24px; font-size: 12px; font-weight: 500; color: ' + t.onPrimary + '; background: ' + t.primary + ';',
+      disabled: btn + 'height: 24px; color: ' + t.lineNo + ';',
+      linkBtn: btn + 'height: 20px; padding: 0 2px; font-family: ' + sans + '; font-size: 12px; color: ' + t.primary + ';',
+      diskBar: 'display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 34px; flex: none; box-sizing: border-box; padding: 0 6px 0 12px; font-size: 12px; color: ' + t.fg + '; background: ' + t.warnTint + '; border-bottom: 1px solid ' + t.border + ';',
+      failBar: 'display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 34px; flex: none; box-sizing: border-box; padding: 0 6px 0 12px; font-size: 12px; color: ' + t.fg + '; background: ' + t.errTint + '; border-bottom: 1px solid ' + t.border + ';',
+      redC: 'color: ' + t.red + '; flex: none;',
+      editor: 'flex: 1; min-height: 0; overflow: hidden; box-sizing: border-box; padding: 10px 16px; display: flex; flex-direction: column; font-family: ' + mono + '; font-size: 13px; line-height: 22px; background: ' + t.bg + ';',
+      lineNo: 'color: ' + t.lineNo + '; width: 16px; flex: none; text-align: right; margin-right: 8px;',
+      gut: 'width: 18px; flex: none; display: flex; align-items: center; justify-content: center;',
+      badge: 'width: 18px; height: 16px; padding: 0; border: none; border-radius: 4px; font-family: ' + sans + '; font-size: 10px; font-weight: 600; line-height: 16px; text-align: center; cursor: default; color: ' + t.mutedFg + '; background: ' + t.muted + ';',
+      badgeRun: 'width: 18px; height: 16px; padding: 0; border: none; border-radius: 4px; display: flex; align-items: center; justify-content: center; cursor: default; color: ' + t.primary + '; background: ' + t.muted + ';',
+      badgeCancel: 'width: 18px; height: 16px; padding: 0; border: none; display: flex; align-items: center; justify-content: center; cursor: default; color: ' + t.primary + '; background: transparent;',
+      ringTrack: t.border,
+      badgeDone: 'width: 18px; height: 16px; display: flex; align-items: center; justify-content: center; color: ' + t.green + ';',
+      badgeErr: 'width: 18px; height: 16px; display: flex; align-items: center; justify-content: center; color: ' + t.red + ';',
+      runCancel: btn + 'height: 24px; color: ' + t.fg + '; border: 1px solid ' + t.border + '; background: ' + t.muted + '; font-weight: 500;',
+      curLine: 'display: flex; gap: 12px; margin: 0 -16px; padding: 0 16px; background: ' + t.hover + ';',
+      placeholder: 'color: ' + t.lineNo + ';',
+      lockedBlock: 'display: flex; align-items: center; gap: 12px; margin: -10px -16px 8px; padding: 6px 12px 6px 16px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      lockedSql: 'white-space: pre; min-width: 0; overflow: hidden; text-overflow: ellipsis;',
+      lockedKey: 'font-family: ' + sans + '; font-size: 11px; color: ' + t.lineNo + '; flex: none;',
+      output: 'display: flex; flex-direction: column; flex: none; height: ' + (stmtScene ? 330 : 500) + 'px; overflow: hidden; border-top: 1px solid ' + t.border + '; background: ' + t.bg + ';',
+      outBar: 'display: flex; align-items: stretch; height: 32px; flex: none; box-sizing: border-box; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      otabSel: tabS(true, 31), otab: tabS(false, 31),
+      count: 'font-size: 11px; color: ' + t.mutedFg + '; margin-left: 2px;',
+      receipt: 'font-size: 12px; color: ' + t.mutedFg + ';', receiptMono: 'font-family: ' + mono + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      findBox: 'width: 220px; height: 24px; box-sizing: border-box; display: flex; align-items: center; gap: 6px; padding: 0 8px; border-radius: 6px; border: 1px solid ' + t.primary + '; background: ' + t.bg + '; color: ' + t.mutedFg + ';',
+      findCount: 'flex: none; font-size: 11px; color: ' + t.mutedFg + ';',
+      roNote: 'display: flex; align-items: center; gap: 6px; padding-right: 12px; font-size: 12px; color: ' + t.mutedFg + ';',
+      changesBar: 'display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 34px; flex: none; box-sizing: border-box; padding: 0 6px 0 12px; font-size: 12px; background: ' + t.sel + '; border-bottom: 1px solid ' + t.border + ';',
+      editStrip: 'display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 34px; flex: none; box-sizing: border-box; padding: 0 6px 0 12px; font-size: 12px; color: ' + t.fg + '; background: ' + t.sel + '; border-bottom: 1px solid ' + t.border + ';',
+      kbd: 'display: inline-block; padding: 0 5px; border-radius: 4px; font-family: ' + mono + '; font-size: 11px; line-height: 16px; color: ' + t.fg + '; background: ' + t.bg + '; border: 1px solid ' + t.border + ';',
+      uncommitted: 'display: flex; align-items: center; height: 16px; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 500; color: ' + t.ochre + '; background: ' + t.editTint + ';',
+      pendingDot: 'width: 8px; height: 8px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid ' + t.ochre + ';',
+      prodStrip: 'display: flex; align-items: center; gap: 12px; height: 40px; flex: none; box-sizing: border-box; padding: 0 12px; font-size: 12px; color: ' + t.fg + '; background: ' + t.editTint + '; border-bottom: 1px solid ' + t.border + ';',
+      commitBtn: btn + 'height: 24px; font-size: 12px; font-weight: 600; color: ' + t.onPrimary + '; background: ' + t.ochre + ';',
+      btnWarn: btnLg + 'padding: 0 14px; border: none; font-weight: 600; background: ' + t.ochre + '; color: ' + t.onPrimary + ';',
+      msgRow: 'display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px; font-size: 13px;',
+      msgVerb: 'font-family: ' + mono + '; font-size: 12.5px; font-weight: 500;',
+      msgNote: 'padding: 8px 12px 0 38px; font-size: 12px; color: ' + t.mutedFg + ';',
+      noticeBar: 'display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 34px; flex: none; box-sizing: border-box; padding: 0 6px 0 12px; font-size: 12px; color: ' + t.fg + '; background: ' + t.sel + '; border-bottom: 1px solid ' + t.border + ';',
+      tabNote: 'font-size: 11px; color: ' + t.mutedFg + ';',
+      fgMono: 'font-family: ' + mono + '; color: ' + t.fg + ';',
+      showing: 'display: flex; align-items: center; gap: 6px; flex: none; padding-right: 6px; font-size: 12px; color: ' + t.mutedFg + ';',
+      tableName: 'font-family: ' + mono + '; font-size: 12px; color: ' + t.mutedFg + '; padding: 0 4px;',
+      limitChip: 'display: flex; align-items: center; gap: 4px; height: 22px; padding: 0 6px 0 8px; border: none; border-radius: 6px; font: inherit; font-size: 12px; cursor: default; color: ' + t.mutedFg + '; background: ' + t.muted + ';',
+      barSql: 'flex: 1; min-width: 0; overflow: hidden; white-space: pre; text-overflow: ellipsis; font-family: ' + mono + '; font-size: 12.5px; padding-left: 4px; user-select: text;',
+      barRun: iconBase + 'width: 24px; height: 24px; color: ' + t.primary + ';',
+      fbar: 'display: flex; align-items: center; gap: 6px; height: 32px; flex: none; box-sizing: border-box; padding: 0 6px 0 8px; border-bottom: 1px solid ' + t.border + ';',
+      chip: 'display: flex; align-items: center; height: 22px; box-sizing: border-box; border-radius: 6px; background: ' + t.muted + '; font-size: 12px;',
+      chipBody: 'display: flex; align-items: center; gap: 4px; height: 22px; padding: 0 2px 0 8px; border: none; background: transparent; font: inherit; font-size: 12px; cursor: default; color: ' + t.fg + ';',
+      chipOp: 'display: flex; align-items: center; color: ' + t.mutedFg + ';',
+      chipVal: 'font-family: ' + mono + '; font-size: 12px; color: ' + t.fg + ';',
+      chipX: 'display: flex; align-items: center; justify-content: center; width: 18px; height: 18px; margin-right: 2px; padding: 0; border: none; border-radius: 4px; background: transparent; cursor: default; color: ' + t.mutedFg + ';',
+      ckCell: 'width: 32px; flex: none; display: flex; align-items: center; justify-content: center;',
+      ck: 'width: 14px; height: 14px; margin: 0; accent-color: ' + t.primary + ';',
+      hdrBtn: iconBase + 'width: 20px; height: 20px; border-radius: 4px; color: ' + t.fg + '; background: ' + t.muted + ';',
+      editTip: 'position: absolute; right: 290px; top: 410px; z-index: 6; max-width: 300px; padding: 6px 8px; border-radius: 6px; font-size: 12px; line-height: 18px; color: ' + t.fg + '; ' + pop,
+      fpop: 'position: absolute; left: 596px; top: 442px; z-index: 8; width: 560px; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 8px; ' + pop,
+      seg: 'display: flex; gap: 2px; padding: 2px; border-radius: 7px; background: ' + t.muted + ';',
+      segOn: 'height: 22px; padding: 0 10px; border: none; border-radius: 5px; font: inherit; font-size: 12px; font-weight: 500; cursor: default; color: ' + t.fg + '; background: ' + t.bg + ';',
+      segIcon: 'display: flex; align-items: center; justify-content: center; width: 26px; height: 22px; padding: 0; border: none; border-radius: 5px; cursor: default;',
+      segOff: 'height: 22px; padding: 0 10px; border: none; border-radius: 5px; font: inherit; font-size: 12px; cursor: default; color: ' + t.mutedFg + '; background: transparent;',
+      selCol: 'display: flex; align-items: center; gap: 8px; width: 180px; height: 28px; box-sizing: border-box; padding: 0 8px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; font: inherit; font-size: 13px; cursor: default; color: ' + t.fg + ';',
+      typeGlyph: 'width: 16px; flex: none; font-family: ' + mono + '; font-size: 11px; color: ' + t.mutedFg + ';',
+      valInput: 'flex: 1; min-width: 0; height: 28px; box-sizing: border-box; padding: 0 8px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; outline: none; font-family: ' + mono + '; font-size: 12.5px; color: ' + t.fg + ';',
+      opMenu: 'position: absolute; left: 796px; top: 558px; z-index: 9; width: 160px; box-sizing: border-box; display: flex; flex-direction: column; padding: 4px; border-radius: 8px; ' + pop,
+      gridHead: 'display: flex; align-items: center; height: 30px; flex: none; font-size: 12px; font-weight: 600; border-bottom: 1px solid ' + t.border + ';',
+      filterGridRow: 'display: flex; align-items: center; height: 32px; flex: none; border-bottom: 1px solid ' + t.border + ';',
+      cNum: 'width: 44px; flex: none; text-align: right; padding-right: 12px; box-sizing: border-box; font-weight: 400; color: ' + t.mutedFg + ';',
+      cNumFilter: 'width: 44px; flex: none; display: flex; justify-content: flex-end; padding-right: 12px; box-sizing: border-box; color: ' + t.lineNo + ';',
+      cellEdit: 'display: flex; align-items: center; justify-content: flex-end; height: 24px; margin: 0 -7px; padding: 0 6px; border-radius: 4px; border: 1px solid ' + t.primary + '; background: ' + t.bg + ';',
+      caretSm: 'display: inline-block; width: 1.5px; height: 15px; margin-left: 1px; background: ' + t.fg + ';',
+      pageBar: 'display: flex; align-items: center; justify-content: space-between; height: 28px; flex: none; box-sizing: border-box; padding: 0 12px; font-size: 12px; color: ' + t.mutedFg + '; background: ' + t.chrome + '; border-top: 1px solid ' + t.border + ';',
+      inspector: 'width: 320px; flex: none; display: flex; flex-direction: column; background: ' + t.chrome + '; border-left: 1px solid ' + t.border + ';',
+      inspHead: 'display: flex; align-items: center; justify-content: space-between; height: 32px; flex: none; box-sizing: border-box; padding: 0 6px 0 12px; border-bottom: 1px solid ' + t.border + ';',
+      inspTabs: 'display: flex; align-items: stretch; height: 32px; flex: none; box-sizing: border-box; border-bottom: 1px solid ' + t.border + ';',
+      itabSel: tabS(true, 31) + ' padding: 0 10px;', itab: tabS(false, 31) + ' padding: 0 6px 0 10px;',
+      colBar: 'display: flex; align-items: center; justify-content: space-between; height: 32px; flex: none; box-sizing: border-box; padding: 0 6px 0 12px; border-bottom: 1px solid ' + t.border + ';',
+      colRow: 'display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px; font-size: 13px;',
+      keyMark: 'width: 18px; flex: none; font-size: 10px; font-weight: 600; color: ' + t.ochre + ';',
+      colName: 'flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;',
+      colType: 'font-family: ' + mono + '; font-size: 11px; color: ' + t.mutedFg + ';',
+      colNull: 'width: 50px; flex: none; text-align: right; font-size: 11px; color: ' + t.mutedFg + ';',
+      inspFoot: 'margin-top: auto; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; font-size: 11px; color: ' + t.mutedFg + '; border-top: 1px solid ' + t.border + ';',
+      status: 'display: flex; align-items: center; justify-content: space-between; height: 26px; flex: none; box-sizing: border-box; padding: 0 14px; font-size: 11px; color: ' + t.mutedFg + '; background: ' + t.chrome + '; border-top: 1px solid ' + t.border + ';',
+      treeNote: 'padding: 4px 8px 8px; line-height: 17px; font-size: 12px; color: ' + t.mutedFg + ';',
+      noteKeys: 'font-size: 11px; color: ' + t.lineNo + ';',
+      tipKeys: 'font-size: 11px; color: ' + t.mutedFg + ';',
+      tipMono: 'font-family: ' + mono + '; font-size: 11px; color: ' + t.mutedFg + '; white-space: nowrap;',
+      stmtTip: 'position: absolute; left: 298px; top: 266px; z-index: 6; display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 6px; font-size: 12px; white-space: nowrap; color: ' + t.fg + '; ' + pop,
+      schemaTip: 'position: absolute; left: 150px; top: 390px; z-index: 6; display: flex; flex-direction: column; gap: 2px; padding: 5px 8px; border-radius: 6px; font-size: 12px; white-space: nowrap; color: ' + t.fg + '; ' + pop,
+      scriptTip: 'position: absolute; left: 60px; top: 242px; z-index: 6; display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: 6px; font-size: 12px; color: ' + t.fg + '; ' + pop,
+      menuSep: 'height: 1px; margin: 4px 0; background: ' + t.border + ';',
+      scrim: 'position: absolute; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; background: ' + t.scrim + ';',
+      dialogSm: 'width: 420px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px; padding: 20px; border-radius: 12px; ' + pop.replace('0 6px 18px', '0 24px 60px'),
+      dialogLg: 'width: 640px; box-sizing: border-box; display: flex; flex-direction: column; gap: 16px; padding: 20px; border-radius: 12px; ' + pop.replace('0 6px 18px', '0 24px 60px'),
+      dialogTitle: 'font-size: 14px; font-weight: 600;',
+      outlineDlg: 'width: 800px; box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; padding: 16px 20px 20px; border-radius: 12px; ' + pop.replace('0 6px 18px', '0 24px 60px'),
+      searchBox: 'height: 32px; box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-radius: 6px; border: 1px solid ' + t.primary + '; background: ' + t.bg + '; color: ' + t.mutedFg + ';',
+      outlineSql: 'flex: 1; min-width: 0; overflow: hidden; white-space: pre; text-overflow: ellipsis; font-family: ' + mono + '; font-size: 13px;',
+      outlineLine: 'width: 72px; flex: none; text-align: right; font-family: ' + mono + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      outlineKeys: 'width: 64px; flex: none; text-align: right; font-size: 12px; color: ' + t.mutedFg + ';',
+      mutedColor: t.mutedFg,
+      dialogBody: 'font-size: 13px; color: ' + t.mutedFg + ';',
+      btnOutline: btnLg + 'border: 1px solid ' + t.border + '; background: transparent; color: ' + t.fg + ';',
+      btnPrimary: btnLg + 'padding: 0 14px; border: none; font-weight: 500; background: ' + t.primary + '; color: ' + t.onPrimary + ';',
+      sqlBox: 'display: flex; flex-direction: column; padding: 10px 12px; border-radius: 6px; font-family: ' + mono + '; font-size: 12.5px; line-height: 20px; background: ' + t.bg + '; border: 1px solid ' + t.border + ';',
+      errBox: 'display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 6px; font-size: 13px; color: ' + t.red + '; background: ' + t.errTint + ';',
+      errMono: 'font-family: ' + mono + '; font-size: 12px; color: ' + t.fg + '; padding-left: 22px;',
+      prefs: 'width: 760px; height: 540px; display: flex; overflow: hidden; border-radius: 12px; ' + pop.replace('0 6px 18px', '0 24px 60px'),
+      prefsNav: 'width: 190px; flex: none; box-sizing: border-box; padding: 14px 8px; display: flex; flex-direction: column; gap: 2px; background: ' + t.chrome + '; border-right: 1px solid ' + t.border + ';',
+      radio: 'width: 15px; height: 15px; margin: 2px 0 0; flex: none; accent-color: ' + t.primary + ';',
+      prefHint: 'font-size: 12px; color: ' + t.mutedFg + ';'
+    };
+
+    // SQL highlighting: keywords, strings, numbers, comments
+    const KW = new Set(['SELECT', 'FROM', 'WHERE', 'AND', 'OR', 'GROUP', 'BY', 'ORDER', 'DESC', 'ASC', 'AS', 'LIMIT', 'JOIN', 'ON', 'UPDATE', 'SET', 'DELETE', 'INSERT', 'INTO', 'VALUES', 'BEGIN', 'COMMIT', 'INTERVAL', 'IS', 'NULL', 'NOT', 'WITH', 'ALTER', 'TABLE', 'ADD', 'RETURNING', 'TRUE']);
+    const col = (c) => 'color: ' + c + ';';
+    const hl = (line) => {
+      if (/^\s*--/.test(line)) return [{ text: line, style: col(t.lineNo) }];
+      const out = [];
+      const re = /('[^']*')|(\b\d+(?:\.\d+)?\b)|([A-Za-z_][A-Za-z_0-9]*)|(\s+|[^\sA-Za-z_'0-9]+)/g;
+      let m;
+      while ((m = re.exec(line))) {
+        const style = m[1] ? col(t.str) : m[2] ? col(t.num) : (m[3] && KW.has(m[3])) ? col(t.kw) : col(t.fg);
+        const last = out[out.length - 1];
+        if (last && last.style === style) last.text += m[0]; else out.push({ text: m[0], style });
+      }
+      return out;
+    };
+
+    // Sidebar trees
+    const rowStyle = (depth, sel, hot) => 'display: flex; align-items: center; gap: 6px; height: 26px; flex: none; box-sizing: border-box; padding: 0 4px 0 ' + (4 + depth * 14) + 'px; border-radius: 6px; background: ' + (sel ? t.sel : hot ? t.hover : 'transparent') + ';';
+    const headStyle = (gap, hot) => 'display: flex; justify-content: space-between; align-items: center; gap: 8px; height: 26px; flex: none; box-sizing: border-box; margin-top: ' + (gap ? 6 : 0) + 'px; padding: 0 4px 0 8px; border-radius: 6px; font-size: 12px; font-weight: 500; color: ' + t.mutedFg + '; background: ' + (hot ? t.hover : 'transparent') + ';';
+    const menuBtnStyle = (on) => s.rowBtn + ' background: ' + (on ? t.muted : 'transparent') + ';';
+    const head = (name, meta, o) => ({ head: true, row: false, name, meta, down: !o.closed, right: !!o.closed, hot: !!o.hot, calm: !o.hot, menuBtn: !!o.menuBtn, menuStyle: menuBtnStyle(o.menuOn), refreshLabel: o.refreshLabel || '', style: headStyle(o.gap, o.hot) });
+    const row = (depth, icon, name, meta, o) => ({
+      head: false, row: true, name, meta: meta || '', down: o.kind === 'open', right: o.kind === 'closed',
+      iTable: icon === 'table', iView: icon === 'view', iFolder: icon === 'folder', iFile: icon === 'file', iHist: icon === 'hist',
+      dirty: !!o.dirty, open: !!o.open, hot: !!o.hot, calm: !o.hot, menuStyle: menuBtnStyle(o.menuOn),
+      nameStyle: (icon === 'hist' ? 'font-family: ' + mono + '; font-size: 12px; ' : '') + 'flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;',
+      style: rowStyle(depth, !!o.sel, !!o.hot)
+    });
+
+    let tree;
+    if (view === 'scripts') {
+      const chSel = front === 'chargebacks_daily.sql';
+      const pending = scene === 'disk' || scene === 'saveFailed';
+      tree = [
+        ...(tableNoFile ? [{ note: true }] : []),
+        head('nfs-prod', '~/Documents/Jnana', {}),
+        row(0, 'folder', 'shop', '', { kind: 'open' }),
+        row(1, 'folder', 'public', '', { kind: 'open' }),
+        row(2, 'table', 'products.sql', '', {}),
+        row(2, 'table', 'orders.sql', '', { sel: tableScript, open: tableScript, hot: scene === 'scripts' }),
+        row(0, 'file', 'chargebacks_daily.sql', '', { sel: chSel, dirty: pending }),
+        row(0, 'file', 'pre_arb_aging.sql', '', {}),
+        row(0, 'file', 'Query 2.sql', '', {}),
+        head('nfs-reports', '~/repos', { gap: true, hot: scene === 'folderMenu', menuBtn: true, menuOn: scene === 'folderMenu', refreshLabel: 'Refresh folder' }),
+        row(0, 'folder', 'archive', '', { kind: 'closed' }),
+        row(0, 'folder', 'monthly', '', { kind: 'closed' }),
+        row(0, 'folder', 'recon', '', { kind: 'open' }),
+        row(1, 'file', 'settlement_mismatch.sql', '', { open: !tableScript }),
+        row(1, 'file', 'recon_cleanup.sql', '', { sel: front === 'recon_cleanup.sql' }),
+        row(0, 'file', 'dispute_summary.sql', '', { hot: scene === 'fileMenu', menuOn: scene === 'fileMenu' })
+      ];
+      if (scene === 'prodDDL') tree = [head('nfs-ora', '~/Documents/Jnana', {}), row(0, 'file', 'add_reviewed_by.sql', '', { sel: true }), row(0, 'file', 'Query 1.sql', '', {})];
+    } else {
+      const openOrders = ['database', 'tableScriptDb', 'sort', 'find', 'edits', 'review', 'reviewError', 'filterPopover', 'headerMenu', 'editOff', 'editsDone', 'editDisabled', 'sortSql'].includes(scene);
+      tree = [
+        head('Recent', '', { }),
+        row(0, 'hist', 'SELECT * FROM public.orde…', 'now', {}),
+        head('public', '5 objects', { gap: true }),
+        row(0, 'table', 'customers', '≈ 50k', { kind: 'closed' }),
+        row(0, 'table', 'order_items', '0', { kind: 'closed' }),
+        row(0, 'table', 'orders', '≈ 200k', { kind: 'closed', sel: openOrders && scene !== 'find', open: true }),
+        row(0, 'table', 'products', '≈ 2.0k', { kind: 'closed' }),
+        row(0, 'view', 'revenue_by_country', 'view', { kind: 'closed', sel: scene === 'readonly', open: true }),
+        head('analytics', '1 object', { gap: true, closed: true }),
+        head('nfs', '7 objects', { gap: true, closed: true, hot: scene === 'database', refreshLabel: 'Refresh schema' })
+      ];
+      // Fix the hover row: its refresh shows, the meta hides
+    }
+
+    // Query tabs
+    const tabDefs = scene === 'prodDDL' ? [['Query 1', 'query'], ['add_reviewed_by.sql', 'file']]
+      : scene === 'prodConfirmFile' ? [['Query 3', 'query'], ['chargebacks_daily.sql', 'file'], ['recon_cleanup.sql', 'file']]
+      : nfsConn
+      ? [['Query 3', 'query', scene === 'close'], ['chargebacks_daily.sql', 'file', scene === 'disk' || scene === 'saveFailed'], tableScript ? ['orders', 'table'] : tableNoFile ? ['customers', 'table'] : ['settlement_mismatch.sql', 'file']]
+      : [['Query 3', 'query'], ['orders', 'table'], ['revenue_by_country', 'view']];
+    const qtabs = tabDefs.map(([full, kind, dirty]) => {
+      const sel = full === front;
+      return { full, label: full, sel, dirty: !!dirty, isTable: kind === 'table', isView: kind === 'view', isQuery: kind === 'query', isFile: kind === 'file', style: tabS(sel, 31) + ' flex: none;' };
+    });
+
+    // Editor content
+    const FILES = {
+      'chargebacks_daily.sql': { lines: ['-- Daily chargebacks by network, last 7 days', 'SELECT raised_at::date AS day,', '       network,', '       count(*)    AS chargebacks,', '       sum(amount) AS amount', 'FROM nfs.nfs_acquirer_fm_dispute_txn', 'WHERE raised_at >= current_date - 7', 'GROUP BY 1, 2', 'ORDER BY 1 DESC, 2;'], stmts: [[2, 9]], cur: 4 },
+      statements: { lines: ['-- Daily chargebacks by network', 'SELECT raised_at::date AS day, network, count(*) AS chargebacks', 'FROM nfs.nfs_acquirer_fm_dispute_txn', 'WHERE raised_at >= current_date - 7', 'GROUP BY 1, 2 ORDER BY 1 DESC, 2;', '', 'SELECT status, count(*) FROM nfs.nfs_acquirer_fm_dispute_txn GROUP BY 1;', '', 'UPDATE nfs.nfs_recon_exception_queue SET reviewed = true', 'WHERE created_at < current_date - 90;', '', 'WITH late AS (', '  SELECT dispute_id, raised_at FROM nfs.nfs_acquirer_fm_dispute_txn', "  WHERE status = 'PRE_ARBITRATION' AND raised_at < current_date - 30", ')', 'SELECT count(*) AS late_disputes, min(raised_at) AS oldest FROM late;', '', 'DELETE FROM nfs.nfs_recon_exception_queue WHERE reviewed AND created_at < current_date - 365;'], stmts: [[2, 5], [7, 7], [9, 10], [12, 16], [18, 18]], cur: 9, hover: 2 },
+      'recon_cleanup.sql': { lines: ['UPDATE nfs.nfs_recon_exception_queue SET reviewed = true', 'WHERE created_at < current_date - 90;', '', 'DELETE FROM nfs.nfs_cbk_acceptance_log', 'WHERE accepted_at < current_date - 365', 'RETURNING id, rrn, accepted_at;', '', 'SELECT count(*) FROM nfs.nfs_recon_exception_queue WHERE NOT reviewed;'], stmts: [[1, 2], [4, 6], [8, 8]], cur: 8 },
+      'add_reviewed_by.sql': { lines: ['ALTER TABLE nfs_cbk_acceptance_log', '  ADD (reviewed_by VARCHAR2(40));'], stmts: [[1, 2]], cur: 2 },
+      ordersAgg: { lines: ['SELECT status, count(*) FROM orders GROUP BY status;'], stmts: [[1, 1]], cur: 1 },
+      ordersScript: { lines: ['SELECT id, customer_id, total', 'FROM public.orders', "WHERE status = 'paid' AND placed_at >= current_date;"], stmts: [[1, 3]], cur: 1 },
+      'Query 3': { lines: ['SELECT id, customer_id, status, total, placed_at', 'FROM orders', "WHERE placed_at > now() - INTERVAL '7 days';"], stmts: [[1, 3]], cur: 3 }
+    };
+    const F = FILES[stmtScene ? 'statements' : tableScript ? 'ordersScript' : scene === 'editDisabled' ? 'ordersAgg' : front] || { lines: [], stmts: [], cur: 1 };
+    const SQL = F.lines;
+    const hoverN = scene === 'statements' && p4 === 'none' ? F.hover : 0;
+    // Read vs write, from the leading keyword (past a WITH clause to its main verb).
+    const kindOf = ([a, b]) => {
+      const text = F.lines.slice(a - 1, b).filter((l) => !/^\s*--/.test(l)).join(' ').trim().toUpperCase();
+      let verb = (text.match(/^[A-Z]+/) || [''])[0];
+      if (verb === 'WITH') { const m = text.match(/\)\s*(SELECT|INSERT|UPDATE|DELETE|MERGE)\b/); verb = m ? m[1] : 'SELECT'; }
+      if (['INSERT', 'UPDATE', 'DELETE', 'MERGE', 'UPSERT', 'GRANT', 'REVOKE'].includes(verb)) return 'write';
+      if (['CREATE', 'ALTER', 'DROP', 'TRUNCATE', 'RENAME'].includes(verb)) return 'ddl';
+      return 'read';
+    };
+    const kinds = F.stmts.map(kindOf);
+    const kindNote = (k) => kinds[k - 1] === 'write' ? ' · writes data' : kinds[k - 1] === 'ddl' ? ' · changes schema' : '';
+    const isWrite = (k) => kinds[k - 1] === 'write' || kinds[k - 1] === 'ddl';
+    const badgeFor = (k, strong) => isWrite(k) ? s.badge + ' color: ' + t.ochre + '; background: ' + t.editTint + ';' : s.badge + (strong ? ' color: ' + t.fg + ';' : '');
+    const fileRunning = scene === 'runFile';
+    const running = p4 === 'noCancel' ? 4 : scene === 'running' || fileRunning ? 3 : 0;
+    const unknownN = p4 === 'unknown' ? 3 : 0;
+    let done = fileRunning ? [1, 2] : [];
+    const failed = p4 === 'manualLost' ? [3] : [];
+    const pendingCommit = scene === 'prodConfirm' ? [3] : scene === 'prodConfirmFile' ? [1, 2] : [];
+    if (scene === 'prodConfirmFile') done.push(3);
+    const outlineRows = F.stmts.map(([a], i) => ({
+      n: i + 1, line: 'Ln ' + a, keys: i < 9 ? 'Ctrl+' + (i + 1) : '', segs: hl(F.lines[a - 1]),
+      style: 'display: flex; align-items: center; gap: 12px; height: 32px; flex: none; padding: 0 8px; border: none; border-radius: 6px; font: inherit; font-size: 13px; text-align: left; cursor: default; color: ' + t.fg + '; background: ' + (i === 2 ? t.sel : 'transparent') + ';',
+      badgeStyle: badgeFor(i + 1, i === 2)
+    }));
+    const curStmt = F.stmts.findIndex(([a, b]) => F.cur >= a && F.cur <= b);
+    const sql = SQL.map((text, i) => {
+      const n = i + 1;
+      const st = F.stmts.findIndex(([a, b]) => n >= a && n <= b);
+      const startOf = F.stmts.findIndex(([a]) => a === n);
+      const inCur = st >= 0 && st === curStmt;
+      return {
+        n, segs: hl(text || ' '),
+        style: n === F.cur ? s.curLine : 'display: flex; gap: 12px;',
+        gut: s.gut + (inCur ? ' background: ' + t.sel + ';' + (n === F.stmts[st][0] ? ' border-radius: 4px 4px 0 0;' : n === F.stmts[st][1] ? ' border-radius: 0 0 4px 4px;' : '') : ''),
+        badge: startOf + 1, ...(() => {
+          const k = startOf + 1;
+          const state = startOf < 0 ? 'none' : unknownN === k ? 'unknown' : running === k ? (p4 === 'noCancel' ? 'busy' : 'cancel') : pendingCommit.includes(k) ? 'pending' : done.includes(k) ? 'done' : failed.includes(k) ? 'err'
+            : (!fileRunning && (startOf === curStmt || hoverN === k)) ? 'run' : 'num';
+          return { hasBadge: state === 'num', hasRun: state === 'run', hasCancel: state === 'cancel', hasDone: state === 'done', hasPending: state === 'pending', hasErr: state === 'err', hasBusy: state === 'busy', hasUnknown: state === 'unknown',
+            runTitle: 'Run statement ' + k + kindNote(k) + '  ' + (startOf === curStmt ? 'Ctrl+Enter' : 'Ctrl+' + k),
+            numTitle: 'Run statement ' + k + kindNote(k) + '  Ctrl+' + k,
+            runStyle: s.badgeRun + (isWrite(k) ? ' color: ' + t.ochre + '; background: ' + t.editTint + ';' : ''),
+            cancelStyle: s.badgeCancel + (isWrite(k) ? ' color: ' + t.ochre + ';' : '') };
+        })(),
+        badgeStyle: startOf >= 0 ? badgeFor(startOf + 1, inCur) : s.badge
+      };
+    });
+    const lockedText = ['sort', 'sortSql', 'filterPopover', 'headerMenu'].includes(scene) ? "SELECT * FROM public.orders WHERE status = 'paid' AND total > 100 ORDER BY total DESC LIMIT 100;"
+      : ['edits', 'review', 'reviewError', 'editsDone'].includes(scene) ? "SELECT * FROM public.orders WHERE status = 'pending' LIMIT 100;"
+      : front === 'revenue_by_country' ? 'SELECT * FROM public.revenue_by_country LIMIT 100;'
+      : front === 'customers' ? 'SELECT * FROM public.customers LIMIT 100;'
+      : 'SELECT * FROM public.orders LIMIT 100;';
+    const canReset = false;
+
+    // Grid
+    const ts = (sec) => '2026-11-30 19:21:' + String(sec).padStart(2, '0') + '.533168+00';
+    const REFS = ['6d36e03f-1153-4877-bf8e-93c91a0edb53', 'bcea9c0e-9ab6-403a-8f09-0f2f3fe26de0', '75d69f8f-022d-4b19-9cec-bbaa27d0269c', '389193f2-d9f8-4dec-827b-4389625614eb', 'f36d7aaf-e215-448c-9880-f4131c6d45b3', '0fe8e56d-56b4-430a-9595-4b43a5757e58', '1212323b-d923-48be-8c4b-5d61ef34909c', '4faf31bc-4a7d-46ab-8006-0c75c0586bda', '14bbf5a8-6021-4c0d-b0c9-b8ae8f2cd0f2', '3568fde9-d5c4-478e-a5ca-33256e3abd3d', '3e24ecd1-99d7-42ab-b7de-dc2901443cac', '30004fde-6ab6-41d5-8ba4-21cf8cc1b14b', 'ac87f293-705b-41e2-b932-47158e8c670a', 'a03a8388-cb5b-4c7f-9c66-fb70d8520ae3'];
+    const ORDER_COLS = [['id', 72, 'r'], ['customer_id', 116, 'r'], ['status', 112, 't'], ['total', 104, 'r'], ['placed_at', 250, 'm'], ['ref', 340, 'm']];
+    const base = [[1, 7920, 'paid', '1068.81'], [2, 15839, 'shipped', '748.52'], [3, 23758, 'delivered', '924.68'], [4, 31677, 'refunded', '1909.82'], [5, 39596, 'pending', '58.22'], [6, 47515, 'paid', '1016.74'], [7, 5434, 'shipped', '545.97'], [8, 13353, 'delivered', '1520.94'], [9, 21272, 'refunded', '719.19'], [10, 29191, 'pending', '1236.00'], [11, 37110, 'paid', '330.61'], [12, 45029, 'shipped', '369.88'], [13, 2948, 'delivered', '1163.10'], [14, 10867, 'refunded', '1435.69']];
+    const full = (rows) => rows.map((r, i) => [r[0], r[1], r[2], r[3], ts(56 - i), REFS[i % REFS.length]]);
+    const sortedRows = [[46, 22018, '1893.40'], [56, 7440, '1702.15'], [71, 33012, '1544.90'], [91, 18265, '1398.06'], [21, 16300, '1220.10'], [101, 40877, '1187.42'], [1, 7920, '1068.81'], [6, 47515, '1016.74'], [31, 45490, '912.00'], [36, 35085, '640.18'], [11, 37110, '330.61'], [16, 26705, '168.33'], [126, 9031, '151.20'], [141, 28770, '104.99']].map(([a, b, c]) => [a, b, 'paid', c]);
+    const findRows = [[4, 31677, 'refunded', '1909.82'], [57, 11902, 'delivered', '1874.10'], [8, 13353, 'delivered', '1520.94'], [14, 10867, 'refunded', '1435.69'], [10, 29191, 'pending', '1236.00'], [21, 16300, 'paid', '1220.10'], [13, 2948, 'delivered', '1163.10'], [33, 6120, 'refunded', '1102.55'], [1, 7920, 'paid', '1068.81'], [6, 47515, 'paid', '1016.74'], [3, 23758, 'delivered', '924.68'], [2, 15839, 'shipped', '748.52'], [9, 21272, 'refunded', '719.19'], [7, 5434, 'shipped', '545.97']];
+    const pendingRows = [[5, 39596, 'pending', '58.22'], [10, 29191, 'pending', '1236.00'], [15, 18786, 'pending', '840.35'], [20, 8112, 'pending', '412.70'], [25, 30044, 'pending', '96.15'], [30, 41520, 'pending', '1310.00'], [35, 1877, 'pending', '265.40'], [40, 24660, 'pending', '733.05']];
+    const G = {
+      orders: { cols: ORDER_COLS, rows: full(base) },
+      sorted: { cols: ORDER_COLS, rows: full(sortedRows), sort: 'total', filters: { status: '= paid', total: '> 100' } },
+      query3: { cols: ORDER_COLS.slice(0, 5), rows: full(findRows).map((r) => r.slice(0, 5)) },
+      find: { cols: ORDER_COLS.slice(0, 5), rows: full(findRows).map((r) => r.slice(0, 5)), sort: 'total' },
+      edits: { cols: ORDER_COLS, rows: full(pendingRows), filters: { status: '= pending' } },
+      customers: { cols: [['id', 90, 'r'], ['name', 160, 't'], ['email', 240, 't'], ['country', 100, 't'], ['created_at', 250, 'm']], rows: [[50000, 'Mira Holt', 'mira@example.com', 'DE'], [49999, 'Arun Rao', 'arun@example.com', 'IN'], [49998, 'Lena Fox', 'lena@example.com', 'NL'], [49997, 'Theo Park', 'theo@example.com', 'KR'], [49996, 'Ines Silva', 'ines@example.com', 'PT'], [49995, 'Omar Aziz', 'omar@example.com', 'EG'], [49994, 'Kai Berg', 'kai@example.com', 'NO'], [49993, 'Rosa Diaz', 'rosa@example.com', 'MX'], [49992, 'Yuki Mori', 'yuki@example.com', 'JP'], [49991, 'Sam Okafor', 'sam@example.com', 'NG'], [49990, 'Ana Costa', 'ana@example.com', 'BR'], [49989, 'Lars Holm', 'lars@example.com', 'SE']].map((r, i) => [...r, ts(40 - i)]) },
+      pending: { cols: [['late_disputes', 140, 'r'], ['oldest', 250, 'm']], rows: [] },
+      status: { cols: [['status', 200, 't'], ['count', 100, 'r']], rows: [['ACCEPTED', 1290], ['CLOSED', 5120], ['PRE_ARBITRATION', 412], ['REJECTED', 233]] },
+      returning: { cols: [['id', 90, 'r'], ['rrn', 150, 'm'], ['accepted_at', 250, 'm']], rows: [[88012, '630815441207', '2025-11-28 09:14:02+00'], [88019, '630815441288', '2025-11-28 09:40:51+00'], [88027, '630815441301', '2025-11-28 10:02:17+00'], [88031, '630815441355', '2025-11-28 11:26:44+00'], [88046, '630815441412', '2025-11-28 13:05:09+00'], [88052, '630815441479', '2025-11-28 14:48:30+00'], [88060, '630815441503', '2025-11-28 16:12:58+00'], [88073, '630815441566', '2025-11-29 08:31:20+00'], [88081, '630815441590', '2025-11-29 09:57:43+00'], [88094, '630815441617', '2025-11-29 12:20:06+00']] },
+      none: { cols: [], rows: [] },
+      statusAgg: { cols: [['status', 160, 't'], ['count', 100, 'r']], rows: [['cancelled', 18240], ['delivered', 40120], ['paid', 39876], ['pending', 40211], ['refunded', 20017], ['shipped', 41536]] },
+      late: { cols: [['late_disputes', 140, 'r'], ['oldest', 250, 'm']], rows: [[37, '2026-08-14 10:02:11.204551+00']] },
+      revenue: { cols: [['country', 120, 't'], ['orders', 110, 'r'], ['revenue', 150, 'r']], rows: [['DE', 8412, '1204331.20'], ['IN', 7930, '988120.45'], ['US', 7104, '1650882.10'], ['NL', 5021, '702310.00'], ['KR', 4876, '690145.75'], ['PT', 3990, '402118.30'], ['EG', 3512, '298004.60'], ['NO', 3307, '511782.90'], ['MX', 2985, '276540.15'], ['FR', 2760, '384001.00'], ['BR', 2411, '230917.80'], ['JP', 2290, '415662.25']] },
+      scripts: { cols: [['day', 120, 'm'], ['network', 130, 't'], ['chargebacks', 120, 'r'], ['amount', 150, 'r']], rows: [['2026-11-30', 'RuPay', 412, '1284550.00'], ['2026-11-30', 'Visa', 188, '702115.40'], ['2026-11-30', 'Mastercard', 141, '533980.00'], ['2026-11-29', 'RuPay', 397, '1190230.75'], ['2026-11-29', 'Visa', 201, '688410.10'], ['2026-11-29', 'Mastercard', 133, '497200.00'], ['2026-11-28', 'RuPay', 455, '1402775.25'], ['2026-11-28', 'Visa', 176, '640019.90']] }
+    }[gridKey];
+    const filters = G.filters || {};
+    const gridCols = G.cols.map(([name, w, kind]) => ({
+      name, desc: G.sort === name, hot: scene === 'headerMenu' && name === 'status', filter: filters[name] || '', ph: '',
+      style: 'display: flex; align-items: center; gap: 4px; width: ' + w + 'px; height: 100%; flex: none; padding: 0 6px 0 12px; box-sizing: border-box;' + (G.sort === name ? ' color: ' + t.primary + ';' : '') + (scene === 'headerMenu' && name === 'status' ? ' background: ' + t.hover + ';' : ''),
+      fcell: 'width: ' + w + 'px; flex: none; padding: 0 4px; box-sizing: border-box;',
+      finput: 'width: 100%; height: 24px; box-sizing: border-box; padding: 0 7px; border-radius: 4px; outline: none; font-family: ' + mono + '; font-size: 12px; color: ' + t.fg + '; background: ' + (filters[name] ? t.bg : 'transparent') + '; border: 1px solid ' + (filters[name] ? t.primary : t.border) + ';'
+    }));
+    const cellBase = (w, kind) => 'width: ' + w + 'px; flex: none; height: 100%; display: flex; align-items: center; padding: 0 12px; box-sizing: border-box; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;' + (kind === 'r' ? ' justify-content: flex-end; font-family: ' + mono + ';' : kind === 'm' ? ' font-family: ' + mono + ';' : '');
+    const editsMode = gridKey === 'edits';
+    const editOn = editsMode;
+    let matchNo = 0;
+    const gridRows = (this.props.fresh ? [] : G.rows).map((cells, i) => {
+      const deleted = editsMode && cells[0] === 25;
+      return {
+        n: i + 1, ck: editOn, ckBlank: false, checked: deleted,
+        numStyle: 'width: 44px; flex: none; text-align: right; padding-right: 12px; box-sizing: border-box; font-family: ' + mono + '; font-size: 11px; color: ' + t.lineNo + ';',
+        style: 'display: flex; align-items: center; height: 30px; flex: none; font-size: 13px; background: ' + (deleted ? t.delTint : i % 2 ? t.stripe : 'transparent') + ';' + (deleted ? ' text-decoration: line-through; color: ' + t.mutedFg + ';' : ''),
+        cells: cells.map((v, j) => {
+          const [name, w, kind] = G.cols[j];
+          let extra = '';
+          if (editsMode && cells[0] === 10 && name === 'status') { v = 'cancelled'; extra = ' background: ' + t.editTint + ';'; }
+          if (editOn && cells[0] === 15 && name === 'total') extra = ' box-shadow: inset 0 0 0 1px ' + t.lineNo + ';';
+          if (scene === 'editOff' && i === 1 && name === 'status') extra = ' box-shadow: inset 0 0 0 1.5px ' + t.primary + ';';
+          if (gridKey === 'find' && v === 'refunded') { matchNo += 1; extra = ' background: ' + (matchNo === 3 ? t.matchCur : t.match) + ';'; }
+          return { text: String(v), plain: true, editing: false, style: cellBase(w, kind) + extra };
+        })
+      };
+    });
+    if (editsMode) {
+      const nr = ['new', '31677', 'pending', '58.22', 'default', 'default'];
+      gridRows.push({
+        n: '+', ck: false, ckBlank: true, checked: false, numStyle: 'width: 44px; flex: none; text-align: right; padding-right: 12px; box-sizing: border-box; font-family: ' + mono + '; font-size: 11px; color: ' + t.green + ';',
+        style: 'display: flex; align-items: center; height: 30px; flex: none; font-size: 13px; background: ' + t.addTint + ';',
+        cells: nr.map((v, j) => {
+          const [name, w, kind] = G.cols[j];
+          const dflt = v === 'default' || v === 'new';
+          return { text: dflt ? 'default' : v, plain: name !== 'total', editing: name === 'total', style: cellBase(w, kind) + (dflt ? ' font-style: italic; color: ' + t.mutedFg + '; font-family: ' + sans + ';' : '') };
+        })
+      });
+    }
+
+    // Inspector (orders)
+    const cols = [['PK', 'id', 'bigint', 'not null'], ['FK', 'customer_id', 'bigint', 'not null'], ['', 'status', 'text', 'not null'], ['', 'total', 'numeric(12,2)', 'not null'], ['', 'placed_at', 'timestamptz', 'not null'], ['', 'ref', 'uuid', 'not null']].map(([key, name, type, nullable]) => ({ key, name, type, nullable }));
+
+    // Menus
+    const menuKind = scene === 'fileMenu' ? 'file' : scene === 'folderMenu' ? 'folder' : scene === 'headerMenu' ? 'header' : scene === 'editOff' ? 'cell' : '';
+    const item = (label, danger, keys) => ({ item: true, sep: false, label, keys: keys || '', style: 'display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 28px; padding: 0 8px; border: none; border-radius: 4px; font: inherit; font-size: 13px; text-align: left; cursor: default; color: ' + (danger ? t.red : t.fg) + '; background: ' + (['Rename', 'Remove from Jnana', 'Sort ascending', 'Filter by this value'].includes(label) ? t.hover : 'transparent') + ';' });
+    const sep = { item: false, sep: true, label: '', keys: '', style: '' };
+    const menuItems = menuKind === 'header' ? [item('Sort ascending'), item('Sort descending'), sep, item('Filter…'), item('Hide column'), sep, item('Copy name')]
+      : menuKind === 'cell' ? [item('Filter by this value'), item('Exclude this value'), sep, item('Copy value', false, 'Ctrl+C')]
+      : menuKind === 'file'
+      ? [item('New script'), item('New folder'), sep, item('Rename', false, 'F2'), item('Duplicate'), item('Reveal in Finder'), sep, item('Move to Trash', true)]
+      : [item('New script'), item('New folder'), item('Refresh folder'), item('Reveal in Finder'), sep, item('Remove from Jnana')];
+    const menuTop = menuKind === 'file' ? 508 : menuKind === 'header' ? 470 : menuKind === 'cell' ? 518 : 350;
+    const menuLeft = menuKind === 'header' ? 520 : menuKind === 'cell' ? 584 : 258;
+    const menuStyle = 'position: absolute; left: ' + menuLeft + 'px; top: ' + menuTop + 'px; z-index: 8; width: 210px; box-sizing: border-box; display: flex; flex-direction: column; padding: 4px; border-radius: 8px; ' + pop;
+
+    const prefNav = ['General', 'Editor', 'Results', 'Scripts', 'Keyboard shortcuts', 'About'].map((label) => ({
+      label, style: 'height: 28px; padding: 0 10px; text-align: left; border: none; border-radius: 6px; font: inherit; font-size: 13px; cursor: default; color: ' + t.fg + '; background: ' + (label === 'Scripts' ? t.muted : 'transparent') + '; font-weight: ' + (label === 'Scripts' ? 500 : 400) + ';'
+    }));
+
+    const reviewSql = ['BEGIN;', "UPDATE public.orders SET status = 'cancelled' WHERE id = 10;", 'DELETE FROM public.orders WHERE id = 25;', 'INSERT INTO public.orders (customer_id, status, total)', "VALUES (31677, 'pending', 58.22);", 'COMMIT;'].map((l) => ({ segs: hl(l) }));
+
+    const nfs = nfsConn;
+    const editable = isTableTab && front !== 'revenue_by_country' && scene !== 'editDisabled';
+    // No primary key (not drawn): 'public.audit_log has no primary key, so rows can’t be edited safely.'
+    const sortedLike = gridKey === 'sorted';
+    const chips = sortedLike ? [{ col: 'status', op: 'is', val: 'paid' }, { col: 'total', op: '>', val: '100' }]
+      : gridKey === 'edits' ? [{ col: 'status', op: 'is', val: 'pending' }] : [];
+    const sortChip = sortedLike || gridKey === 'find' ? 'total' : '';
+    const selS = 'display: flex; align-items: center; gap: 6px; width: 130px; height: 28px; box-sizing: border-box; padding: 0 8px; border-radius: 6px; font: inherit; font-size: 13px; cursor: default; color: ' + t.fg + '; background: ' + t.bg + '; border: 1px solid ';
+    const conds = [
+      { glyph: 'Aa', col: 'status', op: 'is', val: 'paid', opStyle: selS + t.border + ';' },
+      { glyph: '#', col: 'total', op: '>', val: '100', opStyle: selS + t.primary + ';' }
+    ];
+    const opItem = (label, on, word) => ({ item: true, sep: false, label, on: !!on, monoStyle: word ? '' : 'font-family: ' + mono + ';', style: 'display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0 8px; border: none; border-radius: 4px; font: inherit; font-size: 13px; text-align: left; cursor: default; color: ' + t.fg + '; background: ' + (on ? t.hover : 'transparent') + ';' });
+    const opItems = [opItem('='), opItem('≠'), opItem('>', true), opItem('<'), opItem('between', false, true), { item: false, sep: true }, opItem('is null', false, true), opItem('is not null', false, true)];
+
+    // Phase 4 states: session loss, outcome unknown, settings not restored, cancel, sessions per tab
+    Object.assign(s, {
+      tabAction: 'display: flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 500; color: ' + t.onPrimary + '; background: ' + t.primary + ';',
+      statusLink: 'height: 18px; padding: 0 2px; border: none; background: transparent; font: inherit; font-size: 11px; font-weight: 500; cursor: default; color: ' + t.primary + ';',
+      cancelOff: btn + 'height: 24px; color: ' + t.lineNo + ';',
+      badgeUnknown: 'width: 18px; height: 16px; display: flex; align-items: center; justify-content: center; border-radius: 4px; font-family: ' + sans + '; font-size: 11px; font-weight: 700; color: ' + t.ochre + '; background: ' + t.editTint + ';',
+      restorePanel: 'display: flex; flex-direction: column; gap: 6px; flex: none; box-sizing: border-box; padding: 6px 6px 10px 12px; font-size: 12px; color: ' + t.fg + '; background: ' + t.sel + '; border-bottom: 1px solid ' + t.border + ';',
+      rpList: 'display: flex; flex-direction: column; gap: 2px; margin-right: 6px; padding: 6px 8px; border-radius: 6px; font-family: ' + mono + '; font-size: 12px; line-height: 20px; background: ' + t.bg + '; border: 1px solid ' + t.border + ';',
+      rpRow: 'display: flex; gap: 10px;', rpNum: 'width: 12px; flex: none; text-align: right; color: ' + t.lineNo + ';',
+      rpFoot: 'font-size: 12px; color: ' + t.mutedFg + ';',
+      msgBlock: 'display: flex; flex-direction: column; gap: 6px; margin: 4px 12px 0 38px; padding: 10px 12px; border-radius: 6px; background: ' + t.chrome + '; border: 1px solid ' + t.border + ';',
+      msgBody: 'font-size: 12px; line-height: 18px; color: ' + t.fg + ';',
+      msgSql: 'white-space: pre; overflow: hidden; text-overflow: ellipsis; font-family: ' + mono + '; font-size: 12px; line-height: 20px; padding: 4px 8px; border-radius: 4px; background: ' + t.bg + ';',
+      cancelTip: 'position: absolute; right: 240px; top: 106px; z-index: 6; width: 360px; box-sizing: border-box; display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 6px; font-size: 12px; line-height: 18px; color: ' + t.fg + '; ' + pop,
+      sessPop: 'position: absolute; left: 10px; bottom: 30px; z-index: 7; width: 440px; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; padding: 8px; border-radius: 8px; font-size: 13px; ' + pop,
+      popHint: 'padding: 2px 6px; font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';'
+    });
+    if (env !== 'production') s.titleBar = s.titleBar.replace('border-bottom: 2px solid ' + t.red, env === 'staging' ? 'border-bottom: 2px solid ' + t.ochre : 'border-bottom: 1px solid ' + t.border);
+    const envVals = { envLabel: { production: 'Production', staging: 'Staging', development: 'Development' }[env], envStyle: 'font-size: 11px; color: ' + (env === 'production' ? t.red : env === 'staging' ? t.ochre : t.mutedFg) + ';',
+      rp: { title: '', rows: [], more: '', temp: '' }, restorePanel: false, oStrip: false, msgBlock: false, cancelOff: false, cancelTip: false, cancelLines: [], sessPop: false, sessRows: [], tabAction: '', statusAction: '' };
+    const P4 = (() => {
+      if (p4 === 'none') return {};
+      const strip = (o) => ({ dismiss: false, ghost: '', primary: '', ...o,
+        style: 'display: flex; align-items: center; gap: 10px; min-height: 40px; flex: none; box-sizing: border-box; padding: 8px 8px 8px 12px; font-size: 12px; line-height: 17px; color: ' + t.fg + '; background: ' + (o.tone === 'info' ? t.sel : t.errTint) + '; border-bottom: 1px solid ' + t.border + ';',
+        iconStyle: 'display: flex; flex: none; color: ' + (o.tone === 'info' ? t.primary : t.red) + ';' });
+      const bMuted = s.badge, bErr = s.badge + ' color: ' + t.red + '; background: ' + t.errTint + ';', bUnk = s.badge + ' color: ' + t.ochre + '; background: ' + t.editTint + ';';
+      const msg = (n, verb, detail, time, badgeStyle, detailStyle) => ({ n, verb, detail, time, badgeStyle, detailStyle: detailStyle || '' });
+      const muted = 'color: ' + t.mutedFg + ';';
+      const plain = (text) => ({ text, style: muted });
+      const msgView = { showMessages: true, showGrid: false, resTab: s.otab, msgTab: s.otabSel, rowsLabel: '', ms: '', stmtTip: false, stmtSel: false, prodStrip: '', uncommitted: false, msgBlock: false };
+      const rename = (name) => ({ connName: name, tree: tree.map((x) => x.head && x.name === 'nfs-prod' ? { ...x, name } : x) });
+      if (p4 === 'lostTxn') return { ...msgView, ...rename('nfs-uat'), msgCount: '3',
+        oStrip: strip({ bold: 'Transaction 7 was rolled back by the server.', text: 'nfs-uat lost its session at 14:32, so its 3 writes (42 rows) are undone. Jnana reconnected; nothing has run since.', ghost: 'Show in Activity', dismiss: true }),
+        messages: [msg(3, 'UPDATE', '30 rows · rolled back', '14:21', bMuted, muted), msg(5, 'DELETE', '4 rows · rolled back', '14:24', bMuted, muted), msg(3, 'UPDATE', '8 rows · rolled back', '14:27', bMuted, muted)],
+        msgNoteText: 'Transaction 7 ended at 14:32: the server rolled it back when the session was lost.',
+        txMode: 'Confirm commits', statusExtra: [plain('Reconnected at 14:32')] };
+      if (p4 === 'manualLost') return { ...msgView, msgCount: '1',
+        oStrip: strip({ bold: 'nfs-prod lost its session at 14:32.', text: 'Production reconnects only when you choose. No transaction was open, so nothing was undone.', primary: 'Reconnect' }),
+        messages: [msg(3, 'UPDATE', 'Not run. nfs-prod lost its session. Reconnect to continue.', '14:35', bErr, 'color: ' + t.red + ';')],
+        msgNoteText: 'Nothing was sent to the server.', tabAction: 'Reconnect', statusAction: 'Reconnect',
+        statusConn: 'Session lost 3 min ago', sideNote: 'Session lost', txMode: 'Confirm commits' };
+      if (p4 === 'unknown') return { ...msgView, ...rename('nfs-dev'), msgCount: '1',
+        messages: [msg(3, 'UPDATE', 'Outcome unknown', '14:32', bUnk, 'color: ' + t.ochre + '; font-weight: 500;')],
+        msgBlock: { title: 'The connection dropped while this statement ran.', titleStyle: 'font-weight: 600;', body: 'It may or may not have changed data. Check before you run it again. Jnana reconnected; nothing has run since.', segs: hl('UPDATE nfs.nfs_recon_exception_queue SET reviewed = true WHERE created_at < current_date - 90;'), action: 'Copy statement' },
+        msgNoteText: '', statusExtra: [plain('Reconnected at 14:32')] };
+      if (p4 === 'notRestored') return { ...rename('nfs-uat'), stmtTip: false, restorePanel: true, txMode: 'Confirm commits', statusExtra: [plain('Reconnected at 14:32')],
+        rp: { title: 'Reconnected to nfs-uat. 6 session settings and 2 temporary tables weren’t restored.',
+          rows: ["SET search_path TO nfs, public;", 'SET ROLE recon_analyst;', "SET statement_timeout = '5min';", "SET TIME ZONE 'Asia/Kolkata';"].map((l, i) => ({ n: i + 1, segs: hl(l) })),
+          more: 'Show 2 more', temp: 'Temporary tables are gone and aren’t replayed: tmp_late_disputes, tmp_recon_diff.' } };
+      if (p4 === 'noCancel') return { ...rename('nfs-ora'), dbName: 'NFSACQ', schema: 'NFS_OPS', engine: 'Oracle 23ai', dbUser: 'nfs_ops', pid: 'sid 412',
+        cancelOff: true, cancelTip: true, stmtTip: false, rowsLabel: 'Running statement 4…', ms: '1:42', stmtLabel: 'Statement 4 of 5', txMode: 'Confirm commits',
+        statusExtra: [plain('Cancel unavailable')],
+        cancelLines: [{ text: 'Stopping a statement on this server needs the ALTER SYSTEM privilege, and nfs_ops doesn’t have it.' }, { text: 'The statement runs until it finishes. Closing the tab doesn’t stop it either.' }, { text: 'Ask your DBA for the privilege, or set a statement timeout in Safety.' }] };
+      if (p4 === 'sessions') {
+        const tag = (grp) => 'display: flex; align-items: center; height: 16px; padding: 0 5px; border-radius: 4px; flex: none; font-size: 10px; font-weight: 600; color: ' + (grp ? t.primary : t.mutedFg) + '; background: ' + (grp ? t.sel : t.muted) + ';';
+        const qtabs = [['Query 3', 'query', 'S1'], ['chargebacks_daily.sql', 'file', 'S2', true], ['recon_cleanup.sql', 'file', 'S2', true], ['settlement_mismatch.sql', 'file', 'S3']].map(([full, kind, sess, grp]) => {
+          const sel = full === 'recon_cleanup.sql';
+          return { full, label: full, sel, dirty: false, isTable: false, isView: false, isQuery: kind === 'query', isFile: kind === 'file', sess, sessStyle: tag(grp),
+            sessTitle: grp ? 'Session 2, shared by chargebacks_daily.sql and recon_cleanup.sql' : 'Session ' + sess.slice(1) + ', this tab only',
+            style: tabS(sel, 31) + ' flex: none;' + (grp ? ' box-shadow: inset 0 2px 0 ' + t.primary + ';' : '') };
+        });
+        const row = (tagText, tabs, state, stateCol, pid, on) => ({ tag: tagText, tabs, state, pid, tagStyle: tag(tagText === 'S2'),
+          stateStyle: 'font-size: 11px; color: ' + stateCol + ';',
+          style: 'display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 6px; border-radius: 6px; background: ' + (on ? t.hover : 'transparent') + ';' });
+        return { qtabs, tabNote: '3 of 4 sessions', txMode: 'Confirm commits', pid: 'pid 21902', stmtTip: false,
+          prodStrip: '2 statements changed 57 rows in session 2 of nfs-prod (Production).',
+          statusExtra: [{ text: 'Session 2 · shared by 2 tabs', style: 'color: ' + t.primary + '; font-weight: 500;' }],
+          sessPop: true, sessRows: [
+            row('S1', 'Query 3', 'Idle', t.mutedFg, 'pid 21877', false),
+            row('S2', 'recon_cleanup.sql, chargebacks_daily.sql', 'Uncommitted · 57 rows', t.ochre, 'pid 21902', true),
+            row('S3', 'settlement_mismatch.sql', 'Running statement 1…', t.primary, 'pid 21940', false)
+          ] };
+      }
+      return {};
+    })();
+    const paging = !this.props.fresh && (['database', 'sort', 'sortSql', 'find', 'filterPopover', 'headerMenu', 'editOff'].includes(scene) || tableScript || tableNoFile);
+    return {
+      s, tree, qtabs, sql, cols, gridCols, gridRows, inspector, menuItems, menuStyle, prefNav, reviewSql,
+      isDb: view === 'database', isScripts: view === 'scripts',
+      viewName: view === 'scripts' ? 'Scripts' : 'Database',
+      filterLabel: view === 'scripts' ? 'Filter scripts' : 'Filter tables', filterPh: view === 'scripts' ? 'Filter scripts' : 'Filter, or ? to search',
+      refreshing: scene === 'database', notRefreshing: scene !== 'database',
+      connName: scene === 'prodDDL' ? 'nfs-ora' : nfs ? 'nfs-prod' : 'orders', otherConn: nfs ? 'orders' : 'nfs-prod',
+      dbName: scene === 'prodDDL' ? 'NFSACQ' : 'shop', schema: scene === 'prodDDL' ? 'NFS_OPS' : 'public', engine: scene === 'prodDDL' ? 'Oracle 23ai' : 'PostgreSQL 16.15',
+      uncommitted: scene === 'prodConfirm' || scene === 'prodConfirmFile', ddlDialog: scene === 'prodDDL',
+      prodStrip: scene === 'prodConfirm' ? 'UPDATE changed 42 rows in nfs-prod (Production).' : scene === 'prodConfirmFile' ? '2 statements changed 57 rows in nfs-prod (Production).' : '',
+      showMessages: scene === 'prodConfirm', showGrid: scene !== 'prodConfirm', msgCount: scene === 'prodConfirm' ? '1' : scene === 'prodConfirmFile' ? '3' : '1',
+      msgNoteText: 'Transaction open. Nothing is committed until you choose Commit.', txMode: 'Auto-commit', statusExtra: [],
+      messages: [{ n: 3, verb: 'UPDATE', detail: '42 rows', detailStyle: '', time: '18 ms', badgeStyle: s.badge + ' color: ' + t.ochre + '; background: ' + t.editTint + ';' }],
+      resTab: scene === 'prodConfirm' ? s.otab : s.otabSel, msgTab: scene === 'prodConfirm' ? s.otabSel : s.otab,
+      dbUser: nfs ? 'nfs_ops' : 'postgres', pid: scene === 'prodDDL' ? 'sid 412' : nfs ? 'pid 21877' : 'pid 10283',
+      pathTable: isTableTab ? front : '',
+      pathFile: !isTableTab && front.endsWith('.sql') ? front : '',
+      pathFull: '~/Documents/Jnana/nfs-prod/' + front,
+      hasLocked: false, lockedText, locked: hl(lockedText), canReset, emptyEditor: SQL.length === 0,
+      diskBar: scene === 'disk', failBar: scene === 'saveFailed', saved: scene === 'scripts' || scene === 'light', find: scene === 'find', changes: editsMode, addRow: editsMode,
+      readOnly: '',
+      editOn, hasChanges: editsMode, editDisabled: !editable, editTitle: scene === 'editDisabled' ? 'These results come from your query. Run the table query (Ctrl+0) to edit public.orders.' : !editable ? 'public.revenue_by_country is a view and can’t be edited.' : editOn ? 'Leave edit mode' : 'Edit rows',
+      editBtn: s.ghostSm + (editOn ? ' background: ' + t.muted + ';' : '') + (!editable ? ' color: ' + t.lineNo + ';' : ''),
+      editTip: scene === 'readonly' || scene === 'editDisabled', editTipQuery: scene === 'editDisabled', editTipPlain: scene !== 'editDisabled',
+      // Editing exists only in table tabs, and only while the grid shows the table's own query (statement 0).
+      showEdit: isTableTab,
+      fbar: isTableTab || chips.length > 0 || !!sortChip,
+      tableBar: isTableTab, userResults: scene === 'editDisabled', pillsMode: scene !== 'sortSql', sqlMode: scene === 'sortSql',
+      tableNameChip: isTableTab && chips.length === 0 && !sortChip ? 'public.' + front : '', limitChip: isTableTab,
+      barMain: 'display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0;' + (scene === 'editDisabled' ? ' opacity: 0.5;' : ''),
+      segPills: s.segIcon + (scene !== 'sortSql' ? ' color: ' + t.fg + '; background: ' + t.bg + ';' : ' color: ' + t.mutedFg + '; background: transparent;'),
+      segSql: s.segIcon + (scene === 'sortSql' ? ' color: ' + t.fg + '; background: ' + t.bg + ';' : ' color: ' + t.mutedFg + '; background: transparent;'), chips, sortChip, clearAll: chips.length > 0 || !!sortChip, fetchedNote: !isTableTab && (chips.length > 0 || !!sortChip),
+      addFilterBtn: s.ghostSmMuted + (scene === 'filterPopover' ? ' background: ' + t.muted + '; color: ' + t.fg + ';' : ''),
+      popover: scene === 'filterPopover', conds, opItems, doneDialog: scene === 'editsDone',
+      rowsLabel: paging || ['prodConfirm', 'prodConfirmFile', 'prodDDL'].includes(scene) ? '' : gridKey === 'statusAgg' ? '6 rows' : gridKey === 'pending' ? 'Running statement 3…' : gridKey === 'status' ? '4 rows' : gridKey === 'late' ? '1 row' : gridKey === 'edits' ? '8 rows' : gridKey === 'revenue' ? '12 rows' : '24 rows',
+      ms: gridKey === 'pending' || ['prodConfirm', 'prodConfirmFile', 'prodDDL'].includes(scene) ? '' : gridKey === 'status' ? '12.4 ms' : gridKey === 'scripts' ? '41.8 ms' : '2.97 ms',
+      paging, sortNote: '',
+      ...(() => {
+        const st = this.props.conn ?? 'connected', ot = this.props.other ?? 'connected';
+        const dot = (x) => x === 'lost' ? 'flex: none; font-size: 10px; font-weight: 700; line-height: 1; color: ' + t.red + ';' : 'width: 7px; height: 7px; box-sizing: border-box; border-radius: 50%; flex: none; '
+          + (x === 'connected' ? 'background: ' + t.green + ';'
+            : x === 'idle' ? 'border: 1.5px solid ' + t.mutedFg + ';'
+            : 'border: 1.5px solid ' + (x === 'reconnecting' ? t.ochre : t.primary) + '; border-right-color: transparent;');
+        const label = (x) => ({ connected: 'Connected · 12 ms', connecting: 'Connecting…', reconnecting: 'Reconnecting…', lost: 'Connection lost', idle: 'Not connected. Connects on first use' })[x];
+        const front = this.props.frontLabel ?? label(st);
+        const note = { connecting: 'Connecting…', reconnecting: 'Reconnecting…', lost: 'Connection lost', idle: 'Not connected' }[st] || '';
+        const col = st === 'lost' ? t.red : st === 'reconnecting' ? t.ochre : t.mutedFg;
+        return {
+          tabNote: this.props.tabNote ?? '', frontDot: dot(st), otherDot: dot(ot), frontGlyph: st === 'lost' ? '✕' : '', otherGlyph: ot === 'lost' ? '✕' : '', frontLabel: front, otherLabel: label(ot),
+          sideNote: note, sideNoteStyle: 'font-size: 11px; color: ' + col + ';',
+          statusConn: note, statusConnStyle: 'color: ' + col + ';',
+          reconnected: this.props.notice === 'reconnected' ? 'Reconnected to ' + (nfsConn ? 'nfs-prod' : 'orders') + '. Your last statement did not run; run it again.' : ''
+        };
+      })(),
+      schemaTip: scene === 'database', stmtTip: scene === 'statements', stmtSel: stmtScene || scene === 'prodConfirmFile', stmtLabel: scene === 'prodConfirmFile' ? 'Statement 2 of 3' : fileRunning ? 'Statement 2 of 5' : scene === 'running' || scene === 'prodConfirm' ? 'Statement 3 of 5' : 'Statement 4 of 5', fileIdle: !fileRunning, fileRunning, outline: scene === 'outline', outlineRows, stmtKey: stmtScene, scriptTip: scene === 'scripts',
+      menu: !!menuKind, closeDialog: scene === 'close', reviewDialog: scene === 'review' || scene === 'reviewError', reviewError: scene === 'reviewError', prefsDialog: scene === 'prefs',
+      ...envVals,
+      cursor: stmtScene ? 'Ln 9, Col 30' : front === 'chargebacks_daily.sql' ? 'Ln 4, Col 22' : front === 'Query 3' ? 'Ln 3, Col 44' : 'Ln 1, Col 1',
+      ...P4
+    };
+  }
+}
+</script>
+</body>
+</html>
