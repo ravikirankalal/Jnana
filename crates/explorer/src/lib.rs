@@ -249,8 +249,10 @@ impl Explorer {
     }
 
     /// Selects `object` in the tree and scrolls it into view, opening its
-    /// section: the table of the table tab in front. Waits for the tables of
-    /// its connection when they are not loaded yet.
+    /// section: the table of the table tab in front. A favorite binds to its
+    /// row under Favorites, unless the row it was opened from (either one) is
+    /// selected already ([`favorites::binding_rows`] decides). Waits for the
+    /// tables of its connection when they are not loaded yet.
     pub fn reveal_table(&mut self, object: Option<InspectedObject>, cx: &mut Context<Self>) {
         self.reveal_pending = object.is_some();
         self.revealed = object;
@@ -271,31 +273,53 @@ impl Explorer {
             return;
         }
         let filtering = !self.query.is_empty();
-        let Some(view) = self.views.get_mut(&connection) else { return };
+        let favorite = self.is_favorite(connection, &schema, &name, cx);
+        let Some(view) = self.views.get(&connection) else { return };
         let Some(snapshot) = view.snapshot.clone() else { return };
         self.reveal_pending = false;
         let objects = schema::objects(&snapshot);
         let Some(index) = objects.iter().position(|o| o.schema == schema.as_ref() && o.name == name.as_ref()) else {
             return;
         };
-        // Open the section that holds it.
-        let mut opened = false;
-        if let Some(group) = view.groups.iter().find(|g| g.objects.contains(&index)).map(|g| g.id()) {
-            opened = if filtering { view.collapsed_while_filtering.remove(&group) } else { view.expanded.insert(group) };
-        }
-        let node = model::object_id(&schema, &name);
+        let section = view.groups.iter().find(|g| g.objects.contains(&index)).map(|g| g.id());
+        let table = model::object_id(&schema, &name);
         // The shell shows this table in the inspector already.
-        self.followed = Some(node.clone());
-        if opened {
-            self.rebuild(cx);
+        self.followed = Some(table.clone());
+        // Opened from one of its rows (or already bound): that row stays.
+        let selected = self.selected_node(cx).filter(|node| {
+            model::canonical_id(node) == table && matches!(self.nodes.get(node), Some(Node::Object { .. }))
+        });
+        if let Some(node) = selected {
+            self.select_row(&node, cx);
+            return;
         }
-        self.tree.update(cx, |tree, cx| {
-            if let Some(ix) = tree.index_of(&node) {
-                tree.set_selected_index(Some(ix), cx);
-                tree.scroll_to_item(ix, gpui_kit::ScrollStrategy::Center);
+        // Else its row under Favorites when it is one, then under its section,
+        // opening the folder that holds it.
+        for (node, folder) in favorites::binding_rows(favorite, &table, section) {
+            let Some(view) = self.views.get_mut(&connection) else { return };
+            let opened = folder.is_some_and(|folder| {
+                if filtering { view.collapsed_while_filtering.remove(&folder) } else { view.expanded.insert(folder) }
+            });
+            if opened {
+                self.rebuild(cx);
             }
+            if self.select_row(&node, cx) {
+                return;
+            }
+        }
+    }
+
+    /// Selects tree row `node` and scrolls it to the middle; false when the
+    /// tree does not show it.
+    fn select_row(&mut self, node: &SharedString, cx: &mut Context<Self>) -> bool {
+        let shown = self.tree.update(cx, |tree, cx| {
+            let ix = tree.index_of(node)?;
+            tree.set_selected_index(Some(ix), cx);
+            tree.scroll_to_item(ix, gpui_kit::ScrollStrategy::Center);
+            Some(())
         });
         cx.notify();
+        shown.is_some()
     }
 
     /// The inspector of this window follows the selected table or view.

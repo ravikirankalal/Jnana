@@ -22,7 +22,7 @@ pub mod ssh;
 mod url;
 
 pub use history::{History, HistoryEntry};
-pub use inspect::{ConstraintInfo, ConstraintKind, IndexInfo, TableDetails};
+pub use inspect::{ConstraintInfo, ConstraintKind, DetailsPart, IndexInfo, PartialDetails, TableDetails};
 pub use plan::{Plan, PlanNode};
 pub use profile::{
     ConnectionProfile, DEFAULT_AUTO_ROLLBACK, DEFAULT_KEEP_ALIVE, EngineSettings, Environment, MySqlSettings,
@@ -350,6 +350,9 @@ pub struct ColumnInfo {
     pub data_type: String,
     pub nullable: bool,
     pub primary_key: bool,
+    /// Part of a foreign key, where the engine reads it with the columns
+    /// (Oracle); elsewhere false, and the constraints tell.
+    pub foreign_key: bool,
     pub default: Option<String>,
 }
 
@@ -1164,6 +1167,38 @@ impl Connection {
             Backend::MySql(b) => b.table_details(schema, name, &self.tracer).await,
             Backend::Oracle(b) => b.table_details(schema, name, kind, &self.tracer).await,
         }
+    }
+
+    /// One part of [`Connection::table_details`], for the inspector tab that
+    /// shows it: on Oracle each part is its own dictionary queries (each
+    /// ~1 s on a cold remote 19c), so only what is looked at is read. The
+    /// other engines read everything at once and return every part. A DDL
+    /// that could not be read is `Ok` with `ddl: Err`.
+    pub async fn table_details_part(
+        &self,
+        schema: &str,
+        name: &str,
+        kind: ObjectKind,
+        part: DetailsPart,
+    ) -> Result<PartialDetails> {
+        let backend = self.backend();
+        let Backend::Oracle(b) = &*backend else {
+            drop(backend);
+            let details = self.table_details(schema, name, kind).await?;
+            return Ok(PartialDetails { details, parts: DetailsPart::ALL.to_vec() });
+        };
+        let mut details = TableDetails::empty(schema, name, kind);
+        match part {
+            DetailsPart::Columns => {
+                (details.columns, details.row_estimate) = b.columns_part(schema, name, &self.tracer).await?;
+            }
+            DetailsPart::Indexes => {
+                (details.indexes, details.size_bytes) = b.indexes_part(schema, name, &self.tracer).await?;
+            }
+            DetailsPart::Constraints => details.constraints = b.constraints_part(schema, name, &self.tracer).await?,
+            DetailsPart::Ddl => details.ddl = b.ddl(schema, name, kind, &self.tracer).await.map_err(|e| format!("{e:#}")),
+        }
+        Ok(PartialDetails { details, parts: vec![part] })
     }
 
     pub async fn list_columns(&self, schema: &str, table: &str) -> Result<Vec<ColumnInfo>> {

@@ -1088,3 +1088,152 @@ fn tabs_follow_a_rename_and_keep_their_text_when_trashed(cx: &mut TestAppContext
     assert!(ui.tabs(cx).contains(&tab));
     assert_eq!(tab.read_with(cx, |t, cx| t.sql(cx)), "SELECT 1;");
 }
+
+// ---------------------------------------------------------------------------
+// Scripts: renames and first saves stay in step with the Scripts tree
+// ---------------------------------------------------------------------------
+
+/// The Scripts tree's row for the script at `path`.
+fn script_row(path: &std::path::Path) -> ElementId {
+    ElementId::Name(format!("scripts-row-f\u{1f}{}", path.display()).into())
+}
+
+/// The script or folder selected in the Scripts tree.
+fn tree_selection(ui: &Ui, cx: &mut TestAppContext) -> Option<std::path::PathBuf> {
+    ui.workspace.read_with(cx, |ws, cx| ws.scripts_view().read(cx).selected_path(cx))
+}
+
+/// The test connection's Jnana folder, created, with the Scripts view showing.
+fn jnana_folder_shown(ui: &Ui, cx: &mut TestAppContext) -> std::path::PathBuf {
+    let folder = ui.workspace.read_with(cx, |_, cx| jnana::scripts::jnana_folder(profile().id, cx));
+    std::fs::create_dir_all(&folder).unwrap();
+    ui.press(cx, "secondary-shift-e");
+    ui.act(cx, |_, cx| jnana::scripts::refresh(profile().id, cx));
+    folder
+}
+
+#[gpui_kit::test]
+fn renaming_a_script_in_the_tree_with_enter_renames_its_tab_and_row(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let folder = jnana_folder_shown(&ui, cx);
+    let (from, to) = (folder.join("daily.sql"), folder.join("weekly.sql"));
+    std::fs::write(&from, "SELECT 1;").unwrap();
+    ui.act(cx, |_, cx| jnana::scripts::refresh(profile().id, cx));
+    ui.look(cx, |w, _| assert!(shown(w, script_row(&from)), "the tree lists daily.sql"));
+
+    // A click opens it; the row's menu renames it.
+    ui.click(cx, script_row(&from));
+    let tab = ui.front(cx);
+    assert_eq!(ui.title(cx, &tab), "daily.sql");
+    let row = script_row(&from);
+    ui.act(cx, move |w, cx| w.right_click(row, cx));
+    ui.click_label(cx, "Rename");
+    ui.look(cx, |w, _| assert!(shown(w, "scripts-name-ok"), "Rename asks for the name"));
+    ui.type_text(cx, "weekly");
+    ui.press(cx, "enter");
+
+    assert!(to.is_file() && !from.exists(), "Enter renames the file");
+    assert_eq!(tab.read_with(cx, |t, _| t.file_path().map(|p| p.to_path_buf())), Some(to.clone()));
+    assert_eq!(ui.title(cx, &tab), "weekly.sql");
+    ui.look(cx, |w, _| {
+        assert!(!shown(w, "scripts-name-ok"), "the dialog closes");
+        assert!(shown(w, script_row(&to)), "the tree shows the new name");
+        assert!(!shown(w, script_row(&from)), "and not the old one");
+    });
+    assert_eq!(tree_selection(&ui, cx), Some(to), "the renamed script stays selected");
+}
+
+#[gpui_kit::test]
+fn renaming_a_script_tab_renames_its_file_and_tree_row(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let folder = jnana_folder_shown(&ui, cx);
+    let (from, to) = (folder.join("daily.sql"), folder.join("Orders report.sql"));
+    std::fs::write(&from, "SELECT 1;").unwrap();
+    ui.act(cx, |_, cx| jnana::scripts::refresh(profile().id, cx));
+    let (ws, open) = (ui.workspace.clone(), from.clone());
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_script(profile().id, &open, window, cx)));
+    let tab = ui.front(cx);
+    ui.look(cx, |w, _| assert!(shown(w, script_row(&from))));
+
+    ui.press(cx, "f2");
+    ui.look(cx, |w, _| assert!(shown(w, "rename-ok"), "F2 asks for the name"));
+    ui.type_text(cx, "Orders report");
+    ui.press(cx, "enter");
+
+    assert!(to.is_file() && !from.exists(), "the tab's file is renamed");
+    assert_eq!(std::fs::read_to_string(&to).unwrap(), "SELECT 1;");
+    assert_eq!(tab.read_with(cx, |t, _| t.file_path().map(|p| p.to_path_buf())), Some(to.clone()));
+    assert_eq!(ui.title(cx, &tab), "Orders report.sql");
+    ui.look(cx, |w, _| {
+        assert!(!shown(w, "rename-ok"));
+        assert!(shown(w, script_row(&to)), "the tree shows the new name");
+        assert!(!shown(w, script_row(&from)), "no stale row");
+    });
+    assert_eq!(tree_selection(&ui, cx), Some(to.clone()), "the front tab's file stays selected");
+
+    // A name that is taken is refused in the dialog, which stays open;
+    // nothing moves.
+    std::fs::write(folder.join("taken.sql"), "").unwrap();
+    ui.press(cx, "f2");
+    ui.look(cx, |w, _| assert!(shown(w, "rename-ok"), "F2 asks again"));
+    ui.type_text(cx, "taken");
+    ui.press(cx, "enter");
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "rename-ok"), "the dialog stays open");
+        assert_eq!(w.find("script-name-error").label(), Some("“taken.sql” already exists in this folder."));
+    });
+    assert!(to.is_file());
+    ui.press(cx, "escape");
+}
+
+#[gpui_kit::test]
+fn the_first_save_of_a_new_query_confirms_its_name(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let folder = jnana_folder_shown(&ui, cx);
+    ui.click(cx, "new-tab");
+    let tab = ui.front(cx);
+    ui.type_text(cx, "SELECT 1");
+    // Typing saved it under the name Jnana gave it.
+    let auto = tab.read_with(cx, |t, _| t.file_path().map(|p| p.to_path_buf())).expect("typing creates the script");
+    assert_eq!(auto.parent(), Some(folder.as_path()));
+
+    // ⌘S asks for the name, the given one selected.
+    ui.press(cx, "secondary-s");
+    ui.look(cx, |w, _| assert!(shown(w, "save-name-ok"), "the first ⌘S asks for the name"));
+    ui.type_text(cx, "orders today");
+    ui.press(cx, "enter");
+    let named = folder.join("orders today.sql");
+    ui.look(cx, |w, _| {
+        assert!(!shown(w, "save-name-ok"), "Enter confirms");
+        assert!(shown(w, script_row(&named)), "the tree shows the chosen name");
+        assert!(!shown(w, script_row(&auto)), "and not the given one");
+    });
+    assert!(named.is_file() && !auto.exists());
+    assert_eq!(std::fs::read_to_string(&named).unwrap(), "SELECT 1");
+    assert_eq!(ui.title(cx, &tab), "orders today.sql");
+
+    // Named once: ⌘S just saves from now on.
+    ui.type_text(cx, ";");
+    ui.press(cx, "secondary-s");
+    ui.look(cx, |w, _| assert!(!shown(w, "save-name-ok"), "a named script saves without asking"));
+    assert_eq!(std::fs::read_to_string(&named).unwrap(), "SELECT 1;");
+}
+
+#[gpui_kit::test]
+fn a_saved_as_script_shows_in_the_tree_at_once(cx: &mut TestAppContext) {
+    use jnana::scripts::{SaveNewMode, set_save_new_mode};
+    let ui = boot(cx);
+    ui.act(cx, |_, cx| set_save_new_mode(SaveNewMode::Ask, cx));
+    // The Jnana folder does not exist yet: nothing watches it.
+    let folder = ui.workspace.read_with(cx, |_, cx| jnana::scripts::jnana_folder(profile().id, cx));
+    ui.press(cx, "secondary-shift-e");
+    ui.click(cx, "new-tab");
+    let tab = ui.front(cx);
+    ui.type_text(cx, "SELECT 2");
+    let path = folder.join("report.sql");
+    let (save, to) = (tab.clone(), path.clone());
+    ui.act(cx, move |_, cx| jnana::scripts::save_tab_as(&save, &to, cx).unwrap());
+    assert_eq!(ui.title(cx, &tab), "report.sql");
+    ui.look(cx, |w, _| assert!(shown(w, script_row(&path)), "the new script is listed"));
+    assert_eq!(tree_selection(&ui, cx), Some(path), "and selected");
+}

@@ -81,6 +81,12 @@ const EMPTY_EDITOR_HINT: &str = if cfg!(target_os = "macos") {
 /// How long the Copy button says what it copied.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 
+/// Height of one statement row in the opened "Ran n statements" list (rem).
+const RUN_STEP_HEIGHT: f32 = 1.625;
+/// Statement rows the opened list shows before it scrolls, so the grid
+/// below keeps its room.
+const RUN_STEPS_VISIBLE: f32 = 8.;
+
 /// The SQL editor's rows: 20 px for the default 13 px font, in proportion
 /// for other sizes.
 const EDITOR_LINE_HEIGHT: f32 = 20. / 13.;
@@ -324,6 +330,9 @@ pub struct QueryTab {
     ddl_confirmed: bool,
     /// Restored at launch: runs wait for the window to connect.
     held: bool,
+    /// A restored table tab: its table query runs when the tab is first
+    /// drawn (comes to the front), so tabs never looked at run nothing.
+    run_when_shown: bool,
     /// File statements (0-based) whose writes wait for Commit: the gutter's
     /// pending marks.
     pending_marks: Vec<usize>,
@@ -454,6 +463,7 @@ impl QueryTab {
             awaiting_reconnect: false,
             ddl_confirmed: false,
             held: false,
+            run_when_shown: false,
             pending_marks: Vec::new(),
             _subscriptions: subscriptions.into_iter().chain([results_sub]).collect(),
         };
@@ -523,9 +533,20 @@ impl QueryTab {
     /// Runs a table tab's table query (⌘0, and the hook the grid's table
     /// query bar calls); nothing in a regular tab.
     pub fn run_table_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.table.is_some() {
+        if self.table.is_some() && !self.run_when_shown {
             self.start(RunKind::Table, window, cx);
         }
+    }
+
+    /// Makes a table tab run its table query only when it is first shown
+    /// (the window restores many at launch; each would read the server).
+    pub fn run_when_shown(&mut self) {
+        self.run_when_shown = self.table.is_some();
+    }
+
+    /// Whether the table query waits for the tab to be shown.
+    pub fn waits_to_be_shown(&self) -> bool {
+        self.run_when_shown
     }
 
     /// The table query bar, find, paging and edit mode around the grid, for
@@ -2401,13 +2422,13 @@ impl QueryTab {
                 cx.notify();
             }));
         let steps = open.then(|| {
-            v_flex()
+            // At most RUN_STEPS_VISIBLE rows, the rest scroll: a long script
+            // otherwise pushed the grid out of the output area.
+            let list = v_flex()
+                .id("run-steps")
                 .flex_none()
-                .pt_1()
-                .pb_1p5()
-                .bg(theme.title_bar)
-                .border_b_1()
-                .border_color(theme.border)
+                .max_h(rems(RUN_STEP_HEIGHT * RUN_STEPS_VISIBLE))
+                .overflow_y_scroll()
                 .children(self.outputs.iter().zip(marks.iter()).enumerate().map(|(ix, (output, mark))| {
                     let (icon, color) = match mark {
                         StepMark::Ok => (AppIcon::Success, theme.success),
@@ -2419,7 +2440,8 @@ impl QueryTab {
                     h_flex()
                         .id(("run-step", ix))
                         .test_support()
-                        .h(rems(1.625))
+                        .flex_none()
+                        .h(rems(RUN_STEP_HEIGHT))
                         .pl(rems(0.875))
                         .pr_3()
                         .gap_2p5()
@@ -2452,7 +2474,15 @@ impl QueryTab {
                                 .child(SharedString::from(fmt::duration(output.elapsed))),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| this.select_output(ix, window, cx)))
-                }))
+                }));
+            v_flex()
+                .flex_none()
+                .pt_1()
+                .pb_1p5()
+                .bg(theme.title_bar)
+                .border_b_1()
+                .border_color(theme.border)
+                .child(list)
                 .child(
                     div()
                         .pt_1()
@@ -2722,6 +2752,11 @@ impl Render for QueryTab {
             && !self.editor.focus_handle(cx).contains_focused(window, cx)
         {
             cx.defer_in(window, |this, _, cx| this.dismiss_completions(cx));
+        }
+        // Only the tab in front is drawn: a restored table tab runs its table
+        // query now, the first time it is shown.
+        if std::mem::take(&mut self.run_when_shown) {
+            cx.defer_in(window, |this, window, cx| this.run_table_query(window, cx));
         }
         let theme = cx.theme().clone();
         let rem = window.rem_size();

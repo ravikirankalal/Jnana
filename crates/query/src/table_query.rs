@@ -16,6 +16,7 @@
 //! re-enter a tab that is being updated.
 
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::base::TestSupportExt as _;
 
@@ -155,9 +156,24 @@ pub struct ResultsControls {
     /// "Load 100 more" or "Load all" fetching.
     paging: Option<Task<()>>,
     review: Option<Entity<ReviewPanel>>,
+    /// The tab was shown and the wait before the edit check runs.
+    meta_waiting: bool,
+    /// When that wait ended; the check runs if the tab draws again at once,
+    /// that is, if it is still in front.
+    meta_due: Option<Instant>,
+    /// The check ran for the result on show.
+    meta_asked: bool,
+    _meta_wait: Option<Task<()>>,
     _meta_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// How long a table tab stays in front before it reads whether it can be
+/// edited: tabs you only pass on the way never read.
+const EDIT_CHECK_AFTER: Duration = Duration::from_secs(1);
+/// A tab in front draws again within a frame or two of its wait ending; a
+/// later draw means it was hidden meanwhile and waits again.
+const STILL_IN_FRONT: Duration = Duration::from_millis(250);
 
 impl ResultsControls {
     pub fn new(tab: WeakEntity<QueryTab>, connection: Option<Uuid>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -188,6 +204,10 @@ impl ResultsControls {
             filters_open: false,
             paging: None,
             review: None,
+            meta_waiting: false,
+            meta_due: None,
+            meta_asked: false,
+            _meta_wait: None,
             _meta_task: None,
             _subscriptions: subscriptions,
         }
@@ -306,8 +326,9 @@ impl ResultsControls {
         if !from_table {
             self.editing = false;
         }
+        // The edit check waits for the tab to stay in front (`check_in_front`).
         if from_table {
-            self.ensure_meta(cx);
+            self.meta_asked = false;
             if self.editing {
                 self.start_editing(window, cx);
             }
@@ -476,6 +497,54 @@ impl ResultsControls {
     // -----------------------------------------------------------------------
     // Edit mode
     // -----------------------------------------------------------------------
+
+    /// Called as the Edit toggle draws, which only a tab in front does: starts
+    /// the wait, or, when the wait just ended, the edit check. A tab drawn
+    /// long after its wait ended was hidden meanwhile and waits again.
+    fn check_in_front(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.meta, TableMeta::Unknown)
+            || self.meta_asked
+            || !self.shown.as_ref().is_some_and(|s| s.from_table)
+        {
+            return;
+        }
+        if let Some(due) = self.meta_due.take()
+            && due.elapsed() <= STILL_IN_FRONT
+        {
+            // Once per result shown: with no connection it stays unknown
+            // until the next result, as before the wait.
+            self.meta_asked = true;
+            self.ensure_meta(cx);
+            return;
+        }
+        if self.meta_waiting {
+            return;
+        }
+        self.meta_waiting = true;
+        self._meta_wait = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(EDIT_CHECK_AFTER).await;
+            _ = this.update(cx, |this, cx| {
+                this.meta_waiting = false;
+                this.meta_due = Some(Instant::now());
+                // Draws again only if the tab is still in front.
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Where the edit check stands (test support): "waiting" for the tab to
+    /// stay in front, "due" (the wait ended while the tab was hidden),
+    /// "asked" (it ran, or tried to with no connection), or "started".
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn edit_check_state(&self) -> &'static str {
+        match &self.meta {
+            TableMeta::Unknown if self.meta_asked => "asked",
+            TableMeta::Unknown if self.meta_waiting => "waiting",
+            TableMeta::Unknown if self.meta_due.is_some() => "due",
+            TableMeta::Unknown => "idle",
+            _ => "started",
+        }
+    }
 
     /// Reads whether the table can be edited: a view, or a table without a
     /// primary key, cannot.
@@ -938,7 +1007,8 @@ impl ResultsControls {
 
     /// The Edit toggle in the output bar, with its separator; `None` outside
     /// table tabs.
-    pub fn render_edit_toggle(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub fn render_edit_toggle(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.check_in_front(cx);
         let availability = self.edit_availability(cx);
         if availability == EditAvailability::Hidden {
             return None;

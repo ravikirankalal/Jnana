@@ -276,6 +276,7 @@ ORDER BY a.attnum"
                 data_type: r[1].clone().unwrap_or_default(),
                 nullable: r[2].as_deref() == Some("true"),
                 primary_key: r[3].as_deref() == Some("true"),
+                foreign_key: false,
                 default: r[4].clone(),
             })
             .collect())
@@ -343,6 +344,7 @@ ORDER BY a.attnum"
                 data_type: d.data_type.clone(),
                 nullable: !d.not_null,
                 primary_key: r[6].as_deref() == Some("true"),
+                foreign_key: false,
                 default: d.default.clone(),
             })
             .collect();

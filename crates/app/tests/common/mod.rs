@@ -262,6 +262,7 @@ pub fn orders_details() -> jnana_db::TableDetails {
         data_type: data_type.into(),
         nullable: false,
         primary_key,
+        foreign_key: false,
         default: None,
     };
     jnana_db::TableDetails {

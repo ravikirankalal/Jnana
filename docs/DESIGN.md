@@ -176,6 +176,9 @@ Sidebar workspace + document tabs (a "document workspace" shell).
   row's star (always on a favorite, on hover otherwise), its menu, or
   `Ctrl/⌘+D` on the selected row. An object the loaded schema lacks stays
   listed, muted, "Not found in this connection", with nothing to open.
+  The front table tab of a favorite selects its row under Favorites (opening
+  the folder); a tab opened from the schema's row keeps that row selected,
+  and unstarring moves the selection back to the schema's row.
   Favorites are kept per connection profile, schema and name in
   `favorites.json` in the settings directory.
 

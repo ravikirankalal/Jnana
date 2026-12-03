@@ -134,6 +134,13 @@ pub struct Config {
     pub stmtcachesize: usize,
     /// jnana patch: log on AS SYSDBA.
     pub sysdba: bool,
+    /// jnana patch: fetch CLOB columns of queries inline, as LONG (like
+    /// python-oracledb with `fetch_lobs=False`), instead of as locators that
+    /// each need their own round trip to read.
+    pub clobs_as_long: bool,
+    /// jnana patch: TCP keep-alive on the socket, probing after this much
+    /// idle time (python-oracledb's `expire_time`); `None` leaves it off.
+    pub tcp_keepalive: Option<Duration>,
 }
 
 impl Config {
@@ -159,6 +166,8 @@ impl Config {
             ncharset_id: charset::UTF16,
             stmtcachesize: DEFAULT_STMTCACHESIZE,
             sysdba: false,
+            clobs_as_long: false,
+            tcp_keepalive: None,
         }
     }
 
@@ -184,6 +193,8 @@ impl Config {
             ncharset_id: charset::UTF16,
             stmtcachesize: DEFAULT_STMTCACHESIZE,
             sysdba: false,
+            clobs_as_long: false,
+            tcp_keepalive: None,
         }
     }
 
@@ -325,6 +336,18 @@ impl Config {
         self
     }
 
+    /// jnana patch: fetch CLOB query columns inline as LONG (see the field).
+    pub fn clobs_as_long(mut self, on: bool) -> Self {
+        self.clobs_as_long = on;
+        self
+    }
+
+    /// jnana patch: TCP keep-alive after `idle` without traffic (see the field).
+    pub fn tcp_keepalive(mut self, idle: Option<Duration>) -> Self {
+        self.tcp_keepalive = idle;
+        self
+    }
+
     /// Set statement cache size
     ///
     /// Set to 0 to disable statement caching.
@@ -395,6 +418,8 @@ impl Default for Config {
             ncharset_id: charset::UTF16,
             stmtcachesize: DEFAULT_STMTCACHESIZE,
             sysdba: false,
+            clobs_as_long: false,
+            tcp_keepalive: None,
         }
     }
 }

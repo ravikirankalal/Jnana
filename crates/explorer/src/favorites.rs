@@ -83,9 +83,32 @@ fn edit<R>(cx: &mut App, change: impl FnOnce(&mut FavoriteTables) -> R) -> R {
 }
 
 /// Loads the favorites and rebuilds the explorer's tree whenever they change.
+/// When the front table tab's table is the selection, it is bound again, so
+/// unstarring it moves the selection from its Favorites row to its schema row.
 pub(crate) fn observe(cx: &mut Context<Explorer>) -> Subscription {
     ensure_loaded(cx);
-    cx.observe_global::<Favorites>(|this, cx| this.rebuild(cx))
+    cx.observe_global::<Favorites>(|this, cx| {
+        this.rebind_revealed(cx);
+        this.rebuild(cx)
+    })
+}
+
+/// The rows a table tab's table binds to in the tree, best first, each with
+/// the folder that must be open to show it: its row under Favorites while it
+/// is a favorite of the connection, then its row under its section
+/// (`section`, when it has one). The one place that decides which row of a
+/// favorite the tree selects for its tab.
+pub(crate) fn binding_rows(
+    favorite: bool,
+    table: &SharedString,
+    section: Option<SharedString>,
+) -> Vec<(SharedString, Option<SharedString>)> {
+    let mut rows = Vec::with_capacity(2);
+    if favorite {
+        rows.push((model::favorite_id(table), Some(model::favorites_id())));
+    }
+    rows.push((table.clone(), section));
+    rows
 }
 
 /// `objects` with the favorites of `connection` first, in the order they were
@@ -201,6 +224,22 @@ pub(crate) fn folder_item(
 }
 
 impl Explorer {
+    /// Whether `schema.name` is a favorite of `connection`.
+    pub(crate) fn is_favorite(&self, connection: Uuid, schema: &str, name: &str, cx: &App) -> bool {
+        is_favorite(connection, schema, name, cx)
+    }
+
+    /// Asks for the front table tab's table to be bound again after the
+    /// next rebuild, if it is what the tree has selected.
+    fn rebind_revealed(&mut self, cx: &App) {
+        let Some((connection, schema, name)) = self.revealed.as_ref() else { return };
+        let table = model::object_id(schema, name);
+        let selected = self.selected_node(cx).is_some_and(|node| model::canonical_id(&node) == table);
+        if selected && self.active(cx) == Some(*connection) {
+            self.reveal_pending = true;
+        }
+    }
+
     /// Opens the Favorites folder of the active connection the first time it
     /// has favorites (again after they were all removed). Call before a
     /// rebuild; a snapshot must be there, so the preferred schema still opens
@@ -329,6 +368,7 @@ mod tests {
             data_type: "NUMBER".into(),
             nullable: false,
             primary_key: true,
+            foreign_key: false,
             default: None,
         };
         view.columns.insert(model::object_id("shop", "orders"), crate::Columns::Ready(std::sync::Arc::new(vec![column])));
@@ -351,6 +391,19 @@ mod tests {
         assert!(matches!(nodes.get(&model::favorites_id()), Some(Node::Favorites { meta }) if meta == "1 of 3"));
         assert!(folder_item(&favs, &view, &objects, &Query::new("zzz"), &mut HashMap::new()).is_none());
         assert!(folder_item(&[], &view, &objects, &Query::default(), &mut HashMap::new()).is_none());
+    }
+
+    #[test]
+    fn a_favorite_binds_to_its_favorites_row_first() {
+        let table = model::object_id("shop", "orders");
+        let section = Some(model::schema_id("shop"));
+        assert_eq!(
+            binding_rows(true, &table, section.clone()),
+            [(model::favorite_id(&table), Some(model::favorites_id())), (table.clone(), section.clone())]
+        );
+        // Not (or no longer) a favorite: its section's row only.
+        assert_eq!(binding_rows(false, &table, section.clone()), [(table.clone(), section)]);
+        assert_eq!(binding_rows(false, &table, None), [(table, None)]);
     }
 
     #[test]

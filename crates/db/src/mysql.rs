@@ -242,6 +242,7 @@ ORDER BY ORDINAL_POSITION"
                 data_type: r[1].clone().unwrap_or_default(),
                 nullable: r[2].as_deref() == Some("YES"),
                 primary_key: r[3].as_deref() == Some("PRI"),
+                foreign_key: false,
                 default: r[4].clone(),
             })
             .collect())
