@@ -384,21 +384,9 @@ impl Workspace {
     /// that found one lost, a reconnect, an auto-rollback) reaches the window.
     fn poll_sessions(&mut self, cx: &mut Context<Self>) {
         let changed = self.refresh_sessions(cx);
-        for id in self.open_connections() {
-            let Some(conn) = Connections::global(cx).read(cx).connection(id) else { continue };
-            let notices = conn.take_notices();
-            if notices.is_empty() {
-                continue;
-            }
-            // The tab in front on that connection says it.
-            if let Some(tab) = self.conns.get(id).and_then(|t| t.front_query().cloned()) {
-                tab.update(cx, |tab, cx| {
-                    for notice in &notices {
-                        tab.apply_session_notice(notice, cx);
-                    }
-                });
-            }
-        }
+        // TODO(1.2): `take_notices` is gone. Session notices come from
+        // `Connection::events()` through the event bridge and go to the tab
+        // that last ran on the connection.
         if changed {
             self.check_applied(cx);
             cx.notify();

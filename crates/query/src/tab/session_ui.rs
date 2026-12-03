@@ -27,7 +27,15 @@ use jnana_ui::AppIcon;
 
 use super::{Message, OutputBody, QueryTab, RunKind, Tone};
 use crate::txn::{self, RunWrites, TxEvent, Transactions};
-use jnana_db::SessionNotice;
+
+/// TODO(1.3): compile-only stand-in for the removed `jnana_db::SessionNotice`;
+/// notices now arrive as `jnana_db::SessionEvent`s (through the 1.2 bridge).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionNotice {
+    Reconnected { statement: Option<String>, transaction_lost: bool },
+    ReconnectFailed { message: String },
+    AutoRolledBack { statements: usize, rows_changed: u64 },
+}
 
 /// The notice after a lost session was replaced.
 pub(super) fn reconnected_text(name: &str) -> String {
@@ -171,7 +179,8 @@ impl QueryTab {
         let connections = Connections::global(cx);
         // The session reconnected itself during the run (or tried to): one
         // notice, nothing re-run.
-        let notices = connections.read(cx).connection(id).map(|c| c.take_notices()).unwrap_or_default();
+        // TODO(1.3): `take_notices` is gone; notices come as session events.
+        let notices: Vec<SessionNotice> = Vec::new();
         let handled = notices.iter().any(|n| {
             matches!(n, SessionNotice::Reconnected { .. } | SessionNotice::ReconnectFailed { .. })
         });

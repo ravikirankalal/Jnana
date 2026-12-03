@@ -264,8 +264,16 @@ impl Transactions {
             }
             return;
         };
+        // TODO(1.3): commit / roll back the `txn_id` on screen. This shim
+        // ends whatever transaction the session has open, and never sends the
+        // automatic rollback itself (the session does: one sender).
         let work = jnana_ui::on_tokio(cx, async move {
-            if commit { conn.commit().await } else { conn.rollback().await }
+            match conn.snapshot().txn.map(|t| t.id) {
+                Some(_) if auto => Ok(()),
+                Some(txn) if commit => conn.commit(txn).await,
+                Some(txn) => conn.rollback(txn).await,
+                None => Ok(()),
+            }
         });
         let task = cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -534,7 +542,14 @@ fn finish_then(
         }
         return;
     };
-    let work = jnana_ui::on_tokio(cx, async move { if commit { conn.commit().await } else { conn.rollback().await } });
+    // TODO(1.3): send the `txn_id` on screen; this shim ends whatever is open.
+    let work = jnana_ui::on_tokio(cx, async move {
+        match conn.snapshot().txn.map(|t| t.id) {
+            Some(txn) if commit => conn.commit(txn).await,
+            Some(txn) => conn.rollback(txn).await,
+            None => Ok(()),
+        }
+    });
     window
         .spawn(cx, async move |cx| {
             let ok = work.await.is_ok();

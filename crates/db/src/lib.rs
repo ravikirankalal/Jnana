@@ -18,6 +18,7 @@ pub mod stream;
 pub mod tns;
 pub mod tls;
 pub mod safety;
+pub mod session;
 pub mod ssh;
 mod url;
 
@@ -35,12 +36,17 @@ pub use store::{
 };
 pub use connect::{ConnectError, ConnectErrorKind, DatabaseInfo, Fix, SchemaInfo, Stage, StageState};
 pub use safety::StatementClass;
+pub use session::{
+    Clock, Link, RollbackCause, RunId, SessionEvent, SessionEvents, SessionSnapshot, SystemClock, TxnError, TxnId,
+    TxnInfo, TxnOrigin, Writes,
+};
+#[cfg(any(test, feature = "test-support"))]
+pub use session::ManualClock;
 pub use ssh::{HopResult, test_tunnel, test_tunnel_to};
 pub use tls::CertInfo;
 pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, StreamEvent, StreamOutcome, StreamSummary};
 
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -406,8 +412,9 @@ pub struct ActivityLog(Arc<Mutex<LogInner>>);
 impl ActivityLog {
     const CAP: usize = 5_000;
 
-    /// Appends `entry`, overwriting its `seq` with the next sequence number.
-    pub fn push(&self, mut entry: ActivityEntry) {
+    /// Appends `entry`, overwriting its `seq` with the next sequence number,
+    /// which it returns.
+    pub fn push(&self, mut entry: ActivityEntry) -> u64 {
         let mut log = self.0.lock();
         if log.entries.len() >= Self::CAP {
             log.entries.drain(..Self::CAP / 10);
@@ -415,6 +422,7 @@ impl ActivityLog {
         log.last_seq += 1;
         entry.seq = log.last_seq;
         log.entries.push_back(entry);
+        log.last_seq
     }
 
     pub fn snapshot(&self) -> Vec<ActivityEntry> {
@@ -452,6 +460,16 @@ pub struct Tracer {
     pub log: ActivityLog,
     pub connection: String,
     pub connection_id: Option<uuid::Uuid>,
+    /// Told the sequence number of every entry it appends (the session's
+    /// `LogAppended`). Never called with the session lock held.
+    on_append: Option<Arc<dyn Fn(u64) + Send + Sync>>,
+}
+
+impl Tracer {
+    /// A tracer for `connection` that only appends to `log`.
+    pub fn new(log: ActivityLog, connection: String, connection_id: Option<uuid::Uuid>) -> Self {
+        Self { log, connection, connection_id, on_append: None }
+    }
 }
 
 impl Tracer {
@@ -463,7 +481,7 @@ impl Tracer {
             Err(e) => log::warn!(target: "jnana::db", "[{}] {first_line} -> {e}", self.connection),
             Ok(s) => log::debug!(target: "jnana::db", "[{}] {first_line} -> {s} in {:?}", self.connection, started.elapsed()),
         }
-        self.log.push(ActivityEntry {
+        let seq = self.log.push(ActivityEntry {
             at: chrono::Local::now(),
             connection: self.connection.clone(),
             connection_id: self.connection_id,
@@ -473,6 +491,9 @@ impl Tracer {
             elapsed: started.elapsed(),
             status,
         });
+        if let Some(on_append) = &self.on_append {
+            on_append(seq);
+        }
     }
 }
 
@@ -495,8 +516,8 @@ pub struct Connection {
     pub tracer: Tracer,
     backend: parking_lot::RwLock<Arc<Backend>>,
     current_info: parking_lot::RwLock<ServerInfo>,
-    in_txn: AtomicBool,
-    alive: AtomicBool,
+    /// The one owner of link, transaction and run state (see [`session`]).
+    session: Arc<session::Session>,
     history: Mutex<Option<Arc<History>>>,
     /// The session's current schema and (PostgreSQL) search_path, as last read.
     session_schema: parking_lot::RwLock<SessionSchema>,
@@ -505,70 +526,13 @@ pub struct Connection {
     /// Kept open while the connection lives (dropped on close / replaced on reconnect).
     tunnel: Mutex<Option<ssh::Tunnel>>,
     cert: parking_lot::RwLock<Option<CertInfo>>,
-    latency: Mutex<Option<Duration>>,
-    status: std::sync::atomic::AtomicU8,
-    /// Bumped on every change the UI shows (status, transaction, notices).
-    revision: tokio::sync::watch::Sender<u64>,
-    notices: Mutex<Vec<SessionNotice>>,
-    txn: Mutex<TxnState>,
-    /// A statement is running on the session (keep-alive and auto-rollback wait).
-    busy: AtomicBool,
-    last_used: Mutex<Instant>,
+    /// One reconnect at a time.
     reconnecting: tokio::sync::Mutex<()>,
-    upkeep: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
-/// The session's state, for the status dot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionStatus {
-    Connected,
-    /// Reconnecting after the session was found lost.
-    Reconnecting,
-    /// Found dead (by keep-alive or a failed statement); the next use reconnects.
-    Lost,
-    Closed,
-}
-
-/// Something the UI should tell the user once (see [`Connection::take_notices`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SessionNotice {
-    /// The session was lost and Jnana reconnected. `statement`: the one that
-    /// was not run (or did not finish) and is not retried; run it again.
-    /// `transaction_lost`: a transaction was open and is gone (rolled back).
-    Reconnected { statement: Option<String>, transaction_lost: bool },
-    /// Reconnecting failed; the session stays lost.
-    ReconnectFailed { message: String },
-    /// The open transaction rolled back after [`ConnectionProfile::auto_rollback`].
-    AutoRolledBack { statements: usize, rows_changed: u64 },
-}
-
-/// The open transaction's writes, waiting for Commit or Roll back.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingCommit {
-    /// Statements that changed data since the transaction began.
-    pub statements: usize,
-    /// Rows they reported changed.
-    pub rows_changed: u64,
-    /// The SQL of those statements, in order.
-    pub sql: Vec<String>,
-    /// Since the transaction began.
-    pub open_for: Duration,
-    /// When it rolls back by itself, if nothing runs before.
-    pub auto_rollback_in: Option<Duration>,
-}
-
-#[derive(Debug, Default)]
-struct TxnState {
-    began: Option<Instant>,
-    last_activity: Option<Instant>,
-    writes: Vec<String>,
-    rows_changed: u64,
-}
-
-const STATUS_CONNECTED: u8 = 0;
-const STATUS_RECONNECTING: u8 = 1;
-const STATUS_LOST: u8 = 2;
-const STATUS_CLOSED: u8 = 3;
+/// The session's link, for the status dot. Kept for the UI crates until
+/// they read [`Connection::snapshot`]; it is [`Link`].
+pub type SessionStatus = Link;
 
 /// The session's current schema as last read from the server.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -601,36 +565,39 @@ impl Connection {
         log: ActivityLog,
         progress: impl Fn(Stage, StageState) + Send + Sync,
     ) -> Result<Arc<Self>, ConnectError> {
-        let tracer = Tracer { log, connection: profile.display_name(), connection_id: Some(profile.id) };
+        let session = Arc::new(session::Session::new(
+            session::TxnPolicy::of(&profile),
+            Arc::new(SystemClock),
+            None,
+        ));
+        let weak = Arc::downgrade(&session);
+        let on_append: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(move |seq| {
+            if let Some(s) = weak.upgrade() {
+                s.apply(session::Input::LogAppended { seq });
+            }
+        });
+        let tracer = Tracer { on_append: Some(on_append), ..Tracer::new(log, profile.display_name(), Some(profile.id)) };
         let label = format!("-- connect {} {}", profile.engine.label(), profile.target());
         let est = connect::establish(&profile, &tracer, &label, &progress).await?;
+        session.apply(session::Input::Ping { alive: true, rtt: Some(est.reach) });
         let conn = Self {
             profile,
             current_info: parking_lot::RwLock::new(est.info.clone()),
             info: est.info,
             tracer,
             backend: parking_lot::RwLock::new(Arc::new(est.backend)),
-            in_txn: AtomicBool::new(false),
-            alive: AtomicBool::new(true),
+            session,
             history: Mutex::new(None),
             session_schema: Default::default(),
             resolved: parking_lot::RwLock::new(est.resolved),
             tunnel: Mutex::new(est.tunnel),
             cert: parking_lot::RwLock::new(est.cert),
-            latency: Mutex::new(Some(est.reach)),
-            status: std::sync::atomic::AtomicU8::new(STATUS_CONNECTED),
-            revision: tokio::sync::watch::Sender::new(0),
-            notices: Mutex::new(Vec::new()),
-            txn: Mutex::new(TxnState::default()),
-            busy: AtomicBool::new(false),
-            last_used: Mutex::new(Instant::now()),
             reconnecting: tokio::sync::Mutex::new(()),
-            upkeep: Mutex::new(None),
         };
         // Best effort: a server that refuses the read leaves it unknown.
         let _ = conn.refresh_current_schema().await;
         let conn = Arc::new(conn);
-        conn.start_upkeep();
+        session::start_upkeep(&conn);
         Ok(conn)
     }
 
@@ -684,7 +651,7 @@ impl Connection {
     /// Runs a one-row query on the session connection (whose state it reads)
     /// directly on the backend, logging it as Internal activity.
     async fn session_row(&self, sql: &str) -> Result<Vec<Option<String>>> {
-        if !self.is_alive() {
+        if !self.session.usable() {
             anyhow::bail!(SESSION_LOST);
         }
         let started = Instant::now();
@@ -730,13 +697,25 @@ impl Connection {
     /// [`Connection::connect_staged`]. The SSH tunnel is opened again too.
     /// Session setup runs again; the transaction (if any) is gone.
     pub async fn reconnect_staged(&self, progress: impl Fn(Stage, StageState) + Send + Sync) -> Result<(), ConnectError> {
+        self.replace_session(progress, false, None).await
+    }
+
+    /// Opens a fresh session and swaps it in, reporting to the session core.
+    /// `announce`: Jnana's own recovery after a loss, published as
+    /// `Reconnected { statement }` / `ReconnectFailed`.
+    async fn replace_session(
+        &self,
+        progress: impl Fn(Stage, StageState) + Send + Sync,
+        announce: bool,
+        statement: Option<String>,
+    ) -> Result<(), ConnectError> {
         let _one_at_a_time = self.reconnecting.lock().await;
-        self.set_status(STATUS_RECONNECTING);
+        self.session.apply(session::Input::ReconnectStarted);
         let label = format!("-- reconnect {} {}", self.engine().label(), self.profile.target());
         let est = match connect::establish(&self.profile, &self.tracer, &label, &progress).await {
             Ok(est) => est,
             Err(e) => {
-                self.set_status(if self.is_alive() { STATUS_CONNECTED } else { STATUS_LOST });
+                self.session.apply(session::Input::ReconnectFailed { message: e.to_string(), announce });
                 return Err(e);
             }
         };
@@ -745,11 +724,7 @@ impl Connection {
         *self.current_info.write() = est.info;
         *self.resolved.write() = est.resolved;
         *self.cert.write() = est.cert;
-        *self.latency.lock() = Some(est.reach);
-        self.in_txn.store(false, Ordering::Relaxed);
-        *self.txn.lock() = TxnState::default();
-        self.alive.store(true, Ordering::Relaxed);
-        self.set_status(STATUS_CONNECTED);
+        self.session.apply(session::Input::Reconnected { statement, announce, latency: Some(est.reach) });
         // A fresh session starts from the server's default schema again.
         *self.session_schema.write() = SessionSchema::default();
         let _ = self.refresh_current_schema().await;
@@ -770,10 +745,23 @@ impl Connection {
         self.profile.engine
     }
 
+    /// The session's complete state now (link, transaction, running
+    /// statement, latency).
+    pub fn snapshot(&self) -> SessionSnapshot {
+        self.session.snapshot()
+    }
+
+    /// Every change of the session from now on, starting with its state
+    /// (see [`SessionEvents`]).
+    pub fn events(&self) -> SessionEvents {
+        self.session.subscribe()
+    }
+
     /// Whether the session has an open transaction, as far as Jnana can tell
-    /// from the statements it ran (see [`sql::txn_effect`]).
+    /// from the statements it ran (see [`sql::txn_effect`]). Reads
+    /// [`Connection::snapshot`].
     pub fn in_transaction(&self) -> bool {
-        self.in_txn.load(Ordering::Relaxed)
+        self.snapshot().txn.is_some()
     }
 
     /// Records every user statement run on this connection (`run_script`,
@@ -782,47 +770,55 @@ impl Connection {
         *self.history.lock() = history;
     }
 
-    /// False once the session connection was found dead (checked with a ping
-    /// after every failed statement, and by [`Connection::check_alive`]). A dead
-    /// connection should be closed and reopened.
+    /// Whether the session's link is up ([`Link::Connected`]). False once it
+    /// was found dead (checked with a ping after every failed statement, by
+    /// keep-alive and by [`Connection::check_alive`]) until a reconnect.
+    /// Reads [`Connection::snapshot`].
     pub fn is_alive(&self) -> bool {
-        self.alive.load(Ordering::Relaxed)
+        self.snapshot().link == Link::Connected
     }
 
-    /// Pings the session connection and updates [`Connection::is_alive`].
-    /// Waits for a running statement to finish first.
+    /// Pings the session connection and reports the result to the session
+    /// (a dead one is lost). Waits for a running statement to finish first.
     pub async fn check_alive(&self) -> bool {
-        let alive = match &*self.backend() {
-            Backend::Postgres(b) => b.ping().await,
-            Backend::MySql(b) => b.ping().await,
-            Backend::Oracle(b) => b.ping().await,
-        };
-        self.alive.store(alive, Ordering::Relaxed);
+        let alive = self.backend_ping().await;
+        self.session.apply(session::Input::Ping { alive, rtt: None });
         alive
     }
 
+    async fn backend_ping(&self) -> bool {
+        match &*self.backend() {
+            Backend::Postgres(b) => b.ping().await,
+            Backend::MySql(b) => b.ping().await,
+            Backend::Oracle(b) => b.ping().await,
+        }
+    }
+
     /// Runs one statement on the session connection, feeding rows to `sink`,
-    /// updates transaction state and liveness, and logs it with `origin`.
+    /// reports it to the session (which tracks the transaction and the
+    /// link), and logs it with `origin`.
     async fn exec(
         &self,
         stmt: &str,
         sink: &mut stream::Sink<'_>,
         origin: Origin,
+        purpose: session::Purpose,
     ) -> (StreamOutcome, Duration, Option<ErrorKind>) {
         let started = Instant::now();
-        let in_txn = self.in_transaction();
         let class = safety::classify(stmt, self.engine());
-        *self.last_used.lock() = Instant::now();
         let (outcome, kind) = if origin == Origin::User && self.profile.read_only && class.writes() {
             // Refused before anything is sent.
             (StreamOutcome::Error(safety::read_only_message(&self.profile.display_name())), Some(ErrorKind::Server))
-        } else if !self.is_alive() {
+        } else if !self.session.usable() {
             // Lost earlier (keep-alive or a failed statement): reconnect once
             // now, but never run the statement on the new session by itself.
             let msg = self.recover(Some(stmt), "").await;
             (StreamOutcome::Error(msg), Some(ErrorKind::SessionLost))
         } else {
-            self.busy.store(true, Ordering::SeqCst);
+            let in_txn = self.in_transaction();
+            let run = self.session.start_run();
+            // Reports the run finished if this future is dropped midway.
+            let mut guard = session::RunGuard::new(&self.session, run);
             let backend = self.backend();
             // Oracle has no session statement timeout: cancel from here.
             let watchdog = match (self.engine(), self.profile.statement_timeout) {
@@ -843,7 +839,6 @@ impl Connection {
             if let Some(w) = watchdog {
                 w.abort();
             }
-            self.busy.store(false, Ordering::SeqCst);
             sink.flush().await;
             let outcome = match exec {
                 Ok(Exec::Rows) => StreamOutcome::Rows { count: sink.row_count(), truncated: sink.truncated() },
@@ -852,6 +847,19 @@ impl Connection {
                 Err(e) => StreamOutcome::Error(format!("{e:#}")),
             };
             let lost = matches!(outcome, StreamOutcome::Error(_)) && !self.check_alive().await;
+            guard.disarm();
+            self.session.apply(session::Input::StatementFinished {
+                run,
+                statement: stmt.trim().to_string(),
+                class,
+                step: session::TxnStep::of(stmt, self.engine()),
+                origin,
+                purpose,
+                ok: !matches!(outcome, StreamOutcome::Error(_)),
+                rows_changed: if let StreamOutcome::Affected(n) = &outcome { *n } else { 0 },
+                server_rolled_back: matches!(&outcome, StreamOutcome::Error(e)
+                    if !lost && sql::server_rolled_back(self.engine(), e)),
+            });
             match outcome {
                 StreamOutcome::Error(e) if lost => {
                     let msg = self.recover(Some(stmt), &e).await;
@@ -871,9 +879,6 @@ impl Connection {
             StreamOutcome::Affected(n) => Ok(format!("{n} affected")),
             StreamOutcome::Error(e) => Err(e.clone()),
         };
-        if status.is_ok() {
-            self.track_transaction(stmt, class, &outcome);
-        }
         let schema_may_have_changed =
             origin == Origin::User && status.is_ok() && sql::may_change_session_schema(stmt, self.engine());
         if origin == Origin::User && UNRECORDED.try_with(|_| ()).is_err() {
@@ -905,8 +910,12 @@ impl Connection {
 
     /// Runs one statement, collecting its rows.
     async fn run_one(&self, stmt: &str, row_limit: usize, origin: Origin) -> StatementResult {
+        self.run_one_for(stmt, row_limit, origin, session::Purpose::Statement).await
+    }
+
+    async fn run_one_for(&self, stmt: &str, row_limit: usize, origin: Origin, purpose: session::Purpose) -> StatementResult {
         let mut sink = stream::Sink::collect(row_limit);
-        let (outcome, elapsed, error_kind) = self.exec(stmt, &mut sink, origin).await;
+        let (outcome, elapsed, error_kind) = self.exec(stmt, &mut sink, origin, purpose).await;
         let outcome = match outcome {
             StreamOutcome::Rows { .. } => Outcome::Rows(sink.into_result_set()),
             StreamOutcome::Affected(n) => Outcome::Affected(n),
@@ -929,7 +938,7 @@ impl Connection {
                 return;
             }
             let mut sink = stream::Sink::stream(row_limit, &tx, i);
-            let (outcome, elapsed, error_kind) = self.exec(&stmt, &mut sink, Origin::User).await;
+            let (outcome, elapsed, error_kind) = self.exec(&stmt, &mut sink, Origin::User, session::Purpose::Statement).await;
             let failed = matches!(outcome, StreamOutcome::Error(_));
             let summary =
                 StreamSummary { sql: stmt, outcome, elapsed, first_rows_after: sink.first_rows_after(), error_kind };
@@ -1035,14 +1044,42 @@ impl Connection {
         self.info.version.starts_with("MariaDB")
     }
 
-    /// Commits the session's transaction (`COMMIT`, logged as a user statement).
-    pub async fn commit(&self) -> Result<()> {
-        self.end_transaction("COMMIT").await
+    /// Commits transaction `txn` (`COMMIT`, logged as a user statement).
+    /// [`TxnError::Gone`], with nothing sent, when `txn` is no longer the
+    /// open transaction (it ended, or is ending).
+    pub async fn commit(&self, txn: TxnId) -> Result<(), TxnError> {
+        self.end_txn(txn, session::TxnEnd::Commit, Origin::User).await
     }
 
-    /// Rolls back the session's transaction (`ROLLBACK`, logged as a user statement).
-    pub async fn rollback(&self) -> Result<()> {
-        self.end_transaction("ROLLBACK").await
+    /// Rolls back transaction `txn` (`ROLLBACK`, logged as a user
+    /// statement). [`TxnError::Gone`] like [`Connection::commit`].
+    pub async fn rollback(&self, txn: TxnId) -> Result<(), TxnError> {
+        self.end_txn(txn, session::TxnEnd::Rollback(RollbackCause::User), Origin::User).await
+    }
+
+    /// Asks the session to end `txn`, then sends the statement.
+    async fn end_txn(&self, txn: TxnId, end: session::TxnEnd, origin: Origin) -> Result<(), TxnError> {
+        let input = match end {
+            session::TxnEnd::Commit => session::Input::Commit { txn },
+            session::TxnEnd::Rollback(cause) => session::Input::Rollback { txn, cause },
+        };
+        if self.session.apply(input).gone {
+            return Err(TxnError::Gone);
+        }
+        self.send_end(txn, end, origin).await
+    }
+
+    /// Sends the COMMIT / ROLLBACK that ends `txn`, once the session asked
+    /// for it (a command above, or its automatic rollback).
+    pub(crate) async fn send_end(&self, txn: TxnId, end: session::TxnEnd, origin: Origin) -> Result<(), TxnError> {
+        let stmt = match end {
+            session::TxnEnd::Commit => "COMMIT",
+            session::TxnEnd::Rollback(_) => "ROLLBACK",
+        };
+        match self.run_one_for(stmt, 0, origin, session::Purpose::End { txn, end }).await.outcome {
+            Outcome::Error(e) => Err(TxnError::Failed(e)),
+            _ => Ok(()),
+        }
     }
 
     /// Applies grid edits to `target` in one transaction: `BEGIN` (implicit
@@ -1112,24 +1149,29 @@ impl Connection {
                 Outcome::Rows(_) => None,
             };
             if let Some(problem) = problem {
-                // Best effort: a lost session has rolled back on its own.
-                let _ = self.run_one("ROLLBACK", 0, Origin::User).await;
-                self.in_txn.store(false, Ordering::Relaxed);
+                self.roll_back_edits().await;
                 anyhow::bail!(problem);
             }
         }
         if let Outcome::Error(e) = self.run_one("COMMIT", 0, Origin::User).await.outcome {
-            let _ = self.run_one("ROLLBACK", 0, Origin::User).await;
-            self.in_txn.store(false, Ordering::Relaxed);
+            self.roll_back_edits().await;
             anyhow::bail!(e);
         }
         Ok(AppliedEdits { sql: script, statements: statements.len() })
     }
 
-    async fn end_transaction(&self, stmt: &str) -> Result<()> {
-        match self.run_one(stmt, 0, Origin::User).await.outcome {
-            Outcome::Error(e) => Err(anyhow::anyhow!(e)),
-            _ => Ok(()),
+    /// Grid edits failed: their transaction rolls back with cause `Failed`.
+    /// Best effort: a lost session has rolled back on its own.
+    async fn roll_back_edits(&self) {
+        match self.snapshot().txn {
+            Some(t) => {
+                let _ = self.end_txn(t.id, session::TxnEnd::Rollback(RollbackCause::Failed), Origin::User).await;
+            }
+            // Oracle's first statement failed before opening one: nothing to
+            // report, but make sure.
+            None => {
+                let _ = self.run_one("ROLLBACK", 0, Origin::User).await;
+            }
         }
     }
 
@@ -1218,13 +1260,9 @@ impl Connection {
             Backend::MySql(b) => b.close().await,
             Backend::Oracle(b) => b.close().await,
         }
-        self.in_txn.store(false, Ordering::Relaxed);
-        *self.txn.lock() = TxnState::default();
-        if let Some(task) = self.upkeep.lock().take() {
-            task.abort();
-        }
+        self.session.stop_upkeep();
         self.tunnel.lock().take();
-        self.set_status(STATUS_CLOSED);
+        self.session.apply(session::Input::Close);
         self.tracer.record(Origin::Internal, "-- disconnect", started, Ok("closed".into()));
     }
 
@@ -1297,46 +1335,15 @@ async fn cancel_backend(backend: &Backend, tracer: &Tracer) -> Result<()> {
 
 /// Session upkeep, transactions, keep-alive and the pick-database step.
 impl Connection {
-    fn set_status(&self, status: u8) {
-        self.status.store(status, Ordering::SeqCst);
-        self.bump();
-    }
-
-    fn bump(&self) {
-        self.revision.send_modify(|r| *r += 1);
-    }
-
-    /// The session's state for the status dot.
+    /// The session's link for the status dot. Reads [`Connection::snapshot`].
     pub fn status(&self) -> SessionStatus {
-        match self.status.load(Ordering::SeqCst) {
-            STATUS_CONNECTED if !self.is_alive() => SessionStatus::Lost,
-            STATUS_CONNECTED => SessionStatus::Connected,
-            STATUS_RECONNECTING => SessionStatus::Reconnecting,
-            STATUS_LOST => SessionStatus::Lost,
-            _ => SessionStatus::Closed,
-        }
-    }
-
-    /// Changes whenever the status, the transaction, the latency or the
-    /// notices change: await `changed()` on it (on [`runtime`]) and re-read.
-    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
-        self.revision.subscribe()
-    }
-
-    /// Notices not yet shown; each is returned once.
-    pub fn take_notices(&self) -> Vec<SessionNotice> {
-        std::mem::take(&mut *self.notices.lock())
-    }
-
-    fn notice(&self, n: SessionNotice) {
-        self.notices.lock().push(n);
-        self.bump();
+        self.snapshot().link
     }
 
     /// Round-trip time of the last keep-alive ping (or of reaching the host
-    /// when connecting), for "Connected · 12 ms".
+    /// when connecting), for "Connected · 12 ms". Reads [`Connection::snapshot`].
     pub fn latency(&self) -> Option<Duration> {
-        *self.latency.lock()
+        self.snapshot().latency
     }
 
     /// The server certificate seen while connecting, when TLS was used.
@@ -1349,79 +1356,29 @@ impl Connection {
         self.resolved.read().clone()
     }
 
-    /// Pings the session now (waiting for a running statement), updating
-    /// liveness, status and latency. Never reconnects.
+    /// Pings the session now (waiting for a running statement), reporting
+    /// liveness and latency to the session. Never reconnects.
     pub async fn ping(&self) -> Option<Duration> {
         let started = Instant::now();
-        let alive = tokio::time::timeout(Duration::from_secs(10), self.check_alive()).await.unwrap_or(false);
-        if alive {
-            let rtt = started.elapsed();
-            *self.latency.lock() = Some(rtt);
-            self.bump();
-            Some(rtt)
-        } else {
-            self.alive.store(false, Ordering::Relaxed);
-            self.mark_lost();
-            None
-        }
-    }
-
-    fn mark_lost(&self) {
-        if self.status.load(Ordering::SeqCst) == STATUS_CONNECTED {
-            self.set_status(STATUS_LOST);
-        }
+        let alive = tokio::time::timeout(Duration::from_secs(10), self.backend_ping()).await.unwrap_or(false);
+        let rtt = alive.then(|| started.elapsed());
+        self.session.apply(session::Input::Ping { alive, rtt });
+        rtt
     }
 
     /// The session was found dead while running `stmt`: reconnect once and
     /// say so. Returns the statement's error message.
     async fn recover(&self, stmt: Option<&str>, error: &str) -> String {
         let transaction_lost = self.in_transaction();
-        self.in_txn.store(false, Ordering::Relaxed);
-        *self.txn.lock() = TxnState::default();
-        self.alive.store(false, Ordering::Relaxed);
-        self.mark_lost();
+        self.session.apply(session::Input::LinkLost);
         let name = self.profile.display_name();
         let prefix = if error.is_empty() { String::new() } else { format!("{error}\n") };
-        match Box::pin(self.reconnect_staged(|_, _| {})).await {
+        match Box::pin(self.replace_session(|_, _| {}, true, stmt.map(str::to_string))).await {
             Ok(()) => {
-                self.notice(SessionNotice::Reconnected { statement: stmt.map(str::to_string), transaction_lost });
                 let txn = if transaction_lost { " The open transaction was rolled back by the server." } else { "" };
                 format!("{prefix}Reconnected to {name}. Your last statement did not run; run it again.{txn}")
             }
-            Err(e) => {
-                self.notice(SessionNotice::ReconnectFailed { message: e.to_string() });
-                format!("{prefix}{SESSION_LOST}\nReconnecting failed: {e}")
-            }
-        }
-    }
-
-    /// Updates transaction state after `stmt` succeeded.
-    fn track_transaction(&self, stmt: &str, class: StatementClass, outcome: &StreamOutcome) {
-        let was = self.in_transaction();
-        match sql::txn_effect(stmt, self.engine()) {
-            sql::TxnEffect::Opens => self.in_txn.store(true, Ordering::Relaxed),
-            sql::TxnEffect::Closes => self.in_txn.store(false, Ordering::Relaxed),
-            sql::TxnEffect::None => {}
-        }
-        let now = self.in_transaction();
-        let mut txn = self.txn.lock();
-        if !now {
-            *txn = TxnState::default();
-        } else {
-            if !was || txn.began.is_none() {
-                txn.began = Some(Instant::now());
-            }
-            txn.last_activity = Some(Instant::now());
-            if class == StatementClass::Write || (class == StatementClass::Ddl && self.engine() == Engine::Postgres) {
-                txn.writes.push(stmt.trim().to_string());
-                if let StreamOutcome::Affected(n) = outcome {
-                    txn.rows_changed += n;
-                }
-            }
-        }
-        drop(txn);
-        if was != now || now {
-            self.bump();
+            Err(e) => format!("{prefix}{SESSION_LOST}\nReconnecting failed: {e}"),
         }
     }
 
@@ -1448,88 +1405,11 @@ impl Connection {
         safety::implicit_commits(script, self.engine())
     }
 
-    /// The open transaction's changes, when it has any (see [`PendingCommit`]).
-    pub fn pending_commit(&self) -> Option<PendingCommit> {
-        if !self.in_transaction() {
-            return None;
-        }
-        let txn = self.txn.lock();
-        if txn.writes.is_empty() {
-            return None;
-        }
-        Some(PendingCommit {
-            statements: txn.writes.len(),
-            rows_changed: txn.rows_changed,
-            sql: txn.writes.clone(),
-            open_for: txn.began.map(|b| b.elapsed()).unwrap_or_default(),
-            auto_rollback_in: self.auto_rollback_in_locked(&txn),
-        })
-    }
-
     /// Time left before the open transaction rolls back by itself; `None`
-    /// without a transaction or with auto-rollback off.
+    /// without a transaction or with auto-rollback off. Reads
+    /// [`Connection::snapshot`].
     pub fn auto_rollback_in(&self) -> Option<Duration> {
-        if !self.in_transaction() {
-            return None;
-        }
-        let txn = self.txn.lock();
-        self.auto_rollback_in_locked(&txn)
-    }
-
-    fn auto_rollback_in_locked(&self, txn: &TxnState) -> Option<Duration> {
-        let limit = self.profile.auto_rollback?;
-        let last = txn.last_activity.or(txn.began)?;
-        Some(limit.saturating_sub(last.elapsed()))
-    }
-
-    /// Starts the background upkeep: every second it checks whether the open
-    /// transaction is due for auto-rollback, and pings an idle session every
-    /// [`ConnectionProfile::keep_alive`]. A failed ping marks the session
-    /// lost; nothing is retried until the next use.
-    fn start_upkeep(self: &Arc<Self>) {
-        let weak = Arc::downgrade(self);
-        let task = runtime().spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(1));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let mut last_ping = Instant::now();
-            loop {
-                tick.tick().await;
-                let Some(conn) = weak.upgrade() else { break };
-                if conn.status.load(Ordering::SeqCst) == STATUS_CLOSED {
-                    break;
-                }
-                if conn.busy.load(Ordering::SeqCst) || !conn.is_alive() {
-                    continue;
-                }
-                // A tunnel whose SSH session closed takes the session with it.
-                if conn.tunnel.lock().as_ref().is_some_and(|t| !t.is_alive()) {
-                    conn.alive.store(false, Ordering::Relaxed);
-                    conn.mark_lost();
-                    continue;
-                }
-                if conn.auto_rollback_in() == Some(Duration::ZERO) {
-                    let (statements, rows_changed) = {
-                        let t = conn.txn.lock();
-                        (t.writes.len(), t.rows_changed)
-                    };
-                    let r = conn.run_one("ROLLBACK", 0, Origin::Internal).await;
-                    if !matches!(r.outcome, Outcome::Error(_)) {
-                        conn.in_txn.store(false, Ordering::Relaxed);
-                        *conn.txn.lock() = TxnState::default();
-                        conn.notice(SessionNotice::AutoRolledBack { statements, rows_changed });
-                    }
-                    continue;
-                }
-                if let Some(every) = conn.profile.keep_alive {
-                    let idle = conn.last_used.lock().elapsed();
-                    if idle >= every && last_ping.elapsed() >= every {
-                        last_ping = Instant::now();
-                        conn.ping().await;
-                    }
-                }
-            }
-        });
-        *self.upkeep.lock() = Some(task);
+        self.snapshot().txn?.remaining(self.session.now())
     }
 
     /// Databases on the server, for the "pick database" step. Runs on the

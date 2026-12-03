@@ -292,6 +292,14 @@ pub enum TxnEffect {
     None,
 }
 
+/// Whether the error `message` of a failed statement means the server rolled
+/// the whole transaction back: a MySQL / MariaDB deadlock (1213). PostgreSQL
+/// keeps the aborted transaction until ROLLBACK; Oracle rolls back only the
+/// statement.
+pub fn server_rolled_back(engine: Engine, message: &str) -> bool {
+    engine == Engine::MySql && message.contains("Deadlock found")
+}
+
 /// Classifies `stmt` for transaction tracking.
 ///
 /// PostgreSQL / MySQL run in autocommit mode: only `BEGIN` / `START TRANSACTION`
