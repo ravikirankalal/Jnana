@@ -269,6 +269,23 @@ pub trait Clock: Send + Sync { fn now(&self) -> Instant; }   // SystemClock; Man
 - **Lost and reconnect.** Handling reads the projection on `StatusChanged`.
 - **Cleanup.** Remove this crate's `notify_activity` calls.
 
+### As built (1.1), read this before 1.2 to 1.4
+
+API differences from the contract above, accepted by the orchestrator:
+1. `TxnInfo.writes` is a `Writes` (append-only shared list, O(1) clone): `len()`, `is_empty()`, `get(i)`, `to_vec()`.
+2. `commit(txn)` / `rollback(txn)` return `Result<(), TxnError>`, `TxnError::{Gone, Failed(String)}`. Gone's `Display` is "This transaction already ended". A second end while one is in flight is also Gone.
+3. `Reconnected` / `ReconnectFailed` are published only for Jnana's own recovery after a loss. A user Reconnect publishes `State` (plus `TxnRolledBack{SessionLost}` if it dropped an open transaction).
+4. `close()` with an open transaction publishes `TxnRolledBack{SessionLost}`.
+5. `RunId` is per statement; `running` is set only while a statement runs.
+6. `RollbackCause::Server` is emitted only for a MySQL deadlock.
+
+Also: `conn.events()` returns `SessionEvents` (`recv().await`, `try_recv()`, `impl futures::Stream`); `TxnInfo::remaining(now)`; `ManualClock` under the `test-support` feature; `SessionStatus` is an alias of `Link`. `is_alive`, `in_transaction`, `status`, `latency`, `auto_rollback_in` remain as thin wrappers over `snapshot()` but UI crates must not use them (review rule).
+
+Compile-only shims left for the owners (marked TODO):
+- `crates/query/src/tab/session_ui.rs`: local `SessionNotice` stand-in; `after_run` uses an empty notice list (TODO(1.3)).
+- `crates/query/src/txn.rs`: `finish` and the window-level commit/rollback helper end whatever is open via `snapshot().txn`; the UI countdown no longer sends ROLLBACK (TODO(1.3)).
+- `crates/app/src/workspace.rs`, `poll_sessions`: the `take_notices` loop is removed (TODO(1.2)). Until 1.2/1.3, a lost session ends in query's own reconnect path (`awaiting_reconnect`) instead of the "Reconnected" notice.
+
 ### Order and review
 1. 1.1 lands first.
 2. 1.2, 1.3 and 1.4 then run in parallel against it.
@@ -284,10 +301,10 @@ Each ticket is a GitHub issue labelled `phase-4` and `owner:<name>` (number in b
 | Ticket | Owner | Status | Notes |
 |---|---|---|---|
 | 0.1 (#26) | query-owner | done | tests pressed Ctrl (Linux-only); now `secondary-*` like every other test. Baseline 3 Dec: workspace 701 passed, 0 failed (keychain tests skipped) |
-| 1.1 (#27) | db-owner | in progress | branch phase4/step-1 (restarted 3 Dec from the lead session) |
-| 1.2 (#28) | shell-owner | to do | after 1.1's contract |
-| 1.3 (#29) | query-owner | to do | after 1.1's contract |
-| 1.4 (#30) | explorer-owner | to do | after 1.1's contract |
+| 1.1 (#27) | db-owner | done | 0019ccc + aa59615. db tests 116+12 passed; live 12/12 (PostgreSQL, MariaDB, Oracle). Fixed two older Oracle driver bugs (session-state piggyback, rejected logon → ORA-01017) |
+| 1.2 (#28) | shell-owner | in progress | started 3 Dec |
+| 1.3 (#29) | query-owner | in progress | started 3 Dec |
+| 1.4 (#30) | explorer-owner | in progress | started 3 Dec |
 | 1.5 (#31) | orchestrator | to do | |
 | 2.1 (#32) | db-owner | to do | |
 | 2.2 (#33) | query-owner | to do | |
