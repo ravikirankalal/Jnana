@@ -170,3 +170,12 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     set (Jnana: 60 s) probes start after that much idle time, every 15 s,
     like python-oracledb's `expire_time`. They also cover a session that
     waits on a long-running statement.
+23. **Server-side piggybacks** (`skip_server_side_piggyback`, in the batch,
+    fetch, query, PL/SQL and DML response parsers). The server pushes
+    message type 23 when session state changes, e.g. after
+    `ALTER SESSION SET CURRENT_SCHEMA` on 23ai (opcode SESS_RET). It was not
+    parsed: its bytes were read as message types, the response desynced and
+    the call failed with "buffer underflow: need 70 bytes but only 32
+    available". Same layout as python-oracledb's
+    `_process_server_side_piggyback`; an unknown opcode is an error, not a
+    silent desync.

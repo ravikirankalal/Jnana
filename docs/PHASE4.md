@@ -279,38 +279,40 @@ pub trait Clock: Send + Sync { fn now(&self) -> Instant; }   // SystemClock; Man
 
 ## Tracker
 
+Each ticket is a GitHub issue labelled `phase-4` and `owner:<name>` (number in brackets); owner subagents are defined in `.claude/agents/`.
+
 | Ticket | Owner | Status | Notes |
 |---|---|---|---|
-| 0.1 | query-owner | done | tests pressed Ctrl (Linux-only); now `secondary-*` like every other test. Baseline 3 Dec: workspace 701 passed, 0 failed (keychain tests skipped) |
-| 1.1 | db-owner | in progress | branch phase4/step-1 (restarted 3 Dec from the lead session) |
-| 1.2 | shell-owner | to do | after 1.1's contract |
-| 1.3 | query-owner | to do | after 1.1's contract |
-| 1.4 | explorer-owner | to do | after 1.1's contract |
-| 1.5 | orchestrator | to do | |
-| 2.1 | db-owner | to do | |
-| 2.2 | query-owner | to do | |
-| 2.3 | shell-owner | to do | mockup first |
-| 2.4 | orchestrator | to do | |
-| 3.0 | orchestrator | to do | mockups |
-| 3.1 | db-owner | to do | |
-| 3.2 | shell-owner, query-owner | to do | |
-| 3.3 | orchestrator | to do | |
-| 4.0 | orchestrator | to do | decision + mockup |
-| 4.1 | db-owner | to do | |
-| 4.2 | query-owner, explorer-owner | to do | |
-| 4.3 | shell-owner | to do | |
-| 4.4 | orchestrator | to do | |
-| 5.0 | orchestrator | to do | decision + mockups |
-| 5.1 | db-owner | to do | |
-| 5.2 | query-owner | to do | |
-| 5.3 | shell-owner | to do | |
-| 5.4 | orchestrator | to do | |
-| 6.0 | orchestrator | to do | decision |
-| 6.1 | db-owner | to do | |
-| 6.2 | db-owner, query-owner | to do | |
-| 6.3 | explorer-owner | to do | |
-| 6.4 | orchestrator | to do | |
-| 7.1 | shell-owner | to do | |
-| 7.2 | query-owner | to do | |
-| 7.3 | shell-owner | to do | |
-| 7.4 | orchestrator | to do | |
+| 0.1 (#26) | query-owner | done | tests pressed Ctrl (Linux-only); now `secondary-*` like every other test. Baseline 3 Dec: workspace 701 passed, 0 failed (keychain tests skipped) |
+| 1.1 (#27) | db-owner | in progress | branch phase4/step-1 (restarted 3 Dec from the lead session) |
+| 1.2 (#28) | shell-owner | to do | after 1.1's contract |
+| 1.3 (#29) | query-owner | to do | after 1.1's contract |
+| 1.4 (#30) | explorer-owner | to do | after 1.1's contract |
+| 1.5 (#31) | orchestrator | to do | |
+| 2.1 (#32) | db-owner | to do | |
+| 2.2 (#33) | query-owner | to do | |
+| 2.3 (#34) | shell-owner | to do | mockup first |
+| 2.4 (#35) | orchestrator | to do | |
+| 3.0 (#36) | orchestrator | to do | mockups |
+| 3.1 (#37) | db-owner | to do | |
+| 3.2 (#38) | shell-owner, query-owner | to do | |
+| 3.3 (#39) | orchestrator | to do | |
+| 4.0 (#40) | orchestrator | to do | decision + mockup |
+| 4.1 (#41) | db-owner | to do | |
+| 4.2 (#42) | query-owner, explorer-owner | to do | |
+| 4.3 (#43) | shell-owner | to do | |
+| 4.4 (#44) | orchestrator | to do | |
+| 5.0 (#45) | orchestrator | to do | decision + mockups |
+| 5.1 (#46) | db-owner | to do | |
+| 5.2 (#47) | query-owner | to do | |
+| 5.3 (#48) | shell-owner | to do | |
+| 5.4 (#49) | orchestrator | to do | |
+| 6.0 (#50) | orchestrator | to do | decision |
+| 6.1 (#51) | db-owner | to do | |
+| 6.2 (#52) | db-owner, query-owner | to do | |
+| 6.3 (#53) | explorer-owner | to do | |
+| 6.4 (#54) | orchestrator | to do | |
+| 7.1 (#55) | shell-owner | to do | |
+| 7.2 (#56) | query-owner | to do | |
+| 7.3 (#57) | shell-owner | to do | |
+| 7.4 (#58) | orchestrator | to do | |

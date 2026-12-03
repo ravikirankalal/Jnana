@@ -1094,7 +1094,8 @@ mod tests {
 
     #[test]
     fn auto_rollback_at_the_deadline_exactly_once() {
-        let mut h = Harness::new();
+        // No keep-alive: an idle tick would ask for a ping instead.
+        let mut h = Harness::with(TxnPolicy { auto_rollback: Some(LIMIT), keep_alive: None });
         h.run("BEGIN", Engine::Postgres, Origin::Internal, true, 0);
         h.user("UPDATE t SET v = 1", Engine::Postgres, 2);
         let id = h.txn().id;
@@ -1121,7 +1122,7 @@ mod tests {
         assert_eq!(e, [rolled_back(id, RollbackCause::Timeout, 1, 2)]);
         assert!(h.core.snapshot().txn.is_none());
         h.advance(LIMIT * 2);
-        assert!(!h.tick().iter().any(|a| matches!(a, Action::Rollback { .. })));
+        assert!(h.tick().is_empty());
     }
 
     #[test]
