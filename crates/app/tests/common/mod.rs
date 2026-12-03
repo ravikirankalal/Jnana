@@ -262,6 +262,7 @@ pub fn orders_details() -> jnana_db::TableDetails {
         data_type: data_type.into(),
         nullable: false,
         primary_key,
+        foreign_key: false,
         default: None,
     };
     jnana_db::TableDetails {
@@ -277,7 +278,6 @@ pub fn orders_details() -> jnana_db::TableDetails {
         indexes: Vec::new(),
         constraints: Vec::new(),
         ddl: Ok("CREATE TABLE public.orders ();".into()),
-        ddl_later: false,
         row_estimate: None,
         size_bytes: None,
     }

@@ -368,6 +368,7 @@ mod tests {
             data_type: "NUMBER".into(),
             nullable: false,
             primary_key: true,
+            foreign_key: false,
             default: None,
         };
         view.columns.insert(model::object_id("shop", "orders"), crate::Columns::Ready(std::sync::Arc::new(vec![column])));

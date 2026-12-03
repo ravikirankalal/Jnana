@@ -73,6 +73,43 @@ fn a_table_tab_has_the_table_query_bar_and_a_header_sort_reruns_it(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn the_edit_check_waits_for_the_tab_to_stay_in_front(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    // The suite has no database, so a check that runs finds no connection
+    // and stays "asked"; what matters here is when it runs.
+    let check = |cx: &mut TestAppContext, tab: &gpui_kit::Entity<jnana_query::QueryTab>| {
+        tab.read_with(cx, |t, cx| t.results_controls().read(cx).edit_check_state())
+    };
+    let orders_tab = ui.open_table(cx, "public", "orders");
+    ui.settle_connection(cx);
+    let t = orders_tab.clone();
+    ui.act(cx, move |window, cx| {
+        t.update(cx, |t, cx| t.replay_table_run(jnana_db::Engine::Postgres, orders(0), window, cx))
+    });
+    ui.look(cx, |_, _| ());
+    assert!(orders_tab.read_with(cx, |t, _| t.results_from_table_query()), "the table's own results");
+    assert_eq!(check(cx, &orders_tab), "waiting", "nothing is read the moment the tab shows");
+
+    // Passed on the way: another tab comes forward before the wait ends,
+    // and orders is still hidden when it ends.
+    ui.open_table(cx, "public", "customers");
+    ui.look(cx, |_, _| ());
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(check(cx, &orders_tab), "due", "a hidden tab does not draw, so nothing runs");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    ui.open_table(cx, "public", "orders");
+    ui.look(cx, |_, _| ());
+    assert_eq!(check(cx, &orders_tab), "waiting", "a tab hidden when its wait ended waits again");
+
+    // Stays in front: the check runs.
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    ui.look(cx, |_, _| ());
+    assert_eq!(check(cx, &orders_tab), "asked", "a tab that stays in front checks whether it can be edited");
+}
+
+#[gpui_kit::test]
 fn a_regular_tab_sorts_its_fetched_rows_and_says_so(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let tab = ui.front(cx);
