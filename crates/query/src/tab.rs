@@ -354,6 +354,8 @@ pub struct QueryTab {
     lost_writes: Option<(usize, u64)>,
     /// Temporary tables the last lost session took with it.
     lost_temp: Vec<String>,
+    /// Statements of the current (or last) run that reached the server.
+    run_sent: usize,
     /// Restored at launch: runs wait for the window to connect.
     held: bool,
     /// A restored table tab: its table query runs when the tab is first
@@ -492,6 +494,7 @@ impl QueryTab {
             lost_in_flight: None,
             lost_writes: None,
             lost_temp: Vec::new(),
+            run_sent: 0,
             held: false,
             run_when_shown: false,
             pending_marks: Vec::new(),
@@ -832,6 +835,10 @@ impl QueryTab {
                     Ok(Gated::Refused(refusal)) => {
                         this.messages.clear();
                         this.show_refusal(&refusal, cx);
+                        // Reconnect only: the tab's last run is not this Explain.
+                        if let Some(m) = this.messages.last_mut() {
+                            m.offers_run_again = false;
+                        }
                     }
                     Ok(Gated::NeedsConfirmation(confirmation)) => {
                         let tab = cx.entity().downgrade();
@@ -1295,6 +1302,7 @@ impl QueryTab {
     /// Clears the last run's output for a run of `total` statements.
     fn begin_outputs(&mut self, total: usize) {
         self.outputs.clear();
+        self.run_sent = 0;
         self.selected_output = 0;
         self.table_subscription = None;
         self.messages.clear();
@@ -1400,6 +1408,11 @@ impl QueryTab {
                     _ => messages::for_summary(&summary, row_limit),
                 };
                 message.session_lost = summary.error_kind == Some(ErrorKind::SessionLost);
+                // Run again resends the whole run: only when none of it reached the server.
+                message.offers_run_again = self.run_sent == 0 && !summary.sent;
+                if summary.sent {
+                    self.run_sent += 1;
+                }
                 self.messages.push(message);
                 if let Some(note) = &summary.note {
                     self.messages.push(messages::for_drift(note));
@@ -2647,18 +2660,21 @@ impl QueryTab {
                             h_flex()
                                 .flex_none()
                                 .gap_2()
-                                .child(
-                                    Button::new(("reconnect-run", i))
-                                        .small()
-                                        .primary()
-                                        .label("Reconnect and run again")
-                                        .disabled(busy)
-                                        .on_click(cx.listener(|this, _, window, cx| this.reconnect(true, window, cx))),
-                                )
+                                .when(m.offers_run_again, |row| {
+                                    row.child(
+                                        Button::new(("reconnect-run", i))
+                                            .small()
+                                            .primary()
+                                            .label("Reconnect and run again")
+                                            .disabled(busy)
+                                            .on_click(cx.listener(|this, _, window, cx| this.reconnect(true, window, cx))),
+                                    )
+                                })
                                 .child(
                                     Button::new(("reconnect", i))
                                         .small()
-                                        .outline()
+                                        .when(!m.offers_run_again, |b| b.primary())
+                                        .when(m.offers_run_again, |b| b.outline())
                                         .label("Reconnect")
                                         .disabled(busy)
                                         .on_click(cx.listener(|this, _, window, cx| this.reconnect(false, window, cx))),

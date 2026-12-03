@@ -46,6 +46,9 @@ pub enum LostStrip {
         production: bool,
         /// A fresh session replaced it.
         reconnected: bool,
+        /// The link dropped while `txn`'s COMMIT ran: it may or may not be
+        /// committed (nothing is said to be undone).
+        commit_unknown: bool,
     },
     /// Reconnecting failed: the server's words.
     Failed { name: String, message: String },
@@ -59,6 +62,23 @@ impl LostStrip {
     /// The strip's bold lead and the rest (approved mockups 3.0a, 3.0d).
     pub fn text(&self) -> (String, String) {
         match self {
+            LostStrip::Lost { name, at, txn: Some((id, writes, rows)), manual, reconnected, commit_unknown: true, .. } => {
+                let then = if *reconnected {
+                    " Jnana reconnected; nothing has run since."
+                } else if *manual {
+                    " Reconnect to continue."
+                } else {
+                    ""
+                };
+                (
+                    format!("Transaction {id} may or may not be committed."),
+                    format!(
+                        "{name} lost its session at {at} while COMMIT ran, with its {} ({}). Check the data before you redo any of it.{then}",
+                        messages::plural(*writes as u64, "write"),
+                        messages::plural(*rows, "row")
+                    ),
+                )
+            }
             LostStrip::Lost { name, at, txn: Some((id, writes, rows)), manual, reconnected, .. } => {
                 let undone = format!("its {} ({}) are undone", messages::plural(*writes as u64, "write"), messages::plural(*rows, "row"));
                 let then = if *reconnected {
@@ -71,7 +91,7 @@ impl LostStrip {
                 let when = if *manual && !*reconnected { String::new() } else { format!(" at {at}") };
                 (format!("Transaction {id} was rolled back by the server."), format!("{name} lost its session{when}, so {undone}. {then}"))
             }
-            LostStrip::Lost { name, at, txn: None, manual: true, reconnected: false, production } => {
+            LostStrip::Lost { name, at, txn: None, manual: true, reconnected: false, production, .. } => {
                 let who = if *production { "Production".to_string() } else { name.clone() };
                 (
                     format!("{name} lost its session at {at}."),
@@ -270,6 +290,8 @@ impl QueryTab {
                     manual,
                     production,
                     reconnected: false,
+                    // The session reports a COMMIT in flight as unknown.
+                    commit_unknown: txn.is_some() && matches!(in_flight, Some(InFlight::Unknown { .. })),
                 });
                 // The statement in flight, if its run already reported it.
                 if let Some(f) = in_flight {
@@ -280,17 +302,22 @@ impl QueryTab {
                 if during_run {
                     self.run_notice = Some(true);
                 }
-                // A run the lost session refused (nothing sent) can run again.
-                let refused_run = self.lost_in_flight.is_none() && (during_run || self.messages.iter().any(|m| m.session_lost));
+                // A run the lost session refused can run again, but only when
+                // none of it reached the server (each statement says whether
+                // it was sent): Run again resends the whole run.
+                let refused_run = self.lost_in_flight.is_none()
+                    && self.run_sent == 0
+                    && (during_run || self.messages.iter().any(|m| m.session_lost));
                 // Reconnected: the lost messages need no Reconnect any more.
                 for m in &mut self.messages {
                     m.session_lost = false;
                 }
                 match self.lost_strip.take() {
-                    Some(LostStrip::Lost { name, at, txn, manual, production, .. }) => {
+                    Some(LostStrip::Lost { name, at, txn, manual, production, commit_unknown, .. }) => {
                         // With nothing undone, the user's own Reconnect needs no strip.
                         if txn.is_some() || !manual {
-                            self.lost_strip = Some(LostStrip::Lost { name, at, txn, manual, production, reconnected: true });
+                            self.lost_strip =
+                                Some(LostStrip::Lost { name, at, txn, manual, production, reconnected: true, commit_unknown });
                         }
                     }
                     _ if refused_run => {}
@@ -301,6 +328,7 @@ impl QueryTab {
                         manual,
                         production,
                         reconnected: true,
+                        commit_unknown: false,
                     }),
                 }
                 if let Some(f) = self.lost_in_flight.clone() {
@@ -326,6 +354,7 @@ impl QueryTab {
                 self.lost_strip = Some(LostStrip::Failed { name, message: message.clone() });
                 let mut m = Message::new(Tone::Error, "Couldn’t reconnect", Some(message.clone()));
                 m.session_lost = true;
+                m.offers_run_again = self.run_sent == 0;
                 self.messages.push(m);
                 self.keep_one_reconnect();
             }
@@ -1022,6 +1051,7 @@ mod tests {
             manual,
             production,
             reconnected,
+            commit_unknown: false,
         }
     }
 
@@ -1051,6 +1081,18 @@ mod tests {
         );
         assert_eq!(s.action(), None);
         assert!(!s.is_info());
+        // A COMMIT in flight: unknown, never "undone".
+        let mut s = lost(Some((9, 3, 42)), false, false, true);
+        if let LostStrip::Lost { commit_unknown, .. } = &mut s {
+            *commit_unknown = true;
+        }
+        assert_eq!(
+            s.text(),
+            (
+                "Transaction 9 may or may not be committed.".into(),
+                "nfs-prod lost its session at 14:32 while COMMIT ran, with its 3 writes (42 rows). Check the data before you redo any of it. Jnana reconnected; nothing has run since.".into()
+            )
+        );
         let s = lost(None, false, false, true);
         assert!(s.is_info());
         assert_eq!(s.text().0, "nfs-prod lost its session and reconnected.");

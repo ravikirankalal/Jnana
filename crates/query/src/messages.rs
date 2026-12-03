@@ -36,6 +36,10 @@ pub struct Message {
     pub at: chrono::DateTime<chrono::Local>,
     /// The session dropped; the entry offers Reconnect (and run again).
     pub session_lost: bool,
+    /// With `session_lost`: whether "Reconnect and run again" is offered.
+    /// Only when nothing of the run reached the server, and never for
+    /// Explain (the last run is not what was refused).
+    pub offers_run_again: bool,
     /// A titled block (an unknown outcome).
     pub detail: Option<Detail>,
     /// The statement, in a block with "Copy statement" when `copy_sql`.
@@ -53,6 +57,7 @@ impl Message {
             body,
             at: chrono::Local::now(),
             session_lost: false,
+            offers_run_again: true,
             detail: None,
             sql: None,
             copy_sql: false,
@@ -208,7 +213,7 @@ pub fn script_stopped(ran: usize, total: usize) -> Option<Message> {
 mod tests {
     use super::*;
     fn result(sql: &str, outcome: StreamOutcome) -> StreamSummary {
-        StreamSummary { sql: sql.into(), outcome, elapsed: Duration::from_micros(12_400), first_rows_after: None, error_kind: None, note: None }
+        StreamSummary { sql: sql.into(), outcome, elapsed: Duration::from_micros(12_400), first_rows_after: None, error_kind: None, note: None, sent: true }
     }
 
     #[test]

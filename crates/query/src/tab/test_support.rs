@@ -99,6 +99,7 @@ fn done(stmt: usize, sql: &str, outcome: StreamOutcome) -> StreamEvent {
             first_rows_after: None,
             error_kind: None,
             note: None,
+            sent: true,
         },
     }
 }
@@ -147,6 +148,17 @@ pub fn with_drift(stmt: usize, sql: &str, note: &str) -> Vec<StreamEvent> {
     let mut done = done(stmt, sql, StreamOutcome::Affected(0));
     if let StreamEvent::Done { summary, .. } = &mut done {
         summary.note = Some(note.to_string());
+    }
+    vec![StreamEvent::Started { stmt, sql: sql.to_string() }, done]
+}
+
+/// The events of statement `stmt` that was not sent: the session was found
+/// lost and reconnected first ("did not run").
+pub fn not_sent(stmt: usize, sql: &str) -> Vec<StreamEvent> {
+    let mut done = done(stmt, sql, StreamOutcome::Error("Reconnected to shop (test). Your last statement did not run; run it again.".into()));
+    if let StreamEvent::Done { summary, .. } = &mut done {
+        summary.error_kind = Some(jnana_db::ErrorKind::SessionLost);
+        summary.sent = false;
     }
     vec![StreamEvent::Started { stmt, sql: sql.to_string() }, done]
 }

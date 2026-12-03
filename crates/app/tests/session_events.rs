@@ -267,3 +267,30 @@ fn a_drift_note_follows_its_statement(cx: &mut TestAppContext) {
     assert_eq!(titles.len(), 2);
     assert_eq!(titles[1], (jnana_query::Tone::Warning, note.to_string()));
 }
+
+#[gpui_kit::test]
+fn run_again_is_offered_only_when_nothing_of_the_run_was_sent(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = simulated(&ui, cx);
+    let tab = ui.front(cx);
+    // Statement 1 ran (and committed); statement 2 found the session lost.
+    let mut events = jnana_query::test_support::affected(0, "INSERT INTO t VALUES (1)", 1);
+    events.extend(jnana_query::test_support::not_sent(1, "SELECT 1"));
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.replay_run(jnana_db::Engine::Postgres, 2, events, window, cx)));
+    let lost = tab.read_with(cx, |t, _| t.messages().iter().find(|m| m.session_lost).cloned()).expect("the lost message");
+    assert!(!lost.offers_run_again, "the INSERT already ran: no Run again of the whole run");
+    push(&ui, cx, id, vec![lost_event_free_reconnect()]);
+    assert_eq!(tab.read_with(cx, |t, _| t.session_notice().cloned()), None, "no \"did not run; run it again\" notice");
+    // Nothing sent at all: Run again is offered.
+    ui.act(cx, |window, cx| {
+        tab.update(cx, |t, cx| t.replay_run(jnana_db::Engine::Postgres, 1, jnana_query::test_support::not_sent(0, "SELECT 1"), window, cx))
+    });
+    let lost = tab.read_with(cx, |t, _| t.messages().iter().find(|m| m.session_lost).cloned()).expect("the lost message");
+    assert!(lost.offers_run_again);
+}
+
+/// A reconnect after a loss the session found between runs (no statement
+/// in flight).
+fn lost_event_free_reconnect() -> SessionEvent {
+    reconnected(vec![])
+}
