@@ -65,6 +65,7 @@ Phase 4 implements the architecture review in `docs/HLD-REVIEW.md` (findings R1â
 ## Definition of done for the phase (QA phase)
 
 ### QA checklist carried from earlier work
+- The `regression` workflow is disabled (owner, 3 Dec) until phase 4 is complete: re-enable it (`gh api -X PUT repos/ravikirankalal/Jnana/actions/workflows/regression.yml/enable`) and update the goldens in the QA phase.
 - Step 1 review fixes (PR #59): run jnana-db `session::tests` and `sql::tests`, the oracle-rs piggyback test (`cargo test --manifest-path crates/db/vendor/oracle-rs/Cargo.toml`), app `tests/connections.rs::the_guards_answer_never_covers_a_transaction_opened_since`, and `live`.
 - By hand (no automated test): a late failure of an old reconnect never marks the new session Failed; moving a tab during "Reconnect and run again" doesn't replay on the other database; runs are refused while a tab waits for reconnect.
 - Headless explorer DDL-reload tests (need an explorer test hook).
@@ -851,7 +852,7 @@ Each ticket is a GitHub issue labelled `phase-4` and `owner:<name>` (number in b
 | 1.3 (#29) | query-owner | done | b21c945. Transactions projection; commit/rollback by TxnId. query tests 106/106 |
 | 1.4 (#30) | explorer-owner | done | c737614. Reload on DdlExecuted. explorer tests 20/20. Headless DDL-reload tests need an explorer test hook (follow-up) |
 | 1.5 (#31) | orchestrator (docs agent) | done | 0160568. HLD 5 (D2, D3), 6, 7, 8 |
-| step 1 | orchestrator | done | 3 Dec: workspace 746 passed, 0 failed; live 12/12 (PostgreSQL, MariaDB, Oracle). Review rules hold |
+| step 1 | orchestrator | done (PR #59, squash 8152a45) | 3 Dec: workspace 746 passed, 0 failed; live 12/12 (PostgreSQL, MariaDB, Oracle). Review rules hold |
 | 2.1 (#32) | db-owner | to do | |
 | 2.2 (#33) | query-owner | to do | |
 | 2.3 (#34) | shell-owner | to do | mockup first |
