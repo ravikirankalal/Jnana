@@ -853,13 +853,13 @@ Each ticket is a GitHub issue labelled `phase-4` and `owner:<name>` (number in b
 | 1.4 (#30) | explorer-owner | done | c737614. Reload on DdlExecuted. explorer tests 20/20. Headless DDL-reload tests need an explorer test hook (follow-up) |
 | 1.5 (#31) | orchestrator (docs agent) | done | 0160568. HLD 5 (D2, D3), 6, 7, 8 |
 | step 1 | orchestrator | done (PR #59, squash 8152a45) | 3 Dec: workspace 746 passed, 0 failed; live 12/12 (PostgreSQL, MariaDB, Oracle). Review rules hold |
-| 2.1 (#32) | db-owner | to do | |
-| 2.2 (#33) | query-owner | to do | |
-| 2.3 (#34) | shell-owner | to do | mockup first |
+| 2.1 (#32) | db-owner (batch A) | built, tests not run | 39e4961. Gate, server-side safety, setup order and post-setup checks, drift re-check. Check clean |
+| 2.2 (#33) | query-owner (batch A) | built, tests not run | 210dc4c, 53c7084. UI checks removed; gate-driven dialogs, refusals, set_prefs wiring |
+| 2.3 (#34) | shell-owner (batch A) | built, tests not run | 9196af9. Oracle advice + enforced note from the approved mockups |
 | 2.4 (#35) | orchestrator | to do | |
 | 3.0 (#36) | orchestrator | to do | mockups |
-| 3.1 (#37) | db-owner | to do | |
-| 3.2 (#38) | shell-owner, query-owner | to do | |
+| 3.1 (#37) | db-owner (batch A) | built, tests not run | 39e4961. Epoch (reuses the u64), SessionLost/Reconnected, Unknown outcomes, replay_settings, ReconnectMode (D9–D11) |
+| 3.2 (#38) | shell-owner, query-owner (batch A) | built, tests not run | 9196af9, 210dc4c, 53c7084. Lost strip, outcome unknown, not restored + Replay, manual reconnect, Session lost |
 | 3.3 (#39) | orchestrator | to do | |
 | 4.0 (#40) | orchestrator | to do | decision + mockup |
 | 4.1 (#41) | db-owner | to do | |
