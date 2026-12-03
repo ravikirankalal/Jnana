@@ -2168,7 +2168,15 @@ impl Workspace {
                     .left(segment(info.current_user.clone().into()).text_color(muted))
                     .left(segment(session_label(conn.engine(), &info.session_id)).text_color(muted));
                 bar = if lost {
-                    bar
+                    // A lost session (Manual profiles wait here): Reconnect
+                    // right beside its state (approved mockup 3.0d).
+                    bar.left(
+                        Button::new("status-reconnect")
+                            .ghost()
+                            .xsmall()
+                            .label("Reconnect")
+                            .on_click(move |_, _, cx| Connections::global(cx).update(cx, |c, cx| c.reconnect(id, cx))),
+                    )
                 } else if connections.txn(id).is_some() {
                     bar.left(
                         h_flex()

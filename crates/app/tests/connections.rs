@@ -71,7 +71,7 @@ const CONFIRM_ID: Uuid = Uuid::from_u128(0x7368_6f70_636f_6e66_0000_0000_0000_00
 const UPDATE: &str = "UPDATE orders SET status = 'refunded' WHERE id < 43";
 
 fn snap(rev: u64, txn: Option<TxnInfo>) -> SessionSnapshot {
-    SessionSnapshot { rev, link: Link::Connected, txn, running: None, latency: None }
+    SessionSnapshot { rev, link: Link::Connected, txn, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![] }
 }
 
 fn push(cx: &mut TestAppContext, id: Uuid, events: Vec<SessionEvent>) {
@@ -108,6 +108,7 @@ fn open_txn(cx: &mut TestAppContext, connection: Uuid, tab: &gpui_kit::Entity<Qu
     let now = Instant::now();
     let info = TxnInfo {
         id: txn,
+        epoch: jnana_db::Epoch::FIRST,
         opened_by: TxnOrigin::Confirming,
         opened_at: now,
         last_activity: now,
@@ -255,6 +256,7 @@ fn the_guards_answer_never_covers_a_transaction_opened_since(cx: &mut TestAppCon
     let now = Instant::now();
     let info = TxnInfo {
         id: b,
+        epoch: jnana_db::Epoch::FIRST,
         opened_by: TxnOrigin::Implicit,
         opened_at: now,
         last_activity: now,
@@ -283,7 +285,7 @@ fn implicit_commit_ddl_asks_before_it_runs(cx: &mut TestAppContext) {
     let ran = std::rc::Rc::new(std::cell::Cell::new(false));
     let flag = ran.clone();
     ui.act(cx, move |window, cx| {
-        let verb = jnana_query::txn::implicit_commit(Engine::Oracle, "ALTER TABLE disputes ADD reviewed_by VARCHAR2(30)").unwrap();
+        let verb = jnana_db::gate::implicit_commit_verb("ALTER TABLE disputes ADD reviewed_by VARCHAR2(30)");
         jnana_query::txn::confirm_implicit_commit(&verb, Engine::Oracle, "nfs-ora (Production)", window, cx, move |_, _| {
             flag.set(true)
         });

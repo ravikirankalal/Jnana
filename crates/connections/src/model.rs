@@ -657,7 +657,7 @@ impl Connections {
         }));
     }
 
-    /// Whether the session was found lost ("Connection lost"), as last
+    /// Whether the session was found lost ("Session lost"), as last
     /// published. Its status stays `Connected` until a reconnect replaces it.
     pub fn is_lost(&self, id: Uuid) -> bool {
         self.has_live_session(id) && self.link(id) == Some(Link::Lost)

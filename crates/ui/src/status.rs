@@ -34,7 +34,8 @@ pub enum ConnState {
     /// Replacing a session that was lost (or applying changed settings).
     Reconnecting,
     /// The server or the network dropped the session; nothing retries it in
-    /// the background, the next statement reconnects first.
+    /// the background; the next statement reconnects first, unless the
+    /// profile reconnects only when the user chooses (Manual).
     Lost,
     /// No session: never opened this run, closed, or idle-disconnected.
     /// The next use connects.
@@ -44,13 +45,13 @@ pub enum ConnState {
 }
 
 impl ConnState {
-    /// The state's short words: "Connecting…", "Connection lost", …
+    /// The state's short words: "Connecting…", "Session lost", …
     pub fn words(&self) -> &'static str {
         match self {
             ConnState::Connecting => "Connecting…",
             ConnState::Connected => "Connected",
             ConnState::Reconnecting => "Reconnecting…",
-            ConnState::Lost => "Connection lost",
+            ConnState::Lost => "Session lost",
             ConnState::Idle => "Not connected",
             ConnState::Failed(_) => "Couldn’t connect",
         }
@@ -67,7 +68,7 @@ impl ConnState {
     }
 
     /// The hover text of a connection tab: "Connected · 12 ms",
-    /// "Connection lost. Click to reconnect", …
+    /// "Session lost. Click to reconnect", …
     pub fn tooltip(&self, latency: Option<Duration>) -> String {
         match self {
             ConnState::Connected => match latency {
@@ -76,7 +77,7 @@ impl ConnState {
             },
             ConnState::Connecting => "Connecting…".into(),
             ConnState::Reconnecting => "Reconnecting…".into(),
-            ConnState::Lost => "Connection lost. Click to reconnect".into(),
+            ConnState::Lost => "Session lost. Click to reconnect".into(),
             ConnState::Idle => "Not connected. Connects on first use".into(),
             ConnState::Failed(error) => match first_line(error) {
                 "" => "Couldn’t connect. Click to try again".into(),
@@ -92,7 +93,7 @@ impl ConnState {
     }
 
     /// The status bar's words for the front connection `name`:
-    /// "Connecting to orders…", "Connection lost 2 min ago",
+    /// "Connecting to orders…", "Session lost 2 min ago",
     /// "Not connected · idle for 30 min". `since` is how long the state has
     /// lasted. Connected is told by the session segments that follow.
     pub fn status_text(&self, name: &str, since: Option<Duration>) -> String {
@@ -101,8 +102,8 @@ impl ConnState {
             ConnState::Reconnecting => format!("Reconnecting to {name}…"),
             ConnState::Connected => "Connected".into(),
             ConnState::Lost => match since.map(ago) {
-                Some(when) => format!("Connection lost {when}"),
-                None => "Connection lost".into(),
+                Some(when) => format!("Session lost {when}"),
+                None => "Session lost".into(),
             },
             ConnState::Idle => match since.filter(|d| d.as_secs() >= 60) {
                 Some(d) => format!("Not connected · idle for {}", span(d)),
@@ -199,7 +200,7 @@ mod tests {
         assert_eq!(ConnState::Connected.tooltip(None), "Connected");
         assert_eq!(ConnState::Connecting.tooltip(ms), "Connecting…");
         assert_eq!(ConnState::Reconnecting.tooltip(ms), "Reconnecting…");
-        assert_eq!(ConnState::Lost.tooltip(ms), "Connection lost. Click to reconnect");
+        assert_eq!(ConnState::Lost.tooltip(ms), "Session lost. Click to reconnect");
         assert_eq!(ConnState::Idle.tooltip(ms), "Not connected. Connects on first use");
         assert_eq!(
             ConnState::Failed("password authentication failed\nDETAIL".into()).tooltip(None),
@@ -212,7 +213,7 @@ mod tests {
         assert_eq!(ConnState::Connected.note(), None);
         assert_eq!(ConnState::Connecting.note(), Some("Connecting…"));
         assert_eq!(ConnState::Reconnecting.note(), Some("Reconnecting…"));
-        assert_eq!(ConnState::Lost.note(), Some("Connection lost"));
+        assert_eq!(ConnState::Lost.note(), Some("Session lost"));
         assert_eq!(ConnState::Idle.note(), Some("Not connected"));
     }
 
@@ -221,8 +222,8 @@ mod tests {
         let min = |m: u64| Some(Duration::from_secs(m * 60));
         assert_eq!(ConnState::Connecting.status_text("orders", None), "Connecting to orders…");
         assert_eq!(ConnState::Reconnecting.status_text("orders", None), "Reconnecting to orders…");
-        assert_eq!(ConnState::Lost.status_text("orders", min(2)), "Connection lost 2 min ago");
-        assert_eq!(ConnState::Lost.status_text("orders", Some(Duration::from_secs(5))), "Connection lost just now");
+        assert_eq!(ConnState::Lost.status_text("orders", min(2)), "Session lost 2 min ago");
+        assert_eq!(ConnState::Lost.status_text("orders", Some(Duration::from_secs(5))), "Session lost just now");
         assert_eq!(ConnState::Idle.status_text("orders", min(30)), "Not connected · idle for 30 min");
         assert_eq!(ConnState::Idle.status_text("orders", Some(Duration::from_secs(3))), "Not connected");
         assert_eq!(ConnState::Idle.status_text("orders", min(150)), "Not connected · idle for 2 h");

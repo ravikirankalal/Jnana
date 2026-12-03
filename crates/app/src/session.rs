@@ -4,7 +4,7 @@
 //!
 //! The state comes only from [`Connections`]: its status and the session's
 //! projection (the `link` its events last published). The shell adds what it
-//! alone sees: when each state began ("Connection lost 2 min ago", "idle
+//! alone sees: when each state began ("Session lost 2 min ago", "idle
 //! for 30 min"), noted on every `StatusChanged`.
 
 use std::collections::HashMap;
