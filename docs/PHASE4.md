@@ -764,6 +764,8 @@ ReconnectFailed { message: String },                                  // unchang
 - **Batch B** Step 4: cancel on drop for runs; metadata calls drain. Step 5: one session per tab on confirm-commit connections, per-profile maximum 4 (configurable), opt-in shared tab groups; other connections keep one shared session.
 - **Batch C** Step 6: generated edits use bind variables; review and log show SQL, bound values and a literal preview.
 
+- **Mockups approved (3 Dec 2026):** canvas "Jnana v2 phase 4: safety and sessions" (https://claude.ai/artifact/Sh4trRLqkMxpbJJShRTcCv), all artboards and their copy. Approved behaviours: Replay continues past a refused setting and reports "k of K settings restored"; with every session in use, a new tab asks which session to join (batch B).
+
 ### Decisions for the project owner (before code, as asked)
 
 1. **D1. Reads on confirm-commit (PostgreSQL, MySQL).** Proposal: every read outside a transaction runs in a server read-only transaction (`BEGIN READ ONLY … ROLLBACK`). No pending transaction appears, and a misclassified write fails on the server instead of committing.
