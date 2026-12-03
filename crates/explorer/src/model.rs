@@ -2,10 +2,8 @@
 //! stable ids of tree nodes. No UI types beyond `SharedString`, so it is unit
 //! tested directly.
 
-use std::collections::HashSet;
-
 use gpui_kit::SharedString;
-use jnana_db::{ActivityEntry, DbObject, Engine, ObjectKind, Origin, ServerInfo, SidebarGroup, SidebarSort, sql};
+use jnana_db::{DbObject, Engine, ObjectKind, ServerInfo, SidebarGroup, SidebarSort};
 
 /// One section of the tree and its objects, as indices into the snapshot's
 /// object list: a schema, or (grouped by object type) the tables, views or
@@ -178,30 +176,53 @@ pub(crate) fn preferred_schema(
         .or_else(|| (groups.len() == 1).then(|| groups[0].name.clone()))
 }
 
-/// Whether a statement can change which tables, views or columns exist.
-pub(crate) fn is_schema_change(stmt: &str) -> bool {
-    matches!(
-        sql::first_keyword(stmt).as_str(),
-        "CREATE" | "DROP" | "ALTER" | "RENAME" | "TRUNCATE" | "COMMENT"
-    )
+/// What a successful user DDL statement on one connection does to the tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DdlAction {
+    /// The connection in front, with its tables shown: reload them after a
+    /// short delay, so a script of DDL statements causes one reload.
+    ReloadSoon,
+    /// Another connection: drop its tables and reload them from the server
+    /// (not the shared cache) when it next becomes active.
+    MarkStale,
+    /// The connection in front, still loading its tables: nothing to do.
+    Nothing,
 }
 
-/// The connections on which a user statement in `entries` (the log since the
-/// last check) changed the schema successfully, and the newest `seq` seen.
-pub(crate) fn schema_changes(entries: &[ActivityEntry], since: u64) -> (HashSet<uuid::Uuid>, u64) {
-    let mut newest = since;
-    let mut changed = HashSet::new();
-    for e in entries.iter().filter(|e| e.seq > since) {
-        newest = newest.max(e.seq);
-        if e.origin == Origin::User
-            && e.status.is_ok()
-            && is_schema_change(&e.sql)
-            && let Some(id) = e.connection_id
-        {
-            changed.insert(id);
-        }
+/// Decides what `DdlExecuted(id)` does, given the active connection and
+/// whether the tree shows `id`'s tables.
+pub(crate) fn ddl_action(id: uuid::Uuid, active: Option<uuid::Uuid>, loaded: bool) -> DdlAction {
+    match (active == Some(id), loaded) {
+        (false, _) => DdlAction::MarkStale,
+        (true, true) => DdlAction::ReloadSoon,
+        (true, false) => DdlAction::Nothing,
     }
-    (changed, newest)
+}
+
+/// What a `StatusChanged(id)` does to the tree, read from the Connections
+/// projection (`status`, `is_lost`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LinkAction {
+    /// Keep the tree as it is (connected, or reconnecting a lost session).
+    Keep,
+    /// Back after a lost session: the schema may have changed meanwhile, so
+    /// the tables load from the server again, keeping the expansion.
+    Reload,
+    /// Disconnected, failed or connecting afresh: drop the connection's tree.
+    Drop,
+}
+
+/// `was_lost` is whether the explorer had seen the connection as lost.
+/// Returns the action and whether it is to be remembered as lost afterwards.
+pub(crate) fn link_action(status: &jnana_connections::ConnStatus, lost: bool, was_lost: bool) -> (LinkAction, bool) {
+    use jnana_connections::ConnStatus;
+    let was_lost = was_lost || lost;
+    match status {
+        ConnStatus::Connecting if was_lost => (LinkAction::Keep, true),
+        ConnStatus::Connected if !lost && was_lost => (LinkAction::Reload, false),
+        ConnStatus::Connected => (LinkAction::Keep, was_lost),
+        _ => (LinkAction::Drop, false),
+    }
 }
 
 /// Separator inside node ids; never appears in identifiers users type.
@@ -394,46 +415,32 @@ mod tests {
     }
 
     #[test]
-    fn detects_ddl() {
-        for s in ["CREATE TABLE demo(id int)", "  drop table demo", "ALTER TABLE t ADD c int", "-- note\nTRUNCATE t",
-                  "comment on table t is 'x'", "RENAME TABLE a TO b", "create or replace view v as select 1"] {
-            assert!(is_schema_change(s), "{s}");
-        }
-        for s in ["SELECT 1", "INSERT INTO t VALUES (1)", "UPDATE t SET a = 1", "EXPLAIN SELECT 1", ""] {
-            assert!(!is_schema_change(s), "{s}");
-        }
+    fn ddl_reloads_the_active_connection_and_marks_others_stale() {
+        let (shop, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        assert_eq!(ddl_action(shop, Some(shop), true), DdlAction::ReloadSoon);
+        // Still loading: the load under way is followed, nothing more.
+        assert_eq!(ddl_action(shop, Some(shop), false), DdlAction::Nothing);
+        assert_eq!(ddl_action(other, Some(shop), true), DdlAction::MarkStale);
+        assert_eq!(ddl_action(other, Some(shop), false), DdlAction::MarkStale);
+        assert_eq!(ddl_action(other, None, false), DdlAction::MarkStale);
     }
 
     #[test]
-    fn schema_change_needs_new_successful_user_ddl() {
-        use std::time::Duration;
-        let (shop, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
-        let entry = |seq: u64, origin, sql: &str, ok: bool, conn: Option<uuid::Uuid>| ActivityEntry {
-            at: chrono::Local::now(),
-            connection: String::new(),
-            connection_id: conn,
-            seq,
-            origin,
-            sql: sql.into(),
-            elapsed: Duration::ZERO,
-            status: if ok { Ok("done".into()) } else { Err("boom".into()) },
-        };
-        let mut log = vec![
-            entry(1, Origin::User, "DROP TABLE old", true, Some(shop)),
-            entry(2, Origin::Internal, "CREATE TEMP TABLE x(i int)", true, Some(shop)),
-            entry(3, Origin::User, "DROP TABLE nope", false, Some(shop)),
-            entry(4, Origin::User, "CREATE TABLE y(i int)", true, Some(other)),
-            entry(5, Origin::User, "SELECT 1", true, Some(shop)),
-            entry(6, Origin::User, "CREATE TABLE z(i int)", true, None),
-        ];
-        let (changed, newest) = schema_changes(&log, 1);
-        assert_eq!(changed.into_iter().collect::<Vec<_>>(), vec![other]);
-        assert_eq!(newest, 6);
-
-        log.push(entry(7, Origin::User, "create table demo(id int)", true, Some(shop)));
-        assert!(schema_changes(&log, newest).0.contains(&shop));
-        // Already seen: nothing new.
-        assert!(schema_changes(&log, 7).0.is_empty());
+    fn lost_session_keeps_the_tree_and_reloads_on_return() {
+        use jnana_connections::ConnStatus;
+        // Connected and healthy: nothing.
+        assert_eq!(link_action(&ConnStatus::Connected, false, false), (LinkAction::Keep, false));
+        // The server dropped it: the tree stays, remembered as lost.
+        assert_eq!(link_action(&ConnStatus::Connected, true, false), (LinkAction::Keep, true));
+        // Reconnecting it: still kept.
+        assert_eq!(link_action(&ConnStatus::Connecting, false, true), (LinkAction::Keep, true));
+        // Back: reload from the server, no longer lost.
+        assert_eq!(link_action(&ConnStatus::Connected, false, true), (LinkAction::Reload, false));
+        // Reconnect failed or disconnected: the tree goes.
+        assert_eq!(link_action(&ConnStatus::Failed("x".into()), false, true), (LinkAction::Drop, false));
+        assert_eq!(link_action(&ConnStatus::Idle, false, false), (LinkAction::Drop, false));
+        // A fresh connect (never lost) starts from nothing.
+        assert_eq!(link_action(&ConnStatus::Connecting, false, false), (LinkAction::Drop, false));
     }
 
     #[test]
