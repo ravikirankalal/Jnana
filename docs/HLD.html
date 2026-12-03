@@ -471,7 +471,7 @@ html { scroll-behavior: smooth; }
         <div class="fig">
           <svg viewBox="0 0 760 420" role="img" aria-labelledby="run-t run-d">
             <title id="run-t">Running a statement</title>
-            <desc id="run-d">The query tab checks and confirms, then starts the run on the database runtime. The connection executes on the user session and fetches rows, which stream back in batches over a bounded channel into the grid. Each statement is recorded in the statement log. Cancel goes over the metadata channel.</desc>
+            <desc id="run-d">The query tab starts the run on the database runtime. The connection passes the script through the policy gate (asking the tab to confirm when a reason needs it), then executes on the user session and fetches rows, which stream back in batches over a bounded channel into the grid. Each statement is recorded in the statement log. Cancel goes over the metadata channel.</desc>
             <defs>
               <marker id="m3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ah"/></marker>
               <marker id="m3l" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ah-lapis"/></marker>
@@ -493,7 +493,7 @@ html { scroll-behavior: smooth; }
             <line class="life" x1="340" y1="64" x2="340" y2="388"/>
             <line class="life" x1="545" y1="64" x2="545" y2="388"/>
             <line class="life" x1="685" y1="64" x2="685" y2="388"/>
-            <text class="t-sm" x="118" y="92">check, confirm if needed</text>
+            <text class="t-sm" x="118" y="92">answer the gate if it asks</text>
             <path class="edge-lapis" marker-end="url(#m3l)" d="M110 112 L338 112"/>
             <text class="t-sm t-lapis" x="118" y="106">start run</text>
             <path class="edge" marker-end="url(#m3)" d="M340 142 L543 142"/>
