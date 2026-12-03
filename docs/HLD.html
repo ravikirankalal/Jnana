@@ -318,8 +318,8 @@ html { scroll-behavior: smooth; }
       <div class="dec">
         <h4><span>D2</span>A stable connection handle over a replaceable backend</h4>
         <dl>
-          <dt>Decision</dt><dd>Each connection is one long-lived handle. The engine backend inside it is replaced on reconnect; everyone holding the handle keeps working.</dd>
-          <dt>Why</dt><dd>Tabs, explorer and inspector never re-acquire a connection after a network drop.</dd>
+          <dt>Decision</dt><dd>Each connection is one long-lived handle. The engine backend inside it is replaced on reconnect; everyone holding the handle keeps working. The handle owns a Session, the only writer of the connection's state: link, open transaction, running statement, latency and the timers. It publishes every change as a typed event.</dd>
+          <dt>Why</dt><dd>Tabs, explorer and inspector never re-acquire a connection after a network drop. State that has one writer cannot disagree with itself, and the UI reads events instead of asking.</dd>
           <dt>Trade-off</dt><dd>Reconnect is a transition every component must tolerate. A statement that found the session dead is never re-run automatically, because it may have written.</dd>
         </dl>
       </div>
@@ -327,9 +327,9 @@ html { scroll-behavior: smooth; }
       <div class="dec">
         <h4><span>D3</span>Two channels per connection: a user session and a metadata channel</h4>
         <dl>
-          <dt>Decision</dt><dd>Your statements run on one session per connection, shared by all its tabs and run one at a time. Jnana's own work (schema reads, cancel) runs on a separate small metadata channel.</dd>
+          <dt>Decision</dt><dd>Your statements run on one session per connection, shared by all its tabs and run one at a time. Its transaction is a first-class, identified object: commit and rollback name the transaction they mean, and a stale one is refused. Jnana's own work (schema reads, cancel) runs on a separate small metadata channel.</dd>
           <dt>Why</dt><dd>Session state the user expects (transaction, variables, search path) stays in one place. Schema browsing and cancel do not wait behind a long query.</dd>
-          <dt>Trade-off</dt><dd>Tabs of one connection share one transaction and queue behind each other. The metadata channel is small, so heavy browsing queues there.</dd>
+          <dt>Trade-off</dt><dd>Tabs of one connection share one transaction and queue behind each other. A commit aimed at a transaction that has already ended does nothing and says so. The metadata channel is small, so heavy browsing queues there.</dd>
         </dl>
       </div>
 
@@ -393,10 +393,10 @@ html { scroll-behavior: smooth; }
       <div class="cards">
         <div class="card"><h4>UI thread</h4><p>Owns every piece of UI and application state. Handles input, renders, and applies results. File I/O for scripts and exports goes to GPUI's background executor.</p></div>
         <div class="card"><h4>Database runtime</h4><p>A small async worker pool shared by all connections. Runs connects, statements, streaming, introspection, cancel and periodic upkeep.</p></div>
-        <div class="card"><h4>Bridge</h4><p>UI code starts a database task and awaits its result inside a UI task; the result is applied on the UI thread. Rows stream back over a bounded channel.</p></div>
+        <div class="card"><h4>Bridge</h4><p>UI code starts a database task and awaits its result inside a UI task; the result is applied on the UI thread. Rows stream back over a bounded channel. Each connection also has one event task on the UI side that reads the session's event stream and applies it to the shared models.</p></div>
       </div>
       <div class="note"><b>Cancellation policy.</b> Work on the database runtime is not cancelled when the UI stops waiting for it; a call already on the wire finishes. Stopping a statement is an explicit cancel sent to the server. Components that could start many reads (details panel, edit checks) therefore limit how many they start, rather than relying on dropping them.</div>
-      <p>Background loops: each connection runs an upkeep loop (keep-alive, automatic rollback of an idle transaction); the UI refreshes connection status and pending-commit countdowns on a short timer; script folders are watched for outside changes.</p>
+      <p>Background loops: each connection runs one upkeep task in the database layer (keep-alive ping, automatic rollback of an idle transaction); it is the only sender of an automatic ROLLBACK. Its timers run on an injected clock, so tests drive time. The UI does not poll: connection status and transactions arrive as session events. A short UI timer only repaints the pending-commit countdown, and script folders are watched for outside changes.</p>
     </section>
 
     <section id="connection">
@@ -436,7 +436,7 @@ html { scroll-behavior: smooth; }
             <text class="t-md" x="480" y="245" text-anchor="middle">Lost</text>
           </svg>
         </div>
-        <figcaption>Connecting passes through visible stages: reach the host, open each SSH hop, negotiate TLS, sign in, open the session, apply session setup (read-only mode, timeouts). A restored Production connection stays Idle until the user connects it.</figcaption>
+        <figcaption>The session reports its link as Connected, Reconnecting, Lost or Closed; the figure's Idle, Connecting and Failed belong to the connection before it has a session. A Lost session reconnects on next use, or Jnana recovers it and announces that in a notice. A transaction open at the loss ends as rolled back (cause: session lost). Connecting passes through visible stages: reach the host, open each SSH hop, negotiate TLS, sign in, open the session, apply session setup (read-only mode, timeouts). A restored Production connection stays Idle until the user connects it.</figcaption>
       </figure>
       <div class="tbl"><table>
         <thead><tr><th>Engine</th><th>User session</th><th>Metadata channel</th><th>Cancel</th></tr></thead>
@@ -454,14 +454,14 @@ html { scroll-behavior: smooth; }
       <div class="tbl"><table>
         <thead><tr><th>Model</th><th>Owns</th><th>Publishes</th><th>Main subscribers</th></tr></thead>
         <tbody>
-          <tr><td>Connections</td><td>Profiles, which connection is active, each session's status, schema cache, statement log</td><td>Profiles changed, status changed, active changed, activity changed, schema changed</td><td>Shell, Explorer, Query, Activity</td></tr>
-          <tr><td>Transactions</td><td>Pending commits per connection</td><td>Pending commit changed, committed, rolled back (by you or on timeout), failed</td><td>Shell (status bar), Query</td></tr>
+          <tr><td>Connections</td><td>Profiles, which connection is active, schema cache, statement log, and a read-only projection of each session's state (link, running, latency, open transaction) built from its events</td><td>Profiles changed, status changed, active changed, activity changed (at most one per frame), schema changed, transaction changed, transaction ended (with cause), DDL executed, session notice</td><td>Shell, Explorer, Query, Activity</td></tr>
+          <tr><td>Transactions</td><td>A projection of the sessions' open transactions, plus presentation state only (which tab made which write, pending dialogs, countdown display)</td><td>Pending commit changed, committed, rolled back (by you, on timeout, by the server or on session loss), failed</td><td>Shell (status bar), Query</td></tr>
           <tr><td>Scripts</td><td>Script folders and files</td><td>Folders changed, refresh</td><td>Scripts view, Shell</td></tr>
           <tr><td>Preferences, layout</td><td>User settings, pane sizes</td><td>Changed</td><td>All views</td></tr>
           <tr><td>Query tab (per tab)</td><td>Its SQL, file, run state, results</td><td>Title, running state, file and save state changed</td><td>Shell</td></tr>
         </tbody>
       </table></div>
-      <p>Two exceptions to pure event flow: session liveness is detected in the database layer and reaches the UI by a short periodic refresh, and schema changes caused by your DDL are detected from the statement log after a run.</p>
+      <p>Session state has one writer, the Session in the database layer, and reaches the UI only as events through the per-connection bridge; the status bar, connection state and close guard read the projection, never the connection. There is no polling and no scanning of the statement log. Your DDL is announced by the session when it runs; the Explorer reloads the active connection's schema shortly after and marks other connections' schemas stale. Notices about a session's recovery go to the tab that last ran on the connection, else its front tab. The one UI timer repaints the countdown and never ends a transaction.</p>
     </section>
 
     <section id="flows">
