@@ -1,15 +1,30 @@
 //! What a run reports in the Messages tab: one entry per statement, errors
-//! verbatim, plus notes such as a cancel request or the row limit.
+//! verbatim, plus notes such as a cancel request or the row limit; a
+//! refused run (nothing sent), a statement whose outcome is unknown, and a
+//! transaction lost with its session (approved mockups, phase 4).
 
 use std::time::Duration;
 
-use jnana_db::{StreamOutcome, StreamSummary, fmt, sql};
+use jnana_db::{InFlight, Refusal, RefuseReason, StreamOutcome, StreamSummary, TxnId, fmt, sql};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
     Success,
     Error,
     Info,
+    /// A warning after a statement (the drift note).
+    Warning,
+    /// The connection dropped while the statement ran: ochre "?".
+    Unknown,
+    /// Undone with its transaction: muted.
+    Muted,
+}
+
+/// A titled block under a message: what happened to a statement in flight.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Detail {
+    pub title: String,
+    pub body: String,
 }
 
 #[derive(Debug, Clone)]
@@ -21,12 +36,125 @@ pub struct Message {
     pub at: chrono::DateTime<chrono::Local>,
     /// The session dropped; the entry offers Reconnect (and run again).
     pub session_lost: bool,
+    /// A titled block (an unknown outcome).
+    pub detail: Option<Detail>,
+    /// The statement, in a block with "Copy statement" when `copy_sql`.
+    pub sql: Option<String>,
+    pub copy_sql: bool,
+    /// A muted line at the end: "Nothing in this run was sent."
+    pub note: Option<String>,
 }
 
 impl Message {
     pub fn new(tone: Tone, title: impl Into<String>, body: Option<String>) -> Self {
-        Self { tone, title: title.into(), body, at: chrono::Local::now(), session_lost: false }
+        Self {
+            tone,
+            title: title.into(),
+            body,
+            at: chrono::Local::now(),
+            session_lost: false,
+            detail: None,
+            sql: None,
+            copy_sql: false,
+            note: None,
+        }
     }
+}
+
+/// The note under a refused run.
+pub const NOTHING_SENT: &str = "Nothing in this run was sent.";
+/// The note under a statement refused because its transaction was lost.
+pub const OUTSIDE_THE_TXN: &str = "Running it now would commit on its own, outside the transaction you saw.";
+/// The note under a run refused while a Manual session waits for Reconnect.
+pub const NOTHING_SENT_TO_SERVER: &str = "Nothing was sent to the server.";
+
+/// The Messages entry of a refused run: the reason as the title, the
+/// statement, and what was (not) sent.
+pub fn for_refusal(r: &Refusal) -> Message {
+    let mut m = Message::new(Tone::Error, r.message.clone(), None);
+    let note = match r.reason {
+        RefuseReason::SessionReplaced { .. } => OUTSIDE_THE_TXN,
+        RefuseReason::SessionLost => NOTHING_SENT_TO_SERVER,
+        _ => NOTHING_SENT,
+    };
+    if !matches!(r.reason, RefuseReason::SessionLost) && !r.statement.trim().is_empty() {
+        m.sql = Some(r.statement.trim().to_string());
+    }
+    m.note = Some(note.into());
+    m.session_lost = matches!(r.reason, RefuseReason::SessionLost);
+    m
+}
+
+/// The Messages entry of a statement that was running when the connection
+/// dropped. `in_flight`, once the session said what it was: undone with its
+/// transaction, or unknown. `reconnected`: Jnana opened a fresh session.
+pub fn for_unknown(stmt: &str, in_flight: Option<&InFlight>, lost_writes: Option<(usize, u64)>, reconnected: bool) -> Message {
+    let verb = verb(stmt);
+    let since = if reconnected { " Jnana reconnected; nothing has run since." } else { "" };
+    let mut m = match in_flight {
+        Some(InFlight::RolledBack { txn, .. }) => {
+            let others = lost_writes.map(|(n, _)| n.saturating_sub(1)).unwrap_or(0);
+            let tail = match others {
+                0 => String::new(),
+                1 => " Neither does the transaction’s other write.".into(),
+                n => format!(" Neither do the transaction’s other {n} writes."),
+            };
+            let mut m = Message::new(Tone::Muted, format!("Rolled back with transaction {txn}"), None);
+            m.detail = Some(Detail {
+                title: "The connection dropped while this statement ran.".into(),
+                body: format!("It ran inside transaction {txn}, which the server rolled back, so it has no effect.{tail}"),
+            });
+            m
+        }
+        _ if verb == "COMMIT" => {
+            let mut m = Message::new(Tone::Unknown, "Outcome unknown", None);
+            m.detail = Some(Detail {
+                title: "The connection dropped while COMMIT ran.".into(),
+                body: "The transaction may or may not be committed. Check the data before you redo any of it.".into(),
+            });
+            m
+        }
+        _ => {
+            let mut m = Message::new(Tone::Unknown, "Outcome unknown", None);
+            m.detail = Some(Detail {
+                title: "The connection dropped while this statement ran.".into(),
+                body: format!("It may or may not have changed data. Check before you run it again.{since}"),
+            });
+            m
+        }
+    };
+    m.sql = Some(stmt.trim().to_string());
+    m.copy_sql = true;
+    m
+}
+
+/// "Not committed. Transaction 7 was lost with nfs-prod’s session." and
+/// what the server undid (decision D11).
+pub fn for_lost_commit(txn: TxnId, name: &str, commit: bool, writes: Option<(usize, u64)>) -> Message {
+    let title = if commit {
+        format!("Not committed. Transaction {txn} was lost with {name}’s session.")
+    } else {
+        format!("Transaction {txn} was lost with {name}’s session, so it is already rolled back.")
+    };
+    let body = match writes {
+        Some((n, rows)) if n > 0 => format!(
+            "The server rolled back its {} ({}) when the session was lost. Run them again on the new session if you still need them.",
+            plural(n as u64, "write"),
+            plural(rows, "row")
+        ),
+        _ => "The server rolled it back when the session was lost. Run its statements again on the new session if you still need them.".into(),
+    };
+    Message::new(Tone::Error, title, Some(body))
+}
+
+/// The warning after a statement that turned a safety setting off (D7).
+pub fn for_drift(note: &str) -> Message {
+    Message::new(Tone::Warning, note.to_string(), None)
+}
+
+/// "1 write", "3 writes", "42 rows".
+pub fn plural(n: u64, what: &str) -> String {
+    format!("{} {what}{}", fmt::count(n), if n == 1 { "" } else { "s" })
 }
 
 /// The verb a statement is reported under: `SELECT`, `UPDATE`, or `Statement`.
@@ -52,6 +180,7 @@ pub fn for_summary(r: &StreamSummary, row_limit: usize) -> Message {
         }
         StreamOutcome::Affected(n) => Message::new(Tone::Success, affected_title(&verb, *n, r.elapsed), None),
         StreamOutcome::Error(e) => Message::new(Tone::Error, format!("{verb} failed after {took}"), Some(e.clone())),
+        StreamOutcome::Unknown(_) => for_unknown(&r.sql, None, None, false),
     }
 }
 
@@ -79,7 +208,7 @@ pub fn script_stopped(ran: usize, total: usize) -> Option<Message> {
 mod tests {
     use super::*;
     fn result(sql: &str, outcome: StreamOutcome) -> StreamSummary {
-        StreamSummary { sql: sql.into(), outcome, elapsed: Duration::from_micros(12_400), first_rows_after: None, error_kind: None }
+        StreamSummary { sql: sql.into(), outcome, elapsed: Duration::from_micros(12_400), first_rows_after: None, error_kind: None, note: None }
     }
 
     #[test]
@@ -95,5 +224,57 @@ mod tests {
         let m = for_summary(&result("select * from nope", StreamOutcome::Error(err.into())), 1000);
         assert_eq!(m.tone, Tone::Error);
         assert_eq!(m.body.as_deref(), Some(err));
+    }
+
+    #[test]
+    fn refusals_say_nothing_was_sent() {
+        use jnana_db::{Refusal, RefuseReason};
+        let r = Refusal {
+            reason: RefuseReason::ReadOnly,
+            statement: "DELETE FROM t;".into(),
+            message: "reports is read-only, so this statement was not run.".into(),
+        };
+        let m = for_refusal(&r);
+        assert_eq!(m.tone, Tone::Error);
+        assert_eq!(m.title, r.message);
+        assert_eq!(m.sql.as_deref(), Some("DELETE FROM t;"));
+        assert_eq!(m.note.as_deref(), Some(NOTHING_SENT));
+        let lost = Refusal { reason: RefuseReason::SessionLost, statement: "SELECT 1".into(), message: "nfs-prod lost its session. Reconnect to continue.".into() };
+        let m = for_refusal(&lost);
+        assert_eq!(m.note.as_deref(), Some(NOTHING_SENT_TO_SERVER));
+        assert!(m.session_lost && m.sql.is_none());
+    }
+
+    #[test]
+    fn unknown_outcomes() {
+        let m = for_summary(&result("update t set a = 1", StreamOutcome::Unknown("connection reset".into())), 1000);
+        assert_eq!((m.tone, m.title.as_str()), (Tone::Unknown, "Outcome unknown"));
+        assert_eq!(m.detail.as_ref().unwrap().title, "The connection dropped while this statement ran.");
+        assert!(m.copy_sql);
+        let m = for_unknown("update t set a = 1", None, None, true);
+        assert_eq!(
+            m.detail.unwrap().body,
+            "It may or may not have changed data. Check before you run it again. Jnana reconnected; nothing has run since."
+        );
+        let m = for_unknown("COMMIT", None, None, true);
+        assert_eq!(m.detail.unwrap().title, "The connection dropped while COMMIT ran.");
+        let txn = jnana_db::TxnId::for_test(7);
+        let rolled = InFlight::RolledBack { statement: "update t set a = 1".into(), txn };
+        let m = for_unknown("update t set a = 1", Some(&rolled), Some((3, 42)), true);
+        assert_eq!((m.tone, m.title.as_str()), (Tone::Muted, "Rolled back with transaction 7"));
+        assert_eq!(
+            m.detail.unwrap().body,
+            "It ran inside transaction 7, which the server rolled back, so it has no effect. Neither do the transaction’s other 2 writes."
+        );
+    }
+
+    #[test]
+    fn a_lost_commit() {
+        let m = for_lost_commit(jnana_db::TxnId::for_test(7), "nfs-prod", true, Some((3, 42)));
+        assert_eq!(m.title, "Not committed. Transaction 7 was lost with nfs-prod’s session.");
+        assert_eq!(
+            m.body.as_deref(),
+            Some("The server rolled back its 3 writes (42 rows) when the session was lost. Run them again on the new session if you still need them.")
+        );
     }
 }

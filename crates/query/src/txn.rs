@@ -10,8 +10,8 @@
 //!   strip under the output bar and the gutter's pending marks all read it.
 //!   Commit and Roll back name the transaction on screen; one that already
 //!   ended is refused by the session ("This transaction already ended.").
-//! - [`implicit_commit`] names DDL that MySQL and Oracle commit at once, so
-//!   the tab asks before running it ([`confirm_implicit_commit`]).
+//! - DDL that MySQL and Oracle commit at once is named by the session's
+//!   gate; the tab asks with [`confirm_implicit_commit`] before it runs.
 //! - [`guard`] asks before a tab or connection closes, or the session is
 //!   replaced, while a transaction is open (Cancel has the default focus).
 //!
@@ -380,6 +380,10 @@ pub enum TxEvent {
     Gone(Uuid),
     /// Commit or rollback failed: the server's message.
     Failed { connection: Uuid, message: String },
+    /// Commit (`commit`) or Roll back named a transaction its session lost:
+    /// the server rolled it back; nothing was sent (decision D11).
+    /// `writes`: its statements and rows, as the strip last showed them.
+    Lost { connection: Uuid, txn: TxnId, commit: bool, writes: Option<(usize, u64)>, tab: Option<EntityId> },
 }
 
 impl TxEvent {
@@ -388,7 +392,8 @@ impl TxEvent {
             TxEvent::Changed(id) | TxEvent::Gone(id) => *id,
             TxEvent::Committed { connection, .. }
             | TxEvent::RolledBack { connection, .. }
-            | TxEvent::Failed { connection, .. } => *connection,
+            | TxEvent::Failed { connection, .. }
+            | TxEvent::Lost { connection, .. } => *connection,
         }
     }
 }
@@ -546,6 +551,7 @@ impl Transactions {
             return;
         }
         let tab = self.book.open(connection).filter(|p| p.id() == txn).and_then(|p| p.tab());
+        let writes = self.book.open(connection).filter(|p| p.id() == txn).map(|p| (p.statements(), p.rows()));
         let Some(conn) = Connections::global(cx).read(cx).connection(connection) else {
             // The session is gone, and its transaction with it: nothing was
             // committed, whichever was asked.
@@ -582,6 +588,11 @@ impl Transactions {
                     Err(TxnError::Failed(message)) => {
                         this.book.end_failed(connection, txn);
                         cx.emit(TxEvent::Failed { connection, message });
+                    }
+                    Err(TxnError::Lost { txn, .. }) => {
+                        this.book.end_failed(connection, txn);
+                        cx.emit(TxEvent::Lost { connection, txn, commit, writes, tab });
+                        this.refresh_from(&Connections::global(cx), connection, cx);
                     }
                 }
                 cx.emit(TxEvent::Changed(connection));
@@ -623,43 +634,6 @@ impl Transactions {
             true
         }
     }
-}
-
-/// The DDL in `sql` that `engine` commits at once (MySQL and Oracle):
-/// "ALTER TABLE", "DROP INDEX", … `None` on PostgreSQL, whose DDL is
-/// transactional, and for any other statement.
-pub fn implicit_commit(engine: Engine, sql: &str) -> Option<String> {
-    if engine == Engine::Postgres {
-        return None;
-    }
-    let words = jnana_db::sql::leading_keywords(sql, 3);
-    let first = words.first()?.as_str();
-    if !matches!(first, "CREATE" | "ALTER" | "DROP" | "TRUNCATE" | "RENAME") {
-        return None;
-    }
-    // "CREATE OR REPLACE VIEW" reads as "CREATE VIEW"; "TRUNCATE t" as TRUNCATE TABLE.
-    let object = match words.get(1).map(String::as_str) {
-        Some("OR") => words.get(2).filter(|w| *w == "REPLACE").and(sql_object_after_replace(sql)),
-        Some(w) if is_object_word(w) => Some(w.to_string()),
-        _ if first == "TRUNCATE" => Some("TABLE".into()),
-        _ => None,
-    };
-    Some(match object {
-        Some(object) => format!("{first} {object}"),
-        None => first.to_string(),
-    })
-}
-
-fn sql_object_after_replace(sql: &str) -> Option<String> {
-    jnana_db::sql::leading_keywords(sql, 4).get(3).filter(|w| is_object_word(w)).cloned()
-}
-
-fn is_object_word(w: &str) -> bool {
-    matches!(
-        w,
-        "TABLE" | "VIEW" | "INDEX" | "SEQUENCE" | "PROCEDURE" | "FUNCTION" | "PACKAGE" | "TRIGGER" | "SYNONYM" | "USER"
-            | "SCHEMA" | "DATABASE" | "TYPE" | "MATERIALIZED" | "EVENT" | "ROLE" | "TABLESPACE"
-    )
 }
 
 /// The pre-run question's title: "ALTER TABLE commits immediately on Oracle
@@ -796,7 +770,10 @@ fn finish_then(
         }
         let done = match event {
             TxEvent::Committed { .. } | TxEvent::RolledBack { .. } | TxEvent::Gone(_) => true,
-            TxEvent::Failed { .. } => {
+            // Rolled back with its session: what Roll back asked for. A
+            // Commit did not happen, so the tab stays to say so.
+            TxEvent::Lost { commit: false, .. } => true,
+            TxEvent::Lost { commit: true, .. } | TxEvent::Failed { .. } => {
                 then.borrow_mut().take();
                 false
             }
@@ -1102,14 +1079,7 @@ mod tests {
     }
 
     #[test]
-    fn only_mysql_and_oracle_ddl_commits_implicitly() {
-        assert_eq!(implicit_commit(Engine::Oracle, "ALTER TABLE t ADD reviewed_by varchar2(30)"), Some("ALTER TABLE".into()));
-        assert_eq!(implicit_commit(Engine::MySql, "drop index i on t"), Some("DROP INDEX".into()));
-        assert_eq!(implicit_commit(Engine::MySql, "TRUNCATE t"), Some("TRUNCATE TABLE".into()));
-        assert_eq!(implicit_commit(Engine::Oracle, "CREATE OR REPLACE VIEW v AS SELECT 1 FROM dual"), Some("CREATE VIEW".into()));
-        assert_eq!(implicit_commit(Engine::Postgres, "ALTER TABLE t ADD c int"), None);
-        assert_eq!(implicit_commit(Engine::Oracle, "UPDATE t SET a = 1"), None);
-        assert_eq!(implicit_commit(Engine::Oracle, "SELECT 1 FROM dual"), None);
+    fn the_implicit_commit_question() {
         assert_eq!(
             implicit_commit_title("ALTER TABLE", Engine::Oracle),
             "ALTER TABLE commits immediately on Oracle and can’t be rolled back."

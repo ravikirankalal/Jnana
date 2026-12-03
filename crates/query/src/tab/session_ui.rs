@@ -18,17 +18,183 @@ use std::time::Instant;
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window, div, rems,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::{ConnStatus, Connections, SessionNotice};
+use jnana_db::{Epoch, Gated, InFlight, Outcome, ReconnectMode, RollbackCause, RunRequest, StatementResult, TxnId};
 use jnana_ui::AppIcon;
 
 use super::{Message, OutputBody, QueryTab, RunKind, Tone};
+use crate::messages;
 use crate::txn::{self, RunWrites, TxEvent, Transactions};
-use jnana_db::RollbackCause;
+
+/// What the strip under the output bar says after a lost session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LostStrip {
+    Lost {
+        name: String,
+        /// "14:32".
+        at: String,
+        /// The transaction the server rolled back: id, writes, rows.
+        txn: Option<(TxnId, usize, u64)>,
+        /// The profile reconnects only when the user chooses.
+        manual: bool,
+        production: bool,
+        /// A fresh session replaced it.
+        reconnected: bool,
+    },
+    /// Reconnecting failed: the server's words.
+    Failed { name: String, message: String },
+}
+
+impl LostStrip {
+    pub fn reconnected(&self) -> bool {
+        matches!(self, LostStrip::Lost { reconnected: true, .. })
+    }
+
+    /// The strip's bold lead and the rest (approved mockups 3.0a, 3.0d).
+    pub fn text(&self) -> (String, String) {
+        match self {
+            LostStrip::Lost { name, at, txn: Some((id, writes, rows)), manual, reconnected, .. } => {
+                let undone = format!("its {} ({}) are undone", messages::plural(*writes as u64, "write"), messages::plural(*rows, "row"));
+                let then = if *reconnected {
+                    "Jnana reconnected; nothing has run since."
+                } else if *manual {
+                    "Reconnect to continue."
+                } else {
+                    "Jnana is reconnecting."
+                };
+                let when = if *manual && !*reconnected { String::new() } else { format!(" at {at}") };
+                (format!("Transaction {id} was rolled back by the server."), format!("{name} lost its session{when}, so {undone}. {then}"))
+            }
+            LostStrip::Lost { name, at, txn: None, manual: true, reconnected: false, production } => {
+                let who = if *production { "Production".to_string() } else { name.clone() };
+                (
+                    format!("{name} lost its session at {at}."),
+                    format!("{who} reconnects only when you choose. No transaction was open, so nothing was undone."),
+                )
+            }
+            LostStrip::Lost { name, txn: None, reconnected: true, .. } => {
+                (format!("{name} lost its session and reconnected."), "No transaction was open, so nothing was undone.".into())
+            }
+            LostStrip::Lost { name, txn: None, .. } => {
+                (format!("{name} lost its session."), "No transaction was open, so nothing was undone. Jnana is reconnecting.".into())
+            }
+            LostStrip::Failed { name, message } => {
+                let message = message.trim_end_matches('.');
+                (format!("Couldn’t reconnect to {name}."), format!("{message}. Your tabs and scripts are kept."))
+            }
+        }
+    }
+
+    /// The strip's tone: info once nothing was undone and Jnana reconnected.
+    pub fn is_info(&self) -> bool {
+        matches!(self, LostStrip::Lost { txn: None, reconnected: true, .. })
+    }
+
+    /// Its button: Reconnect while a Manual session waits, Try again after a
+    /// failed reconnect.
+    pub fn action(&self) -> Option<&'static str> {
+        match self {
+            LostStrip::Lost { manual: true, reconnected: false, .. } => Some("Reconnect"),
+            LostStrip::Failed { .. } => Some("Try again"),
+            _ => None,
+        }
+    }
+}
+
+/// Settings and temporary tables a fresh session did not restore (3.0c).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotRestored {
+    pub name: String,
+    pub epoch: Epoch,
+    pub settings: Vec<String>,
+    pub temp: Vec<String>,
+    /// "Show 2 more" was clicked.
+    pub expanded: bool,
+    pub replay: Replay,
+}
+
+/// How Replay settings went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Replay {
+    Idle,
+    Running,
+    /// Each setting sent, with its error (refused or failed) if any.
+    Done(Vec<(String, Option<String>)>),
+    /// The session was lost again before Replay ran: nothing was replayed.
+    Stale,
+}
+
+/// How many settings the panel lists before "Show n more".
+pub const SHOWN_SETTINGS: usize = 4;
+
+impl NotRestored {
+    /// "Reconnected to nfs-uat. 6 session settings and 2 temporary tables
+    /// weren’t restored."
+    pub fn title(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.settings.is_empty() {
+            parts.push(messages::plural(self.settings.len() as u64, "session setting"));
+        }
+        if !self.temp.is_empty() {
+            parts.push(messages::plural(self.temp.len() as u64, "temporary table"));
+        }
+        let verb = if self.settings.len() + self.temp.len() == 1 { "wasn’t" } else { "weren’t" };
+        format!("Reconnected to {}. {} {verb} restored.", self.name, parts.join(" and "))
+    }
+
+    /// The panel's title after Replay.
+    pub fn replay_title(&self) -> Option<String> {
+        let n = self.settings.len();
+        match &self.replay {
+            Replay::Idle => None,
+            Replay::Running => Some(format!("Replaying {} on {}…", messages::plural(n as u64, "setting"), self.name)),
+            Replay::Done(results) => {
+                let ok = results.iter().filter(|(_, e)| e.is_none()).count();
+                Some(if ok == n && results.len() == n {
+                    format!("✓ Restored {} on {}.", messages::plural(n as u64, "setting"), self.name)
+                } else {
+                    format!("{ok} of {n} settings restored on {}.", self.name)
+                })
+            }
+            Replay::Stale => Some("Nothing was replayed.".into()),
+        }
+    }
+
+    /// The line under the panel.
+    pub fn foot(&self) -> Option<String> {
+        match &self.replay {
+            Replay::Stale => Some(format!(
+                "{} lost its session again before Replay ran. Run the settings yourself if you still need them.",
+                self.name
+            )),
+            _ if self.temp.is_empty() => None,
+            Replay::Done(_) => Some(format!("Temporary tables {} are still gone.", and_list(&self.temp))),
+            _ => Some(format!("Temporary tables are gone and aren’t replayed: {}.", self.temp.join(", "))),
+        }
+    }
+}
+
+/// "a", "a and b", "a, b and c".
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The statement an [`InFlight`] names.
+pub(super) fn in_flight_statement(f: &InFlight) -> &str {
+    match f {
+        InFlight::Unknown { statement } | InFlight::RolledBack { statement, .. } => statement.trim(),
+    }
+}
 
 /// The user's Reconnect, waiting for the connection to say how it went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,28 +237,93 @@ impl QueryTab {
     }
 
     /// Shows what the session said happened to it, routed here by the
-    /// window: Jnana reconnected it after a loss (the notice above the
-    /// editor), or could not (a message with Reconnect). A transaction the
-    /// loss took with it is reported by [`Transactions`].
+    /// window (approved mockups 3.0a–d):
+    ///
+    /// - **Lost.** A strip under the output bar says what went with the
+    ///   session (its transaction, rolled back by the server) and what
+    ///   Jnana did; a Manual profile waits there for Reconnect. A statement
+    ///   that was in flight reads "Rolled back with transaction 7" or
+    ///   "Outcome unknown" in Messages.
+    /// - **Reconnected.** The strip says so; settings and temporary tables
+    ///   the fresh session did not restore show above the editor, with
+    ///   Replay settings. A run refused because the session was already
+    ///   lost offers Run again.
+    /// - **Reconnect failed.** The strip offers Try again.
     pub fn apply_session_notice(&mut self, notice: &SessionNotice, cx: &mut Context<Self>) {
         let Some(id) = self.connection(cx) else { return };
         let during_run = self.running.is_some();
+        let (name, manual, production) = Connections::global(cx)
+            .read(cx)
+            .profile(id)
+            .map(|p| (p.display_name(), p.reconnect == ReconnectMode::Manual, p.environment == Some(jnana_db::Environment::Production)))
+            .unwrap_or_default();
         match notice {
-            SessionNotice::Reconnected { .. } => {
+            SessionNotice::Lost { txn, in_flight, settings: _, temp_objects, .. } => {
+                let writes = txn.as_ref().map(|t| (t.statements, t.rows_changed));
+                self.lost_in_flight = in_flight.clone();
+                self.lost_writes = writes;
+                self.lost_temp = temp_objects.clone();
+                self.lost_strip = Some(LostStrip::Lost {
+                    name: name.clone(),
+                    at: chrono::Local::now().format("%H:%M").to_string(),
+                    txn: txn.as_ref().map(|t| (t.id, t.statements, t.rows_changed)),
+                    manual,
+                    production,
+                    reconnected: false,
+                });
+                // The statement in flight, if its run already reported it.
+                if let Some(f) = in_flight {
+                    self.restate_in_flight(f, false);
+                }
+            }
+            SessionNotice::Reconnected { epoch, not_restored } => {
                 if during_run {
                     self.run_notice = Some(true);
                 }
+                // A run the lost session refused (nothing sent) can run again.
+                let refused_run = self.lost_in_flight.is_none() && (during_run || self.messages.iter().any(|m| m.session_lost));
                 // Reconnected: the lost messages need no Reconnect any more.
                 for m in &mut self.messages {
                     m.session_lost = false;
                 }
-                let name = Connections::global(cx).read(cx).profile(id).map(|p| p.display_name()).unwrap_or_default();
-                self.note_reconnected(&name, cx);
+                match self.lost_strip.take() {
+                    Some(LostStrip::Lost { name, at, txn, manual, production, .. }) => {
+                        // With nothing undone, the user's own Reconnect needs no strip.
+                        if txn.is_some() || !manual {
+                            self.lost_strip = Some(LostStrip::Lost { name, at, txn, manual, production, reconnected: true });
+                        }
+                    }
+                    _ if refused_run => {}
+                    _ => self.lost_strip = Some(LostStrip::Lost {
+                        name: name.clone(),
+                        at: chrono::Local::now().format("%H:%M").to_string(),
+                        txn: None,
+                        manual,
+                        production,
+                        reconnected: true,
+                    }),
+                }
+                if let Some(f) = self.lost_in_flight.clone() {
+                    self.restate_in_flight(&f, true);
+                }
+                let temp = std::mem::take(&mut self.lost_temp);
+                self.not_restored = (!not_restored.is_empty() || !temp.is_empty()).then(|| NotRestored {
+                    name: name.clone(),
+                    epoch: *epoch,
+                    settings: not_restored.clone(),
+                    temp,
+                    expanded: false,
+                    replay: Replay::Idle,
+                });
+                if refused_run {
+                    self.note_reconnected(&name, cx);
+                }
             }
             SessionNotice::ReconnectFailed { message } => {
                 if during_run {
                     self.run_notice = Some(false);
                 }
+                self.lost_strip = Some(LostStrip::Failed { name, message: message.clone() });
                 let mut m = Message::new(Tone::Error, "Couldn’t reconnect", Some(message.clone()));
                 m.session_lost = true;
                 self.messages.push(m);
@@ -102,8 +333,129 @@ impl QueryTab {
         cx.notify();
     }
 
+    /// Rewrites the "Outcome unknown" entry of the statement the lost
+    /// session had in flight, now that the session said what became of it.
+    fn restate_in_flight(&mut self, in_flight: &InFlight, reconnected: bool) {
+        let stmt = in_flight_statement(in_flight);
+        let writes = self.lost_writes;
+        if let Some(m) = self
+            .messages
+            .iter_mut()
+            .rev()
+            .find(|m| matches!(m.tone, Tone::Unknown | Tone::Muted) && m.sql.as_deref() == Some(stmt))
+        {
+            let at = m.at;
+            *m = messages::for_unknown(stmt, Some(in_flight), writes, reconnected);
+            m.at = at;
+        }
+    }
+
+    /// Dismisses the lost strip.
+    pub fn dismiss_lost_strip(&mut self, cx: &mut Context<Self>) {
+        if self.lost_strip.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The lost strip shown under the output bar, if any.
+    pub fn lost_strip(&self) -> Option<&LostStrip> {
+        self.lost_strip.as_ref()
+    }
+
+    /// The not-restored panel above the editor, if any.
+    pub fn not_restored(&self) -> Option<&NotRestored> {
+        self.not_restored.as_ref()
+    }
+
+    /// Dismiss on the not-restored panel: the session forgets them too.
+    pub fn dismiss_not_restored(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = self.not_restored.take() else { return };
+        if let Some(id) = self.connection(cx)
+            && let Some(connection) = Connections::global(cx).read(cx).connection(id)
+        {
+            connection.dismiss_not_restored(panel.epoch);
+        }
+        cx.notify();
+    }
+
+    /// Replay settings: runs the settings on the new session, in order,
+    /// through the gate; a refused setting does not stop the rest.
+    pub fn replay_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.not_restored.as_mut() else { return };
+        if matches!(panel.replay, Replay::Running) {
+            return;
+        }
+        let epoch = panel.epoch;
+        let Some(id) = self.connection(cx) else { return };
+        let Some(connection) = Connections::global(cx).read(cx).connection(id) else { return };
+        let req = self.run_request(cx);
+        self.start_replay(connection, epoch, req, window, cx);
+    }
+
+    fn start_replay(&mut self, connection: std::sync::Arc<jnana_db::Connection>, epoch: Epoch, req: RunRequest, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.not_restored.as_mut() else { return };
+        panel.replay = Replay::Running;
+        let (expect_epoch, expect_txn) = (req.expect_epoch, req.expect_txn);
+        let conn = connection.clone();
+        let work = jnana_ui::on_tokio(cx, async move { conn.replay_settings(epoch, req).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let gated = work.await;
+            _ = this.update_in(cx, |this, window, cx| match gated {
+                Gated::NeedsConfirmation(confirmation) => {
+                    if let Some(panel) = this.not_restored.as_mut() {
+                        panel.replay = Replay::Idle;
+                    }
+                    let tab = cx.entity().downgrade();
+                    this.ask_confirmation(confirmation, window, cx, move |token, window, cx| {
+                        let connection = connection.clone();
+                        _ = tab.update(cx, |tab, cx| {
+                            let req = RunRequest { token: Some(token), expect_epoch, expect_txn };
+                            tab.start_replay(connection, epoch, req, window, cx);
+                        });
+                    });
+                    cx.notify();
+                }
+                gated => this.apply_replay(gated, cx),
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Shows how Replay went: every setting restored, some refused or
+    /// failed (each with its reason), or none, the session having been lost
+    /// again first.
+    pub fn apply_replay(&mut self, gated: Gated<Vec<StatementResult>>, cx: &mut Context<Self>) {
+        let Some(panel) = self.not_restored.as_mut() else { return };
+        panel.replay = match gated {
+            Gated::Ran(results) => Replay::Done(
+                results
+                    .into_iter()
+                    .map(|r| {
+                        let err = match r.outcome {
+                            Outcome::Error(e) | Outcome::Unknown(e) => Some(e),
+                            _ => None,
+                        };
+                        (r.sql, err)
+                    })
+                    .collect(),
+            ),
+            Gated::Refused(_) => Replay::Stale,
+            Gated::NeedsConfirmation(_) => Replay::Idle,
+        };
+        cx.notify();
+    }
+
+    /// "Show 2 more" on the not-restored panel.
+    pub fn expand_not_restored(&mut self, cx: &mut Context<Self>) {
+        if let Some(panel) = self.not_restored.as_mut() {
+            panel.expanded = true;
+            cx.notify();
+        }
+    }
+
     /// Only the newest lost message offers Reconnect.
-    fn keep_one_reconnect(&mut self) {
+    pub(super) fn keep_one_reconnect(&mut self) {
         let Some(last) = self.messages.iter().rposition(|m| m.session_lost) else { return };
         for m in &mut self.messages[..last] {
             m.session_lost = false;
@@ -128,7 +480,8 @@ impl QueryTab {
                 let row_limit = Connections::global(cx).read(cx).row_limit(cx);
                 let total = jnana_db::sql::split_statements(&script, connection.engine()).len();
                 let base = self.run_base;
-                self.launch(script, total, kind, base, connection, row_limit, window, cx);
+                let req = self.run_request(cx);
+                self.launch(script, total, kind, base, connection, row_limit, req, window, cx);
             }
             RunKind::Table => self.start(RunKind::Table, window, cx),
         }
@@ -152,34 +505,6 @@ impl QueryTab {
         true
     }
 
-    /// The DDL in `statements` that commits at once and needs a yes first on
-    /// this connection; `None` once confirmed for this run.
-    pub(super) fn implicit_commit_check(&mut self, statements: &[String], cx: &Context<Self>) -> Option<(String, String)> {
-        if std::mem::take(&mut self.ddl_confirmed) {
-            return None;
-        }
-        let id = self.connection(cx)?;
-        let profile = Connections::global(cx).read(cx).profile(id)?.clone();
-        if !txn::confirms_commits(&profile) {
-            return None;
-        }
-        let verb = statements.iter().find_map(|s| txn::implicit_commit(profile.engine, s))?;
-        Some((verb, txn::connection_label(&profile)))
-    }
-
-    /// Asks about DDL that commits at once; Run starts the run again past
-    /// the question.
-    pub(super) fn confirm_ddl(&mut self, kind: RunKind, verb: String, label: String, window: &mut Window, cx: &mut Context<Self>) {
-        let engine = self.engine(cx);
-        let this = cx.entity().downgrade();
-        txn::confirm_implicit_commit(&verb, engine, &label, window, cx, move |window, cx| {
-            _ = this.update(cx, |this, cx| {
-                this.ddl_confirmed = true;
-                this.start_checked(kind, true, window, cx);
-            });
-        });
-    }
-
     /// After a run: its lost message follows what the session said about
     /// its recovery (the notice may come before or after the run ends),
     /// and on a connection that confirms commits its writes are tied to the
@@ -201,6 +526,8 @@ impl QueryTab {
         }
         let mut run = RunWrites { tab: Some(cx.entity_id()), ..Default::default() };
         for output in &self.outputs {
+            // TODO(step 6): take the writes from the session's own
+            // classification once runs report it, instead of classifying here.
             if !crate::classify_statement(&output.sql).is_change() {
                 continue;
             }
@@ -238,7 +565,8 @@ impl QueryTab {
                         let total = jnana_db::sql::split_statements(&script, connection.engine()).len();
                         let kind = self.run_kind.unwrap_or(RunKind::Statement);
                         let base = self.run_base;
-                        self.launch(script, total, kind, base, connection, row_limit, window, cx);
+                        let req = self.run_request(cx);
+                        self.launch(script, total, kind, base, connection, row_limit, req, window, cx);
                     }
                 }
                 cx.notify();
@@ -284,6 +612,12 @@ impl QueryTab {
             }
             TxEvent::Gone(id) if mine(id) => {
                 self.messages.push(Message::new(Tone::Info, jnana_db::TxnError::Gone.to_string(), None));
+                cx.notify();
+            }
+            TxEvent::Lost { connection, txn, commit, writes, tab } if mine(connection) && for_me(tab) => {
+                let name = Connections::global(cx).read(cx).profile(*connection).map(|p| p.display_name()).unwrap_or_default();
+                self.messages.push(messages::for_lost_commit(*txn, &name, *commit, *writes));
+                self.output_kind = super::OutputKind::Messages;
                 cx.notify();
             }
             TxEvent::Failed { connection, message } if mine(connection) => {
@@ -396,6 +730,231 @@ impl QueryTab {
         )
     }
 
+    /// The strip under the output bar after a lost session (3.0a, 3.0d):
+    /// what went with it and what Jnana did, with Reconnect (Manual),
+    /// Try again (a failed reconnect), Show in Activity and Dismiss.
+    pub(super) fn render_lost_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let strip = self.lost_strip.as_ref()?;
+        let theme = cx.theme().clone();
+        let (bold, text) = strip.text();
+        let info = strip.is_info();
+        let busy = self.awaiting_reconnect.is_some();
+        let has_txn = matches!(strip, LostStrip::Lost { txn: Some(_), .. });
+        let dismissable = !matches!(strip.action(), Some(_));
+        Some(
+            h_flex()
+                .id("lost-strip")
+                .test_support()
+                .role(if info { gpui_kit::Role::Status } else { gpui_kit::Role::Alert })
+                .aria_label(SharedString::from(format!("{bold} {text}")))
+                .flex_none()
+                .items_center()
+                .gap(rems(0.6667))
+                // At least 40px as drawn, growing with the text.
+                .min_h(rems(2.6667))
+                .py_2()
+                .pl_3()
+                .pr_2()
+                .text_xs()
+                .text_color(theme.foreground)
+                .bg(if info { jnana_ui::tokens::primary_tint(cx) } else { jnana_ui::tokens::danger_tint(cx) })
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    Icon::new(if info { AppIcon::Info } else { AppIcon::Error })
+                        .small()
+                        .text_color(if info { theme.primary } else { theme.danger }),
+                )
+                .child(
+                    div().flex_1().min_w_0().child(gpui_kit::StyledText::new(SharedString::from(format!("{bold} {text}"))).with_highlights([(
+                        0..bold.len(),
+                        gpui_kit::HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() },
+                    )])),
+                )
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .gap_1p5()
+                        .when(has_txn, |row| {
+                            row.child(
+                                Button::new("lost-strip-activity")
+                                    .outline()
+                                    .small()
+                                    .label("Show in Activity")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.output_kind = super::OutputKind::Activity;
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .children(strip.action().map(|label| {
+                            Button::new("lost-strip-reconnect")
+                                .primary()
+                                .small()
+                                .label(label)
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, window, cx| this.reconnect(false, window, cx)))
+                        }))
+                        .when(dismissable, |row| {
+                            row.child(
+                                Button::new("lost-strip-dismiss")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(AppIcon::Close)
+                                    .accessibility_label("Dismiss")
+                                    .on_click(cx.listener(|this, _, _, cx| this.dismiss_lost_strip(cx))),
+                            )
+                        }),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The panel above the editor after a reconnect that did not restore
+    /// the user's settings or temporary tables (3.0c), with Replay
+    /// settings and Dismiss; during and after Replay, each setting's mark.
+    pub(super) fn render_not_restored(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let panel = self.not_restored.as_ref()?;
+        let theme = cx.theme().clone();
+        let mono = theme.mono_font_family.clone();
+        let replay_title = panel.replay_title();
+        let title = replay_title.clone().unwrap_or_else(|| panel.title());
+        let refused = matches!(&panel.replay, Replay::Done(r) if r.iter().any(|(_, e)| e.is_some())) || panel.replay == Replay::Stale;
+        let done_ok = matches!(&panel.replay, Replay::Done(_)) && !refused;
+        let rows: Vec<(String, Option<String>, &'static str)> = match &panel.replay {
+            Replay::Done(results) => results.iter().map(|(sql, e)| (sql.clone(), e.clone(), if e.is_some() { "err" } else { "ok" })).collect(),
+            Replay::Running => panel.settings.iter().map(|sql| (sql.clone(), None, "run")).collect(),
+            Replay::Idle => panel.settings.iter().map(|sql| (sql.clone(), None, "")).collect(),
+            Replay::Stale => Vec::new(),
+        };
+        let hidden = if panel.expanded || !matches!(panel.replay, Replay::Idle) { 0 } else { rows.len().saturating_sub(SHOWN_SETTINGS) };
+        let shown = rows.len() - hidden;
+        let can_replay = matches!(panel.replay, Replay::Idle) && !panel.settings.is_empty();
+        let stale = panel.replay == Replay::Stale;
+        let statements = panel.settings.join("\n");
+        let foot = panel.foot();
+        let list = (!rows.is_empty() && !done_ok).then(|| {
+            v_flex()
+                .id("not-restored-list")
+                .gap_0p5()
+                .mr_1p5()
+                .px_2()
+                .py_1p5()
+                .rounded_md()
+                .font_family(mono.clone())
+                .bg(theme.background)
+                .border_1()
+                .border_color(theme.border)
+                .children(rows.into_iter().take(shown).enumerate().map(|(i, (sql, err, mark))| {
+                    let lead: AnyElement = match mark {
+                        "ok" => Icon::new(AppIcon::Success).xsmall().text_color(theme.success).into_any_element(),
+                        "err" => Icon::new(AppIcon::Error).xsmall().text_color(theme.danger).into_any_element(),
+                        "run" => div().text_color(theme.muted_foreground).child("·").into_any_element(),
+                        _ => div().text_color(theme.muted_foreground).child(SharedString::from((i + 1).to_string())).into_any_element(),
+                    };
+                    v_flex()
+                        .child(
+                            h_flex()
+                                .gap(rems(0.6667))
+                                .child(h_flex().w(rems(0.8)).flex_none().justify_end().child(lead))
+                                .child(div().min_w_0().truncate().child(SharedString::from(sql))),
+                        )
+                        .children(err.map(|e| {
+                            div()
+                                .pl(rems(1.4667))
+                                .font_family(theme.font_family.clone())
+                                .text_color(theme.danger)
+                                .child(SharedString::from(e))
+                        }))
+                }))
+                .when(hidden > 0, |list| {
+                    list.child(
+                        Button::new("not-restored-more")
+                            .link()
+                            .xsmall()
+                            .label(SharedString::from(format!("Show {hidden} more")))
+                            .on_click(cx.listener(|this, _, _, cx| this.expand_not_restored(cx))),
+                    )
+                })
+        });
+        Some(
+            v_flex()
+                .id("not-restored")
+                .test_support()
+                .role(gpui_kit::Role::Status)
+                .aria_label(SharedString::from(title.clone()))
+                .flex_none()
+                .gap_1p5()
+                .pt_1p5()
+                .pr_1p5()
+                .pb(rems(0.6667))
+                .pl_3()
+                .text_xs()
+                .text_color(theme.foreground)
+                .bg(jnana_ui::tokens::primary_tint(cx))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .gap_2()
+                        .min_h(rems(1.7333))
+                        .child(
+                            h_flex()
+                                .min_w_0()
+                                .gap_2()
+                                .child(match &panel.replay {
+                                    Replay::Running => Spinner::new().small().color(theme.primary).into_any_element(),
+                                    _ => Icon::new(AppIcon::Reconnect).small().text_color(theme.primary).into_any_element(),
+                                })
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .when(done_ok, |d| d.text_color(theme.success).font_weight(FontWeight::MEDIUM))
+                                        .when(refused, |d| d.font_weight(FontWeight::MEDIUM))
+                                        .child(SharedString::from(title)),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_none()
+                                .gap_1p5()
+                                .when(can_replay, |row| {
+                                    row.child(
+                                        Button::new("not-restored-replay")
+                                            .primary()
+                                            .small()
+                                            .label("Replay settings")
+                                            .tooltip("Run these on the new session, in order")
+                                            .on_click(cx.listener(|this, _, window, cx| this.replay_settings(window, cx))),
+                                    )
+                                })
+                                .when(stale, |row| {
+                                    row.child(
+                                        Button::new("not-restored-copy")
+                                            .outline()
+                                            .small()
+                                            .label("Copy statements")
+                                            .on_click(move |_, _, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(statements.clone()))),
+                                    )
+                                })
+                                .child(
+                                    Button::new("not-restored-dismiss")
+                                        .ghost()
+                                        .small()
+                                        .label("Dismiss")
+                                        .disabled(panel.replay == Replay::Running)
+                                        .on_click(cx.listener(|this, _, _, cx| this.dismiss_not_restored(cx))),
+                                ),
+                        ),
+                )
+                .children(list)
+                .children(foot.map(|f| div().text_color(theme.muted_foreground).child(SharedString::from(f))))
+                .into_any_element(),
+        )
+    }
+
     /// "Reconnected to nfs-prod. Your last statement did not run; run it
     /// again." above the editor, with Run again and Dismiss.
     pub(super) fn render_session_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -454,6 +1013,77 @@ impl QueryTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn lost(txn: Option<(u64, usize, u64)>, manual: bool, production: bool, reconnected: bool) -> LostStrip {
+        LostStrip::Lost {
+            name: "nfs-prod".into(),
+            at: "14:32".into(),
+            txn: txn.map(|(id, n, rows)| (TxnId::for_test(id), n, rows)),
+            manual,
+            production,
+            reconnected,
+        }
+    }
+
+    #[test]
+    fn the_lost_strip_says_what_was_lost_and_what_jnana_did() {
+        let s = lost(None, true, true, false);
+        assert_eq!(
+            s.text(),
+            (
+                "nfs-prod lost its session at 14:32.".into(),
+                "Production reconnects only when you choose. No transaction was open, so nothing was undone.".into()
+            )
+        );
+        assert_eq!(s.action(), Some("Reconnect"));
+        let s = lost(Some((12, 2, 7)), true, true, false);
+        assert_eq!(
+            s.text(),
+            (
+                "Transaction 12 was rolled back by the server.".into(),
+                "nfs-prod lost its session, so its 2 writes (7 rows) are undone. Reconnect to continue.".into()
+            )
+        );
+        let s = lost(Some((7, 3, 42)), false, false, true);
+        assert_eq!(
+            s.text().1,
+            "nfs-prod lost its session at 14:32, so its 3 writes (42 rows) are undone. Jnana reconnected; nothing has run since."
+        );
+        assert_eq!(s.action(), None);
+        assert!(!s.is_info());
+        let s = lost(None, false, false, true);
+        assert!(s.is_info());
+        assert_eq!(s.text().0, "nfs-prod lost its session and reconnected.");
+    }
+
+    #[test]
+    fn the_not_restored_panel_counts_what_replay_restored() {
+        let mut p = NotRestored {
+            name: "nfs-uat".into(),
+            epoch: Epoch::for_test(2),
+            settings: vec!["SET ROLE r".into(), "SET TIME ZONE 'UTC'".into(), "SET search_path TO nfs".into(), "SET x = 1".into()],
+            temp: vec!["tmp_a".into(), "tmp_b".into()],
+            expanded: false,
+            replay: Replay::Idle,
+        };
+        assert_eq!(p.title(), "Reconnected to nfs-uat. 4 session settings and 2 temporary tables weren’t restored.");
+        assert_eq!(p.replay_title(), None);
+        p.replay = Replay::Running;
+        assert_eq!(p.replay_title().as_deref(), Some("Replaying 4 settings on nfs-uat…"));
+        p.replay = Replay::Done(p.settings.iter().map(|s| (s.clone(), None)).collect());
+        assert_eq!(p.replay_title().as_deref(), Some("✓ Restored 4 settings on nfs-uat."));
+        assert_eq!(p.foot().as_deref(), Some("Temporary tables tmp_a and tmp_b are still gone."));
+        p.replay = Replay::Stale;
+        assert_eq!(p.replay_title().as_deref(), Some("Nothing was replayed."));
+        assert_eq!(
+            p.foot().as_deref(),
+            Some("nfs-uat lost its session again before Replay ran. Run the settings yourself if you still need them.")
+        );
+        p.settings.truncate(1);
+        p.temp.clear();
+        p.replay = Replay::Idle;
+        assert_eq!(p.title(), "Reconnected to nfs-uat. 1 session setting wasn’t restored.");
+    }
 
     #[test]
     fn the_notice_says_nothing_ran() {
