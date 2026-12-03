@@ -24,7 +24,7 @@ pub(crate) fn has_open_transaction(id: Uuid, cx: &App) -> bool {
         return true;
     }
     let connections = Connections::global(cx).read(cx);
-    !connections.is_lost(id) && connections.connection(id).is_some_and(|c| c.in_transaction())
+    !connections.is_lost(id) && connections.txn(id).is_some()
 }
 
 /// "Changes to nfs-prod are saved. Reconnect to apply them."

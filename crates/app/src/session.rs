@@ -2,49 +2,35 @@
 //! long it has lasted: the connection tab, the sidebar header and the status
 //! bar all read it from here, so they always say the same thing.
 //!
-//! The state comes from [`Connections`] (session, status, liveness). The
-//! shell adds what it alone sees: when each state began ("Connection lost
-//! 2 min ago", "idle for 30 min") and the round trip of a ping after each
-//! connect ("Connected · 12 ms").
+//! The state comes only from [`Connections`]: its status and the session's
+//! projection (the `link` its events last published). The shell adds what it
+//! alone sees: when each state began ("Connection lost 2 min ago", "idle
+//! for 30 min"), noted on every `StatusChanged`.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use jnana_connections::{ConnStatus, Connections};
+use jnana_db::Link;
 use jnana_ui::status::ConnState;
 use uuid::Uuid;
 
-/// The window's view of a connection's session from the raw parts
-/// [`Connections`] keeps: its status, whether a session object exists (a
-/// "connecting" status over an existing session is a reconnect), and
-/// whether the server dropped it.
-pub fn derive(status: &ConnStatus, has_session: bool, lost: bool) -> ConnState {
-    match status {
-        ConnStatus::Connecting if has_session => ConnState::Reconnecting,
-        ConnStatus::Connecting => ConnState::Connecting,
-        ConnStatus::Connected if lost => ConnState::Lost,
-        ConnStatus::Connected => ConnState::Connected,
-        ConnStatus::Idle => ConnState::Idle,
-        ConnStatus::Failed(e) => ConnState::Failed(e.clone()),
+/// The window's view of a connection from what [`Connections`] keeps: its
+/// status, and the link its session last published (none before it opens).
+pub fn derive(status: &ConnStatus, link: Option<Link>) -> ConnState {
+    match (status, link) {
+        (ConnStatus::Connecting, Some(Link::Reconnecting)) => ConnState::Reconnecting,
+        (ConnStatus::Connecting, _) => ConnState::Connecting,
+        (ConnStatus::Connected, Some(Link::Lost)) => ConnState::Lost,
+        (ConnStatus::Connected, _) => ConnState::Connected,
+        (ConnStatus::Idle, _) => ConnState::Idle,
+        (ConnStatus::Failed(e), _) => ConnState::Failed(e.clone()),
     }
 }
 
-/// The state of `id` now. The session's own status wins where it knows
-/// more: reconnecting after a loss, or found lost by its keep-alive ping.
+/// The state of `id` now, from the projection.
 pub fn state_of(connections: &Connections, id: Uuid) -> ConnState {
-    let status = connections.status(id);
-    if let Some(conn) = connections.connection(id)
-        && status == ConnStatus::Connected
-    {
-        match conn.status() {
-            jnana_db::SessionStatus::Reconnecting => return ConnState::Reconnecting,
-            jnana_db::SessionStatus::Lost => return ConnState::Lost,
-            _ => {}
-        }
-    }
-    // While reconnecting, `connection` still returns the session being replaced.
-    let has_session = connections.connection(id).is_some();
-    derive(&status, has_session, connections.is_lost(id))
+    derive(&connections.status(id), connections.link(id))
 }
 
 #[derive(Clone, Debug)]
@@ -82,8 +68,7 @@ impl SessionWatch {
     }
 
     /// Re-reads `id`'s state and notes when it began; returns whether it
-    /// changed. The round trip comes from the session's own keep-alive
-    /// ping (see [`latency_of`]).
+    /// changed. Called on `StatusChanged`.
     pub fn refresh(&mut self, id: Uuid, connections: &Connections) -> bool {
         self.note(id, state_of(connections, id), Instant::now())
     }
@@ -92,7 +77,7 @@ impl SessionWatch {
 /// The round trip of `id`'s last keep-alive ping (or of reaching the host
 /// when it connected): "Connected · 12 ms".
 pub fn latency_of(connections: &Connections, id: Uuid) -> Option<Duration> {
-    connections.connection(id).and_then(|c| c.latency())
+    connections.latency(id)
 }
 
 #[cfg(test)]
@@ -101,12 +86,12 @@ mod tests {
 
     #[test]
     fn the_raw_status_maps_to_one_state() {
-        assert_eq!(derive(&ConnStatus::Connecting, false, false), ConnState::Connecting);
-        assert_eq!(derive(&ConnStatus::Connecting, true, true), ConnState::Reconnecting);
-        assert_eq!(derive(&ConnStatus::Connected, true, false), ConnState::Connected);
-        assert_eq!(derive(&ConnStatus::Connected, true, true), ConnState::Lost);
-        assert_eq!(derive(&ConnStatus::Idle, false, false), ConnState::Idle);
-        assert_eq!(derive(&ConnStatus::Failed("no".into()), false, false), ConnState::Failed("no".into()));
+        assert_eq!(derive(&ConnStatus::Connecting, None), ConnState::Connecting);
+        assert_eq!(derive(&ConnStatus::Connecting, Some(Link::Reconnecting)), ConnState::Reconnecting);
+        assert_eq!(derive(&ConnStatus::Connected, Some(Link::Connected)), ConnState::Connected);
+        assert_eq!(derive(&ConnStatus::Connected, Some(Link::Lost)), ConnState::Lost);
+        assert_eq!(derive(&ConnStatus::Idle, None), ConnState::Idle);
+        assert_eq!(derive(&ConnStatus::Failed("no".into()), None), ConnState::Failed("no".into()));
     }
 
     #[test]

@@ -34,7 +34,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px, rems,
 };
-use jnana_connections::{ConnStatus, Connections, ConnectionsEvent};
+use jnana_connections::{ConnStatus, Connections, ConnectionsEvent, SessionNotice};
 use jnana_ui::status::{ConnState, StatusMark};
 use jnana_db::fmt;
 use jnana_ui::actions::{
@@ -229,7 +229,9 @@ pub struct Workspace {
     restore_focus_first: Rc<Cell<bool>>,
     /// The first-run start view (the connection dialog's), made on first use.
     start_view: Option<gpui_kit::AnyView>,
-    _session_poll: gpui_kit::Task<()>,
+    /// The query tab that last started a run on each connection: session
+    /// notices go to it (else to the connection's front tab).
+    last_ran: HashMap<Uuid, gpui_kit::WeakEntity<QueryTab>>,
     _subscriptions: Vec<Subscription>,
     query_subscriptions: HashMap<EntityId, Subscription>,
 }
@@ -290,10 +292,11 @@ impl Workspace {
                     ConnectionsEvent::ActiveChanged(Some(id)) if this.conns.active_id() != Some(*id) => {
                         this.open_connection(*id, window, cx);
                     }
-                    ConnectionsEvent::StatusChanged(_) | ConnectionsEvent::ActivityChanged => {
+                    ConnectionsEvent::StatusChanged(_) => {
                         let _ = this.refresh_sessions(cx);
                         this.check_applied(cx);
                     }
+                    ConnectionsEvent::SessionNotice(id, notice) => this.route_session_notice(*id, notice, cx),
                     ConnectionsEvent::ProfilesChanged => {
                         this.check_applied(cx);
                         let known: HashSet<Uuid> =
@@ -347,14 +350,7 @@ impl Workspace {
             restore_focus: cx.focus_handle(),
             restore_focus_first: Rc::new(Cell::new(true)),
             start_view: None,
-            _session_poll: cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
-                    if this.update(cx, |this, cx| this.poll_sessions(cx)).is_err() {
-                        break;
-                    }
-                }
-            }),
+            last_ran: HashMap::new(),
             _subscriptions: subscriptions,
             query_subscriptions: HashMap::new(),
         };
@@ -380,17 +376,18 @@ impl Workspace {
         changed
     }
 
-    /// Once a second: what the sessions did by themselves (a keep-alive ping
-    /// that found one lost, a reconnect, an auto-rollback) reaches the window.
-    fn poll_sessions(&mut self, cx: &mut Context<Self>) {
-        let changed = self.refresh_sessions(cx);
-        // TODO(1.2): `take_notices` is gone. Session notices come from
-        // `Connection::events()` through the event bridge and go to the tab
-        // that last ran on the connection.
-        if changed {
-            self.check_applied(cx);
-            cx.notify();
-        }
+    /// What a session said happened to it (Jnana reconnected it after a
+    /// loss, or could not) goes to the tab that last ran on that connection,
+    /// or to its front tab if that one is gone.
+    fn route_session_notice(&mut self, id: Uuid, notice: &SessionNotice, cx: &mut Context<Self>) {
+        let Some(conn) = self.conns.get(id) else { return };
+        let last = self
+            .last_ran
+            .get(&id)
+            .and_then(|tab| tab.upgrade())
+            .filter(|tab| conn.queries.contains(tab));
+        let Some(tab) = last.or_else(|| conn.front_query().cloned()) else { return };
+        tab.update(cx, |tab, cx| tab.apply_session_notice(notice, cx));
     }
 
     /// The connection's state now, as every surface shows it.
@@ -735,6 +732,13 @@ impl Workspace {
                     this.sync_scripts(cx);
                 }
             }
+            // Session notices go to the tab that last ran on its connection.
+            if matches!(event, QueryTabEvent::RunningChanged)
+                && tab.read(cx).is_running()
+                && let Some(id) = tab.read(cx).connection(cx)
+            {
+                this.last_ran.insert(id, tab.downgrade());
+            }
             // A run that finished out of sight marks its tab until it is seen.
             if matches!(event, QueryTabEvent::RunningChanged)
                 && !tab.read(cx).is_running()
@@ -767,6 +771,7 @@ impl Workspace {
             self.query_subscriptions.remove(&q.entity_id());
             self.nav.remove(q.entity_id());
             self.unseen.remove(&q.entity_id());
+            self.last_ran.retain(|_, tab| tab.entity_id() != q.entity_id());
         }
     }
 
@@ -2164,7 +2169,7 @@ impl Workspace {
                     .left(segment(session_label(conn.engine(), &info.session_id)).text_color(muted));
                 bar = if lost {
                     bar
-                } else if conn.in_transaction() {
+                } else if connections.txn(id).is_some() {
                     bar.left(
                         h_flex()
                             .px_2()

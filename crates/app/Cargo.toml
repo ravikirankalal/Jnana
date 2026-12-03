@@ -25,7 +25,10 @@ log.workspace = true
 
 [dev-dependencies]
 # Headless UI integration tests (tests/*.rs): the same gpui-kit as above with
-# its test platform, and the query tab's no-database run fixture.
+# its test platform, the query tab's no-database run fixture, and sessions
+# without a server (Connections::simulate_session, TxnId::for_test).
 gpui-kit = { workspace = true, features = ["test-support"] }
 jnana-query = { path = "../query", features = ["test-support"] }
 jnana-explorer = { path = "../explorer", features = ["test-support"] }
+jnana-connections = { path = "../connections", features = ["test-support"] }
+jnana-db = { workspace = true, features = ["test-support"] }

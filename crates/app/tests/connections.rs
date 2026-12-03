@@ -17,7 +17,10 @@ use common::*;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::TestAppContext;
 use jnana_connections::Connections;
-use jnana_db::{ConnectionProfile, Engine, Environment};
+use jnana_db::{
+    ConnectionProfile, Engine, Environment, Link, RollbackCause, SessionEvent, SessionSnapshot, TxnId, TxnInfo,
+    TxnOrigin, Writes,
+};
 use jnana_query::txn::{RunWrites, Transactions};
 use jnana_query::{GutterBadge, QueryTab};
 use jnana::restore::{SavedConnection, SavedSession, SavedTab};
@@ -62,19 +65,66 @@ fn state_label(ui: &Ui, cx: &mut TestAppContext, id: Uuid) -> String {
     })
 }
 
-fn record_writes(cx: &mut TestAppContext, connection: Uuid, tab: &gpui_kit::Entity<QueryTab>, marks: Vec<usize>) {
+/// A connection that confirms commits (not Production, not read-only),
+/// with a fixed id; saved again harmlessly by each test that needs it.
+const CONFIRM_ID: Uuid = Uuid::from_u128(0x7368_6f70_636f_6e66_0000_0000_0000_0001);
+const UPDATE: &str = "UPDATE orders SET status = 'refunded' WHERE id < 43";
+
+fn snap(rev: u64, txn: Option<TxnInfo>) -> SessionSnapshot {
+    SessionSnapshot { rev, link: Link::Connected, txn, running: None, latency: None }
+}
+
+fn push(cx: &mut TestAppContext, id: Uuid, events: Vec<SessionEvent>) {
+    cx.update(|cx| Connections::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
+    cx.run_until_parked();
+}
+
+/// `shop (confirm)` in front with a simulated session (no server), and
+/// its query tab.
+fn confirming_session(ui: &Ui, cx: &mut TestAppContext) -> (Uuid, gpui_kit::Entity<QueryTab>) {
+    ui.settle_connection(cx);
+    ui.act(cx, |_, cx| {
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.id = CONFIRM_ID;
+        p.name = "shop (confirm)".into();
+        p.host = "127.0.0.1".into();
+        p.port = 1;
+        p.database = "shop".into();
+        p.confirm_commits = true;
+        Connections::global(cx).update(cx, |c, cx| {
+            c.save_profile(p, cx);
+            c.activate_idle(CONFIRM_ID, cx);
+            c.simulate_session(CONFIRM_ID, cx);
+        });
+    });
+    push(cx, CONFIRM_ID, vec![SessionEvent::State(snap(0, None))]);
+    (CONFIRM_ID, ui.front(cx))
+}
+
+/// The session publishes an open transaction holding the UPDATE (42 rows,
+/// rolling back by itself in 5 min), and `tab`'s run records its writes.
+fn open_txn(cx: &mut TestAppContext, connection: Uuid, tab: &gpui_kit::Entity<QueryTab>, marks: Vec<usize>) -> TxnId {
+    let txn = TxnId::for_test(1);
+    let now = Instant::now();
+    let info = TxnInfo {
+        id: txn,
+        opened_by: TxnOrigin::Confirming,
+        opened_at: now,
+        last_activity: now,
+        deadline: Some(now + Duration::from_secs(300)),
+        writes: Writes::for_test(vec![UPDATE.into()]),
+        rows_changed: 42,
+    };
+    push(cx, connection, vec![SessionEvent::TxnOpened(txn), SessionEvent::State(snap(1, Some(info)))]);
     let tab_id = tab.entity_id();
     cx.update(|cx| {
         Transactions::ensure(cx).update(cx, |t, cx| {
-            let run = RunWrites {
-                writes: vec![("UPDATE orders SET status = 'refunded' WHERE id < 43".into(), 42)],
-                marks,
-                tab: Some(tab_id),
-                auto_rollback: Some(Duration::from_secs(300)),
-            };
-            t.record(connection, run, Instant::now(), cx)
+            let run = RunWrites { statements: vec![UPDATE.into()], marks, tab: Some(tab_id), returned_rows: 0 };
+            t.record(connection, run, cx)
         })
     });
+    cx.run_until_parked();
+    txn
 }
 
 #[gpui_kit::test]
@@ -126,24 +176,21 @@ fn production_restored_at_launch_waits_for_a_click(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn pending_writes_show_the_pill_the_strip_and_gutter_marks_until_rolled_back(cx: &mut TestAppContext) {
     let ui = boot(cx);
-    ui.settle_connection(cx);
-    let id = profile().id;
-    let tab = ui.front(cx);
-    ui.type_text(cx, "SELECT 1;\nUPDATE orders SET status = 'refunded' WHERE id < 43;");
-    record_writes(cx, id, &tab, vec![1]);
-    cx.run_until_parked();
+    let (id, tab) = confirming_session(&ui, cx);
+    ui.type_text(cx, &format!("SELECT 1;\n{UPDATE};"));
+    open_txn(cx, id, &tab, vec![1]);
     ui.look(cx, |window, _| {
         assert!(shown(window, gpui_kit::ElementId::Name(format!("uncommitted-{id}").into())), "the Uncommitted pill");
         let strip = window.find("commit-strip");
-        assert_eq!(strip.label(), Some("Not committed yet. UPDATE changed 42 rows in shop (test)."));
+        assert_eq!(strip.label(), Some("Not committed yet. UPDATE changed 42 rows in shop (confirm)."));
         assert!(has_visible_label(window, "Roll back") || shown(window, "commit-strip-rollback"));
         assert!(shown(window, "commit-strip-commit"));
     });
     assert_eq!(tab.read_with(cx, |t, _| t.gutter_badges()[1]), GutterBadge::Pending);
-    // The countdown reads minutes and seconds.
+    // The countdown reads the session's deadline.
     let remaining = cx.update(|cx| Transactions::global(cx).read(cx).pending(id).unwrap().remaining(Instant::now()).unwrap());
     assert!(remaining > Duration::from_secs(290) && remaining <= Duration::from_secs(300), "{remaining:?}");
-    // No session to roll back on: the pending commit is dropped, and with it the strip.
+    // No server behind the session: Roll back drops the pending commit, and with it the strip.
     ui.click(cx, "commit-strip-rollback");
     ui.look(cx, |window, _| {
         assert!(!shown(window, "commit-strip"));
@@ -153,34 +200,34 @@ fn pending_writes_show_the_pill_the_strip_and_gutter_marks_until_rolled_back(cx:
 }
 
 #[gpui_kit::test]
-fn a_pending_commit_rolls_back_by_itself_when_its_time_runs_out(cx: &mut TestAppContext) {
+fn a_pending_commit_ends_when_the_session_rolls_it_back_by_itself(cx: &mut TestAppContext) {
     let ui = boot(cx);
-    ui.settle_connection(cx);
-    let id = profile().id;
-    let tab = ui.front(cx);
-    record_writes(cx, id, &tab, vec![]);
-    cx.update(|cx| {
-        Transactions::global(cx).update(cx, |t, cx| {
-            t.set_deadline(id, Instant::now());
-            t.tick(Instant::now() + Duration::from_millis(1), cx);
-        })
-    });
-    cx.run_until_parked();
+    let (id, tab) = confirming_session(&ui, cx);
+    let txn = open_txn(cx, id, &tab, vec![]);
+    assert!(cx.update(|cx| Transactions::global(cx).read(cx).pending(id).is_some()));
+    // The session's own auto-rollback: the UI only follows it.
+    push(
+        cx,
+        id,
+        vec![
+            SessionEvent::TxnRolledBack { txn, cause: RollbackCause::Timeout, statements: 1, rows_changed: 42 },
+            SessionEvent::State(snap(2, None)),
+        ],
+    );
     assert!(cx.update(|cx| Transactions::global(cx).read(cx).pending(id).is_none()));
+    ui.look(cx, |window, _| assert!(!shown(window, "commit-strip")));
 }
 
 #[gpui_kit::test]
 fn closing_with_writes_pending_asks_with_cancel_focused(cx: &mut TestAppContext) {
     let ui = boot(cx);
-    ui.settle_connection(cx);
-    let id = profile().id;
-    let tab = ui.front(cx);
-    record_writes(cx, id, &tab, vec![]);
+    let (id, tab) = confirming_session(&ui, cx);
+    open_txn(cx, id, &tab, vec![]);
     ui.press(cx, "secondary-w");
     ui.look(cx, |window, _| {
         let body = window.find("tx-guard-body").label().unwrap_or_default().to_string();
         assert!(
-            body.starts_with("Transaction open on shop (test). Commit or roll back before closing this tab. Cancel keeps it open. Otherwise it rolls back by itself in 4:5")
+            body.starts_with("Transaction open on shop (confirm). Commit or roll back before closing this tab. Cancel keeps it open. Otherwise it rolls back by itself in 4:5")
                 || body.ends_with("in 5:00."),
             "{body}"
         );
