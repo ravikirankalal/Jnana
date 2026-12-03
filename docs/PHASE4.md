@@ -302,10 +302,11 @@ Each ticket is a GitHub issue labelled `phase-4` and `owner:<name>` (number in b
 |---|---|---|---|
 | 0.1 (#26) | query-owner | done | tests pressed Ctrl (Linux-only); now `secondary-*` like every other test. Baseline 3 Dec: workspace 701 passed, 0 failed (keychain tests skipped) |
 | 1.1 (#27) | db-owner | done | 0019ccc + aa59615. db tests 116+12 passed; live 12/12 (PostgreSQL, MariaDB, Oracle). Fixed two older Oracle driver bugs (session-state piggyback, rejected logon → ORA-01017) |
-| 1.2 (#28) | shell-owner | in progress | started 3 Dec |
-| 1.3 (#29) | query-owner | in progress | started 3 Dec |
-| 1.4 (#30) | explorer-owner | in progress | started 3 Dec |
-| 1.5 (#31) | orchestrator | to do | |
+| 1.2 (#28) | shell-owner | done | 187ef94, 9d86db3, 39421f4. Connections bridge + projection; no poll; TxnEnded added to the contract (query needs the cause). connections tests 26/26 |
+| 1.3 (#29) | query-owner | done | b21c945. Transactions projection; commit/rollback by TxnId. query tests 106/106 |
+| 1.4 (#30) | explorer-owner | done | c737614. Reload on DdlExecuted. explorer tests 20/20. Headless DDL-reload tests need an explorer test hook (follow-up) |
+| 1.5 (#31) | orchestrator (docs agent) | done | 0160568. HLD 5 (D2, D3), 6, 7, 8 |
+| step 1 | orchestrator | done | 3 Dec: workspace 746 passed, 0 failed; live 12/12 (PostgreSQL, MariaDB, Oracle). Review rules hold |
 | 2.1 (#32) | db-owner | to do | |
 | 2.2 (#33) | query-owner | to do | |
 | 2.3 (#34) | shell-owner | to do | mockup first |
