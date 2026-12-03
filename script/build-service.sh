@@ -15,7 +15,8 @@
 #   .build/done/<owner>      written when that owner's request was built
 #
 # A full `cargo build` (binary) runs only on request: touch .build/queue/full
-# Unit tests: touch .build/queue/tests   Live DB tests: touch .build/queue/live
+# Unit tests: touch .build/queue/tests (whole workspace; step ends only),
+# .build/queue/test-<crate> (one crate, per ticket). Live DB tests: touch .build/queue/live
 set -u
 cd "$(dirname "$0")/.."
 B=.build
@@ -39,9 +40,9 @@ while true; do
 
   # Rate limit plain checks: wait until MIN_GAP has passed since the last build
   # unless a full build or a test run was requested.
-  if ! ls "$B/queue" | grep -qwE 'full|tests|live'; then
+  if ! ls "$B/queue" | grep -qE '^(full|tests|live|test-[a-z]+)$'; then
     while [ $(( $(date +%s) - last_build )) -lt "$MIN_GAP" ]; do
-      ls "$B/queue" | grep -qwE 'full|tests|live' && break
+      ls "$B/queue" | grep -qE '^(full|tests|live|test-[a-z]+)$' && break
       sleep 3
     done
   fi
@@ -63,12 +64,19 @@ while true; do
   # independently of the check's result (another crate's error must not block
   # the db tests). Their outcome is written to tests.log / live.log + status.
   #   tests -> unit tests of every crate that compiles
+  #   test-<crate> -> tests of one crate (per-ticket runs; the full suite is for step ends)
   #   live  -> jnana-db live integration tests against the local servers
   extra=""
   if echo "$owners" | grep -qw tests; then
     timeout --kill-after=10 ${TEST_TIMEOUT:-600} cargo test --workspace --lib --bins --tests --no-fail-fast --message-format=short > "$B/tests.log" 2>&1
     extra="$extra tests=$([ $? -eq 0 ] && echo ok || echo fail)"
   fi
+  # test-<crate> -> unit and integration tests of that one crate only (jnana-<crate>)
+  for t in $(echo "$owners" | tr ' ' '\n' | grep '^test-' || true); do
+    crate=${t#test-}
+    timeout --kill-after=10 ${TEST_TIMEOUT:-600} cargo test -p "jnana-$crate" --lib --bins --tests --no-fail-fast --message-format=short -- --skip keychain > "$B/$t.log" 2>&1
+    extra="$extra $t=$([ $? -eq 0 ] && echo ok || echo fail)"
+  done
   if echo "$owners" | grep -qw live; then
     JNANA_LIVE_TESTS=1 timeout --kill-after=10 ${LIVE_TIMEOUT:-180} cargo test -p jnana-db --test live -- --test-threads=1 --nocapture > "$B/live.log" 2>&1
     extra="$extra live=$([ $? -eq 0 ] && echo ok || echo fail)"
