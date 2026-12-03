@@ -422,7 +422,9 @@ impl UserSession {
             old = Some(std::mem::replace(&mut *self.backend.write(), Arc::new(backend)));
         });
         let old = old.expect("swapped");
-        *self.info.write() = info;
+        *self.info.write() = info.clone();
+        // The new server details (pid / thread / SID) for the projection.
+        self.shared.fanout.publish(crate::ConnectionEvent::SessionOpened { session: self.id, info });
         *self.address.write() = address;
         // A fresh session starts from the server's default schema again.
         *self.session_schema.write() = SessionSchema::default();

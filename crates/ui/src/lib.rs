@@ -50,9 +50,12 @@ pub fn init(cx: &mut App) {
 /// `cx` may be any GPUI context (`App`, `Context<T>`, `AsyncApp`, …); it only
 /// documents that the call happens on the UI side.
 ///
+/// Runs and metadata reads don't need it: their `RunDone` and `MetaTicket`
+/// futures are awaited directly.
+///
 /// ```ignore
 /// cx.spawn(async move |this, cx| {
-///     let objects = on_tokio(cx, async move { conn.list_objects().await }).await;
+///     let done = on_tokio(cx, async move { session.commit(txn).await }).await;
 ///     this.update(cx, |this, cx| { /* apply */ })
 /// })
 /// ```

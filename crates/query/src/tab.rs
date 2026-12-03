@@ -31,8 +31,11 @@ use gpui_kit::{
     deferred, div, prelude::FluentBuilder as _, px, relative, rems,
 };
 use jnana_activity::ActivityView;
-use jnana_connections::{ConnStatus, Connections, ConnectionsEvent};
-use jnana_db::{Connection, Engine, Epoch, ErrorKind, Gated, Plan, ResultSet, RunRequest, StreamEvent, StreamOutcome, TxnId, fmt};
+use jnana_connections::{AttachError, ConnStatus, Connections, ConnectionsEvent, SessionKey, TabRole};
+use jnana_db::{
+    CancelPath, CancelUnavailable, Engine, Epoch, ErrorKind, Gated, Plan, ResultSet, RunHandle, RunRequest, StreamEvent, StreamOutcome,
+    TxnId, UserSession, fmt,
+};
 use jnana_ui::{AppIcon, AppPrefs, OutputDock, PaneLayout, Shortcut};
 use jnana_ui::actions::{
     CancelRun, CopyCell, CopyResults, CopyRow, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput,
@@ -122,6 +125,10 @@ pub enum QueryTabEvent {
     FileChanged,
     /// The file's save state changed (the unsaved dot, the bars).
     SaveStateChanged,
+    /// All sessions of the connection are in use: the tab waits for the
+    /// user to pick one (the window shows the join picker), or the pick
+    /// was made or dismissed.
+    SessionPickChanged,
 }
 
 /// Which output the lower pane shows.
@@ -203,17 +210,30 @@ struct Relaunch {
     total: usize,
     kind: RunKind,
     base: Option<usize>,
-    connection: Arc<Connection>,
+    session: Arc<UserSession>,
     row_limit: usize,
     expect_epoch: Option<Epoch>,
     expect_txn: Option<TxnId>,
 }
 
+/// The tab's run: it owns its `RunHandle`, so dropping the run (closing
+/// the tab, changing its connection) cancels it, then lets it drain.
 struct Running {
-    connection: Arc<Connection>,
+    /// The engine of the session it runs on.
+    engine: Engine,
+    handle: Option<RunHandle>,
+    /// The connection can't cancel: Cancel is off, Esc does nothing.
+    cancel_off: bool,
     cancelling: bool,
     _task: Task<()>,
     _ticker: Task<()>,
+}
+
+/// The join picker a new tab shows when all sessions are in use: what to do
+/// once a session is picked.
+pub(crate) struct JoinPick {
+    pub(crate) connection: Uuid,
+    pub(crate) then: Option<Box<dyn FnOnce(&mut QueryTab, &mut Window, &mut Context<QueryTab>)>>,
 }
 
 /// The last explained plan.
@@ -276,6 +296,14 @@ pub struct QueryTab {
     /// Keeps keyboard focus in the tab while the editor is hidden (output
     /// maximized), so the tab's and the window's shortcuts keep working.
     focus_handle: FocusHandle,
+    /// The tab's own entity id, the key of its session attachment.
+    me: gpui_kit::EntityId,
+    /// Attaching to a session before the first run.
+    attaching: Option<Task<()>>,
+    /// All sessions are in use: the user picks one to join.
+    pub(crate) join_pick: Option<JoinPick>,
+    /// The running Explain's handle (dropping it cancels the Explain).
+    explain_run: Option<RunHandle>,
     connection: Option<Uuid>,
     number: usize,
     title: SharedString,
@@ -358,6 +386,8 @@ pub struct QueryTab {
     run_sent: usize,
     /// Restored at launch: runs wait for the window to connect.
     held: bool,
+    /// Restored at launch: at the session limit it joins a session by itself.
+    restored: bool,
     /// A restored table tab: its table query runs when the tab is first
     /// drawn (comes to the front), so tabs never looked at run nothing.
     run_when_shown: bool,
@@ -468,6 +498,11 @@ impl QueryTab {
             keyword_marks,
             plan: None,
             explaining: None,
+            me: cx.entity_id(),
+            restored: false,
+            attaching: None,
+            join_pick: None,
+            explain_run: None,
             last_script: None,
             custom_title: None,
             word_wrap: false,
@@ -627,6 +662,13 @@ impl QueryTab {
             // A Reconnect (and run again) of the old connection stays with it:
             // its statements must never run on the new one.
             self.awaiting_reconnect = None;
+            // A run on the old connection is dropped: cancelled, then drains.
+            if self.running.take().is_some() {
+                cx.emit(QueryTabEvent::RunningChanged);
+            }
+            self.explain_run = None;
+            self.join_pick = None;
+            Connections::global(cx).update(cx, |c, cx| c.detach(self.me, cx));
         }
         self.connection = connection;
         self.refresh_text_marks(cx);
@@ -794,13 +836,21 @@ impl QueryTab {
             return;
         };
         let connections = Connections::global(cx);
-        let Some(connection) = connections.read(cx).connection(id) else {
+        if connections.read(cx).connection(id).is_none() {
             self.show_problem("Not connected", Some("Connect, then explain again.".into()), cx);
             if !matches!(connections.read(cx).status(id), ConnStatus::Connecting) {
                 connections.update(cx, |c, cx| c.connect(id, cx));
             }
             return;
+        }
+        // A token belongs to a session: one asked before attaching is not sent.
+        let RunRequest { token, expect_epoch, expect_txn } = req;
+        let Some(connection) = self.session_or_attach(id, window, cx, move |this, window, cx| {
+            this.explain_with(analyze, RunRequest { token: None, expect_epoch, expect_txn }, window, cx)
+        }) else {
+            return;
         };
+        let req = RunRequest { token, expect_epoch, expect_txn };
         let (stmt, range) = {
             let editor = self.editor.read(cx);
             let text = editor.value().to_string();
@@ -825,11 +875,13 @@ impl QueryTab {
         }
         let sql = stmt.clone();
         let (expect_epoch, expect_txn) = (req.expect_epoch, req.expect_txn);
-        let work = jnana_ui::on_tokio(cx, async move { connection.explain(&sql, analyze, req).await });
+        let (handle, work) = connection.start_explain(&sql, analyze, req);
+        self.explain_run = Some(handle);
         self.explaining = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = work.await;
+            let result = work.await.unwrap_or_else(|e| Err(anyhow::anyhow!(e)));
             _ = this.update_in(cx, |this, window, cx| {
                 this.explaining = None;
+                this.explain_run = None;
                 match result {
                     Ok(Gated::Ran(plan)) => this.show_plan(plan, window, cx),
                     Ok(Gated::Refused(refusal)) => {
@@ -858,6 +910,116 @@ impl QueryTab {
             });
         }));
         cx.notify();
+    }
+
+    /// The session this tab is attached to on its connection, if any.
+    pub fn session_key(&self, cx: &App) -> Option<SessionKey> {
+        let id = self.connection(cx)?;
+        Connections::global(cx).read(cx).session_of(self.me).filter(|k| k.connection == id)
+    }
+
+    /// The tab's session, else S1 of its connection (what the tab shows
+    /// before its first run).
+    pub fn session_key_or_first(&self, cx: &App) -> Option<SessionKey> {
+        self.session_key(cx).or_else(|| self.connection(cx).map(SessionKey::first))
+    }
+
+    /// The tab's role when it attaches (see `jnana_connections::sessions`).
+    fn tab_role(&self) -> TabRole {
+        if self.table.is_some() {
+            TabRole::Table
+        } else if self.restored {
+            TabRole::Restored
+        } else if self.file.is_some() {
+            TabRole::File
+        } else {
+            TabRole::Query
+        }
+    }
+
+    /// The tab's server session on connection `id`, attaching first when it
+    /// has none: then `then` runs once attached (or once the user picked a
+    /// session in the join picker), and this returns `None`.
+    fn session_or_attach(
+        &mut self,
+        id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Option<Arc<UserSession>> {
+        let connections = Connections::global(cx);
+        if let Some(key) = self.session_key(cx) {
+            return match connections.read(cx).user_session(key) {
+                Some(s) => Some(s),
+                None => {
+                    // Its session closed: attach again.
+                    connections.update(cx, |c, cx| c.detach(self.me, cx));
+                    self.session_or_attach(id, window, cx, then)
+                }
+            };
+        }
+        if self.attaching.is_some() {
+            return None;
+        }
+        let role = self.tab_role();
+        let me = self.me;
+        let task = connections.update(cx, |c, cx| c.attach(me, id, role, cx));
+        self.attaching = Some(cx.spawn_in(window, async move |this, cx| {
+            let attached = task.await;
+            _ = this.update_in(cx, |this, window, cx| {
+                this.attaching = None;
+                match attached {
+                    Ok(_) => then(this, window, cx),
+                    Err(AttachError::Choose) => {
+                        this.join_pick = Some(JoinPick { connection: id, then: Some(Box::new(then)) });
+                        cx.emit(QueryTabEvent::SessionPickChanged);
+                        cx.notify();
+                    }
+                    Err(AttachError::NotConnected) => {
+                        this.show_problem("Not connected", Some("Connect, then run again.".into()), cx);
+                    }
+                    Err(AttachError::Open(e)) => this.show_problem("Couldn’t open a session", Some(e), cx),
+                }
+            });
+        }));
+        None
+    }
+
+    /// The connection whose sessions the tab asks the user to pick from
+    /// (the join picker), if it waits for a pick.
+    pub fn session_pick(&self) -> Option<Uuid> {
+        self.join_pick.as_ref().map(|p| p.connection)
+    }
+
+    /// The join picker's choice: the tab joins `key`, then does what waited.
+    pub fn join_session(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut pick) = self.join_pick.take() else { return };
+        let me = self.me;
+        Connections::global(cx).update(cx, |c, cx| c.join(me, key, cx));
+        cx.emit(QueryTabEvent::SessionPickChanged);
+        if let Some(then) = pick.then.take() {
+            then(self, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The join picker's Cancel: nothing runs.
+    pub fn dismiss_join(&mut self, cx: &mut Context<Self>) {
+        if self.join_pick.take().is_some() {
+            cx.emit(QueryTabEvent::SessionPickChanged);
+            cx.notify();
+        }
+    }
+
+    /// Why Cancel can't stop this tab's statements (from the connection's
+    /// published capabilities); `None` when it can.
+    pub fn cancel_unavailable(&self, cx: &App) -> Option<CancelUnavailable> {
+        let id = self.connection(cx)?;
+        match &Connections::global(cx).read(cx).capabilities(id)?.cancel {
+            CancelPath::Unavailable(CancelUnavailable::LaneFailed { .. }) => None,
+            CancelPath::Unavailable(u) => Some(u.clone()),
+            _ => None,
+        }
     }
 
     /// Reopens the session after it was lost (through Connections, which
@@ -970,13 +1132,17 @@ impl QueryTab {
     /// server answers the statement with its cancellation error.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         self.pending = None;
+        // Cancel unavailable: the button is off and Esc does nothing.
+        if self.cancel_unavailable(cx).is_some() {
+            return;
+        }
         let Some(running) = self.running.as_mut() else { return };
         if running.cancelling {
             return;
         }
+        let Some(canceller) = running.handle.as_ref().map(RunHandle::canceller) else { return };
         running.cancelling = true;
-        let connection = running.connection.clone();
-        let request = jnana_ui::on_tokio(cx, async move { connection.cancel().await });
+        let request = jnana_ui::on_tokio(cx, async move { canceller.cancel().await });
         cx.spawn(async move |this, cx| {
             let result = request.await;
             _ = this.update(cx, |this, cx| {
@@ -1147,7 +1313,7 @@ impl QueryTab {
             return;
         };
         let connections = Connections::global(cx);
-        let Some(connection) = connections.read(cx).connection(id) else {
+        if connections.read(cx).connection(id).is_none() {
             match connections.read(cx).status(id) {
                 ConnStatus::Connecting => self.pending = Some(kind),
                 ConnStatus::Failed(e) => {
@@ -1164,6 +1330,9 @@ impl QueryTab {
                 }
             }
             cx.notify();
+            return;
+        };
+        let Some(connection) = self.session_or_attach(id, window, cx, move |this, window, cx| this.start(kind, window, cx)) else {
             return;
         };
         let row_limit = connections.read(cx).row_limit(cx);
@@ -1233,7 +1402,7 @@ impl QueryTab {
         total: usize,
         kind: RunKind,
         base: Option<usize>,
-        connection: Arc<Connection>,
+        connection: Arc<UserSession>,
         row_limit: usize,
         req: RunRequest,
         window: &mut Window,
@@ -1246,30 +1415,29 @@ impl QueryTab {
             total,
             kind,
             base,
-            connection: connection.clone(),
+            session: connection.clone(),
             row_limit,
             expect_epoch: req.expect_epoch,
             expect_txn: req.expect_txn,
         };
         // Rows arrive in chunks while the statement runs; the grid grows in place.
         let (tx, mut rx) = tokio::sync::mpsc::channel::<StreamEvent>(16);
-        let conn = connection.clone();
         // The table query is Jnana's SQL, not the user's: Activity, not History.
         let unrecorded = kind == RunKind::Table;
-        let work = jnana_ui::on_tokio(cx, async move {
-            if unrecorded {
-                conn.run_streaming_unrecorded(&script, row_limit, req, tx).await
-            } else {
-                conn.run_streaming(&script, row_limit, req, tx).await
-            }
-        });
+        let (handle, work) = if unrecorded {
+            connection.start_streaming_unrecorded(&script, row_limit, req, tx)
+        } else {
+            connection.start_streaming(&script, row_limit, req, tx)
+        };
         let task = cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = rx.recv().await {
                 if this.update_in(cx, |this, window, cx| this.on_stream_event(event, row_limit, window, cx)).is_err() {
                     return;
                 }
             }
-            let gated = work.await;
+            // A run that never started (its handle dropped while it waited)
+            // ends like one that ran nothing.
+            let gated = work.await.unwrap_or(Gated::Ran(()));
             _ = this.update_in(cx, |this, window, cx| this.finish_gated(gated, relaunch, window, cx));
         });
         let ticker = cx.spawn(async move |this, cx| {
@@ -1288,8 +1456,11 @@ impl QueryTab {
         self.run_kind = Some(kind);
         self.run_base = base;
         self.file_marks = kind == RunKind::Script;
+        let cancel_off = self.cancel_unavailable(cx).is_some();
         self.running = Some(Running {
-            connection,
+            engine: connection.engine(),
+            handle: Some(handle),
+            cancel_off,
             cancelling: false,
             _task: task,
             _ticker: ticker,
@@ -1341,7 +1512,7 @@ impl QueryTab {
                             return;
                         }
                         let req = RunRequest { token: Some(token), expect_epoch: r.expect_epoch, expect_txn: r.expect_txn };
-                        this.launch(r.script, r.total, r.kind, r.base, r.connection, r.row_limit, req, window, cx);
+                        this.launch(r.script, r.total, r.kind, r.base, r.session, r.row_limit, req, window, cx);
                     });
                 });
             }
@@ -1350,7 +1521,7 @@ impl QueryTab {
 
     fn on_stream_event(&mut self, event: StreamEvent, row_limit: usize, window: &mut Window, cx: &mut Context<Self>) {
         let engine = match &self.running {
-            Some(r) => r.connection.engine(),
+            Some(r) => r.engine,
             None => return,
         };
         self.apply_stream_event(engine, event, row_limit, window, cx);

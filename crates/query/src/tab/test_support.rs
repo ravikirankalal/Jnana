@@ -12,13 +12,30 @@
 //! A run's requests read `Statement` (⌘↵), `Statement 2` (⌘2, the gutter,
 //! the Statements dialog), `Script` (⌘⇧↵) or the table query's SQL (⌘0).
 
-use gpui_kit::{Context, Window};
+use gpui_kit::{Context, Task, Window};
 use jnana_db::{Column, Engine, Gated, StreamEvent, StreamOutcome, StreamSummary};
 use std::time::Duration;
 
 use super::QueryTab;
 
 impl QueryTab {
+    /// Puts `handle` in the tab as its running run (no server): closing the
+    /// tab, or Cancel, reaches it. `cancel_off`: the connection can't cancel.
+    pub fn simulate_running(&mut self, handle: jnana_db::RunHandle, cancel_off: bool, cx: &mut Context<Self>) {
+        self.begin_outputs(1);
+        self.run_kind = Some(super::RunKind::Statement);
+        self.run_base = Some(0);
+        self.running = Some(super::Running {
+            engine: Engine::Postgres,
+            handle: Some(handle),
+            cancel_off,
+            cancelling: false,
+            _task: Task::ready(()),
+            _ticker: Task::ready(()),
+        });
+        cx.notify();
+    }
+
     /// Plays a finished run of `total` statements on `engine`, from its
     /// streamed events (see [`rows`], [`affected`], [`failed`]).
     pub fn replay_run(

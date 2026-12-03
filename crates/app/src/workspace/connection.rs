@@ -10,21 +10,36 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _,
     Window, div, rems,
 };
-use jnana_connections::Connections;
+use jnana_connections::{Connections, SessionKey};
 use jnana_query::txn::{self, GuardReason, Transactions};
 use jnana_ui::AppIcon;
 use uuid::Uuid;
 
 use super::Workspace;
 
-/// Whether `id`'s session holds a transaction: one Jnana recorded (a
+/// Whether any session of `id` holds a transaction: one Jnana recorded (a
 /// pending commit) or one the user's own statements opened.
 pub(crate) fn has_open_transaction(id: Uuid, cx: &App) -> bool {
-    if Transactions::try_global(cx).is_some_and(|t| t.read(cx).pending(id).is_some()) {
-        return true;
-    }
+    !sessions_with_transaction(id, cx).is_empty()
+}
+
+/// The sessions of `id` that hold a transaction, by id.
+pub(crate) fn sessions_with_transaction(id: Uuid, cx: &App) -> Vec<SessionKey> {
+    let mut keys: Vec<SessionKey> = Transactions::try_global(cx)
+        .map(|t| {
+            let t = t.read(cx);
+            t.open_sessions(id).into_iter().filter(|k| t.pending(*k).is_some()).collect()
+        })
+        .unwrap_or_default();
     let connections = Connections::global(cx).read(cx);
-    !connections.is_lost(id) && connections.txn(id).is_some()
+    for view in connections.sessions(id) {
+        let live = view.state.as_ref().is_some_and(|s| s.txn.is_some() && s.link != jnana_db::Link::Lost);
+        if live && !keys.contains(&view.key) {
+            keys.push(view.key);
+        }
+    }
+    keys.sort();
+    keys
 }
 
 /// "Changes to nfs-prod are saved. Reconnect to apply them."
@@ -42,7 +57,8 @@ impl Workspace {
             return;
         }
         let this = cx.entity().downgrade();
-        txn::guard(id, GuardReason::Reconnect, window, cx, move |_, cx| {
+        let keys = sessions_with_transaction(id, cx);
+        txn::guard_each(keys, GuardReason::Reconnect, window, cx, move |_, cx| {
             _ = this.update(cx, |this, cx| this.reconnect_now(id, cx));
         });
     }
@@ -50,21 +66,22 @@ impl Workspace {
     /// Ends `id`'s session, asking first while a transaction is open.
     pub fn request_disconnect(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let go = move |cx: &mut App| {
-            Transactions::ensure(cx).update(cx, |t, cx| t.forget(id, cx));
+            Transactions::ensure(cx).update(cx, |t, cx| t.forget_connection(id, cx));
             Connections::global(cx).update(cx, |c, cx| c.disconnect(id, cx));
         };
         if !has_open_transaction(id, cx) {
             go(cx);
             return;
         }
-        txn::guard(id, GuardReason::CloseConnection, window, cx, move |_, cx| go(cx));
+        let keys = sessions_with_transaction(id, cx);
+        txn::guard_each(keys, GuardReason::CloseConnection, window, cx, move |_, cx| go(cx));
     }
 
     /// Connects (or reconnects) `id` now: the user's click is the go-ahead,
     /// so its restored tabs stop waiting.
     pub(super) fn reconnect_now(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.release_held(id, cx);
-        Transactions::ensure(cx).update(cx, |t, cx| t.forget(id, cx));
+        Transactions::ensure(cx).update(cx, |t, cx| t.forget_connection(id, cx));
         let connections = Connections::global(cx);
         if self.apply_pending.remove(&id) {
             // New settings: a fresh session from the saved profile.

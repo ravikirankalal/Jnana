@@ -88,18 +88,20 @@ pub struct Listed {
 }
 
 /// The databases on the server (PostgreSQL, MySQL).
-pub async fn list_databases(conn: &jnana_db::Connection) -> Result<Vec<Listed>, String> {
-    let list = conn.list_databases().await.map_err(|e| format!("{e:#}"))?;
+/// `slot`: the dialog's latest-wins slot on the metadata lane.
+pub async fn list_databases(conn: &jnana_db::Connection, slot: jnana_db::MetaSlot) -> Result<Vec<Listed>, String> {
+    let list = conn.list_databases(jnana_db::MetaRequest::now(Some(slot))).await.map_err(|e| format!("{e:#}"))?;
     Ok(list
-        .into_iter()
+        .iter()
+        .cloned()
         .map(|d| Listed { meta: d.size_bytes.map(|b| size(b.max(0) as u64)).unwrap_or_default(), name: d.name, current: d.current })
         .collect())
 }
 
 /// The schemas of `database` (PostgreSQL) or the users with objects (Oracle).
-pub async fn list_schemas(conn: &jnana_db::Connection, database: &str) -> Result<Vec<Listed>, String> {
-    let list = conn.list_schemas(database).await.map_err(|e| format!("{e:#}"))?;
-    Ok(list.into_iter().map(|s| Listed { meta: s.summary(), name: s.name, current: s.current }).collect())
+pub async fn list_schemas(conn: &jnana_db::Connection, database: &str, slot: jnana_db::MetaSlot) -> Result<Vec<Listed>, String> {
+    let list = conn.list_schemas(database, jnana_db::MetaRequest::now(Some(slot))).await.map_err(|e| format!("{e:#}"))?;
+    Ok(list.iter().cloned().map(|s| Listed { meta: s.summary(), name: s.name, current: s.current }).collect())
 }
 
 /// Bytes as "8 MB", "1.2 GB".

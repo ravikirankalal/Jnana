@@ -16,7 +16,7 @@
 //! re-enter a tab that is being updated.
 
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+
 
 use gpui_kit::base::TestSupportExt as _;
 
@@ -34,7 +34,7 @@ use gpui_kit::{
 };
 use jnana_connections::Connections;
 use jnana_db::sql::{Filter, FilterKind, FilterOp, LIMIT_CHOICES, TableQuery, TableRef};
-use jnana_db::{Column, Engine, Gated, ObjectKind, Outcome, RunRequest, ValueKind};
+use jnana_db::{Column, Engine, Gated, MetaError, MetaRequest, MetaSlot, ObjectKind, Outcome, RunRequest, ValueKind};
 use jnana_ui::AppIcon;
 use jnana_ui::actions::{QUERY_CONTEXT, RunTableQuery};
 use uuid::Uuid;
@@ -156,24 +156,17 @@ pub struct ResultsControls {
     /// "Load 100 more" or "Load all" fetching.
     paging: Option<Task<()>>,
     review: Option<Entity<ReviewPanel>>,
-    /// The tab was shown and the wait before the edit check runs.
-    meta_waiting: bool,
-    /// When that wait ended; the check runs if the tab draws again at once,
-    /// that is, if it is still in front.
-    meta_due: Option<Instant>,
-    /// The check ran for the result on show.
-    meta_asked: bool,
-    _meta_wait: Option<Task<()>>,
+    /// The last edit check was replaced in the metadata queue by another
+    /// table tab's (it runs again when this tab is in front).
+    meta_superseded: bool,
     _meta_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
-/// How long a table tab stays in front before it reads whether it can be
-/// edited: tabs you only pass on the way never read.
-const EDIT_CHECK_AFTER: Duration = Duration::from_secs(1);
-/// A tab in front draws again within a frame or two of its wait ending; a
-/// later draw means it was hidden meanwhile and waits again.
-const STILL_IN_FRONT: Duration = Duration::from_millis(250);
+/// One latest-wins slot on the metadata lane shared by every table tab's
+/// edit check: tabs passed on the way are replaced in the queue before
+/// they read anything.
+static EDIT_CHECK_SLOT: std::sync::LazyLock<MetaSlot> = std::sync::LazyLock::new(MetaSlot::new);
 
 impl ResultsControls {
     pub fn new(tab: WeakEntity<QueryTab>, connection: Option<Uuid>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -204,10 +197,7 @@ impl ResultsControls {
             filters_open: false,
             paging: None,
             review: None,
-            meta_waiting: false,
-            meta_due: None,
-            meta_asked: false,
-            _meta_wait: None,
+            meta_superseded: false,
             _meta_task: None,
             _subscriptions: subscriptions,
         }
@@ -326,9 +316,8 @@ impl ResultsControls {
         if !from_table {
             self.editing = false;
         }
-        // The edit check waits for the tab to stay in front (`check_in_front`).
+        // The edit check runs when the tab is in front (`check_in_front`).
         if from_table {
-            self.meta_asked = false;
             if self.editing {
                 self.start_editing(window, cx);
             }
@@ -498,56 +487,32 @@ impl ResultsControls {
     // Edit mode
     // -----------------------------------------------------------------------
 
-    /// Called as the Edit toggle draws, which only a tab in front does: starts
-    /// the wait, or, when the wait just ended, the edit check. A tab drawn
-    /// long after its wait ended was hidden meanwhile and waits again.
+    /// Called as the Edit toggle draws, which only a tab in front does: asks
+    /// the metadata lane at once, in the slot all table tabs share.
     fn check_in_front(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.meta, TableMeta::Unknown)
-            || self.meta_asked
-            || !self.shown.as_ref().is_some_and(|s| s.from_table)
-        {
+        if !matches!(self.meta, TableMeta::Unknown) || !self.shown.as_ref().is_some_and(|s| s.from_table) {
             return;
         }
-        if let Some(due) = self.meta_due.take()
-            && due.elapsed() <= STILL_IN_FRONT
-        {
-            // Once per result shown: with no connection it stays unknown
-            // until the next result, as before the wait.
-            self.meta_asked = true;
-            self.ensure_meta(cx);
-            return;
-        }
-        if self.meta_waiting {
-            return;
-        }
-        self.meta_waiting = true;
-        self._meta_wait = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(EDIT_CHECK_AFTER).await;
-            _ = this.update(cx, |this, cx| {
-                this.meta_waiting = false;
-                this.meta_due = Some(Instant::now());
-                // Draws again only if the tab is still in front.
-                cx.notify();
-            });
-        }));
+        self.ensure_meta(cx);
     }
 
-    /// Where the edit check stands (test support): "waiting" for the tab to
-    /// stay in front, "due" (the wait ended while the tab was hidden),
-    /// "asked" (it ran, or tried to with no connection), or "started".
+    /// Where the edit check stands (test support): "idle", "loading",
+    /// "superseded" (another table tab's check replaced it), or "started"
+    /// (answered).
     #[cfg(any(test, feature = "test-support"))]
     pub fn edit_check_state(&self) -> &'static str {
         match &self.meta {
-            TableMeta::Unknown if self.meta_asked => "asked",
-            TableMeta::Unknown if self.meta_waiting => "waiting",
-            TableMeta::Unknown if self.meta_due.is_some() => "due",
+            TableMeta::Unknown if self.meta_superseded => "superseded",
             TableMeta::Unknown => "idle",
+            TableMeta::Loading => "loading",
             _ => "started",
         }
     }
 
     /// Reads whether the table can be edited: a view, or a table without a
-    /// primary key, cannot.
+    /// primary key, cannot. Through the metadata scheduler (`Now`, the
+    /// shared edit-check slot); a superseded read is asked again when the
+    /// tab is in front.
     fn ensure_meta(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.meta, TableMeta::Unknown) {
             return;
@@ -560,21 +525,32 @@ impl ResultsControls {
             .schema(id)
             .and_then(|s| s.find(&table.target.schema, &table.target.name).map(|o| o.kind));
         self.meta = TableMeta::Loading;
+        self.meta_superseded = false;
         let target = table.target.clone();
-        let work = jnana_ui::on_tokio(cx, async move { connection.list_columns(&target.schema, &target.name).await });
+        let ticket = connection.list_columns(&target.schema, &target.name, MetaRequest::now(Some(*EDIT_CHECK_SLOT)));
         self._meta_task = Some(cx.spawn(async move |this, cx| {
-            let result = work.await;
+            let result = ticket.await;
             _ = this.update(cx, |this, cx| {
                 this.meta = match result {
                     Ok(columns) => TableMeta::Ready {
                         is_view: matches!(snapshot_kind, Some(ObjectKind::View | ObjectKind::MaterializedView)),
-                        keys: columns.into_iter().filter(|c| c.primary_key).map(|c| c.name).collect(),
+                        keys: columns.iter().filter(|c| c.primary_key).map(|c| c.name.clone()).collect(),
                     },
-                    Err(e) => TableMeta::Failed(format!("{e:#}")),
+                    Err(MetaError::Superseded) => {
+                        this.meta_superseded = true;
+                        TableMeta::Unknown
+                    }
+                    Err(e) => TableMeta::Failed(e.to_string()),
                 };
                 cx.notify();
             });
         }));
+    }
+
+    /// The tab's server session (attached, else S1 of its connection).
+    fn user_session(&self, cx: &App) -> Option<std::sync::Arc<jnana_db::UserSession>> {
+        let key = self.tab.upgrade()?.read(cx).session_key_or_first(cx)?;
+        Connections::global(cx).read(cx).user_session(key)
     }
 
     /// The key columns' data columns in the grid on show, when every key
@@ -832,13 +808,14 @@ impl ResultsControls {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (Some(table), Some(id)) = (self.table.clone(), self.connection) else { return };
-        let Some(connection) = Connections::global(cx).read(cx).connection(id) else {
+        let Some(table) = self.table.clone() else { return };
+        let Some(connection) = self.user_session(cx) else {
             panel.update(cx, |p, cx| p.set_error("The connection is closed. Reconnect, then apply again.", cx));
             return;
         };
         panel.update(cx, |p, cx| p.set_applying(true, cx));
         let target = table.target.clone();
+        // Grid edits drain (no handle): a failure rolls them back.
         let work = jnana_ui::on_tokio(cx, async move { connection.apply_edits(&target, &columns, &keys, &changes).await });
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
@@ -871,8 +848,8 @@ impl ResultsControls {
         if self.paging.is_some() {
             return;
         }
-        let (Some(shown), Some(grid), Some(id)) = (self.shown.as_ref(), self.grid(), self.connection) else { return };
-        let Some(connection) = Connections::global(cx).read(cx).connection(id) else { return };
+        let (Some(shown), Some(grid)) = (self.shown.as_ref(), self.grid()) else { return };
+        let Some(connection) = self.user_session(cx) else { return };
         let fetched = grid.read(cx).delegate().fetched_rows();
         let from_table = shown.from_table;
         let stmt = shown.sql.trim().trim_end_matches(';').to_string();
@@ -892,8 +869,9 @@ impl ResultsControls {
         let grid_weak = grid.downgrade();
         let task = cx.spawn_in(window, async move |this, cx| {
             let total = if all {
-                let conn = connection.clone();
-                let r = jnana_ui::on_tokio(&(), async move { conn.run_script_unrecorded(&count_sql, 1, RunRequest::default()).await }).await;
+                // The handle lives as long as this task: dropping it cancels.
+                let (_handle, done) = connection.start_script_unrecorded(&count_sql, 1, RunRequest::default());
+                let r = done.await.unwrap_or(Gated::Ran(Vec::new()));
                 match r.ran().unwrap_or_default().into_iter().next().map(|r| r.outcome) {
                     Some(Outcome::Rows(rs)) => rs.cell(0, 0).and_then(|v| v.parse::<u64>().ok()),
                     _ => None,
@@ -911,11 +889,12 @@ impl ResultsControls {
                     } else {
                         (page_sql(0, 0), 0, fetched + rows)
                     };
-                    let work = jnana_ui::on_tokio(&(), async move { connection.run_script_unrecorded(&sql, limit, RunRequest::default()).await });
+                    let (handle, work) = connection.start_script_unrecorded(&sql, limit, RunRequest::default());
                     let me = me.clone();
                     let grid_weak = grid_weak.clone();
                     cx.spawn(async move |cx| {
-                        let result = work.await;
+                        let result = work.await.unwrap_or(Gated::Ran(Vec::new()));
+                        drop(handle);
                         _ = me.update(cx, |this, cx| {
                             this.paging = None;
                             let Some(grid) = grid_weak.upgrade() else { return };

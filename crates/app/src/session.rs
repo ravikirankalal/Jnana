@@ -77,7 +77,7 @@ impl SessionWatch {
 /// The round trip of `id`'s last keep-alive ping (or of reaching the host
 /// when it connected): "Connected · 12 ms".
 pub fn latency_of(connections: &Connections, id: Uuid) -> Option<Duration> {
-    connections.latency(id)
+    connections.latency(jnana_connections::SessionKey::first(id))
 }
 
 #[cfg(test)]

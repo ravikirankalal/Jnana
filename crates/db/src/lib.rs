@@ -53,7 +53,7 @@ pub use tls::CertInfo;
 pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, StreamEvent, StreamOutcome, StreamSummary};
 pub use control::{CancelError, CancelPath, CancelUnavailable, Capabilities};
 pub use meta::{MetaError, MetaPriority, MetaRequest, MetaSlot, MetaTicket};
-pub use run::{RunDone, RunDropped, RunHandle};
+pub use run::{RunCancel, RunDone, RunDropped, RunHandle};
 #[cfg(any(test, feature = "test-support"))]
 pub use run::RunProbe;
 pub use user::UserSession;
@@ -661,7 +661,8 @@ pub(crate) struct SessionSchema {
 pub enum ConnectionEvent {
     /// First item of a stream; again on change.
     Capabilities(Capabilities),
-    /// Then that session's `State`.
+    /// Then that session's `State`. Published again after the session is
+    /// reconnected, with the new server details.
     SessionOpened { session: SessionId, info: ServerInfo },
     Session { session: SessionId, event: SessionEvent },
     /// The last item for that session.

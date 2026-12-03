@@ -278,6 +278,8 @@ pub(crate) struct Inputs {
     pub tls_key: Entity<InputState>,
     pub row_limit: Entity<InputState>,
     pub timeout: Entity<InputState>,
+    /// Safety → Sessions (1–16).
+    pub sessions: Entity<InputState>,
     pub pg_search_path: Entity<InputState>,
     pub pg_app_name: Entity<InputState>,
     pub session_sql: Entity<InputState>,
@@ -297,6 +299,8 @@ pub(crate) struct Inputs {
 pub(crate) const NLS_KEYS: [&str; 3] = ["NLS_DATE_FORMAT", "NLS_TIMESTAMP_FORMAT", "NLS_NUMERIC_CHARACTERS"];
 
 pub struct ConnectionDialog {
+    /// The dialog's latest-wins slot for its database and schema lists.
+    pub(crate) meta_slot: jnana_db::MetaSlot,
     pub(crate) kind: Kind,
     pub(crate) step: Step,
     pub(crate) origin: Origin,
@@ -368,6 +372,7 @@ impl ConnectionDialog {
             tls_cert: input("Optional", window, cx),
             tls_key: input("Optional", window, cx),
             row_limit: input("", window, cx),
+            sessions: input("", window, cx),
             timeout: input("None", window, cx),
             pg_search_path: input("Server’s default", window, cx),
             pg_app_name: input("jnana", window, cx),
@@ -439,6 +444,17 @@ impl ConnectionDialog {
                 _ => {}
             }));
         }
+        // Clamped to 1–16 when the field loses focus.
+        subscriptions.push(cx.subscribe_in(&inputs.sessions, window, |this, input, event: &InputEvent, window, cx| match event {
+            InputEvent::Blur => {
+                let n = logic::parse_sessions(&Self::value(input, cx), this.profile.max_sessions);
+                this.profile.max_sessions = n;
+                input.update(cx, |s, cx| s.set_value(n.to_string(), window, cx));
+                this.on_field_changed(cx);
+            }
+            InputEvent::Change => this.on_field_changed(cx),
+            _ => {}
+        }));
         subscriptions.push(cx.subscribe_in(&inputs.jump, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
                 this.add_jump(window, cx);
@@ -486,6 +502,7 @@ impl ConnectionDialog {
             focus_handle: cx.focus_handle(),
             copied_at: None,
             tasks: Vec::new(),
+            meta_slot: jnana_db::MetaSlot::new(),
             _subscriptions: subscriptions,
         };
         match mode {
@@ -655,6 +672,7 @@ impl ConnectionDialog {
         set(&i.tls_cert, path(&p.client_cert), window, cx);
         set(&i.tls_key, path(&p.client_key), window, cx);
         set(&i.row_limit, p.row_limit.map(logic::thousands).unwrap_or_default(), window, cx);
+        set(&i.sessions, jnana_db::clamp_sessions(p.max_sessions).to_string(), window, cx);
         set(&i.timeout, p.statement_timeout.map(logic::timeout_label).unwrap_or_default(), window, cx);
         let es = &p.engine_settings;
         set(&i.pg_search_path, es.postgres.search_path.clone(), window, cx);
@@ -756,6 +774,7 @@ impl ConnectionDialog {
         p.client_cert = Self::path(&i.tls_cert, cx);
         p.client_key = Self::path(&i.tls_key, cx);
         p.row_limit = logic::parse_row_limit(&Self::value(&i.row_limit, cx)).map_err(|e| (Focus::Name, e))?;
+        p.max_sessions = logic::parse_sessions(&Self::value(&i.sessions, cx), p.max_sessions);
         p.statement_timeout = logic::parse_timeout(&Self::value(&i.timeout, cx)).map_err(|e| (Focus::Name, e))?;
         let es = &mut p.engine_settings;
         es.postgres.search_path = Self::value(&i.pg_search_path, cx);
@@ -1275,7 +1294,8 @@ impl ConnectionDialog {
     fn load_databases(&mut self, cx: &mut Context<Self>) {
         let Some(conn) = self.held.clone() else { return };
         self.databases = Loading::Busy;
-        let fut = on_tokio(cx, async move { core_api::list_databases(&conn).await });
+        let slot = self.meta_slot;
+        let fut = async move { core_api::list_databases(&conn, slot).await };
         self.tasks.push(cx.spawn(async move |this, cx| {
             let result = fut.await;
             _ = this.update(cx, |this, cx| {
@@ -1303,7 +1323,8 @@ impl ConnectionDialog {
         }
         let Some(conn) = self.held.clone() else { return };
         self.schemas = Loading::Busy;
-        let fut = on_tokio(cx, async move { core_api::list_schemas(&conn, &db).await });
+        let slot = self.meta_slot;
+        let fut = async move { core_api::list_schemas(&conn, &db, slot).await };
         self.tasks.push(cx.spawn(async move |this, cx| {
             let result = fut.await;
             _ = this.update(cx, |this, cx| {

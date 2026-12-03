@@ -34,8 +34,8 @@ use gpui_kit::{
     Styled as _, Subscription, Task, WeakEntity, Window, WindowId, div, prelude::FluentBuilder as _, relative, rems,
 };
 use jnana_connections::{ConnStatus, Connections, ConnectionsEvent, SchemaSnapshot};
-use jnana_db::{DetailsPart, ObjectKind, PartialDetails, TableDetails, fmt};
-use jnana_ui::{AppIcon, on_tokio};
+use jnana_db::{DetailsPart, MetaError, MetaRequest, MetaSlot, ObjectKind, PartialDetails, TableDetails, fmt};
+use jnana_ui::AppIcon;
 use uuid::Uuid;
 
 /// The object the inspector shows: connection, schema, name.
@@ -216,14 +216,10 @@ pub struct Inspector {
     /// replacing one means DDL or Refresh; the first one only lists what
     /// was already there.
     schemas_seen: HashMap<Uuid, Option<Arc<SchemaSnapshot>>>,
-    /// The one read the inspector has under way. Reads go one at a time:
-    /// the metadata session runs them one after the other anyway, and
-    /// clicking through tables would queue a read per table passed (seen on
-    /// podimpl: 40 tables in a minute, the last one waiting ~10 s).
-    in_flight: Option<(InspectedObject, DetailsPart)>,
-    /// A part was wanted while another read ran: when that read ends, read
-    /// what is shown then (only the latest wish, not every table passed).
-    waiting: bool,
+    /// The inspector's latest-wins slot on the metadata lane: a part asked
+    /// for replaces the inspector's queued one, so clicking through tables
+    /// leaves at most one read running and one queued.
+    slot: MetaSlot,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -247,8 +243,7 @@ impl Inspector {
             from_tab: None,
             copied_names: None,
             schemas_seen: HashMap::new(),
-            in_flight: None,
-            waiting: false,
+            slot: MetaSlot::new(),
             _subscriptions: subscriptions,
         }
         .registered(window, cx)
@@ -416,18 +411,9 @@ impl Inspector {
         }
     }
 
-    /// Whether the inspector's one read is still under way (its entry may
-    /// have been dropped since, which ends it).
-    fn reading(&self) -> bool {
-        self.in_flight
-            .as_ref()
-            .is_some_and(|(o, p)| self.entries.get(o).is_some_and(|e| e.loading[p.index()].is_some()))
-    }
-
     /// Reads the part the open tab shows, unless it is kept and fresh or
-    /// already being read; while another read runs, waits for it. Called
-    /// when the object or the tab changes (and on Refresh), never on every
-    /// render.
+    /// already being read. Called when the object or the tab changes (and
+    /// on Refresh), never on every render.
     fn ensure(&mut self, cx: &mut Context<Self>) {
         self.stale = false;
         let Some(object) = self.object.clone() else { return };
@@ -444,7 +430,7 @@ impl Inspector {
         // Only the first time: the snapshot events keep it current after.
         self.schemas_seen.entry(id).or_insert(snapshot);
         let now = Instant::now();
-        let busy = self.reading();
+        let slot = self.slot;
         let entry = self
             .entries
             .entry(object.clone())
@@ -452,21 +438,16 @@ impl Inspector {
         entry.used = now;
         self.kind = entry.details.kind;
         let part = self.tab.part();
-        self.waiting = false;
-        if entry.needs_read(part, now) && busy {
-            self.waiting = true;
-        } else if entry.needs_read(part, now) {
-            self.in_flight = Some((object.clone(), part));
+        if entry.needs_read(part, now) {
             let kind = entry.details.kind;
-            let fut = on_tokio(cx, async move { conn.table_details_part(&schema, &name, kind, part).await });
+            let ticket = conn.table_details_part(&schema, &name, kind, part, MetaRequest::now(Some(slot)));
             let key = object.clone();
             entry.loading[part.index()] = Some(cx.spawn(async move |this, cx| {
-                let result = fut.await;
+                let result = ticket.await;
                 _ = this.update(cx, |this, cx| this.part_read(&key, part, result, cx));
             }));
         }
         evict(&mut self.entries, &object);
-        self.unblock_waiting(cx);
         cx.notify();
     }
 
@@ -478,21 +459,18 @@ impl Inspector {
         &mut self,
         object: &InspectedObject,
         part: DetailsPart,
-        result: anyhow::Result<PartialDetails>,
+        result: Result<Arc<PartialDetails>, MetaError>,
         cx: &mut Context<Self>,
     ) {
         if let Some(entry) = self.entries.get_mut(object) {
             entry.loading[part.index()] = None;
             match result {
                 Ok(read) => entry.store(&read, Instant::now()),
-                Err(e) => entry.failed[part.index()] = Some(format!("{e:#}").into()),
+                // Replaced by a later read in the slot: left unread, asked
+                // again when shown.
+                Err(MetaError::Superseded) => {}
+                Err(e) => entry.failed[part.index()] = Some(e.to_string().into()),
             }
-        }
-        if self.in_flight.as_ref().is_some_and(|(o, p)| o == object && *p == part) {
-            self.in_flight = None;
-        }
-        if self.waiting {
-            self.ensure(cx);
         }
         cx.notify();
     }
@@ -509,16 +487,7 @@ impl Inspector {
     /// Drops what was read (or is being read) on connection `id`.
     fn forget_connection(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.entries.retain(|(conn, _, _), _| *conn != id);
-        self.unblock_waiting(cx);
-    }
-
-    /// The inspector's one read was dropped with its entry: what waited for
-    /// it is read at the next render.
-    fn unblock_waiting(&mut self, cx: &mut Context<Self>) {
-        if self.waiting && !self.reading() {
-            self.stale = true;
-            cx.notify();
-        }
+        cx.notify();
     }
 
     fn entry(&self) -> Option<&Entry> {

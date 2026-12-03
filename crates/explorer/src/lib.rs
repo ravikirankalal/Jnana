@@ -37,7 +37,9 @@ use gpui_kit::{
 };
 use jnana_connections::{ConnStatus, Connections, ConnectionsEvent};
 use jnana_db::{ColumnInfo, DbObject, ObjectKind, SidebarGroup, SidebarPrefs, SidebarSort, fmt, sql::quote_ident};
-use jnana_ui::{AppIcon, AppPrefs, Shortcut, actions::{OpenPalette, ToggleDetails, key_binding}, on_tokio};
+use jnana_ui::{AppIcon, AppPrefs, Shortcut, actions::{OpenPalette, ToggleDetails, key_binding}};
+use jnana_connections::SessionKey;
+use jnana_db::MetaRequest;
 use uuid::Uuid;
 
 pub use inspector::{InspectedObject, Inspector, InspectorEvent};
@@ -358,10 +360,11 @@ impl Explorer {
         let ids: Vec<Uuid> = self.views.keys().copied().collect();
         for id in ids {
             let Some(conn) = self.connections.read(cx).connection(id) else { continue };
+            let current = self.current_schema(id, cx);
             if let Some(view) = self.views.get_mut(&id)
                 && let Some(snapshot) = view.snapshot.clone()
             {
-                Self::apply_snapshot(view, snapshot, &conn, prefs);
+                Self::apply_snapshot(view, snapshot, &conn, current, prefs);
             }
         }
         self.rebuild(cx);
@@ -438,10 +441,11 @@ impl Explorer {
             ConnectionsEvent::SessionSchemaChanged(id) => {
                 let prefs = Self::sidebar_prefs(cx);
                 let Some(conn) = self.connections.read(cx).connection(*id) else { return };
+                let current = self.current_schema(*id, cx);
                 if let Some(view) = self.views.get_mut(id)
                     && let Some(snapshot) = view.snapshot.clone()
                 {
-                    Self::apply_snapshot(view, snapshot, &conn, prefs);
+                    Self::apply_snapshot(view, snapshot, &conn, current, prefs);
                     if self.active(cx) == Some(*id) {
                         self.rebuild(cx);
                     }
@@ -465,30 +469,36 @@ impl Explorer {
             return;
         }
         if let Some(snapshot) = schema::cached(&self.connections, id, cx) {
-            Self::apply_snapshot(view, snapshot, &conn, Self::sidebar_prefs(cx));
+            let current = self.connections.read(cx).current_schema(SessionKey::first(id)).map(|s| s.to_string());
+            let view = self.views.entry(id).or_default();
+            Self::apply_snapshot(view, snapshot, &conn, current, Self::sidebar_prefs(cx));
             return;
         }
         self.load_objects(id, cx);
     }
 
+    /// Loads `id`'s objects through the metadata scheduler: `Soon` for the
+    /// active connection, `Later` for a stale one in the background.
     fn load_objects(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let Some(conn) = self.connections.read(cx).connection(id) else { return };
+        let req = if self.active(cx) == Some(id) { MetaRequest::soon() } else { MetaRequest::later() };
+        let ticket = conn.list_objects(req);
         let view = self.views.entry(id).or_default();
         view.error = None;
         view.loading = Some(cx.spawn(async move |this, cx| {
-            let fetch = conn.clone();
-            let result = on_tokio(&*cx, async move { fetch.list_objects().await }).await;
+            let result = ticket.await;
             _ = this.update(cx, |this, cx| {
+                let current = this.current_schema(id, cx);
                 let Some(view) = this.views.get_mut(&id) else { return };
                 view.loading = None;
                 match result {
                     Ok(objects) => {
-                        let snapshot = schema::snapshot_from(objects);
-                        Self::apply_snapshot(view, snapshot.clone(), &conn, Self::sidebar_prefs(cx));
+                        let snapshot = schema::snapshot_from((*objects).clone());
+                        Self::apply_snapshot(view, snapshot.clone(), &conn, current, Self::sidebar_prefs(cx));
                         // Emits SchemaChanged, which finds the view already current.
                         schema::store(&this.connections, id, snapshot, cx);
                     }
-                    Err(e) => view.error = Some(format!("{e:#}").into()),
+                    Err(e) => view.error = Some(e.to_string().into()),
                 }
                 this.rebuild(cx);
                 this.reload_expanded_columns(id, cx);
@@ -497,10 +507,20 @@ impl Explorer {
         cx.notify();
     }
 
-    fn apply_snapshot(view: &mut SchemaView, snapshot: Arc<Snapshot>, conn: &jnana_db::Connection, prefs: SidebarPrefs) {
+    /// S1's current schema, as last read (the tree leads with it).
+    fn current_schema(&self, id: Uuid, cx: &App) -> Option<String> {
+        self.connections.read(cx).current_schema(SessionKey::first(id)).map(|s| s.to_string())
+    }
+
+    fn apply_snapshot(
+        view: &mut SchemaView,
+        snapshot: Arc<Snapshot>,
+        conn: &jnana_db::Connection,
+        current: Option<String>,
+        prefs: SidebarPrefs,
+    ) {
         let objects = schema::objects(&snapshot);
         let by_schema = model::group_by_schema(objects, None);
-        let current = conn.current_schema();
         let preferred = model::preferred_schema(conn.engine(), &conn.info, current.as_deref(), &by_schema);
         view.groups = model::build_groups(objects, prefs.group_by, prefs.sort_by, preferred.as_deref());
         // Something opens: the session's schema on first load and when the
@@ -663,13 +683,14 @@ impl Explorer {
             return;
         }
         let cache_key = key.clone();
+        let ticket = conn.list_columns(&obj.schema, &obj.name, MetaRequest::soon());
         let task = cx.spawn(async move |this, cx| {
-            let result = on_tokio(&*cx, async move { conn.list_columns(&obj.schema, &obj.name).await }).await;
+            let result = ticket.await;
             _ = this.update(cx, |this, cx| {
                 let Some(view) = this.views.get_mut(&id) else { return };
                 let state = match result {
-                    Ok(cols) => Columns::Ready(Arc::new(cols)),
-                    Err(e) => Columns::Failed(format!("Couldn’t load columns: {e:#}").into()),
+                    Ok(cols) => Columns::Ready(cols),
+                    Err(e) => Columns::Failed(format!("Couldn’t load columns: {e}").into()),
                 };
                 view.columns.insert(cache_key, state);
                 this.rebuild(cx);

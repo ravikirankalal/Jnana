@@ -223,27 +223,13 @@ impl RunHandle {
     /// Explicit Cancel (the button, Esc). Idempotent: a statement gets one
     /// request. The run then ends with the server's cancellation error.
     pub async fn cancel(&self) -> Result<(), CancelError> {
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(p) = &self.shared.probe {
-            p.cancels.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            return Ok(());
-        }
-        let Some(session) = self.shared.session.upgrade() else { return Err(CancelError::NotRunning) };
-        if let Some(u) = session.cancel_unavailable() {
-            return Err(CancelError::Unavailable(u));
-        }
-        let run = {
-            let mut s = self.shared.state.lock();
-            if s.running.is_none() {
-                return Err(CancelError::NotRunning);
-            }
-            match s.cancel(true) {
-                Some(run) => run,
-                // Already requested for this statement.
-                None => return Ok(()),
-            }
-        };
-        session.cancel_running(run).await
+        self.canceller().cancel().await
+    }
+
+    /// A cancel that can be sent from another task (the handle stays with
+    /// its owner).
+    pub fn canceller(&self) -> RunCancel {
+        RunCancel { shared: self.shared.clone() }
     }
 
     /// A handle on no session, for UI tests: cancels and drops are counted
@@ -272,6 +258,40 @@ impl Drop for RunHandle {
 impl std::fmt::Debug for RunHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RunHandle").field("session", &self.session).field("finished", &self.is_finished()).finish()
+    }
+}
+
+/// An explicit cancel of a run, apart from its handle (see
+/// [`RunHandle::canceller`]). Holding it does not keep the run alive.
+#[derive(Clone)]
+pub struct RunCancel {
+    shared: Arc<RunShared>,
+}
+
+impl RunCancel {
+    /// See [`RunHandle::cancel`].
+    pub async fn cancel(&self) -> Result<(), CancelError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(p) = &self.shared.probe {
+            p.cancels.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return Ok(());
+        }
+        let Some(session) = self.shared.session.upgrade() else { return Err(CancelError::NotRunning) };
+        if let Some(u) = session.cancel_unavailable() {
+            return Err(CancelError::Unavailable(u));
+        }
+        let run = {
+            let mut s = self.shared.state.lock();
+            if s.running.is_none() {
+                return Err(CancelError::NotRunning);
+            }
+            match s.cancel(true) {
+                Some(run) => run,
+                // Already requested for this statement.
+                None => return Ok(()),
+            }
+        };
+        session.cancel_running(run).await
     }
 }
 

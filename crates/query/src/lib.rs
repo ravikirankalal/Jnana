@@ -10,6 +10,7 @@ mod formats;
 mod grid;
 mod logic;
 mod messages;
+pub use messages::cancel_unavailable_copy;
 mod pins;
 mod plan;
 mod statements;
