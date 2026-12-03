@@ -69,6 +69,7 @@ Phase 4 implements the architecture review in `docs/HLD-REVIEW.md` (findings R1�
 - Step 1 review fixes (PR #59): run jnana-db `session::tests` and `sql::tests`, the oracle-rs piggyback test (`cargo test --manifest-path crates/db/vendor/oracle-rs/Cargo.toml`), app `tests/connections.rs::the_guards_answer_never_covers_a_transaction_opened_since`, and `live`.
 - By hand (no automated test): a late failure of an old reconnect never marks the new session Failed; moving a tab during "Reconnect and run again" doesn't replay on the other database; runs are refused while a tab waits for reconnect.
 - Headless explorer DDL-reload tests (need an explorer test hook).
+- PR #60 review: run the new gate (`WITH … UPDATE`), Run again (`StreamSummary.sent`) and status-Reconnect tests. Known gaps to decide in QA: a writable CTE without WHERE (`WITH x AS (DELETE FROM t RETURNING id) SELECT …`) is not confirmed; a SET rolled back inside a transaction is still offered in "not restored" after a reconnect (CodeRabbit 4791357516, deferred).
 
 - `cargo test --workspace --all-targets` passes; live tests pass against local PostgreSQL, MariaDB and Oracle; visual regression passes; the app is checked at 2x against the approved mockups.
 
