@@ -5762,9 +5762,10 @@ fn skip_server_side_piggyback(buf: &mut ReadBuffer) -> Result<()> {
     let opcode = buf.read_ub1()?;
     match opcode {
         LTXID => {
-            let n = buf.read_ub4()? as usize;
-            if n > 0 {
-                buf.skip(n)?;
+            // jnana patch: a UB4 length, then the LTXID as a length-prefixed
+            // (possibly chunked) byte sequence, as python-oracledb reads it.
+            if buf.read_ub4()? > 0 {
+                buf.skip_raw_bytes_chunked()?;
             }
         }
         QUERY_CACHE_INVALIDATION | TRACE_EVENT => {}
@@ -6090,7 +6091,10 @@ mod tests {
         let mut buf = ReadBuffer::from_slice(&[4, 0, 0, 0, 0, 0, 0, 29]);
         skip_server_side_piggyback(&mut buf).unwrap();
         assert_eq!(buf.remaining_slice(), &[29]);
-        let mut buf = ReadBuffer::from_slice(&[7, 1, 2, 0xAA, 0xBB, 29]);
+        let mut buf = ReadBuffer::from_slice(&[7, 1, 2, 2, 0xAA, 0x07, 29]);
+        skip_server_side_piggyback(&mut buf).unwrap();
+        assert_eq!(buf.remaining_slice(), &[29]);
+        let mut buf = ReadBuffer::from_slice(&[7, 0, 29]);
         skip_server_side_piggyback(&mut buf).unwrap();
         assert_eq!(buf.remaining_slice(), &[29]);
         assert!(skip_server_side_piggyback(&mut ReadBuffer::from_slice(&[42])).is_err());

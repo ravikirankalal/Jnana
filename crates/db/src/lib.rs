@@ -579,7 +579,7 @@ impl Connection {
         let tracer = Tracer { on_append: Some(on_append), ..Tracer::new(log, profile.display_name(), Some(profile.id)) };
         let label = format!("-- connect {} {}", profile.engine.label(), profile.target());
         let est = connect::establish(&profile, &tracer, &label, &progress).await?;
-        session.apply(session::Input::Ping { alive: true, rtt: Some(est.reach) });
+        session.apply(session::Input::Ping { alive: true, rtt: Some(est.reach), epoch: 0 });
         let conn = Self {
             profile,
             current_info: parking_lot::RwLock::new(est.info.clone()),
@@ -719,12 +719,16 @@ impl Connection {
                 return Err(e);
             }
         };
-        let old = std::mem::replace(&mut *self.backend.write(), Arc::new(est.backend));
+        let mut old = None;
+        // The swap and the new epoch go together (see `Session::apply_with`).
+        self.session.apply_with(session::Input::Reconnected { statement, announce, latency: Some(est.reach) }, || {
+            old = Some(std::mem::replace(&mut *self.backend.write(), Arc::new(est.backend)));
+        });
+        let old = old.expect("swapped");
         let old_tunnel = std::mem::replace(&mut *self.tunnel.lock(), est.tunnel);
         *self.current_info.write() = est.info;
         *self.resolved.write() = est.resolved;
         *self.cert.write() = est.cert;
-        self.session.apply(session::Input::Reconnected { statement, announce, latency: Some(est.reach) });
         // A fresh session starts from the server's default schema again.
         *self.session_schema.write() = SessionSchema::default();
         let _ = self.refresh_current_schema().await;
@@ -781,13 +785,14 @@ impl Connection {
     /// Pings the session connection and reports the result to the session
     /// (a dead one is lost). Waits for a running statement to finish first.
     pub async fn check_alive(&self) -> bool {
-        let alive = self.backend_ping().await;
-        self.session.apply(session::Input::Ping { alive, rtt: None });
+        let (epoch, backend) = self.session.current(|| self.backend());
+        let alive = Self::backend_ping(&backend).await;
+        self.session.apply(session::Input::Ping { alive, rtt: None, epoch });
         alive
     }
 
-    async fn backend_ping(&self) -> bool {
-        match &*self.backend() {
+    async fn backend_ping(backend: &Backend) -> bool {
+        match backend {
             Backend::Postgres(b) => b.ping().await,
             Backend::MySql(b) => b.ping().await,
             Backend::Oracle(b) => b.ping().await,
@@ -803,9 +808,11 @@ impl Connection {
         sink: &mut stream::Sink<'_>,
         origin: Origin,
         purpose: session::Purpose,
-    ) -> (StreamOutcome, Duration, Option<ErrorKind>) {
+    ) -> (StreamOutcome, Duration, Option<ErrorKind>, bool) {
         let started = Instant::now();
         let class = safety::classify(stmt, self.engine());
+        // An end (`Purpose::End`) that found its transaction already ended.
+        let mut end_gone = false;
         let (outcome, kind) = if origin == Origin::User && self.profile.read_only && class.writes() {
             // Refused before anything is sent.
             (StreamOutcome::Error(safety::read_only_message(&self.profile.display_name())), Some(ErrorKind::Server))
@@ -816,10 +823,9 @@ impl Connection {
             (StreamOutcome::Error(msg), Some(ErrorKind::SessionLost))
         } else {
             let in_txn = self.in_transaction();
-            let run = self.session.start_run();
+            let (run, backend) = self.session.start_run(|| self.backend());
             // Reports the run finished if this future is dropped midway.
             let mut guard = session::RunGuard::new(&self.session, run);
-            let backend = self.backend();
             // Oracle has no session statement timeout: cancel from here.
             let watchdog = match (self.engine(), self.profile.statement_timeout) {
                 (Engine::Oracle, Some(limit)) => {
@@ -848,18 +854,23 @@ impl Connection {
             };
             let lost = matches!(outcome, StreamOutcome::Error(_)) && !self.check_alive().await;
             guard.disarm();
-            self.session.apply(session::Input::StatementFinished {
-                run,
-                statement: stmt.trim().to_string(),
-                class,
-                step: session::TxnStep::of(stmt, self.engine()),
-                origin,
-                purpose,
-                ok: !matches!(outcome, StreamOutcome::Error(_)),
-                rows_changed: if let StreamOutcome::Affected(n) = &outcome { *n } else { 0 },
-                server_rolled_back: matches!(&outcome, StreamOutcome::Error(e)
-                    if !lost && sql::server_rolled_back(self.engine(), e)),
-            });
+            let step = session::TxnStep::of(stmt, self.engine());
+            end_gone = self
+                .session
+                .apply(session::Input::StatementFinished {
+                    run,
+                    statement: stmt.trim().to_string(),
+                    class,
+                    step,
+                    origin,
+                    purpose,
+                    ok: !matches!(outcome, StreamOutcome::Error(_)),
+                    rows_changed: if let StreamOutcome::Affected(n) = &outcome { *n } else { 0 },
+                    server_rolled_back: matches!(&outcome, StreamOutcome::Error(e)
+                        if !lost && (sql::server_rolled_back(self.engine(), e)
+                            || (step == session::TxnStep::Commits && sql::failed_commit_rolled_back(self.engine(), e)))),
+                })
+                .gone;
             match outcome {
                 StreamOutcome::Error(e) if lost => {
                     let msg = self.recover(Some(stmt), &e).await;
@@ -905,7 +916,7 @@ impl Connection {
             // Logged after the statement that caused it.
             let _ = self.refresh_current_schema().await;
         }
-        (outcome, elapsed, kind)
+        (outcome, elapsed, kind, end_gone)
     }
 
     /// Runs one statement, collecting its rows.
@@ -915,7 +926,7 @@ impl Connection {
 
     async fn run_one_for(&self, stmt: &str, row_limit: usize, origin: Origin, purpose: session::Purpose) -> StatementResult {
         let mut sink = stream::Sink::collect(row_limit);
-        let (outcome, elapsed, error_kind) = self.exec(stmt, &mut sink, origin, purpose).await;
+        let (outcome, elapsed, error_kind, _) = self.exec(stmt, &mut sink, origin, purpose).await;
         let outcome = match outcome {
             StreamOutcome::Rows { .. } => Outcome::Rows(sink.into_result_set()),
             StreamOutcome::Affected(n) => Outcome::Affected(n),
@@ -938,7 +949,7 @@ impl Connection {
                 return;
             }
             let mut sink = stream::Sink::stream(row_limit, &tx, i);
-            let (outcome, elapsed, error_kind) = self.exec(&stmt, &mut sink, Origin::User, session::Purpose::Statement).await;
+            let (outcome, elapsed, error_kind, _) = self.exec(&stmt, &mut sink, Origin::User, session::Purpose::Statement).await;
             let failed = matches!(outcome, StreamOutcome::Error(_));
             let summary =
                 StreamSummary { sql: stmt, outcome, elapsed, first_rows_after: sink.first_rows_after(), error_kind };
@@ -1076,8 +1087,11 @@ impl Connection {
             session::TxnEnd::Commit => "COMMIT",
             session::TxnEnd::Rollback(_) => "ROLLBACK",
         };
-        match self.run_one_for(stmt, 0, origin, session::Purpose::End { txn, end }).await.outcome {
-            Outcome::Error(e) => Err(TxnError::Failed(e)),
+        let mut sink = stream::Sink::collect(0);
+        match self.exec(stmt, &mut sink, origin, session::Purpose::End { txn, end }).await {
+            (StreamOutcome::Error(e), ..) => Err(TxnError::Failed(e)),
+            // A statement that ran first had already ended it.
+            (.., true) => Err(TxnError::Gone),
             _ => Ok(()),
         }
     }
@@ -1360,9 +1374,10 @@ impl Connection {
     /// liveness and latency to the session. Never reconnects.
     pub async fn ping(&self) -> Option<Duration> {
         let started = Instant::now();
-        let alive = tokio::time::timeout(Duration::from_secs(10), self.backend_ping()).await.unwrap_or(false);
+        let (epoch, backend) = self.session.current(|| self.backend());
+        let alive = tokio::time::timeout(Duration::from_secs(10), Self::backend_ping(&backend)).await.unwrap_or(false);
         let rtt = alive.then(|| started.elapsed());
-        self.session.apply(session::Input::Ping { alive, rtt });
+        self.session.apply(session::Input::Ping { alive, rtt, epoch });
         rtt
     }
 

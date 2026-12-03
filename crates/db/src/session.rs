@@ -330,15 +330,32 @@ pub enum TxnStep {
     Commits,
     /// ROLLBACK, ABORT (not ROLLBACK TO SAVEPOINT).
     RollsBack,
+    /// Commits the open transaction, if any, and opens the next one:
+    /// `COMMIT AND CHAIN`; MySQL's BEGIN / START TRANSACTION (an implicit
+    /// commit of the open one).
+    CommitsAndOpens,
+    /// `ROLLBACK AND CHAIN`: rolls back and opens the next one.
+    RollsBackAndOpens,
 }
 
 impl TxnStep {
     pub fn of(stmt: &str, engine: Engine) -> Self {
+        let chained = || {
+            let w = crate::sql::leading_keywords(stmt, 8);
+            w.windows(2).any(|p| p[0] == "AND" && p[1] == "CHAIN")
+        };
         match crate::sql::txn_effect(stmt, engine) {
+            crate::sql::TxnEffect::Opens
+                if engine == Engine::MySql && crate::safety::classify(stmt, engine) == StatementClass::Transaction =>
+            {
+                TxnStep::CommitsAndOpens
+            }
             crate::sql::TxnEffect::Opens => TxnStep::Opens,
             crate::sql::TxnEffect::None => TxnStep::None,
             crate::sql::TxnEffect::Closes => match crate::sql::first_keyword(stmt).as_str() {
+                "ROLLBACK" if engine != Engine::Oracle && chained() => TxnStep::RollsBackAndOpens,
                 "ROLLBACK" | "ABORT" => TxnStep::RollsBack,
+                "COMMIT" if engine != Engine::Oracle && chained() => TxnStep::CommitsAndOpens,
                 _ => TxnStep::Commits,
             },
         }
@@ -379,8 +396,10 @@ pub enum Input {
         /// It failed, and the server rolled the whole transaction back.
         server_rolled_back: bool,
     },
-    /// A ping's result; `rtt` when it measured the round trip.
-    Ping { alive: bool, rtt: Option<Duration> },
+    /// A ping's result; `rtt` when it measured the round trip. `epoch`: the
+    /// session ([`SessionCore::epoch`]) the ping went to; a ping of a
+    /// session a reconnect has since replaced is ignored.
+    Ping { alive: bool, rtt: Option<Duration>, epoch: u64 },
     /// Once a second, from the upkeep task.
     Tick,
     /// The session is gone (a dead SSH tunnel, a failed statement's ping).
@@ -426,8 +445,14 @@ pub struct SessionCore {
     /// The link before `Reconnecting`, to return to when it fails.
     reconnect_from: Link,
     txn: Option<TxnInfo>,
-    /// Statements in flight, oldest first (normally at most one).
-    in_flight: Vec<RunId>,
+    /// Statements in flight, oldest first (normally at most one), with the
+    /// epoch of the session each runs on.
+    in_flight: Vec<(RunId, u64)>,
+    /// +1 each time a reconnect replaces the session.
+    epoch: u64,
+    /// User DDL run inside the open transaction: announced once it commits,
+    /// when other sessions (the explorer's metadata side) can see it.
+    pending_ddl: Vec<String>,
     latency: Option<Duration>,
     last_txn: u64,
     /// The transaction a COMMIT / ROLLBACK was asked for and not finished.
@@ -446,6 +471,8 @@ impl SessionCore {
             reconnect_from: Link::Connected,
             txn: None,
             in_flight: Vec::new(),
+            epoch: 0,
+            pending_ddl: Vec::new(),
             latency,
             last_txn: 0,
             ending: None,
@@ -460,13 +487,18 @@ impl SessionCore {
             rev: self.rev,
             link: self.link,
             txn: self.txn.clone(),
-            running: self.in_flight.last().copied(),
+            running: self.in_flight.last().map(|(run, _)| *run),
             latency: self.latency,
         }
     }
 
     pub fn link(&self) -> Link {
         self.link
+    }
+
+    /// The current session's epoch: +1 each time a reconnect replaces it.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
     }
 
     /// Whether statements can run on the current backend: connected, or
@@ -485,7 +517,7 @@ impl SessionCore {
         let mut out = Vec::new();
         match input {
             Input::StatementStarted { run } => {
-                self.in_flight.push(run);
+                self.in_flight.push((run, self.epoch));
                 self.last_used = now;
             }
             Input::StatementFinished {
@@ -499,11 +531,17 @@ impl SessionCore {
                 rows_changed,
                 server_rolled_back,
             } => {
-                self.in_flight.retain(|r| *r != run);
+                let at = self.in_flight.iter().position(|(r, _)| *r == run);
+                let epoch = at.map_or(self.epoch, |at| self.in_flight.remove(at).1);
                 self.last_used = now;
-                self.finished(statement, class, step, origin, purpose, ok, rows_changed, server_rolled_back, now, policy, &mut out);
+                // It ran on a session a reconnect has since replaced: what it
+                // did to that session's transaction is not this one's.
+                if epoch == self.epoch {
+                    self.finished(statement, class, step, origin, purpose, ok, rows_changed, server_rolled_back, now, policy, &mut out);
+                }
             }
-            Input::Ping { alive, rtt } => {
+            Input::Ping { epoch, .. } if epoch != self.epoch => {}
+            Input::Ping { alive, rtt, .. } => {
                 if alive {
                     if rtt.is_some() {
                         self.latency = rtt;
@@ -525,6 +563,7 @@ impl SessionCore {
                 }
             }
             Input::Reconnected { statement, announce, latency } => {
+                self.epoch += 1;
                 self.link = Link::Connected;
                 self.reconnect_from = Link::Connected;
                 if latency.is_some() {
@@ -589,11 +628,19 @@ impl SessionCore {
             if self.txn.as_ref().is_some_and(|t| t.id == txn) {
                 if ok {
                     self.end_txn(end, out);
+                } else if server_rolled_back {
+                    // A COMMIT the server refused by rolling back (a deferred
+                    // constraint): the transaction is over.
+                    self.end_txn(TxnEnd::Rollback(RollbackCause::Server), out);
                 } else {
                     // Still open; the clock starts again, so a failed
                     // automatic rollback is retried one period later.
                     self.touch(now, policy);
                 }
+            } else if ok {
+                // A statement that ran before it (a deadlock, the user's own
+                // ROLLBACK) already ended `txn`: this end did nothing to it.
+                out.push(Output::TxnGone);
             }
             return;
         }
@@ -605,31 +652,26 @@ impl SessionCore {
             }
             return;
         }
+        let opened_by = match (class, origin) {
+            (StatementClass::Transaction, Origin::Internal) => TxnOrigin::Confirming,
+            (StatementClass::Transaction, Origin::User) => TxnOrigin::User,
+            _ => TxnOrigin::Implicit,
+        };
         match step {
-            TxnStep::Opens if self.txn.is_none() => {
-                self.last_txn += 1;
-                let id = TxnId(self.last_txn);
-                let opened_by = match (class, origin) {
-                    (StatementClass::Transaction, Origin::Internal) => TxnOrigin::Confirming,
-                    (StatementClass::Transaction, Origin::User) => TxnOrigin::User,
-                    _ => TxnOrigin::Implicit,
-                };
-                self.txn = Some(TxnInfo {
-                    id,
-                    opened_by,
-                    opened_at: now,
-                    last_activity: now,
-                    deadline: policy.auto_rollback.map(|d| now + d),
-                    writes: Writes::default(),
-                    rows_changed: 0,
-                });
-                out.push(Output::Event(SessionEvent::TxnOpened(id)));
-            }
+            TxnStep::Opens if self.txn.is_none() => self.open_txn(opened_by, now, policy, out),
             TxnStep::Commits => {
                 self.end_txn(TxnEnd::Commit, out);
             }
             TxnStep::RollsBack => {
                 self.end_txn(TxnEnd::Rollback(RollbackCause::User), out);
+            }
+            TxnStep::CommitsAndOpens => {
+                self.end_txn(TxnEnd::Commit, out);
+                self.open_txn(opened_by, now, policy, out);
+            }
+            TxnStep::RollsBackAndOpens => {
+                self.end_txn(TxnEnd::Rollback(RollbackCause::User), out);
+                self.open_txn(opened_by, now, policy, out);
             }
             TxnStep::Opens | TxnStep::None => self.touch(now, policy),
         }
@@ -641,8 +683,28 @@ impl SessionCore {
             txn.rows_changed += rows_changed;
         }
         if class == StatementClass::Ddl && origin == Origin::User {
-            out.push(Output::Event(SessionEvent::DdlExecuted { statement }));
+            if self.txn.is_some() {
+                // Transactional DDL (PostgreSQL): visible elsewhere once committed.
+                self.pending_ddl.push(statement);
+            } else {
+                out.push(Output::Event(SessionEvent::DdlExecuted { statement }));
+            }
         }
+    }
+
+    fn open_txn(&mut self, opened_by: TxnOrigin, now: Instant, policy: &TxnPolicy, out: &mut Vec<Output>) {
+        self.last_txn += 1;
+        let id = TxnId(self.last_txn);
+        self.txn = Some(TxnInfo {
+            id,
+            opened_by,
+            opened_at: now,
+            last_activity: now,
+            deadline: policy.auto_rollback.map(|d| now + d),
+            writes: Writes::default(),
+            rows_changed: 0,
+        });
+        out.push(Output::Event(SessionEvent::TxnOpened(id)));
     }
 
     fn touch(&mut self, now: Instant, policy: &TxnPolicy) {
@@ -667,6 +729,10 @@ impl SessionCore {
                 rows_changed: txn.rows_changed,
             },
         }));
+        let ddl = std::mem::take(&mut self.pending_ddl);
+        if end == TxnEnd::Commit {
+            out.extend(ddl.into_iter().map(|statement| Output::Event(SessionEvent::DdlExecuted { statement })));
+        }
         Some(txn.id)
     }
 
@@ -791,7 +857,19 @@ impl Session {
     /// the one lock. Never call it from inside itself (the tracer hook runs
     /// outside it).
     pub(crate) fn apply(&self, input: Input) -> Applied {
+        self.apply_with(input, || ())
+    }
+
+    /// [`Session::apply`], running `before` first under the same lock: a
+    /// reconnect swaps the backend in `before`, so no statement or ping can
+    /// pair the new backend with the old epoch, or the reverse.
+    pub(crate) fn apply_with(&self, input: Input, before: impl FnOnce()) -> Applied {
         let mut inner = self.inner.lock();
+        before();
+        self.apply_locked(&mut inner, input)
+    }
+
+    fn apply_locked(&self, inner: &mut Inner, input: Input) -> Applied {
         let now = self.clock.now();
         let outputs = inner.core.apply(input, now, &self.policy);
         let mut applied = Applied::default();
@@ -827,11 +905,21 @@ impl Session {
         SessionEvents(rx)
     }
 
-    /// A statement starts on the session: a fresh [`RunId`], reported.
-    pub(crate) fn start_run(&self) -> RunId {
+    /// A statement starts on the session: a fresh [`RunId`], reported, and
+    /// `target()` (the backend it runs on), read under the same lock so the
+    /// run is bound to that backend's epoch.
+    pub(crate) fn start_run<R>(&self, target: impl FnOnce() -> R) -> (RunId, R) {
         let run = RunId(self.last_run.fetch_add(1, Ordering::Relaxed) + 1);
-        self.apply(Input::StatementStarted { run });
-        run
+        let mut inner = self.inner.lock();
+        self.apply_locked(&mut inner, Input::StatementStarted { run });
+        (run, target())
+    }
+
+    /// The current epoch with `target()` (the backend), read under one lock,
+    /// for a ping to report with [`Input::Ping`].
+    pub(crate) fn current<R>(&self, target: impl FnOnce() -> R) -> (u64, R) {
+        let inner = self.inner.lock();
+        (inner.core.epoch(), target())
     }
 
     pub(crate) fn set_upkeep(&self, task: tokio::task::JoinHandle<()>) {
@@ -1039,13 +1127,21 @@ mod tests {
         // A failed statement keeps it open (and nothing is recorded).
         assert!(h.run("UPDATE nope SET v = 1", Engine::Postgres, Origin::User, false, 0).is_empty());
         assert_eq!(h.txn().writes.len(), 2);
-        // DDL is transactional on PostgreSQL: recorded, and announced.
-        let e = h.user("CREATE TABLE x (id int)", Engine::Postgres, 0);
-        assert_eq!(e, [SessionEvent::DdlExecuted { statement: "CREATE TABLE x (id int)".into() }]);
+        // DDL is transactional on PostgreSQL: recorded, and announced once
+        // committed (other sessions cannot see it before).
+        assert!(h.user("CREATE TABLE x (id int)", Engine::Postgres, 0).is_empty());
         assert_eq!(h.txn().writes.len(), 3);
         // The user's own COMMIT.
-        assert_eq!(h.user("commit", Engine::Postgres, 0), [SessionEvent::TxnCommitted(id)]);
+        assert_eq!(
+            h.user("commit", Engine::Postgres, 0),
+            [SessionEvent::TxnCommitted(id), SessionEvent::DdlExecuted { statement: "CREATE TABLE x (id int)".into() }]
+        );
         assert!(h.core.snapshot().txn.is_none());
+        // Outside a transaction it is announced at once.
+        assert_eq!(
+            h.user("DROP TABLE x", Engine::Postgres, 0),
+            [SessionEvent::DdlExecuted { statement: "DROP TABLE x".into() }]
+        );
     }
 
     #[test]
@@ -1061,10 +1157,54 @@ mod tests {
             h.user("BEGIN", engine, 0);
             h.user("ROLLBACK TO SAVEPOINT a", engine, 0);
             assert!(h.core.snapshot().txn.is_some());
-            // So does a second BEGIN.
+            // A second BEGIN: PostgreSQL keeps it; MySQL commits it and
+            // opens another.
             let id = h.txn().id;
+            let e = h.user("BEGIN", engine, 0);
+            if engine == Engine::Postgres {
+                assert!(e.is_empty());
+                assert_eq!(h.txn().id, id);
+            } else {
+                let next = h.txn().id;
+                assert_ne!(next, id);
+                assert_eq!(e, [SessionEvent::TxnCommitted(id), SessionEvent::TxnOpened(next)]);
+                assert_eq!(h.txn().opened_by, TxnOrigin::User);
+            }
+        }
+    }
+
+    #[test]
+    fn mysql_start_transaction_commits_the_open_one() {
+        let mut h = Harness::new();
+        h.user("START TRANSACTION", Engine::MySql, 0);
+        let a = h.txn().id;
+        h.user("UPDATE t SET v = 1", Engine::MySql, 1);
+        let e = h.user("START TRANSACTION", Engine::MySql, 0);
+        let b = h.txn().id;
+        assert_eq!(e, [SessionEvent::TxnCommitted(a), SessionEvent::TxnOpened(b)]);
+        assert!(h.txn().writes.is_empty(), "A's write went with A");
+        // Commit / Roll back of A is refused: it no longer exists.
+        assert_eq!(h.apply(Input::Rollback { txn: a, cause: RollbackCause::User }), [Output::TxnGone]);
+    }
+
+    #[test]
+    fn and_chain_ends_and_opens_the_next() {
+        for engine in [Engine::Postgres, Engine::MySql] {
+            let mut h = Harness::new();
             h.user("BEGIN", engine, 0);
-            assert_eq!(h.txn().id, id);
+            let a = h.txn().id;
+            h.user("INSERT INTO t VALUES (1)", engine, 1);
+            let e = h.user("COMMIT AND CHAIN", engine, 0);
+            let b = h.txn().id;
+            assert_eq!(e, [SessionEvent::TxnCommitted(a), SessionEvent::TxnOpened(b)]);
+            assert_eq!(h.txn().deadline, Some(h.clock.now() + LIMIT));
+            h.user("INSERT INTO t VALUES (2)", engine, 1);
+            let e = h.user("rollback work and chain", engine, 0);
+            let c = h.txn().id;
+            assert_eq!(e, [rolled_back(b, RollbackCause::User, 1, 1), SessionEvent::TxnOpened(c)]);
+            // NO CHAIN leaves none.
+            assert_eq!(h.user("COMMIT AND NO CHAIN", engine, 0), [SessionEvent::TxnCommitted(c)]);
+            assert!(h.core.snapshot().txn.is_none());
         }
     }
 
@@ -1214,13 +1354,119 @@ mod tests {
     }
 
     #[test]
+    fn a_commit_the_server_rolled_back_ends_it() {
+        // A deferred constraint fails at COMMIT: PostgreSQL ends the transaction.
+        let mut h = Harness::new();
+        h.run("BEGIN", Engine::Postgres, Origin::Internal, true, 0);
+        h.user("INSERT INTO o VALUES (1, 99)", Engine::Postgres, 1);
+        let id = h.txn().id;
+        assert_eq!(actions(h.apply(Input::Commit { txn: id })), [Action::Commit { txn: id }]);
+        h.run += 1;
+        let run = RunId(h.run);
+        h.apply(Input::StatementStarted { run });
+        let e = typed(h.apply(Input::StatementFinished {
+            run,
+            statement: "COMMIT".into(),
+            class: StatementClass::Transaction,
+            step: TxnStep::Commits,
+            origin: Origin::User,
+            purpose: Purpose::End { txn: id, end: TxnEnd::Commit },
+            ok: false,
+            rows_changed: 0,
+            server_rolled_back: true,
+        }));
+        assert_eq!(e, [rolled_back(id, RollbackCause::Server, 1, 1)]);
+        assert!(h.core.snapshot().txn.is_none(), "the next write is not taken as inside it");
+    }
+
+    #[test]
+    fn an_end_after_a_statement_that_ended_it_is_gone() {
+        // Commit is asked while a statement runs; the statement (a deadlock)
+        // ends the transaction first, so the COMMIT that follows did nothing.
+        let mut h = Harness::new();
+        h.user("BEGIN", Engine::MySql, 0);
+        let id = h.txn().id;
+        h.apply(Input::StatementStarted { run: RunId(50) });
+        assert_eq!(actions(h.apply(Input::Commit { txn: id })), [Action::Commit { txn: id }]);
+        h.apply(Input::StatementFinished {
+            run: RunId(50),
+            statement: "UPDATE t SET v = 1".into(),
+            class: StatementClass::Write,
+            step: TxnStep::None,
+            origin: Origin::User,
+            purpose: Purpose::Statement,
+            ok: false,
+            rows_changed: 0,
+            server_rolled_back: true,
+        });
+        let out = {
+            h.apply(Input::StatementStarted { run: RunId(51) });
+            h.apply(Input::StatementFinished {
+                run: RunId(51),
+                statement: "COMMIT".into(),
+                class: StatementClass::Transaction,
+                step: TxnStep::Commits,
+                origin: Origin::User,
+                purpose: Purpose::End { txn: id, end: TxnEnd::Commit },
+                ok: true,
+                rows_changed: 0,
+                server_rolled_back: false,
+            })
+        };
+        assert!(out.contains(&Output::TxnGone));
+        assert!(typed(out).is_empty(), "no second end is published");
+    }
+
+    #[test]
+    fn results_from_a_replaced_session_are_ignored() {
+        let mut h = Harness::new();
+        // A ping and a statement start on the old session...
+        let old = h.core.epoch();
+        h.apply(Input::StatementStarted { run: RunId(60) });
+        h.apply(Input::ReconnectStarted);
+        h.apply(Input::Reconnected { statement: None, announce: false, latency: None });
+        assert_ne!(h.core.epoch(), old);
+        // ...and end after the reconnect: neither touches the new one.
+        assert!(typed(h.apply(Input::Ping { alive: false, rtt: None, epoch: old })).is_empty());
+        assert_eq!(h.core.snapshot().link, Link::Connected);
+        h.apply(Input::StatementFinished {
+            run: RunId(60),
+            statement: "BEGIN".into(),
+            class: StatementClass::Transaction,
+            step: TxnStep::Opens,
+            origin: Origin::User,
+            purpose: Purpose::Statement,
+            ok: true,
+            rows_changed: 0,
+            server_rolled_back: false,
+        });
+        let s = h.core.snapshot();
+        assert_eq!((s.txn, s.running), (None, None));
+        // The new session's own ping still counts.
+        let now = h.core.epoch();
+        h.apply(Input::Ping { alive: false, rtt: None, epoch: now });
+        assert_eq!(h.core.snapshot().link, Link::Lost);
+    }
+
+    #[test]
+    fn rolled_back_ddl_is_never_announced() {
+        let mut h = Harness::new();
+        h.user("BEGIN", Engine::Postgres, 0);
+        assert!(h.user("CREATE TABLE x (id int)", Engine::Postgres, 0).is_empty());
+        let id = h.txn().id;
+        assert_eq!(h.user("ROLLBACK", Engine::Postgres, 0), [rolled_back(id, RollbackCause::User, 1, 0)]);
+        h.user("BEGIN", Engine::Postgres, 0);
+        assert!(!h.user("COMMIT", Engine::Postgres, 0).iter().any(|e| matches!(e, SessionEvent::DdlExecuted { .. })));
+    }
+
+    #[test]
     fn a_lost_link_rolls_the_transaction_back_and_recovery_says_so() {
         let mut h = Harness::new();
         h.run("BEGIN", Engine::Postgres, Origin::Internal, true, 0);
         h.user("UPDATE t SET v = 1", Engine::Postgres, 5);
         let id = h.txn().id;
         // A statement fails and its ping finds the session dead.
-        let e = typed(h.apply(Input::Ping { alive: false, rtt: None }));
+        let e = typed(h.apply(Input::Ping { alive: false, rtt: None, epoch: 0 }));
         assert_eq!(e, [rolled_back(id, RollbackCause::SessionLost, 1, 5)]);
         assert_eq!(h.core.snapshot().link, Link::Lost);
         assert!(!h.core.usable());
@@ -1313,7 +1559,7 @@ mod tests {
         h.advance(Duration::from_secs(1));
         assert_eq!(h.tick(), [Action::Ping]);
         assert!(h.tick().is_empty(), "once per period");
-        let out = h.apply(Input::Ping { alive: true, rtt: Some(Duration::from_millis(12)) });
+        let out = h.apply(Input::Ping { alive: true, rtt: Some(Duration::from_millis(12)), epoch: 0 });
         assert!(matches!(out.as_slice(), [Output::Event(SessionEvent::State(s))] if s.latency == Some(Duration::from_millis(12))));
         // Use postpones it.
         h.advance(Duration::from_secs(50));
@@ -1338,7 +1584,7 @@ mod tests {
             rows_changed: 0,
             server_rolled_back: false,
         });
-        h.apply(Input::Ping { alive: false, rtt: None });
+        h.apply(Input::Ping { alive: false, rtt: None, epoch: 0 });
         assert_eq!(h.core.snapshot().link, Link::Lost);
         // No keep-alive at all.
         let mut h = Harness::with(TxnPolicy::default());
@@ -1367,7 +1613,7 @@ mod tests {
         // No change, no State.
         assert_eq!(h.apply(Input::LogAppended { seq: 4 }), [Output::Event(SessionEvent::LogAppended { seq: 4 })]);
         assert!(h.apply(Input::Tick).is_empty());
-        assert!(h.apply(Input::Ping { alive: true, rtt: None }).is_empty());
+        assert!(h.apply(Input::Ping { alive: true, rtt: None, epoch: 0 }).is_empty());
         assert_eq!(h.core.snapshot().rev, 2);
     }
 
@@ -1399,8 +1645,8 @@ mod tests {
         let session = Session::new(TxnPolicy { auto_rollback: Some(LIMIT), keep_alive: None }, clock.clone(), None);
         let mut a = session.subscribe();
         assert!(matches!(a.try_recv(), Some(SessionEvent::State(s)) if s.rev == 0 && s.link == Link::Connected));
-        let run = session.start_run();
-        assert_eq!(session.start_run(), RunId(run.get() + 1));
+        let (run, ()) = session.start_run(|| ());
+        assert_eq!(session.start_run(|| ()).0, RunId(run.get() + 1));
         let mut b = session.subscribe();
         assert!(matches!(b.try_recv(), Some(SessionEvent::State(s)) if s.running.is_some()));
         session.apply(Input::LogAppended { seq: 1 });

@@ -293,11 +293,25 @@ pub enum TxnEffect {
 }
 
 /// Whether the error `message` of a failed statement means the server rolled
-/// the whole transaction back: a MySQL / MariaDB deadlock (1213). PostgreSQL
-/// keeps the aborted transaction until ROLLBACK; Oracle rolls back only the
-/// statement.
+/// the whole transaction back: a MySQL / MariaDB deadlock, error 1213 (read
+/// from the `ERROR 1213 (40001): ...` prefix the MySQL backend renders, so a
+/// server with localized messages is recognized too). PostgreSQL keeps the
+/// aborted transaction until ROLLBACK; Oracle rolls back only the statement.
 pub fn server_rolled_back(engine: Engine, message: &str) -> bool {
-    engine == Engine::MySql && message.contains("Deadlock found")
+    engine == Engine::MySql && message.starts_with("ERROR 1213 ")
+}
+
+/// Whether the error `message` of a failed COMMIT means the server ended the
+/// transaction by rolling it back (a deferred constraint or a serialization
+/// failure found at commit). PostgreSQL always ends the transaction when its
+/// COMMIT fails; Oracle says so with ORA-02091. A failed MySQL COMMIT leaves
+/// it as it was.
+pub fn failed_commit_rolled_back(engine: Engine, message: &str) -> bool {
+    match engine {
+        Engine::Postgres => true,
+        Engine::Oracle => message.contains("ORA-02091"),
+        Engine::MySql => false,
+    }
 }
 
 /// Classifies `stmt` for transaction tracking.
@@ -563,6 +577,26 @@ pub fn current_schema_sql(engine: Engine) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deadlock_is_recognized_by_its_number() {
+        let en = "ERROR 1213 (40001): Deadlock found when trying to get lock; try restarting transaction";
+        let de = "ERROR 1213 (40001): Beim Versuch, eine Sperre anzufordern, ist ein Deadlock aufgetreten";
+        assert!(server_rolled_back(Engine::MySql, en));
+        assert!(server_rolled_back(Engine::MySql, de), "localized message");
+        // Another error that quotes the phrase keeps the transaction.
+        assert!(!server_rolled_back(Engine::MySql, "ERROR 1644 (45000): Deadlock found in batch 7"));
+        assert!(!server_rolled_back(Engine::Postgres, en));
+    }
+
+    #[test]
+    fn a_failed_commit_that_rolled_back() {
+        let pg = "ERROR: insert or update on table \"o\" violates foreign key constraint \"o_c_fk\"";
+        assert!(failed_commit_rolled_back(Engine::Postgres, pg));
+        assert!(failed_commit_rolled_back(Engine::Oracle, "ORA-02091: transaction rolled back\nORA-02291: integrity constraint"));
+        assert!(!failed_commit_rolled_back(Engine::Oracle, "ORA-01031: insufficient privileges"));
+        assert!(!failed_commit_rolled_back(Engine::MySql, "ERROR 1180 (HY000): Got error 1 during COMMIT"));
+    }
 
     #[test]
     fn schema_switch_statements() {

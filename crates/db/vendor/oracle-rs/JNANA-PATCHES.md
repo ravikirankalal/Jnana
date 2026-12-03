@@ -179,3 +179,9 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     available". Same layout as python-oracledb's
     `_process_server_side_piggyback`; an unknown opcode is an error, not a
     silent desync.
+    LTXID (opcode 7, Transaction Guard): after its UB4 length the LTXID is
+    itself a length-prefixed (possibly chunked) byte sequence. Skipping the
+    UB4 length as raw bytes left part of it in the stream (the inner length
+    was taken for payload), so the next message was misread and the call
+    could wait for a packet that never comes. It is now skipped with
+    `skip_raw_bytes_chunked`, as python-oracledb does.
