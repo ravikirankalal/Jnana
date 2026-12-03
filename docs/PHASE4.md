@@ -743,7 +743,22 @@ ReconnectFailed { message: String },                                  // unchang
 
 ---
 
-### Decisions for the project owner (before code)
+### Decisions taken (3 Dec 2026, project owner: "approve all")
+- **D1** Reads outside a transaction on confirm-commit PostgreSQL/MySQL run in `BEGIN READ ONLY … ROLLBACK` (`Guard::ReadTxn`).
+- **D2** `CALL` and PL/SQL blocks on confirm-commit are writes (Confirming / Implicit transaction, waits for Commit). No `MayCommitItself` dialog; documented instead. The gate never emits `MayCommitItself`.
+- **D3** PostgreSQL statements that cannot run in a transaction block are **refused** on confirm-commit (new `RefuseReason::OutsideTransaction`), with copy: "{name} confirms commits, and {verb} can't run inside a transaction. Run it on a connection without Confirm commits." No `OutsideTransaction` reason/dialog.
+- **D4** Read-only refusals apply to the whole run before anything is sent.
+- **D5** Oracle read-only: lexical check plus the read-only-user recommendation; no per-statement `SET TRANSACTION READ ONLY`.
+- **D6** The Oracle recommendation is static: always shown on Oracle read-only profiles.
+- **D7** Refusal copy approved as drafted.
+- **D8** MySQL confirm-commit sessions run with `autocommit = 0`; an unguarded write shows as pending.
+- **D9** `ReconnectMode::Manual` is the default for Production profiles (new and existing, via serde default derived from the Production flag); opt-in elsewhere.
+- **D10** Every reconnect, including the user's own, publishes `Reconnected { epoch, not_restored }`.
+- **D11** Commit/rollback of a transaction the session lost returns `TxnError::Lost` with its own copy (from the 3.0 mockup).
+- **Batch B** Step 4: cancel on drop for runs; metadata calls drain. Step 5: one session per tab on confirm-commit connections, per-profile maximum 4 (configurable), opt-in shared tab groups; other connections keep one shared session.
+- **Batch C** Step 6: generated edits use bind variables; review and log show SQL, bound values and a literal preview.
+
+### Decisions for the project owner (before code, as asked)
 
 1. **D1. Reads on confirm-commit (PostgreSQL, MySQL).** Proposal: every read outside a transaction runs in a server read-only transaction (`BEGIN READ ONLY … ROLLBACK`). No pending transaction appears, and a misclassified write fails on the server instead of committing.
    - Cost: 2 extra round trips per read statement.
