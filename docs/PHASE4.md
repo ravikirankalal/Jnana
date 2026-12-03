@@ -282,7 +282,7 @@ pub trait Clock: Send + Sync { fn now(&self) -> Instant; }   // SystemClock; Man
 | Ticket | Owner | Status | Notes |
 |---|---|---|---|
 | 0.1 | query-owner | done | tests pressed Ctrl (Linux-only); now `secondary-*` like every other test. Baseline 3 Dec: workspace 701 passed, 0 failed (keychain tests skipped) |
-| 1.1 | db-owner | in progress | restarted 3 Dec from the lead session; work goes on `ccr-a50d0635-nom028`, one PR per step |
+| 1.1 | db-owner | in progress | branch phase4/step-1 (restarted 3 Dec from the lead session) |
 | 1.2 | shell-owner | to do | after 1.1's contract |
 | 1.3 | query-owner | to do | after 1.1's contract |
 | 1.4 | explorer-owner | to do | after 1.1's contract |
