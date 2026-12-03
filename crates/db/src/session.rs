@@ -52,6 +52,22 @@ impl RunId {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl TxnId {
+    /// Test-only: a `TxnId` with value `n`, for tests that stand in for a session.
+    pub fn for_test(n: u64) -> Self {
+        Self(n)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl RunId {
+    /// Test-only: a `RunId` with value `n`, for tests that stand in for a session.
+    pub fn for_test(n: u64) -> Self {
+        Self(n)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
@@ -114,6 +130,15 @@ impl Writes {
         list.truncate(self.len);
         list.push(stmt);
         self.len = list.len();
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Writes {
+    /// Test-only: writes holding `stmts`, for tests that stand in for a session.
+    pub fn for_test(stmts: Vec<String>) -> Self {
+        let len = stmts.len();
+        Self { list: Arc::new(Mutex::new(stmts)), len }
     }
 }
 
