@@ -3,19 +3,22 @@
 //! committed until the user chooses Commit. Boards ProdConfirm,
 //! ProdConfirmFile and ProdDDL (phase 2 canvas) and TxGuard (phase 3).
 //!
-//! - [`Transactions`] keeps each connection's pending commit (the statements
-//!   and rows waiting, the tab that ran them, the auto-rollback deadline),
-//!   commits or rolls it back, and rolls it back by itself when the
-//!   deadline passes. The connection tab's Uncommitted pill, the strip
-//!   under the output bar and the gutter's pending marks all read it.
+//! - [`Transactions`] is a projection of each connection's open transaction,
+//!   built only from the session's events (forwarded by Connections), plus
+//!   what only the UI knows: which tab's run made the writes and which file
+//!   statements its gutter marks. The connection tab's Uncommitted pill, the
+//!   strip under the output bar and the gutter's pending marks all read it.
+//!   Commit and Roll back name the transaction on screen; one that already
+//!   ended is refused by the session ("This transaction already ended.").
 //! - [`implicit_commit`] names DDL that MySQL and Oracle commit at once, so
 //!   the tab asks before running it ([`confirm_implicit_commit`]).
 //! - [`guard`] asks before a tab or connection closes, or the session is
 //!   replaced, while a transaction is open (Cancel has the default focus).
 //!
 //! The database side (opening the transaction around a write, `commit`,
-//! `rollback`) belongs to `jnana-db`; this module reads the session's
-//! transaction state after each run and never retries anything.
+//! `rollback`, and the automatic rollback when the time runs out) belongs
+//! to `jnana-db`'s session, the only one that decides; this module never
+//! sends a statement on its own and never retries anything.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -29,23 +32,16 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, v_flex
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle, Global, InteractiveElement as _,
     ParentElement as _, StatefulInteractiveElement as _,
-    SharedString, Styled as _, Task, Window, div, rems,
+    SharedString, Styled as _, Subscription, Task, Window, div, rems,
 };
-use jnana_connections::Connections;
-use jnana_db::{ConnectionProfile, Engine};
+use jnana_connections::{Connections, ConnectionsEvent, TxnEnding};
+use jnana_db::{ConnectionProfile, Engine, RollbackCause, TxnError, TxnId, TxnInfo};
 use uuid::Uuid;
 
 /// Whether runs on `profile` wait for Commit: Production always does, and
 /// any connection with "Confirm commits" on.
 pub fn confirms_commits(profile: &ConnectionProfile) -> bool {
     profile.confirms_commits()
-}
-
-/// How long a pending commit on `profile` waits before it rolls back by
-/// itself (5 minutes unless the connection says otherwise).
-/// `None`: auto-rollback is off for this connection.
-pub fn auto_rollback(profile: &ConnectionProfile) -> Option<Duration> {
-    profile.auto_rollback
 }
 
 /// "nfs-prod (Production)", or just the name when it has no marked role.
@@ -56,33 +52,83 @@ pub fn connection_label(profile: &ConnectionProfile) -> String {
     }
 }
 
-/// The writes of one transaction, waiting for Commit or Roll back.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PendingCommit {
-    /// Statements that changed rows, in run order.
-    statements: usize,
-    /// Rows they changed, together.
-    rows: u64,
-    /// The verb of the only statement ("UPDATE"); `None` for several.
-    verb: Option<String>,
-    /// The query tab that ran them, and the file statements (0-based) its
-    /// gutter marks as pending.
-    tab: Option<EntityId>,
-    marks: Vec<usize>,
-    /// When it rolls back by itself; `None` with auto-rollback off.
-    deadline: Option<Instant>,
+/// What the projection needs of a transaction: [`TxnInfo`] in the app.
+pub trait TxnView: Clone + PartialEq + std::fmt::Debug {
+    type Id: Copy + Eq + std::fmt::Debug;
+    fn id(&self) -> Self::Id;
+    /// Statements that changed data, in order.
+    fn writes(&self) -> Vec<String>;
+    fn write_count(&self) -> usize;
+    fn first_write(&self) -> Option<String>;
+    fn rows_changed(&self) -> u64;
+    fn deadline(&self) -> Option<Instant>;
 }
 
-impl PendingCommit {
+impl TxnView for TxnInfo {
+    type Id = TxnId;
+    fn id(&self) -> TxnId {
+        self.id
+    }
+    fn writes(&self) -> Vec<String> {
+        self.writes.to_vec()
+    }
+    fn write_count(&self) -> usize {
+        self.writes.len()
+    }
+    fn first_write(&self) -> Option<String> {
+        self.writes.get(0)
+    }
+    fn rows_changed(&self) -> u64 {
+        self.rows_changed
+    }
+    fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+}
+
+/// One connection's open transaction, as its session published it, with
+/// what only the UI knows: the tab whose run made the writes, the file
+/// statements its gutter marks, and the rows writes returned (DELETE …
+/// RETURNING), which the session counts as none changed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenTxn<T: TxnView = TxnInfo> {
+    info: T,
+    /// The connection waits for Commit (Production, "Confirm commits").
+    confirms: bool,
+    tab: Option<EntityId>,
+    marks: Vec<usize>,
+    returned_rows: u64,
+}
+
+/// An open transaction as the app shows it.
+pub type PendingCommit = OpenTxn<TxnInfo>;
+
+impl<T: TxnView> OpenTxn<T> {
+    fn new(info: T, confirms: bool) -> Self {
+        Self { info, confirms, tab: None, marks: Vec::new(), returned_rows: 0 }
+    }
+
+    /// The transaction, for Commit and Roll back.
+    pub fn id(&self) -> T::Id {
+        self.info.id()
+    }
+
+    /// The session's view of it.
+    pub fn info(&self) -> &T {
+        &self.info
+    }
+
+    /// Statements that changed data, so far.
     pub fn statements(&self) -> usize {
-        self.statements
+        self.info.write_count()
     }
 
+    /// Rows they changed, together.
     pub fn rows(&self) -> u64 {
-        self.rows
+        self.info.rows_changed() + self.returned_rows
     }
 
-    /// The query tab whose run opened the transaction.
+    /// The query tab whose run made the writes.
     pub fn tab(&self) -> Option<EntityId> {
         self.tab
     }
@@ -94,32 +140,65 @@ impl PendingCommit {
 
     /// How long until it rolls back by itself.
     pub fn remaining(&self, now: Instant) -> Option<Duration> {
-        self.deadline.map(|d| d.saturating_duration_since(now))
+        self.info.deadline().map(|d| d.saturating_duration_since(now))
+    }
+
+    /// Whether it is shown as waiting for Commit: writes on a connection
+    /// that confirms commits.
+    pub fn waits_for_commit(&self) -> bool {
+        self.confirms && self.info.write_count() > 0
     }
 
     /// The strip's sentence after "Not committed yet.":
     /// "UPDATE changed 42 rows in nfs-prod (Production)." or
     /// "2 statements changed 57 rows in nfs-prod (Production)."
     pub fn summary(&self, connection: &str) -> String {
-        let rows = jnana_db::fmt::count(self.rows);
-        let rows = format!("{rows} row{}", if self.rows == 1 { "" } else { "s" });
-        match (&self.verb, self.statements) {
-            (Some(verb), 1) => format!("{verb} changed {rows} in {connection}."),
-            (_, n) => format!("{n} statement{} changed {rows} in {connection}.", if n == 1 { "" } else { "s" }),
+        let rows = self.rows();
+        let rows = format!("{} row{}", jnana_db::fmt::count(rows), if rows == 1 { "" } else { "s" });
+        let verb = match self.statements() {
+            1 => self.info.first_write().and_then(|sql| jnana_db::sql::leading_keywords(&sql, 1).into_iter().next()),
+            _ => None,
+        };
+        match (verb, self.statements()) {
+            (Some(verb), _) => format!("{verb} changed {rows} in {connection}."),
+            (None, n) => format!("{n} statement{} changed {rows} in {connection}.", if n == 1 { "" } else { "s" }),
+        }
+    }
+
+    fn adopt(&mut self, run: RunWrites) {
+        self.returned_rows += run.returned_rows;
+        if self.tab.is_none() || self.tab == run.tab {
+            self.tab = run.tab;
+            for mark in run.marks {
+                if !self.marks.contains(&mark) {
+                    self.marks.push(mark);
+                }
+            }
         }
     }
 }
 
-/// What one finished run wrote, for [`Transactions::record`].
+/// What one finished run wrote, for [`Transactions::record`]: presentation
+/// only (the session counts the writes themselves).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunWrites {
-    /// Each write: its SQL and the rows it changed.
-    pub writes: Vec<(String, u64)>,
+    /// The run's statements that changed data, as sent: they tie the run to
+    /// the transaction whose writes they are.
+    pub statements: Vec<String>,
     /// The file statements (0-based) of those writes, for the gutter.
     pub marks: Vec<usize>,
     pub tab: Option<EntityId>,
-    /// How long the pending commit may wait (see [`auto_rollback`]).
-    pub auto_rollback: Option<Duration>,
+    /// Rows the writes returned (DELETE … RETURNING), which the session
+    /// does not count as changed.
+    pub returned_rows: u64,
+}
+
+impl RunWrites {
+    /// Whether `writes` holds these statements, in this order.
+    fn made(&self, writes: &[String]) -> bool {
+        let mut writes = writes.iter().map(|w| w.trim());
+        self.statements.iter().all(|s| writes.any(|w| w == s.trim()))
+    }
 }
 
 /// "4:32".
@@ -133,25 +212,197 @@ pub fn countdown_label(d: Duration) -> String {
     format!("Rolls back in {} if left open", countdown(d))
 }
 
-/// What happened to a pending commit.
+/// How a transaction ended, as the session published it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    Committed,
+    RolledBack(RollbackCause),
+}
+
+/// What the projection noticed in one session event.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Note<Id> {
+    /// The open transaction began, grew, or ended.
+    Changed,
+    /// A transaction with writes ended without the user's Commit or Roll
+    /// back from Jnana (those report their own outcome): the auto-rollback,
+    /// the server, the session's loss, or the user's own statement.
+    Ended { txn: Id, how: Ended, tab: Option<EntityId> },
+}
+
+/// Every connection's open transaction, built only from session events:
+/// the pure part of [`Transactions`].
+#[derive(Debug)]
+pub struct Book<T: TxnView = TxnInfo> {
+    open: HashMap<Uuid, OpenTxn<T>>,
+    /// A run's writes whose transaction has not been published yet.
+    unbound: HashMap<Uuid, RunWrites>,
+    /// The transaction a Commit or Roll back from Jnana is ending.
+    ending: HashMap<Uuid, T::Id>,
+    /// The transaction a `State` just closed, until its end event says how
+    /// (Connections announces the new state first, then the end).
+    closed: HashMap<Uuid, OpenTxn<T>>,
+}
+
+impl<T: TxnView> Default for Book<T> {
+    fn default() -> Self {
+        Self { open: HashMap::new(), unbound: HashMap::new(), ending: HashMap::new(), closed: HashMap::new() }
+    }
+}
+
+impl<T: TxnView> Book<T> {
+    /// Any open transaction of `connection`.
+    pub fn open(&self, connection: Uuid) -> Option<&OpenTxn<T>> {
+        self.open.get(&connection)
+    }
+
+    /// `connection`'s writes waiting for Commit.
+    pub fn pending(&self, connection: Uuid) -> Option<&OpenTxn<T>> {
+        self.open(connection).filter(|p| p.waits_for_commit())
+    }
+
+    /// The connections whose strip shows a countdown.
+    pub fn counting_down(&self) -> Vec<Uuid> {
+        self.open.iter().filter(|(_, p)| p.waits_for_commit() && p.info.deadline().is_some()).map(|(id, _)| *id).collect()
+    }
+
+    /// The session's open transaction now (`State`): `None` when it has none.
+    pub fn set(&mut self, connection: Uuid, txn: Option<&T>, confirms: bool) -> Vec<Note<T::Id>> {
+        let Some(info) = txn else {
+            return match self.open.remove(&connection) {
+                Some(old) => {
+                    self.closed.insert(connection, old);
+                    vec![Note::Changed]
+                }
+                None => Vec::new(),
+            };
+        };
+        match self.open.get_mut(&connection) {
+            Some(p) if p.info.id() == info.id() => {
+                if p.info == *info && p.confirms == confirms {
+                    return Vec::new();
+                }
+                p.info = info.clone();
+                p.confirms = confirms;
+            }
+            // A new transaction; the old one (if any) ended before it.
+            _ => {
+                if let Some(old) = self.open.insert(connection, OpenTxn::new(info.clone(), confirms)) {
+                    self.closed.insert(connection, old);
+                }
+            }
+        }
+        let entry = self.open.get_mut(&connection).expect("set above");
+        if self.unbound.get(&connection).is_some_and(|run| run.made(&entry.info.writes())) {
+            let run = self.unbound.remove(&connection).unwrap_or_default();
+            entry.adopt(run);
+        }
+        vec![Note::Changed]
+    }
+
+    /// The session ended `txn` (`TxnEnded`, after the `State` it left).
+    pub fn end(&mut self, connection: Uuid, txn: T::Id, how: Ended) -> Vec<Note<T::Id>> {
+        let mut notes = Vec::new();
+        let ended = if self.open.get(&connection).is_some_and(|p| p.info.id() == txn) {
+            notes.push(Note::Changed);
+            self.open.remove(&connection)
+        } else if self.closed.get(&connection).is_some_and(|p| p.info.id() == txn) {
+            self.closed.remove(&connection)
+        } else {
+            None
+        };
+        if self.ending.get(&connection) == Some(&txn) {
+            // Jnana's own Commit / Roll back reports its outcome itself.
+            self.ending.remove(&connection);
+            return notes;
+        }
+        if let Some(p) = ended
+            && p.info.write_count() > 0
+        {
+            notes.push(Note::Ended { txn, how, tab: p.tab });
+        }
+        notes
+    }
+
+    /// Ties a run's writes to the transaction that holds them: the open one
+    /// when it already has them, else the next one published with them.
+    pub fn record(&mut self, connection: Uuid, run: RunWrites) -> Vec<Note<T::Id>> {
+        if run.statements.is_empty() {
+            return Vec::new();
+        }
+        match self.open.get_mut(&connection) {
+            Some(p) if run.made(&p.info.writes()) => {
+                p.adopt(run);
+                vec![Note::Changed]
+            }
+            _ => {
+                self.unbound.insert(connection, run);
+                Vec::new()
+            }
+        }
+    }
+
+    /// Forgets `connection` entirely: its session is gone (closed or replaced).
+    pub fn forget(&mut self, connection: Uuid) -> bool {
+        self.unbound.remove(&connection);
+        self.ending.remove(&connection);
+        self.closed.remove(&connection);
+        self.open.remove(&connection).is_some()
+    }
+
+    /// Jnana is ending `txn` (Commit or Roll back); its end event is then
+    /// not reported as [`Note::Ended`].
+    pub fn begin_end(&mut self, connection: Uuid, txn: T::Id) {
+        self.ending.insert(connection, txn);
+    }
+
+    /// The end Jnana asked for did not happen (refused, or already gone).
+    pub fn end_failed(&mut self, connection: Uuid, txn: T::Id) {
+        if self.ending.get(&connection) == Some(&txn) {
+            self.ending.remove(&connection);
+        }
+    }
+}
+
+/// What happened to a connection's transaction, for the tabs.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TxEvent {
-    /// A pending commit began or grew, or its clock ticked.
+    /// It began, grew or ended, or its countdown ticked.
     Changed(Uuid),
-    Committed(Uuid),
-    /// Rolled back: by the user, or (`auto`) when its time ran out.
-    RolledBack { connection: Uuid, auto: bool },
+    /// The user's Commit went through. `tab`: the tab whose writes it held.
+    Committed { connection: Uuid, tab: Option<EntityId> },
+    /// Rolled back: by the user's Roll back (`User`), when its time ran out
+    /// (`Timeout`), by the server (`Server`) or with the session
+    /// (`SessionLost`).
+    RolledBack { connection: Uuid, cause: RollbackCause, tab: Option<EntityId> },
+    /// Commit or Roll back named a transaction that already ended; nothing
+    /// was sent.
+    Gone(Uuid),
     /// Commit or rollback failed: the server's message.
     Failed { connection: Uuid, message: String },
 }
 
-/// Every connection's pending commit. One entity, stored as a global.
+impl TxEvent {
+    pub fn connection(&self) -> Uuid {
+        match self {
+            TxEvent::Changed(id) | TxEvent::Gone(id) => *id,
+            TxEvent::Committed { connection, .. }
+            | TxEvent::RolledBack { connection, .. }
+            | TxEvent::Failed { connection, .. } => *connection,
+        }
+    }
+}
+
+/// Every connection's open transaction: a projection of the session events
+/// Connections forwards, plus presentation state. One entity, stored as a
+/// global. It never decides anything about a transaction: the session does.
 pub struct Transactions {
-    pending: HashMap<Uuid, PendingCommit>,
-    /// Ticks the countdown once a second while anything is pending.
+    book: Book,
+    /// Repaints the countdown once a second while one shows.
     ticker: Option<Task<()>>,
     /// Commits and rollbacks in flight.
     busy: HashMap<Uuid, Task<()>>,
+    _connections: Subscription,
 }
 
 impl EventEmitter<TxEvent> for Transactions {}
@@ -163,7 +414,15 @@ pub fn init(cx: &mut App) {
     if cx.has_global::<GlobalTransactions>() {
         return;
     }
-    let entity = cx.new(|_| Transactions { pending: HashMap::new(), ticker: None, busy: HashMap::new() });
+    let connections = Connections::global(cx);
+    let entity = cx.new(|cx| Transactions {
+        book: Book::default(),
+        ticker: None,
+        busy: HashMap::new(),
+        _connections: cx.subscribe(&connections, |this: &mut Transactions, connections, event: &ConnectionsEvent, cx| {
+            this.on_connections_event(&connections, event, cx)
+        }),
+    });
     cx.set_global(GlobalTransactions(entity));
 }
 
@@ -183,8 +442,15 @@ impl Transactions {
         Self::global(cx)
     }
 
+    /// `connection`'s writes waiting for Commit.
     pub fn pending(&self, connection: Uuid) -> Option<&PendingCommit> {
-        self.pending.get(&connection)
+        self.book.pending(connection)
+    }
+
+    /// Any open transaction of `connection` (also one the user's BEGIN
+    /// opened on a connection that does not confirm commits).
+    pub fn open(&self, connection: Uuid) -> Option<&PendingCommit> {
+        self.book.open(connection)
     }
 
     /// Whether a commit or rollback of `connection` is in flight.
@@ -192,105 +458,133 @@ impl Transactions {
         self.busy.contains_key(&connection)
     }
 
-    /// Adds a run's writes to `connection`'s pending commit, starting one
-    /// (and its auto-rollback clock) when there is none.
-    pub fn record(&mut self, connection: Uuid, run: RunWrites, now: Instant, cx: &mut Context<Self>) {
-        if run.writes.is_empty() {
+    /// Follows Connections' projection of each session: the only way
+    /// transaction state enters the UI.
+    fn on_connections_event(&mut self, connections: &Entity<Connections>, event: &ConnectionsEvent, cx: &mut Context<Self>) {
+        match event {
+            ConnectionsEvent::TxnChanged(id) => self.refresh_from(connections, *id, cx),
+            ConnectionsEvent::TxnEnded(id, ending) => {
+                let how = match ending {
+                    TxnEnding::Committed(_) => Ended::Committed,
+                    TxnEnding::RolledBack { cause, .. } => Ended::RolledBack(*cause),
+                };
+                let notes = self.book.end(*id, ending.txn(), how);
+                self.publish(*id, notes, cx);
+            }
+            // "Confirm commits" may have changed.
+            ConnectionsEvent::ProfilesChanged => {
+                let ids: Vec<Uuid> = self.book.open.keys().copied().collect();
+                for id in ids {
+                    self.refresh_from(connections, id, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Reads `connection`'s open transaction from Connections' projection.
+    fn refresh_from(&mut self, connections: &Entity<Connections>, connection: Uuid, cx: &mut Context<Self>) {
+        let (txn, confirms) = {
+            let c = connections.read(cx);
+            (c.txn(connection).cloned(), c.profile(connection).is_some_and(confirms_commits))
+        };
+        let notes = self.book.set(connection, txn.as_ref(), confirms);
+        self.publish(connection, notes, cx);
+    }
+
+    /// Ties a finished run's writes to `connection`'s transaction, for the
+    /// tab's gutter marks and the strip's row count.
+    pub fn record(&mut self, connection: Uuid, run: RunWrites, cx: &mut Context<Self>) {
+        let notes = self.book.record(connection, run);
+        self.publish(connection, notes, cx);
+    }
+
+    /// Forgets `connection`'s transaction without touching the server: the
+    /// session that held it is gone (closed or replaced).
+    pub fn forget(&mut self, connection: Uuid, cx: &mut Context<Self>) {
+        self.busy.remove(&connection);
+        if self.book.forget(connection) {
+            self.publish(connection, vec![Note::Changed], cx);
+        }
+    }
+
+    fn publish(&mut self, connection: Uuid, notes: Vec<Note<TxnId>>, cx: &mut Context<Self>) {
+        if notes.is_empty() {
             return;
         }
-        let verb = |sql: &str| jnana_db::sql::leading_keywords(sql, 1).into_iter().next();
-        let entry = self.pending.entry(connection).or_insert_with(|| PendingCommit {
-            statements: 0,
-            rows: 0,
-            verb: None,
-            tab: run.tab,
-            marks: Vec::new(),
-            deadline: run.auto_rollback.map(|d| now + d),
-        });
-        for (sql, rows) in &run.writes {
-            entry.verb = if entry.statements == 0 { verb(sql) } else { None };
-            entry.statements += 1;
-            entry.rows += rows;
-        }
-        if entry.tab == run.tab || entry.tab.is_none() {
-            entry.tab = run.tab;
-            for mark in &run.marks {
-                if !entry.marks.contains(mark) {
-                    entry.marks.push(*mark);
+        for note in notes {
+            match note {
+                Note::Changed => cx.emit(TxEvent::Changed(connection)),
+                Note::Ended { how: Ended::RolledBack(cause), tab, .. }
+                    if matches!(cause, RollbackCause::Timeout | RollbackCause::Server | RollbackCause::SessionLost) =>
+                {
+                    cx.emit(TxEvent::RolledBack { connection, cause, tab })
                 }
+                // The user's own COMMIT / ROLLBACK shows as that statement's
+                // result; failed grid edits say so themselves.
+                Note::Ended { .. } => {}
             }
         }
         self.ensure_ticker(cx);
-        cx.emit(TxEvent::Changed(connection));
         cx.notify();
     }
 
-    /// Forgets `connection`'s pending commit without touching the server:
-    /// the session that held it is gone (closed or replaced).
-    pub fn forget(&mut self, connection: Uuid, cx: &mut Context<Self>) {
-        if self.pending.remove(&connection).is_some() {
-            cx.emit(TxEvent::Changed(connection));
-            cx.notify();
-        }
+    /// Commits `txn`, the transaction on screen.
+    pub fn commit(&mut self, connection: Uuid, txn: TxnId, cx: &mut Context<Self>) {
+        self.finish(connection, txn, true, cx);
     }
 
-    pub fn commit(&mut self, connection: Uuid, cx: &mut Context<Self>) {
-        self.finish(connection, true, false, cx);
+    /// Rolls back `txn`, the transaction on screen.
+    pub fn rollback(&mut self, connection: Uuid, txn: TxnId, cx: &mut Context<Self>) {
+        self.finish(connection, txn, false, cx);
     }
 
-    pub fn rollback(&mut self, connection: Uuid, cx: &mut Context<Self>) {
-        self.finish(connection, false, false, cx);
-    }
-
-    /// Commits or rolls back on the server, then clears the pending commit.
-    fn finish(&mut self, connection: Uuid, commit: bool, auto: bool, cx: &mut Context<Self>) {
+    /// Asks the session to commit or roll back `txn`. The projection changes
+    /// only when the session publishes the end.
+    fn finish(&mut self, connection: Uuid, txn: TxnId, commit: bool, cx: &mut Context<Self>) {
         if self.busy.contains_key(&connection) {
             return;
         }
+        let tab = self.book.open(connection).filter(|p| p.id() == txn).and_then(|p| p.tab());
         let Some(conn) = Connections::global(cx).read(cx).connection(connection) else {
             // The session is gone, and its transaction with it: nothing was
             // committed, whichever was asked.
-            if self.pending.remove(&connection).is_some() {
+            if self.book.forget(connection) {
                 cx.emit(if commit {
-                    TxEvent::Failed {
-                        connection,
-                        message: "The session was closed, so nothing was committed.".into(),
-                    }
+                    TxEvent::Failed { connection, message: "The session was closed, so nothing was committed.".into() }
                 } else {
-                    TxEvent::RolledBack { connection, auto }
+                    TxEvent::RolledBack { connection, cause: RollbackCause::User, tab }
                 });
                 cx.emit(TxEvent::Changed(connection));
                 cx.notify();
             }
             return;
         };
-        // TODO(1.3): commit / roll back the `txn_id` on screen. This shim
-        // ends whatever transaction the session has open, and never sends the
-        // automatic rollback itself (the session does: one sender).
+        self.book.begin_end(connection, txn);
         let work = jnana_ui::on_tokio(cx, async move {
-            match conn.snapshot().txn.map(|t| t.id) {
-                Some(_) if auto => Ok(()),
-                Some(txn) if commit => conn.commit(txn).await,
-                Some(txn) => conn.rollback(txn).await,
-                None => Ok(()),
-            }
+            if commit { conn.commit(txn).await } else { conn.rollback(txn).await }
         });
         let task = cx.spawn(async move |this, cx| {
             let result = work.await;
             _ = this.update(cx, |this, cx| {
                 this.busy.remove(&connection);
                 match result {
-                    Ok(()) => {
-                        this.pending.remove(&connection);
-                        cx.emit(if commit {
-                            TxEvent::Committed(connection)
-                        } else {
-                            TxEvent::RolledBack { connection, auto }
-                        });
+                    Ok(()) => cx.emit(if commit {
+                        TxEvent::Committed { connection, tab }
+                    } else {
+                        TxEvent::RolledBack { connection, cause: RollbackCause::User, tab }
+                    }),
+                    Err(TxnError::Gone) => {
+                        this.book.end_failed(connection, txn);
+                        cx.emit(TxEvent::Gone(connection));
+                        this.refresh_from(&Connections::global(cx), connection, cx);
                     }
-                    Err(e) => cx.emit(TxEvent::Failed { connection, message: format!("{e:#}") }),
+                    Err(TxnError::Failed(message)) => {
+                        this.book.end_failed(connection, txn);
+                        cx.emit(TxEvent::Failed { connection, message });
+                    }
                 }
-                Connections::global(cx).update(cx, |c, cx| c.notify_activity(cx));
+                cx.emit(TxEvent::Changed(connection));
                 cx.notify();
             });
         });
@@ -298,16 +592,16 @@ impl Transactions {
         cx.notify();
     }
 
-    /// Ticks once a second while a commit is pending: the countdown moves,
-    /// and a commit whose time ran out rolls back.
+    /// Repaints the countdown once a second while one shows. It only
+    /// repaints: the session rolls back by itself, and says so.
     fn ensure_ticker(&mut self, cx: &mut Context<Self>) {
-        if self.ticker.is_some() {
+        if self.ticker.is_some() || self.book.counting_down().is_empty() {
             return;
         }
         self.ticker = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let go_on = this.update(cx, |this, cx| this.tick(Instant::now(), cx));
+                let go_on = this.update(cx, |this, cx| this.tick(cx));
                 if !matches!(go_on, Ok(true)) {
                     break;
                 }
@@ -315,55 +609,18 @@ impl Transactions {
         }));
     }
 
-    /// The session rolled the transaction back by itself (its auto-rollback,
-    /// or the server): the pending commit is gone.
-    pub fn rolled_back_by_server(&mut self, connection: Uuid, cx: &mut Context<Self>) {
-        if self.pending.remove(&connection).is_some() {
-            cx.emit(TxEvent::RolledBack { connection, auto: true });
-            cx.emit(TxEvent::Changed(connection));
-            cx.notify();
-        }
-    }
-
-    /// One tick at `now`; returns whether anything is still pending.
-    pub fn tick(&mut self, now: Instant, cx: &mut Context<Self>) -> bool {
-        // The session keeps the real clock (activity restarts it) and rolls
-        // back by itself: follow it, and notice when it did.
-        let ids: Vec<Uuid> = self.pending.keys().copied().collect();
-        for id in ids {
-            let Some(conn) = Connections::global(cx).read(cx).connection(id) else { continue };
-            if self.busy.contains_key(&id) {
-                continue;
-            }
-            if !conn.in_transaction() {
-                self.rolled_back_by_server(id, cx);
-            } else if let (Some(left), Some(p)) = (conn.auto_rollback_in(), self.pending.get_mut(&id)) {
-                p.deadline = Some(now + left);
-            }
-        }
-        let expired: Vec<Uuid> =
-            self.pending.iter().filter(|(_, p)| p.remaining(now).is_some_and(|d| d.is_zero())).map(|(id, _)| *id).collect();
-        for id in expired {
-            self.finish(id, false, true, cx);
-        }
-        let ids: Vec<Uuid> = self.pending.keys().copied().collect();
-        for id in ids {
-            cx.emit(TxEvent::Changed(id));
+    /// One repaint; returns whether a countdown still shows.
+    fn tick(&mut self, cx: &mut Context<Self>) -> bool {
+        let ids = self.book.counting_down();
+        for id in &ids {
+            cx.emit(TxEvent::Changed(*id));
         }
         cx.notify();
-        if self.pending.is_empty() {
+        if ids.is_empty() {
             self.ticker = None;
             false
         } else {
             true
-        }
-    }
-
-    /// Moves `connection`'s deadline to `at` (tests).
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_deadline(&mut self, connection: Uuid, at: Instant) {
-        if let Some(p) = self.pending.get_mut(&connection) {
-            p.deadline = Some(at);
         }
     }
 }
@@ -448,6 +705,8 @@ pub fn guard(
     let name = Connections::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
     let title: SharedString = format!("Transaction open on {name}").into();
     let transactions = Transactions::ensure(cx);
+    // The transaction on screen: the answer ends this one, never a later one.
+    let txn = transactions.read(cx).open(connection).map(|p| p.id());
     let then: Rc<RefCell<Option<Box<dyn FnOnce(&mut Window, &mut App)>>>> = Rc::new(RefCell::new(Some(Box::new(then))));
     let cancel_focus: FocusHandle = cx.focus_handle();
     let first = Cell::new(true);
@@ -457,14 +716,18 @@ pub fn guard(
         if first.replace(false) {
             cancel_focus.focus(window, cx);
         }
-        let remaining = transactions.read(cx).pending(connection).and_then(|p| p.remaining(Instant::now()));
+        let remaining = transactions
+            .read(cx)
+            .open(connection)
+            .filter(|p| Some(p.id()) == txn)
+            .and_then(|p| p.remaining(Instant::now()));
         let answer = |commit: bool| {
             let then = then.clone();
             let transactions = transactions.clone();
             move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
                 window.close_dialog(cx);
                 let then = then.borrow_mut().take();
-                finish_then(&transactions, connection, commit, then, window, cx);
+                finish_then(&transactions, connection, txn, commit, then, window, cx);
             }
         };
         dialog
@@ -501,66 +764,46 @@ pub fn guard(
     });
 }
 
-/// Commits or rolls back `connection` (also a transaction Jnana did not
-/// record, such as one the user's own BEGIN opened), then runs `then` once
-/// the server answered without error.
+/// Commits or rolls back `txn` on `connection`, then runs `then` once the
+/// session answered without error. A transaction that already ended (or
+/// none at all) needs no answer: `then` runs at once.
 fn finish_then(
     transactions: &Entity<Transactions>,
     connection: Uuid,
+    txn: Option<TxnId>,
     commit: bool,
     then: Option<Box<dyn FnOnce(&mut Window, &mut App)>>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let recorded = transactions.read(cx).pending(connection).is_some();
-    if recorded {
-        let handle = window.window_handle();
-        let then = RefCell::new(then);
-        // Waits for this connection's answer once; later events find `then` taken.
-        cx.subscribe(transactions, move |_, event: &TxEvent, cx| {
-            let done = match event {
-                TxEvent::Committed(id) | TxEvent::RolledBack { connection: id, .. } => *id == connection,
-                TxEvent::Failed { connection: id, .. } => {
-                    if *id == connection {
-                        then.borrow_mut().take();
-                    }
-                    false
-                }
-                TxEvent::Changed(_) => false,
-            };
-            if done && let Some(then) = then.borrow_mut().take() {
-                _ = handle.update(cx, |_, window, cx| then(window, cx));
-            }
-        })
-        .detach();
-        transactions.update(cx, |t, cx| if commit { t.commit(connection, cx) } else { t.rollback(connection, cx) });
-        return;
-    }
-    let Some(conn) = Connections::global(cx).read(cx).connection(connection) else {
+    let open = transactions.read(cx).open(connection).map(|p| p.id());
+    let Some(txn) = txn.filter(|t| Some(*t) == open) else {
         if let Some(then) = then {
             then(window, cx);
         }
         return;
     };
-    // TODO(1.3): send the `txn_id` on screen; this shim ends whatever is open.
-    let work = jnana_ui::on_tokio(cx, async move {
-        match conn.snapshot().txn.map(|t| t.id) {
-            Some(txn) if commit => conn.commit(txn).await,
-            Some(txn) => conn.rollback(txn).await,
-            None => Ok(()),
+    let handle = window.window_handle();
+    let then = RefCell::new(then);
+    // Waits for this connection's answer once; later events find `then` taken.
+    cx.subscribe(transactions, move |_, event: &TxEvent, cx| {
+        if event.connection() != connection {
+            return;
         }
-    });
-    window
-        .spawn(cx, async move |cx| {
-            let ok = work.await.is_ok();
-            _ = cx.update(|window, cx| {
-                Connections::global(cx).update(cx, |c, cx| c.notify_activity(cx));
-                if ok && let Some(then) = then {
-                    then(window, cx);
-                }
-            });
-        })
-        .detach();
+        let done = match event {
+            TxEvent::Committed { .. } | TxEvent::RolledBack { .. } | TxEvent::Gone(_) => true,
+            TxEvent::Failed { .. } => {
+                then.borrow_mut().take();
+                false
+            }
+            TxEvent::Changed(_) => false,
+        };
+        if done && let Some(then) = then.borrow_mut().take() {
+            _ = handle.update(cx, |_, window, cx| then(window, cx));
+        }
+    })
+    .detach();
+    transactions.update(cx, |t, cx| if commit { t.commit(connection, txn, cx) } else { t.rollback(connection, txn, cx) });
 }
 
 /// Asks before running DDL that commits at once on a connection that
@@ -628,31 +871,223 @@ mod tests {
     use super::*;
     use jnana_db::Environment;
 
-    fn pending(writes: &[(&str, u64)]) -> PendingCommit {
-        let mut p = PendingCommit {
-            statements: 0,
-            rows: 0,
-            verb: None,
-            tab: None,
-            marks: vec![],
-            deadline: Some(Instant::now() + jnana_db::DEFAULT_AUTO_ROLLBACK),
-        };
-        for (sql, rows) in writes {
-            p.verb = if p.statements == 0 { jnana_db::sql::leading_keywords(sql, 1).into_iter().next() } else { None };
-            p.statements += 1;
-            p.rows += rows;
+    /// A transaction as a session would publish it.
+    #[derive(Clone, Debug, PartialEq)]
+    struct Txn {
+        id: u64,
+        writes: Vec<(String, u64)>,
+        deadline: Option<Instant>,
+    }
+
+    impl TxnView for Txn {
+        type Id = u64;
+        fn id(&self) -> u64 {
+            self.id
         }
-        p
+        fn writes(&self) -> Vec<String> {
+            self.writes.iter().map(|(s, _)| s.clone()).collect()
+        }
+        fn write_count(&self) -> usize {
+            self.writes.len()
+        }
+        fn first_write(&self) -> Option<String> {
+            self.writes.first().map(|(s, _)| s.clone())
+        }
+        fn rows_changed(&self) -> u64 {
+            self.writes.iter().map(|(_, n)| n).sum()
+        }
+        fn deadline(&self) -> Option<Instant> {
+            self.deadline
+        }
+    }
+
+    fn txn(id: u64, writes: &[(&str, u64)]) -> Txn {
+        Txn {
+            id,
+            writes: writes.iter().map(|(s, n)| (s.to_string(), *n)).collect(),
+            deadline: Some(Instant::now() + jnana_db::DEFAULT_AUTO_ROLLBACK),
+        }
+    }
+
+    fn open(writes: &[(&str, u64)]) -> OpenTxn<Txn> {
+        OpenTxn::new(txn(1, writes), true)
+    }
+
+    const CONN: Uuid = Uuid::from_u128(1);
+
+    fn tab(n: u64) -> EntityId {
+        EntityId::from(n)
+    }
+
+    fn run(tab_id: u64, statements: &[&str], marks: &[usize]) -> RunWrites {
+        RunWrites {
+            statements: statements.iter().map(|s| s.to_string()).collect(),
+            marks: marks.to_vec(),
+            tab: Some(tab(tab_id)),
+            returned_rows: 0,
+        }
     }
 
     #[test]
     fn the_strip_names_what_waits() {
-        let one = pending(&[("UPDATE orders SET a = 1", 42)]);
+        let one = open(&[("UPDATE orders SET a = 1", 42)]);
         assert_eq!(one.summary("nfs-prod (Production)"), "UPDATE changed 42 rows in nfs-prod (Production).");
-        let two = pending(&[("DELETE FROM a RETURNING *", 50), ("update b set c = 1", 7)]);
+        let two = open(&[("DELETE FROM a RETURNING *", 50), ("update b set c = 1", 7)]);
         assert_eq!(two.summary("nfs-prod (Production)"), "2 statements changed 57 rows in nfs-prod (Production).");
-        let row = pending(&[("INSERT INTO t VALUES (1)", 1)]);
+        let row = open(&[("INSERT INTO t VALUES (1)", 1)]);
         assert_eq!(row.summary("x"), "INSERT changed 1 row in x.");
+    }
+
+    #[test]
+    fn the_projection_follows_the_sessions_transaction() {
+        let mut book = Book::<Txn>::default();
+        // Jnana's BEGIN: open, nothing written yet, so nothing waits.
+        assert_eq!(book.set(CONN, Some(&txn(1, &[])), true), vec![Note::Changed]);
+        assert!(book.open(CONN).is_some() && book.pending(CONN).is_none());
+        // The write arrives: it waits for Commit.
+        let written = txn(1, &[("UPDATE t SET a = 1", 3)]);
+        book.set(CONN, Some(&written), true);
+        let p = book.pending(CONN).expect("pending");
+        assert_eq!((p.id(), p.statements(), p.rows()), (1, 1, 3));
+        // The same state again changes nothing.
+        assert!(book.set(CONN, Some(&written.clone()), true).is_empty());
+        // Committed by the user's own COMMIT: Connections announces the new
+        // state first, then how it ended; said once.
+        assert_eq!(book.set(CONN, None, true), vec![Note::Changed]);
+        assert!(book.open(CONN).is_none());
+        let notes = book.end(CONN, 1, Ended::Committed);
+        assert_eq!(notes, vec![Note::Ended { txn: 1, how: Ended::Committed, tab: None }]);
+        assert!(book.end(CONN, 1, Ended::Committed).is_empty(), "never twice");
+        // An end for a transaction it never saw says nothing.
+        assert!(book.end(CONN, 7, Ended::Committed).is_empty());
+    }
+
+    #[test]
+    fn only_connections_that_confirm_commits_wait_for_commit() {
+        let mut book = Book::<Txn>::default();
+        book.set(CONN, Some(&txn(1, &[("UPDATE t SET a = 1", 1)])), false);
+        assert!(book.open(CONN).is_some(), "the user's BEGIN is still an open transaction");
+        assert!(book.pending(CONN).is_none());
+        assert!(book.counting_down().is_empty(), "no strip, so no countdown to repaint");
+    }
+
+    #[test]
+    fn the_session_rolling_back_by_itself_is_reported_with_its_cause_and_tab() {
+        for cause in [RollbackCause::Timeout, RollbackCause::Server, RollbackCause::SessionLost] {
+            let mut book = Book::<Txn>::default();
+            book.set(CONN, Some(&txn(4, &[("DELETE FROM t", 9)])), true);
+            book.record(CONN, run(10, &["DELETE FROM t"], &[2]));
+            assert_eq!(book.counting_down(), vec![CONN]);
+            let notes = book.end(CONN, 4, Ended::RolledBack(cause));
+            assert_eq!(
+                notes,
+                vec![Note::Changed, Note::Ended { txn: 4, how: Ended::RolledBack(cause), tab: Some(tab(10)) }]
+            );
+            assert!(book.pending(CONN).is_none());
+            assert!(book.counting_down().is_empty());
+        }
+    }
+
+    #[test]
+    fn the_countdown_follows_the_sessions_deadline() {
+        let mut book = Book::<Txn>::default();
+        let now = Instant::now();
+        let mut t = txn(1, &[("UPDATE t SET a = 1", 1)]);
+        t.deadline = Some(now + Duration::from_secs(300));
+        book.set(CONN, Some(&t), true);
+        assert_eq!(book.pending(CONN).unwrap().remaining(now), Some(Duration::from_secs(300)));
+        // Another statement restarted the session's clock.
+        t.deadline = Some(now + Duration::from_secs(420));
+        t.writes.push(("UPDATE t SET a = 2".into(), 1));
+        book.set(CONN, Some(&t), true);
+        assert_eq!(book.pending(CONN).unwrap().remaining(now), Some(Duration::from_secs(420)));
+        // Auto-rollback off: no countdown.
+        t.deadline = None;
+        book.set(CONN, Some(&t), true);
+        assert_eq!(book.pending(CONN).unwrap().remaining(now), None);
+        assert!(book.counting_down().is_empty());
+    }
+
+    #[test]
+    fn jnanas_own_commit_is_not_reported_twice() {
+        let mut book = Book::<Txn>::default();
+        book.set(CONN, Some(&txn(2, &[("UPDATE t SET a = 1", 1)])), true);
+        book.begin_end(CONN, 2);
+        // The session's end event clears it, without an Ended note: the
+        // command's own answer reports Committed.
+        assert_eq!(book.end(CONN, 2, Ended::Committed), vec![Note::Changed]);
+        assert!(book.open(CONN).is_none());
+        // A refused end leaves the next end reported as usual.
+        book.set(CONN, Some(&txn(3, &[("UPDATE t SET a = 1", 1)])), true);
+        book.begin_end(CONN, 3);
+        book.end_failed(CONN, 3);
+        assert_eq!(book.end(CONN, 3, Ended::RolledBack(RollbackCause::Timeout)).len(), 2);
+    }
+
+    #[test]
+    fn a_runs_writes_bind_to_their_transaction_whichever_comes_first() {
+        // The session's events came first.
+        let mut book = Book::<Txn>::default();
+        book.set(CONN, Some(&txn(1, &[("UPDATE a SET x = 1", 4)])), true);
+        let mut r = run(10, &["UPDATE a SET x = 1  "], &[1]);
+        r.returned_rows = 0;
+        assert_eq!(book.record(CONN, r), vec![Note::Changed]);
+        let p = book.pending(CONN).unwrap();
+        assert_eq!((p.tab(), p.marks()), (Some(tab(10)), &[1][..]));
+
+        // The run's end came first: held until its transaction shows its writes.
+        let mut book = Book::<Txn>::default();
+        assert!(book.record(CONN, run(10, &["DELETE FROM a RETURNING *"], &[0])).is_empty());
+        book.set(CONN, Some(&txn(1, &[])), true);
+        assert_eq!(book.open(CONN).unwrap().tab(), None, "the BEGIN alone is not the run's write");
+        book.set(CONN, Some(&txn(1, &[("DELETE FROM a RETURNING *", 0)])), true);
+        assert_eq!(book.pending(CONN).unwrap().marks(), &[0]);
+    }
+
+    #[test]
+    fn rows_a_write_returned_count_as_changed() {
+        let mut book = Book::<Txn>::default();
+        // The session counts DELETE … RETURNING as 0 rows changed.
+        book.set(CONN, Some(&txn(1, &[("DELETE FROM a RETURNING *", 0)])), true);
+        let mut r = run(10, &["DELETE FROM a RETURNING *"], &[0]);
+        r.returned_rows = 50;
+        book.record(CONN, r);
+        assert_eq!(book.pending(CONN).unwrap().summary("x"), "DELETE changed 50 rows in x.");
+    }
+
+    #[test]
+    fn the_first_tab_keeps_the_gutter_marks() {
+        let mut book = Book::<Txn>::default();
+        book.set(CONN, Some(&txn(1, &[("UPDATE a SET x = 1", 1), ("UPDATE b SET y = 1", 1)])), true);
+        book.record(CONN, run(10, &["UPDATE a SET x = 1"], &[0]));
+        book.record(CONN, run(11, &["UPDATE b SET y = 1"], &[5]));
+        book.record(CONN, run(10, &["UPDATE a SET x = 1"], &[0, 3]));
+        let p = book.pending(CONN).unwrap();
+        assert_eq!((p.tab(), p.marks()), (Some(tab(10)), &[0, 3][..]));
+        assert_eq!(p.rows(), 2);
+    }
+
+    #[test]
+    fn a_new_transaction_starts_without_the_old_ones_marks() {
+        let mut book = Book::<Txn>::default();
+        book.set(CONN, Some(&txn(1, &[("UPDATE a SET x = 1", 1)])), true);
+        book.record(CONN, run(10, &["UPDATE a SET x = 1"], &[0]));
+        book.end(CONN, 1, Ended::RolledBack(RollbackCause::User));
+        book.set(CONN, Some(&txn(2, &[("UPDATE c SET z = 1", 1)])), true);
+        let p = book.pending(CONN).unwrap();
+        assert_eq!((p.id(), p.tab(), p.marks()), (2, None, &[][..]));
+    }
+
+    #[test]
+    fn forgetting_drops_everything_of_the_connection() {
+        let mut book = Book::<Txn>::default();
+        book.set(CONN, Some(&txn(1, &[("UPDATE a SET x = 1", 1)])), true);
+        book.record(CONN, run(10, &["UPDATE q SET r = 1"], &[0]));
+        assert!(book.forget(CONN));
+        assert!(book.open(CONN).is_none());
+        // The held run is gone too: it never binds to a later transaction.
+        book.set(CONN, Some(&txn(2, &[("UPDATE q SET r = 1", 1)])), true);
+        assert_eq!(book.open(CONN).unwrap().tab(), None);
     }
 
     #[test]
@@ -695,7 +1130,6 @@ mod tests {
         p.name = "nfs-prod".into();
         assert!(!confirms_commits(&p));
         assert_eq!(connection_label(&p), "nfs-prod");
-        assert_eq!(auto_rollback(&p), Some(Duration::from_secs(300)));
         p.confirm_commits = true;
         assert!(confirms_commits(&p));
         p.confirm_commits = false;

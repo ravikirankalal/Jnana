@@ -843,7 +843,6 @@ impl ResultsControls {
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
             _ = this.update_in(cx, |this, window, cx| {
-                Connections::global(cx).update(cx, |c, cx| c.notify_activity(cx));
                 match result {
                     Ok(_) => {
                         window.close_dialog(cx);
