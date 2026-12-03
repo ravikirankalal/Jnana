@@ -18,6 +18,7 @@ Phase 4 implements the architecture review in `docs/HLD-REVIEW.md` (findings R1â
 - **Decisions.** Points that change product behaviour are listed per step. The orchestrator settles them with the project owner before that step's code starts.
 - **UI.** Any new or changed UI is drawn as a mockup first (Claude Design canvas, Jnana's tokens). It is built only after the project owner approves it (CLAUDE.md).
 - **Tracking.** The tracker at the end of this file is updated as each ticket changes state, in the same turn.
+- **Merging.** The project owner decided on 3 Dec 2026 that each step's PR is squash-merged as soon as it meets the definition of done, without a separate go-ahead.
 
 ## Owners
 
@@ -153,14 +154,135 @@ The contract is written below, under *Contract: step 1*, before the step starts.
 
 ## Contract: step 1
 
-*Written by the orchestrator before step 1 starts.*
+**Today.** Session and transaction state is decided in several places at once:
+- the database layer's `Connection` keeps `alive`, `status`, `in_txn`, `txn` and `busy`, and its notices;
+- the upkeep loop sends the automatic ROLLBACK;
+- Connections keeps its own `lost` and `reconnecting` sets;
+- `ConnState` merges all of these;
+- Transactions builds pending commits from tab output, and its 1 s ticker can send a second automatic ROLLBACK;
+- the workspace polls every second, and session notices have two consumers that race;
+- the explorer finds DDL by scanning the Activity log.
+
+The `revision` watch channel exists, but nothing uses it.
+
+**After step 1.** The Session in the database layer is the only writer of session state, and it publishes every change as an event. The UI keeps only projections built from those events, plus presentation state (which tab made which write).
+
+### `jnana-db` (db-owner, 1.1)
+
+```rust
+// crates/db/src/session.rs (new)
+pub struct TxnId(u64);                 // unique per Connection, never reused
+pub struct RunId(u64);
+
+pub enum Link { Connected, Reconnecting, Lost, Closed }
+
+pub struct TxnInfo {
+    pub id: TxnId,
+    pub opened_by: TxnOrigin,          // Confirming (Jnana's auto-BEGIN) | User (their BEGIN) | Implicit (Oracle DML)
+    pub opened_at: Instant,
+    pub last_activity: Instant,
+    pub deadline: Option<Instant>,     // auto-rollback time; None when the profile has none
+    pub writes: Vec<String>,           // statements that changed data, in order
+    pub rows_changed: u64,
+}
+
+pub struct SessionSnapshot {           // complete state; cheap to clone
+    pub rev: u64,                      // +1 on every change
+    pub link: Link,
+    pub txn: Option<TxnInfo>,
+    pub running: Option<RunId>,
+    pub latency: Option<Duration>,
+}
+
+pub enum RollbackCause { User, Timeout, Server, SessionLost, Failed /* apply_edits failure */ }
+
+pub enum SessionEvent {
+    State(SessionSnapshot),                       // after every change; always first on a new stream
+    TxnOpened(TxnId),
+    TxnCommitted(TxnId),
+    TxnRolledBack { txn: TxnId, cause: RollbackCause, statements: usize, rows_changed: u64 },
+    DdlExecuted { statement: String },            // user DDL that succeeded, from its classification at execution
+    LogAppended { seq: u64 },                     // a statement of this connection entered the ActivityLog
+    Reconnected { statement: Option<String>, lost_txn: Option<TxnId> },
+    ReconnectFailed { message: String },
+}
+
+pub trait Clock: Send + Sync { fn now(&self) -> Instant; }   // SystemClock; ManualClock under cfg(test)/test-support
+```
+
+- **Pure core.**
+  - `SessionCore::apply(&mut self, input: Input, now: Instant, policy: &TxnPolicy) -> Vec<Output>` is the only code that changes session state. `Output` is an event to publish, or an action to run, such as `Rollback { txn, cause: Timeout }`.
+  - Inputs cover: statement started and finished (class, transaction effect, rows, ok/err), ping result, tick, link lost, reconnected, reconnect failed, commit and rollback finished, close.
+  - Unit tests cover the whole state machine with a manual clock. They need no server and no sleeps.
+- **`Session`.**
+  - `Session` is owned by `Connection`; there is one per connection in this step.
+  - It holds the core behind one lock, runs the upkeep task (tick, keep-alive, auto-rollback), and fans out events.
+  - The `alive`, `status`, `in_txn`, `txn`, `busy` and `notices` fields of `Connection` and the `revision` watch go away. Their meaning moves into the core.
+- **Subscribing.**
+  - `Connection::events(&self) -> SessionEvents`. This is a per-subscriber unbounded stream (tokio `mpsc`), usable from any executor, whose first item is `State(snapshot)`. A subscriber that falls behind loses nothing.
+  - `Connection::snapshot(&self) -> SessionSnapshot` is for synchronous reads.
+- **Commands.**
+  - `commit(&self, txn: TxnId)` and `rollback(&self, txn: TxnId)` return `Err(TxnGone)` when `txn` is no longer the open transaction, and send nothing.
+  - The user's own COMMIT or ROLLBACK typed in the editor still goes through `exec`, and the core sees it.
+- **Single writer.**
+  - The automatic rollback is sent only by the Session.
+  - `apply_edits`, `check_alive`, `recover` and `reconnect_staged` report to the core rather than writing flags.
+- **Removed or replaced public API:**
+  - `take_notices` and `SessionNotice` are replaced by events.
+  - `subscribe` is replaced by `events`.
+  - `is_alive`, `in_transaction`, `auto_rollback_in`, `status` and `latency` become reads of `snapshot()`, kept for now as thin wrappers.
+  - `pending_commit` goes away.
+- **Tests.**
+  - Core unit tests cover:
+    - opening, committing and rolling back for each engine's transaction effects;
+    - auto-rollback at the deadline, exactly once;
+    - a stale `TxnId` being refused;
+    - a lost link during a transaction ending in `TxnRolledBack{SessionLost}`;
+    - an `apply_edits` failure.
+  - Live tests against local PostgreSQL, MariaDB and Oracle cover the event sequence of a run, a commit and an auto-rollback.
+
+### `jnana-connections`, `jnana-app` (shell-owner, 1.2)
+- **Event bridge.** For each connection it opens, Connections starts one GPUI task that reads `events()`. The task ends when the stream does.
+- **The projection.** It keeps `SessionSnapshot` per connection. The `lost` and `reconnecting` sets go, and `status` and `is_lost` read the snapshot.
+- **Events it emits:**
+  - `StatusChanged(id)` when `link`, `running` or `latency` change;
+  - `TxnChanged(id)` on any change to the transaction;
+  - `DdlExecuted(id)`;
+  - `ActivityChanged`, on `LogAppended`, coalesced to at most one per frame;
+  - `SessionNotice(id, â€¦)`, for Reconnected and ReconnectFailed.
+- **`ConnState`.** Derived only from the projection. `session::state_of` stops reading `Connection` directly.
+- **Polling removed.** The workspace's 1 s session poll and its `take_notices` go. `SessionWatch` updates on `StatusChanged`.
+- **Status bar.** The status bar's transaction state and latency read the projection.
+- **Routing notices.** The workspace sends a `SessionNotice` to the tab that last ran on that connection, or to its front tab if there is none.
+- **`notify_activity`.** It stays as a no-op for now, so other crates still compile. Each owner removes their own calls in their ticket.
+
+### `jnana-query` (query-owner, 1.3)
+- **What the projection holds.** Transactions keeps, per connection, the `TxnInfo` from `TxnChanged` and the transaction events. It also keeps presentation state that only the UI knows: which tab and which result rows each write came from.
+- **The ticker.** It only repaints the countdown while something is pending. It never sends a ROLLBACK and never reads `Connection`.
+- **Commit and rollback** call `commit(txn_id)` / `rollback(txn_id)` with the id on screen. `TxnGone` shows "This transaction already ended" and refreshes.
+- **`after_run`.** It stops calling `take_notices` and reading `in_transaction()`; notices arrive as `SessionNotice`.
+- **Reconnect.** The direct `conn.reconnect()` in `tab.rs` goes through `Connections::reconnect`.
+- **Cleanup.** Remove this crate's `notify_activity` calls.
+
+### `jnana-explorer` (explorer-owner, 1.4)
+- **DDL.** `check_for_ddl` and `activity_seen` go. On `DdlExecuted(id)`, the active connection reloads after the existing 300 ms delay, and other connections are marked stale.
+- **Lost and reconnect.** Handling reads the projection on `StatusChanged`.
+- **Cleanup.** Remove this crate's `notify_activity` calls.
+
+### Order and review
+1. 1.1 lands first.
+2. 1.2, 1.3 and 1.4 then run in parallel against it.
+3. The orchestrator checks the result against the code map in the review notes:
+   - no UI crate reads `in_transaction`, `is_alive`, `status` or `auto_rollback_in`;
+   - `take_notices` is gone;
+   - exactly one place sends an automatic ROLLBACK.
 
 ## Tracker
 
 | Ticket | Owner | Status | Notes |
 |---|---|---|---|
-| 0.1 | query-owner | to do | |
-| 1.1 | db-owner | to do | |
+| 0.1 | query-owner | done | tests pressed Ctrl (Linux-only); now `secondary-*` like every other test. Baseline 3 Dec: workspace 701 passed, 0 failed (keychain tests skipped) |
+| 1.1 | db-owner | in progress | branch phase4/step-1 |
 | 1.2 | shell-owner | to do | after 1.1's contract |
 | 1.3 | query-owner | to do | after 1.1's contract |
 | 1.4 | explorer-owner | to do | after 1.1's contract |

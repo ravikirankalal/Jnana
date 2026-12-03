@@ -141,7 +141,7 @@ fn find_in_results_counts_and_closes_with_escape(cx: &mut TestAppContext) {
     let tab = ui.front(cx);
     ui.replay_customers(cx, &tab);
     ui.click(cx, row(0));
-    ui.press(cx, "ctrl-f");
+    ui.press(cx, "secondary-f");
     ui.look(cx, |w, _| assert!(shown(w, "find-results-input"), "⌘F in the grid opens find"));
     ui.type_text(cx, "a");
     cx.run_until_parked();
@@ -195,7 +195,7 @@ fn your_own_query_ends_edit_mode_and_asks_first_with_changes(cx: &mut TestAppCon
     assert!(editing(cx));
     ui.look(cx, |w, _| assert!(shown(w, "edit-strip")));
     let runs = ui.run_requests(cx, &tab).len();
-    ui.press(cx, "ctrl-enter");
+    ui.press(cx, "secondary-enter");
     cx.run_until_parked();
     assert!(!editing(cx), "edit mode ends");
     assert_eq!(ui.run_requests(cx, &tab).len(), runs + 1, "and the statement runs");
@@ -207,7 +207,7 @@ fn your_own_query_ends_edit_mode_and_asks_first_with_changes(cx: &mut TestAppCon
     let controls = tab.read_with(cx, |t, _| t.results_controls().clone());
     ui.act(cx, move |_, cx| controls.update(cx, |c, cx| c.delete_first_row_for_test(cx)));
     let runs = ui.run_requests(cx, &tab).len();
-    ui.press(cx, "ctrl-enter");
+    ui.press(cx, "secondary-enter");
     cx.run_until_parked();
     assert!(editing(cx), "nothing changes until you choose");
     assert_eq!(ui.run_requests(cx, &tab).len(), runs, "and nothing runs yet");
