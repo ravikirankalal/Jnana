@@ -74,7 +74,8 @@ while true; do
   # test-<crate> -> unit and integration tests of that one crate only (jnana-<crate>)
   for t in $(echo "$owners" | tr ' ' '\n' | grep '^test-' || true); do
     crate=${t#test-}
-    timeout --kill-after=10 ${TEST_TIMEOUT:-600} cargo test -p "jnana-$crate" --lib --bins --tests --no-fail-fast --message-format=short -- --skip keychain > "$B/$t.log" 2>&1
+    pkg="jnana-$crate"; [ "$crate" = app ] && pkg=jnana   # the app crate's package is `jnana`
+    timeout --kill-after=10 ${TEST_TIMEOUT:-600} cargo test -p "$pkg" --lib --bins --tests --no-fail-fast --message-format=short -- --skip keychain > "$B/$t.log" 2>&1
     extra="$extra $t=$([ $? -eq 0 ] && echo ok || echo fail)"
   done
   if echo "$owners" | grep -qw live; then
