@@ -977,11 +977,6 @@ mod tests {
         );
         assert_eq!(index_expression("UPPER(\"A\")||\"B\""), "UPPER(\"A\")||\"B\"");
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn a_rejected_logon_reads_as_ora_01017() {
