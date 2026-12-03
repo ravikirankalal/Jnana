@@ -32,12 +32,17 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$GH_TOKEN" ]; then echo "PROJECT_TOKEN secret is not set"; exit 1; fi
-          proj=$(gh api graphql -f login="$OWNER" -f query='
-            query($login: String!) { user(login: $login) { projectsV2(first: 50) { nodes {
-              id title
-              field(name: "Status") { ... on ProjectV2SingleSelectField { id options { id name } } }
-            } } } }' --jq ".data.user.projectsV2.nodes[] | select(.title == \"$PROJECT_TITLE\")")
-          [ -n "$proj" ] || { echo "Project '$PROJECT_TITLE' not found"; exit 1; }
+          # Look in the owner's projects and the repository's linked projects;
+          # match the title ignoring case and surrounding spaces.
+          all=$(gh api graphql -f login="$OWNER" -f name="${REPO#*/}" -f query='
+            fragment P on ProjectV2 { id title
+              field(name: "Status") { ... on ProjectV2SingleSelectField { id options { id name } } } }
+            query($login: String!, $name: String!) {
+              user(login: $login) { projectsV2(first: 50) { nodes { ...P } } }
+              repository(owner: $login, name: $name) { projectsV2(first: 50) { nodes { ...P } } }
+            }' --jq '[.data.user.projectsV2.nodes[], .data.repository.projectsV2.nodes[]]')
+          proj=$(jq -c --arg t "$PROJECT_TITLE" 'map(select((.title | ascii_downcase | gsub("^\\s+|\\s+$"; "")) == ($t | ascii_downcase))) | .[0] // empty' <<<"$all")
+          [ -n "$proj" ] || { echo "Project '$PROJECT_TITLE' not found. Projects this token can see:"; jq -r '.[].title' <<<"$all" | sort -u; exit 1; }
           pid=$(jq -r .id <<<"$proj"); fid=$(jq -r .field.id <<<"$proj")
           opt() { jq -r --arg n "$1" '.field.options[] | select(.name | ascii_downcase == ($n | ascii_downcase)) | .id' <<<"$proj"; }
 
