@@ -6,7 +6,14 @@ Phase 4 implements the architecture review in `docs/HLD-REVIEW.md` (findings R1â
 
 ## How the phase runs
 
-- **Steps.** Each step is one branch (`phase4/step-N`) and one pull request. Steps run in order, because each one builds on the last. Within a step, owners work in parallel where their tickets don't depend on each other.
+- **Batches (changed 3 Dec, project owner).** The remaining steps are grouped to cut builds, test runs and hand-offs:
+  - **Batch A: steps 2 and 3** (policy gate, server-side safety, session epochs, explicit loss).
+  - **Batch B: steps 4 and 5** (control lane, owned runs, metadata scheduling, a session per tab).
+  - **Batch C: steps 6 and 7** (engine split, bound edits, split Connections, thin shell).
+  - **QA phase** after batch C: every test (workspace suite, live PostgreSQL / MariaDB / Oracle, visual regression, app QA at 2x) runs together, and the fixes land in one QA branch.
+
+  Each batch is one branch (`phase4/batch-A` â€¦) and one pull request, built by **one agent across all crates**, in step order. The tickets stay as GitHub issues for the board; the batch agent updates them. Decisions and mockups for every batch are settled up front, in one round with the project owner.
+- **Steps.** Steps run in order, because each one builds on the last.
 - **Owners.** Owners are subagents, assigned by the path table below. The orchestrator (the lead session) does the following:
   - writes each step's contract before the step starts;
   - briefs each owner;
@@ -48,13 +55,16 @@ Phase 4 implements the architecture review in `docs/HLD-REVIEW.md` (findings R1â
    - what isn't done;
    - requests for other owners.
 
-## Definition of done for a step
+## Definition of done for a batch
 
-- Every ticket in the step is done and reviewed.
-- `nice cargo test --workspace --all-targets --offline -j 4` passes. The step-0 baseline is green, and stays green.
-- Live tests pass against local PostgreSQL, MariaDB and Oracle where the step touches engine behaviour.
-- The HLD sections the step changes are updated, and this tracker is current.
-- One PR per step, squash-merged.
+- Every ticket in the batch is done and reviewed; the review rules of its steps hold (grep checks).
+- `cargo check --workspace --all-targets` is clean (0 errors, 0 warnings). Tests are written with the code but run in the QA phase.
+- The HLD sections the batch changes are updated, and this tracker is current.
+- One PR per batch, squash-merged once its CI checks pass and review comments are triaged.
+
+## Definition of done for the phase (QA phase)
+
+- `cargo test --workspace --all-targets` passes; live tests pass against local PostgreSQL, MariaDB and Oracle; visual regression passes; the app is checked at 2x against the approved mockups.
 
 ## Steps
 
