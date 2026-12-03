@@ -12,7 +12,7 @@ use gpui_kit::{
     AnyWindowHandle, AppContext as _, Bounds, Styled as _, ClipboardItem, Context, Entity, IntoElement, Render, TestAppContext, Window,
     WindowBounds, WindowOptions, div, px, size,
 };
-use jnana_db::{ConnectionProfile, Engine, Environment, SshTunnel, TlsMode};
+use jnana_db::{ConnectionProfile, Engine, Environment, ReconnectMode, SshTunnel, TlsMode};
 
 use super::{Attempt, ConnectionDialog, Kind, Mode, Origin, Row, Section, Step, open_for_test};
 use crate::Connections;
@@ -258,6 +258,7 @@ fn save_guesses_production_and_confirms_commits(cx: &mut TestAppContext) {
         assert_eq!(d.step, Step::SaveAs);
         assert_eq!(d.profile.environment, Some(Environment::Production));
         assert!(d.profile.confirm_commits);
+        assert_eq!(d.profile.reconnect, ReconnectMode::Manual, "Production starts on Manual (D9)");
     });
     look(cx, window, |window, _| assert!(window.try_find("production-line").is_some()));
 }
@@ -301,4 +302,59 @@ fn unreachable_keeps_the_details_and_offers_save_without_connecting(cx: &mut Tes
     assert_eq!(name, "db.prod.internal", "the suggested name: no database, so the host");
     assert_eq!(status, crate::ConnStatus::Idle, "not connected");
     assert!(!look(cx, window, |window, cx| window.has_active_dialog(cx)));
+}
+
+fn saved_read_only(cx: &mut TestAppContext, name: &str, engine: Engine) -> ConnectionProfile {
+    let mut p = ConnectionProfile::new(engine);
+    p.name = name.into();
+    p.host = "db.internal".into();
+    p.user = "NFS_OPS".into();
+    p.read_only = true;
+    let saved = p.clone();
+    cx.update(|cx| Connections::global(cx).update(cx, |c, cx| c.save_profile(saved, cx)));
+    p
+}
+
+#[gpui_kit::test]
+fn oracle_read_only_shows_the_read_only_user_advice(cx: &mut TestAppContext) {
+    let window = setup(cx);
+    let profile = saved_read_only(cx, "nfs-ora", Engine::Oracle);
+    cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(profile.id, Some(Section::Safety)), window, cx)).unwrap();
+    cx.run_until_parked();
+    look(cx, window, |window, _| {
+        assert!(window.try_find("oracle-read-only-advice").is_some(), "Oracle can't enforce read-only: advice shown");
+        assert!(window.try_find("read-only-enforced").is_none());
+    });
+    // Copy puts the example grant on the clipboard.
+    act(cx, window, |window, cx| window.click("oracle-advice-copy", cx));
+    let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    let copied = copied.expect("the grant was copied");
+    assert!(copied.starts_with("CREATE USER nfs_ops_ro"), "{copied}");
+    assert!(copied.contains("GRANT SELECT ON nfs_ops.table_name TO nfs_ops_ro;"));
+}
+
+#[gpui_kit::test]
+fn postgres_read_only_says_the_server_enforces_it(cx: &mut TestAppContext) {
+    let window = setup(cx);
+    let profile = saved_read_only(cx, "nfs-pg", Engine::Postgres);
+    cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(profile.id, Some(Section::Safety)), window, cx)).unwrap();
+    cx.run_until_parked();
+    look(cx, window, |window, _| {
+        assert!(window.try_find("read-only-enforced").is_some());
+        assert!(window.try_find("oracle-read-only-advice").is_none(), "no advice where the server enforces it");
+        assert!(window.try_find("reconnect-mode").is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn production_defaults_to_manual_reconnect_until_the_user_chooses(cx: &mut TestAppContext) {
+    let (window, view) = open(cx, Mode::New);
+    act(cx, window, |_, cx| view.update(cx, |d, cx| d.set_environment(Some(Environment::Production), cx)));
+    view.read_with(cx, |d, _| assert_eq!(d.profile.reconnect, ReconnectMode::Manual));
+    act(cx, window, |_, cx| view.update(cx, |d, cx| d.set_environment(Some(Environment::Development), cx)));
+    view.read_with(cx, |d, _| assert_eq!(d.profile.reconnect, ReconnectMode::Automatic));
+    // A choice the user made outlives a change of environment.
+    act(cx, window, |_, cx| view.update(cx, |d, _| d.set_reconnect(ReconnectMode::Automatic)));
+    act(cx, window, |_, cx| view.update(cx, |d, cx| d.set_environment(Some(Environment::Production), cx)));
+    view.read_with(cx, |d, _| assert_eq!(d.profile.reconnect, ReconnectMode::Automatic));
 }

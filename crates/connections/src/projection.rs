@@ -5,17 +5,27 @@
 
 use std::collections::HashMap;
 
-use jnana_db::{RollbackCause, SessionEvent, SessionSnapshot, TxnId};
+use jnana_db::{Epoch, InFlight, LostTxn, RollbackCause, SessionEvent, SessionSnapshot, TxnId};
 use uuid::Uuid;
 
 /// Something the session said happened to it, for the tab that last ran on
-/// the connection (or its front tab): Jnana's own recovery after a loss.
+/// the connection (or its front tab).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionNotice {
-    /// The session was found lost and Jnana reconnected. `statement`: the
-    /// one that did not run (or did not finish) and is not retried.
-    /// `lost_txn`: the transaction the old session took with it.
-    Reconnected { statement: Option<String>, lost_txn: Option<TxnId> },
+    /// Session `epoch` was found lost, with what went with it: its
+    /// transaction (rolled back by the server), the statement in flight,
+    /// the user's settings and temporary tables.
+    Lost {
+        epoch: Epoch,
+        txn: Option<LostTxn>,
+        in_flight: Option<InFlight>,
+        settings: Vec<String>,
+        temp_objects: Vec<String>,
+    },
+    /// A fresh session `epoch` replaced the old one (Jnana's recovery or
+    /// the user's Reconnect). `not_restored`: the user's settings it did
+    /// not run again.
+    Reconnected { epoch: Epoch, not_restored: Vec<String> },
     /// Reconnecting after a loss failed; the session stays lost.
     ReconnectFailed { message: String },
 }
@@ -46,7 +56,8 @@ pub(crate) enum Typed {
 /// What one batch of events changed.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Changes {
-    /// `link`, `running` or `latency` changed (or the first state arrived).
+    /// `link`, `running`, `latency`, `epoch` or `not_restored` changed (or
+    /// the first state arrived).
     pub status: bool,
     /// The transaction opened, changed or ended.
     pub txn: bool,
@@ -98,6 +109,8 @@ impl Projection {
                             changes.status |=
                                 old.link != next.link || old.running != next.running || old.latency != next.latency;
                             changes.txn |= old.txn != next.txn;
+                            // A new session, or its settings replayed or dismissed.
+                            changes.status |= old.epoch != next.epoch || old.not_restored != next.not_restored;
                         }
                         None => {
                             changes.status = true;
@@ -117,8 +130,11 @@ impl Projection {
                 }
                 SessionEvent::DdlExecuted { .. } => changes.typed.push(Typed::Ddl),
                 SessionEvent::LogAppended { .. } => changes.activity = true,
-                SessionEvent::Reconnected { statement, lost_txn } => {
-                    changes.typed.push(Typed::Notice(SessionNotice::Reconnected { statement, lost_txn }));
+                SessionEvent::SessionLost { epoch, txn, in_flight, settings, temp_objects } => {
+                    changes.typed.push(Typed::Notice(SessionNotice::Lost { epoch, txn, in_flight, settings, temp_objects }));
+                }
+                SessionEvent::Reconnected { epoch, not_restored } => {
+                    changes.typed.push(Typed::Notice(SessionNotice::Reconnected { epoch, not_restored }));
                 }
                 SessionEvent::ReconnectFailed { message } => {
                     changes.typed.push(Typed::Notice(SessionNotice::ReconnectFailed { message }));
@@ -138,7 +154,7 @@ mod tests {
     use super::*;
 
     fn snap(rev: u64, link: Link) -> SessionSnapshot {
-        SessionSnapshot { rev, link, txn: None, running: None, latency: None }
+        SessionSnapshot { rev, link, txn: None, running: None, latency: None, epoch: Epoch::FIRST, not_restored: vec![] }
     }
 
     #[test]
@@ -195,7 +211,14 @@ mod tests {
         let c = p.apply(
             id,
             vec![
-                SessionEvent::Reconnected { statement: Some("SELECT 1".into()), lost_txn: None },
+                SessionEvent::SessionLost {
+                    epoch: Epoch::FIRST,
+                    txn: None,
+                    in_flight: Some(InFlight::Unknown { statement: "SELECT 1".into() }),
+                    settings: vec!["SET ROLE r".into()],
+                    temp_objects: vec![],
+                },
+                SessionEvent::Reconnected { epoch: Epoch::for_test(2), not_restored: vec!["SET ROLE r".into()] },
                 SessionEvent::ReconnectFailed { message: "refused".into() },
             ],
             true,
@@ -203,7 +226,14 @@ mod tests {
         assert_eq!(
             c.typed,
             vec![
-                Typed::Notice(SessionNotice::Reconnected { statement: Some("SELECT 1".into()), lost_txn: None }),
+                Typed::Notice(SessionNotice::Lost {
+                    epoch: Epoch::FIRST,
+                    txn: None,
+                    in_flight: Some(InFlight::Unknown { statement: "SELECT 1".into() }),
+                    settings: vec!["SET ROLE r".into()],
+                    temp_objects: vec![],
+                }),
+                Typed::Notice(SessionNotice::Reconnected { epoch: Epoch::for_test(2), not_restored: vec!["SET ROLE r".into()] }),
                 Typed::Notice(SessionNotice::ReconnectFailed { message: "refused".into() }),
             ]
         );

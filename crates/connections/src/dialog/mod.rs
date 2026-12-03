@@ -314,6 +314,9 @@ pub struct ConnectionDialog {
     pub(crate) tns: Entity<SelectState<Vec<TnsItem>>>,
     pub(crate) tns_aliases: Vec<TnsAlias>,
     pub(crate) advanced_open: bool,
+    /// Whether the user picked a reconnect mode; until then it follows the
+    /// environment's default (Production: Manual).
+    pub(crate) reconnect_chosen: bool,
     pub(crate) open_section: Option<SectionKey>,
     pub(crate) ssh_on: bool,
     pub(crate) ssh_kind: SshKind,
@@ -460,6 +463,7 @@ impl ConnectionDialog {
             tns,
             tns_aliases,
             advanced_open: false,
+            reconnect_chosen: false,
             open_section: None,
             ssh_on: false,
             ssh_kind: SshKind::Agent,
@@ -842,7 +846,17 @@ impl ConnectionDialog {
         if env == Some(Environment::Production) {
             self.profile.confirm_commits = true;
         }
+        // Production starts on Manual reconnect, until the user chooses (D9).
+        if !self.reconnect_chosen {
+            self.profile.reconnect = jnana_db::ReconnectMode::default_for(env);
+        }
         cx.notify();
+    }
+
+    /// The user's choice of reconnect mode, kept over the environment's default.
+    pub(crate) fn set_reconnect(&mut self, mode: jnana_db::ReconnectMode) {
+        self.profile.reconnect = mode;
+        self.reconnect_chosen = true;
     }
 
     pub(crate) fn set_color(&mut self, color: Option<TabColor>, cx: &mut Context<Self>) {
@@ -1366,6 +1380,9 @@ impl ConnectionDialog {
             profile.environment = logic::guess_environment(&profile.host);
             if profile.environment == Some(Environment::Production) {
                 profile.confirm_commits = true;
+                if !self.reconnect_chosen {
+                    profile.reconnect = jnana_db::ReconnectMode::Manual;
+                }
             }
         }
         self.finish(profile, None, false, window, cx);

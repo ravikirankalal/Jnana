@@ -731,7 +731,7 @@ mod tests {
     use super::*;
 
     fn snap(rev: u64, link: Link) -> SessionSnapshot {
-        SessionSnapshot { rev, link, txn: None, running: None, latency: None }
+        SessionSnapshot { rev, link, txn: None, running: None, latency: None, epoch: jnana_db::Epoch::FIRST, not_restored: vec![] }
     }
 
     /// A simulated session's events, the announcements they make and the
@@ -786,7 +786,7 @@ mod tests {
             &entity,
             id,
             vec![
-                SessionEvent::Reconnected { statement: Some("SELECT 1".into()), lost_txn: None },
+                SessionEvent::Reconnected { epoch: jnana_db::Epoch::for_test(2), not_restored: vec![] },
                 SessionEvent::DdlExecuted { statement: "CREATE TABLE t (a int)".into() },
                 SessionEvent::State(snap(0, Link::Connected)),
             ],
@@ -797,7 +797,7 @@ mod tests {
                 ConnectionsEvent::StatusChanged(id),
                 ConnectionsEvent::SessionNotice(
                     id,
-                    SessionNotice::Reconnected { statement: Some("SELECT 1".into()), lost_txn: None }
+                    SessionNotice::Reconnected { epoch: jnana_db::Epoch::for_test(2), not_restored: vec![] }
                 ),
                 ConnectionsEvent::DdlExecuted(id),
             ]
