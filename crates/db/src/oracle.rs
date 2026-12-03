@@ -489,25 +489,28 @@ ORDER BY 1, 2";
     /// The dictionary is read with flat queries, not correlated subqueries:
     /// on a 19c with a large dictionary (podimpl, ~150k columns) a primary-key
     /// subquery per column cost ~200 ms a column (26 s for 107 columns). The
-    /// primary key comes from a materialized WITH (one read, ~0.3 s).
+    /// primary and foreign key columns come from a materialized WITH (one
+    /// read: ~1.2 s cold, ~0.25 s warm on podimpl), so the Columns tab marks
+    /// them without reading the constraints.
     async fn read_columns(&self, schema: &str, table: &str, tracer: &Tracer) -> Result<Vec<ColumnInfo>> {
         let (s, t) = (quote_literal(schema, Engine::Oracle), quote_literal(table, Engine::Oracle));
         let has_vc = self.has_default_vc;
         let default_column = if has_vc { "c.data_default_vc" } else { "NULL" };
         let sql = format!(
-            "WITH pk AS (SELECT /*+ MATERIALIZE */ kc.column_name FROM all_cons_columns kc
-  WHERE kc.owner = {s} AND kc.table_name = {t}
-    AND kc.constraint_name IN (SELECT k.constraint_name FROM all_constraints k
-      WHERE k.owner = {s} AND k.table_name = {t} AND k.constraint_type = 'P'))
+            "WITH keys AS (SELECT /*+ MATERIALIZE */ kc.column_name, k.constraint_type
+  FROM all_constraints k JOIN all_cons_columns kc
+    ON kc.owner = k.owner AND kc.constraint_name = k.constraint_name AND kc.table_name = k.table_name
+  WHERE k.owner = {s} AND k.table_name = {t} AND k.constraint_type IN ('P', 'R'))
 SELECT c.column_name,
        c.data_type || CASE
          WHEN c.data_type IN ('VARCHAR2', 'NVARCHAR2', 'CHAR', 'NCHAR', 'RAW') THEN '(' || c.char_length || ')'
          WHEN c.data_type = 'NUMBER' AND c.data_precision IS NOT NULL THEN '(' || c.data_precision || ',' || c.data_scale || ')'
        END,
        c.nullable,
-       (SELECT 'Y' FROM pk WHERE pk.column_name = c.column_name AND ROWNUM = 1),
+       (SELECT 'Y' FROM keys WHERE keys.column_name = c.column_name AND keys.constraint_type = 'P' AND ROWNUM = 1),
        {default_column},
-       c.default_length
+       c.default_length,
+       (SELECT 'Y' FROM keys WHERE keys.column_name = c.column_name AND keys.constraint_type = 'R' AND ROWNUM = 1)
 FROM all_tab_columns c
 WHERE c.owner = {s} AND c.table_name = {t}
 ORDER BY c.column_id"
@@ -540,6 +543,7 @@ WHERE c.owner = {s} AND c.table_name = {t} AND c.default_length > 0"
                 let default = r[4].clone().or_else(|| defaults.remove(&name));
                 ColumnInfo {
                     primary_key: r[3].as_deref() == Some("Y"),
+                    foreign_key: r[6].as_deref() == Some("Y"),
                     data_type: r[1].clone().unwrap_or_default(),
                     nullable: r[2].as_deref() == Some("Y"),
                     default: default.map(|d| d.trim().to_string()),
@@ -551,17 +555,32 @@ WHERE c.owner = {s} AND c.table_name = {t} AND c.default_length > 0"
 
     /// Columns, indexes and constraints from the `ALL_*` views, the DDL from
     /// `DBMS_METADATA.GET_DDL`. Sizes come from `USER_SEGMENTS`, so only for
-    /// the user's own tables; row counts are the optimizer statistics.
-    /// Without `with_ddl` the DDL is left for [`OraBackend::ddl`]
-    /// (`ddl_later`): `GET_DDL` alone can take seconds.
-    pub async fn table_details(
-        &self,
-        schema: &str,
-        name: &str,
-        kind: ObjectKind,
-        with_ddl: bool,
-        tracer: &Tracer,
-    ) -> Result<TableDetails> {
+    /// the user's own tables; row counts are the optimizer statistics. The
+    /// inspector reads these parts one at a time, as their tabs are opened.
+    pub async fn table_details(&self, schema: &str, name: &str, kind: ObjectKind, tracer: &Tracer) -> Result<TableDetails> {
+        let (columns, row_estimate) = self.columns_part(schema, name, tracer).await?;
+        let constraints = self.constraints_part(schema, name, tracer).await?;
+        let (indexes, size_bytes) = self.indexes_part(schema, name, tracer).await?;
+        let ddl = self.ddl(schema, name, kind, tracer).await.map_err(|e| format!("{e:#}"));
+        Ok(TableDetails {
+            schema: schema.to_string(),
+            name: name.to_string(),
+            kind,
+            columns,
+            indexes,
+            constraints,
+            ddl,
+            row_estimate,
+            size_bytes,
+        })
+    }
+
+    // Each part is flat queries, joined here: correlated subqueries per row
+    // took ~7 s each for indexes and constraints on podimpl, and every extra
+    // query waits its turn on the one metadata session.
+
+    /// The columns (with their key marks) and the optimizer's row count.
+    pub async fn columns_part(&self, schema: &str, name: &str, tracer: &Tracer) -> Result<(Vec<ColumnInfo>, Option<i64>)> {
         let (s, t) = (quote_literal(schema, Engine::Oracle), quote_literal(name, Engine::Oracle));
         let columns = self.list_columns(schema, name, tracer).await?;
         let row_estimate = self
@@ -571,13 +590,15 @@ WHERE c.owner = {s} AND c.table_name = {t} AND c.default_length > 0"
             .next()
             .and_then(|r| r.into_iter().next().flatten())
             .and_then(|v| v.parse().ok());
+        Ok((columns, row_estimate))
+    }
 
-        // Each part is one flat query, joined here: correlated subqueries per
-        // row took ~7 s each for indexes and constraints on podimpl, and every
-        // extra query waits its turn on the one metadata session.
-        // Constraints with their columns, one row per column. The primary
-        // key's index marks the primary index. SEARCH_CONDITION_VC is 12.2+;
-        // earlier servers only have the LONG column.
+    /// The constraints with their columns, and for foreign keys the columns
+    /// they reference.
+    pub async fn constraints_part(&self, schema: &str, name: &str, tracer: &Tracer) -> Result<Vec<ConstraintInfo>> {
+        let (s, t) = (quote_literal(schema, Engine::Oracle), quote_literal(name, Engine::Oracle));
+        // Constraints with their columns, one row per column.
+        // SEARCH_CONDITION_VC is 12.2+; earlier servers only have the LONG column.
         let constraints_sql = |condition: &str| {
             format!(
                 "SELECT c.constraint_name, c.constraint_type, c.r_owner, c.r_constraint_name,
@@ -631,16 +652,59 @@ ORDER BY rc.owner, rc.constraint_name, rc.position"
                 }
             }
         }
-        let primary_index: Option<(String, String)> = cons
-            .iter()
-            .find(|r| r[1].as_deref() == Some("P"))
-            .and_then(|r| Some((r[5].clone().unwrap_or_else(|| schema.to_string()), r[6].clone()?)));
+        let q = |s: &str| quote_ident(s, Engine::Oracle);
+        Ok(cons
+            .into_iter()
+            .filter_map(|r| {
+                let name = r[0].clone().unwrap_or_default();
+                let columns: Vec<String> = cons_columns.remove(&name).unwrap_or_default();
+                let quoted = columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(", ");
+                let condition = r[7].clone().unwrap_or_default();
+                let (kind, references, on_delete, definition) = match r[1].as_deref() {
+                    Some("P") => (ConstraintKind::PrimaryKey, None, None, format!("PRIMARY KEY ({quoted})")),
+                    Some("U") => (ConstraintKind::Unique, None, None, format!("UNIQUE ({quoted})")),
+                    Some("R") => {
+                        let r_owner = r[2].clone().unwrap_or_default();
+                        let (table, ref_cols) = referenced
+                            .get(&(r_owner.clone(), r[3].clone().unwrap_or_default()))
+                            .cloned()
+                            .unwrap_or_default();
+                        let table = if !r_owner.is_empty() && r_owner != schema {
+                            format!("{}.{}", q(&r_owner), q(&table))
+                        } else {
+                            q(&table)
+                        };
+                        let references = format!("{table}({})", ref_cols.join(", "));
+                        let rule = r[4].clone();
+                        let cols: Vec<String> = columns.iter().map(|c| q(c)).collect();
+                        let def = inspect::foreign_key_definition(&cols, &references, rule.as_deref());
+                        (ConstraintKind::ForeignKey, Some(references), rule, def)
+                    }
+                    // NOT NULL is shown on the column, not as a constraint.
+                    Some("C") if is_not_null_check(&condition) => return None,
+                    Some("C") => (ConstraintKind::Check, None, None, format!("CHECK ({condition})")),
+                    _ => (ConstraintKind::Other, None, None, String::new()),
+                };
+                Some(ConstraintInfo { name, kind, columns, definition, references, on_delete })
+            })
+            .collect())
+    }
 
-        // Indexes with their columns, one row per column.
+    /// The indexes with their columns (the primary key's marked) and sizes,
+    /// and the table's size including its indexes.
+    pub async fn indexes_part(&self, schema: &str, name: &str, tracer: &Tracer) -> Result<(Vec<IndexInfo>, Option<i64>)> {
+        let (s, t) = (quote_literal(schema, Engine::Oracle), quote_literal(name, Engine::Oracle));
+        // Indexes with their columns, one row per column; the primary key's
+        // index from a materialized WITH, so the constraints need not be read
+        // (~1.35 s cold, ~0.4 s warm on podimpl).
         let idx_rows = self
             .meta_query(
                 &format!(
-                    "SELECT i.owner, i.index_name, i.uniqueness, i.index_type, ic.column_name, ic.descend
+                    "WITH pkx AS (SELECT /*+ MATERIALIZE */ k.index_owner, k.index_name FROM all_constraints k
+  WHERE k.owner = {s} AND k.table_name = {t} AND k.constraint_type = 'P')
+SELECT i.owner, i.index_name, i.uniqueness, i.index_type,
+       (SELECT 'Y' FROM pkx WHERE pkx.index_name = i.index_name AND NVL(pkx.index_owner, i.owner) = i.owner AND ROWNUM = 1),
+       ic.column_name, ic.descend
 FROM all_indexes i
 LEFT JOIN all_ind_columns ic
   ON ic.index_owner = i.owner AND ic.index_name = i.index_name
@@ -708,68 +772,14 @@ ORDER BY i.index_name, i.owner, ic.column_position"
                     unique: r[2].as_deref() == Some("UNIQUE"),
                     method: r[3].clone(),
                     columns: idx_columns.remove(&key).unwrap_or_default().join(", "),
-                    primary: primary_index.as_ref() == Some(&key),
+                    primary: r[4].as_deref() == Some("Y"),
                     size_bytes: if key.0 == user { sizes.get(&key.1).copied() } else { None },
                     name: key.1,
                 }
             })
             .collect();
         indexes.sort_by_key(|i| !i.primary);
-
-        let q = |s: &str| quote_ident(s, Engine::Oracle);
-        let constraints = cons
-            .into_iter()
-            .filter_map(|r| {
-                let name = r[0].clone().unwrap_or_default();
-                let columns: Vec<String> = cons_columns.remove(&name).unwrap_or_default();
-                let quoted = columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(", ");
-                let condition = r[7].clone().unwrap_or_default();
-                let (kind, references, on_delete, definition) = match r[1].as_deref() {
-                    Some("P") => (ConstraintKind::PrimaryKey, None, None, format!("PRIMARY KEY ({quoted})")),
-                    Some("U") => (ConstraintKind::Unique, None, None, format!("UNIQUE ({quoted})")),
-                    Some("R") => {
-                        let r_owner = r[2].clone().unwrap_or_default();
-                        let (table, ref_cols) = referenced
-                            .get(&(r_owner.clone(), r[3].clone().unwrap_or_default()))
-                            .cloned()
-                            .unwrap_or_default();
-                        let table = if !r_owner.is_empty() && r_owner != schema {
-                            format!("{}.{}", q(&r_owner), q(&table))
-                        } else {
-                            q(&table)
-                        };
-                        let references = format!("{table}({})", ref_cols.join(", "));
-                        let rule = r[4].clone();
-                        let cols: Vec<String> = columns.iter().map(|c| q(c)).collect();
-                        let def = inspect::foreign_key_definition(&cols, &references, rule.as_deref());
-                        (ConstraintKind::ForeignKey, Some(references), rule, def)
-                    }
-                    // NOT NULL is shown on the column, not as a constraint.
-                    Some("C") if is_not_null_check(&condition) => return None,
-                    Some("C") => (ConstraintKind::Check, None, None, format!("CHECK ({condition})")),
-                    _ => (ConstraintKind::Other, None, None, String::new()),
-                };
-                Some(ConstraintInfo { name, kind, columns, definition, references, on_delete })
-            })
-            .collect();
-
-        let ddl = if with_ddl {
-            self.ddl(schema, name, kind, tracer).await.map_err(|e| format!("{e:#}"))
-        } else {
-            Ok(String::new())
-        };
-        Ok(TableDetails {
-            schema: schema.to_string(),
-            name: name.to_string(),
-            kind,
-            columns,
-            indexes,
-            constraints,
-            ddl,
-            ddl_later: !with_ddl,
-            row_estimate,
-            size_bytes,
-        })
+        Ok((indexes, size_bytes))
     }
 
     /// `DBMS_METADATA.GET_DDL` without storage clauses, with terminators.

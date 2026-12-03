@@ -6,11 +6,12 @@
 //! of the last table tab used, naming it with [`Inspector::set_from_tab`]);
 //! it emits [`InspectorEvent`] for what only the shell can do (open a query
 //! tab, hide the pane, go to a tab, insert into the editor). Details load on the
-//! connection's metadata side ([`jnana_db::Connection::table_details`]), so
-//! they arrive while a statement runs; they reload when the schema of the
-//! connection is reloaded (DDL ran, or Refresh). Details already read are
-//! kept for a while ([`DetailsCache`]), so going back to a table shows them
-//! without asking the server again.
+//! connection's metadata side ([`jnana_db::Connection::table_details_part`]),
+//! so they arrive while a statement runs, and only the part the open tab
+//! shows is read: a table opens with its columns alone. What is read is kept
+//! ([`Entry`]) and shown again without asking the server, until it is older
+//! than [`PART_KEPT_FOR`] when its tab is opened, Refresh is clicked, or the
+//! connection's schema is reloaded (DDL ran, or the explorer's Refresh).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,7 +34,7 @@ use gpui_kit::{
     Styled as _, Subscription, Task, WeakEntity, Window, WindowId, div, prelude::FluentBuilder as _, relative, rems,
 };
 use jnana_connections::{ConnStatus, Connections, ConnectionsEvent, SchemaSnapshot};
-use jnana_db::{ObjectKind, TableDetails, fmt};
+use jnana_db::{DetailsPart, ObjectKind, PartialDetails, TableDetails, fmt};
 use jnana_ui::{AppIcon, on_tokio};
 use uuid::Uuid;
 
@@ -57,44 +58,87 @@ pub enum InspectorEvent {
 /// How long "Copied N names" stays before the button comes back.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 
-/// How long details read from the server are shown again without asking it.
-/// DDL run in Jnana and the explorer's Refresh drop them sooner (a new
-/// schema snapshot); this bounds how stale changes made elsewhere can be.
-const DETAILS_KEPT_FOR: Duration = Duration::from_secs(5 * 60);
+/// How long a part read from the server is shown without reading it again:
+/// opening its tab later than that reads it again. Refresh in the header,
+/// DDL run in Jnana and the explorer's Refresh (a new schema snapshot) read
+/// it again sooner.
+const PART_KEPT_FOR: Duration = Duration::from_secs(5 * 60);
 
-/// How many tables' details are kept; the oldest go first.
-const DETAILS_KEPT: usize = 32;
+/// How many tables' details are kept; the least recently shown go first.
+const TABLES_KEPT: usize = 32;
 
-/// Details already read, per object, so switching between table tabs (or
-/// tree rows) does not run the dictionary queries again each time.
-#[derive(Default)]
-struct DetailsCache(HashMap<InspectedObject, (Instant, Arc<TableDetails>)>);
+/// What the inspector has read of one object. Each part (the data of one
+/// tab) is read when its tab is first opened, then kept: going back to the
+/// table or the tab shows it without asking the server, until it is older
+/// than [`PART_KEPT_FOR`] or Refresh is clicked.
+struct Entry {
+    details: Arc<TableDetails>,
+    /// The part has been read (perhaps a while ago): it is shown.
+    have: [bool; 4],
+    /// When the part was last read; `None` reads it again when its tab is
+    /// opened (after Refresh, or a DDL that could not be read).
+    read_at: [Option<Instant>; 4],
+    /// Reads under way. They go on when another table is shown (the server
+    /// runs the queries anyway), and what they bring is kept.
+    loading: [Option<Task<()>>; 4],
+    failed: [Option<SharedString>; 4],
+    /// Last shown, to drop the least recently shown past [`TABLES_KEPT`].
+    used: Instant,
+}
 
-impl DetailsCache {
-    fn get(&self, object: &InspectedObject, now: Instant) -> Option<Arc<TableDetails>> {
-        self.0
-            .get(object)
-            .filter(|(at, _)| now.saturating_duration_since(*at) < DETAILS_KEPT_FOR)
-            .map(|(_, details)| details.clone())
+impl Entry {
+    fn new(details: TableDetails, now: Instant) -> Self {
+        Entry {
+            details: Arc::new(details),
+            have: [false; 4],
+            read_at: [None; 4],
+            loading: Default::default(),
+            failed: Default::default(),
+            used: now,
+        }
     }
 
-    /// Keeps `details` of `object`; replacing an entry keeps its read time,
-    /// so the late DDL does not make the rest look fresher than it is.
-    fn put(&mut self, object: InspectedObject, details: Arc<TableDetails>, now: Instant) {
-        if let Some(entry) = self.0.get_mut(&object) {
-            entry.1 = details;
-            return;
-        }
-        self.0.retain(|_, (at, _)| now.saturating_duration_since(*at) < DETAILS_KEPT_FOR);
-        while self.0.len() >= DETAILS_KEPT {
-            let Some(oldest) = self.0.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone()) else { break };
-            self.0.remove(&oldest);
-        }
-        self.0.insert(object, (now, details));
+    fn fresh(&self, part: DetailsPart, now: Instant) -> bool {
+        self.read_at[part.index()].is_some_and(|at| now.saturating_duration_since(at) < PART_KEPT_FOR)
     }
 
-    fn forget_connection(&mut self, id: Uuid) {
-        self.0.retain(|(conn, _, _), _| *conn != id);
+    /// Whether opening `part`'s tab now must read it: never read, too old or
+    /// refreshed, and no read under way.
+    fn needs_read(&self, part: DetailsPart, now: Instant) -> bool {
+        !self.fresh(part, now) && self.loading[part.index()].is_none()
+    }
+
+    /// Puts what was read into the details. A DDL that could not be read is
+    /// shown (the server's message) but not counted as read, so opening the
+    /// tab again retries it.
+    fn store(&mut self, read: &PartialDetails, now: Instant) {
+        let details = Arc::make_mut(&mut self.details);
+        for &part in &read.parts {
+            details.take_part(part, &read.details);
+            let ix = part.index();
+            self.have[ix] = true;
+            self.failed[ix] = None;
+            self.read_at[ix] = (part != DetailsPart::Ddl || read.details.ddl.is_ok()).then_some(now);
+        }
+    }
+
+    /// Refresh: every part is read again when its tab is opened; what was
+    /// read stays shown meanwhile.
+    fn refresh(&mut self) {
+        self.read_at = [None; 4];
+        self.failed = Default::default();
+    }
+}
+
+/// Drops the least recently shown entries past [`TABLES_KEPT`], never `keep`.
+fn evict(entries: &mut HashMap<InspectedObject, Entry>, keep: &InspectedObject) {
+    while entries.len() > TABLES_KEPT {
+        let Some(oldest) =
+            entries.iter().filter(|(k, _)| *k != keep).min_by_key(|(_, e)| e.used).map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        entries.remove(&oldest);
     }
 }
 
@@ -124,14 +168,25 @@ enum InspectorTab {
 
 impl InspectorTab {
     const ALL: [InspectorTab; 4] = [Self::Columns, Self::Indexes, Self::Constraints, Self::Ddl];
-}
 
-enum Load {
-    Idle,
-    /// The details are being read (`Inspector::loads`).
-    Loading,
-    Ready(Arc<TableDetails>),
-    Failed(SharedString),
+    /// The part of the details this tab shows.
+    fn part(self) -> DetailsPart {
+        match self {
+            Self::Columns => DetailsPart::Columns,
+            Self::Indexes => DetailsPart::Indexes,
+            Self::Constraints => DetailsPart::Constraints,
+            Self::Ddl => DetailsPart::Ddl,
+        }
+    }
+
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Columns => "columns",
+            Self::Indexes => "indexes",
+            Self::Constraints => "constraints",
+            Self::Ddl => "DDL",
+        }
+    }
 }
 
 pub struct Inspector {
@@ -140,18 +195,15 @@ pub struct Inspector {
     /// From the cached schema until the details arrive.
     kind: ObjectKind,
     tab: InspectorTab,
-    load: Load,
+    /// What has been read, per object (the shown one included).
+    entries: HashMap<InspectedObject, Entry>,
+    /// Why the shown object's details cannot be read ("Not connected").
+    blocked: Option<SharedString>,
     ddl: Entity<EditorState>,
-    /// DDL text to put in the editor at the next render (it needs the window).
-    pending_ddl: Option<String>,
-    /// Details being read, per object. Showing another object leaves them
-    /// running (the server finishes the queries anyway): what they bring is
-    /// kept, so going back is instant.
-    loads: HashMap<InspectedObject, Task<()>>,
-    /// DDL being read after the rest of the details (`ddl_later`), so a slow
-    /// `GET_DDL` does not hold back the columns; per object, like `loads`.
-    ddl_loads: HashMap<InspectedObject, Task<()>>,
-    /// The object changed while following the tree's selection: load when
+    /// The DDL text in the editor, to set it only when it changes (setting
+    /// it needs the window, so it happens in render).
+    ddl_in_editor: Option<String>,
+    /// The object or tab changed: read what the tab shows (if not kept) when
     /// next rendered, so a hidden pane sends nothing to the server.
     stale: bool,
     /// The table tab the details come from, named while a regular query tab
@@ -159,12 +211,19 @@ pub struct Inspector {
     from_tab: Option<SharedString>,
     /// "Copied 7 names", shown in place of Copy all names for a moment.
     copied_names: Option<(usize, Task<()>)>,
-    cache: DetailsCache,
     /// Per connection, the schema snapshot the inspector last saw (`None`:
     /// details were read before the tables were listed). A new snapshot
     /// replacing one means DDL or Refresh; the first one only lists what
     /// was already there.
     schemas_seen: HashMap<Uuid, Option<Arc<SchemaSnapshot>>>,
+    /// The one read the inspector has under way. Reads go one at a time:
+    /// the metadata session runs them one after the other anyway, and
+    /// clicking through tables would queue a read per table passed (seen on
+    /// podimpl: 40 tables in a minute, the last one waiting ~10 s).
+    in_flight: Option<(InspectedObject, DetailsPart)>,
+    /// A part was wanted while another read ran: when that read ends, read
+    /// what is shown then (only the latest wish, not every table passed).
+    waiting: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -180,16 +239,16 @@ impl Inspector {
             object: None,
             kind: ObjectKind::Table,
             tab: InspectorTab::Columns,
-            load: Load::Idle,
+            entries: HashMap::new(),
+            blocked: None,
             ddl,
-            pending_ddl: None,
-            loads: HashMap::new(),
-            ddl_loads: HashMap::new(),
+            ddl_in_editor: None,
             stale: false,
             from_tab: None,
             copied_names: None,
-            cache: DetailsCache::default(),
             schemas_seen: HashMap::new(),
+            in_flight: None,
+            waiting: false,
             _subscriptions: subscriptions,
         }
         .registered(window, cx)
@@ -214,34 +273,28 @@ impl Inspector {
         // Another table than the tab's: it is no longer "from tab …".
         self.from_tab = None;
         self.object = Some(object);
-        self.load = Load::Idle;
         self.stale = true;
         cx.notify();
     }
 
-    /// Shows `schema.name` of `connection`, loading its details. Showing the
-    /// object already shown keeps what is loaded.
+    /// Shows `schema.name` of `connection`, reading what the open tab shows
+    /// unless it is kept. Showing the object already shown keeps what is read.
     pub fn show(&mut self, connection: Uuid, schema: SharedString, name: SharedString, cx: &mut Context<Self>) {
         let object = (connection, schema, name);
-        if self.object.as_ref() == Some(&object) && !matches!(self.load, Load::Failed(_) | Load::Idle) {
-            return;
-        }
         if self.object.as_ref() != Some(&object) {
             self.from_tab = None;
         }
         self.object = Some(object);
-        self.load(cx);
+        self.ensure(cx);
     }
 
     /// Shows the table of the query tab in front: `from_tab` names the table
-    /// tab it comes from when a regular tab is in front. Loads when next
-    /// rendered, so a hidden pane sends nothing to the server; the object
-    /// already shown keeps what is loaded.
+    /// tab it comes from when a regular tab is in front. Reads when next
+    /// rendered, so a hidden pane sends nothing to the server.
     pub fn present(&mut self, object: InspectedObject, from_tab: Option<SharedString>, cx: &mut Context<Self>) {
         self.from_tab = from_tab;
-        if self.object.as_ref() != Some(&object) || matches!(self.load, Load::Failed(_)) {
+        if self.object.as_ref() != Some(&object) {
             self.object = Some(object);
-            self.load = Load::Idle;
             self.stale = true;
         }
         cx.notify();
@@ -307,7 +360,7 @@ impl Inspector {
         match event {
             ConnectionsEvent::StatusChanged(changed) if *changed == id => {
                 match self.connections.read(cx).status(id) {
-                    ConnStatus::Connected if matches!(self.load, Load::Failed(_)) => {
+                    ConnStatus::Connected if self.blocked.is_some() => {
                         self.stale = true;
                         cx.notify();
                     }
@@ -315,7 +368,7 @@ impl Inspector {
                     // The table stays (it is the query tab's), its details
                     // come back with the connection.
                     _ => {
-                        self.load = Load::Failed("Not connected".into());
+                        self.blocked = Some("Not connected".into());
                         self.stale = false;
                         cx.notify();
                     }
@@ -323,7 +376,7 @@ impl Inspector {
             }
             ConnectionsEvent::ProfilesChanged if self.connections.read(cx).profile(id).is_none() => {
                 self.object = None;
-                self.load = Load::Idle;
+                self.forget_connection(id, cx);
                 cx.notify();
             }
             _ => {}
@@ -331,16 +384,17 @@ impl Inspector {
     }
 
     /// The explorer stored or dropped the tables of connection `id`. A
-    /// snapshot replacing another means DDL ran or Refresh was clicked: the
-    /// details kept for `id` go, and the shown ones reload. The first
-    /// snapshot (the tables listed after connecting) changes nothing the
-    /// details were read from, so they stay unless the object turns out to
-    /// be of another kind than assumed (a view taken for a table).
+    /// snapshot replacing another means DDL ran or the explorer's Refresh
+    /// was clicked: the details kept for `id` go, and the open tab's part
+    /// is read again. The first snapshot (the tables listed after
+    /// connecting) changes nothing the details were read from, so they stay
+    /// unless the object turns out to be of another kind than assumed (a
+    /// view taken for a table).
     fn on_schema_changed(&mut self, id: Uuid, cx: &mut Context<Self>) {
         let Some(snapshot) = self.connections.read(cx).schema(id) else {
             // Disconnected: start afresh when it is back.
             self.schemas_seen.remove(&id);
-            self.forget_connection(id);
+            self.forget_connection(id, cx);
             return;
         };
         let replaced = matches!(
@@ -348,146 +402,141 @@ impl Inspector {
             Some(Some(seen)) if !Arc::ptr_eq(&seen, &snapshot)
         );
         if replaced {
-            self.forget_connection(id);
+            self.forget_connection(id, cx);
         }
-        let Some((_, schema, name)) = self.object.clone().filter(|o| o.0 == id) else { return };
-        let kind_differs = snapshot.find(&schema, &name).is_some_and(|o| o.kind != self.kind);
+        let Some(object) = self.object.clone().filter(|o| o.0 == id) else { return };
+        let kind_differs = snapshot.find(&object.1, &object.2).is_some_and(|o| o.kind != self.kind);
+        if kind_differs {
+            // Read under the wrong kind (DDL of a TABLE for a view): start over.
+            self.entries.remove(&object);
+        }
         if replaced || kind_differs {
             self.stale = true;
             cx.notify();
         }
     }
 
-    fn load(&mut self, cx: &mut Context<Self>) {
+    /// Whether the inspector's one read is still under way (its entry may
+    /// have been dropped since, which ends it).
+    fn reading(&self) -> bool {
+        self.in_flight
+            .as_ref()
+            .is_some_and(|(o, p)| self.entries.get(o).is_some_and(|e| e.loading[p.index()].is_some()))
+    }
+
+    /// Reads the part the open tab shows, unless it is kept and fresh or
+    /// already being read; while another read runs, waits for it. Called
+    /// when the object or the tab changes (and on Refresh), never on every
+    /// render.
+    fn ensure(&mut self, cx: &mut Context<Self>) {
         self.stale = false;
         let Some(object) = self.object.clone() else { return };
         let (id, schema, name) = object.clone();
         let connections = self.connections.read(cx);
         let snapshot = connections.schema(id);
-        self.kind = snapshot.as_ref().and_then(|s| s.find(&schema, &name).map(|o| o.kind)).unwrap_or(ObjectKind::Table);
         let Some(conn) = connections.connection(id) else {
-            self.load = Load::Failed("Not connected".into());
+            self.blocked = Some("Not connected".into());
             cx.notify();
             return;
         };
+        self.blocked = None;
+        let kind = snapshot.as_ref().and_then(|s| s.find(&schema, &name).map(|o| o.kind)).unwrap_or(ObjectKind::Table);
         // Only the first time: the snapshot events keep it current after.
         self.schemas_seen.entry(id).or_insert(snapshot);
-        if let Some(details) = self.cache.get(&object, Instant::now()) {
-            self.show_details(object, conn, details, cx);
-            cx.notify();
-            return;
+        let now = Instant::now();
+        let busy = self.reading();
+        let entry = self
+            .entries
+            .entry(object.clone())
+            .or_insert_with(|| Entry::new(TableDetails::empty(&schema, &name, kind), now));
+        entry.used = now;
+        self.kind = entry.details.kind;
+        let part = self.tab.part();
+        self.waiting = false;
+        if entry.needs_read(part, now) && busy {
+            self.waiting = true;
+        } else if entry.needs_read(part, now) {
+            self.in_flight = Some((object.clone(), part));
+            let kind = entry.details.kind;
+            let fut = on_tokio(cx, async move { conn.table_details_part(&schema, &name, kind, part).await });
+            let key = object.clone();
+            entry.loading[part.index()] = Some(cx.spawn(async move |this, cx| {
+                let result = fut.await;
+                _ = this.update(cx, |this, cx| this.part_read(&key, part, result, cx));
+            }));
         }
-        self.load = Load::Loading;
+        evict(&mut self.entries, &object);
+        self.unblock_waiting(cx);
         cx.notify();
-        if self.loads.contains_key(&object) {
-            // Still reading from an earlier visit: it shows them when done.
-            return;
+    }
+
+    /// A read of `part` of `object` ended: keeps what it brought, whichever
+    /// object is shown now, then reads what is shown now if it waited. An
+    /// object forgotten meanwhile (DDL, Refresh of the schema, disconnect)
+    /// drops the late answer.
+    fn part_read(
+        &mut self,
+        object: &InspectedObject,
+        part: DetailsPart,
+        result: anyhow::Result<PartialDetails>,
+        cx: &mut Context<Self>,
+    ) {
+        self.connections.update(cx, |c, cx| c.notify_activity(cx));
+        if let Some(entry) = self.entries.get_mut(object) {
+            entry.loading[part.index()] = None;
+            match result {
+                Ok(read) => entry.store(&read, Instant::now()),
+                Err(e) => entry.failed[part.index()] = Some(format!("{e:#}").into()),
+            }
         }
-        let kind = self.kind;
-        let details_conn = conn.clone();
-        let fut = on_tokio(cx, async move { details_conn.table_details_quick(&schema, &name, kind).await });
-        let key = object.clone();
-        let task = cx.spawn(async move |this, cx| {
-            let result = fut.await;
-            _ = this.update(cx, |this, cx| {
-                this.loads.remove(&object);
-                this.connections.update(cx, |c, cx| c.notify_activity(cx));
-                let shown = this.object.as_ref() == Some(&object) && matches!(this.load, Load::Loading);
-                match result {
-                    Ok(details) if shown => this.show_details(object, conn, Arc::new(details), cx),
-                    // Another object is shown now: keep these for when this one is again.
-                    Ok(details) => this.cache.put(object, Arc::new(details), Instant::now()),
-                    Err(e) if shown => this.load = Load::Failed(format!("{e:#}").into()),
-                    Err(_) => {}
-                }
-                cx.notify();
-            });
-        });
-        self.loads.insert(key, task);
+        if self.in_flight.as_ref().is_some_and(|(o, p)| o == object && *p == part) {
+            self.in_flight = None;
+        }
+        if self.waiting {
+            self.ensure(cx);
+        }
+        cx.notify();
+    }
+
+    /// Refresh (header): reads the open tab's part again now, and every
+    /// other part when its tab is next opened.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if let Some(entry) = self.object.as_ref().and_then(|o| self.entries.get_mut(o)) {
+            entry.refresh();
+        }
+        self.ensure(cx);
     }
 
     /// Drops what was read (or is being read) on connection `id`.
-    fn forget_connection(&mut self, id: Uuid) {
-        self.cache.forget_connection(id);
-        self.loads.retain(|(conn, _, _), _| *conn != id);
-        self.ddl_loads.retain(|(conn, _, _), _| *conn != id);
+    fn forget_connection(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.entries.retain(|(conn, _, _), _| *conn != id);
+        self.unblock_waiting(cx);
     }
 
-    /// Shows `details` of `object` (read just now, or kept) and keeps them;
-    /// reads the DDL when they left it out.
-    fn show_details(
-        &mut self,
-        object: InspectedObject,
-        conn: Arc<jnana_db::Connection>,
-        details: Arc<TableDetails>,
-        cx: &mut Context<Self>,
-    ) {
-        self.kind = details.kind;
-        self.pending_ddl = Some(details.ddl.clone().unwrap_or_default());
-        if details.ddl_later {
-            self.load_ddl(object.clone(), conn, &details, cx);
+    /// The inspector's one read was dropped with its entry: what waited for
+    /// it is read at the next render.
+    fn unblock_waiting(&mut self, cx: &mut Context<Self>) {
+        if self.waiting && !self.reading() {
+            self.stale = true;
+            cx.notify();
         }
-        self.cache.put(object, details.clone(), Instant::now());
-        self.load = Load::Ready(details);
     }
 
-    /// Reads the DDL that the details of `object` left out and puts it into
-    /// them: the shown ones when `object` is still shown, else the kept
-    /// ones. A failed read is shown but not kept, so showing the table again
-    /// retries it.
-    fn load_ddl(
-        &mut self,
-        object: InspectedObject,
-        conn: Arc<jnana_db::Connection>,
-        details: &TableDetails,
-        cx: &mut Context<Self>,
-    ) {
-        if self.ddl_loads.contains_key(&object) {
-            return;
-        }
-        let (schema, name, kind) = (details.schema.clone(), details.name.clone(), details.kind);
-        let fut = on_tokio(cx, async move { conn.table_ddl(&schema, &name, kind).await });
-        let key = object.clone();
-        let task = cx.spawn(async move |this, cx| {
-            let ddl = fut.await;
-            _ = this.update(cx, |this, cx| {
-                this.ddl_loads.remove(&object);
-                this.connections.update(cx, |c, cx| c.notify_activity(cx));
-                let fill = |details: &mut Arc<TableDetails>| {
-                    let details = Arc::make_mut(details);
-                    details.ddl = ddl.clone();
-                    details.ddl_later = false;
-                };
-                let now = Instant::now();
-                if this.object.as_ref() == Some(&object)
-                    && let Load::Ready(details) = &mut this.load
-                {
-                    fill(details);
-                    this.pending_ddl = Some(ddl.clone().unwrap_or_default());
-                    if ddl.is_ok() {
-                        this.cache.put(object, details.clone(), now);
-                    }
-                } else if ddl.is_ok()
-                    && let Some(mut kept) = this.cache.get(&object, now)
-                {
-                    fill(&mut kept);
-                    this.cache.put(object, kept, now);
-                }
-                cx.notify();
-            });
-        });
-        self.ddl_loads.insert(key, task);
+    fn entry(&self) -> Option<&Entry> {
+        self.object.as_ref().and_then(|o| self.entries.get(o))
     }
 
+    /// The shown object's details as read so far; parts not read are empty.
     fn details(&self) -> Option<&Arc<TableDetails>> {
-        match &self.load {
-            Load::Ready(d) => Some(d),
-            _ => None,
-        }
+        self.entry().map(|e| &e.details)
+    }
+
+    fn has(&self, part: DetailsPart) -> bool {
+        self.entry().is_some_and(|e| e.have[part.index()])
     }
 
     fn ddl_text(&self) -> Option<String> {
-        self.details().filter(|d| !d.ddl_later).and_then(|d| d.ddl.clone().ok())
+        self.has(DetailsPart::Ddl).then(|| self.details().and_then(|d| d.ddl.clone().ok())).flatten()
     }
 
     fn copy_ddl(&mut self, cx: &mut Context<Self>) {
@@ -534,18 +583,36 @@ impl Inspector {
                     .child(div().min_w_0().truncate().text_xs().text_color(muted).child(meta)),
             )
             .child(
-                Button::new("inspector-close")
-                    .ghost()
-                    .xsmall()
-                    .icon(AppIcon::Close)
-                    .tooltip("Close details")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(InspectorEvent::Close))),
+                h_flex()
+                    .flex_none()
+                    .when(self.object.is_some(), |this| {
+                        let reading = self.entry().is_some_and(|e| e.loading[self.tab.part().index()].is_some());
+                        this.child(
+                            Button::new("inspector-refresh")
+                                .ghost()
+                                .xsmall()
+                                .icon(AppIcon::Refresh)
+                                .loading(reading)
+                                .tooltip("Read the details again from the server")
+                                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                        )
+                    })
+                    .child(
+                        Button::new("inspector-close")
+                            .ghost()
+                            .xsmall()
+                            .icon(AppIcon::Close)
+                            .tooltip("Close details")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(InspectorEvent::Close))),
+                    ),
             )
     }
 
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
+        // Counts only for parts already read: an unread tab has no number yet.
         let details = self.details().cloned();
+        let (indexes, constraints) = (self.has(DetailsPart::Indexes), self.has(DetailsPart::Constraints));
         let count = |n: Option<usize>| {
             n.map(|n| div().ml(rems(0.375)).text_xs().text_color(muted).child(n.to_string()))
         };
@@ -558,43 +625,41 @@ impl Inspector {
             .small()
             .selected_index(selected)
             .child(Tab::new().small().label("Columns"))
-            .child(Tab::new().small().label("Indexes").children(count(details.as_ref().map(|d| d.indexes.len()))))
+            .child(
+                Tab::new()
+                    .small()
+                    .label("Indexes")
+                    .children(count(details.as_ref().filter(|_| indexes).map(|d| d.indexes.len()))),
+            )
             .child(
                 Tab::new()
                     .small()
                     .label("Constraints")
-                    .children(count(details.as_ref().map(|d| d.listed_constraints().count()))),
+                    .children(count(details.as_ref().filter(|_| constraints).map(|d| d.listed_constraints().count()))),
             )
             .child(Tab::new().small().label("DDL"))
             .on_click(move |ix, _, cx| {
                 if let Some(tab) = InspectorTab::ALL.get(*ix).copied() {
                     _ = entity.update(cx, |this, cx| {
-                        this.tab = tab;
+                        if this.tab != tab {
+                            this.tab = tab;
+                            // Read its part when next rendered, unless kept.
+                            this.stale = true;
+                        }
                         cx.notify();
                     });
                 }
             })
     }
 
-    /// A short muted message in the body: empty, loading or failed.
+    /// A short muted message in the body, in place of the open tab's
+    /// content: nothing selected, not connected, reading, or failed. The DDL
+    /// tab shows its own reading state.
     fn render_message(&self, cx: &App) -> Option<AnyElement> {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        Some(match &self.load {
-            Load::Idle if self.object.is_some() => return None,
-            Load::Idle => div()
-                .p_3()
-                .text_sm()
-                .text_color(muted)
-                .child("Select a table to see its details.")
-                .into_any_element(),
-            Load::Loading => h_flex()
-                .p_3()
-                .gap_2()
-                .child(Spinner::new().xsmall())
-                .child(div().text_sm().text_color(muted).child("Loading details…"))
-                .into_any_element(),
-            Load::Failed(e) => v_flex()
+        let failed = |title: String, e: SharedString| {
+            v_flex()
                 .p_3()
                 .gap_1()
                 .child(
@@ -602,12 +667,34 @@ impl Inspector {
                         .gap_1p5()
                         .text_sm()
                         .child(Icon::new(AppIcon::Error).small().text_color(theme.danger))
-                        .child("Couldn’t load details"),
+                        .child(title),
                 )
-                .child(div().text_xs().text_color(theme.danger).child(e.clone()))
+                .child(div().text_xs().text_color(theme.danger).child(e))
+                .into_any_element()
+        };
+        if self.object.is_none() {
+            return Some(
+                div().p_3().text_sm().text_color(muted).child("Select a table to see its details.").into_any_element(),
+            );
+        }
+        if let Some(e) = &self.blocked {
+            return Some(failed("Couldn’t load details".into(), e.clone()));
+        }
+        let part = self.tab.part();
+        if let Some(e) = self.entry().and_then(|entry| entry.failed[part.index()].clone()) {
+            return Some(failed(format!("Couldn’t load {}", self.tab.noun()), e));
+        }
+        if self.has(part) || part == DetailsPart::Ddl {
+            return None;
+        }
+        Some(
+            h_flex()
+                .p_3()
+                .gap_2()
+                .child(Spinner::new().xsmall())
+                .child(div().text_sm().text_color(muted).child(format!("Loading {}…", self.tab.noun())))
                 .into_any_element(),
-            Load::Ready(_) => return None,
-        })
+        )
     }
 
     /// "From tab orders, the last table tab you used" and Go to tab, under
@@ -903,6 +990,7 @@ impl Inspector {
     }
 
     fn render_ddl(&self, d: &TableDetails, cx: &mut Context<Self>) -> AnyElement {
+        let reading = !self.has(DetailsPart::Ddl);
         let composed = self
             .object
             .as_ref()
@@ -921,7 +1009,7 @@ impl Inspector {
             .border_b_1()
             .border_color(theme.border)
             .child(div().flex_1().min_w_0().truncate().child(match d.ddl {
-                _ if d.ddl_later => "Reading the server’s definition…",
+                _ if reading => "Reading the server’s definition…",
                 // PostgreSQL has no DDL function: Jnana composes it.
                 Ok(_) if composed => "Built from the catalog",
                 Ok(_) => "The server’s own definition",
@@ -932,7 +1020,7 @@ impl Inspector {
                     .ghost()
                     .xsmall()
                     .label("Copy")
-                    .disabled(d.ddl.is_err() || d.ddl_later)
+                    .disabled(d.ddl.is_err() || reading)
                     .on_click(cx.listener(|this, _, _, cx| this.copy_ddl(cx))),
             )
             .child(
@@ -940,11 +1028,11 @@ impl Inspector {
                     .ghost()
                     .xsmall()
                     .label("Open in tab")
-                    .disabled(d.ddl.is_err() || d.ddl_later)
+                    .disabled(d.ddl.is_err() || reading)
                     .on_click(cx.listener(|this, _, _, cx| this.open_ddl(cx))),
             );
         let body = match &d.ddl {
-            _ if d.ddl_later => h_flex()
+            _ if reading => h_flex()
                 .p_3()
                 .gap_2()
                 .text_xs()
@@ -992,11 +1080,15 @@ impl Inspector {
 #[cfg(any(test, feature = "test-support"))]
 impl Inspector {
     pub fn show_loaded(&mut self, connection: Uuid, details: TableDetails, cx: &mut Context<Self>) {
-        self.object = Some((connection, details.schema.clone().into(), details.name.clone().into()));
+        let object: InspectedObject = (connection, details.schema.clone().into(), details.name.clone().into());
         self.kind = details.kind;
         self.stale = false;
-        self.pending_ddl = details.ddl.clone().ok();
-        self.load = Load::Ready(Arc::new(details));
+        self.blocked = None;
+        let now = Instant::now();
+        let mut entry = Entry::new(details.clone(), now);
+        entry.store(&PartialDetails { details, parts: DetailsPart::ALL.to_vec() }, now);
+        self.entries.insert(object.clone(), entry);
+        self.object = Some(object);
         cx.notify();
     }
 }
@@ -1004,10 +1096,15 @@ impl Inspector {
 impl Render for Inspector {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.stale {
-            self.load(cx);
+            self.ensure(cx);
         }
-        if let Some(text) = self.pending_ddl.take() {
-            self.ddl.update(cx, |editor, cx| editor.set_value(text, window, cx));
+        let part = self.tab.part();
+        if part == DetailsPart::Ddl {
+            let text = self.ddl_text().unwrap_or_default();
+            if self.ddl_in_editor.as_deref() != Some(text.as_str()) {
+                self.ddl.update(cx, |editor, cx| editor.set_value(text.clone(), window, cx));
+                self.ddl_in_editor = Some(text);
+            }
         }
         let theme = cx.theme();
         let (bg, fg) = (theme.sidebar, theme.sidebar_foreground);
@@ -1016,25 +1113,28 @@ impl Render for Inspector {
         let details = self.details().cloned();
         let tabs = self.object.is_some().then(|| self.render_tabs(cx).into_any_element());
         let from_tab = self.object.is_some().then(|| self.render_from_tab(cx)).flatten();
+        // The open tab's content once its part is read (the DDL tab shows its
+        // own reading state); the footer has what the parts read so far tell.
+        let content_shown = message.is_none() && details.is_some();
         let columns_bar = match (&details, self.tab) {
-            (Some(d), InspectorTab::Columns) => Some(self.render_columns_bar(d, cx)),
+            (Some(d), InspectorTab::Columns) if content_shown => Some(self.render_columns_bar(d, cx)),
             _ => None,
         };
         let (content, footer) = match &details {
-            Some(d) => {
-                let content = match self.tab {
+            Some(d) if self.blocked.is_none() => {
+                let content = content_shown.then(|| match self.tab {
                     InspectorTab::Columns => self.render_columns(d, cx),
                     InspectorTab::Indexes => self.render_indexes(d, cx),
                     InspectorTab::Constraints => self.render_constraints(d, cx),
                     InspectorTab::Ddl => self.render_ddl(d, cx),
-                };
+                });
                 let footer = (d.row_estimate.is_some() || d.size_bytes.is_some() || !d.references().is_empty())
                     .then(|| self.render_footer(d, cx).into_any_element());
-                (Some(content), footer)
+                (content, footer)
             }
-            None => (None, None),
+            _ => (None, None),
         };
-        let ddl = self.tab == InspectorTab::Ddl && details.is_some();
+        let ddl = self.tab == InspectorTab::Ddl && content.is_some();
         v_flex()
             .size_full()
             .min_w_0()
@@ -1061,19 +1161,11 @@ impl Render for Inspector {
 mod tests {
     use super::*;
 
-    fn details(name: &str) -> Arc<TableDetails> {
-        Arc::new(TableDetails {
-            schema: "S".into(),
-            name: name.into(),
-            kind: ObjectKind::Table,
-            columns: Vec::new(),
-            indexes: Vec::new(),
-            constraints: Vec::new(),
-            ddl: Ok(String::new()),
-            ddl_later: false,
-            row_estimate: None,
-            size_bytes: None,
-        })
+    fn read(part: DetailsPart, ddl: Result<String, String>) -> PartialDetails {
+        let mut details = TableDetails::empty("S", "T", ObjectKind::Table);
+        details.row_estimate = Some(7);
+        details.ddl = ddl;
+        PartialDetails { details, parts: vec![part] }
     }
 
     fn object(conn: Uuid, name: &str) -> InspectedObject {
@@ -1081,40 +1173,51 @@ mod tests {
     }
 
     #[test]
-    fn kept_details_come_back_until_they_are_too_old() {
-        let (conn, t0) = (Uuid::new_v4(), Instant::now());
-        let mut cache = DetailsCache::default();
-        cache.put(object(conn, "A"), details("A"), t0);
-        assert_eq!(cache.get(&object(conn, "A"), t0 + Duration::from_secs(60)).unwrap().name, "A");
-        assert!(cache.get(&object(conn, "B"), t0).is_none());
-        assert!(cache.get(&object(conn, "A"), t0 + DETAILS_KEPT_FOR).is_none());
+    fn a_part_is_read_once_then_kept_until_it_is_too_old() {
+        let t0 = Instant::now();
+        let mut entry = Entry::new(TableDetails::empty("S", "T", ObjectKind::Table), t0);
+        assert!(DetailsPart::ALL.iter().all(|p| entry.needs_read(*p, t0)), "nothing read yet");
+        entry.store(&read(DetailsPart::Columns, Ok(String::new())), t0);
+        assert!(entry.have[0] && entry.details.row_estimate == Some(7));
+        assert!(!entry.needs_read(DetailsPart::Columns, t0 + Duration::from_secs(60)), "kept");
+        assert!(entry.needs_read(DetailsPart::Indexes, t0), "only the part read is kept");
+        let late = t0 + PART_KEPT_FOR;
+        assert!(entry.needs_read(DetailsPart::Columns, late), "too old: read again");
+        assert!(entry.have[0], "and shown meanwhile");
     }
 
     #[test]
-    fn replacing_details_keeps_their_read_time() {
-        let (conn, t0) = (Uuid::new_v4(), Instant::now());
-        let mut cache = DetailsCache::default();
-        cache.put(object(conn, "A"), details("A"), t0);
-        cache.put(object(conn, "A"), details("A2"), t0 + Duration::from_secs(240));
-        let late = t0 + DETAILS_KEPT_FOR + Duration::from_secs(1);
-        assert!(cache.get(&object(conn, "A"), late).is_none(), "the late DDL did not refresh the rest");
-        assert_eq!(cache.get(&object(conn, "A"), t0).unwrap().name, "A2");
+    fn refresh_reads_every_part_again_and_a_failed_ddl_is_retried() {
+        let t0 = Instant::now();
+        let mut entry = Entry::new(TableDetails::empty("S", "T", ObjectKind::Table), t0);
+        entry.store(&read(DetailsPart::Columns, Ok(String::new())), t0);
+        entry.store(&read(DetailsPart::Ddl, Err("ORA-31603".into())), t0);
+        assert!(entry.have[3] && entry.details.ddl.is_err(), "the server's message is shown");
+        assert!(entry.needs_read(DetailsPart::Ddl, t0), "but read again next time");
+        entry.refresh();
+        assert!(entry.needs_read(DetailsPart::Columns, t0) && entry.have[0], "refreshed, still shown");
     }
 
     #[test]
-    fn the_oldest_go_first_and_a_connection_forgets_only_its_own() {
-        let (a, b, t0) = (Uuid::new_v4(), Uuid::new_v4(), Instant::now());
-        let mut cache = DetailsCache::default();
-        for i in 0..DETAILS_KEPT {
-            cache.put(object(a, &format!("T{i}")), details("T"), t0 + Duration::from_millis(i as u64));
+    fn engines_that_read_everything_fill_every_part() {
+        let t0 = Instant::now();
+        let mut entry = Entry::new(TableDetails::empty("S", "T", ObjectKind::Table), t0);
+        let all = PartialDetails { parts: DetailsPart::ALL.to_vec(), ..read(DetailsPart::Columns, Ok("CREATE".into())) };
+        entry.store(&all, t0);
+        assert!(DetailsPart::ALL.iter().all(|p| !entry.needs_read(*p, t0)));
+    }
+
+    #[test]
+    fn the_least_recently_shown_go_first_never_the_shown_one() {
+        let (conn, t0) = (Uuid::new_v4(), Instant::now());
+        let mut entries = HashMap::new();
+        for i in 0..=TABLES_KEPT {
+            let at = t0 + Duration::from_millis(i as u64);
+            entries.insert(object(conn, &format!("T{i}")), Entry::new(TableDetails::empty("S", "T", ObjectKind::Table), at));
         }
-        let later = t0 + Duration::from_secs(1);
-        cache.put(object(b, "X"), details("X"), later);
-        assert_eq!(cache.0.len(), DETAILS_KEPT);
-        assert!(cache.get(&object(a, "T0"), later).is_none(), "the oldest went");
-        assert!(cache.get(&object(a, "T1"), later).is_some());
-        cache.forget_connection(a);
-        assert_eq!(cache.0.len(), 1);
-        assert!(cache.get(&object(b, "X"), later).is_some());
+        evict(&mut entries, &object(conn, "T0"));
+        assert_eq!(entries.len(), TABLES_KEPT);
+        assert!(entries.contains_key(&object(conn, "T0")), "the shown one stays");
+        assert!(!entries.contains_key(&object(conn, "T1")), "the oldest other one went");
     }
 }

@@ -20,22 +20,83 @@ pub struct TableDetails {
     /// Oracle `DBMS_METADATA.GET_DDL`) or, for PostgreSQL, composed from the
     /// catalog; `Err` with the server's message when it could not be read.
     pub ddl: Result<String, String>,
-    /// The DDL was left out (`ddl` is empty) because reading it is slow
-    /// (Oracle's `GET_DDL` took 11 s on podimpl); `Connection::table_ddl`
-    /// reads it. Only from `Connection::table_details_quick`.
-    pub ddl_later: bool,
     /// Planner/statistics estimate, not an exact count.
     pub row_estimate: Option<i64>,
     /// Table plus its indexes, where the engine reports it.
     pub size_bytes: Option<i64>,
 }
 
+/// A part of [`TableDetails`] that can be read on its own, as the inspector's
+/// tab that shows it is opened (`Connection::table_details_part`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DetailsPart {
+    /// `columns` and `row_estimate`.
+    Columns,
+    /// `indexes` and `size_bytes` (the table's size includes its indexes).
+    Indexes,
+    /// `constraints`.
+    Constraints,
+    /// `ddl`.
+    Ddl,
+}
+
+impl DetailsPart {
+    pub const ALL: [DetailsPart; 4] = [Self::Columns, Self::Indexes, Self::Constraints, Self::Ddl];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// What `Connection::table_details_part` read: `details` has the fields of
+/// `parts` filled, the others empty. Engines where everything comes cheaply
+/// (PostgreSQL, MySQL) return every part at once.
+#[derive(Debug, Clone)]
+pub struct PartialDetails {
+    pub details: TableDetails,
+    pub parts: Vec<DetailsPart>,
+}
+
 impl TableDetails {
-    /// Whether `column` takes part in a foreign key.
+    /// Nothing read yet: no columns, indexes, constraints or DDL.
+    pub fn empty(schema: &str, name: &str, kind: ObjectKind) -> Self {
+        TableDetails {
+            schema: schema.to_string(),
+            name: name.to_string(),
+            kind,
+            columns: Vec::new(),
+            indexes: Vec::new(),
+            constraints: Vec::new(),
+            ddl: Ok(String::new()),
+            row_estimate: None,
+            size_bytes: None,
+        }
+    }
+
+    /// Copies the fields of `part` from `other`.
+    pub fn take_part(&mut self, part: DetailsPart, other: &TableDetails) {
+        match part {
+            DetailsPart::Columns => {
+                self.columns = other.columns.clone();
+                self.row_estimate = other.row_estimate;
+            }
+            DetailsPart::Indexes => {
+                self.indexes = other.indexes.clone();
+                self.size_bytes = other.size_bytes;
+            }
+            DetailsPart::Constraints => self.constraints = other.constraints.clone(),
+            DetailsPart::Ddl => self.ddl = other.ddl.clone(),
+        }
+    }
+
+    /// Whether `column` takes part in a foreign key: from the column itself
+    /// where the engine marks it (Oracle), else from the constraints.
     pub fn is_foreign_key(&self, column: &str) -> bool {
-        self.constraints
-            .iter()
-            .any(|c| c.kind == ConstraintKind::ForeignKey && c.columns.iter().any(|k| k == column))
+        self.columns.iter().any(|c| c.name == column && c.foreign_key)
+            || self
+                .constraints
+                .iter()
+                .any(|c| c.kind == ConstraintKind::ForeignKey && c.columns.iter().any(|k| k == column))
     }
 
     /// The constraints the Constraints tab lists: foreign keys, checks and
@@ -412,12 +473,38 @@ CREATE INDEX orders_placed_at_idx
             indexes: vec![],
             constraints: vec![pk, fk.clone(), fk],
             ddl: Ok(String::new()),
-            ddl_later: false,
             row_estimate: None,
             size_bytes: None,
         };
         assert!(d.is_foreign_key("customer_id") && !d.is_foreign_key("id"));
         assert_eq!(d.listed_constraints().count(), 2);
         assert_eq!(d.references(), ["customers(id)"]);
+    }
+
+    #[test]
+    fn parts_copy_only_their_fields() {
+        let column = |name: &str, foreign_key: bool| ColumnInfo {
+            name: name.into(),
+            data_type: "NUMBER".into(),
+            nullable: false,
+            primary_key: false,
+            foreign_key,
+            default: None,
+        };
+        let mut full = TableDetails::empty("S", "T", ObjectKind::Table);
+        full.columns = vec![column("ID", false), column("JOB_ID", true)];
+        full.row_estimate = Some(7);
+        full.size_bytes = Some(65536);
+        full.ddl = Ok("CREATE TABLE T".into());
+
+        let mut shown = TableDetails::empty("S", "T", ObjectKind::Table);
+        shown.take_part(DetailsPart::Columns, &full);
+        assert_eq!((shown.columns.len(), shown.row_estimate), (2, Some(7)));
+        assert_eq!((shown.size_bytes, shown.ddl.clone()), (None, Ok(String::new())), "other parts stay empty");
+        // The column's own mark, before any constraint is read.
+        assert!(shown.is_foreign_key("JOB_ID") && !shown.is_foreign_key("ID"));
+        shown.take_part(DetailsPart::Indexes, &full);
+        shown.take_part(DetailsPart::Ddl, &full);
+        assert_eq!((shown.size_bytes, shown.ddl), (Some(65536), Ok("CREATE TABLE T".into())));
     }
 }
