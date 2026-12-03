@@ -1,0 +1,660 @@
+<title>Jnana High-Level Design</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="description" content="High-level design of Jnana: crates, runtime and threading, database layer, persistence, key flows, safety model, limits, build and release.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap">
+<!--
+  Jnana's high-level design. Lives in the repository (docs/HLD.html) and is
+  published as an Artifact. Keep it current when the architecture changes.
+  Colors are Jnana's own tokens (docs/DESIGN.md): manuscript pigments.
+-->
+<style>
+/* Layout: a reading column with a sticky contents rail on wide screens; one column on phones. */
+:root {
+  --paper: #F7F7F4;     /* background */
+  --wash: #ECECE7;      /* secondary surfaces */
+  --panel: #FFFFFF;     /* diagram nodes, tables */
+  --line: #DADAD2;      /* hairlines */
+  --ink: #1E222B;       /* body text */
+  --ink-2: #5B616C;     /* muted text */
+  --lapis: #2D56C8;     /* primary: links, focus, emphasis */
+  --verdigris: #2E8070; /* success */
+  --ochre: #A86A12;     /* warning, open transaction */
+  --madder: #B3362F;    /* danger */
+  --sel: rgba(45, 86, 200, 0.10);
+  --f-ui: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --f-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --s-xs: 0.75rem; --s-sm: 0.8125rem; --s-md: 0.9375rem; --s-lg: 1.125rem; --s-xl: 1.5rem; --s-2xl: 2.125rem;
+  --r: 6px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #17191E; --wash: #21242B; --panel: #1B1E24; --line: #2C3039;
+    --ink: #E4E2DC; --ink-2: #9AA0AB; --lapis: #7D9BF0; --verdigris: #6CC3A9;
+    --ochre: #E0AE5C; --madder: #F07C72; --sel: rgba(125, 155, 240, 0.14);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #17191E; --wash: #21242B; --panel: #1B1E24; --line: #2C3039;
+  --ink: #E4E2DC; --ink-2: #9AA0AB; --lapis: #7D9BF0; --verdigris: #6CC3A9;
+  --ochre: #E0AE5C; --madder: #F07C72; --sel: rgba(125, 155, 240, 0.14);
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+body {
+  background: var(--paper); color: var(--ink);
+  font-family: var(--f-ui); font-size: var(--s-md); line-height: 1.6;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 0 4rem;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--lapis); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+a:focus-visible, summary:focus-visible { outline: 2px solid var(--lapis); outline-offset: 2px; border-radius: 3px; }
+code, .mono { font-family: var(--f-mono); font-size: 0.86em; }
+code { background: var(--wash); padding: 0.08em 0.35em; border-radius: 4px; overflow-wrap: anywhere; }
+h1, h2, h3 { line-height: 1.25; text-wrap: balance; }
+h1 { font-size: var(--s-2xl); font-weight: 700; letter-spacing: -0.01em; margin: 0; }
+h2 { font-size: var(--s-xl); font-weight: 650; margin: 0 0 0.75rem; padding-top: 0.5rem; }
+h3 { font-size: var(--s-lg); font-weight: 600; margin: 1.75rem 0 0.5rem; }
+p, li { max-width: 68ch; }
+p { margin: 0 0 0.9rem; }
+ul, ol { padding-left: 1.25rem; margin: 0 0 1rem; display: grid; gap: 0.3rem; }
+.muted { color: var(--ink-2); }
+.eyebrow { font-size: var(--s-xs); text-transform: uppercase; letter-spacing: 0.08em; color: var(--ink-2); font-weight: 600; }
+
+/* Masthead */
+.mast { max-width: 1180px; margin: 0 auto; padding-block: 2.5rem 1.75rem; border-bottom: 1px solid var(--line); display: grid; gap: 0.75rem; }
+.mast .lede { font-size: var(--s-lg); color: var(--ink-2); max-width: 62ch; margin: 0; }
+.facts { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; font-size: var(--s-sm); color: var(--ink-2); }
+.facts span b { color: var(--ink); font-weight: 600; font-family: var(--f-mono); font-size: 0.92em; }
+
+/* Page grid */
+.page { max-width: 1180px; margin: 0 auto; display: grid; grid-template-columns: 1fr; gap: 2rem; padding-top: 1.5rem; }
+.toc { font-size: var(--s-sm); }
+.toc ol { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.15rem; }
+.toc a { color: var(--ink-2); text-decoration: none; display: block; padding: 0.2rem 0.5rem; border-radius: 4px; }
+.toc a:hover { color: var(--ink); background: var(--wash); }
+.toc .n { font-family: var(--f-mono); font-size: 0.85em; color: var(--ink-2); display: inline-block; width: 1.8em; }
+@media (min-width: 1000px) {
+  .page { grid-template-columns: 220px minmax(0, 1fr); gap: 3rem; }
+  .toc { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 1rem); align-self: start; max-height: calc(100vh - 2rem); overflow-y: auto; }
+}
+@media (max-width: 999px) {
+  .toc { border: 1px solid var(--line); border-radius: var(--r); padding: 0.75rem; background: var(--panel); }
+  .toc ol { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+}
+main { min-width: 0; display: grid; gap: 2.75rem; }
+section { min-width: 0; scroll-margin-top: 1rem; }
+
+/* Tables */
+.tbl { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); margin: 0 0 1rem; }
+table { border-collapse: collapse; width: 100%; font-size: var(--s-sm); }
+th, td { text-align: left; vertical-align: top; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--line); }
+th { font-weight: 600; background: var(--wash); white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+td.num { font-family: var(--f-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+td:first-child { white-space: nowrap; }
+td p, td li { max-width: none; }
+
+/* Figures */
+figure { margin: 0 0 1.25rem; }
+.fig { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r); background: var(--wash); padding: 0.75rem; }
+.fig svg { display: block; min-width: 640px; width: 100%; height: auto; }
+figcaption { font-size: var(--s-sm); color: var(--ink-2); margin-top: 0.4rem; max-width: 72ch; }
+svg text { font-family: var(--f-ui); fill: var(--ink); }
+svg .t-sm { font-size: 11px; }
+svg .t-md { font-size: 13px; font-weight: 600; }
+svg .t-mono { font-family: var(--f-mono); font-size: 10.5px; }
+svg .t-muted { fill: var(--ink-2); }
+svg .t-lapis { fill: var(--lapis); }
+svg .t-ochre { fill: var(--ochre); }
+svg .node { fill: var(--panel); stroke: var(--line); stroke-width: 1.2; }
+svg .node-em { fill: var(--panel); stroke: var(--lapis); stroke-width: 1.5; }
+svg .node-ext { fill: var(--wash); stroke: var(--line); stroke-width: 1.2; stroke-dasharray: 4 3; }
+svg .edge { stroke: var(--ink-2); stroke-width: 1.2; fill: none; }
+svg .edge-lapis { stroke: var(--lapis); stroke-width: 1.4; fill: none; }
+svg .edge-ochre { stroke: var(--ochre); stroke-width: 1.4; fill: none; stroke-dasharray: 5 3; }
+svg .life { stroke: var(--line); stroke-width: 1.5; stroke-dasharray: 3 4; }
+svg .zone { fill: var(--sel); stroke: none; }
+svg .ah { fill: var(--ink-2); }
+svg .ah-lapis { fill: var(--lapis); }
+svg .ah-ochre { fill: var(--ochre); }
+
+/* Callouts and cards */
+.note { border-left: 3px solid var(--lapis); background: var(--panel); padding: 0.6rem 0.9rem; border-radius: 0 var(--r) var(--r) 0; font-size: var(--s-sm); margin: 0 0 1rem; max-width: 74ch; }
+.note.warn { border-left-color: var(--ochre); }
+.note.danger { border-left-color: var(--madder); }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 0.75rem; margin: 0 0 1rem; }
+.card { border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); padding: 0.75rem 0.9rem; min-width: 0; font-size: var(--s-sm); }
+.card h4 { margin: 0 0 0.3rem; font-size: var(--s-md); font-weight: 600; }
+.card p { margin: 0; }
+.pill { display: inline-block; font-size: var(--s-xs); font-weight: 600; padding: 0.05rem 0.45rem; border-radius: 999px; border: 1px solid currentColor; line-height: 1.5; white-space: nowrap; }
+.pill.ok { color: var(--verdigris); }
+.pill.warn { color: var(--ochre); }
+.pill.bad { color: var(--madder); }
+.layers { list-style: none; padding: 0; counter-reset: layer; display: grid; gap: 0.5rem; }
+.layers li { counter-increment: layer; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); padding: 0.55rem 0.8rem 0.55rem 2.6rem; position: relative; max-width: 74ch; font-size: var(--s-sm); }
+.layers li::before { content: counter(layer); position: absolute; left: 0.8rem; top: 0.55rem; font-family: var(--f-mono); font-weight: 600; color: var(--lapis); }
+.layers b { font-weight: 600; }
+footer { max-width: 1180px; margin: 3rem auto 0; border-top: 1px solid var(--line); padding-top: 1rem; font-size: var(--s-sm); color: var(--ink-2); }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+html { scroll-behavior: smooth; }
+</style>
+
+<header class="mast">
+  <div class="eyebrow">Architecture · docs/HLD.html</div>
+  <h1>Jnana High-Level Design</h1>
+  <p class="lede">How the desktop SQL client is put together: the crates and who talks to whom, the two threads of work, the database layer, what is stored where, and the flows that tie them together.</p>
+  <div class="facts">
+    <span>Version <b>0.1.0-alpha.7</b></span>
+    <span>As of <b>main 661cd34</b></span>
+    <span>Updated <b>3 Dec 2026</b></span>
+    <span>Rust <b>1.98.1</b>, edition 2024</span>
+    <span>UI <b>gpui-kit =0.11.0</b></span>
+  </div>
+</header>
+
+<div class="page">
+  <nav class="toc" aria-label="Contents">
+    <ol>
+      <li><a href="#overview"><span class="n">1</span>Overview</a></li>
+      <li><a href="#context"><span class="n">2</span>System context</a></li>
+      <li><a href="#crates"><span class="n">3</span>Crates</a></li>
+      <li><a href="#runtime"><span class="n">4</span>Runtime and threads</a></li>
+      <li><a href="#db"><span class="n">5</span>Database layer</a></li>
+      <li><a href="#persistence"><span class="n">6</span>Persistence</a></li>
+      <li><a href="#flows"><span class="n">7</span>Key flows</a></li>
+      <li><a href="#shell"><span class="n">8</span>Window shell</a></li>
+      <li><a href="#safety"><span class="n">9</span>Safety model</a></li>
+      <li><a href="#limits"><span class="n">10</span>Limits and budgets</a></li>
+      <li><a href="#build"><span class="n">11</span>Build, test, release</a></li>
+      <li><a href="#config"><span class="n">12</span>Configuration</a></li>
+      <li><a href="#gaps"><span class="n">13</span>Known gaps</a></li>
+      <li><a href="#related"><span class="n">14</span>Related documents</a></li>
+    </ol>
+  </nav>
+
+  <main>
+    <!-- 1 -->
+    <section id="overview">
+      <h2>1. Overview</h2>
+      <p>Jnana (ज्ञान, “knowledge”) is a desktop SQL client for PostgreSQL, MySQL / MariaDB and Oracle, written in Rust on GPUI Kit, the component library over Zed's GPU-rendered GPUI framework. It ships as one binary with pure-Rust drivers: no client libraries, no Oracle Instant Client.</p>
+      <div class="cards">
+        <div class="card"><h4>Fast</h4><p>GPU rendering, a virtualised results grid, and database work that never runs on the UI thread.</p></div>
+        <div class="card"><h4>Transparent</h4><p>Every statement sent to a server is logged, including the ones Jnana sends itself, with origin, duration and outcome.</p></div>
+        <div class="card"><h4>Safe on production</h4><p>Read-only profiles, confirm-before-commit with auto-rollback, and guarded writes from the grid.</p></div>
+        <div class="card"><h4>Keyboard-first</h4><p>Command palette, document tabs, resizable panes, light and dark themes that follow the system.</p></div>
+      </div>
+      <p class="muted">The visual design (tokens, layout, icons) is in <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/DESIGN.md">DESIGN.md</a>; crate contracts and owners are in <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/OWNERSHIP.md">OWNERSHIP.md</a>. This document covers how the parts work together at run time.</p>
+    </section>
+
+    <!-- 2 -->
+    <section id="context">
+      <h2>2. System context</h2>
+      <p>Jnana is a single desktop process with one window. Everything it touches outside itself:</p>
+      <div class="tbl"><table>
+        <thead><tr><th>Outside party</th><th>How Jnana reaches it</th><th>What for</th></tr></thead>
+        <tbody>
+          <tr><td>Database servers</td><td>TCP straight from the process; TLS via rustls (Off, Prefer, Require, VerifyCa, VerifyFull); optional SSH tunnel via russh with <code>known_hosts</code> checks, one hop or more</td><td>Run SQL, browse schemas, cancel, explain</td></tr>
+          <tr><td>OS keychain</td><td>macOS Keychain (one item, service <code>dev.jnana.connections</code>); Secret Service on Linux</td><td>Saved passwords</td></tr>
+          <tr><td>Config folder</td><td><code>&lt;config dir&gt;/jnana/</code>, or <code>JNANA_CONFIG_DIR</code></td><td>Profiles, preferences, history, layout, session restore</td></tr>
+          <tr><td>Scripts folders</td><td><code>~/Documents/Jnana/&lt;connection&gt;/</code> plus folders the user adds; watched with <code>notify</code>; deletes go to the Trash</td><td>.sql files per connection</td></tr>
+          <tr><td>Local discovery</td><td>Probes localhost ports 5432, 5433, 3306, 3307, 1521, 1522 (400 ms) and asks the Docker CLI (3 s)</td><td>Suggest servers in the New connection dialog</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <!-- 3 -->
+    <section id="crates">
+      <h2>3. Crates</h2>
+      <p>A Cargo workspace of eight crates. <code>jnana-db</code> knows nothing about the UI; everything above it is GPUI code. The binary is the <code>jnana</code> crate (<code>crates/app</code>).</p>
+      <figure>
+        <div class="fig">
+          <svg viewBox="0 0 760 420" role="img" aria-labelledby="dep-title dep-desc">
+            <title id="dep-title">Crate dependency graph</title>
+            <desc id="dep-desc">jnana (app) depends on explorer, query and scripts; query depends on activity and scripts; explorer, activity, query and scripts depend on connections; connections depends on ui and db; ui depends on db; ui sits on gpui-kit; db on sqlx and oracle-rs.</desc>
+            <defs>
+              <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ah"/></marker>
+            </defs>
+            <!-- edges -->
+            <path class="edge" marker-end="url(#ar)" d="M372 64 L110 110"/>
+            <path class="edge" marker-end="url(#ar)" d="M392 64 L470 110"/>
+            <path class="edge" marker-end="url(#ar)" d="M400 64 L655 110"/>
+            <path class="edge" marker-end="url(#ar)" d="M400 132 L366 132"/>
+            <path class="edge" marker-end="url(#ar)" d="M550 132 L584 132"/>
+            <path class="edge" marker-end="url(#ar)" d="M105 154 L330 200"/>
+            <path class="edge" marker-end="url(#ar)" d="M290 154 L360 200"/>
+            <path class="edge" marker-end="url(#ar)" d="M475 154 L400 200"/>
+            <path class="edge" marker-end="url(#ar)" d="M660 154 L430 200"/>
+            <path class="edge" marker-end="url(#ar)" d="M350 244 L262 290"/>
+            <path class="edge" marker-end="url(#ar)" d="M410 244 L498 290"/>
+            <path class="edge" marker-end="url(#ar)" d="M330 312 L429 312"/>
+            <path class="edge" marker-end="url(#ar)" d="M255 334 L255 371"/>
+            <path class="edge" marker-end="url(#ar)" d="M505 334 L505 371"/>
+            <!-- nodes -->
+            <rect class="node-em" x="300" y="20" width="160" height="44" rx="6"/>
+            <text class="t-md" x="380" y="40" text-anchor="middle">jnana</text>
+            <text class="t-sm t-muted" x="380" y="56" text-anchor="middle">app · window shell</text>
+
+            <rect class="node" x="30" y="110" width="150" height="44" rx="6"/>
+            <text class="t-md" x="105" y="130" text-anchor="middle">explorer</text>
+            <text class="t-sm t-muted" x="105" y="146" text-anchor="middle">schema tree · inspector</text>
+
+            <rect class="node" x="215" y="110" width="150" height="44" rx="6"/>
+            <text class="t-md" x="290" y="130" text-anchor="middle">activity</text>
+            <text class="t-sm t-muted" x="290" y="146" text-anchor="middle">Activity view</text>
+
+            <rect class="node" x="400" y="110" width="150" height="44" rx="6"/>
+            <text class="t-md" x="475" y="130" text-anchor="middle">query</text>
+            <text class="t-sm t-muted" x="475" y="146" text-anchor="middle">tabs · grid · edits</text>
+
+            <rect class="node" x="585" y="110" width="150" height="44" rx="6"/>
+            <text class="t-md" x="660" y="130" text-anchor="middle">scripts</text>
+            <text class="t-sm t-muted" x="660" y="146" text-anchor="middle">.sql files · autosave</text>
+
+            <rect class="node" x="300" y="200" width="160" height="44" rx="6"/>
+            <text class="t-md" x="380" y="220" text-anchor="middle">connections</text>
+            <text class="t-sm t-muted" x="380" y="236" text-anchor="middle">profiles · sessions · log</text>
+
+            <rect class="node" x="180" y="290" width="150" height="44" rx="6"/>
+            <text class="t-md" x="255" y="310" text-anchor="middle">ui</text>
+            <text class="t-sm t-muted" x="255" y="326" text-anchor="middle">theme · actions · on_tokio</text>
+
+            <rect class="node-em" x="430" y="290" width="150" height="44" rx="6"/>
+            <text class="t-md" x="505" y="310" text-anchor="middle">db</text>
+            <text class="t-sm t-muted" x="505" y="326" text-anchor="middle">engines · no UI</text>
+
+            <rect class="node-ext" x="180" y="372" width="150" height="36" rx="6"/>
+            <text class="t-sm" x="255" y="394" text-anchor="middle">gpui-kit (GPUI)</text>
+            <rect class="node-ext" x="430" y="372" width="150" height="36" rx="6"/>
+            <text class="t-sm" x="505" y="394" text-anchor="middle">sqlx · oracle-rs (vendored)</text>
+          </svg>
+        </div>
+        <figcaption>Arrows point from a crate to what it depends on. Every crate above <code>db</code> also uses <code>jnana-ui</code> and <code>jnana-db</code> directly; those edges are left out. <code>scripts</code> is missing from the diagram in OWNERSHIP.md.</figcaption>
+      </figure>
+
+      <div class="tbl"><table>
+        <thead><tr><th>Crate</th><th>Responsibility</th><th>Main types</th><th>Events</th></tr></thead>
+        <tbody>
+          <tr><td><code>jnana</code> (app)</td><td>Composes the window and routes events between the parts: connection and query tabs, sidebar, inspector pane, status bar, ⌘K palette, Preferences, ⌘Y history, session restore, logging (<code>JNANA_LOG</code>).</td><td><code>Workspace</code>, <code>ConnTabs</code>, <code>NavHistory</code>, <code>SessionWatch</code></td><td>Subscribes to all of the below</td></tr>
+          <tr><td><code>jnana-ui</code></td><td>Themes, actions and key bindings, icons, preferences, pane layout, and the bridge to the database runtime.</td><td><code>AppPrefs</code>, <code>PaneLayout</code> (globals), <code>ConnState</code>, <code>on_tokio</code></td><td>—</td></tr>
+          <tr><td><code>jnana-connections</code></td><td>Saved profiles, live sessions and their status, the shared schema cache, the one Activity log, History, and the New/Edit connection dialog.</td><td><code>Connections</code> (global entity), <code>Session</code> {Connecting, Connected, Failed}</td><td><code>ProfilesChanged</code>, <code>StatusChanged</code>, <code>ActiveChanged</code>, <code>ActivityChanged</code>, <code>SchemaChanged</code>, <code>SessionSchemaChanged</code></td></tr>
+          <tr><td><code>jnana-explorer</code></td><td>Sidebar schema tree per connection; the details panel (inspector); favorites.</td><td><code>Explorer</code>, <code>SchemaView</code>, <code>Inspector</code>, <code>Inspectors</code>, <code>Favorites</code></td><td><code>OpenQuery</code>, <code>OpenTable</code>, <code>ShowDetails</code>; inspector: <code>OpenSql</code>, <code>GoToTab</code>, <code>InsertText</code>, <code>Close</code></td></tr>
+          <tr><td><code>jnana-query</code></td><td>Query tabs: SQL editor, run and cancel, results grid, messages, plan, table-query bar, paging, grid edits, pending commits.</td><td><code>QueryTab</code>, <code>ResultsControls</code>, <code>ResultsGrid</code>, <code>EditSession</code>, <code>ReviewPanel</code>, <code>Transactions</code> (global)</td><td><code>QueryTabEvent</code>, <code>TxEvent</code></td></tr>
+          <tr><td><code>jnana-activity</code></td><td>The Activity view: the shared log, filtered; internal statements hidden unless “show internal” is on.</td><td><code>ActivityView</code> (one per query tab)</td><td>Subscribes to <code>Connections</code>, <code>AppPrefs</code></td></tr>
+          <tr><td><code>jnana-scripts</code></td><td>Per-connection folders of .sql files: file tree, autosave, file watching, trash.</td><td><code>Scripts</code> (global), <code>ScriptsView</code>, <code>Autosaver</code>, <code>FolderWatcher</code></td><td><code>ScriptsEvent</code>; view: <code>OpenFile</code>, <code>Renamed</code>, <code>Trashed</code></td></tr>
+          <tr><td><code>jnana-db</code></td><td>Engines, sessions, execution and streaming, cancel, introspection, the activity tracer, history, store, TLS, SSH, SQL utilities, safety classification, plans, discovery. No UI.</td><td><code>Connection</code>, <code>Backend</code>, <code>Tracer</code>, <code>ActivityLog</code>, <code>Store</code>, <code>History</code></td><td><code>StreamEvent</code> (over a channel)</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <!-- 4 -->
+    <section id="runtime">
+      <h2>4. Runtime and threads</h2>
+      <p>Two kinds of work, kept apart: the UI on GPUI's main thread, and all database I/O on one tokio runtime. The UI never blocks on a server.</p>
+      <div class="cards">
+        <div class="card"><h4>GPUI main thread</h4><p>Owns every entity (tabs, grid, explorer, connections model). GPUI's background executor handles file I/O and export.</p></div>
+        <div class="card"><h4>tokio runtime</h4><p><code>jnana_db::runtime()</code>: multi-threaded, <b>2 worker threads</b> named <code>jnana-db</code>, created once in a <code>OnceLock</code> and started early by <code>jnana_ui::init</code>.</p></div>
+        <div class="card"><h4>The bridge</h4><p><code>on_tokio(cx, fut)</code> spawns the future on tokio and returns a future of its result. UI code awaits it inside <code>cx.spawn</code>, then updates the entity.</p></div>
+      </div>
+      <div class="note warn"><b>Dropping a GPUI task does not cancel the database work.</b> The tokio task is detached and finishes on the server. What stops a run is the cancel request, or the result channel closing: the <code>Sink</code> sees the receiver gone and stops fetching, as it does at the row limit. A statement that has not produced rows yet keeps running until the server ends it. Code that must not waste server time (the inspector, the Edit check) limits how many reads it starts instead of relying on drops.</div>
+      <h3>Periodic work</h3>
+      <div class="tbl"><table>
+        <thead><tr><th>Loop</th><th>Where</th><th>Every</th><th>Does</th></tr></thead>
+        <tbody>
+          <tr><td>Connection upkeep</td><td>tokio, per connection</td><td class="num">1 s</td><td>Keep-alive ping (default every 60 s), auto-rollback of a forgotten transaction (default 5 min)</td></tr>
+          <tr><td>Oracle statement watchdog</td><td>tokio, per statement</td><td class="num">—</td><td>Cancels at the statement timeout (Oracle has no session timeout)</td></tr>
+          <tr><td>Session poll</td><td>UI, <code>Workspace</code></td><td class="num">1 s</td><td>Maps status and liveness to <code>ConnState</code>; drains session notices</td></tr>
+          <tr><td>Pending-commit ticker</td><td>UI, <code>Transactions</code></td><td class="num">1 s</td><td>Counts down the auto-rollback shown in the pill</td></tr>
+          <tr><td>Run ticker</td><td>UI, per running tab</td><td class="num">—</td><td>Elapsed time while a statement runs</td></tr>
+          <tr><td>Script watchers</td><td><code>notify</code> threads</td><td class="num">—</td><td>Reload files changed outside Jnana</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <!-- 5 -->
+    <section id="db">
+      <h2>5. Database layer</h2>
+      <p><code>Connection</code> wraps a swappable <code>Backend</code> (<code>Postgres</code>, <code>MySql</code> or <code>Oracle</code>) together with the transaction state, status, notices and the SSH tunnel. Reconnecting swaps the backend in place; callers keep the same <code>Arc&lt;Connection&gt;</code>.</p>
+
+      <h3>Sessions per connection</h3>
+      <div class="tbl"><table>
+        <thead><tr><th>Engine</th><th>Driver</th><th>Your statements</th><th>Jnana's own (schema, cancel)</th></tr></thead>
+        <tbody>
+          <tr><td>PostgreSQL</td><td>sqlx</td><td>One dedicated session, serialized by a lock</td><td>Lazy pool, at most 2 sessions</td></tr>
+          <tr><td>MySQL / MariaDB</td><td>sqlx</td><td>One dedicated session, serialized by a lock</td><td>Lazy pool, at most 2 sessions</td></tr>
+          <tr><td>Oracle</td><td>oracle-rs 0.1.7, vendored and patched</td><td><code>session</code></td><td><code>meta</code>: one session, so its queries run one after another</td></tr>
+        </tbody>
+      </table></div>
+      <p>Opening goes through stages that the dialog shows as they pass: <b>Reach → Tunnel (each hop) → TLS → Sign in → Open</b>, then the session setup statements (read-only mode, statement timeout, search path) and the upkeep loop. If a statement finds the session dead, Jnana reconnects once and says so; it never re-runs the statement by itself.</p>
+
+      <h3>Running statements and streaming rows</h3>
+      <ul>
+        <li><code>exec</code> refuses writes on read-only profiles before anything is sent, records your statements in History (not Jnana's own), records every statement in the activity tracer, and tracks transaction state.</li>
+        <li>Rows stream as <code>StreamEvent</code> {Started, Columns, Rows, Done} over a channel of 16 events: the first chunk is 100 rows, later chunks 2,000, flushed at least every 100 ms. Oracle fetches 500 rows per round trip.</li>
+        <li>The row limit (a preference) tells the server to stop: on reaching it the fetch ends and the server side is cancelled (Postgres, outside a transaction) or killed (MySQL).</li>
+        <li>Table-query SQL (filters, sorts, paging) and grid edits are written with literal values, never binds, so the text shown is exactly what runs.</li>
+      </ul>
+
+      <h3>Cancel</h3>
+      <div class="tbl"><table>
+        <thead><tr><th>Engine</th><th>How</th><th>Sent on</th></tr></thead>
+        <tbody>
+          <tr><td>PostgreSQL</td><td><code>pg_cancel_backend(pid)</code></td><td>meta pool</td></tr>
+          <tr><td>MySQL / MariaDB</td><td><code>KILL QUERY id</code></td><td>meta pool</td></tr>
+          <tr><td>Oracle</td><td><code>ALTER SYSTEM CANCEL SQL 'sid,serial'</code>, only while a call runs (needs the privilege; the TNS break is not used)</td><td><code>meta</code></td></tr>
+        </tbody>
+      </table></div>
+
+      <h3>Schema introspection</h3>
+      <ul>
+        <li><code>list_objects</code> builds a <code>SchemaSnapshot</code> (tables, views, materialized views with row estimates), cached per connection in <code>Connections</code>. Columns load per expanded node.</li>
+        <li><code>table_details_part</code> reads one part of a table's details (Columns, Indexes, Constraints, DDL). Oracle reads just that part; the other engines read everything at once and fill every part.</li>
+        <li>Oracle's dictionary queries are flat (no per-row correlated subqueries; key flags come from one materialized <code>WITH</code>) and bind the owner and table, so every table shares one parsed cursor. On podimpl (19c) a first open went from ~1.1 s to 0.1–0.6 s per query.</li>
+        <li><code>list_columns</code> calls for the same table within 2 s share one read; it also gives the primary key used by edit mode.</li>
+      </ul>
+
+      <h3>The activity tracer</h3>
+      <p>Every statement, yours (<code>Origin::User</code>) or Jnana's (<code>Origin::Internal</code>: setup, introspection, cancel, auto-BEGIN, EXPLAIN), goes through <code>Tracer::record</code> into one <code>ActivityLog</code> shared by all connections, and to the debug log (first line, duration, outcome). Bound values are shown after the first line as a comment.</p>
+
+      <h3>Other modules</h3>
+      <div class="tbl"><table>
+        <tbody>
+          <tr><td><code>sql.rs</code></td><td>Shared lexer: tokenize, split a script (Oracle PL/SQL blocks end at <code>/</code>), statement at cursor, transaction effect, quoting.</td></tr>
+          <tr><td><code>safety.rs</code></td><td>Classifies statements (Read, Write, Ddl, Transaction, Session); implicit-commit DDL on MySQL and Oracle; session setup statements.</td></tr>
+          <tr><td><code>plan.rs</code></td><td>Parses Postgres JSON, MySQL/MariaDB JSON and <code>EXPLAIN ANALYZE</code> trees, Oracle <code>PLAN_TABLE</code>. ANALYZE of a write outside a transaction is refused.</td></tr>
+          <tr><td><code>parse.rs</code></td><td>Connection-string parser (URL, JDBC, psql and mysql command lines, EZConnect), not a SQL parser.</td></tr>
+          <tr><td><code>tls.rs</code>, <code>ssh.rs</code></td><td>TLS probe and certificate preview (rustls, ring); SSH tunnels (russh, known_hosts).</td></tr>
+          <tr><td><code>discover.rs</code></td><td>Local server discovery (ports, Docker).</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <!-- 6 -->
+    <section id="persistence">
+      <h2>6. Persistence</h2>
+      <p>Everything lives in <code>&lt;config dir&gt;/jnana/</code> (overridden by <code>JNANA_CONFIG_DIR</code>). Files are written atomically (temp file, rename) with mode 0600.</p>
+      <div class="tbl"><table>
+        <thead><tr><th>File</th><th>Holds</th><th>Notes</th></tr></thead>
+        <tbody>
+          <tr><td><code>connections.json</code></td><td>Connection profiles</td><td>Passwords left empty</td></tr>
+          <tr><td>Keychain item</td><td>Saved passwords, one JSON map</td><td>Read once per process; file fallback when no keychain or <code>JNANA_NO_KEYCHAIN=1</code>; “Ask each time” stores nothing</td></tr>
+          <tr><td><code>preferences.json</code></td><td><code>AppPrefs</code></td><td>Saved on the UI thread</td></tr>
+          <tr><td><code>layout.json</code></td><td>Pane sizes and docking</td><td></td></tr>
+          <tr><td><code>history.jsonl</code></td><td>Your statements</td><td>Append-only; 5,000 entries, compacted at 10% over</td></tr>
+          <tr><td><code>session.txt</code></td><td>Open connections and tabs to restore</td><td>Lines: front, connection, file, table; <code>JNANA_NO_SESSION</code> turns it off</td></tr>
+          <tr><td><code>favorites.json</code></td><td>Favorite tables per connection</td><td></td></tr>
+          <tr><td><code>column-pins.json</code></td><td>Pinned grid columns per result shape</td><td>Up to 500 sets</td></tr>
+          <tr><td><code>recent-hosts.json</code></td><td>Hosts typed in the dialog</td><td></td></tr>
+          <tr><td><code>scripts.json</code></td><td>Script folder settings</td><td>Files themselves under <code>~/Documents/Jnana/&lt;connection&gt;/</code>; a table tab's script starts with <code>-- jnana: table-tab connection=… table=…</code></td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <!-- 7 -->
+    <section id="flows">
+      <h2>7. Key flows</h2>
+
+      <h3>Launch and session restore</h3>
+      <ol>
+        <li><code>main</code> starts GPUI and calls <code>jnana::init</code>: ui (runtime, preferences, layout, theme, keys), connections (profiles, History), transactions, explorer, palette, scripts.</li>
+        <li><code>Workspace::new</code> loads <code>session.txt</code> and restores each connection's tabs. Tabs start <em>held</em>: they never open a session themselves.</li>
+        <li>The front connection is connected and its tabs released. A Production connection in front is not: the Restore card asks first.</li>
+        <li>Restored table tabs run their table query the first time they are shown, not at launch.</li>
+      </ol>
+
+      <h3>Connecting</h3>
+      <ol>
+        <li><code>Connections::connect</code> marks the session Connecting and emits <code>StatusChanged</code>.</li>
+        <li><code>Connection::open</code> runs on tokio through the connect stages.</li>
+        <li>The session becomes Connected or Failed; <code>StatusChanged</code> and <code>ActivityChanged</code> follow. A tab whose run was waiting for the connection starts it now.</li>
+        <li>The window maps status and liveness to the state shown in the tab, sidebar and status bar, on events and on the 1 s poll.</li>
+      </ol>
+
+      <h3>Running a statement</h3>
+      <figure>
+        <div class="fig">
+          <svg viewBox="0 0 760 450" role="img" aria-labelledby="run-title run-desc">
+            <title id="run-title">Sequence of a statement run</title>
+            <desc id="run-desc">The query tab on the GPUI thread starts run_streaming on tokio. The connection sends the statement on the user session and fetches rows. Stream events come back over a bounded channel and are appended to the grid. Every statement is recorded in the activity log. Cancel goes over the metadata session.</desc>
+            <defs>
+              <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ah"/></marker>
+              <marker id="a2l" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ah-lapis"/></marker>
+              <marker id="a2o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ah-ochre"/></marker>
+            </defs>
+            <rect class="zone" x="20" y="14" width="180" height="424" rx="6"/>
+            <rect class="zone" x="240" y="14" width="200" height="424" rx="6"/>
+            <text class="t-sm t-muted" x="110" y="432" text-anchor="middle">GPUI main thread</text>
+            <text class="t-sm t-muted" x="340" y="432" text-anchor="middle">tokio (2 workers)</text>
+            <!-- heads -->
+            <rect class="node-em" x="40" y="24" width="140" height="40" rx="6"/>
+            <text class="t-md" x="110" y="48" text-anchor="middle">QueryTab</text>
+            <rect class="node-em" x="270" y="24" width="140" height="40" rx="6"/>
+            <text class="t-md" x="340" y="48" text-anchor="middle">Connection</text>
+            <rect class="node" x="490" y="24" width="110" height="40" rx="6"/>
+            <text class="t-md" x="545" y="48" text-anchor="middle">Server</text>
+            <rect class="node" x="630" y="24" width="110" height="40" rx="6"/>
+            <text class="t-md" x="685" y="48" text-anchor="middle">ActivityLog</text>
+            <!-- lifelines -->
+            <line class="life" x1="110" y1="64" x2="110" y2="418"/>
+            <line class="life" x1="340" y1="64" x2="340" y2="418"/>
+            <line class="life" x1="545" y1="64" x2="545" y2="418"/>
+            <line class="life" x1="685" y1="64" x2="685" y2="418"/>
+            <!-- messages -->
+            <text class="t-mono" x="118" y="92">checks: no WHERE, DDL commit</text>
+            <path class="edge-lapis" marker-end="url(#a2l)" d="M110 112 L338 112"/>
+            <text class="t-mono t-lapis" x="118" y="106">on_tokio(run_streaming)</text>
+            <path class="edge" marker-end="url(#a2)" d="M340 142 L543 142"/>
+            <text class="t-mono" x="350" y="136">execute · user session</text>
+            <path class="edge" marker-end="url(#a2)" d="M545 172 L342 172"/>
+            <text class="t-mono" x="372" y="166">rows (Oracle: 500 a fetch)</text>
+            <path class="edge-lapis" marker-end="url(#a2l)" d="M340 206 L112 206"/>
+            <text class="t-mono t-lapis" x="128" y="200">StreamEvent · channel(16)</text>
+            <text class="t-mono t-muted" x="128" y="222">100 rows, then 2,000; ≤100 ms</text>
+            <path class="edge" marker-end="url(#a2)" d="M110 246 C150 246 150 268 112 268"/>
+            <text class="t-mono" x="156" y="262">append_rows → grid</text>
+            <path class="edge" marker-end="url(#a2)" d="M340 296 L683 296"/>
+            <text class="t-mono" x="350" y="290">Tracer::record · History</text>
+            <path class="edge-lapis" marker-end="url(#a2l)" d="M340 326 L112 326"/>
+            <text class="t-mono t-lapis" x="128" y="320">StreamEvent::Done</text>
+            <path class="edge-ochre" marker-end="url(#a2o)" d="M110 366 L338 366"/>
+            <text class="t-mono t-ochre" x="118" y="360">Esc: on_tokio(cancel)</text>
+            <path class="edge-ochre" marker-end="url(#a2o)" d="M340 396 L543 396"/>
+            <text class="t-mono t-ochre" x="350" y="390">cancel · meta session</text>
+          </svg>
+        </div>
+        <figcaption>Blue: the run's own path between threads. Ochre: cancel, sent on the metadata session so it does not wait behind the running statement. The run ends when the server returns the cancel error.</figcaption>
+      </figure>
+      <ol>
+        <li><code>run_statement</code> or <code>run_script</code> → <code>start</code> (edit mode may ask first) → <code>start_checked</code>. Without a session yet, the run waits and Jnana connects.</li>
+        <li>The statements are split; an UPDATE or DELETE without WHERE asks first (a preference); DDL that commits at once asks first on confirm-commit profiles.</li>
+        <li><code>launch</code> opens the channel, starts <code>run_streaming</code> on tokio and a UI task that applies events: <code>Columns</code> creates the grid, <code>Rows</code> appends.</li>
+        <li><code>finish</code> → Activity refresh → <code>after_run</code> (reconnect notice, pending commit). On confirm-commit profiles the database side begins a transaction before the first write.</li>
+      </ol>
+
+      <h3>Table tabs and paging</h3>
+      <ol>
+        <li><code>open_table_tab</code> brings an open tab for the same table forward, or creates one whose table query runs at once (or, restored, when first shown).</li>
+        <li>Filter and sort pills edit a <code>TableQuery</code>, which becomes SQL and runs again. Table queries are in Activity, not History.</li>
+        <li>“Load 100 more” fetches the next page; on your own results it re-runs with a larger limit. “Load all” counts first and asks above 100,000 rows.</li>
+        <li>The Edit toggle checks the primary key once the tab has stayed in front for 1 s; tabs you only pass read nothing.</li>
+      </ol>
+
+      <h3>Schema tree</h3>
+      <ol>
+        <li>On <code>StatusChanged</code> or <code>ActiveChanged</code> the explorer uses the cached snapshot or loads one (<code>list_objects</code>), stores it in <code>Connections</code> and emits <code>SchemaChanged</code>.</li>
+        <li>After a run, the explorer scans the Activity log for successful DDL of yours: the active connection reloads after 300 ms, others are marked stale.</li>
+      </ol>
+
+      <h3>Details panel (inspector)</h3>
+      <ol>
+        <li>Showing a table reads only the open tab's part (Columns first). Other tabs read when opened.</li>
+        <li>Parts are kept for 5 minutes, for up to 32 tables, least recently shown dropped first. Refresh reads the open tab again.</li>
+        <li>One read at a time: while one runs, the latest table shown waits its turn and tables passed on the way are never read. A hidden panel reads nothing.</li>
+        <li>A replaced snapshot (DDL, explorer Refresh) or a disconnect forgets that connection's details; the first snapshot after connecting does not.</li>
+      </ol>
+
+      <h3>Editing rows and transactions</h3>
+      <ol>
+        <li>Edit is offered on a table's own results when the profile is writable, the object is a table with a primary key, and every key column is in the results.</li>
+        <li>Double-click edits a cell; Review lists the generated UPDATE, DELETE and INSERT statements.</li>
+        <li>Apply: BEGIN → each statement must touch exactly one row → COMMIT; any failure rolls all back. Refused while a transaction of yours is open.</li>
+        <li>Confirm-commit profiles (Production always) keep a pending commit with a countdown pill; it rolls back by itself when the time runs out. Closing a tab or reconnecting with writes pending asks first.</li>
+      </ol>
+    </section>
+
+    <!-- 8 -->
+    <section id="shell">
+      <h2>8. Window shell</h2>
+      <figure>
+        <div class="fig">
+          <svg viewBox="0 0 760 330" role="img" aria-labelledby="sh-title sh-desc">
+            <title id="sh-title">Window layout</title>
+            <desc id="sh-desc">Title bar with connection tabs; left rail and sidebar with the schema tree or scripts; centre with query tabs, path bar, editor and output panel; inspector on the right; status bar at the bottom.</desc>
+            <rect class="node" x="10" y="10" width="740" height="310" rx="8"/>
+            <rect class="node-ext" x="10" y="10" width="740" height="38" rx="8"/>
+            <text class="t-sm" x="24" y="34">Title bar · connection tabs (state dot, environment) </text>
+            <rect class="node-ext" x="10" y="48" width="34" height="242"/>
+            <text class="t-sm t-muted" x="27" y="170" text-anchor="middle" transform="rotate(-90 27 170)">rail</text>
+            <rect class="node" x="44" y="48" width="150" height="242"/>
+            <text class="t-md" x="56" y="72">Sidebar</text>
+            <text class="t-sm t-muted" x="56" y="92">Database: favorites,</text>
+            <text class="t-sm t-muted" x="56" y="108">schema tree, filter</text>
+            <text class="t-sm t-muted" x="56" y="128">or Scripts: folders,</text>
+            <text class="t-sm t-muted" x="56" y="144">.sql files</text>
+            <rect class="node-ext" x="194" y="48" width="400" height="28"/>
+            <text class="t-sm" x="206" y="67">Query tabs (per connection)</text>
+            <rect class="node" x="194" y="76" width="400" height="24"/>
+            <text class="t-sm t-muted" x="206" y="93">Path: connection › schema › table · Read-only</text>
+            <rect class="node" x="194" y="100" width="400" height="80"/>
+            <text class="t-md" x="206" y="124">Editor</text>
+            <text class="t-sm t-muted" x="206" y="142">SQL, gutter marks, completions</text>
+            <rect class="node-em" x="194" y="180" width="400" height="110"/>
+            <text class="t-md" x="206" y="204">Output</text>
+            <text class="t-sm t-muted" x="206" y="222">Results · Messages · Activity · Plan</text>
+            <text class="t-sm t-muted" x="206" y="240">table-query bar, grid, Edit, paging</text>
+            <text class="t-sm t-muted" x="206" y="258">docks bottom or right; maximize, collapse</text>
+            <rect class="node" x="594" y="48" width="156" height="242"/>
+            <text class="t-md" x="606" y="72">Inspector</text>
+            <text class="t-sm t-muted" x="606" y="92">Columns · Indexes</text>
+            <text class="t-sm t-muted" x="606" y="108">Constraints · DDL</text>
+            <text class="t-sm t-muted" x="606" y="128">⌘I, Refresh</text>
+            <rect class="node-ext" x="10" y="290" width="740" height="30" rx="8"/>
+            <text class="t-sm" x="24" y="310">Status bar · server version, database, user, SID / pid, transaction state, pending-commit pill</text>
+          </svg>
+        </div>
+        <figcaption>The window as composed by <code>Workspace</code>. Only the front query tab is drawn, which is what “when shown” means for restored tabs and the Edit check.</figcaption>
+      </figure>
+      <ul>
+        <li>⌘K palette (tables capped at 200), Preferences (⌘; or ⌘,), ⌘Y history, the first-run Start view, alerts and notifications, a “Reconnect to apply” bar when saved settings changed, back and forward navigation.</li>
+        <li>Key bindings: ⌘↵ run statement, ⌘⇧↵ run script, Esc cancel, ⌘T new tab, ⌘W close, ⌘N new connection, ⌘B sidebar, ⌘J Activity, ⌘0 run the table query.</li>
+      </ul>
+    </section>
+
+    <!-- 9 -->
+    <section id="safety">
+      <h2>9. Safety model</h2>
+      <p>Layers from the server outwards. Each holds on its own; together they make a slip on production hard.</p>
+      <ol class="layers">
+        <li><b>Read-only profiles.</b> The database layer refuses writes before sending anything, and the session itself is set read-only where the engine allows.</li>
+        <li><b>Writes without WHERE.</b> UPDATE or DELETE without a WHERE clause asks first (a preference).</li>
+        <li><b>Implicit commits.</b> DDL that commits at once (MySQL, Oracle, <code>LOCK TABLES</code>) asks first on confirm-commit profiles.</li>
+        <li><b>Confirm before commit.</b> Production profiles always begin a transaction before your first write and keep it pending, with a countdown and an automatic rollback (default 5 minutes); closing or reconnecting asks first.</li>
+        <li><b>Grid edits.</b> Only tables with a primary key, each statement must touch exactly one row, all in one transaction that rolls back on any failure.</li>
+        <li><b>Transparency.</b> Every statement, yours or Jnana's, is in the Activity log with its outcome; errors are shown verbatim.</li>
+      </ol>
+    </section>
+
+    <!-- 10 -->
+    <section id="limits">
+      <h2>10. Limits and budgets</h2>
+      <p>The numbers that bound memory, server load and waiting.</p>
+      <div class="tbl"><table>
+        <thead><tr><th>Limit</th><th>Value</th><th>Why</th></tr></thead>
+        <tbody>
+          <tr><td>Database worker threads</td><td class="num">2</td><td>All server I/O is async; few threads suffice</td></tr>
+          <tr><td>Metadata sessions</td><td class="num">PG/MySQL ≤ 2 · Oracle 1</td><td>Schema reads and cancel never wait behind your statement</td></tr>
+          <tr><td>Run channel</td><td class="num">16 events</td><td>Backpressure from grid to fetch</td></tr>
+          <tr><td>Row chunks</td><td class="num">100, then 2,000 · flush ≤ 100 ms</td><td>First rows show fast; then throughput</td></tr>
+          <tr><td>Oracle fetch batch</td><td class="num">500 rows</td><td>Round trips vs memory</td></tr>
+          <tr><td>Activity log</td><td class="num">5,000 entries</td><td>Drops the oldest 500 when full</td></tr>
+          <tr><td>History</td><td class="num">5,000 entries</td><td>Compacted at 10% over</td></tr>
+          <tr><td>Details kept</td><td class="num">5 min · 32 tables</td><td>Switching back is instant; memory bounded</td></tr>
+          <tr><td>Inspector reads</td><td class="num">1 at a time</td><td>Oracle's single metadata session</td></tr>
+          <tr><td>Edit check delay</td><td class="num">1 s in front</td><td>Tabs passed on the way read nothing</td></tr>
+          <tr><td>Shared column reads</td><td class="num">2 s</td><td>Explorer and inspector ask at once</td></tr>
+          <tr><td>Load all</td><td class="num">asks above 100,000 rows</td><td>Memory and server time</td></tr>
+          <tr><td>Keep-alive / auto-rollback</td><td class="num">60 s / 5 min</td><td>Per profile, adjustable</td></tr>
+          <tr><td>Palette tables</td><td class="num">200</td><td>Fast filtering on large schemas</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <!-- 11 -->
+    <section id="build">
+      <h2>11. Build, test, release</h2>
+      <div class="cards">
+        <div class="card"><h4>Build</h4><p>Toolchain pinned in <code>rust-toolchain.toml</code>. Framework crates build at opt-level 3 even in dev. The warm <code>target/</code> is shared; never <code>cargo clean</code>.</p></div>
+        <div class="card"><h4>Tests</h4><p>Unit tests per crate; headless UI tests in <code>crates/app/tests</code> (features <code>test-support</code>, temp config dir, no keychain); live database tests behind <code>JNANA_LIVE_TESTS=1</code>; visual regression with <code>script/regress.sh</code> against 2× goldens, light and dark.</p></div>
+        <div class="card"><h4>CI</h4><p><code>regression.yml</code> on Ubuntu with a Postgres 16 service: workspace tests, the live Postgres test, a build, then visual regression.</p></div>
+        <div class="card"><h4>Release</h4><p><code>release-macos.yml</code> on a release or <code>v*</code> tag: aarch64 build, <code>bundle-macos.sh</code> (id <code>dev.jnana.app</code>, ad hoc signature), zip; a version with “-” is a prerelease.</p></div>
+      </div>
+      <p class="muted">Local debug builds are signed with a self-signed “Jnana Dev” identity (<code>script/sign-dev.sh</code>, not in the repository) so the keychain's “Always Allow” survives rebuilds.</p>
+    </section>
+
+    <!-- 12 -->
+    <section id="config">
+      <h2>12. Configuration</h2>
+      <div class="tbl"><table>
+        <thead><tr><th>Variable</th><th>Effect</th></tr></thead>
+        <tbody>
+          <tr><td><code>JNANA_LOG</code></td><td>Log level to stderr: off, error, warn, info, debug, trace. At debug every statement shows with its duration.</td></tr>
+          <tr><td><code>JNANA_CONFIG_DIR</code></td><td>Use another config folder (tests use a temp one).</td></tr>
+          <tr><td><code>JNANA_NO_KEYCHAIN</code></td><td>Keep passwords in the config folder instead of the keychain.</td></tr>
+          <tr><td><code>JNANA_NO_SESSION</code></td><td>Don't save or restore open connections and tabs.</td></tr>
+          <tr><td><code>JNANA_DEV_CONNECT</code></td><td>Keep the startup connection attempt (development).</td></tr>
+          <tr><td><code>JNANA_LIVE_TESTS</code></td><td>Run the live database tests.</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <!-- 13 -->
+    <section id="gaps">
+      <h2>13. Known gaps</h2>
+      <p>Found by headless tests and review on 3 Dec 2026; each has a test marked <code>#[ignore]</code> on a local branch, not yet fixed.</p>
+      <div class="tbl"><table>
+        <thead><tr><th>Area</th><th>Gap</th><th>Severity</th></tr></thead>
+        <tbody>
+          <tr><td>Edit mode</td><td>Moving a tab to another connection leaves its edit controls on the old connection until the next result, so Apply could write there.</td><td><span class="pill bad">High</span></td></tr>
+          <tr><td>Edit mode</td><td>A check that finds no connection keeps “Checking whether … can be edited…” until the next result; a failed check is never retried.</td><td><span class="pill warn">Medium</span></td></tr>
+          <tr><td>Edit mode</td><td>Read-only connections still read the key columns; a key read for an old connection can land after a connection change.</td><td><span class="pill warn">Low</span></td></tr>
+          <tr><td>Inspector</td><td>A table whose read is under way can be evicted past 32 tables; its query keeps running while the next starts.</td><td><span class="pill warn">Medium</span></td></tr>
+          <tr><td>Inspector</td><td>A read ending while the panel is hidden starts the waiting table's read; a retried failed part keeps showing the old error; passed tables count toward the 32.</td><td><span class="pill warn">Low</span></td></tr>
+          <tr><td>Session status</td><td>The UI polls status every second; the connection's watch channel exists but is unused.</td><td><span class="pill ok">Design</span></td></tr>
+          <tr><td>I/O</td><td>History appends are synchronous file writes on a database worker; preference saves on the UI thread.</td><td><span class="pill ok">Design</span></td></tr>
+          <tr><td>Oracle cancel</td><td>Needs the <code>ALTER SYSTEM</code> privilege; a privilege-free method is planned.</td><td><span class="pill ok">Planned</span></td></tr>
+          <tr><td>Release</td><td>macOS aarch64 only, ad hoc signed, not notarized.</td><td><span class="pill ok">Planned</span></td></tr>
+          <tr><td>Tests</td><td><code>grid.rs</code>: <code>find_in_results_counts_and_closes_with_escape</code> and <code>your_own_query_ends_edit_mode_and_asks_first_with_changes</code> fail on main.</td><td><span class="pill warn">Open</span></td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <!-- 14 -->
+    <section id="related">
+      <h2>14. Related documents</h2>
+      <ul>
+        <li><a href="https://github.com/ravikirankalal/Jnana/blob/main/README.md">README.md</a>: what Jnana is, features per engine, getting started.</li>
+        <li><a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/DESIGN.md">docs/DESIGN.md</a>: visual design, tokens, layout, icons.</li>
+        <li><a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/OWNERSHIP.md">docs/OWNERSHIP.md</a>: crate owners and contracts.</li>
+        <li><a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/PHASE2.md">docs/PHASE2.md</a>, <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/PHASE3.md">PHASE3.md</a>, <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/TICKETS.md">TICKETS.md</a>: delivery plans.</li>
+        <li><a href="https://github.com/ravikirankalal/Jnana/blob/main/crates/db/vendor/oracle-rs/JNANA-PATCHES.md">crates/db/vendor/oracle-rs/JNANA-PATCHES.md</a>: what was changed in the Oracle driver and why.</li>
+      </ul>
+    </section>
+  </main>
+</div>
+
+<footer>Jnana · Apache-2.0 · This page is <code>docs/HLD.html</code> in the repository; update it with architecture changes.</footer>
