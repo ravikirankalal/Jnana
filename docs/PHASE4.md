@@ -1514,6 +1514,7 @@ Each grep below must find nothing outside the stated exceptions.
 13. **Docs.** HLD and tracker.
 
 ### Remaining before build (orchestrator → owner). No other product questions
+- **Answered 3 Dec 2026 (project owner):** B1 approved (line 3 = "Ask your DBA for the privilege."); B2 approved (both pickers as a popover-row list with Cancel; drawn on the canvas before build step 12); C1 copy approved as drafted. Batch A copy (lost/reconnecting lines, "Not run…", Oracle advice placeholders, "Session lost" rename) approved as built.
 - **B1. Copy conflict in the approved cancel-unavailable tooltip.** Line 3 says "…or set a statement timeout in Safety", but on Oracle Jnana's statement timeout is enforced through the same cancel path (the watchdog sends `ALTER SYSTEM CANCEL SQL`). Without ALTER SYSTEM, and until the break is verified, a timeout cannot stop the statement either.
   - Proposal: line 3 becomes "Ask your DBA for the privilege."
   - 4.3 builds the first two lines now and line 3 after the answer.
