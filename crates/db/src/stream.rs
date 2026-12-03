@@ -41,6 +41,9 @@ pub struct StreamSummary {
     /// Something to say about a statement that ran (the read-only drift it
     /// caused was restored).
     pub note: Option<String>,
+    /// Whether the statement reached the server. `false` when it was
+    /// refused, or not sent because the session was lost or replaced.
+    pub sent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

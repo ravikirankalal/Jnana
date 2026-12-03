@@ -564,28 +564,49 @@ fn verb_of(stmt: &str) -> String {
 }
 
 /// `Some((verb, table))` for an UPDATE or DELETE with no WHERE at the top
-/// level (a WHERE inside a subquery does not count).
+/// level (a WHERE inside a subquery or a CTE does not count). After a
+/// `WITH` clause, the outer statement's verb is the one checked.
 pub fn unbounded_write(stmt: &str) -> Option<(String, Option<String>)> {
     let tokens: Vec<_> = sql::tokenize(stmt, dialect_hint(stmt))
         .into_iter()
         .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
         .collect();
+    let text = |t: &sql::Token| &stmt[t.start..t.end];
     let first = tokens.first()?;
-    let verb = stmt[first.start..first.end].to_ascii_uppercase();
-    if first.kind != TokenKind::Keyword || !matches!(verb.as_str(), "UPDATE" | "DELETE") {
+    if first.kind != TokenKind::Keyword {
+        return None;
+    }
+    // The outer verb: the first word, or after WITH the first top-level
+    // statement keyword past the CTEs (whose bodies are in parentheses).
+    let outer = if text(first).eq_ignore_ascii_case("WITH") {
+        let mut depth = 0i32;
+        tokens.iter().position(|t| {
+            match text(t) {
+                "(" => depth += 1,
+                ")" => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+                && t.kind == TokenKind::Keyword
+                && matches!(text(t).to_ascii_uppercase().as_str(), "UPDATE" | "DELETE" | "INSERT" | "SELECT" | "MERGE" | "VALUES")
+        })?
+    } else {
+        0
+    };
+    let verb = text(&tokens[outer]).to_ascii_uppercase();
+    if !matches!(verb.as_str(), "UPDATE" | "DELETE") {
         return None;
     }
     let mut depth = 0i32;
-    for t in &tokens {
-        let text = &stmt[t.start..t.end];
-        match text {
+    for t in &tokens[outer..] {
+        match text(t) {
             "(" => depth += 1,
             ")" => depth -= 1,
-            _ if depth == 0 && t.kind == TokenKind::Keyword && text.eq_ignore_ascii_case("WHERE") => return None,
+            w if depth == 0 && t.kind == TokenKind::Keyword && w.eq_ignore_ascii_case("WHERE") => return None,
             _ => {}
         }
     }
-    Some((verb, first_table_name(stmt)))
+    Some((verb, first_table_name(&stmt[tokens[outer].start..])))
 }
 
 fn dialect_hint(sql: &str) -> Engine {
@@ -808,6 +829,16 @@ mod tests {
         assert_eq!(unbounded_write("-- note\nupdate t set a = 1 where b"), None);
         assert_eq!(unbounded_write("SELECT * FROM t"), None);
         assert_eq!(unbounded_write("INSERT INTO t VALUES (1)"), None);
+        // After a WITH clause: the outer statement counts, a WHERE in a CTE does not.
+        assert_eq!(
+            unbounded_write("WITH old AS (SELECT id FROM t WHERE created < now()) DELETE FROM orders"),
+            Some(("DELETE".into(), Some("orders".into())))
+        );
+        assert_eq!(
+            unbounded_write("with x as (select 1) update shop.t set a = 1"),
+            Some(("UPDATE".into(), Some("shop.t".into())))
+        );
+        assert_eq!(unbounded_write("WITH old AS (SELECT id FROM t) DELETE FROM orders WHERE id IN (SELECT id FROM old)"), None);
     }
 
     #[test]

@@ -290,7 +290,10 @@ pub enum SessionEvent {
     LogAppended { seq: u64 },
     /// The session was found lost; published once, when the loss is found,
     /// after the lost transaction's `TxnRolledBack { SessionLost }`.
-    /// `epoch`: the session that was lost. `settings`: the user's session
+    /// `epoch`: the session that was lost. When `in_flight` is
+    /// [`InFlight::Unknown`] and `txn` is set, the in-flight statement was
+    /// committing `txn`: it may or may not be committed (no rollback is
+    /// published for it). `settings`: the user's session
     /// settings it held; `temp_objects`: its temporary tables.
     SessionLost {
         epoch: Epoch,
@@ -944,7 +947,14 @@ impl SessionCore {
             Link::Reconnecting | Link::Lost | Link::Closed => return,
         }
         let txn = self.txn.as_ref().map(LostTxn::of);
-        if let Some(id) = self.end_txn(TxnEnd::Rollback(RollbackCause::SessionLost), out) {
+        // The statement in flight was the one committing the open
+        // transaction: it may or may not be committed. The transaction is
+        // gone from this session either way, but it is not reported (or
+        // remembered) as rolled back: its outcome stays unknown.
+        let commit_unknown = matches!(in_flight, Some(InFlight::Unknown { .. })) && self.txn.is_some();
+        if commit_unknown {
+            self.txn = None;
+        } else if let Some(id) = self.end_txn(TxnEnd::Rollback(RollbackCause::SessionLost), out) {
             self.remember_lost(id);
         }
         self.ending = None;
@@ -1214,11 +1224,17 @@ impl Session {
     /// A statement starts on the session: a fresh [`RunId`], reported, and
     /// `target()` (the backend it runs on), read under the same lock so the
     /// run is bound to that backend's epoch.
-    pub(crate) fn start_run<R>(&self, target: impl FnOnce() -> R) -> (RunId, Epoch, R) {
-        let run = RunId(self.last_run.fetch_add(1, Ordering::Relaxed) + 1);
+    /// Starts a run on the current session and picks its backend under one
+    /// lock. `None` (nothing started) when `expect` names an epoch the
+    /// session has moved past: the run was approved for an earlier session.
+    pub(crate) fn start_run<R>(&self, expect: Option<Epoch>, target: impl FnOnce() -> R) -> Option<(RunId, Epoch, R)> {
         let mut inner = self.inner.lock();
+        if expect.is_some_and(|e| e != inner.core.epoch()) {
+            return None;
+        }
+        let run = RunId(self.last_run.fetch_add(1, Ordering::Relaxed) + 1);
         self.apply_locked(&mut inner, Input::StatementStarted { run });
-        (run, inner.core.epoch(), target())
+        Some((run, inner.core.epoch(), target()))
     }
 
     /// The current epoch with `target()` (the backend), read under one lock,
@@ -1971,9 +1987,11 @@ mod tests {
         let session = Session::new(TxnPolicy { auto_rollback: Some(LIMIT), keep_alive: None, ..TxnPolicy::default() }, clock.clone(), None);
         let mut a = session.subscribe();
         assert!(matches!(a.try_recv(), Some(SessionEvent::State(s)) if s.rev == 0 && s.link == Link::Connected));
-        let (run, epoch, ()) = session.start_run(|| ());
+        let (run, epoch, ()) = session.start_run(None, || ()).unwrap();
         assert_eq!(epoch, Epoch::FIRST);
-        assert_eq!(session.start_run(|| ()).0, RunId(run.get() + 1));
+        assert_eq!(session.start_run(Some(Epoch::FIRST), || ()).unwrap().0, RunId(run.get() + 1));
+        // A run approved for another session starts nothing.
+        assert!(session.start_run(Some(Epoch::for_test(2)), || ()).is_none());
         let mut b = session.subscribe();
         assert!(matches!(b.try_recv(), Some(SessionEvent::State(s)) if s.running.is_some()));
         session.apply(Input::LogAppended { seq: 1 });
@@ -2165,6 +2183,19 @@ mod tests {
             let e = typed(h.apply(Input::LinkLost { in_flight: Some(in_flight.clone()), epoch: Epoch::FIRST }));
             assert!(matches!(&e[..], [SessionEvent::SessionLost { in_flight: Some(f), .. }] if *f == in_flight));
         }
+        // The COMMIT of an open transaction in flight: its outcome stays
+        // unknown. No rollback is published or remembered, so a later
+        // Commit hears "already ended", never "nothing was committed".
+        let mut h = Harness::new();
+        h.run("BEGIN", Engine::Postgres, Origin::Internal, true, 0);
+        h.user("UPDATE t SET v = 1", Engine::Postgres, 2);
+        let id = h.txn().id;
+        let in_flight = InFlight::Unknown { statement: "COMMIT".into() };
+        let e = typed(h.apply(Input::LinkLost { in_flight: Some(in_flight.clone()), epoch: Epoch::FIRST }));
+        assert!(!e.iter().any(|e| matches!(e, SessionEvent::TxnRolledBack { .. })), "{e:?}");
+        assert!(matches!(&e[..], [SessionEvent::SessionLost { in_flight: Some(f), txn: Some(t), .. }] if *f == in_flight && t.id == id));
+        assert!(h.core.snapshot().txn.is_none());
+        assert!(!h.core.lost_txns.iter().any(|(t, _)| *t == id));
     }
 
     #[test]

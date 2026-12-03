@@ -354,6 +354,10 @@ pub struct SafetyCheck {
 
 /// Read-only mode could not be turned on (a connect failure's detail).
 pub const READ_ONLY_NOT_SET: &str = "Read-only mode could not be turned on.";
+/// The session SQL left a read-write transaction open on a read-only
+/// PostgreSQL profile (a connect failure's detail).
+pub const READ_ONLY_TXN_OPEN: &str =
+    "The connection’s session SQL left a transaction open that isn’t read-only. Remove BEGIN (or end the transaction) in the session SQL.";
 /// Autocommit could not be turned off (a connect failure's detail).
 pub const AUTOCOMMIT_NOT_OFF: &str = "Autocommit could not be turned off.";
 
@@ -363,12 +367,23 @@ pub const AUTOCOMMIT_NOT_OFF: &str = "Autocommit could not be turned off.";
 pub fn safety_checks(p: &ConnectionProfile, version: &str) -> Vec<SafetyCheck> {
     let mut out = Vec::new();
     match p.engine {
-        Engine::Postgres if p.read_only => out.push(SafetyCheck {
-            sql: "SHOW default_transaction_read_only",
-            expect: "on",
-            restore: "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
-            detail: READ_ONLY_NOT_SET,
-        }),
+        Engine::Postgres if p.read_only => {
+            out.push(SafetyCheck {
+                sql: "SHOW default_transaction_read_only",
+                expect: "on",
+                restore: "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
+                detail: READ_ONLY_NOT_SET,
+            });
+            // The default covers later transactions only: one the profile's
+            // SQL left open (BEGIN) stays read-write. Outside a transaction
+            // this reads the default.
+            out.push(SafetyCheck {
+                sql: "SHOW transaction_read_only",
+                expect: "on",
+                restore: "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
+                detail: READ_ONLY_TXN_OPEN,
+            });
+        }
         Engine::MySql => {
             if p.read_only {
                 out.push(SafetyCheck {
@@ -408,6 +423,24 @@ fn mariadb_before_11_1(version: &str) -> bool {
 /// The message on a statement that turned the server's read-only mode (or,
 /// on a confirm-commits MySQL connection, autocommit) off, after Jnana
 /// turned it back on (decision D7).
+/// What a failed drift restore says: the statement ran, the setting it
+/// turned off could not be turned back on (or checked), and the session
+/// takes no more statements until it is replaced.
+pub fn restore_failed_message(check: &SafetyCheck, error: &str) -> String {
+    let what = if check.detail == AUTOCOMMIT_NOT_OFF { "turned autocommit on" } else { "turned the server’s read-only mode off" };
+    format!(
+        "This statement ran and {what}, and Jnana couldn’t turn it back ({error}). No more statements run on this session; reconnect to continue."
+    )
+}
+
+/// What a failed safety re-check says: the statement ran, but the server's
+/// safety settings could not be read back afterwards.
+pub fn recheck_failed_message(error: &str) -> String {
+    format!(
+        "This statement ran, but Jnana couldn’t check the server’s safety settings afterwards ({error}). No more statements run on this session; reconnect to continue."
+    )
+}
+
 pub fn drift_message(check: &SafetyCheck) -> &'static str {
     if check.detail == AUTOCOMMIT_NOT_OFF {
         "The server’s autocommit was turned on by this statement and has been turned back off."
@@ -478,6 +511,9 @@ mod tests {
             "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
         ]);
         assert_eq!(safety_checks(&p, "PostgreSQL 16.2")[0].sql, "SHOW default_transaction_read_only");
+        // A transaction the session SQL left open must be read-only too.
+        assert_eq!(safety_checks(&p, "PostgreSQL 16.2")[1].sql, "SHOW transaction_read_only");
+        assert_eq!(safety_checks(&p, "PostgreSQL 16.2")[1].detail, READ_ONLY_TXN_OPEN);
         let mut m = ConnectionProfile::new(Engine::MySql);
         m.read_only = true;
         m.statement_timeout = Some(Duration::from_millis(1500));
