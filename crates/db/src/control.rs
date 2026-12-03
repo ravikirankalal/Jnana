@@ -1,0 +1,414 @@
+//! The control lane: one per connection, carrying only cancel requests (and
+//! its own keep-alive ping), so Cancel never waits behind schema browsing
+//! or another tab's statement.
+//!
+//! - PostgreSQL: `SELECT pg_cancel_backend(pid)` on the lane's own session.
+//! - MySQL / MariaDB: `KILL QUERY id` on the lane's own session.
+//! - Oracle: a TNS break on the user session's socket once verified
+//!   ([`ORACLE_BREAK_VERIFIED`]), otherwise `ALTER SYSTEM CANCEL SQL
+//!   'sid,serial'` on a dedicated control session.
+//!
+//! Which path a connection has is decided once at connect ([`cancel_path`],
+//! pure) and published as [`Capabilities`].
+
+use std::time::{Duration, Instant};
+
+use sqlx::AssertSqlSafe;
+
+use crate::connect::Endpoint;
+use crate::{ConnectionProfile, Engine, Origin, Tracer};
+
+/// Whether the vendored driver's TNS break (with its reset handshake) is
+/// verified against a live server. Set to true in QA once
+/// `oracle_break_interrupts_sleep_and_session_stays_usable` passes.
+pub const ORACLE_BREAK_VERIFIED: bool = false;
+
+/// How a connection stops a running statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CancelPath {
+    /// PostgreSQL `pg_cancel_backend` / MySQL `KILL QUERY` / Oracle
+    /// `ALTER SYSTEM CANCEL SQL`, on the lane's own session.
+    ControlSession,
+    /// Oracle TNS break + reset on the user session's socket (plain TCP,
+    /// verified servers only).
+    Break,
+    Unavailable(CancelUnavailable),
+}
+
+impl CancelPath {
+    pub fn is_available(&self) -> bool {
+        !matches!(self, CancelPath::Unavailable(_))
+    }
+}
+
+/// Why a connection cannot stop a running statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CancelUnavailable {
+    /// Oracle without ALTER SYSTEM.
+    NoPrivilege { privilege: &'static str, user: String },
+    /// Oracle: the session's serial number is not readable (DBMS_DEBUG_JDWP revoked).
+    SessionIdUnknown { user: String },
+    /// Oracle before 18c: no `ALTER SYSTEM CANCEL SQL`.
+    ServerTooOld { version: String },
+    /// The control session could not be opened (any engine); retried on the
+    /// next cancel.
+    LaneFailed { message: String },
+}
+
+/// What a connection can do, published at connect and on change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Capabilities {
+    pub cancel: CancelPath,
+    /// User sessions this connection may hold ([`ConnectionProfile::session_limit`]).
+    pub session_limit: u8,
+}
+
+/// Which cancel path a connection has (pure; see the module docs).
+/// `has_alter_system`: Oracle's `session_privs` read (`None` when unread);
+/// `lane`: whether the control session opened.
+#[allow(clippy::too_many_arguments)]
+pub fn cancel_path(
+    engine: Engine,
+    version: &str,
+    serial_known: bool,
+    has_alter_system: Option<bool>,
+    break_usable: bool,
+    lane: Result<(), String>,
+    user: &str,
+) -> CancelPath {
+    let lane_path = |lane: Result<(), String>| match lane {
+        Ok(()) => CancelPath::ControlSession,
+        Err(message) => CancelPath::Unavailable(CancelUnavailable::LaneFailed { message }),
+    };
+    match engine {
+        Engine::Postgres | Engine::MySql => lane_path(lane),
+        Engine::Oracle => {
+            if break_usable && ORACLE_BREAK_VERIFIED {
+                return CancelPath::Break;
+            }
+            if has_alter_system == Some(false) {
+                return CancelPath::Unavailable(CancelUnavailable::NoPrivilege {
+                    privilege: "ALTER SYSTEM",
+                    user: user.to_string(),
+                });
+            }
+            if !serial_known {
+                return CancelPath::Unavailable(CancelUnavailable::SessionIdUnknown { user: user.to_string() });
+            }
+            let major = crate::meta::oracle::oracle_major(version);
+            if major != 0 && major < 18 {
+                return CancelPath::Unavailable(CancelUnavailable::ServerTooOld {
+                    version: version.trim_start_matches("Oracle").trim().to_string(),
+                });
+            }
+            lane_path(lane)
+        }
+    }
+}
+
+/// [`cancel_path`] with the break check of a verified driver, for tests of
+/// the `Break` row.
+#[cfg(test)]
+fn cancel_path_verified(break_usable: bool) -> bool {
+    break_usable
+}
+
+/// What the control lane cancels for one user session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Target {
+    Pid(i32),
+    Thread(u64),
+    /// `sid,serial`; empty when unknown. (A break goes on the user
+    /// session's own socket instead.)
+    OracleSidSerial(String),
+}
+
+/// Why a cancel did not reach the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CancelError {
+    Unavailable(CancelUnavailable),
+    /// Nothing of this run is running.
+    NotRunning,
+    Failed(String),
+}
+
+impl std::fmt::Display for CancelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CancelError::Unavailable(u) => write!(f, "Cancel isn’t available: {u:?}"),
+            CancelError::NotRunning => f.write_str("Nothing is running."),
+            CancelError::Failed(e) => f.write_str(e),
+        }
+    }
+}
+
+impl std::error::Error for CancelError {}
+
+/// The lane's own server session.
+enum ControlConn {
+    Postgres(sqlx::postgres::PgConnection),
+    MySql(sqlx::mysql::MySqlConnection),
+    Oracle(oracle_rs::Connection),
+}
+
+impl ControlConn {
+    async fn open(engine: Engine, p: &ConnectionProfile, ep: &Endpoint) -> anyhow::Result<Self> {
+        Ok(match engine {
+            Engine::Postgres => ControlConn::Postgres(crate::postgres::PgSession::connect_plain(p, ep).await?),
+            Engine::MySql => ControlConn::MySql(crate::mysql::MySession::connect_plain(p, ep).await?),
+            Engine::Oracle => ControlConn::Oracle(crate::oracle::OraSession::open(p, ep).await?),
+        })
+    }
+
+    async fn execute(&mut self, sql: &str) -> Result<(), String> {
+        match self {
+            ControlConn::Postgres(c) => {
+                sqlx::raw_sql(AssertSqlSafe(sql.to_string())).execute(c).await.map(|_| ()).map_err(|e| crate::postgres::describe_error(&e))
+            }
+            ControlConn::MySql(c) => {
+                sqlx::raw_sql(AssertSqlSafe(sql.to_string())).execute(c).await.map(|_| ()).map_err(|e| crate::mysql::describe_error(&e))
+            }
+            ControlConn::Oracle(c) => c.execute(sql, &[]).await.map(|_| ()).map_err(|e| crate::oracle::describe_error(&e)),
+        }
+    }
+
+    async fn ping(&mut self) -> bool {
+        match self {
+            ControlConn::Postgres(c) => sqlx::Connection::ping(c).await.is_ok(),
+            ControlConn::MySql(c) => sqlx::Connection::ping(c).await.is_ok(),
+            ControlConn::Oracle(c) => !c.is_closed() && c.ping().await.is_ok(),
+        }
+    }
+
+    async fn close(self) {
+        match self {
+            ControlConn::Postgres(c) => {
+                let _ = sqlx::Connection::close(c).await;
+            }
+            ControlConn::MySql(c) => {
+                let _ = sqlx::Connection::close(c).await;
+            }
+            ControlConn::Oracle(c) => {
+                let _ = c.close().await;
+            }
+        }
+    }
+}
+
+/// Where the lane connects (re-read on every reopen: a reconnect may move
+/// the tunnel's local end).
+pub(crate) struct LaneTarget {
+    pub profile: ConnectionProfile,
+    pub endpoint: Endpoint,
+}
+
+/// The control lane of one connection.
+pub(crate) struct ControlLane {
+    engine: Engine,
+    conn: tokio::sync::Mutex<Option<ControlConn>>,
+    path: parking_lot::RwLock<CancelPath>,
+}
+
+/// What [`ControlLane::cancel`] did.
+pub(crate) enum Sent {
+    /// The request went out.
+    Requested,
+    /// The lane was reopened first (its path changed to `ControlSession`).
+    ReopenedAndRequested,
+}
+
+impl ControlLane {
+    /// A lane with no session yet (see [`ControlLane::open`]).
+    pub(crate) fn new(engine: Engine) -> Self {
+        Self {
+            engine,
+            conn: tokio::sync::Mutex::new(None),
+            path: parking_lot::RwLock::new(CancelPath::Unavailable(CancelUnavailable::LaneFailed {
+                message: "not opened".into(),
+            })),
+        }
+    }
+
+    /// Opens the lane's session at connect, without stages. `Err` is the
+    /// driver's message (the path then is `LaneFailed`).
+    pub(crate) async fn open(&self, to: &LaneTarget, tracer: &Tracer) -> Result<(), String> {
+        let started = Instant::now();
+        let opened = tokio::time::timeout(Duration::from_secs(30), ControlConn::open(self.engine, &to.profile, &to.endpoint))
+            .await
+            .map_err(|_| "The control session did not open within 30 s.".to_string())
+            .and_then(|r| r.map_err(|e| format!("{e:#}")));
+        let label = format!("-- open control lane {}", to.profile.target());
+        match opened {
+            Ok(c) => {
+                tracer.record(Origin::Internal, &label, started, Ok("opened".into()));
+                if let Some(old) = self.conn.lock().await.replace(c) {
+                    old.close().await;
+                }
+                Ok(())
+            }
+            Err(e) => {
+                tracer.record(Origin::Internal, &label, started, Err(e.clone()));
+                Err(e)
+            }
+        }
+    }
+
+    pub(crate) fn path(&self) -> CancelPath {
+        self.path.read().clone()
+    }
+
+    pub(crate) fn set_path(&self, path: CancelPath) {
+        *self.path.write() = path;
+    }
+
+    /// Sends one cancel request for `target`, logged as Internal. A
+    /// `LaneFailed` lane is reopened once first (`to`); on success the
+    /// caller publishes the new capabilities.
+    pub(crate) async fn cancel(&self, target: &Target, to: &LaneTarget, tracer: &Tracer) -> Result<Sent, CancelError> {
+        let mut reopened = false;
+        match self.path() {
+            CancelPath::Break => return Err(CancelError::Failed("the break is sent by the session".into())),
+            CancelPath::Unavailable(CancelUnavailable::LaneFailed { .. }) => {
+                match self.open(to, tracer).await {
+                    Ok(()) => {
+                        self.set_path(CancelPath::ControlSession);
+                        reopened = true;
+                    }
+                    Err(message) => {
+                        let u = CancelUnavailable::LaneFailed { message };
+                        self.set_path(CancelPath::Unavailable(u.clone()));
+                        return Err(CancelError::Unavailable(u));
+                    }
+                }
+            }
+            CancelPath::Unavailable(u) => return Err(CancelError::Unavailable(u)),
+            CancelPath::ControlSession => {}
+        }
+        let sql = match target {
+            Target::Pid(pid) => format!("SELECT pg_cancel_backend({pid})"),
+            Target::Thread(id) => format!("KILL QUERY {id}"),
+            Target::OracleSidSerial(s) if s.is_empty() => {
+                let user = to.profile.user.clone();
+                return Err(CancelError::Unavailable(CancelUnavailable::SessionIdUnknown { user }));
+            }
+            // Oracle 18c+; requires ALTER SYSTEM.
+            Target::OracleSidSerial(s) => format!("ALTER SYSTEM CANCEL SQL '{s}'"),
+        };
+        let started = Instant::now();
+        let mut conn = self.conn.lock().await;
+        let r = match conn.as_mut() {
+            Some(c) => c.execute(&sql).await,
+            None => Err("The control session is not open.".into()),
+        };
+        tracer.record(Origin::Internal, &sql, started, r.clone().map(|_| "cancel requested".into()));
+        r.map_err(CancelError::Failed)?;
+        Ok(if reopened { Sent::ReopenedAndRequested } else { Sent::Requested })
+    }
+
+    /// The lane's keep-alive (from the connection's upkeep). A dead lane is
+    /// reopened on the next cancel.
+    pub(crate) async fn ping(&self) {
+        let Ok(mut conn) = self.conn.try_lock() else { return };
+        if let Some(c) = conn.as_mut()
+            && !c.ping().await
+        {
+            log::debug!(target: "jnana::db", "control lane ping failed");
+        }
+    }
+
+    pub(crate) async fn close(&self) {
+        if let Some(c) = self.conn.lock().await.take() {
+            let _ = tokio::time::timeout(Duration::from_secs(2), c.close()).await;
+        }
+    }
+}
+
+/// Sends Oracle's TNS break on `session`'s socket while a call runs (the
+/// [`CancelPath::Break`] path); the call ends with ORA-01013 after the
+/// driver's reset handshake.
+pub(crate) fn interrupt(session: &crate::SessionBackend) -> std::io::Result<()> {
+    match session {
+        crate::SessionBackend::Oracle(b) if !b.is_running() => Ok(()),
+        crate::SessionBackend::Oracle(b) => match b.break_handle() {
+            Some(h) => h.send_break(),
+            None => Err(std::io::Error::other("no break handle (TLS)")),
+        },
+        _ => Err(std::io::Error::other("only Oracle sessions take a break")),
+    }
+}
+
+/// A cancel of one session's running statement through its connection's
+/// control lane, handed to the backends for an early-stopped fetch
+/// (PostgreSQL, MySQL) and to Oracle's statement-timeout watchdog.
+#[derive(Clone)]
+pub(crate) struct Canceller {
+    pub lane: std::sync::Arc<crate::Shared>,
+    pub target: Target,
+    pub tracer: Tracer,
+}
+
+impl Canceller {
+    /// Sends the request; failures are logged by the lane and otherwise
+    /// ignored (the statement then drains).
+    pub(crate) async fn cancel(&self) {
+        self.lane.cancel_target(&self.target, &self.tracer).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pg(lane: Result<(), String>) -> CancelPath {
+        cancel_path(Engine::Postgres, "PostgreSQL 16.2", true, None, false, lane, "u")
+    }
+
+    fn ora(serial: bool, alter: Option<bool>, brk: bool, version: &str) -> CancelPath {
+        cancel_path(Engine::Oracle, version, serial, alter, brk, Ok(()), "SCOTT")
+    }
+
+    #[test]
+    fn postgres_and_mysql_use_the_lane() {
+        assert_eq!(pg(Ok(())), CancelPath::ControlSession);
+        assert_eq!(
+            pg(Err("refused".into())),
+            CancelPath::Unavailable(CancelUnavailable::LaneFailed { message: "refused".into() })
+        );
+        assert_eq!(
+            cancel_path(Engine::MySql, "MySQL 8.0", true, None, false, Ok(()), "u"),
+            CancelPath::ControlSession
+        );
+        assert_eq!(
+            cancel_path(Engine::MySql, "MySQL 8.0", true, None, false, Err("x".into()), "u"),
+            CancelPath::Unavailable(CancelUnavailable::LaneFailed { message: "x".into() })
+        );
+    }
+
+    #[test]
+    fn oracle_paths() {
+        // The break is used only once verified.
+        let verified = ORACLE_BREAK_VERIFIED && cancel_path_verified(true);
+        assert_eq!(ora(true, Some(true), true, "Oracle 23.4.0.24.5") == CancelPath::Break, verified);
+        // TLS (no break) or an unverified break, with ALTER SYSTEM: the control session.
+        assert_eq!(ora(true, Some(true), false, "Oracle 23.4.0.24.5"), CancelPath::ControlSession);
+        if !ORACLE_BREAK_VERIFIED {
+            assert_eq!(ora(true, Some(true), true, "Oracle 19.3.0.0.0"), CancelPath::ControlSession);
+        }
+        assert_eq!(
+            ora(true, Some(false), false, "Oracle 19.3.0.0.0"),
+            CancelPath::Unavailable(CancelUnavailable::NoPrivilege { privilege: "ALTER SYSTEM", user: "SCOTT".into() })
+        );
+        assert_eq!(
+            ora(false, Some(true), false, "Oracle 19.3.0.0.0"),
+            CancelPath::Unavailable(CancelUnavailable::SessionIdUnknown { user: "SCOTT".into() })
+        );
+        assert_eq!(
+            ora(true, Some(true), false, "Oracle 12.2.0.1"),
+            CancelPath::Unavailable(CancelUnavailable::ServerTooOld { version: "12.2.0.1".into() })
+        );
+        assert_eq!(
+            cancel_path(Engine::Oracle, "Oracle 19.3", true, Some(true), false, Err("ORA-12541".into()), "SCOTT"),
+            CancelPath::Unavailable(CancelUnavailable::LaneFailed { message: "ORA-12541".into() })
+        );
+    }
+}

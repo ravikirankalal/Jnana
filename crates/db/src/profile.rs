@@ -17,6 +17,11 @@ use super::Engine;
 pub const DEFAULT_AUTO_ROLLBACK: Duration = Duration::from_secs(5 * 60);
 /// Keep-alive ping default (see [`ConnectionProfile::keep_alive`]).
 pub const DEFAULT_KEEP_ALIVE: Duration = Duration::from_secs(60);
+/// User sessions a confirm-commits connection may hold by default (see
+/// [`ConnectionProfile::max_sessions`]).
+pub const DEFAULT_MAX_SESSIONS: u8 = 4;
+/// The values [`ConnectionProfile::max_sessions`] may take.
+pub const MAX_SESSIONS_RANGE: std::ops::RangeInclusive<u8> = 1..=16;
 
 /// `Debug` leaves the password out (see the impl below).
 #[derive(Clone, Serialize, PartialEq)]
@@ -77,6 +82,10 @@ pub struct ConnectionProfile {
     /// Whether a lost session reconnects by itself on its next use, or
     /// waits for Reconnect. Manual by default for Production (decision D9).
     pub reconnect: ReconnectMode,
+    /// The most user sessions (one per tab) this connection holds when it
+    /// confirms commits (see [`ConnectionProfile::session_limit`]); read
+    /// when the connection opens. Within [`MAX_SESSIONS_RANGE`].
+    pub max_sessions: u8,
 }
 
 /// What happens after the session of a connection is lost.
@@ -304,6 +313,7 @@ impl std::fmt::Debug for ConnectionProfile {
             .field("session_sql", &self.session_sql)
             .field("color", &self.color)
             .field("reconnect", &self.reconnect)
+            .field("max_sessions", &self.max_sessions)
             .finish()
     }
 }
@@ -493,6 +503,7 @@ impl ConnectionProfile {
             session_sql: String::new(),
             color: None,
             reconnect: ReconnectMode::Automatic,
+            max_sessions: DEFAULT_MAX_SESSIONS,
         }
     }
 
@@ -522,6 +533,13 @@ impl ConnectionProfile {
     /// Whether runs with writes wait for Commit: always for Production.
     pub fn confirms_commits(&self) -> bool {
         self.confirm_commits || self.environment == Some(Environment::Production)
+    }
+
+    /// Sessions this connection may hold: `max_sessions` (clamped to
+    /// [`MAX_SESSIONS_RANGE`]) when it confirms commits, else 1 (other
+    /// connections keep one shared session).
+    pub fn session_limit(&self) -> u8 {
+        if self.confirms_commits() { clamp_sessions(self.max_sessions) } else { 1 }
     }
 
     /// A name to suggest for a new connection: `shop on localhost`, or the
@@ -619,6 +637,18 @@ struct ProfileFile {
     /// Before phase 4: none; derived from the environment (D9).
     #[serde(default)]
     reconnect: Option<ReconnectMode>,
+    /// Before phase 4 batch B: none (4).
+    #[serde(default = "default_max_sessions")]
+    max_sessions: u8,
+}
+
+fn default_max_sessions() -> u8 {
+    DEFAULT_MAX_SESSIONS
+}
+
+/// `n` moved into [`MAX_SESSIONS_RANGE`].
+pub fn clamp_sessions(n: u8) -> u8 {
+    n.clamp(*MAX_SESSIONS_RANGE.start(), *MAX_SESSIONS_RANGE.end())
 }
 
 fn default_auto_rollback() -> Option<Duration> {
@@ -662,6 +692,7 @@ impl From<ProfileFile> for ConnectionProfile {
             session_sql: f.session_sql,
             color: f.color,
             reconnect: f.reconnect.unwrap_or(ReconnectMode::default_for(f.environment)),
+            max_sessions: clamp_sessions(f.max_sessions),
         }
     }
 }
@@ -693,6 +724,33 @@ mod opt_millis {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn max_sessions_defaults_and_clamps() {
+        let p: ConnectionProfile = serde_json::from_str(OLD).unwrap();
+        assert_eq!(p.max_sessions, DEFAULT_MAX_SESSIONS, "a missing max_sessions loads as 4");
+        let with = |n: i64| OLD.replacen("\"name\":\"shop\"", &format!("\"name\":\"shop\",\"max_sessions\":{n}"), 1);
+        let p: ConnectionProfile = serde_json::from_str(&with(0)).unwrap();
+        assert_eq!(p.max_sessions, 1);
+        let p: ConnectionProfile = serde_json::from_str(&with(200)).unwrap();
+        assert_eq!(p.max_sessions, 16);
+        let p: ConnectionProfile = serde_json::from_str(&with(7)).unwrap();
+        assert_eq!(p.max_sessions, 7);
+    }
+
+    #[test]
+    fn session_limit_follows_confirm_commits() {
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.max_sessions = 6;
+        assert_eq!(p.session_limit(), 1, "no confirm commits: one shared session");
+        p.confirm_commits = true;
+        assert_eq!(p.session_limit(), 6);
+        p.confirm_commits = false;
+        p.environment = Some(Environment::Production);
+        assert_eq!(p.session_limit(), 6, "production always confirms");
+        p.max_sessions = 40;
+        assert_eq!(p.session_limit(), 16);
+    }
 
     const OLD: &str = r#"{"id":"6f1c3b1e-1111-4a3c-9d9f-0123456789ab","name":"shop","engine":"Postgres",
         "host":"localhost","port":5432,"database":"shop","user":"postgres","password":"","tls":true,"environment":"production"}"#;

@@ -37,7 +37,7 @@ async fn time(engine: Engine) -> anyhow::Result<()> {
     let sql = query(engine);
 
     let started = Instant::now();
-    let Some(results) = conn.run_script(sql, ROWS, Default::default()).await.ran() else { anyhow::bail!("not run") };
+    let Some(results) = ({ let s1 = conn.session(jnana_db::SessionId::FIRST).expect("S1"); let (_h, done) = s1.start_script(sql, ROWS, Default::default()); done.await?.ran() }) else { anyhow::bail!("not run") };
     let total = started.elapsed();
     let (rows, cols) = match &results[0].outcome {
         Outcome::Rows(rs) => (rs.row_count(), rs.columns.len()),
@@ -54,7 +54,8 @@ async fn time(engine: Engine) -> anyhow::Result<()> {
     let (tx, mut rx) = tokio::sync::mpsc::channel(32);
     let runner = conn.clone();
     let started = Instant::now();
-    let task = jnana_db::spawn(async move { runner.run_streaming(sql, ROWS, Default::default(), tx).await });
+    let s1 = runner.session(jnana_db::SessionId::FIRST).expect("S1");
+    let (_handle, task) = s1.start_streaming(sql, ROWS, Default::default(), tx);
     let (mut first, mut chunks, mut cells) = (None, 0usize, 0usize);
     while let Some(ev) = rx.recv().await {
         if let StreamEvent::Rows { cells: c, .. } = ev {

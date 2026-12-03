@@ -865,10 +865,19 @@ pub struct Connection {
 /// python-oracledb's `_break_external` when out-of-band breaks are not
 /// supported (jnana patch).
 ///
-/// EXPERIMENTAL, unused by Jnana: against Oracle Free 23ai the server ignored
-/// the marker during DBMS_SESSION.SLEEP, and with an added urgent (OOB) byte
-/// the session hung on its next call. Do not use until the reset handshake
-/// after a break is implemented and tested.
+/// EXPERIMENTAL, behind Jnana's `control::ORACLE_BREAK_VERIFIED` (false).
+///
+/// - Verified: nothing yet against a live server. Earlier, against Oracle
+///   Free 23ai, the server ignored the marker during DBMS_SESSION.SLEEP, and
+///   with an added urgent (OOB) byte the session hung on its next call.
+/// - The reset handshake is on the reading side: a call that receives the
+///   server's BREAK marker sends RESET, reads until the server's RESET, then
+///   returns the ORA-01013 data packet as the call's error, so the session
+///   stays usable (`handle_marker_protocol`, as python-oracledb does).
+/// - Not verified: that the server answers an in-band INTERRUPT with that
+///   BREAK on every version. Jnana's live test
+///   `oracle_break_interrupts_sleep_and_session_stays_usable` decides; only its
+///   pass sets `ORACLE_BREAK_VERIFIED`.
 #[derive(Debug)]
 pub struct BreakHandle {
     socket: socket2::Socket,

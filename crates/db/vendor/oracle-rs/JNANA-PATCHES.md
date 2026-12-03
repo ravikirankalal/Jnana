@@ -46,6 +46,12 @@ marked `jnana patch` in `src/connection.rs`. All were found against Oracle Free
    Oracle calls only with `ALTER SYSTEM CANCEL SQL` (needs ALTER SYSTEM and
    SELECT on v$session; without them `cancel()` returns a clear error). A real
    fix needs OOB negotiation plus the break/reset handshake on the reading side.
+   Phase 4 batch B: used only behind Jnana's `control::ORACLE_BREAK_VERIFIED`
+   (false). The reset handshake on the reading side (`handle_marker_protocol`:
+   BREAK received → send RESET → read to the server's RESET → the ORA-01013
+   data packet is the call's error) is what a break relies on; whether the
+   server answers the in-band INTERRUPT with a BREAK is what the live test
+   `oracle_break_interrupts_sleep_and_session_stays_usable` checks in QA.
 7. **Row-header bit vector** (`parse_row_header`, query path). The bit vector in
    a RowHeader message marks which columns of the next row repeat the previous
    row's value; it was skipped on the query path (the fetch path applied it).

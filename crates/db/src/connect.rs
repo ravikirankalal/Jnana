@@ -204,14 +204,38 @@ fn redact(message: &str, password: &str) -> String {
     if password.len() >= 3 { message.replace(password, "••••") } else { message.to_string() }
 }
 
-/// What an established connection learned on the way.
-pub(crate) struct Established {
-    pub backend: super::Backend,
-    pub info: ServerInfo,
-    pub tunnel: Option<super::ssh::Tunnel>,
+/// What reaching the server established: shared by every lane and
+/// session of a connection.
+pub(crate) struct Transport {
+    /// The profile with its TNS alias resolved.
     pub resolved: ConnectionProfile,
+    pub endpoint: Endpoint,
+    /// Kept open while the connection lives.
+    pub tunnel: Option<super::ssh::Tunnel>,
     pub cert: Option<CertInfo>,
+    /// Time to reach the host.
     pub reach: Duration,
+}
+
+/// Where a new session of a connection dials (a copy of the transport's
+/// target, without the tunnel itself).
+#[derive(Clone)]
+pub(crate) struct Dial {
+    pub resolved: ConnectionProfile,
+    pub endpoint: Endpoint,
+    pub reach: Duration,
+}
+
+impl Transport {
+    pub(crate) fn dial(&self) -> Dial {
+        Dial { resolved: self.resolved.clone(), endpoint: self.endpoint.clone(), reach: self.reach }
+    }
+
+    /// Whether the transport still carries sessions (a direct connection
+    /// always does; a tunnel while its SSH session lives).
+    pub(crate) fn alive(&self) -> bool {
+        self.tunnel.as_ref().is_none_or(|t| t.is_alive())
+    }
 }
 
 /// Fills in host, port and service from the TNS alias, if the profile uses one.
@@ -458,15 +482,12 @@ pub(crate) fn classify(p: &ConnectionProfile, msg: &str) -> ConnectError {
     ConnectError::new(sign_in, ConnectErrorKind::Other, "Couldn’t connect.", "The server’s message is below.", msg)
 }
 
-/// Runs every stage up to and including Open's backend connect and session
-/// setup. `progress` sees each stage start and end.
-pub(crate) async fn establish(
+/// Runs the Reach, Tunnel and TLS stages. A failure reports the later
+/// stages (Sign in, Open) as skipped. `progress` sees each stage start and end.
+pub(crate) async fn establish_transport(
     profile: &ConnectionProfile,
-    tracer: &super::Tracer,
-    label: &str,
     progress: &(dyn Fn(Stage, StageState) + Send + Sync),
-) -> Result<Established, ConnectError> {
-    let started_all = Instant::now();
+) -> Result<Transport, ConnectError> {
     let p = resolve(profile)?;
     let open_stage = Stage::Open { target: p.database.clone() };
     let sign_in_stage = Stage::SignIn { user: p.user.clone() };
@@ -644,14 +665,34 @@ pub(crate) async fn establish(
         }
     }
 
+    Ok(Transport { resolved: p, endpoint, tunnel, cert, reach: reach_elapsed })
+}
+
+/// Opens one user session on `t`: the Sign in and Open stages (sign in,
+/// select the database, run the session setup and its checks), logged with
+/// `label`.
+pub(crate) async fn open_session(
+    t: &Dial,
+    tracer: &super::Tracer,
+    label: &str,
+    progress: &(dyn Fn(Stage, StageState) + Send + Sync),
+) -> Result<(super::SessionBackend, ServerInfo), ConnectError> {
+    let started_all = Instant::now();
+    let p = &t.resolved;
+    let endpoint = &t.endpoint;
+    let open_stage = Stage::Open { target: p.database.clone() };
+    let sign_in_stage = Stage::SignIn { user: p.user.clone() };
+    let fail = |stage: Stage, started: Instant, e: &ConnectError| {
+        progress(stage, StageState::Failed { elapsed: started.elapsed(), detail: e.short().into() });
+    };
     // Sign in and open.
     progress(sign_in_stage.clone(), StageState::Running);
     let t = Instant::now();
-    let opened = tokio::time::timeout(SIGN_IN_TIMEOUT, super::open_backend_at(&p, &endpoint, tracer, label)).await;
+    let opened = tokio::time::timeout(SIGN_IN_TIMEOUT, super::open_backend_at(p, endpoint, tracer, label)).await;
     let (backend, info) = match opened {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => {
-            let e = classify(&p, &format!("{e:#}"));
+            let e = classify(p, &format!("{e:#}"));
             match &e.stage {
                 Stage::SignIn { .. } => {
                     fail(e.stage.clone(), t, &e);
@@ -686,7 +727,7 @@ pub(crate) async fn establish(
 
     progress(open_stage.clone(), StageState::Running);
     let t = Instant::now();
-    if let Err(setup) = super::run_setup(&backend, &p, &info, tracer).await {
+    if let Err(setup) = super::run_setup(&backend, p, &info, tracer).await {
         let e = ConnectError::new(
             open_stage.clone(),
             ConnectErrorKind::Other,
@@ -695,12 +736,12 @@ pub(crate) async fn establish(
             setup.message,
         );
         fail(open_stage, t, &e);
-        super::close_backend(&backend).await;
+        backend.close().await;
         return Err(e);
     }
     progress(open_stage, StageState::Done { elapsed: t.elapsed(), detail: info.version.clone() });
-    log::debug!(target: "jnana::db", "connected {} in {:?}", p.display_name(), started_all.elapsed());
-    Ok(Established { backend, info, tunnel, resolved: p, cert, reach: reach_elapsed })
+    log::debug!(target: "jnana::db", "opened a session of {} in {:?}", p.display_name(), started_all.elapsed());
+    Ok((backend, info))
 }
 
 fn ms(d: Duration) -> String {

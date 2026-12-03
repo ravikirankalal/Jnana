@@ -1,20 +1,16 @@
 //! Oracle via `oracle-rs`, a pure-Rust implementation of the TNS wire protocol —
 //! no Instant Client needed.
 
-use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Result, anyhow};
 use oracle_rs::{Config, Connection, LobValue, OracleType, Value};
 
 use super::{
     connect::Endpoint,
-    Column, ColumnInfo, ConnectionProfile, DbObject, Engine, Exec, ObjectKind, Origin, ServerInfo, Tracer,
-    inspect::{self, ConstraintInfo, ConstraintKind, IndexInfo, TableDetails},
-    plan::Plan,
-    sql::{quote_ident, quote_literal},
+    Column, ConnectionProfile, Engine, Exec, Origin, ServerInfo, Tracer,
+    sql::quote_literal,
     stream::Sink,
 };
 
@@ -23,36 +19,18 @@ use super::{
 /// session's process; without a limit a stalled server left "connecting" forever.
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// How long a column list read is shared with later callers (the explorer
-/// and the inspector ask together when a table is opened).
-const COLUMNS_SHARED_FOR: std::time::Duration = std::time::Duration::from_secs(2);
-
-type SharedColumns = Arc<tokio::sync::OnceCell<Vec<ColumnInfo>>>;
-
 /// Idle time before TCP keep-alive probes start on a session's socket.
 const TCP_KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(60);
 
-pub struct OraBackend {
+/// One Oracle user session. Schema reads run on the metadata lane
+/// (`meta::oracle`), cancel on the control lane (`control`).
+pub struct OraSession {
     session: Connection,
-    /// Second session for schema browsing and the ALTER SYSTEM cancel fallback.
-    meta: Connection,
+    /// `sid,serial` for the control lane (see `control`); empty when the serial
+    /// could not be read (DBMS_DEBUG_JDWP not available).
     sid_serial: String,
-    /// `USER` of the sessions (the proxy target under proxy login): index
-    /// sizes come from `USER_SEGMENTS`, so only for indexes it owns.
-    user: String,
     /// A call is in flight on `session` (a break is only sent then).
     running: AtomicBool,
-    /// Whether `ALL_TAB_COLUMNS.DATA_DEFAULT_VC` exists (23ai and later, from
-    /// the server version; the dictionary probe took up to 2.6 s on podimpl).
-    /// Older servers only have the LONG column `DATA_DEFAULT`, and naming the
-    /// new one there is ORA-00904.
-    has_default_vc: bool,
-    /// Whether `ALL_TAB_COLUMNS.IDENTITY_COLUMN` exists (12c and later).
-    has_identity: bool,
-    /// [`OraBackend::list_columns`] reads shared by calls close together.
-    columns_shared: parking_lot::Mutex<HashMap<(String, String), (Instant, SharedColumns)>>,
-    /// `DBMS_METADATA` transform parameters set on `meta` (once per session).
-    ddl_transforms: tokio::sync::OnceCell<()>,
 }
 
 /// Clears `running` when a call ends, however it ends.
@@ -69,7 +47,7 @@ impl Drop for Running<'_> {
     }
 }
 
-const FETCH_BATCH: u32 = 500;
+pub(crate) const FETCH_BATCH: u32 = 500;
 
 fn type_name(t: OracleType, precision: i16, scale: i16) -> String {
     match t {
@@ -103,7 +81,7 @@ fn type_name(t: OracleType, precision: i16, scale: i16) -> String {
 
 /// Server errors as Oracle prints them (`ORA-00942: table or view ... does not
 /// exist`), without the driver repeating the code.
-fn describe_error(e: &oracle_rs::Error) -> String {
+pub(crate) fn describe_error(e: &oracle_rs::Error) -> String {
     match e {
         oracle_rs::Error::OracleError { code, message } => {
             let message = message.trim();
@@ -138,7 +116,7 @@ fn describe_error(e: &oracle_rs::Error) -> String {
 
 /// The SQL as the activity log shows it: the bind values follow the first
 /// line as a comment, so a one-line log still says which table was read.
-fn traced_sql(sql: &str, binds: &[&str]) -> String {
+pub(crate) fn traced_sql(sql: &str, binds: &[&str]) -> String {
     if binds.is_empty() {
         return sql.to_string();
     }
@@ -152,7 +130,7 @@ fn traced_sql(sql: &str, binds: &[&str]) -> String {
 /// A column's type as DDL writes it, from `ALL_TAB_COLUMNS`: lengths in
 /// characters say so (`VARCHAR2(100 CHAR)`), a precision-less NUMBER keeps
 /// its scale (`NUMBER(*,0)`), FLOAT its binary precision.
-fn column_type(
+pub(crate) fn column_type(
     data_type: &str,
     char_length: Option<i64>,
     char_semantics: bool,
@@ -176,7 +154,7 @@ fn column_type(
 
 /// An index expression as the Indexes tab lists it: a DESC column is stored
 /// as the expression `"COL"`, shown as the plain name like other columns.
-fn index_expression(expression: &str) -> String {
+pub(crate) fn index_expression(expression: &str) -> String {
     let e = expression.trim();
     match e.strip_prefix('"').and_then(|r| r.strip_suffix('"')) {
         Some(name) if !name.contains('"') => name.to_string(),
@@ -185,7 +163,7 @@ fn index_expression(expression: &str) -> String {
 }
 
 /// A generated `"COL" IS NOT NULL` check: Oracle's way of storing NOT NULL.
-fn is_not_null_check(condition: &str) -> bool {
+pub(crate) fn is_not_null_check(condition: &str) -> bool {
     let c = condition.trim();
     c.ends_with(" IS NOT NULL") && !c.contains(" AND ") && !c.contains(" OR ") && c.matches('"').count() <= 2
 }
@@ -201,10 +179,10 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
-impl OraBackend {
+impl OraSession {
     /// `p` has its TNS alias resolved (see `connect::resolve`): `database` is
     /// the service name or SID that `connect_by` says.
-    async fn open(p: &ConnectionProfile, ep: &Endpoint) -> Result<Connection> {
+    pub(crate) async fn open(p: &ConnectionProfile, ep: &Endpoint) -> Result<Connection> {
         let o = &p.engine_settings.oracle;
         let (host, port) = match ep.dial {
             Some(d) => (d.ip().to_string(), d.port()),
@@ -249,11 +227,7 @@ impl OraBackend {
     }
 
     pub async fn connect(p: &ConnectionProfile, ep: &Endpoint, tracer: &Tracer) -> Result<(Self, ServerInfo)> {
-        // Both sessions log in at the same time: an Oracle logon on a busy
-        // server can take many seconds, and one after the other doubled it.
-        let (session, meta) = tokio::try_join!(Self::open(p, ep), async {
-            Self::open(p, ep).await.context("opening metadata session")
-        })?;
+        let session = Self::open(p, ep).await?;
         // The serial number comes from DBMS_DEBUG_JDWP, which PUBLIC may execute
         // by default, rather than v$session, which most application users
         // cannot read: that cost every connect a logged ORA-00942. The fallback
@@ -281,9 +255,6 @@ FROM dual";
             }
         };
         let server = session.server_info().await;
-        // DATA_DEFAULT_VC from 23ai; unknown versions take the LONG column,
-        // which every version has.
-        let major: u32 = server.version.split('.').next().and_then(|m| m.trim().parse().ok()).unwrap_or(0);
         let version = if server.version.is_empty() { "Oracle".to_string() } else { format!("Oracle {}", server.version) };
         let sid_serial = if serial.is_empty() { String::new() } else { format!("{sid},{serial}") };
         let info = ServerInfo {
@@ -292,17 +263,7 @@ FROM dual";
             current_user: user.clone(),
             session_id: if sid_serial.is_empty() { sid } else { sid_serial.clone() },
         };
-        let backend = Self {
-            session,
-            meta,
-            sid_serial,
-            user,
-            running: AtomicBool::new(false),
-            has_default_vc: major >= 23,
-            has_identity: major >= 12,
-            columns_shared: parking_lot::Mutex::new(HashMap::new()),
-            ddl_transforms: tokio::sync::OnceCell::new(),
-        };
+        let backend = Self { session, sid_serial, running: AtomicBool::new(false) };
         Ok((backend, info))
     }
 
@@ -385,549 +346,36 @@ FROM dual";
         Ok(Exec::Rows)
     }
 
-    /// Whether both sessions still answer. The keep-alive ping goes through
-    /// here, so the metadata session gets traffic too: pinging only the
-    /// statement session left `meta` idle, and a firewall dropped it after
-    /// ~10 minutes (the schema tree and inspector then failed).
+    /// Whether the session still answers. The metadata session gets its own
+    /// keep-alive through the scheduler (`MetaKey::Ping`).
     pub async fn ping(&self) -> bool {
-        for c in [&self.session, &self.meta] {
-            if c.is_closed() || c.ping().await.is_err() {
-                return false;
-            }
-        }
-        true
+        !self.session.is_closed() && self.session.ping().await.is_ok()
     }
 
-    /// Cancels the running call with `ALTER SYSTEM CANCEL SQL` on the metadata
-    /// session (needs ALTER SYSTEM, and the serial number read at connect).
-    ///
-    /// The vendored driver's `BreakHandle` (TNS break marker) is not used: on
-    /// Oracle Free 23ai the server ignored the in-band INTERRUPT marker during
-    /// DBMS_SESSION.SLEEP, and with an urgent byte added the session hung on
-    /// the next call.
-    pub async fn cancel(&self, tracer: &Tracer) -> Result<()> {
-        if !self.running.load(Ordering::SeqCst) {
-            tracer.record(Origin::Internal, "-- cancel", Instant::now(), Ok("nothing running".into()));
-            return Ok(());
-        }
-        if self.sid_serial.is_empty() {
-            return Err(anyhow!("cancel needs this session's serial number, which the server did not reveal (DBMS_DEBUG_JDWP is not available to this user)"));
-        }
-        // Oracle 18c+; requires ALTER SYSTEM privilege.
-        let sql = format!("ALTER SYSTEM CANCEL SQL '{}'", self.sid_serial);
-        let started = Instant::now();
-        let r = self.meta.execute(&sql, &[]).await;
-        tracer.record(Origin::Internal, &sql, started, r.as_ref().map(|_| "cancel requested".into()).map_err(describe_error));
-        r.map(|_| ()).map_err(|e| anyhow!(describe_error(&e)))
+    /// `sid,serial` of the session, for the control lane (see `control`); empty
+    /// when the serial is unknown.
+    pub fn sid_serial(&self) -> &str {
+        &self.sid_serial
     }
 
-    pub(crate) async fn meta_query(&self, sql: &str, tracer: &Tracer) -> Result<Vec<Vec<Option<String>>>> {
-        self.meta_query_with(sql, &[], tracer).await
+    /// Whether a call is in flight on the session.
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
     }
 
-    /// [`Self::meta_query`] with bind values, one per placeholder occurrence
-    /// (`:1`, `:2`, … in order). The dictionary queries bind the owner and
-    /// table instead of quoting them in: one shared cursor for every table,
-    /// so a table opened for the first time skips the hard parse (~1.1-1.5 s
-    /// a query on podimpl, against ~0.1-0.3 s for a parsed one).
-    async fn meta_query_with(&self, sql: &str, binds: &[&str], tracer: &Tracer) -> Result<Vec<Vec<Option<String>>>> {
-        let started = Instant::now();
-        let traced = traced_sql(sql, binds);
-        let params: Vec<Value> = binds.iter().map(|b| Value::String((*b).to_string())).collect();
-        let mut out = Vec::new();
-        let mut result = match self.meta.query(sql, &params).await {
-            Ok(r) => r,
-            Err(e) => {
-                let msg = describe_error(&e);
-                tracer.record(Origin::Internal, &traced, started, Err(msg.clone()));
-                return Err(anyhow!(msg)).context("loading schema");
-            }
-        };
-        let cursor_id = result.cursor_id;
-        loop {
-            for row in &result.rows {
-                out.push(
-                    (0..result.columns.len())
-                        .map(|i| row.get(i).filter(|v| !v.is_null()).map(|v| v.to_string()))
-                        .collect(),
-                );
-            }
-            if !result.has_more_rows || cursor_id == 0 {
-                break;
-            }
-            if out.len() > 100_000 {
-                // Stopping early: the cursor still has rows, so give it up.
-                self.meta.release_cursor(cursor_id).await;
-                break;
-            }
-            let cols = result.columns.clone();
-            result = self.meta.fetch_more(cursor_id, &cols, FETCH_BATCH).await.map_err(|e| anyhow!(describe_error(&e)))?;
-            result.columns = cols;
-        }
-        tracer.record(Origin::Internal, &traced, started, Ok(format!("{} rows", out.len())));
-        Ok(out)
+    /// Whether the driver can interrupt this session with a TNS break
+    /// (plain TCP only).
+    pub fn break_usable(&self) -> bool {
+        self.session.break_handle().is_some()
     }
 
-    async fn meta_exec(&self, sql: &str, tracer: &Tracer) -> Result<()> {
-        let started = Instant::now();
-        let r = self.meta.execute(sql, &[]).await;
-        tracer.record(Origin::Internal, sql, started, r.as_ref().map(|_| "done".into()).map_err(describe_error));
-        r.map(|_| ()).map_err(|e| anyhow!(describe_error(&e)))
-    }
-
-    /// `EXPLAIN PLAN` on the metadata session (it inserts into PLAN_TABLE,
-    /// which must not open a transaction on the user's session), then reads
-    /// the rows for the tree and `DBMS_XPLAN.DISPLAY` for the raw text.
-    pub async fn explain(&self, stmt: &str, tracer: &Tracer) -> Result<Plan> {
-        let id = format!("jnana_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
-        self.meta_exec(&format!("EXPLAIN PLAN SET STATEMENT_ID = '{id}' FOR {stmt}"), tracer).await?;
-        let result = async {
-            let rows = self
-                .meta_query(
-                    &format!(
-                        "SELECT id, parent_id, operation, options, object_owner, object_name, cardinality, cost,
-       access_predicates, filter_predicates
-FROM plan_table WHERE statement_id = '{id}' ORDER BY id"
-                    ),
-                    tracer,
-                )
-                .await?;
-            let raw = self
-                .meta_query(&format!("SELECT plan_table_output FROM TABLE(DBMS_XPLAN.DISPLAY('PLAN_TABLE', '{id}', 'TYPICAL'))"), tracer)
-                .await?
-                .into_iter()
-                .map(|r| r.into_iter().next().flatten().unwrap_or_default())
-                .collect::<Vec<_>>()
-                .join("\n");
-            crate::plan::parse_oracle(&rows, raw)
-        }
-        .await;
-        // Always clean up, also when reading failed.
-        let _ = self.meta_exec(&format!("DELETE FROM plan_table WHERE statement_id = '{id}'"), tracer).await;
-        let _ = self.meta_exec("COMMIT", tracer).await;
-        result
-    }
-
-    pub async fn list_objects(&self, tracer: &Tracer) -> Result<Vec<DbObject>> {
-        // Only schemas not maintained by Oracle itself (12c+), so SYS & co stay out of the way.
-        let sql = "SELECT t.owner, t.table_name, 'TABLE', t.num_rows, NULL
-FROM all_tables t JOIN all_users u ON u.username = t.owner
-WHERE u.oracle_maintained = 'N' AND t.nested = 'NO' AND t.secondary = 'N'
-UNION ALL
-SELECT v.owner, v.view_name, 'VIEW', NULL, NULL
-FROM all_views v JOIN all_users u ON u.username = v.owner
-WHERE u.oracle_maintained = 'N'
-UNION ALL
-SELECT m.owner, m.mview_name, 'MVIEW', NULL, NULL
-FROM all_mviews m JOIN all_users u ON u.username = m.owner
-WHERE u.oracle_maintained = 'N'
-ORDER BY 1, 2";
-        let rows = self.meta_query(sql, tracer).await?;
-        Ok(rows
-            .into_iter()
-            .map(|r| DbObject {
-                schema: r[0].clone().unwrap_or_default(),
-                name: r[1].clone().unwrap_or_default(),
-                kind: match r[2].as_deref() {
-                    Some("VIEW") => ObjectKind::View,
-                    Some("MVIEW") => ObjectKind::MaterializedView,
-                    _ => ObjectKind::Table,
-                },
-                row_estimate: r[3].as_deref().and_then(|s| s.parse().ok()),
-                size_bytes: None,
-            })
-            .collect())
-    }
-
-    /// The explorer and the inspector ask for the same table's columns at
-    /// once when it is opened, and the metadata session runs them one after
-    /// the other: calls within [`COLUMNS_SHARED_FOR`] share one read.
-    pub async fn list_columns(&self, schema: &str, table: &str, tracer: &Tracer) -> Result<Vec<ColumnInfo>> {
-        let cell = {
-            let mut shared = self.columns_shared.lock();
-            shared.retain(|_, (at, _)| at.elapsed() < COLUMNS_SHARED_FOR);
-            shared
-                .entry((schema.to_string(), table.to_string()))
-                .or_insert_with(|| (Instant::now(), Arc::new(tokio::sync::OnceCell::new())))
-                .1
-                .clone()
-        };
-        cell.get_or_try_init(|| self.read_columns(schema, table, tracer)).await.cloned()
-    }
-
-    /// The dictionary is read with flat queries, not correlated subqueries:
-    /// on a 19c with a large dictionary (podimpl, ~150k columns) a primary-key
-    /// subquery per column cost ~200 ms a column (26 s for 107 columns). The
-    /// primary and foreign key columns come from a materialized WITH (one
-    /// read: ~1.2 s cold, ~0.25 s warm on podimpl), so the Columns tab marks
-    /// them without reading the constraints.
-    async fn read_columns(&self, schema: &str, table: &str, tracer: &Tracer) -> Result<Vec<ColumnInfo>> {
-        let has_vc = self.has_default_vc;
-        let default_column = if has_vc { "c.data_default_vc" } else { "NULL" };
-        // An identity column's default is its internal sequence
-        // ("ISEQ$$_171885".nextval): it is shown as an identity instead.
-        let identity_column = if self.has_identity { "c.identity_column" } else { "NULL" };
-        let not_identity = if self.has_identity { " AND c.identity_column = 'NO'" } else { "" };
-        let sql = format!(
-            "WITH keys AS (SELECT /*+ MATERIALIZE */ kc.column_name, k.constraint_type
-  FROM all_constraints k JOIN all_cons_columns kc
-    ON kc.owner = k.owner AND kc.constraint_name = k.constraint_name AND kc.table_name = k.table_name
-  WHERE k.owner = :1 AND k.table_name = :2 AND k.constraint_type IN ('P', 'R'))
-SELECT c.column_name,
-       c.data_type, c.char_length, c.char_used, c.data_length, c.data_precision, c.data_scale,
-       c.nullable,
-       (SELECT 'Y' FROM keys WHERE keys.column_name = c.column_name AND keys.constraint_type = 'P' AND ROWNUM = 1),
-       {default_column},
-       c.default_length,
-       (SELECT 'Y' FROM keys WHERE keys.column_name = c.column_name AND keys.constraint_type = 'R' AND ROWNUM = 1),
-       {identity_column}
-FROM all_tab_columns c
-WHERE c.owner = :3 AND c.table_name = :4
-ORDER BY c.column_id"
-        );
-        let rows = self.meta_query_with(&sql, &[schema, table, schema, table], tracer).await?;
-        // Before 23ai the default is only in the LONG DATA_DEFAULT, which comes
-        // a row per round trip; read it just for the columns that have one.
-        let mut defaults: HashMap<String, String> = HashMap::new();
-        let identity = |r: &[Option<String>]| r[12].as_deref() == Some("YES");
-        let any_default = rows.iter().any(|r| r[10].as_deref().is_some_and(|n| n != "0") && !identity(r));
-        if !has_vc && any_default {
-            let rows = self
-                .meta_query_with(
-                    &format!(
-                        "SELECT c.column_name, c.data_default FROM all_tab_columns c
-WHERE c.owner = :1 AND c.table_name = :2 AND c.default_length > 0{not_identity}"
-                    ),
-                    &[schema, table],
-                    tracer,
-                )
-                .await?;
-            for r in rows {
-                if let [Some(name), Some(default)] = &r[..] {
-                    defaults.insert(name.clone(), default.clone());
-                }
-            }
-        }
-        Ok(rows
-            .into_iter()
-            .map(|r| {
-                let name = r[0].clone().unwrap_or_default();
-                let default = if identity(&r) {
-                    Some("GENERATED AS IDENTITY".to_string())
-                } else {
-                    r[9].clone().or_else(|| defaults.remove(&name))
-                };
-                let n = |i: usize| r[i].as_deref().and_then(|v| v.parse::<i64>().ok());
-                ColumnInfo {
-                    primary_key: r[8].as_deref() == Some("Y"),
-                    foreign_key: r[11].as_deref() == Some("Y"),
-                    data_type: column_type(
-                        r[1].as_deref().unwrap_or_default(),
-                        n(2),
-                        r[3].as_deref() == Some("C"),
-                        n(4),
-                        n(5),
-                        n(6),
-                    ),
-                    nullable: r[7].as_deref() == Some("Y"),
-                    default: default.map(|d| d.trim().to_string()),
-                    name,
-                }
-            })
-            .collect())
-    }
-
-    /// Columns, indexes and constraints from the `ALL_*` views, the DDL from
-    /// `DBMS_METADATA.GET_DDL`. Sizes come from `USER_SEGMENTS`, so only for
-    /// the user's own tables; row counts are the optimizer statistics. The
-    /// inspector reads these parts one at a time, as their tabs are opened.
-    pub async fn table_details(&self, schema: &str, name: &str, kind: ObjectKind, tracer: &Tracer) -> Result<TableDetails> {
-        let (columns, row_estimate) = self.columns_part(schema, name, tracer).await?;
-        let constraints = self.constraints_part(schema, name, tracer).await?;
-        let (indexes, size_bytes) = self.indexes_part(schema, name, tracer).await?;
-        let ddl = self.ddl(schema, name, kind, tracer).await.map_err(|e| format!("{e:#}"));
-        Ok(TableDetails {
-            schema: schema.to_string(),
-            name: name.to_string(),
-            kind,
-            columns,
-            indexes,
-            constraints,
-            ddl,
-            row_estimate,
-            size_bytes,
-        })
-    }
-
-    // Each part is flat queries, joined here: correlated subqueries per row
-    // took ~7 s each for indexes and constraints on podimpl, and every extra
-    // query waits its turn on the one metadata session.
-
-    /// The columns (with their key marks) and the optimizer's row count.
-    pub async fn columns_part(&self, schema: &str, name: &str, tracer: &Tracer) -> Result<(Vec<ColumnInfo>, Option<i64>)> {
-        let columns = self.list_columns(schema, name, tracer).await?;
-        let row_estimate = self
-            .meta_query_with("SELECT num_rows FROM all_tables WHERE owner = :1 AND table_name = :2", &[schema, name], tracer)
-            .await?
-            .into_iter()
-            .next()
-            .and_then(|r| r.into_iter().next().flatten())
-            .and_then(|v| v.parse().ok());
-        Ok((columns, row_estimate))
-    }
-
-    /// The constraints with their columns, and for foreign keys the columns
-    /// they reference.
-    pub async fn constraints_part(&self, schema: &str, name: &str, tracer: &Tracer) -> Result<Vec<ConstraintInfo>> {
-        // Constraints with their columns, one row per column.
-        // SEARCH_CONDITION_VC is 12.2+; earlier servers only have the LONG column.
-        let constraints_sql = |condition: &str| {
-            format!(
-                "SELECT c.constraint_name, c.constraint_type, c.r_owner, c.r_constraint_name,
-       c.delete_rule, c.index_owner, c.index_name, {condition}, cc.column_name
-FROM all_constraints c
-LEFT JOIN all_cons_columns cc
-  ON cc.owner = c.owner AND cc.constraint_name = c.constraint_name AND cc.table_name = c.table_name
-WHERE c.owner = :1 AND c.table_name = :2 AND c.constraint_type IN ('P', 'U', 'R', 'C')
-ORDER BY DECODE(c.constraint_type, 'P', 0, 'U', 1, 'R', 2, 3), c.constraint_name, cc.position"
-            )
-        };
-        let binds = [schema, name];
-        let cons_rows = match self.meta_query_with(&constraints_sql("c.search_condition_vc"), &binds, tracer).await {
-            Ok(rows) => rows,
-            Err(_) => self.meta_query_with(&constraints_sql("NULL"), &binds, tracer).await?,
-        };
-        // One row per constraint (as ordered), its columns gathered.
-        let mut cons: Vec<Vec<Option<String>>> = Vec::new();
-        let mut cons_columns: HashMap<String, Vec<String>> = HashMap::new();
-        for mut r in cons_rows {
-            let column = r.pop().flatten();
-            let constraint = r[0].clone().unwrap_or_default();
-            if cons.last().is_none_or(|last| last[0] != r[0]) {
-                cons.push(r);
-            }
-            if let Some(column) = column {
-                cons_columns.entry(constraint).or_default().push(column);
-            }
-        }
-        // Referenced keys (owner, constraint) -> (table, columns), only when
-        // there are foreign keys.
-        let mut referenced: HashMap<(String, String), (String, Vec<String>)> = HashMap::new();
-        if cons.iter().any(|r| r[1].as_deref() == Some("R")) {
-            for r in self
-                .meta_query_with(
-                    "SELECT rc.owner, rc.constraint_name, rc.table_name, rc.column_name FROM all_cons_columns rc
-WHERE (rc.owner, rc.constraint_name) IN (SELECT c.r_owner, c.r_constraint_name FROM all_constraints c
-  WHERE c.owner = :1 AND c.table_name = :2 AND c.constraint_type = 'R')
-ORDER BY rc.owner, rc.constraint_name, rc.position",
-                    &binds,
-                    tracer,
-                )
-                .await?
-            {
-                if let [Some(owner), Some(constraint), Some(table), Some(column)] = &r[..] {
-                    referenced
-                        .entry((owner.clone(), constraint.clone()))
-                        .or_insert_with(|| (table.clone(), Vec::new()))
-                        .1
-                        .push(column.clone());
-                }
-            }
-        }
-        let q = |s: &str| quote_ident(s, Engine::Oracle);
-        Ok(cons
-            .into_iter()
-            .filter_map(|r| {
-                let name = r[0].clone().unwrap_or_default();
-                let columns: Vec<String> = cons_columns.remove(&name).unwrap_or_default();
-                let quoted = columns.iter().map(|c| q(c)).collect::<Vec<_>>().join(", ");
-                let condition = r[7].clone().unwrap_or_default();
-                let (kind, references, on_delete, definition) = match r[1].as_deref() {
-                    Some("P") => (ConstraintKind::PrimaryKey, None, None, format!("PRIMARY KEY ({quoted})")),
-                    Some("U") => (ConstraintKind::Unique, None, None, format!("UNIQUE ({quoted})")),
-                    Some("R") => {
-                        let r_owner = r[2].clone().unwrap_or_default();
-                        let (table, ref_cols) = referenced
-                            .get(&(r_owner.clone(), r[3].clone().unwrap_or_default()))
-                            .cloned()
-                            .unwrap_or_default();
-                        let table = if !r_owner.is_empty() && r_owner != schema {
-                            format!("{}.{}", q(&r_owner), q(&table))
-                        } else {
-                            q(&table)
-                        };
-                        let references = format!("{table}({})", ref_cols.join(", "));
-                        let rule = r[4].clone();
-                        let cols: Vec<String> = columns.iter().map(|c| q(c)).collect();
-                        let def = inspect::foreign_key_definition(&cols, &references, rule.as_deref());
-                        (ConstraintKind::ForeignKey, Some(references), rule, def)
-                    }
-                    // NOT NULL is shown on the column, not as a constraint.
-                    Some("C") if is_not_null_check(&condition) => return None,
-                    Some("C") => (ConstraintKind::Check, None, None, format!("CHECK ({condition})")),
-                    _ => (ConstraintKind::Other, None, None, String::new()),
-                };
-                Some(ConstraintInfo { name, kind, columns, definition, references, on_delete })
-            })
-            .collect())
-    }
-
-    /// The indexes with their columns (the primary key's marked) and sizes,
-    /// and the table's size including its indexes.
-    pub async fn indexes_part(&self, schema: &str, name: &str, tracer: &Tracer) -> Result<(Vec<IndexInfo>, Option<i64>)> {
-        // Indexes with their columns, one row per column; the primary key's
-        // index from a materialized WITH, so the constraints need not be read
-        // (~1.35 s cold, ~0.4 s warm on podimpl).
-        let idx_rows = self
-            .meta_query_with(
-                "WITH pkx AS (SELECT /*+ MATERIALIZE */ k.index_owner, k.index_name FROM all_constraints k
-  WHERE k.owner = :1 AND k.table_name = :2 AND k.constraint_type = 'P')
-SELECT i.owner, i.index_name, i.uniqueness, i.index_type,
-       (SELECT 'Y' FROM pkx WHERE pkx.index_name = i.index_name AND NVL(pkx.index_owner, i.owner) = i.owner AND ROWNUM = 1),
-       ic.column_position, ic.column_name, ic.descend
-FROM all_indexes i
-LEFT JOIN all_ind_columns ic
-  ON ic.index_owner = i.owner AND ic.index_name = i.index_name
- AND ic.table_owner = i.table_owner AND ic.table_name = i.table_name
-WHERE i.table_owner = :3 AND i.table_name = :4 AND i.index_type <> 'LOB'
-ORDER BY i.index_name, i.owner, ic.column_position",
-                &[schema, name, schema, name],
-                tracer,
-            )
-            .await?;
-        // A function-based index (DESC columns too) lists hidden SYS_NC…$
-        // columns: the expressions come from ALL_IND_EXPRESSIONS, a LONG read
-        // only when there is such an index.
-        let mut expressions: HashMap<(String, String, String), String> = HashMap::new();
-        if idx_rows.iter().any(|r| r[3].as_deref().is_some_and(|t| t.starts_with("FUNCTION-BASED"))) {
-            for r in self
-                .meta_query_with(
-                    "SELECT e.index_owner, e.index_name, e.column_position, e.column_expression FROM all_ind_expressions e
-WHERE e.table_owner = :1 AND e.table_name = :2",
-                    &[schema, name],
-                    tracer,
-                )
-                .await?
-            {
-                if let [Some(owner), Some(index), Some(position), Some(expression)] = &r[..] {
-                    expressions.insert((owner.clone(), index.clone(), position.clone()), expression.clone());
-                }
-            }
-        }
-        let mut idx: Vec<Vec<Option<String>>> = Vec::new();
-        let mut idx_columns: HashMap<(String, String), Vec<String>> = HashMap::new();
-        for mut r in idx_rows {
-            let descend = r.pop().flatten();
-            let column = r.pop().flatten();
-            let position = r.pop().flatten();
-            let key = (r[0].clone().unwrap_or_default(), r[1].clone().unwrap_or_default());
-            let expression = position.and_then(|p| expressions.remove(&(key.0.clone(), key.1.clone(), p)));
-            if idx.last().is_none_or(|last| last[0] != r[0] || last[1] != r[1]) {
-                idx.push(r);
-            }
-            if let Some(column) = expression.map(|e| index_expression(&e)).or(column) {
-                let column = if descend.as_deref() == Some("DESC") { format!("{column} DESC") } else { column };
-                idx_columns.entry(key).or_default().push(column);
-            }
-        }
-
-        // Sizes from USER_SEGMENTS, so only for the user's own table and
-        // indexes; looked up by name (with a subquery on USER_INDEXES the
-        // query took 1-2 s on podimpl). The table's size includes its indexes.
-        let user = self.user.as_str();
-        let mut sizes: HashMap<String, i64> = HashMap::new();
-        let own_indexes: Vec<&str> =
-            idx.iter().filter(|r| r[0].as_deref() == Some(user)).filter_map(|r| r[1].as_deref()).collect();
-        if schema == user {
-            // One placeholder per name: tables with as many indexes share a cursor.
-            let segments: Vec<&str> = std::iter::once(name).chain(own_indexes.iter().copied()).collect();
-            let placeholders = (1..=segments.len()).map(|i| format!(":{i}")).collect::<Vec<_>>().join(", ");
-            for r in self
-                .meta_query_with(
-                    &format!(
-                        "SELECT segment_name, SUM(bytes) FROM user_segments WHERE segment_name IN ({placeholders}) GROUP BY segment_name"
-                    ),
-                    &segments,
-                    tracer,
-                )
-                .await?
-            {
-                if let [Some(segment), Some(bytes)] = &r[..] {
-                    if let Ok(bytes) = bytes.parse() {
-                        sizes.insert(segment.clone(), bytes);
-                    }
-                }
-            }
-        }
-        let size_bytes = sizes.contains_key(name).then(|| {
-            sizes[name] + own_indexes.iter().filter_map(|i| sizes.get(*i)).sum::<i64>()
-        });
-        let mut indexes: Vec<IndexInfo> = idx
-            .into_iter()
-            .map(|r| {
-                let owner = r[0].clone().unwrap_or_default();
-                let name = r[1].clone().unwrap_or_default();
-                let key = (owner, name);
-                IndexInfo {
-                    unique: r[2].as_deref() == Some("UNIQUE"),
-                    method: r[3].clone(),
-                    columns: idx_columns.remove(&key).unwrap_or_default().join(", "),
-                    primary: r[4].as_deref() == Some("Y"),
-                    size_bytes: if key.0 == user { sizes.get(&key.1).copied() } else { None },
-                    name: key.1,
-                }
-            })
-            .collect();
-        indexes.sort_by_key(|i| !i.primary);
-        Ok((indexes, size_bytes))
-    }
-
-    /// `DBMS_METADATA.GET_DDL` without storage clauses, with terminators.
-    pub async fn ddl(&self, schema: &str, name: &str, kind: ObjectKind, tracer: &Tracer) -> Result<String> {
-        self.ddl_transforms
-            .get_or_try_init(|| async {
-                self.meta_exec(
-                    "BEGIN
-  DBMS_METADATA.SET_TRANSFORM_PARAM(DBMS_METADATA.SESSION_TRANSFORM, 'SEGMENT_ATTRIBUTES', FALSE);
-  DBMS_METADATA.SET_TRANSFORM_PARAM(DBMS_METADATA.SESSION_TRANSFORM, 'SQLTERMINATOR', TRUE);
-END;",
-                    tracer,
-                )
-                .await
-            })
-            .await?;
-        let object_type = match kind {
-            ObjectKind::Table => "TABLE",
-            ObjectKind::View => "VIEW",
-            ObjectKind::MaterializedView => "MATERIALIZED_VIEW",
-        };
-        let sql = format!("SELECT DBMS_METADATA.GET_DDL('{object_type}', :1, :2) FROM dual");
-        let traced = traced_sql(&sql, &[name, schema]);
-        let started = Instant::now();
-        let params = [Value::String(name.to_string()), Value::String(schema.to_string())];
-        let result = match self.meta.query(&sql, &params).await {
-            Ok(r) => r,
-            Err(e) => {
-                let msg = describe_error(&e);
-                tracer.record(Origin::Internal, &traced, started, Err(msg.clone()));
-                return Err(anyhow!(msg));
-            }
-        };
-        let value = result.rows.first().and_then(|r| r.get(0)).cloned();
-        let text = match value {
-            Some(Value::Lob(LobValue::Locator(loc))) => self.meta.read_clob(&loc).await.map_err(|e| anyhow!(describe_error(&e)))?,
-            Some(Value::Lob(LobValue::Inline(b))) => String::from_utf8_lossy(&b).into_owned(),
-            Some(Value::String(s)) => s,
-            Some(v) if !v.is_null() => v.to_string(),
-            _ => String::new(),
-        };
-        tracer.record(Origin::Internal, &traced, started, Ok("1 row".into()));
-        Ok(text.trim().to_string())
+    /// The driver's break handle for this session's socket (plain TCP only).
+    pub(crate) fn break_handle(&self) -> Option<&oracle_rs::BreakHandle> {
+        self.session.break_handle()
     }
 
     pub async fn close(&self) {
         let _ = self.session.close().await;
-        let _ = self.meta.close().await;
     }
 }
 
