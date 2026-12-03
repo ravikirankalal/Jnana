@@ -657,10 +657,6 @@ impl Connections {
         }));
     }
 
-    /// Does nothing: the sessions publish what they do (see
-    /// [`ConnectionsEvent`]). Kept until each crate removes its calls.
-    pub fn notify_activity(&mut self, _cx: &mut Context<Self>) {}
-
     /// Whether the session was found lost ("Connection lost"), as last
     /// published. Its status stays `Connected` until a reconnect replaces it.
     pub fn is_lost(&self, id: Uuid) -> bool {
@@ -816,11 +812,6 @@ mod tests {
         assert_eq!(*seen.borrow(), vec![ConnectionsEvent::ActivityChanged]);
         // A later entry: another one.
         push(cx, &entity, id, vec![SessionEvent::LogAppended { seq: 9 }]);
-        cx.executor().advance_clock(ACTIVITY_FRAME);
-        cx.run_until_parked();
-        assert_eq!(seen.borrow().len(), 2);
-        // notify_activity no longer announces anything.
-        cx.update(|cx| entity.update(cx, |c, cx| c.notify_activity(cx)));
         cx.executor().advance_clock(ACTIVITY_FRAME);
         cx.run_until_parked();
         assert_eq!(seen.borrow().len(), 2);
