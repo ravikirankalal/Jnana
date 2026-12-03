@@ -2,7 +2,8 @@ name: Project status
 
 # Keeps the "Jnana Alpha 1.0" project board in step with phase-4 issues:
 # adds each issue to the project and sets its Status from the issue:
-#   closed → Done, label `in-progress` → In Progress, otherwise Todo.
+#   closed or label `done` → Done, label `in-progress` → In Progress, otherwise Todo.
+# (`done` = finished on the step branch; the issue closes when the step PR merges.)
 # Needs a PROJECT_TOKEN secret: a classic personal access token with the
 # `project` and `repo` scopes (the default GITHUB_TOKEN cannot write to a
 # user-owned project). Run it manually once to backfill existing issues.
@@ -53,7 +54,7 @@ jobs:
           fi
           jq -c '.[]' <<<"$issues" | while read -r i; do
             node=$(jq -r .node_id <<<"$i"); num=$(jq -r .number <<<"$i")
-            if [ "$(jq -r .state <<<"$i")" = closed ]; then s=Done
+            if [ "$(jq -r .state <<<"$i")" = closed ] || jq -e '.labels | map(.name) | index("done")' <<<"$i" >/dev/null; then s=Done
             elif jq -e '.labels | map(.name) | index("in-progress")' <<<"$i" >/dev/null; then s="In Progress"
             else s=Todo; fi
             oid=$(opt "$s")
