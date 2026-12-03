@@ -12,7 +12,6 @@ jnana-db.workspace = true
 jnana-ui = { path = "../ui" }
 anyhow.workspace = true
 uuid.workspace = true
-chrono.workspace = true
 jnana-connections = { path = "../connections" }
 
 [features]

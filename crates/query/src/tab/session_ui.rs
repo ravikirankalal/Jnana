@@ -1,12 +1,13 @@
 //! The session side of a query tab:
 //!
-//! - **Keep-alive.** A run that finds the session lost reconnects it once
-//!   (the window shows "Reconnecting…") and says so in one notice above the
-//!   editor: "Reconnected to nfs-prod. Your last statement did not run; run
-//!   it again." with Run again and Dismiss. Nothing re-runs on its own.
+//! - **Keep-alive.** A run that finds the session lost: the session
+//!   reconnects once by itself and publishes it; the window routes that
+//!   [`SessionNotice`] here, and it shows as one notice above the editor:
+//!   "Reconnected to nfs-prod. Your last statement did not run; run it
+//!   again." with Run again and Dismiss. Nothing re-runs on its own.
 //! - **Production commits.** After a run on a connection that confirms
-//!   commits, the writes it left in the open transaction are recorded in
-//!   [`Transactions`]; the strip under the output bar offers Roll back and
+//!   commits, its writes are tied to the open transaction that
+//!   [`Transactions`] projects from the session's events; the strip under the output bar offers Roll back and
 //!   Commit with the auto-rollback countdown, and the gutter marks the
 //!   statements waiting. DDL that MySQL and Oracle commit at once is asked
 //!   about before it runs.
@@ -22,12 +23,19 @@ use gpui_kit::{
     AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, rems,
 };
-use jnana_connections::{ConnStatus, Connections};
+use jnana_connections::{ConnStatus, Connections, SessionNotice};
 use jnana_ui::AppIcon;
 
 use super::{Message, OutputBody, QueryTab, RunKind, Tone};
 use crate::txn::{self, RunWrites, TxEvent, Transactions};
-use jnana_db::SessionNotice;
+use jnana_db::RollbackCause;
+
+/// The user's Reconnect, waiting for the connection to say how it went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AwaitReconnect {
+    /// Then send the failed run's statements again.
+    pub run_again: bool,
+}
 
 /// The notice after a lost session was replaced.
 pub(super) fn reconnected_text(name: &str) -> String {
@@ -62,36 +70,44 @@ impl QueryTab {
         cx.notify();
     }
 
-    /// Shows what the session said happened to it: reconnected (the notice
-    /// above the editor), a reconnect that failed (a message with Reconnect),
-    /// or a transaction rolled back by itself.
+    /// Shows what the session said happened to it, routed here by the
+    /// window: Jnana reconnected it after a loss (the notice above the
+    /// editor), or could not (a message with Reconnect). A transaction the
+    /// loss took with it is reported by [`Transactions`].
     pub fn apply_session_notice(&mut self, notice: &SessionNotice, cx: &mut Context<Self>) {
         let Some(id) = self.connection(cx) else { return };
+        let during_run = self.running.is_some();
         match notice {
-            SessionNotice::Reconnected { transaction_lost, .. } => {
-                self.awaiting_reconnect = false;
-                let name = Connections::global(cx).read(cx).profile(id).map(|p| p.display_name()).unwrap_or_default();
-                Transactions::ensure(cx).update(cx, |t, cx| t.forget(id, cx));
-                self.note_reconnected(&name, cx);
-                if *transaction_lost {
-                    self.messages.push(Message::new(
-                        Tone::Info,
-                        "The open transaction was rolled back by the server.",
-                        None,
-                    ));
+            SessionNotice::Reconnected { .. } => {
+                if during_run {
+                    self.run_notice = Some(true);
                 }
+                // Reconnected: the lost messages need no Reconnect any more.
+                for m in &mut self.messages {
+                    m.session_lost = false;
+                }
+                let name = Connections::global(cx).read(cx).profile(id).map(|p| p.display_name()).unwrap_or_default();
+                self.note_reconnected(&name, cx);
             }
             SessionNotice::ReconnectFailed { message } => {
-                self.awaiting_reconnect = false;
+                if during_run {
+                    self.run_notice = Some(false);
+                }
                 let mut m = Message::new(Tone::Error, "Couldn’t reconnect", Some(message.clone()));
                 m.session_lost = true;
                 self.messages.push(m);
-            }
-            SessionNotice::AutoRolledBack { .. } => {
-                Transactions::ensure(cx).update(cx, |t, cx| t.rolled_back_by_server(id, cx));
+                self.keep_one_reconnect();
             }
         }
         cx.notify();
+    }
+
+    /// Only the newest lost message offers Reconnect.
+    fn keep_one_reconnect(&mut self) {
+        let Some(last) = self.messages.iter().rposition(|m| m.session_lost) else { return };
+        for m in &mut self.messages[..last] {
+            m.session_lost = false;
+        }
     }
 
     pub fn dismiss_session_notice(&mut self, cx: &mut Context<Self>) {
@@ -164,83 +180,76 @@ impl QueryTab {
         });
     }
 
-    /// After a run: a lost session reconnects once (with one notice), and
-    /// writes left open on a connection that confirms commits are recorded.
+    /// After a run: its lost message follows what the session said about
+    /// its recovery (the notice may come before or after the run ends),
+    /// and on a connection that confirms commits its writes are tied to the
+    /// open transaction, for the gutter marks and the strip.
     pub(super) fn after_run(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.connection(cx) else { return };
-        let connections = Connections::global(cx);
-        // The session reconnected itself during the run (or tried to): one
-        // notice, nothing re-run.
-        let notices = connections.read(cx).connection(id).map(|c| c.take_notices()).unwrap_or_default();
-        let handled = notices.iter().any(|n| {
-            matches!(n, SessionNotice::Reconnected { .. } | SessionNotice::ReconnectFailed { .. })
-        });
-        for notice in &notices {
-            self.apply_session_notice(notice, cx);
-        }
-        let lost = self.messages.iter().any(|m| m.session_lost);
-        if lost && handled {
-            for m in &mut self.messages {
-                m.session_lost = false;
+        match self.run_notice.take() {
+            Some(true) => {
+                for m in &mut self.messages {
+                    m.session_lost = false;
+                }
             }
-            return;
+            Some(false) => self.keep_one_reconnect(),
+            None => {}
         }
-        if lost {
-            // Never retried: the notice offers Run again.
-            for m in &mut self.messages {
-                m.session_lost = false;
-            }
-            self.awaiting_reconnect = true;
-            Transactions::ensure(cx).update(cx, |t, cx| t.forget(id, cx));
-            connections.update(cx, |c, cx| c.reconnect(id, cx));
-            return;
-        }
-        let Some(conn) = connections.read(cx).connection(id) else { return };
-        let Some(profile) = connections.read(cx).profile(id).cloned() else { return };
-        let transactions = Transactions::ensure(cx);
-        if !conn.in_transaction() {
-            // The user's own COMMIT or ROLLBACK ended it.
-            transactions.update(cx, |t, cx| t.forget(id, cx));
-            return;
-        }
+        let Some(profile) = Connections::global(cx).read(cx).profile(id).cloned() else { return };
         if !txn::confirms_commits(&profile) {
             return;
         }
-        let mut run = RunWrites { tab: Some(cx.entity_id()), auto_rollback: txn::auto_rollback(&profile), ..Default::default() };
+        let mut run = RunWrites { tab: Some(cx.entity_id()), ..Default::default() };
         for output in &self.outputs {
             if !crate::classify_statement(&output.sql).is_change() {
                 continue;
             }
-            let rows = match &output.body {
-                OutputBody::Affected(n) => *n,
-                // DELETE … RETURNING: the rows it returned are the rows it changed.
-                OutputBody::Rows(table) => table.read(cx).delegate().row_count() as u64,
+            match &output.body {
+                OutputBody::Affected(_) => {}
+                // DELETE … RETURNING: the rows it returned are the rows it
+                // changed (the session counts none).
+                OutputBody::Rows(table) => run.returned_rows += table.read(cx).delegate().row_count() as u64,
                 OutputBody::Error | OutputBody::Pending => continue,
-            };
-            run.writes.push((output.sql.clone(), rows));
+            }
+            run.statements.push(output.sql.clone());
             run.marks.extend(output.statement);
         }
-        transactions.update(cx, |t, cx| t.record(id, run, Instant::now(), cx));
+        Transactions::ensure(cx).update(cx, |t, cx| t.record(id, run, cx));
     }
 
-    /// The connection's status changed: a reconnect this tab asked for ended.
-    pub(super) fn on_session_status(&mut self, id: uuid::Uuid, cx: &mut Context<Self>) {
-        if !self.awaiting_reconnect || self.connection(cx) != Some(id) {
+    /// The connection's status changed: the user's Reconnect ended, or not yet.
+    pub(super) fn on_session_status(&mut self, id: uuid::Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(wait) = self.awaiting_reconnect else { return };
+        if self.connection(cx) != Some(id) {
             return;
         }
         let connections = Connections::global(cx).read(cx);
         match connections.status(id) {
             ConnStatus::Connected if !connections.is_lost(id) => {
-                self.awaiting_reconnect = false;
-                let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
-                self.note_reconnected(&name, cx);
+                self.awaiting_reconnect = None;
+                for m in &mut self.messages {
+                    m.session_lost = false;
+                }
+                self.messages.push(Message::new(Tone::Success, "Reconnected", None));
+                if wait.run_again && let Some(script) = self.last_script.clone() {
+                    let connections = Connections::global(cx).read(cx);
+                    if let Some(connection) = connections.connection(id) {
+                        let row_limit = connections.row_limit(cx);
+                        let total = jnana_db::sql::split_statements(&script, connection.engine()).len();
+                        let kind = self.run_kind.unwrap_or(RunKind::Statement);
+                        let base = self.run_base;
+                        self.launch(script, total, kind, base, connection, row_limit, window, cx);
+                    }
+                }
+                cx.notify();
             }
             ConnStatus::Failed(e) => {
-                self.awaiting_reconnect = false;
+                self.awaiting_reconnect = None;
                 let mut message = Message::new(Tone::Error, "Couldn’t reconnect", Some(e));
                 // The message's own Reconnect buttons stay for a manual retry.
                 message.session_lost = true;
                 self.messages.push(message);
+                self.keep_one_reconnect();
                 cx.notify();
             }
             _ => {}
@@ -254,15 +263,27 @@ impl QueryTab {
             cx.notify();
         }
         let mine = |id: &uuid::Uuid| self.connection(cx) == Some(*id);
+        // Outcomes go to the tab whose writes they were, else to every tab
+        // of the connection.
+        let me = cx.entity_id();
+        let for_me = |tab: &Option<gpui_kit::EntityId>| tab.is_none_or(|t| t == me);
         match event {
             TxEvent::Changed(id) if mine(id) => cx.notify(),
-            TxEvent::Committed(id) if mine(id) => {
+            TxEvent::Committed { connection, tab } if mine(connection) && for_me(tab) => {
                 self.messages.push(Message::new(Tone::Success, "Committed", None));
                 cx.notify();
             }
-            TxEvent::RolledBack { connection, auto } if mine(connection) => {
-                let title = if *auto { "Rolled back: left open too long. Nothing was committed." } else { "Rolled back. Nothing was committed." };
+            TxEvent::RolledBack { connection, cause, tab } if mine(connection) && for_me(tab) => {
+                let title = match cause {
+                    RollbackCause::Timeout => "Rolled back: left open too long. Nothing was committed.",
+                    RollbackCause::Server | RollbackCause::SessionLost => "The open transaction was rolled back by the server.",
+                    RollbackCause::User | RollbackCause::Failed => "Rolled back. Nothing was committed.",
+                };
                 self.messages.push(Message::new(Tone::Info, title, None));
+                cx.notify();
+            }
+            TxEvent::Gone(id) if mine(id) => {
+                self.messages.push(Message::new(Tone::Info, jnana_db::TxnError::Gone.to_string(), None));
                 cx.notify();
             }
             TxEvent::Failed { connection, message } if mine(connection) => {
@@ -289,11 +310,11 @@ impl QueryTab {
     pub(super) fn render_commit_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.connection(cx)?;
         let transactions: Entity<Transactions> = Transactions::try_global(cx)?;
-        let (summary, remaining, busy) = {
+        let (txn_id, summary, remaining, busy) = {
             let t = transactions.read(cx);
             let pending = t.pending(id)?;
             let profile = Connections::global(cx).read(cx).profile(id)?;
-            (pending.summary(&txn::connection_label(profile)), pending.remaining(Instant::now()), t.is_busy(id))
+            (pending.id(), pending.summary(&txn::connection_label(profile)), pending.remaining(Instant::now()), t.is_busy(id))
         };
         let theme = cx.theme().clone();
         let rollback = transactions.clone();
@@ -339,12 +360,12 @@ impl QueryTab {
                                 .small()
                                 .label("Roll back")
                                 .disabled(busy)
-                                .on_click(move |_, _, cx| rollback.update(cx, |t, cx| t.rollback(id, cx))),
+                                .on_click(move |_, _, cx| rollback.update(cx, |t, cx| t.rollback(id, txn_id, cx))),
                         )
                         .child(
                             txn::commit_button("commit-strip-commit")
                                 .disabled(busy)
-                                .on_click(move |_, _, cx| commit.update(cx, |t, cx| t.commit(id, cx))),
+                                .on_click(move |_, _, cx| commit.update(cx, |t, cx| t.commit(id, txn_id, cx))),
                         ),
                 )
                 .child(div().flex_1())

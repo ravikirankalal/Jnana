@@ -4527,7 +4527,6 @@ name = "jnana-explorer"
 version = "0.1.0-alpha.7"
 dependencies = [
  "anyhow",
- "chrono",
  "gpui-kit",
  "jnana-connections",
  "jnana-db",

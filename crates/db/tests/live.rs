@@ -5,8 +5,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use jnana_db::{
-    ActivityLog, Connection, ConnectionProfile, Engine, FIRST_CHUNK_ROWS, ObjectKind, Origin, Outcome, ResultSet,
-    StatementResult, StreamEvent, StreamOutcome, ValueKind,
+    ActivityLog, Connection, ConnectionProfile, Engine, FIRST_CHUNK_ROWS, Link, ObjectKind, Origin, Outcome, ResultSet,
+    RollbackCause, SessionEvent, SessionEvents, StatementResult, StreamEvent, StreamOutcome, TxnError, TxnId, TxnOrigin,
+    ValueKind,
 };
 
 fn enabled() -> bool {
@@ -69,6 +70,43 @@ fn affected(r: &StatementResult) -> u64 {
         Outcome::Affected(n) => *n,
         other => panic!("{}: expected affected count, got {other:?}", r.sql),
     }
+}
+
+/// The open transaction's id.
+fn open_txn(conn: &Connection) -> TxnId {
+    conn.snapshot().txn.expect("a transaction is open").id
+}
+
+/// The events already published.
+fn drain(events: &mut SessionEvents) -> Vec<SessionEvent> {
+    std::iter::from_fn(|| events.try_recv()).collect()
+}
+
+/// The events other than `State`.
+fn typed(events: &[SessionEvent]) -> Vec<SessionEvent> {
+    events.iter().filter(|e| !matches!(e, SessionEvent::State(_))).cloned().collect()
+}
+
+/// The `State` events.
+fn states(events: &[SessionEvent]) -> Vec<jnana_db::SessionSnapshot> {
+    events.iter().filter_map(|e| if let SessionEvent::State(s) = e { Some(s.clone()) } else { None }).collect()
+}
+
+/// Receives events until one matches `pred`; returns all of them.
+async fn wait_for(events: &mut SessionEvents, what: &str, pred: impl Fn(&SessionEvent) -> bool) -> Vec<SessionEvent> {
+    let mut seen = Vec::new();
+    step(what, async {
+        while let Some(e) = events.recv().await {
+            let done = pred(&e);
+            seen.push(e);
+            if done {
+                return;
+            }
+        }
+        panic!("{what}: the stream ended: {seen:?}");
+    })
+    .await;
+    seen
 }
 
 fn error(r: &StatementResult) -> &str {
@@ -342,13 +380,13 @@ fn live_postgres() {
         // Inside the transaction, EXPLAIN ANALYZE of DML is allowed (and rolled back below).
         let plan = step("analyze dml", conn.explain("DELETE FROM jnana_t WHERE a = 3", true)).await.expect("analyze in txn");
         assert!(plan.analyzed && plan.root.op == "ModifyTable", "{:?}", plan.root.op);
-        step("rollback", conn.rollback()).await.expect("rollback");
+        step("rollback", conn.rollback(open_txn(&conn))).await.expect("rollback");
         assert!(!conn.in_transaction());
         let r = one(&conn, "SELECT count(*) FROM jnana_t", 10).await;
         assert_eq!(rows(&r).cell(0, 0), Some("5"));
         one(&conn, "START TRANSACTION", 10).await;
         assert!(conn.in_transaction());
-        step("commit", conn.commit()).await.expect("commit");
+        step("commit", conn.commit(open_txn(&conn))).await.expect("commit");
         assert!(!conn.in_transaction());
 
         // Statement at cursor
@@ -390,7 +428,7 @@ fn live_mysql() {
         assert!(conn.in_transaction());
         let r = one(&conn, "DELETE FROM jnana_t WHERE a <= 2", 10).await;
         assert_eq!(affected(&r), 2);
-        step("rollback", conn.rollback()).await.expect("rollback");
+        step("rollback", conn.rollback(open_txn(&conn))).await.expect("rollback");
         assert!(!conn.in_transaction());
         let r = one(&conn, "SELECT count(*) FROM jnana_t", 10).await;
         assert_eq!(rows(&r).cell(0, 0), Some("5"));
@@ -433,7 +471,7 @@ fn live_oracle() {
         let r = one(&conn, "UPDATE customers SET balance = -1 WHERE id <= 5", 10).await;
         assert_eq!(affected(&r), 5);
         assert!(conn.in_transaction());
-        step("rollback", conn.rollback()).await.expect("rollback");
+        step("rollback", conn.rollback(open_txn(&conn))).await.expect("rollback");
         assert!(!conn.in_transaction());
         let r = one(&conn, "SELECT count(*) FROM customers WHERE balance = -1", 10).await;
         assert_eq!(rows(&r).cell(0, 0), Some("0"));
@@ -447,6 +485,7 @@ async fn detects_dropped_session(engine: Engine, kill: impl Fn(&str) -> String) 
     let victim = step("connect", Connection::open(profile(engine), log.clone())).await.expect("connect");
     let killer = step("connect", Connection::open(profile(engine), log)).await.expect("connect");
     assert!(victim.is_alive());
+    let mut events = victim.events();
     let r = one(&killer, &kill(&victim.info.session_id), 10).await;
     assert!(!matches!(r.outcome, Outcome::Error(_)), "{r:?}");
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -456,12 +495,13 @@ async fn detects_dropped_session(engine: Engine, kill: impl Fn(&str) -> String) 
     // Detected on this use, reconnected once, the statement not retried.
     assert!(msg.contains("Your last statement did not run"), "{msg}");
     assert!(victim.is_alive(), "reconnected in place");
-    let notices = victim.take_notices();
-    assert!(
-        matches!(notices.as_slice(), [jnana_db::SessionNotice::Reconnected { statement: Some(s), transaction_lost: false }] if s == "SELECT 1"),
-        "{notices:?}"
-    );
-    assert!(victim.take_notices().is_empty(), "one notice");
+    let seen = drain(&mut events);
+    let reconnected: Vec<_> = typed(&seen).into_iter().filter(|e| matches!(e, SessionEvent::Reconnected { .. })).collect();
+    assert_eq!(reconnected, [SessionEvent::Reconnected { statement: Some("SELECT 1".into()), lost_txn: None }], "one notice: {seen:?}");
+    // Lost, reconnecting, then connected again.
+    let links: Vec<Link> = states(&seen).iter().map(|s| s.link).collect();
+    assert!(links.contains(&Link::Lost) && links.contains(&Link::Reconnecting), "{links:?}");
+    assert_eq!(links.last(), Some(&Link::Connected));
     let old_session = victim.server_info().session_id;
     assert_ne!(old_session, victim.info.session_id);
     // An explicit reconnect still works, with yet another session.
@@ -555,8 +595,10 @@ async fn table_query_and_edits(engine: Engine, target: jnana_db::sql::TableRef, 
         let r = one(&conn, sql, 10).await;
         assert!(!matches!(r.outcome, Outcome::Error(_)), "{r:?}");
     }
-    if engine == Engine::Oracle {
-        step("commit", conn.commit()).await.expect("commit seed");
+    if engine == Engine::Oracle
+        && let Some(t) = conn.snapshot().txn
+    {
+        step("commit", conn.commit(t.id)).await.expect("commit seed");
     }
 
     // Columns as the server reports them, from the plain table query.
@@ -673,7 +715,7 @@ fn live_table_query_and_edits() {
 // Phase 3: staged connect, safety, transactions, keep-alive, pick database
 // ---------------------------------------------------------------------------
 
-use jnana_db::{ConnectErrorKind, Fix, SessionNotice, Stage, StageState};
+use jnana_db::{ConnectErrorKind, Fix, Stage, StageState};
 
 /// Connects with `p`, collecting the reported stages.
 async fn staged(p: ConnectionProfile) -> (Result<Arc<Connection>, jnana_db::ConnectError>, Vec<(Stage, StageState)>) {
@@ -790,63 +832,123 @@ fn live_safety_and_session_setup() {
     });
 }
 
+/// The session's events for a run, a commit and an automatic rollback, on
+/// a production connection (confirm commits, auto-rollback after 2 s).
+async fn session_events(engine: Engine) {
+    let setup = profile(engine);
+    let admin = step("connect", Connection::open(setup, ActivityLog::default())).await.expect("connect");
+    let (drop, ddl) = match engine {
+        Engine::Postgres => ("DROP TABLE IF EXISTS jnana_tx_test", "CREATE TABLE jnana_tx_test (id int PRIMARY KEY, v int)"),
+        Engine::MySql => ("DROP TABLE IF EXISTS jnana_tx_test", "CREATE TABLE jnana_tx_test (id int PRIMARY KEY, v int) ENGINE=InnoDB"),
+        Engine::Oracle => ("DROP TABLE IF EXISTS jnana_tx_test", "CREATE TABLE jnana_tx_test (id NUMBER PRIMARY KEY, v NUMBER)"),
+    };
+    let _ = step("drop old", admin.run_script(drop, 0)).await;
+    one(&admin, ddl, 0).await;
+    one(&admin, "INSERT INTO jnana_tx_test (id, v) VALUES (1, 1)", 0).await;
+    one(&admin, "INSERT INTO jnana_tx_test (id, v) VALUES (2, 2)", 0).await;
+    if let Some(t) = admin.snapshot().txn {
+        step("commit seed", admin.commit(t.id)).await.expect("commit seed");
+    }
+
+    let mut p = profile(engine);
+    p.environment = Some(jnana_db::Environment::Production);
+    p.auto_rollback = Some(Duration::from_secs(2));
+    p.keep_alive = None;
+    let log = ActivityLog::default();
+    let conn = step("connect", Connection::open(p, log.clone())).await.expect("connect");
+    let mut events = conn.events();
+    let first = drain(&mut events);
+    assert!(matches!(first.as_slice(), [SessionEvent::State(s)] if s.link == Link::Connected && s.txn.is_none()), "{first:?}");
+
+    // A read: running, then not; logged; no transaction.
+    let before = log.last_seq();
+    one(&conn, "SELECT * FROM jnana_tx_test", 10).await;
+    let seen = drain(&mut events);
+    assert_eq!(typed(&seen), [SessionEvent::LogAppended { seq: before + 1 }], "{seen:?}");
+    let running: Vec<bool> = states(&seen).iter().map(|s| s.running.is_some()).collect();
+    assert_eq!(running, [true, false], "{seen:?}");
+    assert!(states(&seen).windows(2).all(|w| w[1].rev == w[0].rev + 1));
+    assert!(!conn.in_transaction());
+
+    // A run with writes waits for Commit: Jnana's BEGIN (Oracle: the first
+    // DML) opens the transaction, every statement is logged.
+    let r = step("run", conn.run_script("UPDATE jnana_tx_test SET v = 10 WHERE id = 1; UPDATE jnana_tx_test SET v = 20", 10)).await;
+    assert!(r.iter().all(|r| !matches!(r.outcome, Outcome::Error(_))), "{r:?}");
+    let seen = typed(&drain(&mut events));
+    let txn = conn.snapshot().txn.expect("pending commit");
+    let logged = if engine == Engine::Oracle { 2 } else { 3 };
+    assert_eq!(seen[0], SessionEvent::TxnOpened(txn.id), "{seen:?}");
+    assert_eq!(seen.len(), 1 + logged, "{seen:?}");
+    assert!(seen[1..].iter().all(|e| matches!(e, SessionEvent::LogAppended { .. })), "{seen:?}");
+    let origin = if engine == Engine::Oracle { TxnOrigin::Implicit } else { TxnOrigin::Confirming };
+    assert_eq!(txn.opened_by, origin);
+    assert_eq!((txn.writes.len(), txn.rows_changed), (2, 3), "{txn:?}");
+    assert!(txn.deadline.is_some_and(|d| d > Instant::now() && d <= Instant::now() + Duration::from_secs(2)));
+    assert!(conn.auto_rollback_in().is_some_and(|d| d <= Duration::from_secs(2)));
+    // Not visible elsewhere yet.
+    let r = one(&admin, "SELECT v FROM jnana_tx_test WHERE id = 1", 10).await;
+    assert_eq!(rows(&r).cell(0, 0), Some("1"));
+
+    // Commit by id: committed, logged; the id is spent.
+    step("commit", conn.commit(txn.id)).await.expect("commit");
+    let seen = typed(&drain(&mut events));
+    assert!(matches!(seen.as_slice(), [SessionEvent::TxnCommitted(id), SessionEvent::LogAppended { .. }] if *id == txn.id), "{seen:?}");
+    assert_eq!(step("commit again", conn.commit(txn.id)).await, Err(TxnError::Gone));
+    assert!(drain(&mut events).is_empty(), "nothing sent");
+    let r = one(&admin, "SELECT v FROM jnana_tx_test WHERE id = 1", 10).await;
+    assert_eq!(rows(&r).cell(0, 0), Some("20"));
+
+    // Left alone, it rolls back by itself, once.
+    one(&conn, "UPDATE jnana_tx_test SET v = 99", 10).await;
+    let second = open_txn(&conn);
+    assert_ne!(second, txn.id);
+    let seen = wait_for(&mut events, "auto-rollback", |e| matches!(e, SessionEvent::TxnRolledBack { .. })).await;
+    assert_eq!(
+        typed(&seen).last(),
+        Some(&SessionEvent::TxnRolledBack { txn: second, cause: RollbackCause::Timeout, statements: 1, rows_changed: 2 })
+    );
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let later = typed(&drain(&mut events));
+    assert!(later.iter().all(|e| matches!(e, SessionEvent::LogAppended { .. })), "{later:?}");
+    assert!(!conn.in_transaction());
+    assert_eq!(step("rollback", conn.rollback(second)).await, Err(TxnError::Gone));
+    let rollbacks = log.snapshot().iter().filter(|e| e.sql == "ROLLBACK").count();
+    assert_eq!(rollbacks, 1, "one automatic ROLLBACK");
+    let r = one(&admin, "SELECT max(v) FROM jnana_tx_test", 10).await;
+    assert_eq!(rows(&r).cell(0, 0), Some("20"));
+
+    // DDL is flagged before the run where it commits by itself.
+    let flagged = conn.implicit_commits("UPDATE jnana_tx_test SET v = 1; ALTER TABLE jnana_tx_test ADD w int");
+    assert_eq!(flagged.len(), usize::from(engine != Engine::Postgres), "{flagged:?}");
+
+    // The user's DDL is announced.
+    let mut admin_events = admin.events();
+    one(&admin, "DROP TABLE jnana_tx_test", 0).await;
+    let seen = typed(&drain(&mut admin_events));
+    assert!(seen.contains(&SessionEvent::DdlExecuted { statement: "DROP TABLE jnana_tx_test".into() }), "{seen:?}");
+    step("close", conn.close()).await;
+    assert!(matches!(drain(&mut events).last(), Some(SessionEvent::State(s)) if s.link == Link::Closed));
+    assert_eq!(step("stream ends", events.recv()).await, None);
+    step("close", admin.close()).await;
+}
+
 #[test]
-fn live_confirm_commits() {
+fn live_session_events() {
     if !enabled() {
         return;
     }
     block_on(async {
-        for engine in [Engine::Postgres, Engine::MySql] {
-            let setup = profile(engine);
-            let admin = step("connect", Connection::open(setup, ActivityLog::default())).await.expect("connect");
-            let ddl = match engine {
-                Engine::Postgres => "CREATE TABLE IF NOT EXISTS jnana_tx_test (id int PRIMARY KEY, v int)",
-                _ => "CREATE TABLE IF NOT EXISTS jnana_tx_test (id int PRIMARY KEY, v int) ENGINE=InnoDB",
-            };
-            one(&admin, ddl, 0).await;
-            one(&admin, "DELETE FROM jnana_tx_test", 0).await;
-            one(&admin, "INSERT INTO jnana_tx_test VALUES (1, 1), (2, 2)", 0).await;
-
-            let mut p = profile(engine);
-            p.environment = Some(jnana_db::Environment::Production);
-            p.auto_rollback = Some(Duration::from_secs(2));
-            let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
-            // Reads do not open a transaction.
-            one(&conn, "SELECT * FROM jnana_tx_test", 10).await;
-            assert!(conn.pending_commit().is_none() && !conn.in_transaction());
-            // A run with writes waits for Commit.
-            let r = step("run", conn.run_script("UPDATE jnana_tx_test SET v = 10 WHERE id = 1; UPDATE jnana_tx_test SET v = 20", 10)).await;
-            assert!(r.iter().all(|r| !matches!(r.outcome, Outcome::Error(_))), "{r:?}");
-            let pending = conn.pending_commit().expect("pending commit");
-            assert_eq!((pending.statements, pending.rows_changed), (2, 3), "{pending:?}");
-            assert!(pending.auto_rollback_in.unwrap() <= Duration::from_secs(2));
-            // Not visible elsewhere yet.
-            let r = one(&admin, "SELECT v FROM jnana_tx_test WHERE id = 1", 10).await;
-            assert_eq!(rows(&r).cell(0, 0), Some("1"));
-            step("commit", conn.commit()).await.expect("commit");
-            assert!(conn.pending_commit().is_none());
-            let r = one(&admin, "SELECT v FROM jnana_tx_test WHERE id = 1", 10).await;
-            assert_eq!(rows(&r).cell(0, 0), Some("20"));
-
-            // Left alone, it rolls back by itself, with one notice.
-            one(&conn, "UPDATE jnana_tx_test SET v = 99", 10).await;
-            assert!(conn.pending_commit().is_some());
-            tokio::time::sleep(Duration::from_millis(3500)).await;
-            assert!(!conn.in_transaction(), "auto-rollback");
-            let notices = conn.take_notices();
-            assert!(notices.iter().any(|n| matches!(n, SessionNotice::AutoRolledBack { statements: 1, .. })), "{notices:?}");
-            let r = one(&admin, "SELECT max(v) FROM jnana_tx_test", 10).await;
-            assert_eq!(rows(&r).cell(0, 0), Some("20"));
-
-            // DDL is flagged before the run where it commits by itself.
-            let flagged = conn.implicit_commits("UPDATE jnana_tx_test SET v = 1; ALTER TABLE jnana_tx_test ADD COLUMN w int");
-            assert_eq!(flagged.len(), usize::from(engine == Engine::MySql), "{flagged:?}");
-
-            one(&admin, "DROP TABLE jnana_tx_test", 0).await;
-            step("close", conn.close()).await;
-            step("close", admin.close()).await;
-        }
+        session_events(Engine::Postgres).await;
+        session_events(Engine::MySql).await;
     });
+}
+
+#[test]
+fn live_oracle_session_events() {
+    if !enabled() || !oracle_up() {
+        return;
+    }
+    block_on(session_events(Engine::Oracle));
 }
 
 #[test]
@@ -861,12 +963,8 @@ fn live_keep_alive_marks_lost() {
         let killer = step("connect", Connection::open(profile(Engine::Postgres), ActivityLog::default())).await.expect("connect");
         assert!(step("ping", conn.ping()).await.is_some());
         one(&killer, &format!("SELECT pg_terminate_backend({})", conn.info.session_id), 10).await;
-        let mut changes = conn.subscribe();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while conn.status() != jnana_db::SessionStatus::Lost {
-            assert!(Instant::now() < deadline, "keep-alive did not notice");
-            let _ = tokio::time::timeout(Duration::from_secs(1), changes.changed()).await;
-        }
+        let mut events = conn.events();
+        wait_for(&mut events, "keep-alive notices", |e| matches!(e, SessionEvent::State(s) if s.link == Link::Lost)).await;
         // Nothing reconnects until the next use, which reconnects once.
         tokio::time::sleep(Duration::from_millis(1500)).await;
         assert_eq!(conn.status(), jnana_db::SessionStatus::Lost);

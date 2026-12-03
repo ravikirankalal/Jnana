@@ -481,7 +481,6 @@ impl Inspector {
         result: anyhow::Result<PartialDetails>,
         cx: &mut Context<Self>,
     ) {
-        self.connections.update(cx, |c, cx| c.notify_activity(cx));
         if let Some(entry) = self.entries.get_mut(object) {
             entry.loading[part.index()] = None;
             match result {

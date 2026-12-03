@@ -1115,7 +1115,6 @@ impl ConnectionDialog {
             }
             return;
         };
-        Connections::global(cx).update(cx, |c, cx| c.notify_activity(cx));
         match result {
             Ok(conn) => {
                 let summary = format!("Connected · {} · {}", conn.info.version, jnana_db::fmt::duration(elapsed));

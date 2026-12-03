@@ -291,7 +291,6 @@ pub struct QueryTab {
     explaining: Option<Task<()>>,
     /// The text last sent, for "Reconnect and run again".
     last_script: Option<String>,
-    reconnecting: Option<Task<()>>,
     /// A name the user gave the tab; replaces the title derived from its SQL.
     custom_title: Option<SharedString>,
     /// Long lines wrap in the editor.
@@ -324,8 +323,11 @@ pub struct QueryTab {
     /// "Reconnected to nfs-prod. Your last statement did not run; run it
     /// again." above the editor, until dismissed or run again.
     notice: Option<SharedString>,
-    /// This tab's run found the session lost and asked for a reconnect.
-    awaiting_reconnect: bool,
+    /// The user's Reconnect, until the connection says how it went.
+    awaiting_reconnect: Option<session_ui::AwaitReconnect>,
+    /// What the session said during the current run about its recovery
+    /// (`true`: reconnected), so the run's lost message can follow it.
+    run_notice: Option<bool>,
     /// The DDL question was answered Run for the run being started.
     ddl_confirmed: bool,
     /// Restored at launch: runs wait for the window to connect.
@@ -441,7 +443,6 @@ impl QueryTab {
             plan: None,
             explaining: None,
             last_script: None,
-            reconnecting: None,
             custom_title: None,
             word_wrap: false,
             steps_open: false,
@@ -460,7 +461,8 @@ impl QueryTab {
             focus_handle: cx.focus_handle(),
             results_ui,
             notice: None,
-            awaiting_reconnect: false,
+            awaiting_reconnect: None,
+            run_notice: None,
             ddl_confirmed: false,
             held: false,
             run_when_shown: false,
@@ -590,6 +592,11 @@ impl QueryTab {
 
     /// Binds the tab to a connection (`None` follows the active connection).
     pub fn set_connection(&mut self, connection: Option<Uuid>, cx: &mut Context<Self>) {
+        if connection != self.connection {
+            // A Reconnect (and run again) of the old connection stays with it:
+            // its statements must never run on the new one.
+            self.awaiting_reconnect = None;
+        }
         self.connection = connection;
         self.refresh_text_marks(cx);
         cx.notify();
@@ -810,52 +817,22 @@ impl QueryTab {
                         this.show_problem(what, Some(format!("{e:#}")), cx);
                     }
                 }
-                Connections::global(cx).update(cx, |c, cx| c.notify_activity(cx));
                 cx.notify();
             });
         }));
         cx.notify();
     }
 
-    /// Reopens the session after it was lost; with `run_again`, then sends the
-    /// statements of the failed run again. Nothing re-runs without this click.
-    fn reconnect(&mut self, run_again: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.reconnecting.is_some() || self.running.is_some() {
+    /// Reopens the session after it was lost (through Connections, which
+    /// owns sessions); with `run_again`, then sends the statements of the
+    /// failed run again. Nothing re-runs without this click.
+    fn reconnect(&mut self, run_again: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.awaiting_reconnect.is_some() || self.running.is_some() {
             return;
         }
         let Some(id) = self.connection(cx) else { return };
-        let connections = Connections::global(cx);
-        let Some(connection) = connections.read(cx).connection(id) else {
-            // No session object at all: open a new one the usual way.
-            connections.update(cx, |c, cx| c.connect(id, cx));
-            return;
-        };
-        let conn = connection.clone();
-        let work = jnana_ui::on_tokio(cx, async move { conn.reconnect().await });
-        self.reconnecting = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = work.await;
-            _ = this.update_in(cx, |this, window, cx| {
-                this.reconnecting = None;
-                Connections::global(cx).update(cx, |c, cx| c.notify_activity(cx));
-                for m in &mut this.messages {
-                    m.session_lost = false;
-                }
-                match result {
-                    Ok(()) => {
-                        this.messages.push(Message::new(Tone::Success, "Reconnected", None));
-                        if run_again && let Some(script) = this.last_script.clone() {
-                            let row_limit = Connections::global(cx).read(cx).row_limit(cx);
-                            let total = jnana_db::sql::split_statements(&script, connection.engine()).len();
-                            let kind = this.run_kind.unwrap_or(RunKind::Statement);
-                            let base = this.run_base;
-                            this.launch(script, total, kind, base, connection, row_limit, window, cx);
-                        }
-                    }
-                    Err(e) => this.messages.push(Message::new(Tone::Error, "Couldn’t reconnect", Some(format!("{e:#}")))),
-                }
-                cx.notify();
-            });
-        }));
+        self.awaiting_reconnect = Some(session_ui::AwaitReconnect { run_again });
+        Connections::global(cx).update(cx, |c, cx| c.reconnect(id, cx));
         cx.notify();
     }
 
@@ -975,7 +952,6 @@ impl QueryTab {
                         this.messages.push(Message::new(Tone::Error, "Couldn’t cancel the statement", Some(format!("{e:#}"))));
                     }
                 }
-                Connections::global(cx).update(cx, |c, cx| c.notify_activity(cx));
                 cx.notify();
             });
         })
@@ -1013,7 +989,7 @@ impl QueryTab {
             self.refresh_text_marks(cx);
         }
         let ConnectionsEvent::StatusChanged(id) = event else { return };
-        self.on_session_status(*id, cx);
+        self.on_session_status(*id, window, cx);
         let Some(kind) = self.pending else { return };
         if self.connection(cx) != Some(*id) {
             return;
@@ -1123,7 +1099,9 @@ impl QueryTab {
     /// Starts a run; `confirmed` skips the check for writes without WHERE.
     fn start_checked(&mut self, kind: RunKind, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_completions(cx);
-        if self.running.is_some() {
+        // While Reconnect (and run again) waits, a new run would replace the
+        // statements it replays (and race the reconnect).
+        if self.running.is_some() || self.awaiting_reconnect.is_some() {
             return;
         }
         let Some(id) = self.connection(cx) else {
@@ -1232,6 +1210,7 @@ impl QueryTab {
         cx: &mut Context<Self>,
     ) {
         self.last_script = Some(script.clone());
+        self.run_notice = None;
         // Rows arrive in chunks while the statement runs; the grid grows in place.
         let (tx, mut rx) = tokio::sync::mpsc::channel::<StreamEvent>(16);
         let conn = connection.clone();
@@ -1407,7 +1386,6 @@ impl QueryTab {
         self.select_output(last_rows.unwrap_or(self.outputs.len().saturating_sub(1)), window, cx);
         self.output_kind = if failed || last_rows.is_none() { OutputKind::Messages } else { OutputKind::Results };
 
-        Connections::global(cx).update(cx, |c, cx| c.notify_activity(cx));
         self.after_run(cx);
         cx.emit(QueryTabEvent::RunningChanged);
         cx.notify();
@@ -2542,7 +2520,7 @@ impl QueryTab {
                             })),
                     )
                     .when(m.session_lost, |row| {
-                        let busy = self.reconnecting.is_some();
+                        let busy = self.awaiting_reconnect.is_some();
                         row.child(
                             h_flex()
                                 .flex_none()

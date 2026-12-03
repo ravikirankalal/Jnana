@@ -121,6 +121,13 @@ fn describe_error(e: &oracle_rs::Error) -> String {
         oracle_rs::Error::ConnectionRefused { error_code: Some(code), .. } => {
             format!("ORA-{code:05}: the listener refused the connection.")
         }
+        // A wrong password: with a large SDU the server answers the second
+        // logon phase with a MARKER, which the driver reports without the
+        // code. Say it as Oracle would, so the connect dialog offers the fix.
+        oracle_rs::Error::InvalidCredentials => "ORA-01017: invalid username/password; logon denied".to_string(),
+        oracle_rs::Error::AuthenticationFailed(detail) => {
+            format!("ORA-01017: invalid username/password; logon denied ({detail})")
+        }
         oracle_rs::Error::ConnectionTimeout(limit) => format!(
             "Connecting timed out after {} s: the server did not complete the connection in time. It may be unreachable or overloaded.",
             limit.as_secs()
@@ -969,5 +976,18 @@ mod tests {
             "CASE \"ACTIVE\" WHEN 1 THEN \"NETWORK\" END"
         );
         assert_eq!(index_expression("UPPER(\"A\")||\"B\""), "UPPER(\"A\")||\"B\"");
+    }
+
+    #[test]
+    fn a_rejected_logon_reads_as_ora_01017() {
+        let p = ConnectionProfile::new(crate::Engine::Oracle);
+        for e in [
+            oracle_rs::Error::InvalidCredentials,
+            oracle_rs::Error::AuthenticationFailed("Server sent MARKER - authentication rejected".into()),
+        ] {
+            let msg = describe_error(&e);
+            assert!(msg.starts_with("ORA-01017"), "{msg}");
+            assert_eq!(crate::connect::classify(&p, &msg).kind, crate::ConnectErrorKind::AuthFailed);
+        }
     }
 }

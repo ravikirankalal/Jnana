@@ -144,8 +144,6 @@ pub struct Explorer {
     nodes: HashMap<SharedString, Node>,
     /// Objects shown in the tree under the current filter.
     shown_objects: usize,
-    /// `seq` of the newest activity entry already inspected for schema changes.
-    activity_seen: u64,
     /// Debounced reload after DDL ran on the active connection.
     pending_reload: Option<Task<()>>,
     /// Connections whose shared snapshot predates DDL run on them; they load
@@ -178,7 +176,6 @@ impl EventEmitter<ExplorerEvent> for Explorer {}
 impl Explorer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let connections = Connections::global(cx);
-        let connections_seq = connections.read(cx).activity().last_seq();
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter, or ? to search"));
         let tree = cx.new(|cx| TreeState::new(cx));
         let subscriptions = vec![
@@ -214,7 +211,6 @@ impl Explorer {
             views: HashMap::new(),
             nodes: HashMap::new(),
             shown_objects: 0,
-            activity_seen: connections_seq,
             pending_reload: None,
             stale: HashSet::new(),
             lost: HashSet::new(),
@@ -379,17 +375,21 @@ impl Explorer {
                 cx.notify();
             }
             ConnectionsEvent::StatusChanged(id) => {
+                // Read from the Connections projection of the session's events.
                 let (status, lost) = {
                     let c = self.connections.read(cx);
                     (c.status(*id), c.is_lost(*id))
                 };
-                if lost {
+                let (action, still_lost) = model::link_action(&status, lost, self.lost.contains(id));
+                if still_lost {
                     self.lost.insert(*id);
+                } else {
+                    self.lost.remove(id);
                 }
-                match status {
-                    // Reconnecting a lost session: keep the tree and its expansion.
-                    ConnStatus::Connecting if self.lost.contains(id) => {}
-                    ConnStatus::Connected if !lost && self.lost.remove(id) => {
+                match action {
+                    // Connected, or reconnecting a lost session: keep the tree and its expansion.
+                    model::LinkAction::Keep => {}
+                    model::LinkAction::Reload => {
                         // Back after a reconnect: the schema may have changed meanwhile.
                         self.stale.insert(*id);
                         if let Some(view) = self.views.get_mut(id) {
@@ -400,9 +400,7 @@ impl Explorer {
                             view.error = None;
                         }
                     }
-                    ConnStatus::Connected => {}
-                    _ => {
-                        self.lost.remove(id);
+                    model::LinkAction::Drop => {
                         self.views.remove(id);
                     }
                 }
@@ -435,7 +433,7 @@ impl Explorer {
                     self.rebuild(cx);
                 }
             }
-            ConnectionsEvent::ActivityChanged => self.check_for_ddl(cx),
+            ConnectionsEvent::DdlExecuted(id) => self.on_ddl_executed(*id, cx),
             // The session's schema leads the tree and opens.
             ConnectionsEvent::SessionSchemaChanged(id) => {
                 let prefs = Self::sidebar_prefs(cx);
@@ -449,6 +447,7 @@ impl Explorer {
                     }
                 }
             }
+            _ => {}
         }
     }
 
@@ -480,7 +479,6 @@ impl Explorer {
             let fetch = conn.clone();
             let result = on_tokio(&*cx, async move { fetch.list_objects().await }).await;
             _ = this.update(cx, |this, cx| {
-                this.connections.update(cx, |c, cx| c.notify_activity(cx));
                 let Some(view) = this.views.get_mut(&id) else { return };
                 view.loading = None;
                 match result {
@@ -543,42 +541,35 @@ impl Explorer {
         }
     }
 
-    /// Looks at statements logged since the last check; DDL that succeeded on
-    /// the active connection schedules a debounced reload of its tables.
-    fn check_for_ddl(&mut self, cx: &mut Context<Self>) {
-        let connections = self.connections.read(cx);
-        let active = connections.active();
-        let entries = connections.activity().since(self.activity_seen);
-        let (changed, newest) = model::schema_changes(&entries, self.activity_seen);
-        self.activity_seen = newest;
-        if changed.is_empty() {
-            return;
-        }
-        let affected: Vec<Uuid> = changed.into_iter().collect();
-        for id in &affected {
-            if Some(*id) != active {
-                // Reload when it becomes active again, keeping its expansion.
-                self.stale.insert(*id);
-                if let Some(view) = self.views.get_mut(id) {
+    /// The user's DDL succeeded on connection `id` (the session's
+    /// `DdlExecuted`): the active connection reloads its tables after a short
+    /// delay; another one reloads from the server when it next becomes active.
+    fn on_ddl_executed(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let active = self.active(cx);
+        let loaded = self.views.get(&id).is_some_and(|v| v.snapshot.is_some());
+        match model::ddl_action(id, active, loaded) {
+            model::DdlAction::Nothing => {}
+            model::DdlAction::MarkStale => {
+                // Keeps its expansion.
+                self.stale.insert(id);
+                if let Some(view) = self.views.get_mut(&id) {
                     view.snapshot = None;
                     view.groups.clear();
                     view.columns.clear();
                 }
             }
+            model::DdlAction::ReloadSoon => {
+                self.pending_reload = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(DDL_RELOAD_DELAY).await;
+                    _ = this.update(cx, |this, cx| {
+                        this.pending_reload = None;
+                        if this.active(cx) == Some(id) {
+                            this.refresh(cx);
+                        }
+                    });
+                }));
+            }
         }
-        let Some(id) = active.filter(|id| affected.contains(id)) else { return };
-        if !self.views.get(&id).is_some_and(|v| v.snapshot.is_some()) {
-            return;
-        }
-        self.pending_reload = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(DDL_RELOAD_DELAY).await;
-            _ = this.update(cx, |this, cx| {
-                this.pending_reload = None;
-                if this.active(cx) == Some(id) {
-                    this.refresh(cx);
-                }
-            });
-        }));
     }
 
     /// Whether the active connection's tables are loading (the sidebar's
@@ -675,7 +666,6 @@ impl Explorer {
         let task = cx.spawn(async move |this, cx| {
             let result = on_tokio(&*cx, async move { conn.list_columns(&obj.schema, &obj.name).await }).await;
             _ = this.update(cx, |this, cx| {
-                this.connections.update(cx, |c, cx| c.notify_activity(cx));
                 let Some(view) = this.views.get_mut(&id) else { return };
                 let state = match result {
                     Ok(cols) => Columns::Ready(Arc::new(cols)),

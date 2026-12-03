@@ -71,12 +71,22 @@ back-pressure; dropping the receiver stops the fetch like hitting the limit.
 
 ## Session state
 
-- **Transactions.** `in_transaction()` follows `sql::txn_effect` on successful
+- **The session** (`session.rs`) is the one owner of link, transaction and run
+  state. `SessionCore::apply(input, now, policy)` is a pure state machine and the
+  only code that changes it; `Session` holds it behind one lock, fans events out
+  and runs the upkeep task (tick, keep-alive, the one automatic ROLLBACK).
+  `Connection::snapshot()` reads it; `Connection::events()` streams
+  `SessionEvent`s (first `State`, then every change: `TxnOpened`,
+  `TxnCommitted`, `TxnRolledBack { cause }`, `DdlExecuted`, `LogAppended`,
+  `Reconnected`, `ReconnectFailed`). `is_alive`, `in_transaction`, `status`,
+  `latency` and `auto_rollback_in` are thin reads of the snapshot.
+- **Transactions.** The core follows `sql::txn_effect` on successful
   statements. PostgreSQL/MySQL are autocommit: `BEGIN` / `START TRANSACTION` open;
   `COMMIT`, `ROLLBACK`, `END`, `ABORT` close, and MySQL DDL commits implicitly.
   Oracle: DML (`INSERT`/`UPDATE`/`DELETE`/`MERGE`/`LOCK`) opens; `COMMIT`,
-  `ROLLBACK` and DDL close. `ROLLBACK TO` never closes. `commit()` / `rollback()`
-  run the statement as a user entry in the activity log.
+  `ROLLBACK` and DDL close. `ROLLBACK TO` never closes. `commit(txn)` /
+  `rollback(txn)` run the statement as a user entry in the activity log, or
+  return `TxnError::Gone` (sending nothing) when `txn` is not the open one.
 - **Liveness.** After every failed statement the session is pinged; `is_alive()`
   turns false when the ping fails (e.g. the backend was terminated).
   `check_alive()` pings on demand.
@@ -158,7 +168,7 @@ fetch_timing` measures a release build):
 | `tls::server_certificate(profile)`, `Connection::server_certificate()` | `CertInfo { subject, issuer, names, not_after, sha256, matches_host, verified }`. |
 | `ssh::test_tunnel(ssh)`, `test_tunnel_to(ssh, host, port)` | One `HopResult { label, ok, ms, error }` per hop (and the forward). Tunnels use `russh` (ring); agent via `SSH_AUTH_SOCK`; host keys checked against `~/.ssh/known_hosts` (a changed key is refused, an unknown host accepted). |
 | Safety | Read-only: the session is opened read-only (PG, MySQL) and writes are refused before they are sent ("<name> is read-only."). Statement timeout: PG `statement_timeout`, MySQL `max_execution_time`, MariaDB `max_statement_time`, Oracle a client-side cancel. `safety::classify`, `implicit_commits`. |
-| Session | `session_sql` and engine settings run after every connect and reconnect. Upkeep task: keep-alive ping when idle (`status()` → `Lost` on failure, never retried), and auto-rollback. The next use of a lost session reconnects once and returns "Reconnected to X. Your last statement did not run; run it again." with a `SessionNotice::Reconnected`. `subscribe()` changes whenever status, transaction, latency or notices change; `take_notices()`. |
-| Transactions | Confirm-commits (and Production) runs with writes start with `BEGIN`; `pending_commit()` → `PendingCommit { statements, rows_changed, sql, open_for, auto_rollback_in }`; `commit()` / `rollback()`; `auto_rollback_in()`; `implicit_commits(script)` for the ImplicitCommit dialog (MySQL / Oracle DDL). |
+| Session | `session_sql` and engine settings run after every connect and reconnect. Upkeep task (in the `Session`): keep-alive ping when idle (link → `Lost` on failure, never retried), and auto-rollback. The next use of a lost session reconnects once and returns "Reconnected to X. Your last statement did not run; run it again." with `SessionEvent::Reconnected`. `events()` streams every change; `snapshot()` reads the state. |
+| Transactions | Confirm-commits (and Production) runs with writes start with `BEGIN`; `snapshot().txn` → `TxnInfo { id, opened_by, opened_at, last_activity, deadline, writes, rows_changed }`; `commit(txn)` / `rollback(txn)`; `auto_rollback_in()`; `implicit_commits(script)` for the ImplicitCommit dialog (MySQL / Oracle DDL). |
 | Keychain | One item (`dev.jnana.connections` / `saved-passwords`) holding every password and SSH secret, read once per process; the old per-connection items are migrated and deleted on first start. "Ask each time" stores nothing. |
 | Recent hosts | `Store::load_recent_hosts()`, `note_recent_host(&profile)`, `RecentHosts::list(&profiles)` → `(host, "shop, analytics")`. |

@@ -1987,6 +1987,12 @@ impl Connection {
                     end_of_response = true;
                 }
 
+                // Server-side piggyback (23): session state the server
+                // pushes, e.g. after ALTER SESSION (jnana patch).
+                x if x == MessageType::ServerSidePiggyback as u8 => {
+                    skip_server_side_piggyback(&mut buf)?;
+                }
+
                 _ => {
                     // Unknown message type - continue processing
                 }
@@ -2329,6 +2335,12 @@ impl Connection {
                     complete = true;
                     break;
                 }
+                // Server-side piggyback (23): session state the server
+                // pushes, e.g. after ALTER SESSION (jnana patch).
+                x if x == MessageType::ServerSidePiggyback as u8 => {
+                    skip_server_side_piggyback(&mut buf)?;
+                }
+
                 _ => {
                     // Unknown message type - stop processing
                     complete = true;
@@ -3088,6 +3100,12 @@ impl Connection {
                     }
                 }
 
+                // Server-side piggyback (23): session state the server
+                // pushes, e.g. after ALTER SESSION (jnana patch).
+                x if x == MessageType::ServerSidePiggyback as u8 => {
+                    skip_server_side_piggyback(&mut buf)?;
+                }
+
                 _ => {
                     // Unknown message type - break to avoid parsing errors
                     end_of_response = true;
@@ -3226,6 +3244,12 @@ impl Connection {
                 x if x == MessageType::ImplicitResultset as u8 => {
                     let parsed_results = self.parse_implicit_results(&mut buf, caps)?;
                     implicit_results = parsed_results;
+                }
+
+                // Server-side piggyback (23): session state the server
+                // pushes, e.g. after ALTER SESSION (jnana patch).
+                x if x == MessageType::ServerSidePiggyback as u8 => {
+                    skip_server_side_piggyback(&mut buf)?;
                 }
 
                 _ => {
@@ -4087,6 +4111,12 @@ impl Connection {
                 // End of Response (29) - explicit end marker
                 29 => {
                     end_of_response = true;
+                }
+
+                // Server-side piggyback (23): session state the server
+                // pushes, e.g. after ALTER SESSION (jnana patch).
+                x if x == MessageType::ServerSidePiggyback as u8 => {
+                    skip_server_side_piggyback(&mut buf)?;
                 }
 
                 _ => {
@@ -5700,6 +5730,90 @@ impl Drop for Connection {
 /// Handles formats like:
 /// - "SCHEMA.TYPE_NAME" -> ("SCHEMA", "TYPE_NAME")
 /// - "TYPE_NAME" -> (default_schema, "TYPE_NAME")
+/// Skips a server-side piggyback message (type 23) after its type byte
+/// (jnana patch). The server sends one with a response when session state
+/// changed, e.g. `ALTER SESSION SET CURRENT_SCHEMA` on 23ai (SESS_RET).
+/// Unparsed, its bytes were read as message types: the response desynced
+/// and failed with "buffer underflow". Same layout as python-oracledb's
+/// `_process_server_side_piggyback`.
+fn skip_server_side_piggyback(buf: &mut ReadBuffer) -> Result<()> {
+    const QUERY_CACHE_INVALIDATION: u8 = 1;
+    const OS_PID_MTS: u8 = 2;
+    const TRACE_EVENT: u8 = 3;
+    const SESS_RET: u8 = 4;
+    const SYNC: u8 = 5;
+    const LTXID: u8 = 7;
+    const AC_REPLAY_CONTEXT: u8 = 8;
+    const EXT_SYNC: u8 = 9;
+
+    fn skip_key_values(buf: &mut ReadBuffer, count: u16) -> Result<()> {
+        for _ in 0..count {
+            if buf.read_ub2()? > 0 {
+                buf.skip_raw_bytes_chunked()?; // key
+            }
+            if buf.read_ub2()? > 0 {
+                buf.skip_raw_bytes_chunked()?; // value
+            }
+            buf.skip_ub2()?; // flags
+        }
+        Ok(())
+    }
+
+    let opcode = buf.read_ub1()?;
+    match opcode {
+        LTXID => {
+            // jnana patch: a UB4 length, then the LTXID as a length-prefixed
+            // (possibly chunked) byte sequence, as python-oracledb reads it.
+            if buf.read_ub4()? > 0 {
+                buf.skip_raw_bytes_chunked()?;
+            }
+        }
+        QUERY_CACHE_INVALIDATION | TRACE_EVENT => {}
+        OS_PID_MTS => {
+            buf.read_ub2()?;
+            buf.skip_raw_bytes_chunked()?;
+        }
+        SYNC => {
+            buf.skip_ub2()?; // number of DTYs
+            buf.skip_ub1()?; // length of DTYs
+            let count = buf.read_ub2()?;
+            buf.skip_ub1()?; // length
+            skip_key_values(buf, count)?;
+            buf.skip_ub4()?; // overall flags
+        }
+        EXT_SYNC => {
+            buf.skip_ub2()?;
+            buf.skip_ub1()?;
+        }
+        AC_REPLAY_CONTEXT => {
+            buf.skip_ub2()?;
+            buf.skip_ub1()?;
+            buf.skip_ub4()?; // flags
+            buf.skip_ub4()?; // error code
+            buf.skip_ub1()?; // queue
+            if buf.read_ub4()? > 0 {
+                buf.skip_raw_bytes_chunked()?; // replay context
+            }
+        }
+        SESS_RET => {
+            buf.skip_ub2()?;
+            buf.skip_ub1()?;
+            let count = buf.read_ub2()?;
+            if count > 0 {
+                buf.skip_ub1()?;
+                skip_key_values(buf, count)?;
+            }
+            buf.skip_ub4()?; // session flags
+            buf.skip_ub4()?; // session id
+            buf.skip_ub2()?; // serial number
+        }
+        other => {
+            return Err(Error::Protocol(format!("unknown server-side piggyback opcode {other}")));
+        }
+    }
+    Ok(())
+}
+
 fn parse_type_name(type_name: &str, default_schema: &str) -> (String, String) {
     let parts: Vec<&str> = type_name.split('.').collect();
     match parts.len() {
@@ -5951,5 +6065,38 @@ mod tests {
         let collected: Vec<Row> = result.into_iter().collect();
         assert_eq!(collected.len(), 2);
     }
-}
 
+    #[test]
+    fn test_server_side_piggyback_session_state_is_skipped() {
+        // SESS_RET with one key/value, then End of Response (jnana patch).
+        let data = [
+            4, // opcode SESS_RET
+            0, // ub2
+            0, // ub1
+            1, 1, // ub2 element count = 1
+            1, // ub1
+            1, 3, 3, b'k', b'e', b'y', // key length, key bytes
+            1, 1, 1, b'v', // value length, value bytes
+            0, // ub2 flags
+            1, 4, // ub4 session flags
+            2, 0x01, 0x2c, // ub4 session id
+            1, 5, // ub2 serial
+            MessageType::EndOfResponse as u8,
+        ];
+        let mut buf = ReadBuffer::from_slice(&data);
+        skip_server_side_piggyback(&mut buf).unwrap();
+        assert_eq!(buf.remaining_slice(), &[MessageType::EndOfResponse as u8]);
+
+        // No elements; LTXID; an opcode it does not know is an error, not a desync.
+        let mut buf = ReadBuffer::from_slice(&[4, 0, 0, 0, 0, 0, 0, 29]);
+        skip_server_side_piggyback(&mut buf).unwrap();
+        assert_eq!(buf.remaining_slice(), &[29]);
+        let mut buf = ReadBuffer::from_slice(&[7, 1, 2, 2, 0xAA, 0x07, 29]);
+        skip_server_side_piggyback(&mut buf).unwrap();
+        assert_eq!(buf.remaining_slice(), &[29]);
+        let mut buf = ReadBuffer::from_slice(&[7, 0, 29]);
+        skip_server_side_piggyback(&mut buf).unwrap();
+        assert_eq!(buf.remaining_slice(), &[29]);
+        assert!(skip_server_side_piggyback(&mut ReadBuffer::from_slice(&[42])).is_err());
+    }
+}

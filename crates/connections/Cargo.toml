@@ -15,6 +15,10 @@ uuid.workspace = true
 chrono.workspace = true
 futures.workspace = true
 
+[features]
+# Sessions without a server for headless tests (Connections::simulate_session).
+test-support = []
+
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 

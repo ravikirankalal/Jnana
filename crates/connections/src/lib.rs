@@ -8,11 +8,13 @@
 mod core_api;
 mod dialog;
 mod model;
+mod projection;
 mod status;
 
 pub use dialog::{Mode, Section, StartView, open_connection_dialog};
 pub use jnana_db::SchemaSnapshot;
 pub use model::{ConnStatus, Connections, ConnectionsEvent};
+pub use projection::{SessionNotice, TxnEnding};
 pub use status::StatusIndicator;
 
 /// Loads the saved profiles (see [`Connections`]) and binds the dialog's keys.
