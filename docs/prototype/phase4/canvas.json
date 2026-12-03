@@ -2,110 +2,124 @@
   "v": 3,
   "attachments": {},
   "boards": {
-    "Main.dc.html": {
-      "x": 0,
-      "y": 0,
-      "w": 1440,
-      "h": 900,
-      "title": "2.3 Oracle profile with Read-only on: Safety recommends a read-only database user, names the signed-in user and offers a copyable GRANT example"
-    },
-    "SafetyPostgres.dc.html": {
-      "x": 1520,
-      "y": 0,
-      "w": 600,
-      "h": 900,
-      "title": "2.3 variant, PostgreSQL read-only: no advice, the server enforces it"
-    },
-    "ReconnectSetting.dc.html": {
-      "x": 2200,
-      "y": 0,
-      "w": 1440,
-      "h": 900,
-      "title": "3.0d Reconnect after a lost session: Automatic or Manual in Safety, with its summary line and the Changes entry"
-    },
-    "SessionsSetting.dc.html": {
-      "x": 3720,
-      "y": 0,
-      "w": 1440,
-      "h": 900,
-      "title": "5.0 Sessions per tab in Safety: one per tab up to 4, only with Confirm commits; Production starts on Manual reconnect"
-    },
-    "SessionLost.dc.html": {
-      "x": 0,
-      "y": 1020,
-      "w": 1440,
-      "h": 900,
-      "title": "3.0a Session lost with an open transaction: 3 writes, 42 rows rolled back by the server; Jnana reconnected (automatic)"
-    },
-    "SessionLostLight.dc.html": {
-      "x": 1520,
-      "y": 1020,
-      "w": 1440,
-      "h": 900,
-      "title": "3.0a Session lost with an open transaction, light theme"
-    },
-    "ManualLost.dc.html": {
-      "x": 3040,
-      "y": 1020,
-      "w": 1440,
-      "h": 1240,
-      "title": "3.0a/d Production, manual reconnect: lost and waiting; a run attempted while lost is refused; other loss states below"
-    },
-    "Refusals.dc.html": {
-      "x": 4560,
-      "y": 1020,
-      "w": 1440,
-      "h": 900,
-      "title": "Refusal copy in the Messages pane: read-only and autocommit switches, VACUUM on confirm commits, a lost transaction"
-    },
-    "OutcomeUnknown.dc.html": {
-      "x": 0,
-      "y": 2380,
-      "w": 1440,
-      "h": 1200,
-      "title": "3.0b Outcome unknown: the connection dropped while an autocommit write ran; COMMIT in flight and rolled-back cases below"
-    },
-    "NotRestored.dc.html": {
-      "x": 1520,
-      "y": 2380,
-      "w": 1440,
-      "h": 1300,
-      "title": "3.0c Settings not restored after a reconnect, with Replay; running, done, refused and stale below"
-    },
     "CancelUnavailable.dc.html": {
+      "h": 900,
+      "title": "4.0 Cancel unavailable on Oracle without ALTER SYSTEM: Cancel is disabled and says why",
+      "w": 1440,
       "x": 3040,
-      "y": 2380,
-      "w": 1440,
-      "h": 900,
-      "title": "4.0 Cancel unavailable on Oracle without ALTER SYSTEM: Cancel is disabled and says why"
-    },
-    "Sessions.dc.html": {
-      "x": 4560,
-      "y": 2380,
-      "w": 1440,
-      "h": 900,
-      "title": "5.0 Sessions per tab: 3 of 4 sessions, two tabs sharing session 2, and the session list"
-    },
-    "Shell.dc.html": {
-      "x": 0,
-      "y": 4080,
-      "w": 1440,
-      "h": 900,
-      "title": "Window component (scene, phase 4 state, environment and theme are tweaks)"
+      "y": 2380
     },
     "ConnDialog.dc.html": {
-      "x": 1520,
-      "y": 4080,
-      "w": 1440,
       "h": 900,
-      "title": "Connection dialogs component (state and theme are tweaks)"
+      "title": "Connection dialogs component (state and theme are tweaks)",
+      "w": 1440,
+      "x": 1520,
+      "y": 4080
+    },
+    "Main.dc.html": {
+      "h": 1849,
+      "title": "2.3 Oracle profile with Read-only on: Safety recommends a read-only database user, names the signed-in user and offers a",
+      "w": 1440,
+      "x": 0,
+      "y": 0
+    },
+    "ManualLost.dc.html": {
+      "h": 1240,
+      "title": "3.0a/d Production, manual reconnect: lost and waiting; a run attempted while lost is refused; other loss states below",
+      "w": 1440,
+      "x": 3040,
+      "y": 1020
+    },
+    "NotRestored.dc.html": {
+      "h": 1300,
+      "title": "3.0c Settings not restored after a reconnect, with Replay; running, done, refused and stale below",
+      "w": 1440,
+      "x": 1520,
+      "y": 2380
+    },
+    "OutcomeUnknown.dc.html": {
+      "h": 1200,
+      "title": "3.0b Outcome unknown: the connection dropped while an autocommit write ran; COMMIT in flight and rolled-back cases below",
+      "w": 1440,
+      "x": 0,
+      "y": 2380
+    },
+    "ReconnectSetting.dc.html": {
+      "h": 900,
+      "title": "3.0d Reconnect after a lost session: Automatic or Manual in Safety, with its summary line and the Changes entry",
+      "w": 1440,
+      "x": 2200,
+      "y": 0
+    },
+    "Refusals.dc.html": {
+      "h": 900,
+      "title": "Refusal copy in the Messages pane: read-only and autocommit switches, VACUUM on confirm commits, a lost transaction",
+      "w": 1440,
+      "x": 4560,
+      "y": 1020
+    },
+    "SafetyPostgres.dc.html": {
+      "h": 900,
+      "title": "2.3 variant, PostgreSQL read-only: no advice, the server enforces it",
+      "w": 600,
+      "x": 1520,
+      "y": 0
+    },
+    "SessionLost.dc.html": {
+      "h": 900,
+      "title": "3.0a Session lost with an open transaction: 3 writes, 42 rows rolled back by the server; Jnana reconnected (automatic)",
+      "w": 1440,
+      "x": 0,
+      "y": 1020
+    },
+    "SessionLostLight.dc.html": {
+      "h": 900,
+      "title": "3.0a Session lost with an open transaction, light theme",
+      "w": 1440,
+      "x": 1520,
+      "y": 1020
+    },
+    "Sessions.dc.html": {
+      "h": 900,
+      "title": "5.0 Sessions per tab: 3 of 4 sessions, two tabs sharing session 2, and the session list",
+      "w": 1440,
+      "x": 4560,
+      "y": 2380
+    },
+    "SessionsSetting.dc.html": {
+      "h": 812,
+      "title": "5.0 Sessions per tab in Safety: one per tab up to 4, only with Confirm commits; Production starts on Manual reconnect",
+      "w": 975,
+      "x": 4560,
+      "y": -400
+    },
+    "Shell.dc.html": {
+      "h": 900,
+      "title": "Window component (scene, phase 4 state, environment and theme are tweaks)",
+      "w": 1440,
+      "x": 0,
+      "y": 4080
     },
     "Specimens.dc.html": {
+      "h": 900,
+      "title": "Message specimens component (set and theme are tweaks)",
+      "w": 1440,
       "x": 3040,
-      "y": 4080,
+      "y": 4080
+    },
+    "JoinPicker.dc.html": {
+      "x": 0,
+      "y": 5100,
       "w": 1440,
       "h": 900,
-      "title": "Message specimens component (set and theme are tweaks)"
+      "title": "5.1 Join a session: a new tab finds all 4 sessions of nfs-prod in use and asks which one to join"
+    },
+    "SharePicker.dc.html": {
+      "x": 1520,
+      "y": 5100,
+      "w": 1440,
+      "h": 900,
+      "title": "5.2 Share with another tab: move another tab of nfs-prod onto session 2; a tab with an open transaction is disabled"
     }
   },
   "createdOnFiles": {
@@ -121,14 +135,6 @@
     "components"
   ],
   "notes": {
-    "title": {
-      "kind": "title1",
-      "maxW": 8000,
-      "text": "Phase 4: safety and sessions",
-      "w": 240,
-      "x": 0,
-      "y": -300
-    },
     "components": {
       "kind": "title1",
       "maxW": 6000,
@@ -136,6 +142,14 @@
       "w": 240,
       "x": 0,
       "y": 3820
+    },
+    "title": {
+      "kind": "title1",
+      "maxW": 8000,
+      "text": "Phase 4: safety and sessions",
+      "w": 240,
+      "x": 0,
+      "y": -300
     }
   },
   "order": [
@@ -150,6 +164,8 @@
     "CancelUnavailable.dc.html",
     "Sessions.dc.html",
     "SessionsSetting.dc.html",
+    "JoinPicker.dc.html",
+    "SharePicker.dc.html",
     "SessionLostLight.dc.html",
     "Shell.dc.html",
     "ConnDialog.dc.html",
