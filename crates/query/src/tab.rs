@@ -330,6 +330,9 @@ pub struct QueryTab {
     ddl_confirmed: bool,
     /// Restored at launch: runs wait for the window to connect.
     held: bool,
+    /// A restored table tab: its table query runs when the tab is first
+    /// drawn (comes to the front), so tabs never looked at run nothing.
+    run_when_shown: bool,
     /// File statements (0-based) whose writes wait for Commit: the gutter's
     /// pending marks.
     pending_marks: Vec<usize>,
@@ -460,6 +463,7 @@ impl QueryTab {
             awaiting_reconnect: false,
             ddl_confirmed: false,
             held: false,
+            run_when_shown: false,
             pending_marks: Vec::new(),
             _subscriptions: subscriptions.into_iter().chain([results_sub]).collect(),
         };
@@ -529,9 +533,20 @@ impl QueryTab {
     /// Runs a table tab's table query (⌘0, and the hook the grid's table
     /// query bar calls); nothing in a regular tab.
     pub fn run_table_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.table.is_some() {
+        if self.table.is_some() && !self.run_when_shown {
             self.start(RunKind::Table, window, cx);
         }
+    }
+
+    /// Makes a table tab run its table query only when it is first shown
+    /// (the window restores many at launch; each would read the server).
+    pub fn run_when_shown(&mut self) {
+        self.run_when_shown = self.table.is_some();
+    }
+
+    /// Whether the table query waits for the tab to be shown.
+    pub fn waits_to_be_shown(&self) -> bool {
+        self.run_when_shown
     }
 
     /// The table query bar, find, paging and edit mode around the grid, for
@@ -2737,6 +2752,11 @@ impl Render for QueryTab {
             && !self.editor.focus_handle(cx).contains_focused(window, cx)
         {
             cx.defer_in(window, |this, _, cx| this.dismiss_completions(cx));
+        }
+        // Only the tab in front is drawn: a restored table tab runs its table
+        // query now, the first time it is shown.
+        if std::mem::take(&mut self.run_when_shown) {
+            cx.defer_in(window, |this, window, cx| this.run_table_query(window, cx));
         }
         let theme = cx.theme().clone();
         let rem = window.rem_size();
