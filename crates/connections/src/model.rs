@@ -1,10 +1,20 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString, Task};
-use jnana_db::{ActivityLog, Connection, ConnectionProfile, History, SchemaSnapshot, Store};
+use jnana_db::{
+    ActivityLog, Connection, ConnectionProfile, History, Link, SchemaSnapshot, SessionEvent, SessionSnapshot, Store,
+    TxnInfo,
+};
 use jnana_ui::{AppPrefs, on_tokio};
 use uuid::Uuid;
+
+use crate::projection::{Projection, SessionNotice, TxnEnding, Typed};
+
+/// How long `ActivityChanged` waits to gather the log entries that follow:
+/// at most one announcement per frame, however fast a script runs.
+const ACTIVITY_FRAME: Duration = Duration::from_millis(16);
 
 /// Where a profile's session stands, as shown to the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,19 +43,40 @@ enum Session {
     Connecting,
     Connected(Arc<Connection>),
     Failed(String),
+    /// A session without a server, driven by [`Connections::simulate_session`].
+    #[cfg(any(test, feature = "test-support"))]
+    Simulated,
 }
 
+/// What [`Connections`] announces. Session events arrive in batches (see
+/// the event bridge on [`Connections`]); for each batch the projection is
+/// updated first, then `StatusChanged`, then `TxnChanged`, then the typed
+/// events (`TxnEnded`, `DdlExecuted`, `SessionNotice`) in the order the
+/// session published them. So a handler always reads the state that
+/// follows the event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionsEvent {
     ProfilesChanged,
+    /// The connection's status changed: connecting, connected, failed or
+    /// closed, or its session's `link`, `running` or `latency`.
     StatusChanged(Uuid),
     ActiveChanged(Option<Uuid>),
-    /// New entries may be in the activity log.
+    /// New entries may be in the activity log. At most one per frame.
     ActivityChanged,
     /// The cached schema of a connection was replaced.
     SchemaChanged(Uuid),
     /// The session's current schema (or database) changed.
     SessionSchemaChanged(Uuid),
+    /// The session's transaction opened, changed (a write, a new deadline)
+    /// or ended: read [`Connections::txn`].
+    TxnChanged(Uuid),
+    /// How a transaction ended (after its `TxnChanged`).
+    TxnEnded(Uuid, TxnEnding),
+    /// The user's DDL succeeded on the session.
+    DdlExecuted(Uuid),
+    /// Jnana's own recovery after a loss: for the tab that last ran on the
+    /// connection, or its front tab.
+    SessionNotice(Uuid, SessionNotice),
 }
 
 /// The application's connections. One entity, stored as a global.
@@ -53,9 +84,14 @@ pub struct Connections {
     profiles: Vec<ConnectionProfile>,
     sessions: HashMap<Uuid, Session>,
     schemas: HashMap<Uuid, Arc<SchemaSnapshot>>,
-    /// Sessions already reported as lost, so the change is announced once.
-    lost: std::collections::HashSet<Uuid>,
-    reconnecting: std::collections::HashSet<Uuid>,
+    /// Each connected session's state, only from its events.
+    projection: Projection,
+    /// One event bridge per session: reads `Connection::events()` until the
+    /// stream ends. Numbered so an ending bridge removes only itself.
+    bridges: HashMap<Uuid, (u64, Task<()>)>,
+    last_bridge: u64,
+    /// The pending `ActivityChanged`, sent at the end of the frame.
+    activity_flush: Option<Task<()>>,
     active: Option<Uuid>,
     log: ActivityLog,
     store: Option<Store>,
@@ -93,8 +129,10 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Enti
         profiles,
         sessions: HashMap::new(),
         schemas: HashMap::new(),
-        lost: Default::default(),
-        reconnecting: Default::default(),
+        projection: Projection::default(),
+        bridges: HashMap::new(),
+        last_bridge: 0,
+        activity_flush: None,
         log: ActivityLog::default(),
         store,
         store_error,
@@ -157,16 +195,64 @@ impl Connections {
         self.profiles.iter().find(|p| p.id == id)
     }
 
+    /// The connection's status, from the session's projection once it is
+    /// open: `Connecting` while it reconnects, `Idle` once closed.
     pub fn status(&self, id: Uuid) -> ConnStatus {
-        if self.reconnecting.contains(&id) {
-            return ConnStatus::Connecting;
-        }
         match self.sessions.get(&id) {
             None => ConnStatus::Idle,
             Some(Session::Connecting) => ConnStatus::Connecting,
-            Some(Session::Connected(_)) => ConnStatus::Connected,
+            Some(Session::Connected(_)) => match self.link(id) {
+                Some(Link::Reconnecting) => ConnStatus::Connecting,
+                Some(Link::Closed) => ConnStatus::Idle,
+                _ => ConnStatus::Connected,
+            },
             Some(Session::Failed(e)) => ConnStatus::Failed(e.clone()),
+            #[cfg(any(test, feature = "test-support"))]
+            Some(Session::Simulated) => match self.link(id) {
+                Some(Link::Reconnecting) => ConnStatus::Connecting,
+                Some(Link::Closed) => ConnStatus::Idle,
+                _ => ConnStatus::Connected,
+            },
         }
+    }
+
+    /// For headless tests: `id` gets a session without a server, whose
+    /// events come from [`Self::push_session_events`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn simulate_session(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.bridges.remove(&id);
+        self.projection.remove(id);
+        self.sessions.insert(id, Session::Simulated);
+        cx.emit(ConnectionsEvent::StatusChanged(id));
+        cx.notify();
+    }
+
+    /// For headless tests: what a session's event bridge would deliver, as
+    /// one batch.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn push_session_events(&mut self, id: Uuid, events: Vec<SessionEvent>, cx: &mut Context<Self>) {
+        self.apply_session_events(id, events, cx);
+    }
+
+    /// The session's state as last published (none before it opens).
+    pub fn snapshot(&self, id: Uuid) -> Option<&SessionSnapshot> {
+        self.projection.get(id)
+    }
+
+    /// The session's link to the server, as last published.
+    pub fn link(&self, id: Uuid) -> Option<Link> {
+        self.snapshot(id).map(|s| s.link)
+    }
+
+    /// The session's open transaction, as last published.
+    pub fn txn(&self, id: Uuid) -> Option<&TxnInfo> {
+        self.snapshot(id).and_then(|s| s.txn.as_ref())
+    }
+
+    /// Round trip of the session's last keep-alive ping (or of reaching
+    /// the host when it connected): "Connected · 12 ms".
+    pub fn latency(&self, id: Uuid) -> Option<Duration> {
+        self.snapshot(id).and_then(|s| s.latency)
     }
 
     /// The session's current schema: the head of `search_path` (PostgreSQL),
@@ -198,7 +284,7 @@ impl Connections {
                 let current = this.connection(id).and_then(|c| c.current_schema());
                 this.session_schemas.insert(id, current);
                 cx.emit(ConnectionsEvent::SessionSchemaChanged(id));
-                this.notify_activity(cx);
+                this.queue_activity(cx);
             });
         })
         .detach();
@@ -426,7 +512,10 @@ impl Connections {
             .await;
             _ = this.update(cx, |this, cx| {
                 let status = match opened {
-                    Ok(conn) => Session::Connected(conn),
+                    Ok(conn) => {
+                        this.bridge(id, &conn, cx);
+                        Session::Connected(conn)
+                    }
                     Err(e) => Session::Failed(format!("{e:#}")),
                 };
                 let connected = matches!(status, Session::Connected(_));
@@ -438,8 +527,8 @@ impl Connections {
                     this.set_current_schema(id, schema, cx);
                 }
                 cx.emit(ConnectionsEvent::StatusChanged(id));
-                this.check_session_schemas(cx);
-                cx.emit(ConnectionsEvent::ActivityChanged);
+                // Opening logged its statements before the bridge listened.
+                this.queue_activity(cx);
                 cx.notify();
             });
         });
@@ -455,43 +544,127 @@ impl Connections {
         if self.schemas.remove(&id).is_some() {
             cx.emit(ConnectionsEvent::SchemaChanged(id));
         }
+        let had_txn = self.projection.remove(id).is_some_and(|s| s.txn.is_some());
         if let Some(Session::Connected(conn)) = self.sessions.remove(&id) {
+            // The bridge stays until the stream ends, so the session's last
+            // word (`TxnRolledBack { SessionLost }`) still goes out.
             cx.spawn(async move |this, cx| {
                 on_tokio(cx, async move { conn.close().await }).await;
-                _ = this.update(cx, |_, cx| cx.emit(ConnectionsEvent::ActivityChanged));
+                _ = this.update(cx, |this, cx| this.queue_activity(cx));
             })
             .detach();
+        } else {
+            self.bridges.remove(&id);
         }
         if had_session {
             cx.emit(ConnectionsEvent::StatusChanged(id));
         }
+        if had_txn {
+            cx.emit(ConnectionsEvent::TxnChanged(id));
+        }
         cx.notify();
     }
 
-    /// Tells observers that statements were sent; call after any database work.
-    /// Also notices sessions the server dropped and announces them once.
-    pub fn notify_activity(&mut self, cx: &mut Context<Self>) {
-        let newly_lost: Vec<Uuid> = self
-            .sessions
-            .iter()
-            .filter_map(|(id, s)| match s {
-                Session::Connected(c) if !c.is_alive() && !self.lost.contains(id) => Some(*id),
-                _ => None,
-            })
-            .collect();
-        for id in newly_lost {
-            self.lost.insert(id);
+    /// Starts the event bridge of `conn`, the session of `id`: one task
+    /// reading `events()` in batches (everything waiting when it wakes)
+    /// into the projection, until the stream ends. The first state is read
+    /// at once, so the projection is never behind the status.
+    fn bridge(&mut self, id: Uuid, conn: &Arc<Connection>, cx: &mut Context<Self>) {
+        let mut events = conn.events();
+        let mut first = Vec::new();
+        while let Some(event) = events.try_recv() {
+            first.push(event);
+        }
+        self.projection.remove(id);
+        self.projection.apply(id, first, true);
+        self.last_bridge += 1;
+        let number = self.last_bridge;
+        let task = cx.spawn(async move |this, cx| {
+            while let Some(event) = events.recv().await {
+                let mut batch = vec![event];
+                while let Some(event) = events.try_recv() {
+                    batch.push(event);
+                }
+                if this.update(cx, |this, cx| this.apply_session_events(id, batch, cx)).is_err() {
+                    return;
+                }
+            }
+            _ = this.update(cx, |this, _| {
+                if this.bridges.get(&id).is_some_and(|(n, _)| *n == number) {
+                    // Dropping our own handle once the future is done.
+                    if let Some((_, task)) = this.bridges.remove(&id) {
+                        task.detach();
+                    }
+                }
+            });
+        });
+        self.bridges.insert(id, (number, task));
+    }
+
+    /// Applies a batch of `id`'s session events to the projection and
+    /// announces what changed (see [`ConnectionsEvent`] for the order).
+    /// A session that is no longer `id`'s (closing, replaced) only has its
+    /// typed events announced.
+    pub(crate) fn apply_session_events(&mut self, id: Uuid, events: Vec<SessionEvent>, cx: &mut Context<Self>) {
+        let keep = self.has_live_session(id);
+        let changes = self.projection.apply(id, events, keep);
+        if changes.is_empty() {
+            return;
+        }
+        if changes.status {
             cx.emit(ConnectionsEvent::StatusChanged(id));
         }
-        self.check_session_schemas(cx);
-        cx.emit(ConnectionsEvent::ActivityChanged);
+        if changes.txn && keep {
+            cx.emit(ConnectionsEvent::TxnChanged(id));
+        }
+        for typed in changes.typed {
+            cx.emit(match typed {
+                Typed::TxnEnded(ending) => ConnectionsEvent::TxnEnded(id, ending),
+                Typed::Ddl => ConnectionsEvent::DdlExecuted(id),
+                Typed::Notice(notice) => ConnectionsEvent::SessionNotice(id, notice),
+            });
+        }
+        if changes.activity {
+            self.queue_activity(cx);
+        }
         cx.notify();
     }
 
-    /// Whether the server dropped this connection's session ("Connection lost").
-    /// Its status stays `Connected` until [`Self::reconnect`] replaces the session.
+    fn has_live_session(&self, id: Uuid) -> bool {
+        match self.sessions.get(&id) {
+            Some(Session::Connected(_)) => true,
+            #[cfg(any(test, feature = "test-support"))]
+            Some(Session::Simulated) => true,
+            _ => false,
+        }
+    }
+
+    /// Announces `ActivityChanged` at the end of the frame, once for
+    /// everything logged until then; also checks each session's current
+    /// schema, which a statement may have changed.
+    fn queue_activity(&mut self, cx: &mut Context<Self>) {
+        if self.activity_flush.is_some() {
+            return;
+        }
+        self.activity_flush = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(ACTIVITY_FRAME).await;
+            _ = this.update(cx, |this, cx| {
+                this.activity_flush = None;
+                this.check_session_schemas(cx);
+                cx.emit(ConnectionsEvent::ActivityChanged);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Does nothing: the sessions publish what they do (see
+    /// [`ConnectionsEvent`]). Kept until each crate removes its calls.
+    pub fn notify_activity(&mut self, _cx: &mut Context<Self>) {}
+
+    /// Whether the session was found lost ("Connection lost"), as last
+    /// published. Its status stays `Connected` until a reconnect replaces it.
     pub fn is_lost(&self, id: Uuid) -> bool {
-        matches!(self.sessions.get(&id), Some(Session::Connected(c)) if !c.is_alive())
+        self.has_live_session(id) && self.link(id) == Some(Link::Lost)
     }
 
     /// Opens a fresh session for a lost (or any) connection, keeping the same
@@ -501,28 +674,26 @@ impl Connections {
             self.connect(id, cx);
             return;
         };
-        if !self.reconnecting.insert(id) {
+        // Already reconnecting: the session says so as soon as it starts.
+        if self.link(id) == Some(Link::Reconnecting) {
             return;
         }
         let conn = conn.clone();
-        cx.emit(ConnectionsEvent::StatusChanged(id));
-        cx.notify();
         let fut = on_tokio(cx, async move { conn.reconnect().await.map_err(|e| format!("{e:#}")) });
         cx.spawn(async move |this, cx| {
             let result = fut.await;
             _ = this.update(cx, |this, cx| {
-                this.reconnecting.remove(&id);
-                match result {
-                    Ok(()) => {
-                        this.lost.remove(&id);
-                    }
-                    Err(e) => {
-                        this.sessions.insert(id, Session::Failed(e));
+                // Success arrives as session events; a failure ends the
+                // session as the user sees it.
+                if let Err(e) = result {
+                    let had_txn = this.projection.remove(id).is_some_and(|s| s.txn.is_some());
+                    this.sessions.insert(id, Session::Failed(e));
+                    cx.emit(ConnectionsEvent::StatusChanged(id));
+                    if had_txn {
+                        cx.emit(ConnectionsEvent::TxnChanged(id));
                     }
                 }
-                cx.emit(ConnectionsEvent::StatusChanged(id));
-                this.check_session_schemas(cx);
-                cx.emit(ConnectionsEvent::ActivityChanged);
+                this.queue_activity(cx);
                 cx.notify();
             });
         })
@@ -545,5 +716,113 @@ impl Connections {
             conn.close().await;
             Ok((elapsed, version))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui_kit::TestAppContext;
+    use jnana_db::{Link, SessionEvent, SessionSnapshot};
+
+    use super::*;
+
+    fn snap(rev: u64, link: Link) -> SessionSnapshot {
+        SessionSnapshot { rev, link, txn: None, running: None, latency: None }
+    }
+
+    /// A simulated session's events, the announcements they make and the
+    /// status read back.
+    fn setup(cx: &mut TestAppContext) -> (Entity<Connections>, Uuid, Rc<RefCell<Vec<ConnectionsEvent>>>) {
+        let entity = cx.update(|cx| install(cx, None, false));
+        let id = Uuid::new_v4();
+        let seen: Rc<RefCell<Vec<ConnectionsEvent>>> = Rc::default();
+        let log = seen.clone();
+        cx.update(|cx| {
+            cx.subscribe(&entity, move |_, e: &ConnectionsEvent, _| log.borrow_mut().push(e.clone())).detach();
+            entity.update(cx, |c, cx| c.simulate_session(id, cx));
+        });
+        seen.borrow_mut().clear();
+        (entity, id, seen)
+    }
+
+    fn push(cx: &mut TestAppContext, entity: &Entity<Connections>, id: Uuid, events: Vec<SessionEvent>) {
+        cx.update(|cx| entity.update(cx, |c, cx| c.push_session_events(id, events, cx)));
+    }
+
+    #[gpui_kit::test]
+    fn status_and_loss_read_the_projection(cx: &mut TestAppContext) {
+        let (entity, id, seen) = setup(cx);
+        push(cx, &entity, id, vec![SessionEvent::State(snap(0, Link::Connected))]);
+        assert_eq!(*seen.borrow(), vec![ConnectionsEvent::StatusChanged(id)]);
+        cx.update(|cx| {
+            let c = entity.read(cx);
+            assert_eq!(c.status(id), ConnStatus::Connected);
+            assert!(!c.is_lost(id));
+        });
+        seen.borrow_mut().clear();
+        push(cx, &entity, id, vec![SessionEvent::State(snap(1, Link::Lost))]);
+        assert_eq!(*seen.borrow(), vec![ConnectionsEvent::StatusChanged(id)]);
+        cx.update(|cx| assert!(entity.read(cx).is_lost(id)));
+        push(cx, &entity, id, vec![SessionEvent::State(snap(2, Link::Reconnecting))]);
+        cx.update(|cx| assert_eq!(entity.read(cx).status(id), ConnStatus::Connecting));
+        // Disconnecting forgets it.
+        cx.update(|cx| entity.update(cx, |c, cx| c.disconnect(id, cx)));
+        cx.update(|cx| {
+            let c = entity.read(cx);
+            assert_eq!(c.status(id), ConnStatus::Idle);
+            assert!(c.snapshot(id).is_none() && !c.is_lost(id));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn state_comes_before_typed_events(cx: &mut TestAppContext) {
+        let (entity, id, seen) = setup(cx);
+        push(
+            cx,
+            &entity,
+            id,
+            vec![
+                SessionEvent::Reconnected { statement: Some("SELECT 1".into()), lost_txn: None },
+                SessionEvent::DdlExecuted { statement: "CREATE TABLE t (a int)".into() },
+                SessionEvent::State(snap(0, Link::Connected)),
+            ],
+        );
+        assert_eq!(
+            *seen.borrow(),
+            vec![
+                ConnectionsEvent::StatusChanged(id),
+                ConnectionsEvent::SessionNotice(
+                    id,
+                    SessionNotice::Reconnected { statement: Some("SELECT 1".into()), lost_txn: None }
+                ),
+                ConnectionsEvent::DdlExecuted(id),
+            ]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn activity_is_announced_once_per_frame(cx: &mut TestAppContext) {
+        let (entity, id, seen) = setup(cx);
+        for seq in 0..5 {
+            push(cx, &entity, id, vec![SessionEvent::LogAppended { seq }]);
+        }
+        cx.run_until_parked();
+        assert!(seen.borrow().is_empty(), "{:?}", seen.borrow());
+        cx.executor().advance_clock(ACTIVITY_FRAME);
+        cx.run_until_parked();
+        assert_eq!(*seen.borrow(), vec![ConnectionsEvent::ActivityChanged]);
+        // A later entry: another one.
+        push(cx, &entity, id, vec![SessionEvent::LogAppended { seq: 9 }]);
+        cx.executor().advance_clock(ACTIVITY_FRAME);
+        cx.run_until_parked();
+        assert_eq!(seen.borrow().len(), 2);
+        // notify_activity no longer announces anything.
+        cx.update(|cx| entity.update(cx, |c, cx| c.notify_activity(cx)));
+        cx.executor().advance_clock(ACTIVITY_FRAME);
+        cx.run_until_parked();
+        assert_eq!(seen.borrow().len(), 2);
     }
 }
