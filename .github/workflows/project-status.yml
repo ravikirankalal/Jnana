@@ -1,0 +1,63 @@
+name: Project status
+
+# Keeps the "Jnana Alpha 1.0" project board in step with phase-4 issues:
+# adds each issue to the project and sets its Status from the issue:
+#   closed → Done, label `in-progress` → In Progress, otherwise Todo.
+# Needs a PROJECT_TOKEN secret: a classic personal access token with the
+# `project` and `repo` scopes (the default GITHUB_TOKEN cannot write to a
+# user-owned project). Run it manually once to backfill existing issues.
+on:
+  issues:
+    types: [opened, labeled, unlabeled, closed, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: read
+
+env:
+  PROJECT_TITLE: "Jnana Alpha 1.0"
+
+jobs:
+  sync:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.issue.labels.*.name, 'phase-4')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sync status
+        env:
+          GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then echo "PROJECT_TOKEN secret is not set"; exit 1; fi
+          proj=$(gh api graphql -f login="$OWNER" -f query='
+            query($login: String!) { user(login: $login) { projectsV2(first: 50) { nodes {
+              id title
+              field(name: "Status") { ... on ProjectV2SingleSelectField { id options { id name } } }
+            } } } }' --jq ".data.user.projectsV2.nodes[] | select(.title == \"$PROJECT_TITLE\")")
+          [ -n "$proj" ] || { echo "Project '$PROJECT_TITLE' not found"; exit 1; }
+          pid=$(jq -r .id <<<"$proj"); fid=$(jq -r .field.id <<<"$proj")
+          opt() { jq -r --arg n "$1" '.field.options[] | select(.name | ascii_downcase == ($n | ascii_downcase)) | .id' <<<"$proj"; }
+
+          if [ -n "$ISSUE" ]; then
+            issues=$(gh api "repos/$REPO/issues/$ISSUE" --jq '[.]')
+          else
+            issues=$(gh api "repos/$REPO/issues?labels=phase-4&state=all&per_page=100" --paginate --jq '.' | jq -s 'add')
+          fi
+          jq -c '.[]' <<<"$issues" | while read -r i; do
+            node=$(jq -r .node_id <<<"$i"); num=$(jq -r .number <<<"$i")
+            if [ "$(jq -r .state <<<"$i")" = closed ]; then s=Done
+            elif jq -e '.labels | map(.name) | index("in-progress")' <<<"$i" >/dev/null; then s="In Progress"
+            else s=Todo; fi
+            oid=$(opt "$s")
+            [ -n "$oid" ] || { echo "No Status option '$s'"; exit 1; }
+            item=$(gh api graphql -f p="$pid" -f c="$node" -f query='
+              mutation($p: ID!, $c: ID!) { addProjectV2ItemById(input: {projectId: $p, contentId: $c}) { item { id } } }' \
+              --jq .data.addProjectV2ItemById.item.id)
+            gh api graphql -f p="$pid" -f i="$item" -f f="$fid" -f o="$oid" -f query='
+              mutation($p: ID!, $i: ID!, $f: ID!, $o: String!) { updateProjectV2ItemFieldValue(input:
+                {projectId: $p, itemId: $i, fieldId: $f, value: {singleSelectOptionId: $o}}) { projectV2Item { id } } }' >/dev/null
+            echo "#$num → $s"
+          done
