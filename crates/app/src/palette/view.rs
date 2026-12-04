@@ -8,6 +8,7 @@
 //! scope chip, ⌘K the actions panel, ⌘C copies the row's SQL or name, Esc
 //! closes the panel, then the palette.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -43,10 +44,15 @@ use super::matcher;
 use super::memory::{self, Memory};
 use super::preview::{self, Preview, PreviewContext, TableInfo};
 use super::sources::{self, FileEntry, OpenTabs, RecentQuery};
+use super::sql_hl::{self, PreviewLine, QueryHl};
 use crate::workspace::Workspace;
 
 /// The palette's key context.
 pub const CONTEXT: &str = "Palette";
+
+/// Recent queries highlighted per frame at most, besides the selected one
+/// and the preview: more than the list shows at once, a few ms of work.
+const HL_PER_FRAME: usize = 16;
 
 actions!(palette, [
     /// Move the selection up (or in the actions panel).
@@ -134,6 +140,14 @@ pub struct PaletteView {
     statement_lines: HashMap<(PathBuf, SharedString), Option<usize>>,
     text_task: Option<Task<()>>,
     _files_task: Option<Task<()>>,
+    /// Recent queries this frame may still highlight (`sql_hl` keeps them);
+    /// the rest show plain until a later frame.
+    hl_budget: Cell<usize>,
+    /// A row or the preview waited for its highlight this frame.
+    hl_pending: Cell<bool>,
+    /// The selected tab's or file's preview lines highlighted, by a hash of
+    /// the theme and the lines.
+    text_hl: RefCell<Option<(u64, Rc<Vec<PreviewLine>>)>>,
     first_render: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -232,6 +246,9 @@ impl PaletteView {
             statement_lines: HashMap::new(),
             text_task: None,
             _files_task: Some(files_task),
+            hl_budget: Cell::new(0),
+            hl_pending: Cell::new(false),
+            text_hl: RefCell::default(),
             first_render: true,
             _subscriptions: subscriptions,
         };
@@ -806,6 +823,78 @@ impl PaletteView {
         StyledText::new(label.clone()).with_highlights(matcher::byte_ranges(label, hits).into_iter().map(|r| (r, hit)))
     }
 
+    /// A recent query's SQL in the editor's colours, made the first time a
+    /// row or the preview shows it, again only when the theme changes.
+    /// Within this frame's budget, unless `force` (the selected row, the
+    /// preview); never before the shared highlighter is made, which
+    /// `render` does on the next frame. `None`: shown plain for now.
+    fn query_hl(&self, item: &Item, force: bool, cx: &App) -> Option<Rc<QueryHl>> {
+        let Target::Query { key, sql, .. } = &item.target else { return None };
+        let theme = cx.theme();
+        if let Some(hl) = sql_hl::cached(key, theme) {
+            return Some(hl);
+        }
+        let budget = self.hl_budget.get();
+        if !sql_hl::ready() || (!force && budget == 0) {
+            self.hl_pending.set(true);
+            return None;
+        }
+        self.hl_budget.set(budget.saturating_sub(1));
+        Some(sql_hl::make(*key, sql, theme))
+    }
+
+    /// The selected tab's, scratch file's or .sql file's preview lines in
+    /// the editor's colours, made once per text (one entry: only the
+    /// selected item's preview shows). `None`: not SQL, or shown plain until
+    /// the shared highlighter is made.
+    fn text_hl(&self, item: &Item, lines: &[SharedString], cx: &App) -> Option<Rc<Vec<PreviewLine>>> {
+        let sql = match &item.target {
+            Target::Tab { .. } => item.kind == Kind::QueryTab,
+            Target::File { path, .. } => {
+                item.kind == Kind::Scratch || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sql"))
+            }
+            _ => false,
+        };
+        if !sql || lines.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        let key = {
+            use std::hash::{Hash as _, Hasher as _};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            sql_hl::theme_id(theme).hash(&mut h);
+            lines.hash(&mut h);
+            h.finish()
+        };
+        let cached = self.text_hl.borrow().as_ref().filter(|(k, _)| *k == key).map(|(_, hl)| hl.clone());
+        if cached.is_some() {
+            return cached;
+        }
+        if !sql_hl::ready() {
+            self.hl_pending.set(true);
+            return None;
+        }
+        let hl = Rc::new(sql_hl::text_lines(lines, theme));
+        *self.text_hl.borrow_mut() = Some((key, hl.clone()));
+        Some(hl)
+    }
+
+    /// The row's name: a recent query's SQL in the editor's colours with the
+    /// match laid over it (board 7.11), else the name with the matched
+    /// characters in the accent colour.
+    fn row_name(&self, item: &Item, hits: &[usize], selected: bool, cx: &App) -> StyledText {
+        match self.query_hl(item, selected, cx) {
+            // The hits are on the label: the same text, collapsed the same way.
+            Some(hl) if hl.line == item.label => {
+                let theme = cx.theme();
+                let matches = matcher::byte_ranges(&hl.line, hits);
+                let (text, styles) = sql_hl::row_line(&hl, &matches, hits, selected, theme.foreground, theme.muted_foreground);
+                StyledText::new(text).with_highlights(styles)
+            }
+            _ => self.name_text(&item.label, hits, cx),
+        }
+    }
+
     fn row_id(item: &Item) -> ElementId {
         use std::hash::{Hash as _, Hasher as _};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -850,7 +939,7 @@ impl PaletteView {
                     .text_base()
                     .text_color(theme.foreground)
                     .when(item.mono, |d| d.font_family(theme.mono_font_family.clone()).text_sm())
-                    .child(self.name_text(&item.label, hits, cx)),
+                    .child(self.row_name(item, hits, selected, cx)),
             )
             .when(item.open, |this| this.child(open_dot(&theme)))
             .child(div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(detail))
@@ -897,7 +986,7 @@ impl PaletteView {
                     .truncate()
                     .text_color(theme.foreground)
                     .when(item.mono, |d| d.font_family(theme.mono_font_family.clone()).text_xs())
-                    .child(self.name_text(&item.label, hits, cx)),
+                    .child(self.row_name(item, hits, selected, cx)),
             )
             .when_some(env, |this, env| {
                 let color = env_color(env, &theme);
@@ -1130,6 +1219,22 @@ impl PaletteView {
                     })
                     .child(div().min_w_0().truncate().child(p.place.clone())),
             );
+        let hl = self.query_hl(item, true, cx);
+        // Tabs, scratch and .sql files: the shown lines in the editor's
+        // colours too.
+        let text_hl = if hl.is_none() { self.text_hl(item, &p.sql, cx) } else { None };
+        let line_el = |line: &PreviewLine| {
+            let styles = sql_hl::resolve(&line.toks, false, theme.muted_foreground);
+            div()
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_color(if line.more { theme.muted_foreground } else { theme.foreground })
+                .child(if line.text.is_empty() {
+                    StyledText::new(" ")
+                } else {
+                    StyledText::new(line.text.clone()).with_highlights(styles)
+                })
+        };
         let sql = (!p.sql.is_empty()).then(|| {
             v_flex()
                 .mx(rems(1.0667))
@@ -1143,14 +1248,21 @@ impl PaletteView {
                 .border_color(theme.border)
                 .font_family(mono.clone())
                 .text_xs()
-                .children(p.sql.iter().map(|line| {
-                    let comment = line.trim_start().starts_with("--") || line.starts_with('…');
-                    div()
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_color(if comment { theme.muted_foreground } else { theme.foreground })
-                        .child(if line.is_empty() { SharedString::from(" ") } else { line.clone() })
-                }))
+                .map(|this| match (&hl, &text_hl) {
+                    // A recent query: the whole statement in the editor's
+                    // colours (board 7.11).
+                    (Some(hl), _) => this.children(hl.lines.iter().map(|l| line_el(l))),
+                    (None, Some(lines)) => this.children(lines.iter().map(|l| line_el(l))),
+                    // Not SQL, or the highlighter is still being made.
+                    (None, None) => this.children(p.sql.iter().map(|line| {
+                        let comment = line.trim_start().starts_with("--") || line.starts_with('…');
+                        div()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_color(if comment { theme.muted_foreground } else { theme.foreground })
+                            .child(if line.is_empty() { SharedString::from(" ") } else { line.clone() })
+                    })),
+                })
         });
         let facts = v_flex()
             .gap(rems(0.4))
@@ -1408,9 +1520,25 @@ impl Render for PaletteView {
             self.input.update(cx, |input, cx| input.focus(window, cx));
         }
         let theme = cx.theme().clone();
+        // Recent queries are highlighted a few per frame, top rows first;
+        // the rest show plain until a later frame (board 7.11).
+        self.hl_budget.set(HL_PER_FRAME);
+        self.hl_pending.set(false);
         let rows = self.render_rows(window, cx);
         let empty = rows.is_empty();
         let preview = if empty { None } else { self.render_preview(window, cx) };
+        if self.hl_pending.get() {
+            if sql_hl::ready() {
+                window.request_animation_frame();
+            } else {
+                // Making the shared highlighter takes tens of ms, once per
+                // run: after this frame, so the palette shows first.
+                cx.on_next_frame(window, |_, _, cx| {
+                    sql_hl::warm();
+                    cx.notify();
+                });
+            }
+        }
         let has_preview = preview.is_some();
         let list = div()
             .id("palette-results")

@@ -28,7 +28,9 @@ pub use history::HistoryCleared;
 pub use icons::AppIcon;
 pub use layout::{OutputDock, PaneLayout};
 pub use prefs::AppPrefs;
-pub use tab_line::{ACTIVE_TAB_LINE, ACTIVE_TAB_LINE_ID, TAB_HEIGHT, active_tab_line_color, tab_line_env_color, tab_suffix};
+pub use tab_line::{ACTIVE_TAB_LINE, ACTIVE_TAB_LINE_ID, TAB_HEIGHT, TAB_LABEL_SIZE, TabMenuEntry, active_tab_line_color, tab_label, tab_line_env_color, tab_overflow_menu,
+    tab_suffix,
+};
 pub use theme::apply_theme_mode;
 
 /// The height of every header row that sits beside a tab bar: the kit's

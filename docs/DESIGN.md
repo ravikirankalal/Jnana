@@ -77,6 +77,11 @@ Documented tab-strip sizes (phase 6, decision 17):
   - There is no window-wide Production rule; the title bar keeps its plain 1px hairline.
 - **The connection strip** sits 1px lower, on the title bar's hairline row, so the line meets that hairline flush.
 - **`jnana_ui::TAB_HEIGHT`** (32px) is the kit's fixed `TabVariant::Tab` height.
+- **Tab labels are 12px** (`jnana_ui::TAB_LABEL_SIZE`, 0.8rem) in both strips: connection, query, terminal and Result history tabs (canvas 7.13). The environment word and notes on connection tabs stay at text_xs.
+  - The kit's Tab forces text_sm, so labels are children (`jnana_ui::tab_label`, with the tab's `aria_label`); the overflow menu is ours (`jnana_ui::tab_overflow_menu`), the kit's look, listing the names.
+- **The Preferences gear** sits at the right end of the connection strip in the title bar (canvas 7.13), as on the first-run title bar.
+  - At least 96px of empty bar stays before it for dragging the window.
+  - The tabs, the overflow chevron and "+" shrink or scroll before the gear moves; the query-tab row ends with the Table details toggle only.
 
 ## Icons
 

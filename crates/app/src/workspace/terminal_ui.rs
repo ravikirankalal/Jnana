@@ -242,7 +242,8 @@ impl Workspace {
                 });
                 Tab::new()
                     .group(group.clone())
-                    .label(title.clone())
+                    // 12px, as a child: the kit's own label is always text_sm.
+                    .child(jnana_ui::tab_label(title.clone()))
                     .aria_label(title)
                     .children(pin)
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))

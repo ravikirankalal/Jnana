@@ -12,6 +12,7 @@
 //! - `commands`: the actions;
 //! - `actions`: a row's actions (↵, ⌘↵, the actions panel) and what they do;
 //! - `preview`: what the preview pane shows;
+//! - `sql_hl`: recent queries' SQL in the editor's colours;
 //! - `view`: the window content and its keys.
 
 mod actions;
@@ -21,6 +22,7 @@ mod matcher;
 mod memory;
 mod preview;
 mod sources;
+mod sql_hl;
 mod view;
 
 use gpui_kit::component::WindowExt as _;

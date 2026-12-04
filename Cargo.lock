@@ -4479,7 +4479,7 @@ dependencies = [
 
 [[package]]
 name = "jnana"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4501,7 +4501,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-activity"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4514,7 +4514,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-connections"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4527,7 +4527,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-db"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4555,7 +4555,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-explorer"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "anyhow",
  "gpui-kit",
@@ -4567,7 +4567,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-history"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4581,7 +4581,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-query"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4599,7 +4599,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-scripts"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",
@@ -4618,7 +4618,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-terminal"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4636,7 +4636,7 @@ dependencies = [
 
 [[package]]
 name = "jnana-ui"
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 dependencies = [
  "anyhow",
  "gpui-kit",

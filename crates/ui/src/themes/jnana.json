@@ -171,7 +171,10 @@
             "font_weight": 600
           },
           "type": {
-            "color": "#3F5C99"
+            "color": "#814893"
+          },
+          "variant": {
+            "color": "#2D56C8"
           },
           "attribute": {
             "color": "#8F5A0D"
@@ -379,7 +382,10 @@
             "font_weight": 600
           },
           "type": {
-            "color": "#A9B9E8"
+            "color": "#D29EE2"
+          },
+          "variant": {
+            "color": "#8EA8F5"
           },
           "attribute": {
             "color": "#E0AE5C"
