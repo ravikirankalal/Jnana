@@ -16,21 +16,51 @@ One small binary: no client libraries, no JVM, no Electron.
 
 Jnana (ज्ञान, "knowledge") is a desktop SQL client written in Rust and drawn on the GPU. It starts quickly, streams results as they arrive, and treats your production database with care: it tells you what it sent, what it is about to send, and what happened when a connection dropped.
 
-> **Pre-release.** Jnana is in active development. Alpha builds for Apple Silicon Macs are on the [Releases](https://github.com/ravikirankalal/Jnana/releases) page; see [Install](#install) below.
-
 ## Install
 
-**macOS (Apple Silicon, macOS 11 or later).** In Terminal:
+<div align="center">
+
+<a href="https://github.com/ravikirankalal/Jnana/releases"><img alt="Download for macOS" src="https://img.shields.io/badge/Download_for_macOS-Apple_Silicon-2D56C8?style=for-the-badge&logo=apple&logoColor=white"></a>
+<a href="https://github.com/ravikirankalal/Jnana/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/ravikirankalal/Jnana?include_prereleases&sort=semver&style=for-the-badge&label=Latest&color=1E222B"></a>
+
+<sub>Alpha builds for macOS 11 or later on Apple Silicon (M1 and newer). Expect rough edges.</sub>
+
+</div>
+
+### macOS
+
+Paste this into Terminal:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ravikirankalal/Jnana/main/script/install-macos.sh | bash
 ```
 
-This downloads the latest release, checks it against its published SHA-256 and puts Jnana.app in Applications. Run the same command to update. Jnana opens straight away, with no trip to System Settings → Privacy & Security.
+- **Installs** Jnana.app in Applications, from the latest release.
+- **Checks** the download against the SHA-256 published with the release.
+- **Opens** straight away, with no trip to System Settings → Privacy & Security.
+- **Updates** when you run the same command again.
 
-Downloading the zip from the [Releases](https://github.com/ravikirankalal/Jnana/releases) page in a browser also works, but Jnana is not notarized by Apple, so macOS blocks the first launch: right-click Jnana.app → **Open** → **Open**.
+<details>
+<summary><b>Download manually instead</b></summary>
+<br>
 
-**Linux, Windows and Intel Macs.** Build from source with Rust:
+1. Download `Jnana-<version>-macos-arm64.zip` from the [latest release](https://github.com/ravikirankalal/Jnana/releases).
+2. Unzip it and move **Jnana.app** to Applications.
+3. Jnana is not notarized by Apple, so macOS blocks the first launch of a browser download: right-click Jnana.app, choose **Open**, then **Open** again. This is needed once per version.
+
+</details>
+
+<details>
+<summary><b>How does the script avoid the security prompt?</b></summary>
+<br>
+
+macOS marks a download as quarantined only when the app that downloaded it asks for that. Browsers, Mail and AirDrop do; `curl` does not, and Gatekeeper only checks quarantined apps. The script never removes a quarantine flag or changes a security setting. It is [short and readable](script/install-macos.sh); see [docs/DEVELOPING.md](docs/DEVELOPING.md#installing-on-macos) for details.
+
+</details>
+
+### Linux, Windows and Intel Macs
+
+No release builds yet. Build from source with Rust:
 
 ```sh
 git clone https://github.com/ravikirankalal/Jnana
