@@ -38,6 +38,7 @@ use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use jnana_db::sql::{RowChange, TableQuery};
 use jnana_db::{ResultSet, ValueKind};
 use jnana_ui::AppIcon;
+use jnana_ui::actions::TogglePinColumn;
 
 use crate::edit::EditSession;
 use crate::find::FindMatches;
@@ -842,7 +843,13 @@ impl ResultsGrid {
         name: String,
         hidden: usize,
         pinned: bool,
+        cx: &App,
     ) -> PopupMenu {
+        // The grid's keys resolve the shortcuts shown (⌘⇧P for the pin).
+        let menu = match table.upgrade() {
+            Some(t) => menu.action_context(t.focus_handle(cx)),
+            None => menu,
+        };
         let request = |request: GridRequest| {
             let table = table.clone();
             move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
@@ -879,7 +886,9 @@ impl ResultsGrid {
             }));
         }
         let pin = table.clone();
-        menu.item(PopupMenuItem::new(pin_label(pinned)).on_click(move |_, _, cx| {
+        // The action shows TogglePinColumn's shortcut; the click pins this
+        // header's column (the action pins the selected cell's).
+        menu.item(PopupMenuItem::new(pin_label(pinned)).action(Box::new(TogglePinColumn)).on_click(move |_, _, cx| {
             _ = pin.update(cx, |t, cx| Self::change_pins(t, cx, |grid| grid.toggle_pin(c)));
         }))
             .separator()
@@ -1094,8 +1103,8 @@ impl TableDelegate for ResultsGrid {
                     .xsmall()
                     .icon(IconName::ChevronDown)
                     .accessibility_label(SharedString::from(format!("Column menu for {}", col.name)))
-                    .dropdown_menu(move |menu, _, _| {
-                        Self::column_menu(menu, menu_table.clone(), c, menu_name.clone(), hidden, pinned)
+                    .dropdown_menu(move |menu, _, cx| {
+                        Self::column_menu(menu, menu_table.clone(), c, menu_name.clone(), hidden, pinned, cx)
                     }),
             );
         let name = h_flex()
@@ -1130,8 +1139,8 @@ impl TableDelegate for ResultsGrid {
                 cx.notify();
             }))
             .when(!show_types, |this| this.tooltip(move |window, cx| Tooltip::new(type_tip.clone()).build(window, cx)))
-            .context_menu(move |menu, _, _| {
-                Self::column_menu(menu, table.clone(), c, name_text.clone(), hidden, pinned)
+            .context_menu(move |menu, _, cx| {
+                Self::column_menu(menu, table.clone(), c, name_text.clone(), hidden, pinned, cx)
             })
             .child(h_flex().w_full().min_w_0().gap_1().child(name).child(menu_button))
             .map(|this| {

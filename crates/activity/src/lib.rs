@@ -413,7 +413,10 @@ impl TableDelegate for ActivityGrid {
         let Some(e) = self.entries.get(row_ix) else { return div().into_any_element() };
         let mono = theme.mono_font_family.clone();
         match col_ix {
-            0 => div()
+            // Smaller than the row's text: centred on the row, not at its top.
+            0 => h_flex()
+                .h_full()
+                .items_center()
                 .text_xs()
                 .font_family(mono)
                 .text_color(theme.muted_foreground)
@@ -442,6 +445,7 @@ impl TableDelegate for ActivityGrid {
                 h_flex()
                     .id(ElementId::Name(format!("activity-pid-{}", e.seq).into()))
                     .w_full()
+                    .h_full()
                     .min_w_0()
                     .gap_1p5()
                     .text_xs()
