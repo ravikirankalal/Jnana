@@ -24,11 +24,15 @@ pub struct ConnTab<Q> {
     /// Index of the query tab in front, in strip order (the scratch tab
     /// first), remembered while another connection is.
     pub front: usize,
+    /// Another kind of tab is in front instead (a terminal tab, by its
+    /// entity id; the shell keeps those tabs). Bringing any query tab
+    /// forward clears it.
+    pub other_front: Option<u64>,
 }
 
 impl<Q: PartialEq> ConnTab<Q> {
     fn new(id: Uuid) -> Self {
-        Self { id, scratch: None, queries: Vec::new(), front: 0 }
+        Self { id, scratch: None, queries: Vec::new(), front: 0, other_front: None }
     }
 
     /// Every query tab in strip order: the scratch tab, then the others.
@@ -68,7 +72,11 @@ impl<Q: PartialEq> ConnTab<Q> {
         usize::from(self.scratch.is_some())
     }
 
+    /// The query tab in front; none while another kind of tab is.
     pub fn front_query(&self) -> Option<&Q> {
+        if self.other_front.is_some() {
+            return None;
+        }
         self.at(self.front)
     }
 }
@@ -186,7 +194,33 @@ impl<Q: PartialEq> ConnTabs<Q> {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return false };
         tab.queries.push(query);
         tab.front = tab.len() - 1;
+        tab.other_front = None;
         true
+    }
+
+    /// Puts another kind of tab (`other`, a terminal) in front of the open
+    /// connection `id`, and that connection in front. False when `id` has
+    /// no tab.
+    pub fn show_other(&mut self, id: Uuid, other: u64) -> bool {
+        let Some(ix) = self.position(id) else { return false };
+        self.active = ix;
+        self.tabs[ix].other_front = Some(other);
+        true
+    }
+
+    /// `other` is no longer in front of its connection (it closed): the
+    /// connection's front query tab is again.
+    pub fn clear_other(&mut self, other: u64) {
+        for tab in &mut self.tabs {
+            if tab.other_front == Some(other) {
+                tab.other_front = None;
+            }
+        }
+    }
+
+    /// The other kind of tab in front of the connection in front, if any.
+    pub fn front_other(&self) -> Option<u64> {
+        self.active().and_then(|t| t.other_front)
     }
 
     /// Gives connection `id` (which must be open) its scratch tab, first in
@@ -199,6 +233,7 @@ impl<Q: PartialEq> ConnTabs<Q> {
         }
         tab.scratch = Some(query);
         tab.front = 0;
+        tab.other_front = None;
         true
     }
 
@@ -212,6 +247,7 @@ impl<Q: PartialEq> ConnTabs<Q> {
         match self.tabs.get_mut(self.active) {
             Some(tab) if ix < tab.len() => {
                 tab.front = ix;
+                tab.other_front = None;
                 true
             }
             _ => false,
@@ -265,6 +301,7 @@ impl<Q: PartialEq> ConnTabs<Q> {
         let (keep, removed): (Vec<Q>, Vec<Q>) = all.into_iter().partition(|q| q == query);
         tab.queries = keep;
         tab.front = tab.index_of(query).unwrap_or(0);
+        tab.other_front = None;
         removed
     }
 
@@ -504,5 +541,30 @@ mod tests {
         assert_eq!(wrap_step(1, 3, false), Some(0));
         assert_eq!(wrap_step(0, 1, true), None);
         assert_eq!(wrap_step(0, 0, false), None);
+    }
+
+    #[test]
+    fn a_terminal_in_front_hides_the_front_query_until_one_is_chosen() {
+        let id = ids(2);
+        let mut tabs = ConnTabs::default();
+        tabs.open(id[0]);
+        tabs.add_query(id[0], 1);
+        tabs.open(id[1]);
+        tabs.add_query(id[1], 2);
+        assert!(tabs.show_other(id[0], 77));
+        assert_eq!(tabs.active_id(), Some(id[0]));
+        assert_eq!(tabs.front_other(), Some(77));
+        assert_eq!(tabs.front_query(), None);
+        // The other connection keeps its own front.
+        tabs.activate(id[1]);
+        assert_eq!((tabs.front_other(), tabs.front_query()), (None, Some(&2)));
+        // Choosing a query tab brings it back; so does closing the terminal.
+        tabs.show_other(id[0], 77);
+        assert!(tabs.select_query(0));
+        assert_eq!((tabs.front_other(), tabs.front_query()), (None, Some(&1)));
+        tabs.show_other(id[0], 77);
+        tabs.clear_other(77);
+        assert_eq!(tabs.front_query(), Some(&1));
+        assert!(!tabs.show_other(Uuid::new_v4(), 1));
     }
 }

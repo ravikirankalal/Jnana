@@ -87,6 +87,14 @@ impl Workspace {
                     SavedTab::File(path) if crate::scratch::connection_of(path, cx).is_some() => continue,
                     SavedTab::File(path) if path.is_file() => scripts::open_file_tab(path, id, window, cx),
                     SavedTab::File(_) => continue,
+                    // Its blocks come back; its connection opens when it is
+                    // focused, a Production one after Connect (decision 8).
+                    SavedTab::Terminal(terminal) => {
+                        let terminal = *terminal;
+                        let tab = cx.new(|cx| jnana_terminal::TerminalTab::new(terminal, id, true, window, cx));
+                        self.add_terminal(id, tab, false, window, cx);
+                        continue;
+                    }
                     SavedTab::Table { schema, name } => {
                         let target = TableTarget::new(schema.clone(), name.clone());
                         cx.new(|cx| {
@@ -154,6 +162,7 @@ impl Workspace {
                         }
                         scripts::tab_file(q, cx).map(SavedTab::File)
                     })
+                    .chain(self.terminals_of(c.id).iter().map(|t| SavedTab::Terminal(t.read(cx).id())))
                     .collect(),
             })
             .collect();

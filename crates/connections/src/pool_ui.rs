@@ -13,7 +13,7 @@ use gpui_kit::{
     AnyElement, App, ElementId, EntityId, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, rems,
 };
-use jnana_db::{Engine, Link, Pin, PoolSnapshot, PooledConn};
+use jnana_db::{Engine, Link, Pin, PoolSnapshot, PooledConn, TerminalConn};
 use uuid::Uuid;
 
 use crate::{ConnectionRegistry, SessionKey, SessionView, session_id_label};
@@ -155,6 +155,31 @@ pub fn conn_state(conn: &PooledConn, view: Option<&SessionView>, now: Instant) -
     }
 }
 
+/// A terminal's own connection's state (pure): lost, running, in a
+/// transaction, or idle (the pool keeps no idle time for it, so the row
+/// says "Idle" alone, see [`terminal_state_text`]).
+pub fn terminal_state(conn: &TerminalConn, view: Option<&SessionView>, now: Instant) -> ConnState {
+    let state = view.and_then(|v| v.state.as_ref());
+    if state.is_some_and(|s| s.link == Link::Lost) {
+        return ConnState::Lost;
+    }
+    if conn.busy {
+        return ConnState::Running(conn.busy_since.map(|t| now.saturating_duration_since(t)).unwrap_or_default());
+    }
+    match state.and_then(|s| s.txn.as_ref()) {
+        Some(txn) => ConnState::InTransaction(txn.writes.len()),
+        None => ConnState::Idle(Duration::ZERO),
+    }
+}
+
+/// [`terminal_state`]'s words: "Idle" without a time.
+pub fn terminal_state_text(state: &ConnState) -> String {
+    match state {
+        ConnState::Idle(_) => "Idle".into(),
+        other => other.text(),
+    }
+}
+
 /// The pin's tooltip on a tab: ("Pinned to pid 25401: SET search_path.",
 /// "Closing the tab releases it.") or ("Pinned to pid 25412: transaction
 /// open.", "Commit or Roll back releases it.").
@@ -190,6 +215,8 @@ pub fn waiting_hint(n: usize) -> String {
 pub const POPOVER_HINT: &str = "Jnana gives each run a free connection and takes it back when the run ends, so you never pick one. Idle connections close after 5 minutes; one stays open.";
 pub const CANCEL_NOTE: &str = "Cancel requests use one more short connection of their own.";
 pub const UI_ROW: &str = "Schema and completion";
+/// A terminal tab's own connection in the popover.
+pub const TERMINAL_ROW: &str = "Terminal";
 pub const SEGMENT_TITLE_UI: &str = "The app’s own connection for schema browsing and completion, not counted.";
 
 // ---------------------------------------------------------------------------
@@ -432,6 +459,61 @@ pub fn popover(id: Uuid, tabs: &[TabInfo], actions: PopoverActions, cx: &App) ->
                 .into_any_element()
         })
         .collect();
+    // Terminals · Not counted: each terminal tab's own connection, held for
+    // the tab's life (phase 6).
+    let terminal_rows: Vec<AnyElement> = pool
+        .terminals
+        .iter()
+        .map(|t| {
+            let view = views.iter().find(|v| v.key.session == t.session);
+            let state = terminal_state(t, view, now);
+            let tab = EntityId::from(t.holder.0);
+            let pid = view.map(|v| session_id_label(engine, &v.info.session_id)).unwrap_or_default();
+            let n = t.session.number();
+            h_flex()
+                .id(ElementId::Name(format!("pool-terminal-{n}").into()))
+                .test_support()
+                .min_h(rems(2.8))
+                .px(rems(0.4))
+                .gap(rems(0.6667))
+                .rounded(rems(0.4))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(rems(0.1333))
+                        .child(
+                            h_flex()
+                                .gap(rems(0.4))
+                                .when(state.pinned(), |r| r.child(pin_glyph(&Pin::Transaction, &theme)))
+                                .child(TERMINAL_ROW)
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(state.color(&theme))
+                                        .when(!matches!(state, ConnState::Idle(_)), |d| d.font_weight(FontWeight::MEDIUM))
+                                        .child(terminal_state_text(&state)),
+                                ),
+                        )
+                        .child(h_flex().min_w_0().child(tab_link(
+                            ElementId::Name(format!("pool-terminal-tab-{n}").into()),
+                            tab,
+                            title_of(tab),
+                            actions.show_tab.clone(),
+                            &theme,
+                        ))),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_color(theme.muted_foreground)
+                        .child(pid),
+                )
+                .into_any_element()
+        })
+        .collect();
     let ui = connections.ui_connection(id).cloned().unwrap_or_default();
     let ui_state = if ui.busy {
         "Reading".to_string()
@@ -497,6 +579,11 @@ pub fn popover(id: Uuid, tabs: &[TabInfo], actions: PopoverActions, cx: &App) ->
                 ),
         )
         .child(div().px(rems(0.4)).py(rems(0.1333)).text_xs().text_color(theme.muted_foreground).child(CANCEL_NOTE))
+        .when(!terminal_rows.is_empty(), |p| {
+            p.child(div().my_1().h(gpui_kit::px(1.)).bg(theme.border))
+                .child(section_head("Terminals", "Not counted".into(), &theme))
+                .children(terminal_rows)
+        })
         .child(div().my_1().h(gpui_kit::px(1.)).bg(theme.border))
         .child(div().px(rems(0.4)).py(rems(0.1333)).text_xs().text_color(theme.muted_foreground).child(POPOVER_HINT))
         .child(
@@ -594,6 +681,17 @@ mod tests {
         assert_eq!(conn_state(&c, None, now), ConnState::InTransaction(0));
         let idle = PooledConn { idle_since: Some(now - Duration::from_secs(72)), ..conn(2, None, false, None) };
         assert_eq!(conn_state(&idle, None, now), ConnState::Idle(Duration::from_secs(72)));
+    }
+
+    #[test]
+    fn a_terminal_row_says_running_or_idle_without_a_time() {
+        let now = Instant::now();
+        let mut t = TerminalConn { session: SessionId::new(101), holder: Borrower(7), busy: true, busy_since: Some(now - Duration::from_secs(3)) };
+        let running = terminal_state(&t, None, now);
+        assert_eq!(running, ConnState::Running(Duration::from_secs(3)));
+        assert_eq!(terminal_state_text(&running), "Running 0:03");
+        t.busy = false;
+        assert_eq!(terminal_state_text(&terminal_state(&t, None, now)), "Idle");
     }
 
     #[test]

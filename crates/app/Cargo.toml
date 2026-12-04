@@ -19,6 +19,7 @@ jnana-explorer = { path = "../explorer" }
 jnana-query = { path = "../query" }
 jnana-scripts = { path = "../scripts" }
 jnana-activity = { path = "../activity" }
+jnana-terminal = { path = "../terminal" }
 anyhow.workspace = true
 uuid.workspace = true
 chrono.workspace = true
@@ -32,4 +33,5 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 jnana-query = { path = "../query", features = ["test-support"] }
 jnana-explorer = { path = "../explorer", features = ["test-support"] }
 jnana-connections = { path = "../connections", features = ["test-support"] }
+jnana-terminal = { path = "../terminal", features = ["test-support"] }
 jnana-db = { workspace = true, features = ["test-support"] }

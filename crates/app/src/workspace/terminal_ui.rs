@@ -1,0 +1,259 @@
+//! Terminal tabs in the shell (phase 6, decisions 1, 2, 7, 8): they sit in
+//! their connection's tab strip after its query tabs, a connection can have
+//! several, ⌃` opens one on the connection in front. Each holds its own
+//! connection ([`TerminalTab`]); closing one with a transaction open asks
+//! first. Restored terminals reopen their connection when focused (a
+//! Production one waits for Connect).
+
+use gpui_kit::component::button::Button;
+use gpui_kit::component::tab::Tab;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
+use gpui_kit::{
+    AppContext as _, Context, Entity, EntityId, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems,
+};
+use jnana_connections::ConnectionRegistry;
+use jnana_terminal::{TerminalEvent, TerminalTab};
+use jnana_ui::AppIcon;
+use uuid::Uuid;
+
+use super::{Workspace, tab_close};
+
+/// "Terminal", then "Terminal 2", "Terminal 3" on the same connection.
+pub(crate) fn terminal_title(n: usize) -> SharedString {
+    if n == 0 { "Terminal".into() } else { format!("Terminal {}", n + 1).into() }
+}
+
+impl Workspace {
+    /// Every terminal tab, on any connection, in the order they opened.
+    pub fn terminal_tabs(&self) -> Vec<Entity<TerminalTab>> {
+        self.terminals.iter().map(|(_, t)| t.clone()).collect()
+    }
+
+    /// The terminal tabs of `connection`, in strip order.
+    pub fn terminals_of(&self, connection: Uuid) -> Vec<Entity<TerminalTab>> {
+        self.terminals.iter().filter(|(c, _)| *c == connection).map(|(_, t)| t.clone()).collect()
+    }
+
+    /// The terminal tab in front of the connection in front, if one is.
+    pub fn front_terminal(&self) -> Option<Entity<TerminalTab>> {
+        let id = self.conns.front_other()?;
+        self.terminals.iter().find(|(_, t)| t.entity_id().as_u64() == id).map(|(_, t)| t.clone())
+    }
+
+    fn find_terminal(&self, id: EntityId) -> Option<Entity<TerminalTab>> {
+        self.terminals.iter().find(|(_, t)| t.entity_id() == id).map(|(_, t)| t.clone())
+    }
+
+    /// A terminal's title in its strip.
+    pub(super) fn terminal_title_of(&self, tab: &Entity<TerminalTab>) -> SharedString {
+        let Some((connection, _)) = self.terminals.iter().find(|(_, t)| t == tab) else { return terminal_title(0) };
+        let n = self.terminals_of(*connection).iter().position(|t| t == tab).unwrap_or(0);
+        terminal_title(n)
+    }
+
+    /// ⌃`, the palette, the tab menu: a new terminal on `connection` (else
+    /// the connection in front), opening that connection's tab when needed.
+    pub fn open_terminal(&mut self, connection: Option<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(connection) = connection.or(self.conns.active_id()) else { return };
+        if ConnectionRegistry::global(cx).read(cx).profile(connection).is_none() {
+            return;
+        }
+        if self.conns.position(connection).is_none() {
+            self.open_connection(connection, window, cx);
+        } else {
+            self.conns.activate(connection);
+            self.bring_forward(connection, cx);
+        }
+        let tab = cx.new(|cx| TerminalTab::new(Uuid::new_v4(), connection, false, window, cx));
+        self.add_terminal(connection, tab, true, window, cx);
+    }
+
+    /// Puts terminal `tab` in `connection`'s strip, in front when `front`.
+    pub(super) fn add_terminal(
+        &mut self,
+        connection: Uuid,
+        tab: Entity<TerminalTab>,
+        front: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let subscription = cx.subscribe_in(&tab, window, |this, tab, event: &TerminalEvent, window, cx| {
+            this.on_terminal_event(tab, event, window, cx)
+        });
+        self.terminal_subscriptions.insert(tab.entity_id(), subscription);
+        self.terminals.push((connection, tab.clone()));
+        self.number_terminals(connection, cx);
+        if front {
+            self.conns.show_other(connection, tab.entity_id().as_u64());
+            self.focus_front(window, cx);
+        }
+        self.persist_session(cx);
+        cx.notify();
+    }
+
+    /// Gives `connection`'s terminals their strip titles, which History
+    /// names their runs by.
+    fn number_terminals(&mut self, connection: Uuid, cx: &mut Context<Self>) {
+        for (n, tab) in self.terminals_of(connection).into_iter().enumerate() {
+            tab.update(cx, |t, cx| t.set_title(terminal_title(n), cx));
+        }
+    }
+
+    /// Brings terminal `tab` (with its connection) to the front.
+    pub(super) fn select_terminal(&mut self, tab: &Entity<TerminalTab>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(connection) = self.terminals.iter().find(|(_, t)| t == tab).map(|(c, _)| *c) else { return };
+        let switched = self.conns.active_id() != Some(connection);
+        self.conns.show_other(connection, tab.entity_id().as_u64());
+        if switched {
+            self.bring_forward(connection, cx);
+            self.persist_session(cx);
+        }
+        self.focus_front(window, cx);
+        cx.notify();
+    }
+
+    /// Brings the tab with entity id `id` forward when it is a terminal;
+    /// whether it was one.
+    pub(super) fn show_terminal(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(tab) = self.find_terminal(id) else { return false };
+        self.select_terminal(&tab, window, cx);
+        true
+    }
+
+    /// Closes terminal `tab`; with a transaction open on its connection it
+    /// asks first (Commit, Roll back or Cancel), as a query tab does.
+    pub fn request_close_terminal(&mut self, tab: &Entity<TerminalTab>, window: &mut Window, cx: &mut Context<Self>) {
+        let key = tab.read(cx).session_key().filter(|_| tab.read(cx).txn(cx).is_some());
+        if let Some(key) = key {
+            let this = cx.entity().downgrade();
+            let tab = tab.clone();
+            jnana_query::txn::guard(key, jnana_query::txn::GuardReason::CloseTab, window, cx, move |window, cx| {
+                _ = this.update(cx, |this, cx| this.request_close_terminal(&tab, window, cx));
+            });
+            return;
+        }
+        self.close_terminal(tab, window, cx);
+    }
+
+    /// Closes terminal `tab` now: its connection closes and its saved blocks
+    /// are forgotten.
+    fn close_terminal(&mut self, tab: &Entity<TerminalTab>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.terminals.iter().position(|(_, t)| t == tab) else { return };
+        let (connection, _) = self.terminals.remove(ix);
+        self.number_terminals(connection, cx);
+        self.terminal_subscriptions.remove(&tab.entity_id());
+        self.conns.clear_other(tab.entity_id().as_u64());
+        tab.update(cx, |t, cx| t.close(false, cx));
+        self.persist_session(cx);
+        self.focus_front(window, cx);
+        cx.notify();
+    }
+
+    /// Closes the terminals of `connection` (its tab closed, or its profile
+    /// was deleted).
+    pub(super) fn drop_terminals(&mut self, connection: Uuid, cx: &mut Context<Self>) {
+        let tabs = self.terminals_of(connection);
+        self.terminals.retain(|(c, _)| *c != connection);
+        for tab in tabs {
+            self.terminal_subscriptions.remove(&tab.entity_id());
+            self.conns.clear_other(tab.entity_id().as_u64());
+            tab.update(cx, |t, cx| t.close(false, cx));
+        }
+    }
+
+    /// A restored Production connection was connected: its terminals no
+    /// longer wait for Connect (they open when focused).
+    pub(super) fn release_held_terminals(&mut self, connection: Uuid, cx: &mut Context<Self>) {
+        for tab in self.terminals_of(connection) {
+            tab.update(cx, |t, cx| t.release_hold(cx));
+        }
+    }
+
+    fn on_terminal_event(&mut self, tab: &Entity<TerminalTab>, event: &TerminalEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            // Decision 6: only `\e` and EDIT put a statement in the scratch tab.
+            TerminalEvent::EditInScratch { connection, text } => self.open_in_scratch(*connection, text, false, window, cx),
+            // Decision 3: a result opens in a query tab, which runs it.
+            TerminalEvent::OpenInGrid { connection, sql } => self.open_sql_on(*connection, sql.clone(), true, window, cx),
+            TerminalEvent::OpenFile(path) => {
+                let sql = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sql"));
+                let connection = tab.read(cx).connection();
+                if sql && path.is_file() {
+                    self.open_script(connection, path, window, cx);
+                } else if path.exists() {
+                    cx.reveal_path(path);
+                }
+            }
+            TerminalEvent::Quit => {
+                let tab = tab.clone();
+                cx.defer_in(window, move |this, window, cx| this.request_close_terminal(&tab, window, cx));
+            }
+            // Phase 7's history tab answers this (QueryKey::of(connection, engine, sql)).
+            TerminalEvent::ShowHistory { .. } => {}
+            TerminalEvent::TitleChanged | TerminalEvent::RunningChanged | TerminalEvent::StateChanged => {}
+        }
+        cx.notify();
+    }
+
+    /// The terminal tabs of connection `connection` for its strip, after its
+    /// query tabs: the terminal mark (a spinner while running), the
+    /// transaction pin, the close button.
+    pub(super) fn render_terminal_tabs(&self, connection: Uuid, cx: &mut Context<Self>) -> Vec<Tab> {
+        let front = self.conns.front_other();
+        let theme = cx.theme().clone();
+        self.terminals_of(connection)
+            .into_iter()
+            .enumerate()
+            .map(|(n, tab)| {
+                let title = terminal_title(n);
+                let group: SharedString = format!("terminal-tab-{}", tab.entity_id()).into();
+                let (running, txn, pid) = {
+                    let t = tab.read(cx);
+                    (t.is_running(), t.txn(cx).is_some(), t.pid(cx).map(|p| jnana_connections::session_id_label(t.engine(), &p)))
+                };
+                let tip: SharedString = match &pid {
+                    Some(pid) => format!("{title}\nIts own connection, {pid}").into(),
+                    None => format!("{title}\nIts own connection").into(),
+                };
+                let is_front = front == Some(tab.entity_id().as_u64());
+                let close = tab.clone();
+                let pin = txn.then(|| {
+                    jnana_connections::pool_ui::pin_glyph(&jnana_db::Pin::Transaction, &theme).ml_1().into_any_element()
+                });
+                Tab::new()
+                    .group(group.clone())
+                    .label(title.clone())
+                    .aria_label(title)
+                    .children(pin)
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .prefix(div().pl_2().mr(rems(-0.375)).map(|this| {
+                        if running {
+                            this.child(gpui_kit::component::spinner::Spinner::new().xsmall())
+                        } else {
+                            this.child(Icon::new(AppIcon::Terminal).xsmall().text_color(theme.muted_foreground))
+                        }
+                    }))
+                    .suffix(h_flex().items_center().child(tab_close(
+                        group,
+                        is_front,
+                        Button::new(("close-terminal", tab.entity_id().as_u64()))
+                            .accessibility_label("Close terminal")
+                            .on_click(cx.listener(move |this, _, window, cx| this.request_close_terminal(&close, window, cx))),
+                    )))
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminals_are_numbered_after_the_first() {
+        assert_eq!(terminal_title(0), "Terminal");
+        assert_eq!(terminal_title(1), "Terminal 2");
+    }
+}

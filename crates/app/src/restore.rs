@@ -14,6 +14,7 @@
 //! connection <id>
 //! file <connection id> <path>
 //! table <connection id> <schema>\t<name>
+//! terminal <connection id> <terminal id>
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -29,6 +30,8 @@ pub const SESSION_FILE: &str = "session.txt";
 pub enum SavedTab {
     File(PathBuf),
     Table { schema: String, name: String },
+    /// A terminal tab, by its id (which names its saved blocks).
+    Terminal(Uuid),
 }
 
 /// An open connection and its tabs, in tab order.
@@ -57,6 +60,7 @@ impl SavedSession {
                 match tab {
                     SavedTab::File(path) => out.push_str(&format!("file {} {}\n", c.id, path.display())),
                     SavedTab::Table { schema, name } => out.push_str(&format!("table {} {schema}\t{name}\n", c.id)),
+                    SavedTab::Terminal(id) => out.push_str(&format!("terminal {} {id}\n", c.id)),
                 }
             }
         }
@@ -75,12 +79,15 @@ impl SavedSession {
                         session.connections.push(SavedConnection { id, tabs: Vec::new() });
                     }
                 }
-                "file" | "table" => {
+                "file" | "table" | "terminal" => {
                     let Some((id, value)) = rest.split_once(' ') else { continue };
                     let Ok(id) = id.parse::<Uuid>() else { continue };
                     let Some(conn) = session.connections.iter_mut().find(|c| c.id == id) else { continue };
                     let tab = if kind == "file" {
                         SavedTab::File(PathBuf::from(value))
+                    } else if kind == "terminal" {
+                        let Ok(terminal) = value.trim().parse::<Uuid>() else { continue };
+                        SavedTab::Terminal(terminal)
                     } else {
                         let Some((schema, name)) = value.split_once('\t') else { continue };
                         SavedTab::Table { schema: schema.into(), name: name.into() }
@@ -140,6 +147,7 @@ mod tests {
                     tabs: vec![
                         SavedTab::File("/home/me/Jnana/nfs prod/Query 1.sql".into()),
                         SavedTab::Table { schema: "public".into(), name: "orders".into() },
+                        SavedTab::Terminal(Uuid::new_v4()),
                     ],
                 },
                 SavedConnection { id: b, tabs: vec![] },

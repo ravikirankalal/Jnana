@@ -29,6 +29,8 @@ pub fn init(cx: &mut App) {
     jnana_connections::init(cx);
     jnana_query::txn::init(cx);
     jnana_explorer::init(cx);
+    // Terminal tabs: their key bindings (⌃` opens one) and blocks folder.
+    jnana_terminal::init(cx);
     palette::init(cx);
     scripts::init(cx);
     scratch::init(cx);

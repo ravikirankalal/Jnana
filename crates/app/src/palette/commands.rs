@@ -116,6 +116,17 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
         command("next-query-tab", "Next query tab", AppIcon::Forward, Route::Shell(C::NextQueryTab), Some(Box::new(NextQueryTab))),
         command("back", "Back to previous tab", AppIcon::Back, Route::Shell(C::NavigateBack), Some(Box::new(NavigateBack))),
         command("forward", "Forward to next tab", AppIcon::Forward, Route::Shell(C::NavigateForward), Some(Box::new(NavigateForward))),
+        // The terminal (phase 6): one on the connection in front; Clear and
+        // history search act on the terminal that has focus.
+        command("new-terminal", "New terminal", AppIcon::Terminal, Route::Shell(C::NewTerminal), Some(Box::new(jnana_terminal::OpenTerminal))),
+        PaletteCommand {
+            context: Some(jnana_terminal::CONTEXT),
+            ..command("clear-terminal", "Clear terminal", AppIcon::Terminal, Route::Dispatch, Some(Box::new(jnana_terminal::ClearBlocks)))
+        },
+        PaletteCommand {
+            context: Some(jnana_terminal::CONTEXT),
+            ..command("search-terminal-history", "Search terminal history", AppIcon::History, Route::Dispatch, Some(Box::new(jnana_terminal::SearchHistory)))
+        },
         command("new-connection", "New connection…", AppIcon::Add, Route::Shell(C::NewConnection), Some(Box::new(NewConnection))),
         command("close-connection", "Close connection…", AppIcon::Close, Route::Shell(C::CloseConnection), None),
         command("history", "Query history…", AppIcon::History, Route::Dispatch, Some(Box::new(ShowHistory))),
