@@ -37,9 +37,10 @@ Oracle, dropped-session and timing tests need all three servers.
 ## Headless screenshots
 
 `crates/shots` draws the real `Workspace` in a GPUI test window with the real
-offscreen renderer (Metal on macOS, WGPU on Linux), the real text system and
-the embedded fonts, at 1440×900 and 2× scale, light and dark. It needs no
-server, Xvfb or built binary. Connections are simulated
+offscreen Metal renderer, the real text system and the embedded fonts, at
+1440×900 and 2× scale, light and dark. It needs no server, Xvfb or built
+binary. It runs on macOS only: elsewhere, or with no GPU renderer, it prints
+why it skipped and passes, so Linux CI is unaffected. Connections are simulated
 (`ConnectionRegistry::simulate_session`), runs are replayed
 (`QueryTab::replay_run`) and History is seeded on disk.
 
