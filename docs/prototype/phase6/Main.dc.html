@@ -1,0 +1,674 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jnana terminal</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+
+  <!-- Title bar: window controls, sidebar, back/forward, connection tabs -->
+  <div style="{{s.titleBar}}">
+    <div style="display: flex; gap: 8px; padding: 0 12px 0 16px; align-items: center">
+      <span aria-hidden="true" style="{{s.light}}"></span><span aria-hidden="true" style="{{s.light}}"></span><span aria-hidden="true" style="{{s.light}}"></span>
+    </div>
+    <div style="display: flex; align-items: center; gap: 2px; padding-right: 8px">
+      <button type="button" aria-label="Toggle sidebar" style="{{s.icon}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M9 3v18"></path></svg></button>
+      <button type="button" aria-label="Back" style="{{s.icon}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg></button>
+      <button type="button" aria-label="Forward" disabled style="{{s.iconOff}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></button>
+    </div>
+    <button type="button" style="{{s.connSel}}">
+      <span aria-label="Connected" style="{{s.okDot}}"></span><span>{{d.conn}}</span><sc-if value="{{d.prod}}" hint-placeholder-val="{{ false }}"><span style="{{s.prodWord}}">Production</span></sc-if>
+      <span aria-label="Close connection" style="{{s.x}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></span>
+    </button>
+    <button type="button" style="{{s.conn}}"><span aria-label="Disconnected" style="{{s.ringDot}}"></span><span>{{d.other}}</span></button>
+    <button type="button" aria-label="Open connection" style="{{s.plus}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button>
+  </div>
+
+  <div style="display: flex; flex: 1; min-height: 0">
+
+    <!-- View rail -->
+    <div role="tablist" aria-label="Sidebar views" aria-orientation="vertical" style="{{s.rail}}">
+      <button type="button" role="tab" aria-label="Database" aria-selected="true" style="{{s.railOn}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.5"></ellipse><path d="M4.5 5.5v13c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5v-13M4.5 12c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5"></path></svg></button>
+      <button type="button" role="tab" aria-label="Scripts" aria-selected="false" style="{{s.railOff}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.file}}"></path></svg></button>
+    </div>
+
+    <!-- Sidebar (hidden with ⌘B while the settings are open) -->
+    <sc-if value="{{showSide}}" hint-placeholder-val="{{ true }}">
+    <div style="{{s.sidebar}}">
+      <div style="{{s.viewHead}}"><span style="font-weight: 500">Database</span><span style="{{s.meta}}">{{d.db}}</span></div>
+      <div style="display: flex; flex-direction: column; padding: 6px">
+        <div style="{{s.treeHead}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>Tables<span style="{{s.metaR}}">{{d.treeCount}}</span></div>
+        <sc-for list="{{d.tree}}" as="n" hint-placeholder-count="6">
+          <div style="{{s.treeRow}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="{{s.mutedC}}"><path d="{{I.table}}"></path></svg><span style="{{s.ellipsis}}">{{n.name}}</span><span style="{{s.metaR}}">{{n.meta}}</span></div>
+        </sc-for>
+      </div>
+    </div>
+    </sc-if>
+
+    <!-- Main area -->
+    <div style="position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column">
+
+      <!-- Tab strip of this connection -->
+      <div style="{{s.tabBar}}">
+        <div role="tablist" aria-label="Tabs on this connection" style="display: flex; align-items: stretch; min-width: 0">
+          <sc-for list="{{tabs}}" as="tb" hint-placeholder-count="3">
+            <button type="button" role="tab" aria-selected="{{tb.selected}}" style="{{tb.style}}">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="{{s.mutedC}}"><path d="{{tb.icon}}"></path></svg>
+              <span style="{{s.ellipsis}}">{{tb.label}}</span>
+              <span aria-label="Close tab" style="{{tb.xStyle}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></span>
+            </button>
+          </sc-for>
+          <button type="button" aria-label="New tab" style="{{s.plus}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button>
+        </div>
+      </div>
+
+      <!-- Status header: the connection, the transaction, the Settings button -->
+      <div style="{{s.header}}">
+        <span style="display: flex; align-items: center; gap: 6px"><span style="{{s.okDot}}"></span><span style="{{s.fg}}">Connected</span></span>
+        <sc-for list="{{d.headItems}}" as="h" hint-placeholder-count="5"><span style="white-space: nowrap">{{h.text}}</span></sc-for>
+        <span style="flex: 1"></span>
+        <span style="{{txnStyle}}">{{d.txnText}}</span>
+        <sc-if value="{{d.prod}}" hint-placeholder-val="{{ false }}"><span style="{{s.prodPill}}">Production</span></sc-if>
+        <span style="position: relative; display: flex">
+          <button type="button" aria-label="Terminal settings" aria-pressed="{{sheetOpenStr}}" onClick="{{toggleSheet}}" style="{{setBtnStyle}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="{{I.sliders}}"></path></svg><span>Settings</span><span style="{{s.changedCount}}">{{changedShort}}</span></button>
+          <sc-if value="{{isEntry}}" hint-placeholder-val="{{ false }}">
+            <span role="tooltip" style="{{s.tooltip}}">Terminal settings for {{d.termName}}<span style="{{s.tipKey}}">also ⌘K → Terminal settings</span></span>
+          </sc-if>
+        </span>
+      </div>
+
+      <div style="display: flex; flex: 1; min-height: 0">
+
+        <!-- The transcript: blocks, then the live prompt as the next line -->
+        <div role="log" aria-label="{{transcriptLabel}}" style="{{transcriptStyle}}">
+          <div style="{{s.welcome}}">
+            <sc-for list="{{d.welcome}}" as="w" hint-placeholder-count="3"><div style="{{w.style}}">{{w.text}}</div></sc-for>
+          </div>
+          <sc-for list="{{blocks}}" as="b" hint-placeholder-count="6">
+            <div style="{{s.block}}">
+              <span aria-label="{{b.markLabel}}" style="{{b.gutStyle}}">{{b.gut}}</span>
+              <div style="display: flex; flex-direction: column; flex: 1; min-width: 0">
+                <div style="{{s.pline}}">
+                  <span style="{{s.typed}}"><sc-for list="{{b.ptoks}}" as="k" hint-placeholder-count="1"><span style="{{k.style}}">{{k.text}}</span></sc-for><sc-for list="{{b.toks}}" as="k" hint-placeholder-count="4"><span style="{{k.style}}">{{k.text}}</span></sc-for><sc-if value="{{b.live}}" hint-placeholder-val="{{ false }}"><span aria-hidden="true" style="{{s.caret}}"></span></sc-if></span>
+                  <span style="{{s.right}}"><sc-for list="{{b.right}}" as="r" hint-placeholder-count="2"><span style="{{r.style}}">{{r.text}}</span></sc-for></span>
+                </div>
+                <sc-if value="{{b.hasOut}}" hint-placeholder-val="{{ true }}">
+                  <div style="{{s.outBox}}">
+                    <sc-for list="{{b.lines}}" as="ln" hint-placeholder-count="3"><div style="{{ln.style}}"><sc-for list="{{ln.segs}}" as="g" hint-placeholder-count="1"><span style="{{g.style}}">{{g.text}}</span></sc-for></div></sc-for>
+                    <sc-if value="{{b.wide}}" hint-placeholder-val="{{ false }}"><span aria-hidden="true" style="{{s.fade}}"></span></sc-if>
+                  </div>
+                  <sc-if value="{{b.wide}}" hint-placeholder-val="{{ false }}">
+                    <div style="{{s.hbarRow}}"><div role="scrollbar" aria-orientation="horizontal" aria-label="Scroll the result sideways" aria-valuenow="0" style="{{s.hbar}}"><div style="{{b.thumb}}"></div></div><span style="{{s.hbarNote}}">{{b.wideNote}}</span></div>
+                  </sc-if>
+                </sc-if>
+                <sc-if value="{{b.gate}}" hint-placeholder-val="{{ false }}">
+                  <div role="group" aria-label="Commit or roll back" style="{{s.gate}}">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="{{s.ochreC}}"><path d="{{I.warn}}"></path></svg>
+                    <span style="display: flex; flex-direction: column; flex: 1; min-width: 0"><span style="{{s.fg}}">{{b.gateTitle}}</span><span style="{{s.meta}}">Nothing is committed until you choose Commit, or type COMMIT; or ROLLBACK;</span></span>
+                    <button type="button" style="{{s.outlineSm}}">Roll back</button>
+                    <button type="button" style="{{s.warnSm}}">Commit</button>
+                  </div>
+                </sc-if>
+              </div>
+            </div>
+          </sc-for>
+        </div>
+
+        <!-- Terminal settings: this terminal only -->
+        <sc-if value="{{sheetOpen}}" hint-placeholder-val="{{ false }}">
+        <aside aria-label="Terminal settings" style="{{s.sheet}}">
+          <div style="{{s.sheetHead}}">
+            <div style="display: flex; flex-direction: column; gap: 2px; min-width: 0">
+              <h2 style="margin: 0; font-size: 14px; font-weight: 600">Terminal settings</h2>
+              <span style="{{s.meta}}">{{d.termName}} on {{d.conn}} · {{d.client}}</span>
+            </div>
+            <button type="button" aria-label="Close terminal settings" onClick="{{toggleSheet}}" style="{{s.icon}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></button>
+          </div>
+          <div style="{{s.sheetNote}}">
+            <span>Only this terminal: nothing here, and no command typed in it, changes another terminal. Kept with the terminal across restarts. Changing a value runs its command in the transcript.</span>
+          </div>
+          <div style="{{s.sheetFilter}}">
+            <label style="{{s.filterBox}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m21 21-4.3-4.3M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z"></path></svg><input aria-label="Filter settings" placeholder="{{d.filterHint}}" style="{{s.filterInput}}"></label>
+            <span style="{{s.meta}}">{{changedLong}}</span>
+          </div>
+          <div style="{{s.sheetBody}}">
+            <sc-for list="{{cols}}" as="c" hint-placeholder-count="2">
+              <div style="display: flex; flex-direction: column; gap: 14px; flex: 1; min-width: 0">
+                <sc-for list="{{c.groups}}" as="g" hint-placeholder-count="2">
+                  <section aria-label="{{g.name}}" style="display: flex; flex-direction: column">
+                    <h3 style="{{s.groupHead}}">{{g.name}}</h3>
+                    <sc-for list="{{g.rows}}" as="r" hint-placeholder-count="4">
+                      <div style="{{s.row}}">
+                        <div style="display: flex; flex-direction: column; gap: 2px; min-width: 0">
+                          <span style="display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0"><span style="{{s.rLabel}}">{{r.label}}</span><span style="{{r.tagStyle}}">{{r.tag}}</span></span>
+                          <code style="{{s.rCmd}}">{{r.cmdText}}</code>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 4px; flex: none">
+                          <sc-if value="{{r.canReset}}" hint-placeholder-val="{{ false }}"><button type="button" aria-label="{{r.resetLabel}}" title="{{r.resetLabel}}" onClick="{{r.reset}}" style="{{s.iconSm}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.undo}}"></path></svg></button></sc-if>
+                          <sc-if value="{{r.isSw}}" hint-placeholder-val="{{ false }}"><button type="button" role="switch" aria-checked="{{r.on}}" aria-label="{{r.label}}" onClick="{{r.act}}" style="{{r.track}}"><span style="{{r.knob}}"></span></button></sc-if>
+                          <sc-if value="{{r.isEn}}" hint-placeholder-val="{{ true }}"><button type="button" aria-haspopup="listbox" aria-label="{{r.label}}: {{r.val}}" onClick="{{r.act}}" style="{{s.select}}"><span style="{{s.ellipsis}}">{{r.val}}</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="{{s.mutedC}}"><path d="m6 9 6 6 6-6"></path></svg></button></sc-if>
+                          <sc-if value="{{r.isTx}}" hint-placeholder-val="{{ false }}"><input aria-label="{{r.label}}" value="{{r.val}}" style="{{r.inStyle}}"></sc-if>
+                          <sc-if value="{{r.isRo}}" hint-placeholder-val="{{ false }}"><span style="{{s.roVal}}">{{r.val}}</span></sc-if>
+                          <sc-if value="{{r.isEntry}}" hint-placeholder-val="{{ false }}"><span style="{{s.entryVal}}">{{r.val}}</span><button type="button" aria-label="{{r.removeLabel}}" title="{{r.removeLabel}}" onClick="{{r.remove}}" style="{{s.iconSm}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></button></sc-if>
+                        </div>
+                      </div>
+                    </sc-for>
+                    <sc-if value="{{g.hasAdd}}" hint-placeholder-val="{{ false }}"><button type="button" style="{{s.addBtn}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>{{g.add}}</button></sc-if>
+                  </section>
+                </sc-for>
+              </div>
+            </sc-for>
+          </div>
+
+          <sc-if value="{{confirm}}" hint-placeholder-val="{{ false }}">
+            <div role="alertdialog" aria-label="Reset to defaults" style="{{s.confirm}}">
+              <div style="font-weight: 600">Reset {{d.termName}} to the defaults?</div>
+              <div style="{{s.metaLine}}">{{confirmText}}</div>
+              <div style="{{s.cmdList}}"><sc-for list="{{resetCmds}}" as="c" hint-placeholder-count="2"><div style="{{c.style}}">{{c.text}}</div></sc-for></div>
+              <sc-if value="{{hasVars}}" hint-placeholder-val="{{ true }}">
+                <label style="display: flex; align-items: center; gap: 8px; font-size: 12px"><input type="checkbox" checked="{{alsoVars}}" onChange="{{toggleVars}}" style="{{s.ck}}"><span>{{varsText}}</span></label>
+              </sc-if>
+              <div style="display: flex; justify-content: flex-end; gap: 8px"><button type="button" onClick="{{cancelReset}}" style="{{s.outlineSm}}">Cancel<span style="{{s.hint}}">Esc</span></button><button type="button" onClick="{{doReset}}" style="{{s.primarySm}}">Reset</button></div>
+            </div>
+          </sc-if>
+
+          <div style="{{s.sheetFoot}}">
+            <button type="button" style="{{s.linkBtn}}">Defaults: Preferences › Terminal</button>
+            <button type="button" onClick="{{askReset}}" style="{{s.outlineSm}}">Reset to defaults</button>
+          </div>
+        </aside>
+        </sc-if>
+      </div>
+
+      <!-- ⌘K palette (entry points board) -->
+      <sc-if value="{{isEntry}}" hint-placeholder-val="{{ false }}">
+        <div role="dialog" aria-label="Command palette" style="{{s.pal}}">
+          <div style="{{s.palInput}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="{{s.mutedC}}"><path d="m21 21-4.3-4.3M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z"></path></svg><span>terminal set</span><span style="{{s.caret}}"></span></div>
+          <div style="{{s.palGroup}}">Actions</div>
+          <sc-for list="{{palRows}}" as="p" hint-placeholder-count="4">
+            <div style="{{p.style}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="{{s.mutedC}}"><path d="{{p.icon}}"></path></svg><span style="flex: 1; min-width: 0">{{p.label}}</span><span style="{{s.meta}}">{{p.meta}}</span><span style="{{s.palKey}}">{{p.key}}</span></div>
+          </sc-for>
+          <div style="{{s.palGroup}}">Typed in the terminal</div>
+          <div style="{{s.palRow}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="{{s.mutedC}}"><path d="{{I.term}}"></path></svg><span style="flex: 1; min-width: 0">SHOW ALL prints every setting into the transcript</span><span style="{{s.meta}}">SQL*Plus · \set and \pset in psql · status in mysql</span></div>
+          <div style="flex: 1"></div>
+          <div style="{{s.palFoot}}"><span>↑↓ Navigate   Esc Close</span><span>Open ↵</span></div>
+        </div>
+      </sc-if>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"engine":{"editor":"enum","options":["oracle","postgres","mariadb"],"default":"oracle"},"scene":{"editor":"enum","options":["term","settings","reset","entry"],"default":"term"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.theme ?? 'dark') === 'dark';
+    const engine = this.props.engine ?? 'oracle';
+    const scene = this.props.scene ?? 'term';
+    const t = dark ? {
+      bg: '#17191E', chrome: '#1B1E24', muted: '#262A32', hover: '#22262D', border: '#2C3039', popover: '#1E2128',
+      fg: '#E4E2DC', mutedFg: '#9AA0AB', lineNo: '#5C6370', primary: '#7D9BF0', onPrimary: '#10131A', sel: 'rgba(125,155,240,0.16)',
+      green: '#6CC3A9', red: '#F07C72', ochre: '#E0AE5C', kw: '#8EA8F5', str: '#6CC3A9', num: '#E0AE5C', shadow: 'rgba(0,0,0,0.45)',
+      ochreTint: 'rgba(224,174,92,0.14)', redTint: 'rgba(240,124,114,0.14)'
+    } : {
+      bg: '#F7F7F4', chrome: '#EFEFEA', muted: '#E5E5DF', hover: '#E9E9E3', border: '#DADAD2', popover: '#FBFBF9',
+      fg: '#1E222B', mutedFg: '#5B616C', lineNo: '#9A9EA6', primary: '#2D56C8', onPrimary: '#FFFFFF', sel: 'rgba(45,86,200,0.12)',
+      green: '#2E8070', red: '#B3362F', ochre: '#8F5A0D', kw: '#2D56C8', str: '#2E7A6B', num: '#8F5A0D', shadow: 'rgba(30,34,43,0.16)',
+      ochreTint: 'rgba(143,90,13,0.10)', redTint: 'rgba(179,54,47,0.09)'
+    };
+    const sans = 'Inter, sans-serif', mono = "'JetBrains Mono', monospace";
+    const I = {
+      file: 'M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z M14 3v5h5 M9 13h6 M9 17h4',
+      scratch: 'M13.4 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7.4 M18.4 2.6a2.1 2.1 0 1 1 3 3L16 11l-4 1 1-4z',
+      term: 'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M7 11l2-2-2-2 M11 13h4',
+      table: 'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M3 9h18 M3 15h18 M12 3v18',
+      sliders: 'M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M1 14h6 M9 8h6 M17 16h6',
+      undo: 'M3 7v6h6 M21 17a9 9 0 0 0-15-6.7L3 13',
+      gear: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z',
+      warn: 'M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z M12 9v4 M12 17h.01',
+      plusT: 'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M12 8v8 M8 12h8'
+    };
+
+    // ---- Text output helpers: never wrapped, nulls and table rules muted ----
+    const C = (n, r, w) => ({ n, r: !!r, w: w || 0 });
+    const show = (v, nul) => (v === null || v === undefined ? nul : String(v));
+    const widths = (cols, rows, nul) => cols.map((c, i) => Math.max(c.w, c.n.length, ...rows.map((r) => show(r[i], nul).length)));
+    const pad = (v, w, right) => (right ? String(v).padStart(w) : String(v).padEnd(w));
+    const center = (v, w) => { const l = Math.floor((w - v.length) / 2); return (' '.repeat(l) + v).padEnd(w); };
+    const segStyle = { out: t.fg, head: t.fg, rule: t.lineNo, muted: t.mutedFg, err: t.red, warn: t.ochre, link: t.primary, ok: t.green };
+    const L = (text, kind) => {
+      kind = kind || 'out';
+      const base = 'white-space: pre; height: 20px;';
+      if (kind === 'ran') return { style: 'white-space: pre-wrap; word-break: break-all; padding: 1px 0 3px; line-height: 18px; color: ' + t.mutedFg + ';', segs: [{ text: 'Ran as: ', style: 'color: ' + t.mutedFg + ';' }, { text, style: 'color: ' + t.mutedFg + '; font-style: italic;' }], len: 0 };
+      if (kind === 'link') return { style: base, segs: [{ text: text[0], style: 'color: ' + t.mutedFg + ';' }, { text: text[1], style: 'color: ' + t.primary + '; text-decoration: underline;' }, { text: text[2] || '', style: 'color: ' + t.mutedFg + ';' }], len: (text[0] + text[1]).length };
+      if (kind !== 'out' && kind !== 'head') return { style: base, segs: [{ text: text || ' ', style: 'color: ' + segStyle[kind] + ';' }], len: text.length };
+      const parts = text.split(/(\(null\)|\bNULL\b|│|\|)/);
+      const segs = parts.filter((p) => p !== '').map((p) => ({ text: p, style: 'color: ' + (p === '(null)' || p === 'NULL' ? t.mutedFg : p === '│' || p === '|' ? t.lineNo : segStyle[kind]) + ';' + (kind === 'head' ? ' font-weight: 500;' : '') }));
+      return { style: base, segs: segs.length ? segs : [{ text: ' ', style: '' }], len: text.length };
+    };
+    const oraTable = (cols, rows) => {
+      const ws = widths(cols, rows, '(null)');
+      return [L(cols.map((c, i) => pad(c.n, ws[i], c.r)).join(' '), 'head'), L(ws.map((w) => '-'.repeat(w)).join(' '), 'rule')]
+        .concat(rows.map((r) => L(r.map((v, i) => pad(show(v, '(null)'), ws[i], cols[i].r)).join(' '))));
+    };
+    const pgTable = (cols, rows) => {
+      const ws = widths(cols, rows, '(null)');
+      return [L(' ' + cols.map((c, i) => center(c.n, ws[i])).join(' │ '), 'head'), L(ws.map((w) => '─'.repeat(w + 2)).join('┼'), 'rule')]
+        .concat(rows.map((r) => L(' ' + r.map((v, i) => pad(show(v, '(null)'), ws[i], cols[i].r)).join(' │ '))));
+    };
+    const myTable = (cols, rows) => {
+      const ws = widths(cols, rows, 'NULL');
+      const rule = L('+' + ws.map((w) => '-'.repeat(w + 2)).join('+') + '+', 'rule');
+      return [rule, L('| ' + cols.map((c, i) => pad(c.n, ws[i])).join(' | ') + ' |', 'head'), rule]
+        .concat(rows.map((r) => L('| ' + r.map((v, i) => pad(show(v, 'NULL'), ws[i], cols[i].r)).join(' | ') + ' |')), [rule]);
+    };
+
+    // ---- Syntax colours for typed text ----
+    const KW = new Set('select from where and or order by desc asc limit group update set in begin commit rollback show define column format insert into values tee use delete as is not null count user desc describe fetch first rows only'.split(' '));
+    const toks = (src) => {
+      const out = [];
+      const re = /('[^']*'?|&\w+|:'?\w+'?|\\\w+|\d+(?:\.\d+)?|\w+|\s+|.)/g;
+      let m;
+      while ((m = re.exec(src))) {
+        const x = m[0];
+        let c = t.fg;
+        if (x[0] === "'") c = t.str;
+        else if (x[0] === '&' || (x[0] === ':' && x.length > 1)) c = t.ochre;
+        else if (x[0] === '\\') c = t.kw;
+        else if (/^\d/.test(x)) c = t.num;
+        else if (KW.has(x.toLowerCase())) c = t.kw;
+        const st = 'color: ' + c + ';';
+        if (out.length && out[out.length - 1].style === st) out[out.length - 1].text += x; else out.push({ text: x, style: st });
+      }
+      return out;
+    };
+
+    // ---- The three terminals ----
+    const ORA_ROWS = [
+      [88412, 'NFS', 'NFS-AQ-261203-0412', '633721409516', '2026-12-03 21:14:09', 2500, 'ADJUSTMENT', 'PENDING', 0, null, null, 'Waiting for the Recon GL (REF_JN)', '2026-12-04 13:58:02'],
+      [88409, 'NFS', 'NFS-AQ-261203-0409', '633720981144', '2026-12-03 20:51:37', 10000, 'ADJUSTMENT', 'PENDING', 2, '2026-12-04 14:40:00.000', 'ATM-GL-20931', 'Provider timeout 7257; retry due', '2026-12-04 13:41:17'],
+      [88407, 'NFS', 'NFS-AQ-261203-0407', '633720774302', '2026-12-03 19:02:11', 500, 'ADJUSTMENT', 'PENDING', 1, '2026-12-04 14:35:00.000', 'ATM-GL-20931', 'Provider timeout 7257; retry due', '2026-12-04 13:22:50'],
+      [88401, 'NFS', 'NFS-AQ-261203-0401', '633719865520', '2026-12-03 17:45:58', 4000, 'PENALTY', 'PENDING', 0, null, null, 'Waiting for the Recon GL (REF_JN)', '2026-12-04 12:57:31'],
+      [88398, 'NFS', 'NFS-AQ-261203-0398', '633719502817', '2026-12-03 16:20:04', 1500, 'ADJUSTMENT', 'PENDING', 3, '2026-12-04 15:05:00.000', 'ATM-GL-11872', 'Code 112 from the provider; retry due', '2026-12-04 12:40:06'],
+      [88396, 'NFS', 'NFS-AQ-261203-0396', '633719366045', '2026-12-03 15:12:49', 20000, 'ADJUSTMENT', 'PENDING', 0, null, 'ATM-GL-11872', 'Excess cash consumed; voucher queued', '2026-12-04 12:11:45'],
+      [88390, 'NFS', 'NFS-AQ-261203-0390', '633718840731', '2026-12-03 13:37:26', 3000, 'ADJUSTMENT', 'PENDING', 1, '2026-12-04 14:50:00.000', 'ATM-GL-30214', 'Provider timeout 7257; retry due', '2026-12-04 11:52:19'],
+      [88385, 'NFS', 'NFS-AQ-261203-0385', '633718412269', '2026-12-03 11:58:40', 7500, 'PENALTY', 'PENDING', 0, null, null, 'Waiting for the Recon GL (REF_JN)', '2026-12-04 11:30:08'],
+      [88381, 'NFS', 'NFS-AQ-261203-0381', '633717903358', '2026-12-03 10:21:15', 100, 'ADJUSTMENT', 'PENDING', 0, null, 'ATM-GL-30214', 'Maker approved; checker pending', '2026-12-04 10:48:55'],
+      [88377, 'NFS', 'NFS-AQ-261203-0377', '633717650982', '2026-12-03 09:06:33', 9000, 'ADJUSTMENT', 'PENDING', 2, '2026-12-04 15:20:00.000', 'ATM-GL-20931', 'Code 112 from the provider; retry due', '2026-12-04 10:02:37']
+    ];
+    const ORA_COLS = [C('ID', 1), C('NETWORK'), C('CASE_NO'), C('RRN'), C('TXN_DATE'), C('AMOUNT', 1), C('FM_TYPE'), C('STATUS'), C('RETRY_COUNT', 1), C('NEXT_RETRY_AT'), C('GL_ACCOUNT'), C('REMARKS', 0, 40), C('CREATED_AT')];
+    const sw = (k, label, def, cmd, more) => Object.assign({ k, label, kind: 'sw', def, cmd }, more || {});
+    const en = (k, label, def, opts, cmd, more) => Object.assign({ k, label, kind: 'en', def, opts, cmd }, more || {});
+    const tx = (k, label, def, cmd, w, more) => Object.assign({ k, label, kind: 'tx', def, cmd, w }, more || {});
+    const ro = (k, label, val, cmdText, tag) => ({ k, label, kind: 'ro', val, cmdText, tag });
+    const entry = (k, label, val, cmdText, removeCmd, isVar) => ({ k, label, kind: 'entry', val, cmdText, removeCmd, isVar: !!isVar });
+    const onoff = (name) => (v) => name + ' ' + v;
+
+    const E = {
+      oracle: {
+        conn: 'podimpl', other: 'shop', prod: false, db: 'NFSPODIMPL', client: 'SQL*Plus / SQLcl', termName: 'Terminal 2', prompt: 'SQL> ',
+        tabs: [['Scratch', 'scratch'], ['fm_retry_check.sql', 'file'], ['Terminal 1', 'term'], ['Terminal 2', 'term', true]],
+        tree: [['FM_REQUEST', '41,208'], ['FM_REQUEST_AUDIT', '1.2 M'], ['GL_MASTER', '1,342'], ['NFS_DISPUTE', '96,410'], ['REF_JN', '58,771'], ['VOUCHER', '212,904']],
+        headItems: ['Oracle Database 23ai', '10.40.2.15:1521', 'schema NFSPODIMPL', 'user NFS', 'sid 412, own connection'],
+        welcome: ['Oracle Database 23ai on 10.40.2.15:1521 · schema NFSPODIMPL as NFS', 'Own connection, sid 412. SQL only: it never starts programs.', 'Type HELP for commands; / runs the buffer.'],
+        blocks: [
+          { in: 'show user', at: '1 ms · 14:02:11', out: [L('USER is "NFS"')] },
+          { in: 'define network = NFS', at: '14:02:30', out: [] },
+          { in: 'column remarks format a40', at: '14:02:41', out: [] },
+          { in: 'desc fm_requests', at: '3 ms · 14:03:05', mark: 'err', out: [L('ERROR:', 'err'), L('ORA-04043: Object fm_requests does not exist.', 'err')] },
+          { in: "select count(*) from fm_request where status = 'PENDING';", at: '12 ms · 14:03:20', out: [L('COUNT(*)', 'head'), L('--------', 'rule'), L('      37'), L('1 row selected.', 'muted'), L('Elapsed: 00:00:00.012', 'muted')] },
+          { in: "select * from fm_request where network = '&network' and status = 'PENDING' order by created_at desc limit 10;", at: '41 ms · 14:03:58',
+            out: [L("select * from fm_request where network = 'NFS' and status = 'PENDING' order by created_at desc FETCH FIRST 10 ROWS ONLY", 'ran')].concat(oraTable(ORA_COLS, ORA_ROWS), [L('10 rows selected.', 'muted'), L('Elapsed: 00:00:00.041', 'muted')]) }
+        ],
+        live: "select status, count(*) from fm_request where network = '&network' group by status",
+        right: ['NFS@NFSPODIMPL', 'idle', '41 ms'], txnText: 'No open transaction', txn: 'idle',
+        sheetInit: { vals: { feedback: '6' }, block: { in: 'SET FEEDBACK 6', at: '14:06:12' } },
+        filterHint: 'Filter, e.g. LINESIZE or null',
+        cols: [
+          [
+            { name: 'Display', rows: [
+              tx('linesize', 'Line size', '32767', (v) => 'SET LINESIZE ' + v, 76),
+              tx('pagesize', 'Page size', '50000', (v) => 'SET PAGESIZE ' + v, 76),
+              en('sqlformat', 'Output format', 'ansiconsole', ['ansiconsole', 'default', 'csv', 'json', 'insert'], (v) => 'SET SQLFORMAT ' + v),
+              tx('null', 'Null shown as', '(null)', (v) => 'SET NULL "' + v + '"', 76),
+              sw('heading', 'Column headings', 'ON', onoff('SET HEADING')),
+              entry('col-remarks', 'Column REMARKS', 'A40', 'COLUMN remarks FORMAT A40', 'COLUMN remarks CLEAR')
+            ], add: 'Add a column format' },
+            { name: 'Behaviour', rows: [
+              en('sqlerror', 'On SQL error', 'CONTINUE', ['CONTINUE', 'CONTINUE ROLLBACK', 'EXIT'], (v) => 'WHENEVER SQLERROR ' + v),
+              ro('autocommit', 'Autocommit', 'Off', 'SET AUTOCOMMIT', "Jnana's")
+            ] },
+            { name: 'Session', rows: [
+              tx('nlsdate', 'Date format', 'YYYY-MM-DD HH24:MI:SS', (v) => "ALTER SESSION SET NLS_DATE_FORMAT = '" + v + "'", 172),
+              tx('nlsts', 'Timestamps', 'YYYY-MM-DD HH24:MI:SS.FF3', () => 'ALTER SESSION SET NLS_TIMESTAMP_FORMAT …', 196)
+            ] }
+          ],
+          [
+            { name: 'Output', rows: [
+              en('feedback', 'Row count feedback', 'ON', ['ON', '6', 'OFF'], (v) => 'SET FEEDBACK ' + v),
+              sw('timing', 'Timing', 'ON', onoff('SET TIMING')),
+              sw('serverout', 'Server output', 'ON', (v) => 'SET SERVEROUTPUT ' + v + (v === 'ON' ? ' SIZE UNLIMITED' : '')),
+              ro('spool', 'Spool to a file', 'Off', 'SPOOL file … SPOOL OFF', 'Default')
+            ] },
+            { name: 'Variables', rows: [
+              sw('define', 'Substitution with &', 'ON', onoff('SET DEFINE')),
+              sw('verify', 'Print old and new lines', 'OFF', onoff('SET VERIFY')),
+              entry('var-network', 'network', 'NFS', 'DEFINE network = NFS', 'UNDEFINE network', true),
+              ro('var-user', '_USER', 'NFS', 'DEFINE _USER', 'Set by Jnana'),
+              ro('var-conn', '_CONNECT_IDENTIFIER', 'PODIMPL', 'DEFINE _CONNECT_IDENTIFIER', 'Set by Jnana')
+            ], add: 'Add a variable' }
+          ]
+        ]
+      },
+      postgres: {
+        conn: 'shop-prod', other: 'shop', prod: true, db: 'shop', client: 'psql', termName: 'Terminal 1', prompt: 'shop=> ',
+        tabs: [['Scratch', 'scratch'], ['orders_report.sql', 'file'], ['Terminal 1', 'term', true]],
+        tree: [['customers', '48,210'], ['order_items', '1.4 M'], ['orders', '199,871'], ['products', '612'], ['refunds', '2,802']],
+        headItems: ['PostgreSQL 16.4', 'pg-prod-1.shop:5432', 'database shop', 'user shop_app', 'pid 48213, own connection'],
+        welcome: ['PostgreSQL 16.4 on pg-prod-1.shop:5432 · database shop as shop_app', 'Own connection, pid 48213. SQL only: it never starts programs.', 'Type \\? for commands, \\h for SQL help, \\q to close this tab.'],
+        blocks: [
+          { in: '\\x auto', at: '14:10:02', out: [L('Expanded display is used automatically.', 'muted')] },
+          { in: '\\set status pending', at: '14:10:09', out: [] },
+          { in: "select id, customer_id, status, total, coupon_code, placed_at from orders where status = :'status' order by placed_at desc limit 5;", at: '5 ms · 14:10:31',
+            out: pgTable([C('id', 1), C('customer_id', 1), C('status'), C('total', 1), C('coupon_code'), C('placed_at')], [
+              [199871, 41207, 'pending', '1284.49', null, '2026-12-04 14:21:07+05:30'],
+              [199758, 18822, 'pending', '342.00', 'WINTER10', '2026-12-04 13:47:52+05:30'],
+              [199645, 30419, 'pending', '76.25', null, '2026-12-04 12:02:18+05:30'],
+              [199532, 41207, 'pending', '2210.00', null, '2026-12-04 11:15:40+05:30'],
+              [199419, 9134, 'pending', '119.90', 'FIRST15', '2026-12-04 10:33:06+05:30']
+            ]).concat([L('(5 rows)', 'muted'), L(' ', 'muted'), L('Time: 4.812 ms', 'muted')]) },
+          { in: 'begin;', at: '14:11:40', out: [L('BEGIN', 'muted')] },
+          { in: "update orders set status = 'cancelled' where id in (199871, 199645);", prompt: 'shop=*> ', at: '3 ms · 14:12:03', out: [L('UPDATE 2', 'muted'), L('Time: 3.120 ms', 'muted')], gate: 'UPDATE changed 2 rows in shop-prod (Production).' }
+        ],
+        livePrompt: 'shop=*> ', live: 'select id, status from orders where id in (199871, 199645);',
+        right: ['shop_app@shop', 'txn · 1 write', '3 ms'], txnText: 'In transaction · 1 write, 2 rows', txn: 'open',
+        sheetInit: { vals: { onerrorstop: 'on' }, block: { in: '\\set ON_ERROR_STOP on', at: '14:13:20' } },
+        filterHint: 'Filter, e.g. null or border',
+        cols: [
+          [
+            { name: 'Display', rows: [
+              en('x', 'Expanded display', 'off', ['off', 'on', 'auto'], (v) => '\\x ' + v, { cur: 'auto' }),
+              en('format', 'Format', 'aligned', ['aligned', 'unaligned', 'csv'], (v) => '\\pset format ' + v),
+              en('border', 'Border', '1', ['0', '1', '2'], (v) => '\\pset border ' + v),
+              en('linestyle', 'Line style', 'unicode', ['unicode', 'ascii'], (v) => '\\pset linestyle ' + v),
+              tx('null', 'Null shown as', '(null)', (v) => "\\pset null '" + v + "'", 76),
+              sw('footer', 'Row count footer', 'on', (v) => '\\pset footer ' + v),
+              ro('pager', 'Pager', 'Off', '\\pset pager', 'Jnana pages in the block')
+            ] }
+          ],
+          [
+            { name: 'Output', rows: [
+              sw('timing', 'Timing', 'on', (v) => '\\timing ' + v),
+              ro('o', 'Output to', 'This terminal', '\\o file … \\o', 'Default')
+            ] },
+            { name: 'Variables', rows: [
+              entry('var-status', 'status', 'pending', '\\set status pending', '\\unset status', true),
+              ro('autocommit', 'AUTOCOMMIT', 'on', '\\set AUTOCOMMIT', "Jnana's")
+            ], add: 'Add a variable' },
+            { name: 'Behaviour', rows: [
+              sw('onerrorstop', 'Stop a script on error', 'off', (v) => '\\set ON_ERROR_STOP ' + v),
+              en('onerrorrollback', 'Roll back failed statement', 'off', ['off', 'interactive', 'on'], (v) => '\\set ON_ERROR_ROLLBACK ' + v),
+              sw('echohidden', 'Show the queries behind \\d', 'off', (v) => '\\set ECHO_HIDDEN ' + v)
+            ] }
+          ]
+        ]
+      },
+      mariadb: {
+        conn: 'legacy-crm', other: 'shop', prod: false, db: 'crm', client: 'mariadb client', termName: 'Terminal 1', prompt: 'MariaDB [crm]> ',
+        tabs: [['Scratch', 'scratch'], ['Terminal 1', 'term', true]],
+        tree: [['accounts', '3,118'], ['contacts', '22,407'], ['customers', '4,861'], ['invoices', '71,950'], ['notes', '130,224']],
+        headItems: ['MariaDB 11.4.4', 'crm-db.lan:3306', 'database crm', 'user crm_rw', 'id 3187, own connection'],
+        welcome: ['MariaDB 11.4.4 on crm-db.lan:3306 · database crm as crm_rw', 'Own connection, id 3187. SQL only: it never starts programs.', 'Type help for commands, \\G for vertical output.'],
+        blocks: [
+          { in: "select id, name, email, city, phone, created_at, notes from customers where city = 'Pune' limit 4;", at: '6 ms · 16:20:14',
+            out: myTable([C('id', 1), C('name'), C('email'), C('city'), C('phone'), C('created_at'), C('notes')], [
+              [3381, 'Asha Kulkarni', 'asha.kulkarni@example.com', 'Pune', null, '2019-06-12 10:41:09', 'Prefers email; moved from Nashik in 2023'],
+              [3412, 'Rohan Deshpande', 'rohan.d@example.net', 'Pune', '+91 98220 41760', '2019-07-02 16:05:51', null],
+              [3590, 'Meera Joshi', 'meera.joshi@example.com', 'Pune', '+91 90110 22841', '2020-01-19 09:30:12', 'Corporate account; invoices to finance team'],
+              [4027, 'Imran Shaikh', 'imran.s@example.org', 'Pune', '+91 77090 31528', '2021-11-08 12:14:47', null]
+            ]).concat([L('4 rows in set (0.006 sec)', 'muted')]) },
+          { in: 'select * from customers where id = 3381\\G', at: '2 ms · 16:20:40', out: [
+            L('*************************** 1. row ***************************', 'rule'), L('        id: 3381'), L('      name: Asha Kulkarni'), L('     email: asha.kulkarni@example.com'),
+            L('      city: Pune'), L('     phone: NULL'), L('created_at: 2019-06-12 10:41:09'), L('     notes: Prefers email; moved from Nashik in 2023'), L('1 row in set (0.002 sec)', 'muted')] },
+          { in: "update customers set city = 'Pune (Kothrud)' where id = 3381;", at: '4 ms · 16:21:22', out: [
+            L('Query OK, 1 row affected, 1 warning (0.004 sec)', 'muted'), L('Rows matched: 1  Changed: 1  Warnings: 1', 'muted'), L("Warning (Code 1265): Data truncated for column 'city' at row 1", 'warn')] },
+          { in: 'tee ~/crm/pune.txt', at: '16:22:05', out: [L(["Logging to file '", '~/crm/pune.txt', "'"], 'link')] }
+        ],
+        live: '', right: ['crm_rw@crm', 'idle', '4 ms'], txnText: 'No open transaction', txn: 'idle',
+        sheetInit: { vals: { delimiter: '//' }, block: { in: 'delimiter //', at: '16:24:31' } },
+        filterHint: 'Filter, e.g. vertical or tee',
+        cols: [
+          [
+            { name: 'Display', rows: [
+              sw('vertical', 'Vertical output for every result', 'off', () => '--vertical · \\G does it per statement', { opt: '--vertical' }),
+              sw('autovert', 'Vertical when wider than the tab', 'off', () => '--auto-vertical-output', { opt: '--auto-vertical-output' }),
+              sw('binhex', 'Binary as hex', 'on', () => '--binary-as-hex', { opt: '--binary-as-hex' }),
+              ro('box', 'Table borders', '+---+ boxes', 'fixed by the client', 'Fixed'),
+              ro('nul', 'Null shown as', 'NULL', 'fixed by the client', 'Fixed')
+            ] },
+            { name: 'Behaviour', rows: [
+              sw('abort', 'Stop source on error', 'off', () => '--abort-source-on-error', { opt: '--abort-source-on-error' }),
+              ro('autocommit', 'Autocommit', 'on', 'SET autocommit', "Jnana's")
+            ] }
+          ],
+          [
+            { name: 'Output', rows: [
+              sw('warnings', 'Show warnings after each statement', 'on', (v) => (v === 'on' ? 'warnings' : 'nowarning')),
+              ro('timing', 'Timing', 'Always', '(0.006 sec) after each result', 'Fixed'),
+              entry('tee', 'Tee to a file', '~/crm/pune.txt', 'tee ~/crm/pune.txt', 'notee')
+            ] },
+            { name: 'Variables', rows: [
+              tx('delimiter', 'Delimiter', ';', (v) => 'delimiter ' + v, 56),
+              tx('use', 'Database', 'crm', (v) => 'use ' + v, 76)
+            ] }
+          ]
+        ]
+      }
+    };
+    const d0 = E[engine];
+    const d = Object.assign({}, d0, {
+      headItems: d0.headItems.map((text) => ({ text })),
+      welcome: d0.welcome.map((text, i) => ({ text, style: 'white-space: pre; color: ' + (i ? t.mutedFg : t.fg) + ';' })),
+      tree: d0.tree.map((n) => ({ name: n[0], meta: n[1] })), treeCount: String(d0.tree.length)
+    });
+    // Startup options with no in-session command (mysql --vertical …) leave a comment line in the transcript.
+    const cmdRun = (r, v) => (r.opt ? '-- ' + r.label.toLowerCase() + ': ' + v + ' (' + r.opt + ')' : r.cmd(v));
+
+    // ---- State: values changed in the sheet, blocks it ran, removed entries, the reset confirmation ----
+    const settingsScene = scene === 'settings' || scene === 'reset';
+    const st = this.state || {};
+    const init = settingsScene ? d.sheetInit : { vals: {}, block: null };
+    const vals = st.vals || init.vals;
+    const extra = st.extra || (init.block ? [Object.assign({ from: true }, init.block)] : []);
+    const gone = st.gone || {};
+    const confirm = st.confirm ?? scene === 'reset';
+    const alsoVars = !!st.alsoVars;
+    const sheetOpen = st.sheet ?? settingsScene;
+    let clock = st.clock || 0;
+    const allRows = [];
+    d.cols.forEach((col) => col.forEach((g) => g.rows.forEach((r) => allRows.push(r))));
+    const valOf = (r) => (vals[r.k] !== undefined ? vals[r.k] : r.cur !== undefined ? r.cur : r.def);
+    const isChanged = (r) => (r.kind === 'entry' ? !gone[r.k] : (r.kind === 'sw' || r.kind === 'en' || r.kind === 'tx') && valOf(r) !== r.def);
+    const live = allRows.filter((r) => r.kind !== 'entry' || !gone[r.k]);
+    const changedSettings = live.filter((r) => isChanged(r) && !r.isVar);
+    const changedVars = live.filter((r) => r.kind === 'entry' && r.isVar && !gone[r.k]);
+    const nChanged = changedSettings.length + changedVars.length;
+    const stamp = () => { clock += 1; return '14:07:' + String(clock).padStart(2, '0'); };
+    const run = (cmds, more) => {
+      const blocks = extra.concat(cmds.map((c) => ({ in: c, at: stamp(), from: true })));
+      this.setState(Object.assign({ vals, gone, extra: blocks, clock, confirm, sheet: true }, more || {}));
+    };
+    const setVal = (r, v) => { const nv = Object.assign({}, vals); nv[r.k] = v; run([cmdRun(r, v)], { vals: nv }); };
+
+    const resetCmds = changedSettings.map((r) => (r.kind === 'entry' ? r.removeCmd : cmdRun(r, r.def))).concat(alsoVars ? changedVars.map((r) => r.removeCmd) : []);
+    const doReset = () => {
+      const nv = {}; const ng = Object.assign({}, gone);
+      allRows.forEach((r) => { if (r.cur !== undefined) nv[r.k] = r.def; if (r.kind === 'entry' && (!r.isVar || alsoVars)) ng[r.k] = true; });
+      run(resetCmds, { vals: nv, gone: ng, confirm: false, alsoVars: false });
+    };
+
+    const tag = (text, kind) => ({ tag: text, tagStyle: 'flex: none; font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 4px; white-space: nowrap; ' + (kind === 'chg' ? 'color: ' + t.ochre + '; background: ' + t.ochreTint + ';' : 'color: ' + t.mutedFg + ';') });
+    const cols = d.cols.map((col) => ({ groups: col.map((g) => ({
+      name: g.name, add: g.add || '', hasAdd: !!g.add,
+      rows: g.rows.filter((r) => !(r.kind === 'entry' && gone[r.k])).map((r) => {
+        const v = r.kind === 'ro' || r.kind === 'entry' ? r.val : valOf(r);
+        const changed = isChanged(r);
+        const base = { label: r.label, val: v, isSw: r.kind === 'sw', isEn: r.kind === 'en', isTx: r.kind === 'tx', isRo: r.kind === 'ro', isEntry: r.kind === 'entry',
+          cmdText: r.cmdText || r.cmd(v), canReset: changed && r.kind !== 'entry', resetLabel: 'Back to the default, ' + r.def, removeLabel: 'Remove: runs ' + r.removeCmd,
+          reset: () => setVal(r, r.def), remove: () => { const ng = Object.assign({}, gone); ng[r.k] = true; run([r.removeCmd], { gone: ng }); } };
+        if (r.kind === 'sw') {
+          const on = v === 'ON' || v === 'on';
+          Object.assign(base, { on: on ? 'true' : 'false', act: () => setVal(r, on ? (v === 'ON' ? 'OFF' : 'off') : (v === 'OFF' ? 'ON' : 'on')),
+            track: 'position: relative; width: 30px; height: 18px; flex: none; box-sizing: border-box; padding: 0; border-radius: 9px; cursor: default; background: ' + (on ? t.primary : t.muted) + '; border: 1px solid ' + (on ? t.primary : t.border) + ';',
+            knob: 'position: absolute; top: 2px; left: ' + (on ? 14 : 2) + 'px; width: 12px; height: 12px; border-radius: 50%; background: ' + (on ? t.onPrimary : t.mutedFg) + ';' });
+        }
+        if (r.kind === 'en') base.act = () => setVal(r, r.opts[(r.opts.indexOf(v) + 1) % r.opts.length]);
+        if (r.kind === 'tx') base.inStyle = 'width: ' + r.w + 'px; height: 26px; box-sizing: border-box; padding: 0 8px; border-radius: 6px; border: 1px solid ' + (changed ? t.ochre : t.border) + '; outline: none; font-family: ' + mono + '; font-size: 12px; color: ' + t.fg + '; background: ' + t.bg + ';';
+        if (r.kind === 'entry') Object.assign(base, tag(r.isVar ? 'Defined here' : 'Set here', 'chg'));
+        else if (r.kind === 'ro') Object.assign(base, tag(r.tag, 'muted'));
+        else Object.assign(base, changed ? tag('Changed · default ' + r.def, 'chg') : tag('Default', 'muted'));
+        return base;
+      })
+    })) }));
+
+    // ---- Blocks: past ones, the sheet's, then the live prompt line ----
+    const vis = sheetOpen ? 84 : 140;
+    const mkBlock = (b) => {
+      const p = b.prompt || (b.from && d.livePrompt) || d.prompt;
+      const ptoks = [];
+      const star = engine === 'postgres' ? p.indexOf('*') : -1;
+      if (star >= 0) ptoks.push({ text: p.slice(0, star), style: 'color: ' + t.mutedFg + ';' }, { text: '*', style: 'color: ' + t.ochre + '; font-weight: 600;' }, { text: p.slice(star + 1), style: 'color: ' + t.mutedFg + ';' });
+      else ptoks.push({ text: p, style: 'color: ' + t.mutedFg + ';' });
+      const lines = b.out || [];
+      const widest = Math.max(0, ...lines.map((l) => l.len));
+      const wide = widest > vis;
+      const mark = b.mark || 'ok';
+      const right = b.liveRight || (b.from ? [{ text: 'Terminal settings · ' + b.at, style: 'color: ' + t.primary + ';' }] : [{ text: b.at, style: 'color: ' + t.mutedFg + ';' }]);
+      return {
+        ptoks, toks: toks(b.in), live: !!b.live, right, lines, hasOut: lines.length > 0, wide,
+        thumb: 'width: ' + Math.round(Math.min(1, vis / Math.max(widest, 1)) * 100) + '%; height: 100%; border-radius: 3px; background: ' + t.mutedFg + '; opacity: 0.55;',
+        wideNote: widest + ' columns wide · scroll sideways or ⇧ scroll',
+        gate: !!b.gate, gateTitle: b.gate || '',
+        gut: b.live ? '' : mark === 'err' ? '×' : '●', markLabel: b.live ? '' : mark === 'err' ? 'Error' : 'Ran',
+        gutStyle: 'width: 14px; flex: none; text-align: center; line-height: 20px; ' + (mark === 'err' ? 'font-size: 15px; font-weight: 600; color: ' + t.red + ';' : 'font-size: 7px; color: ' + (b.from ? t.primary : t.lineNo) + ';')
+      };
+    };
+    const liveRight = [{ text: '✓', style: 'color: ' + t.green + ';' }].concat(d.right.map((x, i) => ({ text: x, style: 'color: ' + (i === 1 && d.txn === 'open' ? t.ochre : t.mutedFg) + ';' })));
+    const blocks = d.blocks.concat(extra, [{ in: d.live, prompt: d.livePrompt, live: true, liveRight }]).map(mkBlock);
+
+    // ---- Chrome ----
+    const iconBase = 'display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: none; border-radius: 6px; background: transparent; cursor: default; ';
+    const btn = 'display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: none; border-radius: 6px; background: transparent; font: inherit; cursor: default; white-space: nowrap; ';
+    const tabS = (sel, h) => 'display: flex; align-items: center; gap: 6px; box-sizing: border-box; height: ' + h + 'px; padding: 0 6px 0 12px; border: none; margin: 0; font: inherit; font-size: 13px; cursor: default; color: ' + (sel ? t.fg : t.mutedFg) + '; background: ' + (sel ? t.bg : 'transparent') + '; border-left: 1px solid ' + (sel ? t.border : 'transparent') + '; border-right: 1px solid ' + (sel ? t.border : 'transparent') + ';';
+    const isEntry = scene === 'entry';
+    const s = {
+      root: 'position: relative; width: 1440px; height: 900px; display: flex; flex-direction: column; overflow: hidden; font-family: ' + sans + '; font-size: 13px; color: ' + t.fg + '; background: ' + t.bg + ';',
+      titleBar: 'display: flex; align-items: stretch; height: 38px; flex: none; box-sizing: border-box; background: ' + t.chrome + '; border-bottom: ' + (d.prod ? '2px solid ' + t.red : '1px solid ' + t.border) + ';',
+      light: 'width: 12px; height: 12px; border-radius: 50%; background: ' + t.border + ';',
+      connSel: tabS(true, d.prod ? 36 : 37), conn: tabS(false, 36),
+      okDot: 'width: 7px; height: 7px; border-radius: 50%; flex: none; background: ' + t.green + ';',
+      ringDot: 'width: 7px; height: 7px; box-sizing: border-box; border-radius: 50%; flex: none; border: 1.5px solid ' + t.mutedFg + ';',
+      prodWord: 'font-size: 11px; color: ' + t.red + ';',
+      prodPill: 'padding: 0 6px; border-radius: 4px; font-size: 11px; line-height: 18px; color: ' + t.red + '; background: ' + t.redTint + ';',
+      x: 'display: flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 4px; color: ' + t.mutedFg + ';',
+      plus: iconBase + 'align-self: center; margin-left: 4px; color: ' + t.mutedFg + ';',
+      icon: iconBase + 'color: ' + t.mutedFg + ';', iconOff: iconBase + 'color: ' + t.lineNo + ';',
+      iconSm: iconBase + 'width: 22px; height: 22px; color: ' + t.mutedFg + ';',
+      rail: 'width: 40px; flex: none; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: 4px; padding-top: 6px; background: ' + t.chrome + '; border-right: 1px solid ' + t.border + ';',
+      railOn: iconBase + 'width: 28px; height: 28px; color: ' + t.fg + '; background: ' + t.muted + ';', railOff: iconBase + 'width: 28px; height: 28px; color: ' + t.mutedFg + ';',
+      sidebar: 'width: 248px; flex: none; display: flex; flex-direction: column; background: ' + t.chrome + '; border-right: 1px solid ' + t.border + ';',
+      viewHead: 'height: 32px; flex: none; box-sizing: border-box; display: flex; align-items: center; gap: 6px; padding: 0 12px; border-bottom: 1px solid ' + t.border + ';',
+      treeHead: 'display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 6px; font-size: 12px; font-weight: 500; color: ' + t.mutedFg + ';',
+      treeRow: 'display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 6px 0 20px; border-radius: 5px; font-size: 13px;',
+      meta: 'font-size: 11px; color: ' + t.mutedFg + ';', metaR: 'margin-left: auto; flex: none; font-size: 11px; color: ' + t.mutedFg + ';',
+      metaLine: 'font-size: 12px; line-height: 17px; color: ' + t.mutedFg + ';',
+      mutedC: 'color: ' + t.mutedFg + '; flex: none;', ochreC: 'color: ' + t.ochre + '; flex: none;', fg: 'color: ' + t.fg + ';',
+      ellipsis: 'min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;',
+      tabBar: 'display: flex; align-items: stretch; height: 32px; flex: none; box-sizing: border-box; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      header: 'display: flex; align-items: center; gap: 10px; height: 32px; flex: none; box-sizing: border-box; padding: 0 8px 0 16px; font-size: 12px; color: ' + t.mutedFg + '; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      changedCount: 'font-size: 11px; color: ' + t.ochre + ';',
+      tooltip: 'position: absolute; top: 30px; right: 0; z-index: 9; display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; border-radius: 6px; white-space: nowrap; font-size: 12px; color: ' + t.fg + '; background: ' + t.popover + '; border: 1px solid ' + t.border + '; box-shadow: 0 6px 18px ' + t.shadow + ';',
+      tipKey: 'font-size: 11px; color: ' + t.mutedFg + ';',
+      welcome: 'flex: none; display: flex; flex-direction: column; padding: 0 16px 6px 38px; font-family: ' + mono + '; font-size: 13px; line-height: 20px;',
+      block: 'flex: none; display: flex; gap: 8px; padding: 3px 16px 3px 16px;',
+      pline: 'display: flex; align-items: baseline; gap: 16px; min-width: 0;',
+      typed: 'flex: 1; min-width: 0; white-space: pre-wrap; word-break: break-all; font-family: ' + mono + '; font-size: 13px; line-height: 20px;',
+      right: 'flex: none; display: flex; gap: 12px; font-family: ' + mono + '; font-size: 12px; line-height: 20px;',
+      caret: 'display: inline-block; width: 2px; height: 16px; margin-left: 1px; vertical-align: -3px; background: ' + t.primary + ';',
+      outBox: 'flex: none; position: relative; overflow: hidden; font-family: ' + mono + '; font-size: 13px; line-height: 20px;',
+      fade: 'position: absolute; top: 0; right: 0; bottom: 0; width: 48px; background: linear-gradient(to right, transparent, ' + t.bg + ');',
+      hbarRow: 'display: flex; align-items: center; gap: 10px; height: 16px;',
+      hbar: 'flex: 1; height: 6px; border-radius: 3px; background: ' + t.muted + ';',
+      hbarNote: 'flex: none; font-size: 11px; color: ' + t.mutedFg + ';',
+      gate: 'display: flex; align-items: center; gap: 12px; margin: 6px 0 2px; padding: 8px 12px; border-radius: 6px; font-size: 13px; background: ' + t.ochreTint + '; border: 1px solid ' + t.border + ';',
+      outlineSm: btn + 'height: 26px; font-size: 12px; color: ' + t.fg + '; border: 1px solid ' + t.border + '; background: ' + t.bg + ';',
+      warnSm: btn + 'height: 26px; font-size: 12px; font-weight: 500; color: ' + (dark ? '#10131A' : '#FFFFFF') + '; background: ' + t.ochre + ';',
+      primarySm: btn + 'height: 26px; font-size: 12px; font-weight: 500; color: ' + t.onPrimary + '; background: ' + t.primary + ';',
+      linkBtn: btn + 'height: 26px; padding: 0 4px; font-size: 12px; color: ' + t.primary + ';',
+      hint: 'font-size: 11px; color: ' + t.mutedFg + '; margin-left: 2px;',
+      sheet: 'position: relative; width: 680px; flex: none; display: flex; flex-direction: column; background: ' + t.bg + '; border-left: 1px solid ' + t.border + ';',
+      sheetHead: 'display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 10px 8px 18px; flex: none;',
+      sheetNote: 'padding: 0 18px 10px; font-size: 12px; line-height: 17px; color: ' + t.mutedFg + '; flex: none;',
+      sheetFilter: 'display: flex; align-items: center; gap: 12px; padding: 0 18px 10px; flex: none; border-bottom: 1px solid ' + t.border + ';',
+      filterBox: 'flex: 1; height: 28px; box-sizing: border-box; display: flex; align-items: center; gap: 6px; padding: 0 8px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.mutedFg + ';',
+      filterInput: 'flex: 1; min-width: 0; border: none; outline: none; background: transparent; font: inherit; font-size: 13px; color: ' + t.fg + ';',
+      sheetBody: 'flex: 1; min-height: 0; overflow-y: auto; display: flex; gap: 24px; padding: 12px 18px 16px;',
+      groupHead: 'margin: 0 0 2px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: ' + t.mutedFg + ';',
+      row: 'display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 42px; box-sizing: border-box; padding: 4px 0; border-bottom: 1px solid ' + t.border + ';',
+      rLabel: 'font-size: 13px; ' + 'min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;',
+      rCmd: 'font-family: ' + mono + '; font-size: 11px; line-height: 15px; color: ' + t.mutedFg + '; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;',
+      select: btn + 'justify-content: space-between; width: 112px; height: 26px; box-sizing: border-box; padding: 0 6px 0 8px; font-family: ' + mono + '; font-size: 12px; color: ' + t.fg + '; border: 1px solid ' + t.border + '; background: ' + t.bg + ';',
+      roVal: 'font-family: ' + mono + '; font-size: 12px; color: ' + t.mutedFg + '; white-space: nowrap;',
+      entryVal: 'font-family: ' + mono + '; font-size: 12px; color: ' + t.fg + '; white-space: nowrap;',
+      addBtn: btn + 'align-self: flex-start; height: 28px; margin-top: 4px; padding: 0 4px; font-size: 12px; color: ' + t.primary + ';',
+      confirm: 'display: flex; flex-direction: column; gap: 8px; margin: 0 18px 12px; padding: 12px 14px; border-radius: 8px; font-size: 13px; background: ' + t.popover + '; border: 1px solid ' + t.border + '; box-shadow: 0 6px 18px ' + t.shadow + ';',
+      cmdList: 'display: flex; flex-direction: column; padding: 6px 10px; border-radius: 6px; font-family: ' + mono + '; font-size: 12px; line-height: 18px; background: ' + t.chrome + ';',
+      ck: 'width: 14px; height: 14px; margin: 0; accent-color: ' + t.primary + ';',
+      sheetFoot: 'display: flex; align-items: center; justify-content: space-between; height: 48px; flex: none; box-sizing: border-box; padding: 0 12px 0 14px; border-top: 1px solid ' + t.border + '; background: ' + t.chrome + ';',
+      pal: 'position: absolute; top: 96px; left: 50%; z-index: 10; transform: translateX(-50%); width: 660px; height: 400px; box-sizing: border-box; display: flex; flex-direction: column; border-radius: 10px; overflow: hidden; background: ' + t.popover + '; border: 1px solid ' + t.border + '; box-shadow: 0 16px 48px ' + t.shadow + ';',
+      palInput: 'display: flex; align-items: center; gap: 8px; height: 44px; flex: none; padding: 0 14px; font-size: 14px; border-bottom: 1px solid ' + t.border + ';',
+      palGroup: 'padding: 10px 14px 4px; font-size: 11px; font-weight: 500; color: ' + t.mutedFg + ';',
+      palRow: 'display: flex; align-items: center; gap: 10px; height: 34px; margin: 0 6px; padding: 0 8px; border-radius: 6px; font-size: 13px;',
+      palKey: 'flex: none; min-width: 20px; text-align: right; font-size: 11px; color: ' + t.mutedFg + ';',
+      palFoot: 'display: flex; justify-content: space-between; height: 32px; flex: none; align-items: center; padding: 0 14px; font-size: 11px; color: ' + t.mutedFg + '; border-top: 1px solid ' + t.border + '; background: ' + t.chrome + ';'
+    };
+    const tabs = d.tabs.map((x) => ({ label: x[0], icon: I[x[1]], selected: x[2] ? 'true' : 'false', style: tabS(!!x[2], 32), xStyle: 'display: flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 4px; color: ' + t.mutedFg + '; visibility: ' + (x[2] ? 'visible' : 'hidden') + ';' }));
+    const palRows = [
+      [I.sliders, 'Terminal settings', d.termName + ' on ' + d.conn + ' · ' + nChanged + ' changed', '↵', true],
+      [I.undo, 'Reset terminal settings to defaults', d.termName, ''],
+      [I.gear, 'Preferences › Terminal', 'defaults for new terminals', ''],
+      [I.plusT, 'New terminal', 'on ' + d.conn, '⌃`']
+    ].map((p) => ({ icon: p[0], label: p[1], meta: p[2], key: p[3], style: s.palRow + (p[4] ? ' background: ' + t.sel + ';' : '') }));
+    const nVarsOnly = changedVars.length;
+
+    return {
+      s, I, d, tabs, blocks, cols, palRows, isEntry,
+      showSide: !sheetOpen,
+      sheetOpen, sheetOpenStr: sheetOpen ? 'true' : 'false',
+      toggleSheet: () => this.setState({ vals, extra, gone, clock, sheet: !sheetOpen }),
+      setBtnStyle: btn + 'height: 24px; font-size: 12px; color: ' + t.fg + '; ' + (sheetOpen ? 'background: ' + t.sel + ';' : '') + (isEntry ? 'box-shadow: 0 0 0 2px ' + t.primary + ';' : ''),
+      changedShort: nChanged ? nChanged + ' changed' : '',
+      changedLong: nChanged ? nChanged + ' changed in this terminal' : 'All defaults',
+      txnStyle: 'white-space: nowrap; color: ' + (d.txn === 'open' ? t.ochre : t.mutedFg) + ';',
+      transcriptLabel: d.termName + ' transcript',
+      transcriptStyle: 'flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: ' + (sheetOpen ? 'flex-end' : 'flex-start') + '; overflow: hidden; padding: 10px 0 14px; background: ' + t.bg + ';',
+      confirm, alsoVars, hasVars: nVarsOnly > 0,
+      confirmText: resetCmds.length ? 'Each setting changed here goes back to its default from Preferences › Terminal. Jnana runs these commands in the transcript:' : 'Nothing to reset: every setting is at its default.',
+      resetCmds: resetCmds.map((c) => ({ text: c, style: 'color: ' + t.fg + '; white-space: nowrap;' })),
+      varsText: 'Also remove ' + (nVarsOnly === 1 ? 'the variable ' : nVarsOnly + ' variables: ') + changedVars.map((r) => r.label).join(', '),
+      toggleVars: () => this.setState({ vals, extra, gone, clock, sheet: true, confirm: true, alsoVars: !alsoVars }),
+      askReset: () => this.setState({ vals, extra, gone, clock, sheet: true, confirm: true }),
+      cancelReset: () => this.setState({ vals, extra, gone, clock, sheet: true, confirm: false, alsoVars: false }),
+      doReset
+    };
+  }
+}
+</script>
+</body>
+</html>
