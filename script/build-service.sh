@@ -91,7 +91,7 @@ while true; do
     extra="$extra $t=$([ $? -eq 0 ] && echo ok || echo fail)"
   done
   if echo "$owners" | grep -qw live; then
-    JNANA_LIVE_TESTS=1 timeout --kill-after=10 ${LIVE_TIMEOUT:-180} cargo test -p jnana-db --test live --test console_live -- --test-threads=1 --nocapture > "$B/live.log" 2>&1
+    JNANA_LIVE_TESTS=1 timeout --kill-after=10 ${LIVE_TIMEOUT:-180} cargo test -p jnana-db --no-fail-fast --test live --test console_live -- --test-threads=1 --nocapture > "$B/live.log" 2>&1
     extra="$extra live=$([ $? -eq 0 ] && echo ok || echo fail)"
   fi
 
