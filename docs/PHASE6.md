@@ -143,6 +143,9 @@ The canvas records which idea comes from which app.
     - **The Settings button** in the status header shows how many settings have changed (e.g. "2 changed").
     - **Typed SET commands** update the settings view live, and count as changed just like changes made in the view.
     - **Ways in:** the status header's Settings button, and ⌘K "terminal set" (Terminal settings, Reset terminal settings to defaults, Preferences › Terminal, New terminal ⌃`).
+15. **Live test answers (project owner, 5 Dec; docs/testing/phase6-terminal-live.md).**
+    - **Read-only PL/SQL stays a write.** An anonymous block or EXEC that the classifier can't prove read-only (even `dbms_output.put_line`) opens the commit gate, as any unclassifiable statement does.
+    - **`WHENEVER SQLERROR EXIT` stops without committing.** On an error it stops the rest of the script or input and rolls back. It never commits implicitly, and the block says so. `EXIT COMMIT` in the clause is not honoured either; the terminal never commits on its own.
 
 ## Steps
 
