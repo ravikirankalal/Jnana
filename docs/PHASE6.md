@@ -146,6 +146,22 @@ The canvas records which idea comes from which app.
 15. **Live test answers (project owner, 5 Dec; docs/testing/phase6-terminal-live.md).**
     - **Read-only PL/SQL stays a write.** An anonymous block or EXEC that the classifier can't prove read-only (even `dbms_output.put_line`) opens the commit gate, as any unclassifiable statement does.
     - **`WHENEVER SQLERROR EXIT` stops without committing.** On an error it stops the rest of the script or input and rolls back. It never commits implicitly, and the block says so. `EXIT COMMIT` in the clause is not honoured either; the terminal never commits on its own.
+    - **Postgres notices are shown.** `RAISE NOTICE` / `WARNING` print above the result as psql prints them (`NOTICE:  …`, `DETAIL:`, `HINT:`), also when the statement then fails. This needs a vendored sqlx-postgres 0.9.1 that keeps notices (owner's choice over a log hook).
+16. **Terminal look (project owner, 5 Dec; canvas Dcjn6nPmQErXrEgV82Q7vx, row 6.12 C and 6.13).**
+    - **A context bar above the input:**
+      - It shows the engine and version, the connection with its environment tone, `user@db` (plus the schema when it isn't the default), and the transaction state (idle, `txn · N writes · age`, or Postgres `aborted`).
+      - Status, timing and the running hint sit at the bar's right. The right prompt is gone.
+    - **One Jnana prompt on every engine:** `<db> ❯` (`shop ❯`, `FREEPDB1 ❯`; `shop !❯` in the danger tone on an aborted Postgres transaction). It replaces `shop=>`, `MariaDB [shop]>` and `SQL>` on screen.
+      - Files (tee, SPOOL) keep the client-native prompt.
+      - Prompt-setting commands stay unsupported.
+    - **Past blocks:** slim, as `shop ❯ <statement>`. The bar comes back only when the context changed.
+    - **Transaction rail:** in the gutter, ochre while a transaction is open, red from the statement that aborted it.
+    - **Status header:** trimmed to host, session id and Settings.
+    - **Highlighting:**
+      - Past statements keep the editor's SQL colours.
+      - Results are coloured by type in the client's own layout. "Colour results" is on by default; off removes only the value tones.
+      - Messages are styled by kind.
+    - **Table rules** are hairlines tight under the header. An ok block's mark is a success-tone dot.
 
 ## Steps
 
