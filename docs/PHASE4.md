@@ -2209,6 +2209,7 @@ Each chunk ends with one check request (`touch .build/queue/<owner>`, then read 
 - **Not drawn.** Review with bound values and a literal preview. Activity rows of a bound statement. Any copy for bind errors or a log gap. None of the `p4` variants (`none`, `lostTxn`, `manualLost`, `unknown`, `notRestored`, `noCancel`, `sessions`, `joinPicker`, `sharePicker`) covers batch C.
 
 ### Open items for the project owner (before build chunk 11). Each has a proposed default
+- **Answered 4 Dec 2026 (project owner):** C2–C5 to be drawn as proposed (Review with "SQL and values" / "Literal SQL", Activity bound rows, value format, bind error) and approved on the canvas before chunk 11; C8 grid edits only; C9 read sql_mode at setup; C7 no marker; C6/C10 wording unchanged; C11 keep the code (grid edits commit at once, refused while a transaction is open) and fix HLD 9.
 
 - **C2. The Review dialog with binds** (not drawn; Shell `scene="review"` shows the literal form).
   - **Proposal.** Same 640px dialog, title and summary line, with one sentence added: "3 changes to public.orders on orders (Production), in one transaction. Values are sent separately from the SQL."
