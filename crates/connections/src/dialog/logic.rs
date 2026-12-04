@@ -327,7 +327,7 @@ pub struct SessionsField {
     pub hint: &'static str,
 }
 
-pub const SESSIONS_HINT_ON: &str = "Each tab gets its own session and transaction, so Commit in one tab never commits another tab’s writes. Tabs you group share one. Each session is one more connection on the server.";
+pub const SESSIONS_HINT_ON: &str = "Each tab gets its own session and transaction while sessions are free. Tabs you group, and table tabs opened once all are in use, share one: Commit there commits for all of them. Each session is one more connection on the server.";
 pub const SESSIONS_HINT_OFF: &str = "Only for connections that confirm commits. Here, all tabs share one session.";
 
 pub fn sessions_field(p: &ConnectionProfile) -> SessionsField {

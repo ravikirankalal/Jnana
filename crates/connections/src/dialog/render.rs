@@ -1080,7 +1080,7 @@ impl ConnectionDialog {
                                 )
                                 .child(div().text_color(muted).child("on the server")),
                         )
-                        .child(hint(f.hint, &theme))
+                        .child(hint(f.hint, &theme).id("sessions-hint").test_support())
                     })
                     .child(
                         h_flex()

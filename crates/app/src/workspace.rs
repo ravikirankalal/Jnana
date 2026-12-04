@@ -1379,6 +1379,7 @@ impl Workspace {
                             div()
                                 .id(ElementId::Name(format!("sessions-note-{id}").into()))
                                 .test_support()
+                                .aria_label(note.clone())
                                 .ml_1p5()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
@@ -2354,7 +2355,9 @@ impl Workspace {
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         };
         match connections.active().map(|id| (id, connections.connection(id), connections.status(id))) {
-            Some((id, Some(conn), _)) => {
+            // Connected: a live connection, or a session published without
+            // one (a simulated session in headless tests).
+            Some((id, conn, status)) if conn.is_some() || status == ConnStatus::Connected => {
                 // The front tab's session (S1 when it is not attached); its
                 // details as published, so a reconnect shows its new pid.
                 let key = self
@@ -2362,7 +2365,12 @@ impl Workspace {
                     .and_then(|t| t.read(cx).session_key_or_first(cx))
                     .filter(|k| k.connection == id)
                     .unwrap_or(SessionKey::first(id));
-                let info = &connections.server_info(key).cloned().unwrap_or_else(|| conn.info.clone());
+                let info = &connections
+                    .server_info(key)
+                    .cloned()
+                    .or_else(|| conn.as_ref().map(|c| c.info.clone()))
+                    .unwrap_or_default();
+                let engine = conn.as_ref().map(|c| c.engine()).or_else(|| connections.profile(id).map(|p| p.engine)).unwrap_or(jnana_db::Engine::DEFAULT);
                 // The front tab's session's link, not the connection's worst.
                 let state = crate::session::derive(&connections.status(id), connections.snapshot(key).map(|s| s.link));
                 let lost = state == ConnState::Lost;
@@ -2387,7 +2395,7 @@ impl Workspace {
                         |bar, schema| bar.left(segment(schema).text_color(muted)),
                     )
                     .left(segment(info.current_user.clone().into()).text_color(muted))
-                    .left(segment(jnana_connections::session_id_label(conn.engine(), &info.session_id)).text_color(muted));
+                    .left(segment(jnana_connections::session_id_label(engine, &info.session_id)).text_color(muted));
                 bar = if lost {
                     // A lost session (Manual profiles wait here): Reconnect
                     // right beside its state (approved mockup 3.0d).
@@ -2403,7 +2411,9 @@ impl Workspace {
                             .child("Transaction open"),
                     )
                 } else {
-                    bar.left(segment("Auto-commit".into()).text_color(muted))
+                    // The connection's commit mode, as in the mockups.
+                    let confirm = connections.profile(id).is_some_and(|p| p.confirm_commits);
+                    bar.left(segment(if confirm { "Confirm commits" } else { "Auto-commit" }.into()).text_color(muted))
                 };
                 // With sessions per tab: the front tab's session, which opens
                 // the session list.
@@ -2432,7 +2442,7 @@ impl Workspace {
                     );
                 }
             }
-            Some((id, None, _)) => {
+            Some((id, _, _)) => {
                 let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
                 let state = crate::session::state_of(connections, id);
                 let text = state.status_text(&name, self.sessions.since(id, now));

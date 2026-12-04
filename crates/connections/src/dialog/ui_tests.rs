@@ -368,3 +368,39 @@ fn production_defaults_to_manual_reconnect_until_the_user_chooses(cx: &mut TestA
     act(cx, window, |_, cx| view.update(cx, |d, cx| d.set_environment(Some(Environment::Production), cx)));
     view.read_with(cx, |d, _| assert_eq!(d.profile.reconnect, ReconnectMode::Automatic));
 }
+
+/// The Sessions hint (approved copy, three lines) is never left under the
+/// Changes panel: scrolled down, it ends above the panel.
+#[gpui_kit::test]
+fn the_sessions_hint_clears_the_changes_panel(cx: &mut TestAppContext) {
+    let window = setup(cx);
+    let mut p = ConnectionProfile::new(Engine::Postgres);
+    p.name = "nfs-prod".into();
+    p.host = "db.internal".into();
+    p.confirm_commits = true;
+    p.max_sessions = 4;
+    let saved = p.clone();
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(saved, cx)));
+    let view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(p.id, Some(Section::Safety)), window, cx)).unwrap();
+    cx.run_until_parked();
+    // An edit: the Changes panel appears in the footer.
+    act(cx, window, |_, cx| view.update(cx, |d, cx| d.set_environment(Some(Environment::Production), cx)));
+    // Scroll the body down as far as it goes, over whatever field is in view.
+    for _ in 0..8 {
+        let over = look(cx, window, |window, _| {
+            ["name", "host", "read-only", "max-sessions", "row-limit", "statement-timeout"]
+                .into_iter()
+                .find(|id| window.try_find(*id).is_some_and(|e| e.visible()))
+        });
+        let Some(over) = over else { break };
+        let delta = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-150.)));
+        act(cx, window, |window, cx| window.scroll(over, delta, cx));
+    }
+    look(cx, window, |window, _| {
+        let hint = window.find("sessions-hint");
+        let changes = window.find("changes");
+        assert!(hint.visible(), "the hint scrolls into view");
+        assert!(changes.visible());
+        assert!(hint.bounds().bottom() <= changes.bounds().top(), "{:?} ends above {:?}", hint.bounds(), changes.bounds());
+    });
+}

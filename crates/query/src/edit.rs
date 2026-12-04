@@ -190,7 +190,16 @@ pub struct ReviewPanel {
     copied: Option<Task<()>>,
     applying: bool,
     error: Option<SharedString>,
+    /// The SQL box's text width, measured each frame: long lines wrap to
+    /// it with a hanging indent (ReviewBinds). Zero until first drawn.
+    sql_width: std::rc::Rc<std::cell::Cell<gpui_kit::Pixels>>,
 }
+
+/// Columns a wrapped SQL line's continuation rows are indented by.
+const HANGING_INDENT: u32 = 4;
+
+/// The SQL box's text size: 12.5 px on 20 px lines, as the board's SQL box.
+const SQL_TEXT_REMS: f32 = 0.8333;
 
 impl EventEmitter<ReviewEvent> for ReviewPanel {}
 
@@ -205,6 +214,7 @@ impl ReviewPanel {
             copied: None,
             applying: false,
             error: None,
+            sql_width: Default::default(),
         }
     }
 
@@ -272,45 +282,81 @@ impl ReviewPanel {
         cx.notify();
     }
 
-    /// One line of the SQL box: SQL highlighted, a values comment muted
-    /// (wrapping under its text, past the `-- `).
-    fn line(&self, line: &str, cx: &App) -> gpui_kit::AnyElement {
+    /// One line of the SQL box: SQL highlighted, a values comment muted.
+    /// Either wraps to the box with a hanging indent (ReviewBinds).
+    fn line(&self, line: &str, window: &Window, cx: &App) -> gpui_kit::AnyElement {
         let theme = cx.theme();
-        if line.starts_with("--") {
-            return div()
-                .w_full()
-                .text_color(theme.muted_foreground)
-                .pl(rems(1.5))
-                .child(div().ml(rems(-1.5)).child(SharedString::from(line.to_string())))
-                .into_any_element();
-        }
-        let keyword = theme.highlight_theme.style("keyword").unwrap_or_default();
-        let number = theme.highlight_theme.style("number").unwrap_or_default();
-        let string = theme.highlight_theme.style("string").unwrap_or_default();
-        let highlights: Vec<_> = jnana_db::sql::tokenize(line, self.engine)
-            .into_iter()
-            .filter_map(|t| match t.kind {
-                jnana_db::sql::TokenKind::Keyword => Some((t.start..t.end, keyword)),
-                jnana_db::sql::TokenKind::Number => Some((t.start..t.end, number)),
-                jnana_db::sql::TokenKind::String => Some((t.start..t.end, string)),
-                _ => None,
-            })
-            .collect();
-        div()
-            .whitespace_nowrap()
-            .child(gpui_kit::StyledText::new(SharedString::from(line.to_string())).with_highlights(highlights))
+        let highlights: Vec<(std::ops::Range<usize>, gpui_kit::HighlightStyle)> = if line.starts_with("--") {
+            let muted = gpui_kit::HighlightStyle { color: Some(theme.muted_foreground), ..Default::default() };
+            vec![(0..line.len(), muted)]
+        } else {
+            let keyword = theme.highlight_theme.style("keyword").unwrap_or_default();
+            let number = theme.highlight_theme.style("number").unwrap_or_default();
+            let string = theme.highlight_theme.style("string").unwrap_or_default();
+            jnana_db::sql::tokenize(line, self.engine)
+                .into_iter()
+                .filter_map(|t| match t.kind {
+                    jnana_db::sql::TokenKind::Keyword => Some((t.start..t.end, keyword)),
+                    jnana_db::sql::TokenKind::Number => Some((t.start..t.end, number)),
+                    jnana_db::sql::TokenKind::String => Some((t.start..t.end, string)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let rows = self.wrap_rows(line, window, cx);
+        v_flex()
+            .w_full()
+            .children(rows.into_iter().map(|(range, indent)| {
+                // A row's highlights, moved to its own offsets after the indent.
+                let pad = indent as usize;
+                let row_highlights: Vec<_> = highlights
+                    .iter()
+                    .filter_map(|(r, style)| {
+                        let (start, end) = (r.start.max(range.start), r.end.min(range.end));
+                        (start < end).then(|| (start - range.start + pad..end - range.start + pad, *style))
+                    })
+                    .collect();
+                let text = format!("{}{}", " ".repeat(pad), &line[range]);
+                div()
+                    .whitespace_nowrap()
+                    .child(gpui_kit::StyledText::new(SharedString::from(text)).with_highlights(row_highlights))
+            }))
             .into_any_element()
     }
 
-    fn sql_box(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let theme = cx.theme();
+    /// `line`'s rows at the measured width: byte ranges and their indent in
+    /// columns (the first row none, the rest [`HANGING_INDENT`]).
+    fn wrap_rows(&self, line: &str, window: &Window, cx: &App) -> Vec<(std::ops::Range<usize>, u32)> {
+        let width = self.sql_width.get();
+        if width <= gpui_kit::px(0.) || line.is_empty() {
+            return vec![(0..line.len(), 0)];
+        }
+        let font = gpui_kit::font(cx.theme().mono_font_family.clone());
+        let size = gpui_kit::rems(SQL_TEXT_REMS).to_pixels(window.rem_size());
+        let mut wrapper = window.text_system().line_wrapper(font, size);
+        let fragments = [gpui_kit::LineFragment::text(line)];
+        let mut rows = Vec::new();
+        let (mut start, mut indent) = (0, 0);
+        for b in wrapper.wrap_line(&fragments, width, gpui_kit::IndentAdjustment::ExtraColumns(HANGING_INDENT)) {
+            rows.push((start..b.ix, indent));
+            start = b.ix;
+            indent = b.next_indent;
+        }
+        rows.push((start..line.len(), indent));
+        rows
+    }
+
+    fn sql_box(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let text = self.text(self.view).unwrap_or_default();
-        let lines: Vec<gpui_kit::AnyElement> = text.lines().map(|l| self.line(l, cx)).collect();
+        let lines: Vec<gpui_kit::AnyElement> = text.lines().map(|l| self.line(l, window, cx)).collect();
+        let measured = self.sql_width.clone();
+        let theme = cx.theme();
         let selected = if self.view == ReviewView::Literal { 1 } else { 0 };
         let entity = cx.entity().downgrade();
         let copy = if self.copied.is_some() {
             h_flex()
                 .id("review-copied")
+                .test_support()
                 .flex_none()
                 .px_2()
                 .gap_1p5()
@@ -335,6 +381,7 @@ impl ReviewPanel {
             .child(
                 v_flex()
                     .id("review-sql")
+                    .test_support()
                     .overflow_hidden()
                     .rounded(theme.radius)
                     .border_1()
@@ -370,9 +417,29 @@ impl ReviewPanel {
                             .bg(theme.background)
                             .font_family(theme.mono_font_family.clone())
                             // 12.5 px on 20 px lines, as the board's SQL box.
-                            .text_size(rems(0.8333))
+                            .text_size(rems(SQL_TEXT_REMS))
                             .line_height(rems(1.3333))
-                            .children(lines),
+                            .child(
+                                v_flex()
+                                    .relative()
+                                    .w_full()
+                                    // Measures the text width the lines wrap to;
+                                    // a new width draws again.
+                                    .child(
+                                        gpui_kit::canvas(
+                                            move |bounds, window, _| {
+                                                if measured.get() != bounds.size.width {
+                                                    measured.set(bounds.size.width);
+                                                    window.refresh();
+                                                }
+                                            },
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .size_full(),
+                                    )
+                                    .children(lines),
+                            ),
                     ),
             )
             .when(self.view == ReviewView::Literal, |this| {
@@ -388,9 +455,9 @@ impl ReviewPanel {
 }
 
 impl Render for ReviewPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bind_error = self.bind_error();
-        let sql_box = bind_error.is_none().then(|| self.sql_box(cx));
+        let sql_box = bind_error.is_none().then(|| self.sql_box(window, cx));
         let theme = cx.theme();
         let can_apply = !self.applying && bind_error.is_none();
         v_flex()
