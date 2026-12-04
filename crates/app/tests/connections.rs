@@ -402,3 +402,27 @@ fn the_tab_menu_reconnects_and_offers_edit_and_duplicate(cx: &mut TestAppContext
         }
     });
 }
+
+#[gpui_kit::test]
+fn the_production_tab_line_ends_on_the_red_rule(cx: &mut TestAppContext) {
+    // Canvas 6.16: the selected connection tab has the active line, one in
+    // the strip, and on Production it joins the 2px rule with no seam.
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    restore_with_prod_in_front(&ui, cx);
+    let strip = gpui_kit::ElementId::Name("connection-strip".into());
+    ui.look(cx, |window, _| {
+        let lines: Vec<_> = window
+            .find_all(jnana_ui::ACTIVE_TAB_LINE_ID)
+            .into_iter()
+            .filter(|e| e.visible() && e.path().contains(&strip))
+            .collect();
+        assert_eq!(lines.len(), 1, "only the selected connection tab has the line");
+        let line = lines[0].bounds();
+        let rule = window.find("production-rule").bounds();
+        assert!(
+            line.bottom() >= rule.top() && line.bottom() <= rule.bottom(),
+            "the line meets the rule flush: line {line:?}, rule {rule:?}"
+        );
+    });
+}

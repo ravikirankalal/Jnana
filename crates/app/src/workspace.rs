@@ -1500,6 +1500,9 @@ impl Workspace {
 
         let theme = cx.theme().clone();
         let active_ix = self.conns.active_index();
+        // The active connection's line (canvas 6.16): blue, muted in an
+        // inactive window; red on Production, where it merges into the rule.
+        let line = jnana_ui::active_tab_line_color(window, cx);
         // Connections behind with a run that finished out of sight.
         let unseen: HashSet<Uuid> = self
             .conns
@@ -1555,7 +1558,7 @@ impl Workspace {
                             .mr(rems(-0.375))
                             .child(StatusMark::new(info.state.clone())),
                     )
-                    .suffix(
+                    .suffix(jnana_ui::tab_suffix(
                         h_flex()
                             .items_center()
                             .when(down, |this| {
@@ -1580,7 +1583,10 @@ impl Workspace {
                                         this.request_close_connection(id, window, cx)
                                     })),
                             )),
-                    )
+                        (active_ix == ix).then(|| {
+                            if info.environment == Some(jnana_db::Environment::Production) { theme.danger } else { line }
+                        }),
+                    ))
                     // A press hides the tooltip until the pointer leaves the
                     // tab: it neither lingers after a click nor covers the
                     // context menu.
@@ -1640,7 +1646,13 @@ impl Workspace {
             .flex_initial()
             .min_w_0()
             .h_full()
-            .items_center()
+            // The tabs stand on the title bar's bottom hairline (canvas 6.16):
+            // bottom-aligned and lowered over its 1px row, so the selected
+            // tab's line lies on that hairline (and on Production joins the
+            // red rule drawn there) flush, with no half-pixel seam.
+            .items_end()
+            .relative()
+            .top(px(1.))
             // A right-click outside any tab (on the "+") opens no menu.
             .capture_any_mouse_down(move |event, _, _| {
                 if event.button == MouseButton::Right {
@@ -3095,7 +3107,11 @@ impl Render for Workspace {
             // 2px: a physical rule, not layout spacing.
             .when(front_is_production, |this| {
                 // Drawn over the title bar's own hairline, not under it.
-                this.child(div().w_full().h(px(2.)).mt(px(-1.)).flex_none().bg(cx.theme().danger))
+                // The selected connection tab's red line (canvas 6.16) ends on
+                // this rule; where they overlap, both are danger.
+                this.child(
+                    div().id("production-rule").test_support().w_full().h(px(2.)).mt(px(-1.)).flex_none().bg(cx.theme().danger),
+                )
             })
             .child(
                 h_flex().flex_1().min_h_0().child(rail).child(div().flex_1().min_w_0().h_full().child(

@@ -877,8 +877,15 @@ fn bracket_shortcuts_step_through_connection_tabs_and_wrap(cx: &mut TestAppConte
 fn only_the_selected_tab_has_the_active_line(cx: &mut TestAppContext) {
     // Canvas 6.15 A: one line, under the selected tab, whatever its kind.
     let ui = boot(cx);
+    // The documents strip only: the connection strip has its own (6.16).
+    let strip = gpui_kit::ElementId::Name("connection-strip".into());
     let lines = |ui: &Ui, cx: &mut TestAppContext| {
-        ui.look(cx, |w, _| w.find_all(jnana_ui::ACTIVE_TAB_LINE_ID).iter().filter(|e| e.visible()).count())
+        ui.look(cx, |w, _| {
+            w.find_all(jnana_ui::ACTIVE_TAB_LINE_ID)
+                .iter()
+                .filter(|e| e.visible() && !e.path().contains(&strip))
+                .count()
+        })
     };
     assert_eq!(lines(&ui, cx), 1, "the query tab in front has it");
     ui.press(cx, "secondary-t");

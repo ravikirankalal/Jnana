@@ -17,6 +17,7 @@
 //! Tab::new().label(title).suffix(jnana_ui::tab_suffix(close, selected.then_some(line)))
 //! ```
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     App, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Styled as _, Window, div,
@@ -51,6 +52,8 @@ pub fn tab_suffix(content: impl IntoElement, line: Option<Hsla>) -> Div {
         this.child(
             div()
                 .id(ACTIVE_TAB_LINE_ID)
+                // Registered for the headless tests' lookups.
+                .test_support()
                 .absolute()
                 .bottom_0()
                 .left(-OVERHANG)
