@@ -152,6 +152,7 @@ impl Workspace {
         self.number_terminals(connection, cx);
         self.terminal_subscriptions.remove(&tab.entity_id());
         self.conns.clear_other(tab.entity_id().as_u64());
+        self.nav.remove(tab.entity_id());
         tab.update(cx, |t, cx| t.close(false, cx));
         self.persist_session(cx);
         self.focus_front(window, cx);

@@ -908,11 +908,14 @@ impl Workspace {
         // reopens its connection when that was closed (decision 8).
         if let Some(terminal) = self.front_terminal() {
             self.cursor = (1, 1);
+            // Back and forward visit terminals too.
+            self.nav.visit(terminal.entity_id());
             terminal.update(cx, |t, cx| t.focus_prompt(window, cx));
             self.sync_table_context(cx);
             return;
         }
         if let Some(history) = self.front_history() {
+            self.nav.visit(history.entity_id());
             self.focus_history(&history, window, cx);
             self.sync_table_context(cx);
             return;
@@ -1041,12 +1044,40 @@ impl Workspace {
         }
     }
 
-    /// Brings the query tab before (or after) the front one forward, on the
-    /// connection in front, wrapping around at the ends.
+    /// Brings the tab before (or after) the front one forward, on the
+    /// connection in front, in strip order (query tabs, then terminals,
+    /// then result history tabs), wrapping around at the ends. A terminal
+    /// or history tab in front steps from its own place.
     fn step_query_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        enum Stop {
+            Query(usize),
+            Terminal(Entity<jnana_terminal::TerminalTab>),
+            History(Entity<jnana_history::HistoryTab>),
+        }
         let Some(conn) = self.conns.active() else { return };
-        if let Some(ix) = crate::conn_tabs::wrap_step(conn.front, conn.len(), forward) {
-            self.select_query_tab(ix, window, cx);
+        let (id, front, queries) = (conn.id, conn.front, conn.len());
+        let mut stops: Vec<Stop> = (0..queries).map(Stop::Query).collect();
+        stops.extend(self.terminals_of(id).into_iter().map(Stop::Terminal));
+        stops.extend(self.histories_of(id).into_iter().map(Stop::History));
+        let here = match self.conns.front_other() {
+            Some(other) => stops.iter().position(|s| match s {
+                Stop::Terminal(t) => t.entity_id().as_u64() == other,
+                Stop::History(h) => h.entity_id().as_u64() == other,
+                Stop::Query(_) => false,
+            }),
+            None => Some(front),
+        };
+        let Some(next) = crate::conn_tabs::wrap_step(here.unwrap_or(front), stops.len(), forward) else { return };
+        match &stops[next] {
+            Stop::Query(ix) => self.select_query_tab(*ix, window, cx),
+            Stop::Terminal(t) => {
+                let t = t.clone();
+                self.select_terminal(&t, window, cx);
+            }
+            Stop::History(h) => {
+                let h = h.clone();
+                self.select_history(&h, window, cx);
+            }
         }
     }
 
@@ -1088,6 +1119,10 @@ impl Workspace {
         loop {
             let next = if forward { self.nav.forward() } else { self.nav.back() };
             let Some(id) = next else { return };
+            // A terminal or result history tab visited comes back as well.
+            if self.show_terminal(id, window, cx) || self.show_history_tab(id, window, cx) {
+                return;
+            }
             let Some(tab) = self.find_query(id) else { continue };
             if self.conns.show_query(&tab) {
                 if let Some(conn) = self.conns.active_id() {
