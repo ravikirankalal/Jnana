@@ -16,7 +16,29 @@ One small binary: no client libraries, no JVM, no Electron.
 
 Jnana (ज्ञान, "knowledge") is a desktop SQL client written in Rust and drawn on the GPU. It starts quickly, streams results as they arrive, and treats your production database with care: it tells you what it sent, what it is about to send, and what happened when a connection dropped.
 
-> **Pre-release.** Jnana is in active development. Alpha builds for Apple Silicon Macs are on the [Releases](https://github.com/ravikirankalal/Jnana/releases) page; see [Install](#install).
+> **Pre-release.** Jnana is in active development. Alpha builds for Apple Silicon Macs are on the [Releases](https://github.com/ravikirankalal/Jnana/releases) page; see [Install](#install) below.
+
+## Install
+
+**macOS (Apple Silicon, macOS 11 or later).** In Terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ravikirankalal/Jnana/main/script/install-macos.sh | bash
+```
+
+This downloads the latest release, checks it against its published SHA-256 and puts Jnana.app in Applications. Run the same command to update. Jnana opens straight away, with no trip to System Settings → Privacy & Security.
+
+Downloading the zip from the [Releases](https://github.com/ravikirankalal/Jnana/releases) page in a browser also works, but Jnana is not notarized by Apple, so macOS blocks the first launch: right-click Jnana.app → **Open** → **Open**.
+
+**Linux, Windows and Intel Macs.** Build from source with Rust:
+
+```sh
+git clone https://github.com/ravikirankalal/Jnana
+cd Jnana
+cargo run --release
+```
+
+[docs/DEVELOPING.md](docs/DEVELOPING.md) lists the platform libraries to install first, and covers tests, local databases and the code layout.
 
 ## Why Jnana
 
@@ -130,28 +152,6 @@ DBeaver and DataGrip support many more databases and have far larger feature set
 | History / Inspector | `⌘Y` / `⌘I` |
 | Format SQL | `⌘⇧F` |
 | Preferences | `⌘,` |
-
-## Install
-
-**macOS (Apple Silicon, macOS 11 or later).** In Terminal:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/ravikirankalal/Jnana/main/script/install-macos.sh | bash
-```
-
-This downloads the latest release, checks it against its published SHA-256 and puts Jnana.app in Applications. Run the same command to update. Jnana opens straight away, with no trip to System Settings → Privacy & Security.
-
-Downloading the zip from the [Releases](https://github.com/ravikirankalal/Jnana/releases) page in a browser also works, but Jnana is not notarized by Apple, so macOS blocks the first launch: right-click Jnana.app → **Open** → **Open**.
-
-**Linux, Windows and Intel Macs.** Build from source with Rust:
-
-```sh
-git clone https://github.com/ravikirankalal/Jnana
-cd Jnana
-cargo run --release
-```
-
-[docs/DEVELOPING.md](docs/DEVELOPING.md) lists the platform libraries to install first, and covers tests, local databases and the code layout.
 
 ## License
 
