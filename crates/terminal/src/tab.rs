@@ -1218,6 +1218,23 @@ fn plural(n: usize, one: &'static str, many: &'static str) -> &'static str {
     if n == 1 { one } else { many }
 }
 
+/// A statement's mark and next step once its further parts (mysql's
+/// further result sets, the rest of a delimited group) are in: the worst
+/// mark of all, and the next step of the first part that failed (the
+/// statement's own when it failed itself).
+fn fold_parts<E>(mark: Mark, on_error: E, parts: impl IntoIterator<Item = (Mark, E)>) -> (Mark, E) {
+    let (mut mark, mut on_error) = (mark, on_error);
+    let mut failed = mark == Mark::Error;
+    for (part_mark, part_on_error) in parts {
+        if part_mark == Mark::Error && !failed {
+            failed = true;
+            on_error = part_on_error;
+        }
+        mark = worse(mark, part_mark);
+    }
+    (mark, on_error)
+}
+
 fn worse(a: Mark, b: Mark) -> Mark {
     let rank = |m: Mark| match m {
         Mark::Ok | Mark::Running => 0,
@@ -1380,7 +1397,7 @@ async fn run_sql(
     let in_txn = session.as_ref().is_some_and(|s| s.snapshot().txn.is_some());
     match gated {
         Gated::Ran(r) => {
-            let (mut lines, mark, on_error) = this.update(cx, |t, cx| t.take_result(id, &r, expanded, in_txn, cx)).ok()?;
+            let (mut lines, mut mark, mut on_error) = this.update(cx, |t, cx| t.take_result(id, &r, expanded, in_txn, cx)).ok()?;
             // What the console reads after the statement: DBMS_OUTPUT goes
             // above the result, mysql warnings below it.
             if let Some(session) = &session {
@@ -1396,6 +1413,24 @@ async fn run_sql(
                                 above.append(&mut lines);
                                 lines = above;
                             }
+                        }
+                        // mysql: a CALL's further result sets and closing
+                        // OK, the rest of a delimited group (to its first
+                        // error). Each is a result of its own after a blank
+                        // line, with `\G` too; the worst mark wins and the
+                        // first failing part decides what happens next.
+                        Meta::MoreResults => {
+                            let mut outcomes = Vec::new();
+                            for part in session.take_more_results() {
+                                let (part_lines, part_mark, part_on_error) =
+                                    this.update(cx, |t, cx| t.take_result(id, &part, expanded, in_txn, cx)).ok()?;
+                                if !lines.is_empty() {
+                                    lines.push(Line::out(""));
+                                }
+                                lines.extend(part_lines);
+                                outcomes.push((part_mark, part_on_error));
+                            }
+                            (mark, on_error) = fold_parts(mark, on_error, outcomes);
                         }
                         other => {
                             let (s, f) = (session.clone(), this.read_with(cx, |t, _| t.console.formatter()).ok()?);
@@ -1743,6 +1778,19 @@ mod tests {
         assert_eq!(ran_as_lines(&["Ran as: select *", "        from t", "ID"]), 2);
         assert_eq!(ran_as_lines(&[" ?column?", "Ran as: x"]), 0);
         assert_eq!(ran_as_lines(&[]), 0);
+    }
+
+    #[test]
+    fn the_first_failing_part_decides_and_the_worst_mark_wins() {
+        // `select 1 as a; select bad //`: the first part ran, the second failed.
+        assert_eq!(fold_parts(Mark::Ok, "go on", [(Mark::Error, "stop")]), (Mark::Error, "stop"));
+        // A CALL's further sets and its Query OK: nothing changes.
+        assert_eq!(fold_parts(Mark::Ok, "go on", [(Mark::Ok, "a"), (Mark::Ok, "b")]), (Mark::Ok, "go on"));
+        // Only the first failure counts.
+        assert_eq!(fold_parts(Mark::Ok, "go on", [(Mark::Error, "first"), (Mark::Error, "second")]), (Mark::Error, "first"));
+        // The statement failed itself: its own next step stays.
+        assert_eq!(fold_parts(Mark::Error, "own", [(Mark::Error, "part")]), (Mark::Error, "own"));
+        assert_eq!(fold_parts(Mark::Ok, "go on", Vec::<(Mark, &str)>::new()), (Mark::Ok, "go on"));
     }
 
     #[test]
