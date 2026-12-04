@@ -7,8 +7,9 @@
 //! grid in `assets/icons/` (see [`crate::JnanaAssets`]). `docs/DESIGN.md` has
 //! the table of concepts.
 //!
-//! Disclosure and sort affordances (chevrons, sort arrows) are the kit's
-//! control chrome and stay as `IconName` at their call sites.
+//! Sort affordances and the kit's own disclosure chrome stay as `IconName`
+//! at their call sites; a disclosure Jnana draws itself (a result history
+//! row) uses [`AppIcon::Expanded`] and [`AppIcon::Collapsed`].
 
 use gpui_kit::SharedString;
 use gpui_kit::assets::{IconName as Lucide, IconNamed};
@@ -125,10 +126,24 @@ pub enum AppIcon {
     Reset,
     /// Result history: the results a query kept, stacked (Lucide layers).
     ResultHistory,
+    /// Something kept read-only (a result history tab's runs).
+    Lock,
+    /// Open in a tab of its own (a run's SQL in a new query tab).
+    OpenInTab,
+    /// The command palette (⌘K), e.g. as where a query was run from.
+    Palette,
+    /// A disclosure that is open (a row showing its details).
+    Expanded,
+    /// A disclosure that is closed; the same chevron as [`AppIcon::Forward`].
+    Collapsed,
+    /// Results not kept (Keep results off).
+    ResultsOff,
+    /// A statement that writes (DML or DDL).
+    Write,
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 58] = [
+    pub const ALL: [AppIcon; 65] = [
         Self::Brand,
         Self::Schema,
         Self::SchemaOpen,
@@ -187,6 +202,13 @@ impl AppIcon {
         Self::Settings,
         Self::Reset,
         Self::ResultHistory,
+        Self::Lock,
+        Self::OpenInTab,
+        Self::Palette,
+        Self::Expanded,
+        Self::Collapsed,
+        Self::ResultsOff,
+        Self::Write,
     ];
 
     /// The icon of a table, view or materialized view.
@@ -261,6 +283,13 @@ impl IconNamed for AppIcon {
             Self::Settings => Lucide::Settings2,
             Self::Reset => Lucide::Undo2,
             Self::ResultHistory => Lucide::Layers,
+            Self::Lock => Lucide::Lock,
+            Self::OpenInTab => Lucide::SquareArrowOutUpRight,
+            Self::Palette => Lucide::Command,
+            Self::Expanded => Lucide::ChevronDown,
+            Self::Collapsed => Lucide::ChevronRight,
+            Self::ResultsOff => Lucide::EyeOff,
+            Self::Write => Lucide::Pencil,
         };
         lucide.path()
     }
@@ -288,8 +317,12 @@ mod tests {
 
     #[test]
     fn no_glyph_means_two_things() {
-        let paths: HashSet<SharedString> = AppIcon::ALL.iter().map(|icon| icon.path()).collect();
-        assert_eq!(paths.len(), AppIcon::ALL.len());
+        // A closed disclosure and Forward are the same chevron by design.
+        let shared = [AppIcon::Collapsed];
+        let paths: HashSet<SharedString> =
+            AppIcon::ALL.iter().filter(|icon| !shared.contains(icon)).map(|icon| icon.path()).collect();
+        assert_eq!(paths.len(), AppIcon::ALL.len() - shared.len());
+        assert_eq!(AppIcon::Collapsed.path(), AppIcon::Forward.path());
     }
 
     #[test]
