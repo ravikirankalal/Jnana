@@ -148,7 +148,8 @@ fn right_item(icon: Option<AnyElement>, text: String, color: Hsla) -> AnyElement
 fn status_item(mark: Mark, time: String, theme: &Theme) -> AnyElement {
     let icon = match mark {
         Mark::Ok => Some(Icon::new(IconName::Check).xsmall().text_color(theme.success).into_any_element()),
-        Mark::Error => Some(Icon::new(IconName::X).xsmall().text_color(theme.danger).into_any_element()),
+        // The kit embeds Lucide's x as close.svg.
+        Mark::Error => Some(Icon::new(IconName::Close).xsmall().text_color(theme.danger).into_any_element()),
         _ => None,
     };
     right_item(icon, time, theme.muted_foreground)
@@ -411,7 +412,7 @@ impl TerminalTab {
                 .border_color(bg)
                 .bg(if block.from_settings { theme.primary } else { theme.success })
                 .into_any_element(),
-            Mark::Error => div().rounded_full().bg(bg).child(Icon::new(IconName::X).xsmall().text_color(theme.danger)).into_any_element(),
+            Mark::Error => div().rounded_full().bg(bg).child(Icon::new(IconName::Close).xsmall().text_color(theme.danger)).into_any_element(),
             Mark::Refused => div().bg(bg).text_color(theme.warning).child("⊘").into_any_element(),
             Mark::Cancelled => div().bg(bg).text_color(theme.muted_foreground).child("⊘").into_any_element(),
             Mark::Running => div().rounded_full().bg(bg).child(Spinner::new().xsmall().color(theme.primary)).into_any_element(),
