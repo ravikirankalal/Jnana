@@ -58,7 +58,7 @@ pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, Notice, StreamEvent, StreamOutcom
 pub use control::{CancelError, CancelPath, CancelUnavailable, Capabilities};
 pub use meta::{MetaError, MetaPriority, MetaRequest, MetaSlot, MetaTicket};
 #[cfg(any(test, feature = "test-support"))]
-pub use meta::FakeMeta;
+pub use meta::{FAKE_LOST, FakeMeta};
 pub use run::{RunCancel, RunDone, RunDropped, RunHandle};
 pub use pool::{Acquire, AcquireError, Borrower, IDLE_CLOSE, Lease, Pin, PoolSnapshot, PooledConn, TerminalConn, UiConnection};
 #[cfg(any(test, feature = "test-support"))]
