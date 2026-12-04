@@ -86,6 +86,8 @@ pub enum Section {
     Ssh,
     Tls,
     Safety,
+    /// The query connection pool's limit (phase 5a).
+    Connections,
     /// The engine's own settings (PostgreSQL settings, character set, wallet).
     Engine,
     SessionSql,
@@ -278,7 +280,7 @@ pub(crate) struct Inputs {
     pub tls_key: Entity<InputState>,
     pub row_limit: Entity<InputState>,
     pub timeout: Entity<InputState>,
-    /// Safety → Sessions (1–16).
+    /// Connections → Query connections (1–16, with − and +).
     pub sessions: Entity<InputState>,
     pub pg_search_path: Entity<InputState>,
     pub pg_app_name: Entity<InputState>,
@@ -372,7 +374,7 @@ impl ConnectionDialog {
             tls_cert: input("Optional", window, cx),
             tls_key: input("Optional", window, cx),
             row_limit: input("", window, cx),
-            sessions: input("", window, cx),
+            sessions: cx.new(|cx| InputState::new(window, cx).step(1.).min(1.).max(16.)),
             timeout: input("None", window, cx),
             pg_search_path: input("Server’s default", window, cx),
             pg_app_name: input("jnana", window, cx),
@@ -458,7 +460,15 @@ impl ConnectionDialog {
                 input.update(cx, |s, cx| s.set_value(n.to_string(), window, cx));
                 this.on_field_changed(cx);
             }
-            InputEvent::Change => this.on_field_changed(cx),
+            InputEvent::Change => {
+                // The stepper's − and + (and typing): kept when readable.
+                if let Ok(n) = Self::value(input, cx).trim().parse::<u8>()
+                    && jnana_db::MAX_SESSIONS_RANGE.contains(&n)
+                {
+                    this.profile.max_sessions = n;
+                }
+                this.on_field_changed(cx);
+            }
             InputEvent::PressEnter { .. } => this.confirm(window, cx),
             _ => {}
         }));
@@ -547,6 +557,7 @@ impl ConnectionDialog {
             (Section::Ssh, _) => SectionKey::Ssh,
             (Section::Tls, _) => SectionKey::Tls,
             (Section::Safety, _) => SectionKey::Safety,
+            (Section::Connections, _) => SectionKey::Connections,
             (Section::Engine, Engine::Postgres) => SectionKey::PgSettings,
             (Section::Engine, Engine::MySql) => SectionKey::MyCharset,
             (Section::Engine, Engine::Oracle) => SectionKey::OraWallet,
@@ -1434,7 +1445,12 @@ impl ConnectionDialog {
                 return;
             }
         };
-        let open = matches!(self.kind, Kind::Edit { open: true, .. });
+        // A new query connection limit alone applies at once (the registry
+        // follows the saved profile); anything else reconnects.
+        let open = match &self.kind {
+            Kind::Edit { open: true, original } => logic::needs_reconnect(original, &profile),
+            _ => false,
+        };
         let id = profile.id;
         ProfileStore::global(cx).update(cx, |s, cx| {
             s.save(profile.clone(), cx);

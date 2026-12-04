@@ -218,7 +218,13 @@ pub(crate) fn footer(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
             .child(cancel),
         (Step::Engine, _) => row.child(div().flex_1()).child(cancel),
         (Step::Form, Kind::Edit { open, .. }) => {
-            let label = if *open { "Save and reconnect" } else { "Save" };
+            // A new query connection limit alone applies without reconnecting.
+            let reconnect = *open
+                && match &this.kind {
+                    Kind::Edit { original, .. } => this.collect(cx).map_or(true, |p| logic::needs_reconnect(original, &p)),
+                    _ => true,
+                };
+            let label = if reconnect { "Save and reconnect" } else { "Save" };
             row.child(test_only).child(div().flex_1()).child(cancel).child(primary("save", label.into(), |this, window, cx| {
                 this.save_edit(window, cx)
             }))
@@ -1066,27 +1072,6 @@ impl ConnectionDialog {
                         )
                         .child(hint(logic::RECONNECT_HINT, &theme)),
                     )
-                    .child({
-                        let f = logic::sessions_field(&self.profile);
-                        let muted = theme.muted_foreground;
-                        field(
-                            div().when(!f.enabled, |d| d.text_color(muted)).child(label("Sessions")),
-                            h_flex()
-                                .gap(cv(10.))
-                                .when(!f.enabled, |d| d.text_color(muted))
-                                .child("One per tab, up to")
-                                .child(
-                                    div().w(cv(56.)).child(
-                                        Input::new(&i.sessions)
-                                            .id("max-sessions")
-                                            .font_family(mono.clone())
-                                            .disabled(!f.enabled),
-                                    ),
-                                )
-                                .child(div().text_color(muted).child("on the server")),
-                        )
-                        .child(hint(f.hint, &theme).id("sessions-hint").test_support())
-                    })
                     .child(
                         h_flex()
                             .gap_3()
@@ -1094,6 +1079,51 @@ impl ConnectionDialog {
                             .child(field(label("Statement timeout"), Input::new(&i.timeout).id("statement-timeout").font_family(mono.clone())).flex_1()),
                     )
                     .child(hint("Production connections always confirm commits.", &theme))
+                    .into_any_element()
+            }
+            SectionKey::Connections => {
+                let note = |icon: gpui_kit::assets::IconName, text: &'static str| {
+                    h_flex()
+                        .items_start()
+                        .gap(cv(8.))
+                        .text_xs()
+                        .child(div().flex_none().mt(cv(1.)).text_color(theme.muted_foreground).child(Icon::new(icon).xsmall()))
+                        .child(div().flex_1().child(text))
+                };
+                v_flex()
+                    .gap(cv(14.))
+                    .child(
+                        field(
+                            label(logic::POOL_LABEL),
+                            h_flex()
+                                .items_center()
+                                .gap(cv(10.))
+                                .text_sm()
+                                .child("Up to")
+                                .child(
+                                    div().w(cv(104.)).child(
+                                        gpui_kit::component::input::NumberInput::new(&i.sessions)
+                                            .accessibility_label(logic::POOL_LABEL)
+                                            .small(),
+                                    ),
+                                )
+                                .child(div().text_color(theme.muted_foreground).child(logic::POOL_RANGE_NOTE)),
+                        )
+                        .child(hint(logic::POOL_HINT, &theme).id("pool-hint").test_support()),
+                    )
+                    .child(
+                        v_flex()
+                            .gap(cv(8.))
+                            .px(cv(12.))
+                            .py(cv(10.))
+                            .rounded(cv(8.))
+                            .bg(theme.background)
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(note(gpui_kit::assets::IconName::ListEnd, logic::POOL_NOTE_UI))
+                            .child(note(gpui_kit::assets::IconName::Clock, logic::POOL_NOTE_IDLE)),
+                    )
+                    .child(hint(logic::POOL_SERVER_HINT, &theme))
                     .into_any_element()
             }
             SectionKey::PgSettings => v_flex()

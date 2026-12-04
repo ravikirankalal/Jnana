@@ -495,9 +495,12 @@ impl Explorer {
         }
     }
 
-    /// S1's current schema, as last read (the tree leads with it).
+    /// The connection's current schema (its first open query
+    /// connection's), as last read: the tree leads with it.
     fn current_schema(&self, id: Uuid, cx: &App) -> Option<String> {
-        self.connections.read(cx).current_schema(SessionKey::first(id)).map(|s| s.to_string())
+        let connections = self.connections.read(cx);
+        let key = connections.primary(id).unwrap_or(SessionKey::first(id));
+        connections.current_schema(key).map(|s| s.to_string())
     }
 
     fn apply_snapshot(

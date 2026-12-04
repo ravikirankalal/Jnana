@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use gpui_kit::{App, AppContext as _, Context, Entity, EntityId, EventEmitter, Global, SharedString, Task};
 use jnana_db::{
-    Capabilities, Connection, ConnectionEvent, ConnectionProfile, Link, ServerInfo, SessionId, SessionSnapshot, Store, TxnInfo,
-    UserSession,
+    Acquire, AcquireError, Borrower, Capabilities, Connection, ConnectionEvent, ConnectionProfile, Lease, Link, PoolSnapshot,
+    PooledConn, ServerInfo, SessionId, SessionSnapshot, Store, TxnInfo, UiConnection, UserSession,
 };
 use jnana_ui::{AppPrefs, on_tokio};
 use uuid::Uuid;
@@ -13,11 +13,11 @@ use uuid::Uuid;
 use crate::log::StatementLog;
 use crate::profiles::{ProfileEvent, ProfileStore};
 use crate::projection::{Projection, SessionKey, SessionNotice, TxnEnding, Typed};
-use crate::sessions::{AttachError, LeaveError, Plan, SessionSlot, TabRole, plan_attach};
 
-/// The tab count of a session no tab may take now (see `slots`): never the
-/// least busy.
-const TAKEN: usize = usize::MAX / 2;
+/// The pool's name for a tab.
+pub fn borrower(tab: EntityId) -> Borrower {
+    Borrower(tab.as_u64())
+}
 
 /// How long the session-schema check waits to gather the log entries that
 /// follow: at most one check per frame, however fast a script runs.
@@ -65,9 +65,10 @@ enum Session {
 pub enum RegistryEvent {
     /// The connection's status changed: connecting, connected, failed or
     /// closed, any session's `link`, `running` or `latency`, a session opened
-    /// or closed, or the capabilities changed.
+    /// or closed, the pool changed, or the capabilities changed.
     StatusChanged(Uuid),
-    /// A session opened or closed, or a tab's attachment (a group) changed.
+    /// A query connection opened or closed, the pool changed (who holds
+    /// which, pins, waiting runs, the limit) or the UI connection changed.
     SessionsChanged(Uuid),
     ActiveChanged(Option<Uuid>),
     /// The session's current schema (or database) changed.
@@ -127,15 +128,15 @@ impl MetaSource {
     }
 }
 
-/// One open session of a connection, for the session list and pickers.
+/// One open query connection, for the Connections popover.
 #[derive(Debug, Clone)]
 pub struct SessionView {
     pub key: SessionKey,
     pub info: ServerInfo,
     /// As last published (none before its first state).
     pub state: Option<SessionSnapshot>,
-    /// Tabs attached to it, in attach order.
-    pub tabs: Vec<EntityId>,
+    /// What the pool says of it: who holds it, why, since when it is free.
+    pub pool: Option<PooledConn>,
 }
 
 /// The live connections: lifecycle, the projection of every session's
@@ -160,16 +161,9 @@ pub struct ConnectionRegistry {
     /// Each session's current schema as last announced, so a change found
     /// after a statement is announced once (`SessionSchemaChanged`).
     session_schemas: HashMap<SessionKey, Option<String>>,
-    /// The session each tab uses, in attach order (see [`crate::sessions`]).
-    attachments: Vec<(EntityId, SessionKey)>,
-    /// Sessions being opened for tabs, per connection.
-    opening: HashMap<Uuid, usize>,
-    /// Per tab, the open under way for it (its number): a tab that closed or
-    /// moved meanwhile no longer owns what it opens.
-    pending: HashMap<EntityId, u64>,
-    last_pending: u64,
-    /// Sessions being closed: no tab takes them.
-    closing: std::collections::HashSet<SessionKey>,
+    /// Each tab's title when it last borrowed a connection, for the
+    /// waiting panel and "Last used by".
+    tab_titles: HashMap<EntityId, SharedString>,
     /// Simulated connections' metadata lanes (headless tests).
     #[cfg(any(test, feature = "test-support"))]
     fake_meta: HashMap<Uuid, Arc<jnana_db::FakeMeta>>,
@@ -206,11 +200,7 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Enti
             schema_check: None,
             tasks: HashMap::new(),
             session_schemas: HashMap::new(),
-            attachments: Vec::new(),
-            opening: HashMap::new(),
-            pending: HashMap::new(),
-            last_pending: 0,
-            closing: std::collections::HashSet::new(),
+            tab_titles: HashMap::new(),
             #[cfg(any(test, feature = "test-support"))]
             fake_meta: HashMap::new(),
             hold: Default::default(),
@@ -290,6 +280,14 @@ impl ConnectionRegistry {
         let gone: Vec<Uuid> = self.sessions.keys().copied().filter(|id| self.profile(*id).is_none()).collect();
         for id in gone {
             self.disconnect(id, cx);
+        }
+        // A new query connection limit applies at once, without reconnecting.
+        for p in &self.profiles {
+            if let Some(Session::Connected(conn)) = self.sessions.get(&p.id)
+                && conn.session_limit() != p.session_limit()
+            {
+                conn.set_pool_limit(p.session_limit());
+            }
         }
         if let Some(active) = self.active
             && self.profile(active).is_none()
@@ -426,20 +424,25 @@ impl ConnectionRegistry {
         self.projection.connection(id)?.capabilities.as_ref()
     }
 
-    /// Sessions the connection may hold: as published once connected, else
-    /// the profile's.
+    /// Query connections the pool may hold: as published once connected,
+    /// else the profile's.
     pub fn session_limit(&self, id: Uuid) -> u8 {
-        self.capabilities(id).map(|c| c.session_limit).or_else(|| self.profile(id).map(|p| p.session_limit())).unwrap_or(1)
+        self.pool(id)
+            .map(|p| p.limit)
+            .or_else(|| self.capabilities(id).map(|c| c.session_limit))
+            .or_else(|| self.profile(id).map(|p| p.session_limit()))
+            .unwrap_or(jnana_db::DEFAULT_MAX_SESSIONS)
     }
 
-    /// The open sessions of `id`, by id, with their tabs.
+    /// The open query connections of `id`, by id, with what the pool says of them.
     pub fn sessions(&self, id: Uuid) -> Vec<SessionView> {
         let Some(c) = self.projection.connection(id) else { return Vec::new() };
         c.sessions
             .iter()
             .map(|(sid, (state, info))| {
                 let key = SessionKey::new(id, *sid);
-                SessionView { key, info: info.clone(), state: state.clone(), tabs: self.tabs_of(key) }
+                let pool = c.pool.as_ref().and_then(|p| p.conn(*sid)).cloned();
+                SessionView { key, info: info.clone(), state: state.clone(), pool }
             })
             .collect()
     }
@@ -467,7 +470,8 @@ impl ConnectionRegistry {
     /// `SessionSchemaChanged` when done.
     pub fn set_current_schema(&mut self, key: SessionKey, schema: SharedString, cx: &mut Context<Self>) {
         let Some(user) = self.user_session(key) else { return };
-        let fut = on_tokio(cx, async move { user.set_current_schema(&schema).await });
+        // The connection's own choice: no tab holds it, so nothing pins.
+        let fut = on_tokio(cx, async move { user.set_default_schema(&schema).await });
         cx.spawn(async move |this, cx| {
             let _ = fut.await;
             _ = this.update(cx, |this, cx| {
@@ -630,9 +634,7 @@ impl ConnectionRegistry {
         self.session_schemas.retain(|k, _| k.connection != id);
         let had_session = self.sessions.contains_key(&id);
         let with_txn = self.projection.remove(id);
-        let had_tabs = self.attachments.iter().any(|(_, k)| k.connection == id);
-        self.attachments.retain(|(_, k)| k.connection != id);
-        self.opening.remove(&id);
+        let had_tabs = self.projection.connection(id).and_then(|c| c.pool.as_ref()).is_some_and(|p| p.busy() > 0 || !p.waiting.is_empty());
         if let Some(Session::Connected(conn)) = self.sessions.remove(&id) {
             // The bridge stays until the stream ends, so the session's last
             // word (`TxnRolledBack { SessionLost }`) still goes out.
@@ -702,12 +704,6 @@ impl ConnectionRegistry {
         let changes = self.projection.apply(id, events, keep);
         if changes.is_empty() {
             return;
-        }
-        if changes.sessions {
-            // Tabs of a closed session attach again on their next run.
-            let open: Vec<SessionId> =
-                self.projection.connection(id).map(|c| c.sessions.keys().copied().collect()).unwrap_or_default();
-            self.attachments.retain(|(_, k)| k.connection != id || open.contains(&k.session));
         }
         if changes.status {
             cx.emit(RegistryEvent::StatusChanged(id));
@@ -793,7 +789,6 @@ impl ConnectionRegistry {
                     && !any_alive
                 {
                     let with_txn = this.projection.remove(id);
-                    this.attachments.retain(|(_, k)| k.connection != id);
                     this.sessions.insert(id, Session::Failed(e));
                     cx.emit(RegistryEvent::StatusChanged(id));
                     cx.emit(RegistryEvent::SessionsChanged(id));
@@ -809,210 +804,112 @@ impl ConnectionRegistry {
     }
 
     // -----------------------------------------------------------------------
-    // Tabs and sessions (see `crate::sessions`)
+    // Tabs and the query connection pool (phase 5a, see `jnana_db::pool`)
     // -----------------------------------------------------------------------
 
-    /// The session `tab` uses, once attached.
+    /// The query connection pool of `id`, as last published.
+    pub fn pool(&self, id: Uuid) -> Option<&PoolSnapshot> {
+        self.projection.connection(id)?.pool.as_ref()
+    }
+
+    /// The UI connection of `id` (schema, completion), as last published.
+    pub fn ui_connection(&self, id: Uuid) -> Option<&UiConnection> {
+        self.projection.connection(id)?.ui.as_ref()
+    }
+
+    /// The query connection `tab` holds now (running on it, or pinned to
+    /// it by a transaction or session state), on any connection.
     pub fn session_of(&self, tab: EntityId) -> Option<SessionKey> {
-        self.attachments.iter().find(|(t, _)| *t == tab).map(|(_, k)| *k)
-    }
-
-    /// The tabs attached to `key`, in attach order.
-    pub fn tabs_of(&self, key: SessionKey) -> Vec<EntityId> {
-        self.attachments.iter().filter(|(_, k)| *k == key).map(|(t, _)| *t).collect()
-    }
-
-    /// The sessions as attach plans with them. One no tab may take now
-    /// counts as [`TAKEN`]: closing, or empty while an open is under way
-    /// (it may be the one opened, which belongs to the tab that asked).
-    fn slots(&self, id: Uuid) -> Vec<SessionSlot> {
-        let opening = self.opening.get(&id).copied().unwrap_or(0) > 0;
-        self.sessions(id)
-            .into_iter()
-            .map(|v| SessionSlot {
-                id: v.key.session,
-                tabs: if self.closing.contains(&v.key) || (opening && v.tabs.is_empty()) { TAKEN } else { v.tabs.len() },
-                txn_open: v.state.as_ref().is_some_and(|s| s.txn.is_some()),
-            })
-            .collect()
-    }
-
-    /// Attaches `tab` to a session of `connection` (see [`plan_attach`]):
-    /// its own when it has one there, an empty one, a new one under the
-    /// limit, or at the limit `Err(Choose)` for query and file tabs (the
-    /// picker), or the least busy session for table and restored tabs.
-    pub fn attach(&mut self, tab: EntityId, connection: Uuid, role: TabRole, cx: &mut Context<Self>) -> Task<Result<SessionKey, AttachError>> {
-        if let Some(k) = self.session_of(tab) {
-            if k.connection == connection && self.projection.info(k).is_some() {
-                return Task::ready(Ok(k));
-            }
-            self.detach(tab, cx);
-        }
-        if !self.has_live_session(connection) {
-            return Task::ready(Err(AttachError::NotConnected));
-        }
-        let mut slots = self.slots(connection);
-        // Sessions being opened count against the limit, never joinable.
-        for n in 0..self.opening.get(&connection).copied().unwrap_or(0) {
-            slots.push(SessionSlot { id: SessionId::new(200u8.saturating_add(n as u8)), tabs: TAKEN, txn_open: false });
-        }
-        match plan_attach(&slots, self.session_limit(connection), role) {
-            Plan::Use(s) | Plan::AutoJoin(s) => Task::ready(Ok(self.set_attachment(tab, SessionKey::new(connection, s), cx))),
-            Plan::Ask => Task::ready(Err(AttachError::Choose)),
-            Plan::Open => self.open_for(tab, connection, cx),
-        }
-    }
-
-    fn set_attachment(&mut self, tab: EntityId, key: SessionKey, cx: &mut Context<Self>) -> SessionKey {
-        // Placed now: an open still under way for it no longer owns it.
-        self.pending.remove(&tab);
-        self.attachments.retain(|(t, _)| *t != tab);
-        self.attachments.push((tab, key));
-        cx.emit(RegistryEvent::SessionsChanged(key.connection));
-        cx.notify();
-        key
-    }
-
-    /// Opens a session for `tab`. A simulated connection opens the next id
-    /// at once.
-    fn open_for(&mut self, tab: EntityId, connection: Uuid, cx: &mut Context<Self>) -> Task<Result<SessionKey, AttachError>> {
-        #[cfg(any(test, feature = "test-support"))]
-        if matches!(self.sessions.get(&connection), Some(Session::Simulated)) {
-            let open: Vec<SessionId> = self.slots(connection).iter().map(|s| s.id).collect();
-            let next = (1..=self.session_limit(connection)).map(SessionId::new).find(|s| !open.contains(s)).unwrap_or(SessionId::FIRST);
-            let snap = SessionSnapshot {
-                rev: 0,
-                link: Link::Connected,
-                txn: None,
-                running: None,
-                latency: None,
-                epoch: jnana_db::Epoch::FIRST,
-                not_restored: vec![],
-            };
-            self.apply_events(
-                connection,
-                vec![
-                    ConnectionEvent::SessionOpened { session: next, info: ServerInfo::default() },
-                    ConnectionEvent::Session { session: next, event: jnana_db::SessionEvent::State(snap) },
-                ],
-                cx,
-            );
-            return Task::ready(Ok(self.set_attachment(tab, SessionKey::new(connection, next), cx)));
-        }
-        let Some(conn) = self.connection(connection) else { return Task::ready(Err(AttachError::NotConnected)) };
-        *self.opening.entry(connection).or_default() += 1;
-        self.last_pending += 1;
-        let ticket = self.last_pending;
-        self.pending.insert(tab, ticket);
-        let started_on = conn.clone();
-        let opened = on_tokio(cx, async move { conn.open_session().await });
-        cx.spawn(async move |this, cx| {
-            let opened = opened.await;
-            this.update(cx, |this, cx| {
-                if let Some(n) = this.opening.get_mut(&connection) {
-                    *n = n.saturating_sub(1);
-                }
-                let owned = this.pending.get(&tab) == Some(&ticket);
-                if owned {
-                    this.pending.remove(&tab);
-                }
-                let current = matches!(this.sessions.get(&connection), Some(Session::Connected(c)) if Arc::ptr_eq(c, &started_on));
-                // Opened for a tab that left, or on a connection since
-                // replaced: closed again, never shown.
-                if !owned || !current {
-                    if let Ok(user) = opened {
-                        let id = user.id;
-                        drop(user);
-                        cx.spawn(async move |_, cx| on_tokio(cx, async move { started_on.close_session(id).await }).await).detach();
-                    }
-                    return Err(AttachError::NotConnected);
-                }
-                match opened {
-                    Ok(user) => {
-                        // Known before its events arrive, so the next tab
-                        // plans with it.
-                        this.projection.apply(
-                            connection,
-                            vec![ConnectionEvent::SessionOpened { session: user.id, info: user.server_info() }],
-                            this.has_live_session(connection),
-                        );
-                        Ok(this.set_attachment(tab, SessionKey::new(connection, user.id), cx))
-                    }
-                    // Another tab took the last one meanwhile: join the least busy.
-                    Err(jnana_db::OpenSessionError::Limit { .. }) => {
-                        let slots = this.slots(connection);
-                        let s = crate::sessions::auto_join(&slots).unwrap_or(SessionId::FIRST);
-                        Ok(this.set_attachment(tab, SessionKey::new(connection, s), cx))
-                    }
-                    Err(jnana_db::OpenSessionError::Connect(e)) => Err(AttachError::Open(e.to_string())),
-                    Err(jnana_db::OpenSessionError::Closed) => Err(AttachError::NotConnected),
-                }
-            })
-            .unwrap_or(Err(AttachError::NotConnected))
+        let who = borrower(tab);
+        self.sessions.keys().find_map(|id| {
+            let conn = self.pool(*id)?.held_by(who)?;
+            Some(SessionKey::new(*id, conn.session))
         })
     }
 
-    /// Moves `tab` onto session `key`, explicitly (the join picker, Share).
-    /// The session it leaves closes when no tab is left on it (not S1).
-    pub fn join(&mut self, tab: EntityId, key: SessionKey, cx: &mut Context<Self>) {
-        let old = self.session_of(tab);
-        self.set_attachment(tab, key, cx);
-        if let Some(old) = old
-            && old != key
-        {
-            self.close_if_unused(old, cx);
-        }
+    /// The query connection `tab` used last on `id`, while it is open.
+    pub fn last_session_of(&self, tab: EntityId, id: Uuid) -> Option<SessionKey> {
+        let who = borrower(tab);
+        let pool = self.pool(id)?;
+        let conn = pool.held_by(who).or_else(|| pool.conns.iter().find(|c| c.last_holder == Some(who)))?;
+        Some(SessionKey::new(id, conn.session))
     }
 
-    /// Moves `tab` out of its group onto a fresh session. `Err(AtLimit)`
-    /// when all sessions are in use.
-    pub fn leave_group(&mut self, tab: EntityId, cx: &mut Context<Self>) -> Result<(), LeaveError> {
-        let Some(key) = self.session_of(tab) else { return Err(LeaveError::NotGrouped) };
-        if self.tabs_of(key).len() < 2 {
-            return Err(LeaveError::NotGrouped);
-        }
-        let limit = self.session_limit(key.connection);
-        let open = self.slots(key.connection).len() + self.opening.get(&key.connection).copied().unwrap_or(0);
-        if let Some(empty) = self.slots(key.connection).iter().find(|s| s.tabs == 0 && !s.txn_open) {
-            self.set_attachment(tab, SessionKey::new(key.connection, empty.id), cx);
-            return Ok(());
-        }
-        if open >= limit as usize {
-            return Err(LeaveError::AtLimit { limit });
-        }
-        // The tab stays in its group until the new session is open: a failed
-        // open leaves it where it was.
-        self.open_for(tab, key.connection, cx).detach();
-        Ok(())
+    /// The tab holding query connection `key`, if any.
+    pub fn holder_of(&self, key: SessionKey) -> Option<EntityId> {
+        self.pool(key.connection)?.conn(key.session)?.holder.map(|b| EntityId::from(b.0))
     }
 
-    /// `tab` closed or moved to another connection: it leaves its session,
-    /// which closes when it was the last tab on it (never S1).
-    pub fn detach(&mut self, tab: EntityId, cx: &mut Context<Self>) {
-        self.pending.remove(&tab);
-        let Some(key) = self.session_of(tab) else { return };
-        self.attachments.retain(|(t, _)| *t != tab);
-        cx.emit(RegistryEvent::SessionsChanged(key.connection));
-        self.close_if_unused(key, cx);
+    /// The tabs holding `key` (one at most, with the pool).
+    pub fn tabs_of(&self, key: SessionKey) -> Vec<EntityId> {
+        self.holder_of(key).into_iter().collect()
+    }
+
+    /// The open query connection with the lowest id: for connection-wide
+    /// reads (the current schema before a tab has run anything).
+    pub fn primary(&self, id: Uuid) -> Option<SessionKey> {
+        let c = self.projection.connection(id)?;
+        c.sessions.keys().next().map(|s| SessionKey::new(id, *s))
+    }
+
+    /// A tab's title when it last borrowed a connection.
+    pub fn tab_title(&self, tab: EntityId) -> Option<SharedString> {
+        self.tab_titles.get(&tab).cloned()
+    }
+
+    /// A query connection of `id` for `tab`'s run now, without waiting or
+    /// opening one (the one it holds, else a free one when no run waits).
+    pub fn try_acquire(&mut self, tab: EntityId, id: Uuid, title: SharedString) -> Option<Lease> {
+        let conn = self.connection(id)?;
+        self.tab_titles.insert(tab, title);
+        conn.try_acquire(borrower(tab))
+    }
+
+    /// A query connection of `id` for `tab`'s run: a future that resolves
+    /// when one is free (dropping it cancels the wait). `Err(Closed)` when
+    /// the connection is not open.
+    pub fn acquire(&mut self, tab: EntityId, id: Uuid, title: SharedString) -> Result<Acquire, AcquireError> {
+        let conn = self.connection(id).ok_or(AcquireError::Closed)?;
+        self.tab_titles.insert(tab, title);
+        Ok(conn.acquire(borrower(tab)))
+    }
+
+    /// `tab` closed or moved to another connection: what it holds goes back
+    /// to the pool (closed when it holds a transaction or session state),
+    /// and its waits end, on every connection.
+    pub fn release(&mut self, tab: EntityId, cx: &mut Context<Self>) {
+        self.tab_titles.remove(&tab);
+        for s in self.sessions.values() {
+            if let Session::Connected(conn) = s {
+                conn.release(borrower(tab));
+            }
+        }
         cx.notify();
     }
 
-    fn close_if_unused(&mut self, key: SessionKey, cx: &mut Context<Self>) {
-        if key.session == SessionId::FIRST || !self.tabs_of(key).is_empty() {
-            return;
+    /// [`Self::release`] on connection `id` only (a tab moved off it).
+    pub fn release_on(&mut self, tab: EntityId, id: Uuid) {
+        if let Some(conn) = self.connection(id) {
+            conn.release(borrower(tab));
         }
-        #[cfg(any(test, feature = "test-support"))]
-        if matches!(self.sessions.get(&key.connection), Some(Session::Simulated)) {
-            self.apply_events(key.connection, vec![ConnectionEvent::SessionClosed { session: key.session }], cx);
-            return;
-        }
-        let Some(conn) = self.connection(key.connection) else { return };
-        self.closing.insert(key);
+    }
+
+    /// Switches the schema of the connection `lease` holds for its tab (the
+    /// connection then stays pinned to the tab); emits
+    /// `SessionSchemaChanged` when done.
+    pub fn set_schema_on(&mut self, lease: Lease, connection: Uuid, schema: SharedString, cx: &mut Context<Self>) {
+        let key = SessionKey::new(connection, lease.id);
+        let fut = on_tokio(cx, async move {
+            let r = lease.set_current_schema(&schema).await;
+            drop(lease);
+            r
+        });
         cx.spawn(async move |this, cx| {
-            on_tokio(cx, async move { conn.close_session(key.session).await }).await;
+            let _ = fut.await;
             _ = this.update(cx, |this, cx| {
-                this.closing.remove(&key);
-                this.queue_schema_check(cx);
+                let current = this.user_session(key).and_then(|u| u.current_schema());
+                this.session_schemas.insert(key, current);
+                cx.emit(RegistryEvent::SessionSchemaChanged(key.connection));
             });
         })
         .detach();

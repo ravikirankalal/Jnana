@@ -137,6 +137,10 @@ pub fn advanced_summary(p: &ConnectionProfile) -> String {
     if p.reconnect == ReconnectMode::Manual {
         parts.push("Manual reconnect".into());
     }
+    let pool = jnana_db::clamp_sessions(p.max_sessions);
+    if pool != jnana_db::DEFAULT_MAX_SESSIONS {
+        parts.push(format!("Up to {pool} connections"));
+    }
     if parts.is_empty() {
         return if p.engine == Engine::Oracle { "Session defaults".into() } else { "None".into() };
     }
@@ -206,6 +210,8 @@ pub enum SectionKey {
     Ssh,
     Tls,
     Safety,
+    /// The query connection pool (phase 5a).
+    Connections,
     PgSettings,
     SessionSql,
     PasswordSource,
@@ -221,9 +227,9 @@ impl SectionKey {
     pub fn for_engine(engine: Engine) -> &'static [SectionKey] {
         use SectionKey::*;
         match engine {
-            Engine::Postgres => &[Ssh, Tls, Safety, PgSettings, SessionSql, PasswordSource],
-            Engine::MySql => &[Ssh, Tls, Safety, MyCharset, MyTimeZone, MySqlMode],
-            Engine::Oracle => &[Ssh, Tls, Safety, OraWallet, OraTns, OraNls],
+            Engine::Postgres => &[Ssh, Tls, Safety, Connections, PgSettings, SessionSql, PasswordSource],
+            Engine::MySql => &[Ssh, Tls, Safety, Connections, MyCharset, MyTimeZone, MySqlMode],
+            Engine::Oracle => &[Ssh, Tls, Safety, Connections, OraWallet, OraTns, OraNls],
         }
     }
 
@@ -233,6 +239,7 @@ impl SectionKey {
             Ssh => "SSH tunnel",
             Tls => "TLS",
             Safety => "Safety",
+            Connections => "Connections",
             PgSettings => "PostgreSQL settings",
             SessionSql => "Session setup SQL",
             PasswordSource => "Password source",
@@ -252,6 +259,7 @@ impl SectionKey {
             Ssh => "ssh",
             Tls => "tls",
             Safety => "safety",
+            Connections => "connections",
             PgSettings => "pg",
             SessionSql => "session-sql",
             PasswordSource => "password-source",
@@ -318,25 +326,22 @@ pub fn parse_row_limit(text: &str) -> Result<Option<usize>, String> {
     t.parse::<usize>().map(|n| (n > 0).then_some(n)).map_err(|_| format!("“{text}” isn’t a number of rows."))
 }
 
-/// The Safety section's Sessions field (approved `SessionsSetting`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionsField {
-    /// Only connections that confirm commits hold a session per tab.
-    pub enabled: bool,
-    pub value: u8,
-    pub hint: &'static str,
-}
+/// The Connections section (approved `poolSettings`): the query
+/// connection limit and its notes.
+pub const POOL_LABEL: &str = "Query connections";
+pub const POOL_RANGE_NOTE: &str = "at a time, 1 to 16";
+pub const POOL_HINT: &str = "Tabs share these. Each run borrows a free one and gives it back when it ends. A tab keeps its connection while a transaction is open, a result is still loading, or it has changed session settings. When all are busy, a run waits for the next free one.";
+pub const POOL_NOTE_UI: &str = "One more connection is always open for browsing the schema: tables, columns and completion. It isn’t counted.";
+pub const POOL_NOTE_IDLE: &str = "Connections open when a run needs one. Idle ones close after 5 minutes; one always stays open.";
+pub const POOL_SERVER_HINT: &str = "Each is one more connection on the server, so keep the total within its limit.";
 
-pub const SESSIONS_HINT_ON: &str = "Each tab gets its own session and transaction while sessions are free. Tabs you group, and table tabs opened once all are in use, share one: Commit there commits for all of them. Each session is one more connection on the server.";
-pub const SESSIONS_HINT_OFF: &str = "Only for connections that confirm commits. Here, all tabs share one session.";
-
-pub fn sessions_field(p: &ConnectionProfile) -> SessionsField {
-    let enabled = p.confirms_commits();
-    SessionsField {
-        enabled,
-        value: jnana_db::clamp_sessions(p.max_sessions),
-        hint: if enabled { SESSIONS_HINT_ON } else { SESSIONS_HINT_OFF },
-    }
+/// Whether saving `new` over `old` on an open connection needs a
+/// reconnect: any change but the query connection limit, which applies at
+/// once ("Save").
+pub fn needs_reconnect(old: &ConnectionProfile, new: &ConnectionProfile) -> bool {
+    let mut same = old.clone();
+    same.max_sessions = new.max_sessions;
+    same != *new
 }
 
 /// The Sessions input's text, clamped to 1–16 (on blur); unreadable text
@@ -369,9 +374,6 @@ pub fn section_summary(key: SectionKey, p: &ConnectionProfile, tns_count: usize)
             if p.reconnect == ReconnectMode::Manual {
                 parts.push("Manual reconnect".into());
             }
-            if p.confirms_commits() {
-                parts.push(format!("{} sessions", jnana_db::clamp_sessions(p.max_sessions)));
-            }
             if let Some(n) = p.row_limit {
                 parts.push(format!("{} rows", thousands(n)));
             }
@@ -380,6 +382,7 @@ pub fn section_summary(key: SectionKey, p: &ConnectionProfile, tns_count: usize)
             }
             if parts.is_empty() { "Defaults".into() } else { parts.join(" · ") }
         }
+        Connections => format!("Up to {} for queries · 1 for the schema", jnana_db::clamp_sessions(p.max_sessions)),
         PgSettings => {
             let pg = &p.engine_settings.postgres;
             let mut parts = Vec::new();
@@ -559,7 +562,7 @@ pub fn changes(old: &ConnectionProfile, new: &ConnectionProfile) -> Vec<Change> 
     push("Read-only", on(old.read_only), on(new.read_only));
     push("Confirm commits", on(old.confirm_commits), on(new.confirm_commits));
     push("Reconnect", old.reconnect.label().into(), new.reconnect.label().into());
-    push("Sessions", old.max_sessions.to_string(), new.max_sessions.to_string());
+    push("Query connections", old.max_sessions.to_string(), new.max_sessions.to_string());
     let rows = |n: Option<usize>| n.map(thousands).unwrap_or_else(|| "Default".into());
     push("Row limit", rows(old.row_limit), rows(new.row_limit));
     let t = |d: Option<std::time::Duration>| d.map(timeout_label).unwrap_or_else(|| "None".into());
@@ -783,27 +786,31 @@ mod tests {
         p.confirm_commits = true;
         let old = p.clone();
         p.reconnect = ReconnectMode::Manual;
-        assert_eq!(section_summary(SectionKey::Safety, &p, 0), "Confirm commits · Manual reconnect · 4 sessions");
+        assert_eq!(section_summary(SectionKey::Safety, &p, 0), "Confirm commits · Manual reconnect");
         assert_eq!(advanced_summary(&p), "Confirm commits · Manual reconnect");
         let c = changes(&old, &p);
         assert!(c.iter().any(|c| c.label == "Reconnect" && c.old == "Automatic" && c.new == "Manual"), "{c:?}");
-        assert_eq!(section_summary(SectionKey::Safety, &old, 0), "Confirm commits · 4 sessions");
+        assert_eq!(section_summary(SectionKey::Safety, &old, 0), "Confirm commits");
     }
 
     #[test]
-    fn sessions_field_follows_confirm_commits() {
+    fn connections_section_for_every_engine() {
+        for e in [Engine::Postgres, Engine::MySql, Engine::Oracle] {
+            let keys = SectionKey::for_engine(e);
+            let safety = keys.iter().position(|k| *k == SectionKey::Safety).unwrap();
+            assert_eq!(keys[safety + 1], SectionKey::Connections, "right after Safety");
+        }
         let mut p = pg();
-        let f = sessions_field(&p);
-        assert!(!f.enabled);
-        assert_eq!(f.hint, SESSIONS_HINT_OFF);
-        assert_eq!(f.value, 4);
-        p.confirm_commits = true;
-        let f = sessions_field(&p);
-        assert!(f.enabled);
-        assert_eq!(f.hint, SESSIONS_HINT_ON);
-        p.confirm_commits = false;
-        p.environment = Some(jnana_db::Environment::Production);
-        assert!(sessions_field(&p).enabled, "production always confirms");
+        assert_eq!(section_summary(SectionKey::Connections, &p, 0), "Up to 4 for queries · 1 for the schema");
+        assert_eq!(SectionKey::Connections.title(), "Connections");
+        // Not only with Confirm commits any more.
+        p.max_sessions = 6;
+        assert_eq!(section_summary(SectionKey::Connections, &p, 0), "Up to 6 for queries · 1 for the schema");
+        assert_eq!(advanced_summary(&p), "Up to 6 connections");
+    }
+
+    #[test]
+    fn the_typed_limit_stays_within_range() {
         assert_eq!(parse_sessions("0", 4), 1);
         assert_eq!(parse_sessions("40", 4), 16);
         assert_eq!(parse_sessions(" 7 ", 4), 7);
@@ -811,15 +818,14 @@ mod tests {
     }
 
     #[test]
-    fn sessions_in_summary_and_diff() {
-        let mut p = pg();
-        p.confirm_commits = true;
-        p.reconnect = ReconnectMode::Manual;
-        assert_eq!(section_summary(SectionKey::Safety, &p, 0), "Confirm commits · Manual reconnect · 4 sessions");
+    fn the_limit_in_the_diff_and_without_a_reconnect() {
+        let p = pg();
         let mut q = p.clone();
         q.max_sessions = 2;
         let c = changes(&p, &q);
-        assert!(c.iter().any(|c| c.label == "Sessions" && c.old == "4" && c.new == "2"), "{c:?}");
+        assert!(c.iter().any(|c| c.label == "Query connections" && c.old == "4" && c.new == "2"), "{c:?}");
+        assert!(!needs_reconnect(&p, &q), "the limit applies at once");
+        q.read_only = true;
+        assert!(needs_reconnect(&p, &q));
     }
-
 }
