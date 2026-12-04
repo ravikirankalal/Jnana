@@ -212,6 +212,10 @@ fn mysql_commands_and_statements() {
     assert_eq!(c.follow_up("SELECT 1"), vec![Meta::Warnings]);
     assert!(c.parse("delimiter //").is_empty());
     assert_eq!(c.parse("CREATE PROCEDURE p() BEGIN SELECT 1; END //"), vec![sql("CREATE PROCEDURE p() BEGIN SELECT 1; END")]);
+    // Several statements before another delimiter: one result set each.
+    assert_eq!(c.parse("select 1 as a; select 2 as b //"), vec![sql("select 1 as a"), sql("select 2 as b")]);
+    assert_eq!(c.parse("BEGIN NOT ATOMIC SELECT 1; SELECT 2; END //"), vec![sql("BEGIN NOT ATOMIC SELECT 1; SELECT 2; END")]);
+    assert_eq!(c.parse("IF 1 THEN SELECT 1; END IF //"), vec![sql("IF 1 THEN SELECT 1; END IF")]);
     assert!(matches!(&c.parse("system ls")[..], [Step::Refused { .. }]));
     assert!(matches!(&c.parse("\\! ls")[..], [Step::Refused { .. }]));
     assert!(matches!(&c.parse("pager less")[..], [Step::Refused { .. }]));
@@ -329,6 +333,115 @@ fn sqlplus_whenever_sqlerror() {
     assert_eq!(c.observe(&failed, false), OnError::Stop { then: Some(EndTxn::Rollback) });
     c.parse("WHENEVER SQLERROR CONTINUE");
     assert_eq!(c.observe(&failed, false), OnError::Continue);
+    // Decision 15: EXIT never commits, even EXIT COMMIT; the ROLLBACK the
+    // terminal sends then says the input stopped.
+    for clause in ["EXIT", "EXIT COMMIT", "EXIT SQL.SQLCODE COMMIT"] {
+        c.parse(&format!("WHENEVER SQLERROR {clause}"));
+        assert_eq!(c.observe(&failed, false), OnError::Stop { then: Some(EndTxn::Rollback) }, "{clause}");
+        let rollback = ok("ROLLBACK");
+        c.observe(&rollback, false);
+        assert_eq!(c.format(&rollback, false), EXIT_ROLLED_BACK);
+        // Only that one: a later ROLLBACK reads as usual.
+        c.observe(&rollback, false);
+        assert_eq!(c.format(&rollback, false), "\nRollback complete.");
+    }
+}
+
+fn ok(sql: &str) -> StatementResult {
+    StatementResult {
+        sql: sql.into(),
+        outcome: Outcome::Affected(1),
+        elapsed: Duration::ZERO,
+        error_kind: None,
+        note: None,
+        kind: crate::engine::StatementKind::Write,
+    }
+}
+
+#[test]
+fn substitution_says_what_ran() {
+    // psql: `:var`s.
+    let mut c = pg();
+    c.parse("\\set cid 2");
+    assert_eq!(c.parse("UPDATE t SET n = 1 WHERE id = :cid;"), vec![sql("UPDATE t SET n = 1 WHERE id = 2")]);
+    let r = ok("UPDATE t SET n = 1 WHERE id = 2");
+    c.observe(&r, false);
+    assert_eq!(c.format(&r, false), "Ran as: UPDATE t SET n = 1 WHERE id = 2\nUPDATE 1");
+    // Typed without a variable: no line.
+    c.parse("UPDATE t SET n = 1 WHERE id = 2;");
+    c.observe(&r, false);
+    assert_eq!(c.format(&r, false), "UPDATE 1");
+
+    // SQL*Plus with VERIFY OFF (Jnana's default): "Ran as" instead of old/new.
+    let mut c = ora();
+    c.parse("SET VERIFY OFF");
+    c.parse("DEFINE cid = 2");
+    assert_eq!(c.parse("UPDATE t SET n = 1 WHERE id = &cid;"), vec![sql("UPDATE t SET n = 1 WHERE id = 2")]);
+    let r = ok("UPDATE t SET n = 1 WHERE id = 2");
+    c.observe(&r, false);
+    assert!(c.format(&r, false).starts_with("Ran as: UPDATE t SET n = 1 WHERE id = 2\n"), "{}", c.format(&r, false));
+}
+
+#[test]
+fn a_bind_variable_block_keeps_what_was_typed() {
+    let mut c = ora();
+    c.parse("VARIABLE n NUMBER");
+    let steps = c.parse("exec :n := 41 + 1");
+    let [Step::Sql { text, .. }] = &steps[..] else { panic!("{steps:?}") };
+    assert!(text.starts_with("DECLARE"), "{text}");
+    assert_eq!(c.typed_for(text), Some("exec :n := 41 + 1"));
+    assert_eq!(c.typed_for("SELECT 1 FROM dual"), None);
+    // Once its result is in, it is forgotten.
+    c.observe(&ok(text), false);
+    assert_eq!(c.typed_for(text), None);
+}
+
+#[test]
+fn a_unit_created_with_compilation_errors_says_so() {
+    let sql = "CREATE OR REPLACE PROCEDURE jnana_bad AS BEGIN nope; END;";
+    let warning = format::compiled_with_errors(sql).expect("a unit");
+    assert_eq!(warning, "Warning: Procedure created with compilation errors.");
+    assert_eq!(format::compiled_with_errors("CREATE PACKAGE BODY p AS END;").as_deref(), Some("Warning: Package body created with compilation errors."));
+    assert_eq!(format::compiled_with_errors("CREATE TABLE t (id NUMBER)"), None);
+    // The note replaces "Procedure created." (the terminal shows the note).
+    let c = ora();
+    let mut r = ok(sql);
+    r.outcome = Outcome::Affected(0);
+    assert_eq!(c.format(&r, false), "\nProcedure created.");
+    r.note = Some(warning);
+    assert_eq!(c.format(&r, false), "");
+}
+
+#[test]
+fn sqlplus_prints_timestamps_in_the_session_formats() {
+    let mut c = Console::new_with(Engine::Oracle, &ConsoleDefaults::jnana(Engine::Oracle));
+    let rs = crate::ResultSet {
+        columns: vec![
+            crate::Column::new("CREATED_AT", "TIMESTAMP"),
+            crate::Column::new("NOW", "TIMESTAMP WITH TIME ZONE"),
+            crate::Column::new("D", "DATE"),
+        ],
+        cells: vec![Some("2026-12-04 15:43:23.368983".into()), Some("2026-12-04 18:31:49.407978".into()), Some("2026-12-04 09:00:00".into())],
+        truncated: false,
+    };
+    let r = StatementResult { outcome: Outcome::Rows(rs), ..ok("SELECT created_at, systimestamp now, sysdate d FROM t") };
+    let out = c.format(&r, false);
+    assert!(out.contains("2026-12-04 15:43:23.368") && !out.contains("368983"), "{out}");
+    assert!(out.contains("2026-12-04 18:31:49.407 +00:00"), "{out}");
+    assert!(out.contains("2026-12-04 09:00:00"), "{out}");
+    // A typed ALTER SESSION changes what follows.
+    c.observe(&ok("ALTER SESSION SET NLS_TIMESTAMP_FORMAT = 'DD-MON-RR HH.MI.SSXFF AM'"), false);
+    c.observe(&ok("alter session set nls_timestamp_tz_format = 'HH24:MI TZR'"), false);
+    let out = c.format(&r, false);
+    assert!(out.contains("04-DEC-26 03.43.23.368983 PM"), "{out}");
+    assert!(out.contains("18:31 +00:00"), "{out}");
+}
+
+#[test]
+fn only_psql_writes_output_files_without_the_prompt() {
+    assert!(!pg().spool_echoes());
+    assert!(my().spool_echoes());
+    assert!(ora().spool_echoes());
 }
 
 #[test]

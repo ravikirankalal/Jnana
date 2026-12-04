@@ -864,6 +864,10 @@ pub struct Connection {
     /// fails on the server still holds a cursor, and the error is the only
     /// place its id is reported (jnana patch).
     last_cursor_id: AtomicU16,
+    /// The last error-info message flagged "success with compilation
+    /// errors" (warning flags 0x20, as python-oracledb reads it): a CREATE
+    /// PROCEDURE … that compiled with errors (jnana patch 27).
+    compile_warning: AtomicBool,
 }
 
 /// Sends an in-band INTERRUPT marker on a connection's socket, like
@@ -1033,6 +1037,7 @@ impl Connection {
             break_handle: std::sync::OnceLock::new(),
             ttc_field_version: AtomicU8::new(crate::constants::ccap_value::FIELD_VERSION_MAX),
             last_cursor_id: AtomicU16::new(0),
+            compile_warning: AtomicBool::new(false),
         };
 
         // Perform connection handshake
@@ -1055,6 +1060,13 @@ impl Connection {
     /// waiting for it; `None` for TLS connections (jnana patch).
     pub fn break_handle(&self) -> Option<&BreakHandle> {
         self.break_handle.get()
+    }
+
+    /// Whether the last call's response said "success with compilation
+    /// errors" (a PL/SQL unit created with errors), and clears it (jnana
+    /// patch 27).
+    pub fn take_compile_warning(&self) -> bool {
+        self.compile_warning.swap(false, Ordering::Relaxed)
     }
 
     /// Get the connection ID
@@ -3973,8 +3985,10 @@ impl Connection {
         buf.skip_ub1()?;
         // UPI parameter
         buf.skip_ub1()?;
-        // Flags (second)
-        buf.skip_ub1()?;
+        // Flags (second): warning flags; 0x20 = success with compilation
+        // errors (jnana patch 27).
+        let warning_flags = buf.read_ub1()?;
+        self.compile_warning.store(warning_flags & 0x20 != 0, Ordering::Relaxed);
         // Rowid (rba, partition_id, skip 1, block_num, slot_num)
         buf.skip_ub4()?; // rba
         buf.skip_ub2()?; // partition_id
@@ -4277,8 +4291,10 @@ impl Connection {
         buf.skip_ub1()?;
         // UPI parameter
         buf.skip_ub1()?;
-        // Flags (second)
-        buf.skip_ub1()?;
+        // Flags (second): warning flags; 0x20 = success with compilation
+        // errors (jnana patch 27).
+        let warning_flags = buf.read_ub1()?;
+        self.compile_warning.store(warning_flags & 0x20 != 0, Ordering::Relaxed);
         // Rowid (rba, partition_id, skip 1, block_num, slot_num)
         buf.skip_ub4()?; // rba
         buf.skip_ub2()?; // partition_id

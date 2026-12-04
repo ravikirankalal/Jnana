@@ -310,6 +310,7 @@ FROM dual";
     /// placeholder's wrapper converts (`TO_DATE(:1, …)`, `HEXTORAW(:1)`).
     pub async fn execute(&self, stmt: &str, binds: &[Bind], sink: &mut Sink<'_>) -> Result<Exec> {
         let values: Vec<Value> = binds.iter().map(bind_value).collect();
+        self.session.take_compile_warning();
         let mut result = {
             let _running = Running::start(&self.running);
             match self.session.execute(stmt, &values).await {
@@ -318,6 +319,13 @@ FROM dual";
             }
         };
         if result.columns.is_empty() {
+            // A PL/SQL unit created with compilation errors: it exists, the
+            // result says so (SQL*Plus's warning; SHOW ERRORS lists them).
+            if self.session.take_compile_warning()
+                && let Some(warning) = crate::console::compiled_with_errors(stmt)
+            {
+                sink.set_note(warning);
+            }
             return Ok(Exec::Affected(result.rows_affected));
         }
         let columns: Vec<Column> = result

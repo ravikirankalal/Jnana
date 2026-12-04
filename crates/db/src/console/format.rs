@@ -80,6 +80,10 @@ pub struct Settings {
     /// terminal sent (empty: the server's).
     pub nls_date_format: String,
     pub nls_timestamp_format: String,
+    /// `NLS_TIMESTAMP_TZ_FORMAT` (TIMESTAMP WITH TIME ZONE); a terminal
+    /// opened with Jnana's formats sets it to the timestamp format plus
+    /// `TZH:TZM`.
+    pub nls_timestamp_tz_format: String,
     // mysql client startup options
     /// `--vertical`: every result as `\G` prints it.
     pub vertical: bool,
@@ -133,6 +137,7 @@ impl Settings {
             heading: true,
             nls_date_format: String::new(),
             nls_timestamp_format: String::new(),
+            nls_timestamp_tz_format: String::new(),
             vertical: false,
             auto_vertical: false,
             binary_as_hex: true,
@@ -520,10 +525,45 @@ impl Formatter {
 
     // -- SQL*Plus -----------------------------------------------------------
 
+    /// Dates and timestamps in the session's NLS formats, as SQL*Plus
+    /// prints them (`None`: no column to change).
+    fn ora_datetimes(&self, rs: &ResultSet) -> Option<ResultSet> {
+        let s = &self.settings;
+        let models: Vec<Option<&str>> = rs
+            .columns
+            .iter()
+            .map(|c| {
+                let model = match c.type_name.as_str() {
+                    "DATE" => &s.nls_date_format,
+                    "TIMESTAMP" | "TIMESTAMP WITH LOCAL TIME ZONE" => &s.nls_timestamp_format,
+                    "TIMESTAMP WITH TIME ZONE" => &s.nls_timestamp_tz_format,
+                    _ => return None,
+                };
+                (!model.trim().is_empty()).then_some(model.as_str())
+            })
+            .collect();
+        if models.iter().all(Option::is_none) {
+            return None;
+        }
+        let n = rs.columns.len();
+        let cells = rs
+            .cells
+            .iter()
+            .enumerate()
+            .map(|(k, v)| match (v, models[k % n]) {
+                (Some(v), Some(model)) => Some(super::nls::format(v, model).map_or_else(|| v.clone(), Into::into)),
+                _ => v.clone(),
+            })
+            .collect();
+        Some(ResultSet { columns: rs.columns.clone(), cells, truncated: rs.truncated })
+    }
+
     fn ora(&self, r: &StatementResult) -> String {
         let s = &self.settings;
         let mut out = match &r.outcome {
             Outcome::Rows(rs) => {
+                let shown = self.ora_datetimes(rs);
+                let rs = shown.as_ref().unwrap_or(rs);
                 let t = Table::of(rs);
                 let n = t.rows.len();
                 let mut body = if s.sqlformat == SqlFormat::Csv { self.ora_csv(&t, rs) } else { self.ora_columns(&t) };
@@ -542,6 +582,10 @@ impl Formatter {
                 }
                 body
             }
+            // Created with compilation errors: the result's note says so
+            // ("Warning: Procedure created with compilation errors."), in
+            // place of "Procedure created.", as SQL*Plus prints it.
+            Outcome::Affected(_) if r.note.as_deref().is_some_and(|n| n.contains(COMPILED_WITH_ERRORS)) => String::new(),
             Outcome::Affected(n) => match s.feedback {
                 Some(_) => format!("\n{}", ora_feedback(&r.sql, *n)),
                 None => String::new(),
@@ -930,6 +974,20 @@ fn ora_feedback(sql: &str, n: u64) -> String {
         }
         _ => "Statement processed.".into(),
     }
+}
+
+/// The end of the note on a PL/SQL unit created with compilation errors.
+pub(crate) const COMPILED_WITH_ERRORS: &str = "created with compilation errors.";
+
+/// "Warning: Procedure created with compilation errors." for the unit
+/// `sql` creates (`None`: it creates none).
+pub(crate) fn compiled_with_errors(sql: &str) -> Option<String> {
+    let (kind, _) = super::ora::created_unit(sql)?;
+    let mut k = kind.to_ascii_lowercase();
+    if let Some(f) = k.get(..1) {
+        k = f.to_ascii_uppercase() + &k[1..];
+    }
+    Some(format!("Warning: {k} {COMPILED_WITH_ERRORS}"))
 }
 
 /// SQL*Plus's error text.

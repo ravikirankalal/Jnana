@@ -48,6 +48,13 @@ fn is_true(v: &str) -> bool {
 /// raw lines (prefer [`server_output`], whose lines go to
 /// [`super::Console::server_output`]).
 pub async fn describe(session: &Arc<UserSession>, meta: &Meta, f: &Formatter) -> Result<String> {
+    // psql's describe commands print NULL as an empty cell: `\pset null`
+    // is for query results only.
+    let mut plain = f.clone();
+    if session.engine() == Engine::Postgres {
+        plain.settings.null.clear();
+    }
+    let f = &plain;
     let out = match (meta, session.engine()) {
         (Meta::Describe { name, verbose }, Engine::Postgres) => pg_describe(session, name, *verbose, f).await?,
         (Meta::Describe { name, .. }, Engine::Oracle) => ora_describe(session, name).await?,
@@ -57,6 +64,10 @@ pub async fn describe(session: &Arc<UserSession>, meta: &Meta, f: &Formatter) ->
         }
         (Meta::List { kind, pattern, verbose }, _) => pg_list(session, *kind, pattern.as_deref(), *verbose, f).await?,
         (Meta::Status, _) => my_status(session).await?,
+        // As the mysql client: SHOW WARNINGS only when the statement's
+        // packets counted some. The server's list outlives statements that
+        // use no tables, so reading it every time repeats old ones.
+        (Meta::Warnings, _) if session.last_warnings() == 0 => String::new(),
         (Meta::Warnings, _) => {
             let rs = rows(session, "SHOW WARNINGS").await?;
             (0..rs.row_count()).map(|r| format!("{} (Code {}): {}", cell(&rs, r, 0), cell(&rs, r, 1), cell(&rs, r, 2))).collect::<Vec<_>>().join("\n")

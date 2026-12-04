@@ -524,6 +524,7 @@ pub(crate) fn nls_setting(sql: &str) -> Option<(&'static str, String)> {
     let param = match name.trim().to_ascii_uppercase().as_str() {
         "NLS_DATE_FORMAT" => "NLS_DATE_FORMAT",
         "NLS_TIMESTAMP_FORMAT" => "NLS_TIMESTAMP_FORMAT",
+        "NLS_TIMESTAMP_TZ_FORMAT" => "NLS_TIMESTAMP_TZ_FORMAT",
         _ => return None,
     };
     let v = value.trim();
@@ -762,18 +763,29 @@ impl ConsoleDefaults {
     /// What a new Oracle terminal's session runs when it connects (and on
     /// every reconnect): the NLS formats. Empty for the other engines.
     pub fn session_setup(&self, engine: Engine) -> Vec<String> {
-        session_setup(engine, &self.nls_date_format, &self.nls_timestamp_format)
+        session_setup(engine, &self.nls_date_format, &self.nls_timestamp_format, &tz_format_for(&self.nls_timestamp_format))
     }
 }
 
-fn session_setup(engine: Engine, date: &str, timestamp: &str) -> Vec<String> {
+/// The NLS_TIMESTAMP_TZ_FORMAT that goes with a terminal's timestamp
+/// format: the same, then the offset (empty: the server's).
+pub(crate) fn tz_format_for(timestamp: &str) -> String {
+    let t = timestamp.trim();
+    if t.is_empty() { String::new() } else { format!("{t} TZH:TZM") }
+}
+
+fn session_setup(engine: Engine, date: &str, timestamp: &str, tz: &str) -> Vec<String> {
     if engine != Engine::Oracle {
         return Vec::new();
     }
-    [("nls_date_format", date), ("nls_timestamp_format", timestamp)]
+    let mut out: Vec<String> = [("nls_date_format", date), ("nls_timestamp_format", timestamp)]
         .into_iter()
         .filter_map(|(k, v)| command(engine, k, &SettingValue::Text(v.to_string())))
-        .collect()
+        .collect();
+    if !tz.trim().is_empty() {
+        out.push(format!("ALTER SESSION SET NLS_TIMESTAMP_TZ_FORMAT = {}", single_quoted(tz.trim())));
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -812,6 +824,7 @@ impl Console {
             s.define = d.define.then_some('&');
             s.nls_date_format = d.nls_date_format.clone();
             s.nls_timestamp_format = d.nls_timestamp_format.clone();
+            s.nls_timestamp_tz_format = tz_format_for(&d.nls_timestamp_format);
             self.on_error = d.whenever;
         }
         s.vertical = d.vertical;
@@ -858,7 +871,8 @@ impl Console {
     /// What the terminal's session runs when it (re)connects: Oracle's NLS
     /// formats as this terminal has them now.
     pub fn session_setup(&self) -> Vec<String> {
-        session_setup(self.engine, &self.settings.nls_date_format, &self.settings.nls_timestamp_format)
+        let s = &self.settings;
+        session_setup(self.engine, &s.nls_date_format, &s.nls_timestamp_format, &s.nls_timestamp_tz_format)
     }
 
     /// The settings saved with the terminal (see [`ConsoleState`]).
@@ -883,6 +897,11 @@ impl Console {
         }
         if let Some(mut s) = state.settings {
             s.width = self.settings.width;
+            // Saved before the terminal set NLS_TIMESTAMP_TZ_FORMAT: the one
+            // its session gets now.
+            if self.engine == Engine::Oracle && s.nls_timestamp_tz_format.is_empty() {
+                s.nls_timestamp_tz_format = tz_format_for(&s.nls_timestamp_format);
+            }
             self.settings = s;
         }
         if let Some(v) = state.vars {
@@ -1157,10 +1176,11 @@ mod tests {
         assert_eq!(find(&list, "nls_date_format").command, "ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD HH24:MI:SS'");
         assert_eq!(find(&list, "autocommit").read_only.as_deref(), Some("Jnana's"));
         assert_eq!(find(&list, "spool").read_only.as_deref(), Some("Default"));
-        assert_eq!(
-            c.session_setup(),
-            ["ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD HH24:MI:SS'", "ALTER SESSION SET NLS_TIMESTAMP_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF3'"]
-        );
+        assert_eq!(c.session_setup(), [
+            "ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD HH24:MI:SS'",
+            "ALTER SESSION SET NLS_TIMESTAMP_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF3'",
+            "ALTER SESSION SET NLS_TIMESTAMP_TZ_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF3 TZH:TZM'",
+        ]);
 
         // A typed SET counts as changed; its command is the normal path.
         assert!(c.parse("SET FEEDBACK 6").is_empty());

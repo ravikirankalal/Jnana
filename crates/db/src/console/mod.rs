@@ -22,6 +22,7 @@ mod data;
 mod format;
 pub(crate) mod limit;
 mod my;
+mod nls;
 mod ora;
 mod pg;
 mod run;
@@ -39,6 +40,7 @@ pub use data::{DataFormat, DataKind, Header, parse_records, write_records};
 pub use run::{Copied, copy_in, copy_out, describe, server_output};
 pub use settings::{ConsoleDefaults, ConsoleState, SettingGroup, SettingInfo, SettingValue, TerminalDefaults};
 pub use terminal::TerminalSession;
+pub(crate) use format::compiled_with_errors;
 pub(crate) use settings::nls_setting;
 pub(crate) use terminal::terminal_setup_on;
 pub use format::{ColumnFormat, Expanded, Formatter, LineStyle, PgFormat, Settings, SqlFormat};
@@ -257,6 +259,32 @@ pub struct Console {
     /// What this terminal started with ([`Console::new_with`]): the
     /// settings list's defaults.
     defaults: ConsoleDefaults,
+    /// Statements substitution changed, not run yet: (sent, what the
+    /// "Ran as" line shows).
+    ran_as: Vec<(String, String)>,
+    /// The "Ran as" line for the result [`Console::observe`] took last:
+    /// (its statement, the line's text).
+    shown_ran_as: Option<(String, String)>,
+    /// Statements the console wrapped (bind variables, EXEC): (sent, as
+    /// typed). See [`Console::typed_for`].
+    typed: Vec<(String, String)>,
+    /// Oracle: WHENEVER SQLERROR EXIT stopped the input; the ROLLBACK the
+    /// terminal sends next says so (decision 15).
+    exit_pending: bool,
+    exit_notice: bool,
+}
+
+/// The block's line after WHENEVER SQLERROR EXIT stopped it (decision 15).
+pub const EXIT_ROLLED_BACK: &str = "Stopped: WHENEVER SQLERROR EXIT. Rolled back; nothing was committed.";
+
+/// Pending statements the console remembers at most (`ran_as`, `typed`).
+const REMEMBERED: usize = 64;
+
+fn remember(list: &mut Vec<(String, String)>, sent: &str, other: &str) {
+    if list.len() >= REMEMBERED {
+        list.remove(0);
+    }
+    list.push((sent.to_string(), other.to_string()));
 }
 
 impl Console {
@@ -280,7 +308,38 @@ impl Console {
             warnings: false,
             spool: None,
             defaults: ConsoleDefaults::native(engine),
+            ran_as: Vec::new(),
+            shown_ran_as: None,
+            typed: Vec::new(),
+            exit_pending: false,
+            exit_notice: false,
         }
+    }
+
+    /// `sent` (substitution applied) gets a "Ran as: {shown}" line above
+    /// its result.
+    pub(crate) fn note_ran_as(&mut self, sent: &str, shown: &str) {
+        remember(&mut self.ran_as, sent, shown);
+    }
+
+    /// `sent` is a wrapper the console wrote for `typed`.
+    pub(crate) fn note_typed(&mut self, sent: &str, typed: &str) {
+        remember(&mut self.typed, sent, typed);
+    }
+
+    /// What the user typed for `sent` (a step's text), when the console
+    /// wrapped it (SQL*Plus bind variables, `EXEC`): pass it to
+    /// [`UserSession::start_console_typed`](crate::UserSession::start_console_typed)
+    /// so the transaction and History list the statement as typed.
+    pub fn typed_for(&self, sent: &str) -> Option<&str> {
+        self.typed.iter().rev().find(|(s, _)| s == sent).map(|(_, t)| t.as_str())
+    }
+
+    /// Whether the output file (`\o`, `tee`, `SPOOL`) gets each block's
+    /// prompt and input before its output: mysql's tee and SQL*Plus's
+    /// SPOOL do; psql's `\o` writes query output only.
+    pub fn spool_echoes(&self) -> bool {
+        self.engine != Engine::Postgres
     }
 
     /// Takes the server's version string (MariaDB or MySQL: the prompt and
@@ -497,6 +556,16 @@ impl Console {
     /// when it failed.
     pub fn observe(&mut self, result: &StatementResult, in_txn: bool) -> OnError {
         let failed = matches!(result.outcome, Outcome::Error(_) | Outcome::Unknown(_));
+        // The "Ran as" line of this result, if substitution wrote it.
+        self.shown_ran_as = self
+            .ran_as
+            .iter()
+            .position(|(sent, _)| *sent == result.sql)
+            .map(|i| self.ran_as.remove(i));
+        self.typed.retain(|(sent, _)| *sent != result.sql);
+        // The ROLLBACK after WHENEVER SQLERROR EXIT says the input stopped.
+        let exiting = std::mem::take(&mut self.exit_pending);
+        self.exit_notice = exiting && !failed && scan::squash_upper(&result.sql) == "ROLLBACK";
         if self.engine == Engine::Postgres {
             let up = scan::squash_upper(&result.sql);
             if !in_txn {
@@ -515,6 +584,7 @@ impl Console {
             {
                 match param {
                     "NLS_DATE_FORMAT" => self.settings.nls_date_format = value,
+                    "NLS_TIMESTAMP_TZ_FORMAT" => self.settings.nls_timestamp_tz_format = value,
                     _ => self.settings.nls_timestamp_format = value,
                 }
             }
@@ -523,6 +593,12 @@ impl Console {
         match self.engine {
             Engine::Postgres if self.vars.get("ON_ERROR_STOP").is_some_and(|v| truthy(v)) => OnError::Stop { then: None },
             Engine::MySql if self.settings.abort_source_on_error => OnError::Stop { then: None },
+            // Decision 15: WHENEVER SQLERROR EXIT stops and rolls back, and
+            // never commits, even with EXIT COMMIT; the terminal stays open.
+            Engine::Oracle if matches!(self.on_error, OnError::Stop { .. }) => {
+                self.exit_pending = true;
+                OnError::Stop { then: Some(EndTxn::Rollback) }
+            }
             _ => self.on_error,
         }
     }
@@ -538,7 +614,20 @@ impl Console {
     /// `result` as the engine's client prints it. `expanded`: this
     /// statement asked for vertical output (`\gx`, `\G`).
     pub fn format(&self, result: &StatementResult, expanded: bool) -> String {
-        self.formatter().format(result, expanded)
+        let failed = matches!(result.outcome, Outcome::Error(_) | Outcome::Unknown(_));
+        let out = if self.exit_notice && !failed && scan::squash_upper(&result.sql) == "ROLLBACK" {
+            EXIT_ROLLED_BACK.to_string()
+        } else {
+            self.formatter().format(result, expanded)
+        };
+        // Decision 14: substitution's "Ran as" line instead of VERIFY.
+        match &self.shown_ran_as {
+            Some((sent, shown)) if *sent == result.sql => {
+                let shown = shown.trim().lines().collect::<Vec<_>>().join("\n        ");
+                if out.is_empty() { format!("Ran as: {shown}") } else { format!("Ran as: {shown}\n{out}") }
+            }
+            _ => out,
+        }
     }
 
     /// The line a finished data load prints: psql `COPY 3`, mysql `Query

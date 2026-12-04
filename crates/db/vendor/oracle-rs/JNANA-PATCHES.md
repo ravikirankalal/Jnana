@@ -229,3 +229,11 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     that started it is itself a RESET, it counts as the server's (no wait
     for another), and every further marker is skipped until the DATA packet.
     `handle_marker_reset` takes the triggering packet for that check.
+27. **Compilation warnings** (`parse_error_info`,
+    `parse_error_info_with_rowcount`, `Connection::take_compile_warning`).
+    A `CREATE PROCEDURE …` that compiles with errors succeeds with a warning:
+    the error-info message's second flags byte has 0x20 set, which
+    python-oracledb reports as "creation succeeded with compilation errors".
+    The byte was skipped, so the terminal printed "Procedure created.".
+    It is now kept, and Jnana's driver reads it after each call; SQL*Plus
+    prints "Warning: Procedure created with compilation errors.".

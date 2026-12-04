@@ -72,6 +72,11 @@ pub(crate) struct Sink<'a> {
     receiver_gone: bool,
     /// A copy of the result for History, while within its limits.
     capture: Option<CaptureBuf>,
+    /// MySQL: the warnings the statement raised (its OK/EOF packets' count).
+    warnings: u32,
+    /// What the driver has to say about a statement that ran (Oracle: a
+    /// unit created with compilation errors).
+    note: Option<String>,
 }
 
 /// The copy [`Sink::start_capture`] keeps.
@@ -144,7 +149,26 @@ impl<'a> Sink<'a> {
             first_rows_after: None,
             receiver_gone: false,
             capture: None,
+            warnings: 0,
+            note: None,
         }
+    }
+
+    /// MySQL: adds a packet's warning count.
+    pub fn add_warnings(&mut self, n: u16) {
+        self.warnings = self.warnings.saturating_add(u32::from(n));
+    }
+
+    pub fn warnings(&self) -> u32 {
+        self.warnings
+    }
+
+    pub fn set_note(&mut self, note: String) {
+        self.note = Some(note);
+    }
+
+    pub fn take_note(&mut self) -> Option<String> {
+        self.note.take()
     }
 
     pub fn has_columns(&self) -> bool {

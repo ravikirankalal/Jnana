@@ -149,6 +149,10 @@ impl MySession {
             }
             sqlx::Executor::fetch_many(&mut *conn, q)
         };
+        // A statement that returns several result sets (a CALL, a body run
+        // as one): the first is the result; the rows of the later ones are
+        // read and dropped, never added under the first one's headings.
+        let mut first_ended = false;
         loop {
             let item = match stream.try_next().await {
                 Ok(Some(item)) => item,
@@ -156,7 +160,12 @@ impl MySession {
                 Err(e) => return Ok(Exec::Error(describe_error(&e))),
             };
             match item {
-                Either::Left(done) => affected += done.rows_affected(),
+                Either::Left(done) => {
+                    affected += done.rows_affected();
+                    sink.add_warnings(done.warnings());
+                    first_ended |= sink.has_columns();
+                }
+                Either::Right(_) if first_ended => {}
                 Either::Right(row) => {
                     if !sink.has_columns() {
                         let columns: Vec<Column> =

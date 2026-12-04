@@ -1,0 +1,78 @@
+# sqlx-mysql (vendored)
+
+- **Upstream:** `sqlx-mysql` 0.9.1 from crates.io, unchanged except for the patch below. The licences are `LICENSE-APACHE` and `LICENSE-MIT`, as upstream ships them.
+- **Used through:** `[patch.crates-io] sqlx-mysql = { path = "crates/db/vendor/sqlx-mysql" }` in the root `Cargo.toml`, with the same version and features as the registry copy.
+- **Why:** the terminal shows MariaDB/MySQL warnings the way the mysql client does: it runs `SHOW WARNINGS` only when the statement's OK or EOF packet reports a warning count above 0. sqlx parses that count but never exposes it.
+  - Without the count, `SHOW WARNINGS` repeats stale diagnostics: a statement that uses no tables does not clear the server's diagnostics area.
+  - The project owner approved this patch (phase 6 terminal QA, bug 1).
+- **Patch:** it adds `MySqlQueryResult::warnings()`, the packet's count. Every patched line carries a `// jnana` comment.
+- **Upgrading sqlx:** re-apply the patch to the new `sqlx-mysql`, or drop this copy once upstream exposes the count.
+
+```diff
+--- a/src/connection/executor.rs
++++ b/src/connection/executor.rs
+@@ -196,6 +196,7 @@
+                     let done = MySqlQueryResult {
+                         rows_affected,
+                         last_insert_id: ok.last_insert_id,
++                        warnings: ok.warnings, // jnana
+                     };
+ 
+                     r#yield!(Either::Left(done));
+@@ -225,20 +226,21 @@
+                     let packet = self.inner.stream.recv_packet().await?;
+ 
+                     if packet[0] == 0xfe {
+-                        let (rows_affected, last_insert_id, status) = if packet.len() < 9 {
++                        let (rows_affected, last_insert_id, status, warnings) = if packet.len() < 9 { // jnana: + warnings
+                             // EOF packet
+                             let eof = packet.eof(self.inner.stream.capabilities)?;
+-                            (0, 0, eof.status)
++                            (0, 0, eof.status, eof.warnings) // jnana: + warnings
+                         } else {
+                             // OK packet
+                             let ok = packet.ok()?;
+-                            (ok.affected_rows, ok.last_insert_id, ok.status)
++                            (ok.affected_rows, ok.last_insert_id, ok.status, ok.warnings) // jnana: + warnings
+                         };
+ 
+                         self.inner.status_flags = status;
+                         r#yield!(Either::Left(MySqlQueryResult {
+                             rows_affected,
+                             last_insert_id,
++                            warnings, // jnana
+                         }));
+ 
+                         if status.contains(Status::SERVER_MORE_RESULTS_EXISTS) {
+--- a/src/query_result.rs
++++ b/src/query_result.rs
+@@ -4,6 +4,7 @@
+ pub struct MySqlQueryResult {
+     pub(super) rows_affected: u64,
+     pub(super) last_insert_id: u64,
++    pub(super) warnings: u16, // jnana: the OK/EOF packet's warning count
+ }
+ 
+ impl MySqlQueryResult {
+@@ -14,6 +15,12 @@
+     pub fn rows_affected(&self) -> u64 {
+         self.rows_affected
+     }
++
++    // jnana: the warnings this statement raised (the OK or EOF packet's
++    // count), as the mysql client reads it before running SHOW WARNINGS.
++    pub fn warnings(&self) -> u16 {
++        self.warnings
++    }
+ }
+ 
+ impl Extend<MySqlQueryResult> for MySqlQueryResult {
+@@ -21,6 +28,7 @@
+         for elem in iter {
+             self.rows_affected += elem.rows_affected;
+             self.last_insert_id = elem.last_insert_id;
++            self.warnings = self.warnings.saturating_add(elem.warnings); // jnana
+         }
+     }
+ }
+```

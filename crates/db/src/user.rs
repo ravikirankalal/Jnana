@@ -78,6 +78,9 @@ pub struct UserSession {
     /// A terminal's Oracle NLS formats (parameter, value): set when it
     /// opens, followed by a typed ALTER SESSION, sent again on reconnect.
     terminal_nls: parking_lot::Mutex<Vec<(&'static str, String)>>,
+    /// MySQL: the warnings the last user statement raised (its packets'
+    /// count; the console's `warnings` reads them only when there are some).
+    last_warnings: std::sync::atomic::AtomicU32,
 }
 
 const _: () = {
@@ -146,6 +149,7 @@ impl UserSession {
             closing: AtomicBool::new(false),
             timeout_warned: AtomicBool::new(false),
             terminal_nls: parking_lot::Mutex::new(Vec::new()),
+            last_warnings: std::sync::atomic::AtomicU32::new(0),
         });
         let _ = me.set(Arc::downgrade(&user));
         user
@@ -368,19 +372,35 @@ impl UserSession {
     /// step (its text is not split again, so a MySQL body written with
     /// another `delimiter` or a PL/SQL block stays whole). In History.
     pub fn start_console(self: &Arc<Self>, stmt: &str, row_limit: usize, req: RunRequest) -> (RunHandle, RunDone<Gated<StatementResult>>) {
-        let stmt = stmt.to_string();
-        let file = req.run_source();
-        self.start_owned(move |s| async move { RUN_SOURCE.scope(file, s.console_as(&stmt, row_limit, req)).await })
+        self.start_console_typed(stmt, None, row_limit, req)
     }
 
-    async fn console_as(&self, stmt: &str, row_limit: usize, req: RunRequest) -> Gated<StatementResult> {
+    /// [`UserSession::start_console`] for a statement the console wrote for
+    /// what the user typed (`typed`: [`crate::console::Console::typed_for`],
+    /// e.g. `exec :n := 41 + 1` for its bind-variable block): the
+    /// transaction's writes and History list `typed`; Activity shows `stmt`.
+    pub fn start_console_typed(
+        self: &Arc<Self>,
+        stmt: &str,
+        typed: Option<&str>,
+        row_limit: usize,
+        req: RunRequest,
+    ) -> (RunHandle, RunDone<Gated<StatementResult>>) {
+        let stmt = stmt.to_string();
+        let typed = typed.map(str::to_string);
+        let file = req.run_source();
+        self.start_owned(move |s| async move { RUN_SOURCE.scope(file, s.console_as(&stmt, typed.as_deref(), row_limit, req)).await })
+    }
+
+    async fn console_as(&self, stmt: &str, typed: Option<&str>, row_limit: usize, req: RunRequest) -> Gated<StatementResult> {
         let statements = vec![stmt.to_string()];
         let approved = match self.gated_run(gate::Source::Typed, &statements, req).await {
             Ok(epoch) => epoch,
             Err(stop) => return stop.into_gated(),
         };
         // Oracle's LIMIT rewrite happens in `exec`, as for a query tab.
-        let r = APPROVED.scope(approved, self.run_one(stmt, row_limit, Origin::User, gate::Source::Typed)).await;
+        let input = Stmt { text: stmt, bound: None, typed: typed.filter(|t| *t != stmt) };
+        let r = APPROVED.scope(approved, self.run_stmt(input, row_limit, Origin::User, gate::Source::Typed)).await;
         // A terminal's NLS format, as typed, is kept for its reconnects.
         if self.id.is_terminal()
             && self.engine() == Engine::Oracle
@@ -390,6 +410,11 @@ impl UserSession {
             self.set_terminal_nls(param, value);
         }
         Gated::Ran(r)
+    }
+
+    /// MySQL: the warnings the last user statement on this session raised.
+    pub(crate) fn last_warnings(&self) -> u32 {
+        self.last_warnings.load(Ordering::Relaxed)
     }
 
     /// Sets one of a terminal's NLS formats (sent again on reconnect).
@@ -838,6 +863,15 @@ impl UserSession {
             }
         };
         let elapsed = started.elapsed();
+        if origin == Origin::User {
+            self.last_warnings.store(sink.warnings(), Ordering::Relaxed);
+        }
+        if let Some(n) = sink.take_note() {
+            note = Some(match note.take() {
+                Some(other) => format!("{n}\n{other}"),
+                None => n,
+            });
+        }
         let status = match &outcome {
             StreamOutcome::Rows { count, truncated } => Ok(format!(
                 "{count} row{}{}",
@@ -956,7 +990,8 @@ impl UserSession {
         let statement = match input.bound {
             // Writes and refusals show the values, not bare placeholders.
             Some(b) => b.logged(engine, self.literal_style()),
-            None => stmt.trim().to_string(),
+            // As typed, when the console wrapped it (a bind-variable block).
+            None => input.typed.unwrap_or(stmt).trim().to_string(),
         };
         let applied = self.actor.apply(session::Input::StatementFinished {
             run,

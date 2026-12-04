@@ -310,8 +310,11 @@ pub(crate) fn parse(c: &mut Console, input: &str, script: bool) -> Vec<Step> {
 /// A statement from the buffer: substitution, VERIFY, bind variables.
 fn run_sql(c: &mut Console, raw: String, steps: &mut Vec<Step>) {
     c.last = Some(raw.clone());
+    let mut substituted = false;
     let text = match substitute(c, &raw) {
         Ok((t, true)) => {
+            // VERIFY OFF: the result says what ran instead (decision 14).
+            substituted = !c.settings.verify;
             if c.settings.verify {
                 let mut v = Vec::new();
                 for (n, (old, new)) in raw.lines().zip(t.lines()).enumerate() {
@@ -333,7 +336,17 @@ fn run_sql(c: &mut Console, raw: String, steps: &mut Vec<Step>) {
         }
     };
     match with_binds(c, &text) {
-        Ok(t) => steps.push(Step::Sql { text: t, expanded: false, output: None }),
+        Ok(t) => {
+            if t != text {
+                // Wrapped for bind variables: the transaction lists the
+                // statement as typed, not the wrapper.
+                c.note_typed(&t, raw.trim());
+            }
+            if substituted {
+                c.note_ran_as(&t, &text);
+            }
+            steps.push(Step::Sql { text: t, expanded: false, output: None })
+        }
         Err(e) => steps.push(e),
     }
 }
@@ -522,7 +535,7 @@ fn command(c: &mut Console, text: &str, steps: &mut Vec<Step>) {
                 return steps.push(Step::Error("SP2-0450: Usage: EXECUTE statement".into()));
             }
             let block = format!("BEGIN {stmt}; END;");
-            run_exec(c, block, steps);
+            run_exec(c, block, text.trim(), steps);
         }
         "PROMPT" => steps.push(Step::Output(rest.to_string())),
         "SET" => set(c, rest, steps),
@@ -593,9 +606,14 @@ fn command(c: &mut Console, text: &str, steps: &mut Vec<Step>) {
 }
 
 /// An EXEC block (bind variables applied).
-fn run_exec(c: &mut Console, block: String, steps: &mut Vec<Step>) {
+/// `typed`: the command as typed (`exec :n := 41 + 1`), which the
+/// transaction lists instead of the block.
+fn run_exec(c: &mut Console, block: String, typed: &str, steps: &mut Vec<Step>) {
     match with_binds(c, &block) {
-        Ok(t) => steps.push(Step::Sql { text: t, expanded: false, output: None }),
+        Ok(t) => {
+            c.note_typed(&t, typed);
+            steps.push(Step::Sql { text: t, expanded: false, output: None })
+        }
         Err(e) => steps.push(e),
     }
 }
