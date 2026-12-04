@@ -33,7 +33,10 @@ Jnana (ज्ञान, "knowledge") is a desktop SQL client written in Rust and
 
 Change cells, add or delete rows, then press Review. Jnana shows the statements it will run, in one transaction, with every value as a bind variable (`$1`, `?` or `:1`, as the engine expects). Apply runs exactly what you reviewed; if anything fails, the transaction rolls back and nothing changes. Copy it as literal SQL to paste elsewhere.
 
-<img alt="Review dialog showing two UPDATEs with their bound values" src="docs/screenshots/showcase/review-edits-light.png" width="100%">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/showcase/review-edits-dark.png">
+  <img alt="Review dialog showing two UPDATEs with their bound values" src="docs/screenshots/showcase/review-edits-light.png" width="100%">
+</picture>
 
 ### See every statement, including Jnana's own
 
@@ -66,7 +69,7 @@ On connections with Confirm commits, each query tab gets its own session and tra
 
 Explain as a tree with estimated against actual rows, cost and time, or as the server's raw output. PostgreSQL `EXPLAIN (ANALYZE, BUFFERS)`, MySQL `EXPLAIN ANALYZE`, MariaDB `ANALYZE FORMAT=JSON` and Oracle `PLAN_TABLE`.
 
-<img alt="Query plan tree for a PostgreSQL join" src="docs/screenshots/showcase/explain-estimated-light.png" width="100%">
+<img alt="Query plan tree with estimated and actual rows, cost and time" src="docs/screenshots/showcase/explain-analyze-light.png" width="100%">
 
 ### One client for all three
 
