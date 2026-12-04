@@ -107,6 +107,16 @@ pub fn change_word(a: Option<&str>, b: Option<&str>) -> Option<String> {
         return None;
     }
     let (Some(a), Some(b)) = (a, b) else { return Some("changed".into()) };
+    // Whole numbers exactly: an int8 count or id past 2^53 would lose its
+    // last digits as f64 and read "0".
+    if let (Ok(x), Ok(y)) = (a.trim().parse::<i128>(), b.trim().parse::<i128>()) {
+        let d = y - x;
+        return Some(match d.cmp(&0) {
+            std::cmp::Ordering::Greater => format!("+{d}"),
+            std::cmp::Ordering::Less => format!("−{}", d.unsigned_abs()),
+            std::cmp::Ordering::Equal => "0".into(),
+        });
+    }
     if let (Some(x), Some(y)) = (number(a), number(b)) {
         return Some(signed(y - x, places(a).max(places(b))));
     }
@@ -559,6 +569,20 @@ mod tests {
         assert_eq!(change_word(Some("gold"), Some("silver")).as_deref(), Some("changed"));
         assert_eq!(change_word(Some("x"), Some("x")), None);
         assert_eq!(change_word(None, Some("x")).as_deref(), Some("changed"));
+    }
+
+    #[test]
+    fn big_whole_numbers_change_exactly() {
+        // Past 2^53 an f64 cannot tell these apart.
+        assert_eq!(change_word(Some("9007199254740993"), Some("9007199254740994")).as_deref(), Some("+1"));
+        assert_eq!(change_word(Some("12345678901234567890"), Some("12345678901234567889")).as_deref(), Some("−1"));
+        assert_eq!(change_word(Some("-5"), Some("+5")).as_deref(), Some("+10"));
+        // Same value written differently.
+        assert_eq!(change_word(Some("007"), Some("7")).as_deref(), Some("0"));
+        // Decimals keep their places.
+        assert_eq!(change_word(Some("1.5"), Some("1.25")).as_deref(), Some("−0.25"));
+        assert_eq!(percent(0.0, 5.0), None, "no percent from zero");
+        assert_eq!(percent(-200.0, -100.0).as_deref(), Some("+50.0%"), "a rise from a negative is a rise");
     }
 
     #[test]

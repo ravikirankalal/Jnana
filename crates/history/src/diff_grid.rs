@@ -106,25 +106,36 @@ impl DiffGrid {
         self.shown = self.diff.shown(only);
     }
 
-    /// The rows shown as text, for Copy: a state column, then B's values
-    /// (A's for removed rows), tab separated with a header line.
+    /// The rows shown as text, for Copy: see [`diff_tsv`].
     pub fn to_tsv(&self) -> String {
-        let mut out = String::from("Row");
-        for c in &self.diff.columns {
-            out.push('\t');
-            out.push_str(&c.name);
-        }
-        for &ix in &self.shown {
-            let row = &self.diff.rows[ix];
-            out.push('\n');
-            out.push_str(row.state.tag());
-            for col in &self.diff.columns {
-                out.push('\t');
-                out.push_str(self.diff.cell(&self.a, &self.b, row, col).0.unwrap_or(""));
-            }
-        }
-        out
+        diff_tsv(&self.diff, &self.a, &self.b, &self.shown)
     }
+}
+
+/// The `shown` rows of a diff as text, for Copy: a state column, then B's
+/// values (A's for removed rows), tab separated with a header line. A value
+/// holding a tab, a line break or a quote is quoted, as the result grid's
+/// Copy does, so it stays in its cell. NULL and a value the run does not
+/// have (a column or row on one side only) are empty.
+pub(crate) fn diff_tsv(diff: &TableDiff, a: &ResultSet, b: &ResultSet, shown: &[usize]) -> String {
+    let field = |v: &str| {
+        if v.contains(['\t', '\n', '\r', '"']) { format!("\"{}\"", v.replace('"', "\"\"")) } else { v.to_string() }
+    };
+    let mut out = String::from("Row");
+    for c in &diff.columns {
+        out.push('\t');
+        out.push_str(&field(&c.name));
+    }
+    for &ix in shown {
+        let row = &diff.rows[ix];
+        out.push('\n');
+        out.push_str(row.state.tag());
+        for col in &diff.columns {
+            out.push('\t');
+            out.push_str(&diff.cell(a, b, row, col).0.map(field).unwrap_or_default());
+        }
+    }
+    out
 }
 
 impl TableDelegate for DiffGrid {
@@ -359,5 +370,32 @@ impl TableDelegate for SideGrid {
             Side::B => (&self.b, col.b),
         };
         Some(c.and_then(|c| rs.cell(r, c)).unwrap_or("NULL").to_string().into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jnana_db::history::{KeyRule, diff_results_by};
+
+    use super::diff_tsv;
+    use crate::compare::TableDiff;
+    use crate::fixtures::result;
+
+    #[test]
+    fn copied_diff_rows_keep_tabs_and_line_breaks_in_their_cells() {
+        let a = result(&[("id", "int4"), ("note", "text")], &[&["1", "plain"], &["2", "gone"]]);
+        let b = result(&[("id", "int4"), ("note", "text")], &[&["1", "two\tparts\nand \"lines\""], &["3", "new"]]);
+        let key = KeyRule::FirstColumn("id".into());
+        let diff = diff_results_by(&a, &b, &key);
+        let t = TableDiff::new(&a, &b, &diff, &key);
+        let text = diff_tsv(&t, &a, &b, &t.shown(false));
+        let mut lines: Vec<&str> = text.split('\n').collect();
+        assert_eq!(lines.remove(0), "Row\tid\tnote");
+        // The quoted value spans two physical lines but is one cell.
+        assert!(text.contains("changed\t1\t\"two\tparts\nand \"\"lines\"\"\""), "{text}");
+        assert!(text.contains("removed\t2\tgone"));
+        assert!(text.contains("added\t3\tnew"));
+        // No rows shown: the header alone.
+        assert_eq!(diff_tsv(&t, &a, &b, &[]), "Row\tid\tnote");
     }
 }
