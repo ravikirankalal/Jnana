@@ -15,11 +15,11 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{
     FontWeight,
     App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    DismissEvent, IntoElement, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _, Subscription, Window,
-    div, prelude::FluentBuilder as _,
+    DismissEvent, ElementId, IntoElement, ParentElement as _, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::{LogEvent, StatementLog};
-use jnana_db::{ActivityEntry, Origin};
+use jnana_db::{ActivityEntry, Lane, Origin};
 use jnana_ui::actions::{CopyCell, CopyRow, RESULTS_CONTEXT};
 use jnana_ui::{AppIcon, AppPrefs};
 
@@ -254,12 +254,14 @@ impl Render for ActivityView {
     }
 }
 
-const STATEMENT_COL: usize = 3;
+const STATEMENT_COL: usize = 4;
+const DURATION_COL: usize = 5;
 /// Title, key and width in rem of each column.
-const COLUMNS: [(&str, &str, f32); 6] = [
+const COLUMNS: [(&str, &str, f32); 7] = [
     ("Time", "time", 6.),
     ("Origin", "origin", 4.5),
     ("Connection", "connection", 8.),
+    ("pid", "pid", 8.5),
     ("Statement", "statement", 28.),
     ("Duration", "duration", 6.),
     ("Result", "result", 14.),
@@ -267,6 +269,21 @@ const COLUMNS: [(&str, &str, f32); 6] = [
 
 struct ActivityGrid {
     entries: Vec<ActivityEntry>,
+}
+
+/// The pid cell: "pid 25398", with a tag for the connections outside the
+/// pool ("UI", "Cancel") and the cell's tooltip.
+fn pid_cell(e: &ActivityEntry) -> (String, Option<&'static str>, &'static str) {
+    let pid = match (&e.pid, e.engine) {
+        (Some(pid), Some(engine)) => jnana_connections::session_id_label(engine, pid).to_string(),
+        (Some(pid), None) => pid.clone(),
+        (None, _) => String::new(),
+    };
+    match e.lane {
+        Some(Lane::Ui) => (pid, Some("UI"), "The app’s own connection for schema browsing and completion"),
+        Some(Lane::Cancel) => (pid, Some("Cancel"), "Short connection used only to send a cancel request"),
+        _ => (pid, None, "Query connection"),
+    }
 }
 
 fn origin_label(origin: Origin) -> &'static str {
@@ -351,8 +368,12 @@ impl ActivityGrid {
             0 => e.at.format("%H:%M:%S%.3f").to_string(),
             1 => origin_label(e.origin).to_string(),
             2 => e.connection.clone(),
-            3 => e.copied_sql(),
-            4 => jnana_db::fmt::duration(e.elapsed),
+            3 => match pid_cell(e) {
+                (pid, Some(tag), _) => format!("{pid} {tag}"),
+                (pid, None, _) => pid,
+            },
+            4 => e.copied_sql(),
+            5 => jnana_db::fmt::duration(e.elapsed),
             _ => match &e.status {
                 Ok(s) | Err(s) => s.clone(),
             },
@@ -375,7 +396,7 @@ impl TableDelegate for ActivityGrid {
         Column::new(key, name)
             .width(rem * width)
             .movable(false)
-            .when(col_ix == 4, |c| c.text_right())
+            .when(col_ix == DURATION_COL, |c| c.text_right())
     }
 
     fn render_th(&mut self, col_ix: usize, _: &mut Window, _: &mut Context<TableState<Self>>) -> impl IntoElement {
@@ -383,7 +404,7 @@ impl TableDelegate for ActivityGrid {
             .w_full()
             .text_xs()
             .font_weight(FontWeight::SEMIBOLD)
-            .when(col_ix == 4, |this| this.text_right())
+            .when(col_ix == DURATION_COL, |this| this.text_right())
             .child(COLUMNS[col_ix].0)
     }
 
@@ -417,6 +438,31 @@ impl TableDelegate for ActivityGrid {
                 .child(SharedString::from(e.connection.clone()))
                 .into_any_element(),
             3 => {
+                let (pid, tag, title) = pid_cell(e);
+                h_flex()
+                    .id(ElementId::Name(format!("activity-pid-{}", e.seq).into()))
+                    .w_full()
+                    .min_w_0()
+                    .gap_1p5()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(div().font_family(mono).whitespace_nowrap().child(SharedString::from(pid)))
+                    .children(tag.map(|tag| {
+                        div()
+                            .px_1()
+                            .rounded(theme.radius / 2.)
+                            .border_1()
+                            .border_color(theme.border)
+                            .text_size(rems(0.6667))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(tag)
+                    }))
+                    .when(e.pid.is_some() || tag.is_some(), |cell| {
+                        cell.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(title).build(window, cx))
+                    })
+                    .into_any_element()
+            }
+            4 => {
                 // A bound statement: its first line, then its values, muted (C3).
                 let (text, values) = statement_cell(e);
                 match values {
@@ -438,7 +484,7 @@ impl TableDelegate for ActivityGrid {
                     None => div().w_full().truncate().font_family(mono).child(SharedString::from(text)).into_any_element(),
                 }
             }
-            4 => div()
+            5 => div()
                 .w_full()
                 .text_right()
                 .font_family(mono)
@@ -464,9 +510,9 @@ impl TableDelegate for ActivityGrid {
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
         let e = self.entries.get(row_ix)?;
         Some(match col_ix {
-            3 => statement_cell(e).0.into(),
-            5 if e.status.is_err() => format!("Failed: {}", Self::result_text(e)).into(),
-            5 => Self::result_text(e).into(),
+            STATEMENT_COL => statement_cell(e).0.into(),
+            6 if e.status.is_err() => format!("Failed: {}", Self::result_text(e)).into(),
+            6 => Self::result_text(e).into(),
             c => self.copy_text(row_ix, c).into(),
         })
     }
@@ -500,8 +546,8 @@ fn row_menu(menu: PopupMenu, literal: Option<String>) -> PopupMenu {
 mod tests {
     use std::sync::Arc;
 
-    use super::{one_line, statement_cell};
-    use jnana_db::{ActivityEntry, Bind, BoundStatement, Engine, Origin};
+    use super::{ActivityGrid, one_line, pid_cell, statement_cell};
+    use jnana_db::{ActivityEntry, Bind, BoundStatement, Engine, Lane, Origin};
 
     #[test]
     fn a_bound_statement_shows_its_values() {
@@ -519,6 +565,8 @@ mod tests {
             elapsed: std::time::Duration::ZERO,
             status: Ok("1 row".into()),
             session: None,
+            lane: None,
+            pid: None,
             binds: Some(Arc::new(stmt)),
             engine: Some(Engine::Postgres),
         };
@@ -542,5 +590,32 @@ mod tests {
         assert_eq!(one_line("  SELECT 1", 100), "SELECT 1");
         assert_eq!(one_line("abcdef", 3), "abc…");
         assert_eq!(one_line("SELECT  'a  b',\n \"x  y\"", 100), "SELECT 'a  b', \"x  y\"");
+    }
+
+    #[test]
+    fn the_pid_cell_tags_the_connections_outside_the_pool() {
+        let entry = |lane, pid: Option<&str>| ActivityEntry {
+            at: chrono::Local::now(),
+            connection: "nfs-prod".into(),
+            connection_id: None,
+            seq: 1,
+            origin: Origin::Internal,
+            sql: "SELECT 1".into(),
+            elapsed: std::time::Duration::ZERO,
+            status: Ok("1 row".into()),
+            session: None,
+            lane,
+            pid: pid.map(str::to_string),
+            binds: None,
+            engine: Some(Engine::Postgres),
+        };
+        assert_eq!(pid_cell(&entry(Some(Lane::Query), Some("25398"))), ("pid 25398".into(), None, "Query connection"));
+        let (pid, tag, title) = pid_cell(&entry(Some(Lane::Ui), Some("25366")));
+        assert_eq!((pid.as_str(), tag), ("pid 25366", Some("UI")));
+        assert_eq!(title, "The app’s own connection for schema browsing and completion");
+        assert_eq!(pid_cell(&entry(Some(Lane::Cancel), Some("25370"))).1, Some("Cancel"));
+        // The connection's own lines before a session id is known: no pid.
+        assert_eq!(pid_cell(&entry(None, None)).0, "");
+        assert_eq!(ActivityGrid { entries: vec![entry(Some(Lane::Ui), Some("25366"))] }.copy_text(0, 3), "pid 25366 UI");
     }
 }
