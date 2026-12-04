@@ -1108,9 +1108,11 @@ impl UserSession {
         }
     }
 
-    /// Applies grid edits to `target` in one transaction of this session
-    /// (see `sql::edit_script`). Refused while the session has a
-    /// transaction of its own. Waits for a run of the session to finish.
+    /// Runs `plan` (the one the Review dialog showed) in one transaction of
+    /// this session, with binds. Refused while the session has a
+    /// transaction of its own; each step must change exactly one row (a
+    /// MySQL update 0 or 1); any failure rolls everything back. Waits for a
+    /// run of the session to finish.
     pub async fn apply_edits(&self, plan: &sql::EditPlan) -> Result<AppliedEdits> {
         let _lock = self.run_lock.lock().await;
         // In Activity, not in History: the user reviewed edits, not SQL.

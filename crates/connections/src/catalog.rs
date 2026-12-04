@@ -373,6 +373,65 @@ impl SchemaCatalog {
 mod tests {
     use super::*;
 
+    mod entity {
+        use gpui_kit::TestAppContext;
+        use jnana_db::{DbObject, ObjectKind, SessionEvent};
+
+        use super::super::*;
+
+        fn object(name: &str) -> DbObject {
+            DbObject { schema: "public".into(), name: name.into(), kind: ObjectKind::Table, row_estimate: None, size_bytes: None }
+        }
+
+        /// DdlExecuted → Stale → one reload 300 ms after the last of three
+        /// DDL statements; a connection not in front reloads only when ensured.
+        #[gpui_kit::test]
+        fn ddl_reloads_once_and_only_the_active_one(cx: &mut TestAppContext) {
+            let registry = cx.update(|cx| crate::model::install(cx, None, false));
+            let (front, other) = (Uuid::new_v4(), Uuid::new_v4());
+            let fakes = cx.update(|cx| {
+                registry.update(cx, |r, cx| {
+                    let mut fakes = Vec::new();
+                    for id in [front, other] {
+                        r.simulate_session(id, cx);
+                        let fake = r.simulate_metadata(id);
+                        fake.set_objects(vec![object("orders")]);
+                        fake.release();
+                        fakes.push(fake);
+                    }
+                    r.set_active_for_test(front, cx);
+                    fakes
+                })
+            });
+            let catalog = cx.update(|cx| SchemaCatalog::global(cx));
+            for id in [front, other] {
+                cx.update(|cx| catalog.update(cx, |c, cx| c.ensure(id, MetaPriority::Soon, cx)));
+            }
+            cx.run_until_parked();
+            cx.update(|cx| assert_eq!(catalog.read(cx).get(front).unwrap().state, CatalogState::Ready));
+            let loads = |_: &mut TestAppContext, i: usize| fakes[i].started().len();
+            let before = (loads(cx, 0), loads(cx, 1));
+            for id in [front, other] {
+                for n in 0..3 {
+                    cx.update(|cx| {
+                        registry.update(cx, |r, cx| {
+                            r.push_session_events(id, vec![SessionEvent::DdlExecuted { statement: format!("CREATE TABLE t{n} (a int)") }], cx)
+                        })
+                    });
+                }
+            }
+            cx.run_until_parked();
+            cx.update(|cx| assert_eq!(catalog.read(cx).get(front).unwrap().state, CatalogState::Stale));
+            cx.executor().advance_clock(DDL_RELOAD_DELAY);
+            cx.run_until_parked();
+            assert_eq!(loads(cx, 0), before.0 + 1, "one reload for three DDL statements");
+            assert_eq!(loads(cx, 1), before.1, "not in front: no reload yet");
+            cx.update(|cx| catalog.update(cx, |c, cx| c.ensure(other, MetaPriority::Later, cx)));
+            cx.run_until_parked();
+            assert_eq!(loads(cx, 1), before.1 + 1, "reloaded on activate");
+        }
+    }
+
     fn snapshot() -> Arc<SchemaSnapshot> {
         Arc::new(SchemaSnapshot::new(Vec::new()))
     }

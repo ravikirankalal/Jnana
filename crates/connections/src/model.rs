@@ -333,6 +333,13 @@ impl ConnectionRegistry {
         cx.notify();
     }
 
+    /// For headless tests: makes `id` active without connecting it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_active_for_test(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.active = Some(id);
+        cx.emit(RegistryEvent::ActiveChanged(Some(id)));
+    }
+
     /// For headless tests: simulated connection `id` gets a metadata lane
     /// without a server, whose reads answer only when released.
     #[cfg(any(test, feature = "test-support"))]

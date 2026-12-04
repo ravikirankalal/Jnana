@@ -824,13 +824,14 @@ impl ResultsControls {
     /// Applies the plan the Review panel holds.
     fn apply(&mut self, panel: Entity<ReviewPanel>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(plan) = panel.read(cx).plan().cloned() else { return };
+        // The probe of the headless tests: the plan Review showed is the one handed on.
+        #[cfg(any(test, feature = "test-support"))]
+        crate::tab::test_support::note_applied_plan(&plan);
         let Some(connection) = self.user_session(cx) else {
             panel.update(cx, |p, cx| p.set_error("The connection is closed. Reconnect, then apply again.", cx));
             return;
         };
         panel.update(cx, |p, cx| p.set_applying(true, cx));
-        #[cfg(any(test, feature = "test-support"))]
-        crate::tab::test_support::note_applied_plan(&plan);
         // Grid edits drain (no handle): a failure rolls them back.
         let work = jnana_ui::on_tokio(cx, async move { connection.apply_edits(&plan).await });
         cx.spawn_in(window, async move |this, cx| {
