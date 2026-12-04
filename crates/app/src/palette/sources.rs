@@ -723,6 +723,7 @@ mod tests {
             ok: true,
             summary: "1 row".into(),
             result: jnana_db::ResultState::NotRead,
+            ..Default::default()
         }
     }
 
