@@ -1,0 +1,410 @@
+#!/usr/bin/env python3
+"""Build the Jnana brand kit from one approved mark.
+
+The mark ("the found-row stack"): three table rows stacked into an isometric
+cube; the middle row stops at half its length and the part the query found is
+lit. Geometry is fixed (approved): rows 0.30, row gaps 0.05 of the cube's
+height, 6/256 seams. Nothing here changes it; every size is the same drawing.
+
+    python3 brand/source/build.py      # needs fonttools, Pillow, node + playwright
+
+Writes SVG masters, then renders PNG/ICO/ICNS through render.mjs.
+"""
+import json, math, os, subprocess, sys
+from fontTools.pens.svgPathPen import SVGPathPen
+from fontTools.pens.transformPen import TransformPen
+from fontTools.ttLib import TTFont
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+BRAND = os.path.dirname(HERE)
+REPO = os.path.dirname(BRAND)
+FONTS = os.path.join(REPO, "crates", "ui", "assets", "fonts")
+VERSION = "0.1.0-alpha.7"
+
+# ---------------------------------------------------------------- colour
+LIGHT = dict(name="light", bg="#F7F7F4", surface="#FBFBF9", chrome="#EFEFEA", muted="#E5E5DF",
+             border="#DADAD2", ink="#1E222B", mutedFg="#5B616C", lit="#2D56C8", onLit="#FFFFFF",
+             scrim="rgba(30,34,43,0.28)")
+DARK = dict(name="dark", bg="#17191E", surface="#1E2128", chrome="#1B1E24", muted="#262A32",
+            border="#2C3039", ink="#E4E2DC", mutedFg="#9AA0AB", lit="#7D9BF0", onLit="#10131A",
+            scrim="rgba(8,9,12,0.55)")
+THEMES = (LIGHT, DARK)
+
+PALETTE = [  # name, light, dark, role (from docs/DESIGN.md and the approved prototype)
+    ("Paper", "#F7F7F4", "#17191E", "Background, main surface"),
+    ("Ink", "#1E222B", "#E4E2DC", "Text, the mark's rows"),
+    ("Lapis", "#2D56C8", "#7D9BF0", "Brand accent, the found part, primary actions, focus"),
+    ("Wash", "#ECECE7", "#21242B", "Secondary surfaces: sidebar, gutters"),
+    ("Muted ink", "#5B616C", "#9AA0AB", "Secondary text, captions"),
+    ("Rule", "#DADAD2", "#2C3039", "Borders and dividers"),
+    ("Verdigris", "#2E8070", "#6CC3A9", "Strings, success"),
+    ("Ochre", "#8F5A0D", "#E0AE5C", "Numbers, warning, open transaction"),
+    ("Madder", "#B3362F", "#F07C72", "Danger, errors"),
+]
+
+
+def lum(hexc):
+    r, g, b = (int(hexc[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    f = lambda c: c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+
+
+def contrast(a, b):
+    la, lb = sorted((lum(a), lum(b)), reverse=True)
+    return round((la + 0.05) / (lb + 0.05), 2)
+
+
+# ---------------------------------------------------------------- the mark (approved, fixed)
+COS, SIN = math.cos(math.radians(30)), 0.5
+ROW, GAP, SPLIT = 0.30, 0.05, 0.5          # rows, gaps (of cube height), found part = half a row
+SEAM = 6 / 208                              # seam width relative to the cube's height
+
+
+def _P(x, y, z):
+    return ((x - y) * COS, (x + y) * SIN - z)
+
+
+def _faces(row=None, gap=None):
+    row = ROW if row is None else row; gap = GAP if gap is None else gap
+    out = [([_P(0, 0, 1), _P(1, 0, 1), _P(1, 1, 1), _P(0, 1, 1)], "ink")]  # top
+    for k in range(3):
+        z0 = k * (row + gap); z1 = z0 + row
+        if k == 1:
+            out.append(([_P(0, 1, z0), _P(SPLIT, 1, z0), _P(SPLIT, 1, z1), _P(0, 1, z1)], "ink"))
+            out.append(([_P(SPLIT, 1, z0), _P(1, 1, z0), _P(1, 1, z1), _P(SPLIT, 1, z1)], "lit"))
+            out.append(([_P(1, 0, z0), _P(1, 1, z0), _P(1, 1, z1), _P(1, 0, z1)], "lit"))
+        else:
+            out.append(([_P(0, 1, z0), _P(1, 1, z0), _P(1, 1, z1), _P(0, 1, z1)], "ink"))
+            out.append(([_P(1, 0, z0), _P(1, 1, z0), _P(1, 1, z1), _P(1, 0, z1)], "ink"))
+    return out
+
+
+def _inset(poly, d):
+    n = len(poly)
+    area = sum(poly[i][0] * poly[(i + 1) % n][1] - poly[(i + 1) % n][0] * poly[i][1] for i in range(n))
+    s = 1 if area > 0 else -1
+    lines = []
+    for i in range(n):
+        (x1, y1), (x2, y2) = poly[i], poly[(i + 1) % n]
+        dx, dy = x2 - x1, y2 - y1; L = math.hypot(dx, dy)
+        lines.append(((x1 - dy / L * s * d, y1 + dx / L * s * d), (dx, dy)))
+    pts = []
+    for i in range(n):
+        (p, r), (q, t) = lines[i - 1], lines[i]
+        den = r[0] * t[1] - r[1] * t[0]
+        u = ((q[0] - p[0]) * t[1] - (q[1] - p[1]) * t[0]) / den
+        pts.append((p[0] + r[0] * u, p[1] + r[1] * u))
+    return pts
+
+
+MARK_W = 2 * COS / 2   # mark width relative to its height (height = 2 units in projection)
+
+
+def mark(cx, cy, h, ink, lit, cls=False, _row=None, _gap=None):
+    """The mark centred on (cx, cy) with cube height h. Returns SVG path elements.
+    (_row/_gap exist only to draw the "don't" examples in the guide.)"""
+    k = h / 2.0
+    out = []
+    for poly, role in _faces(_row, _gap):
+        pts = _inset([(cx + x * k, cy + y * k) for x, y in poly], SEAM * h / 2)
+        d = "M" + " L".join(f"{x:.2f} {y:.2f}" for x, y in pts) + "Z"
+        if cls:
+            out.append(f'<path class="{"l" if role == "lit" else "i"}" d="{d}"/>')
+        else:
+            out.append(f'<path fill="{lit if role == "lit" else ink}" d="{d}"/>')
+    return "".join(out)
+
+
+def mark_width(h):
+    return h * COS
+
+
+# ---------------------------------------------------------------- type as outlines
+class Font:
+    def __init__(self, file):
+        self.f = TTFont(os.path.join(FONTS, file))
+        self.gs = self.f.getGlyphSet(); self.cmap = self.f.getBestCmap()
+        self.upm = self.f["head"].unitsPerEm; self.hmtx = self.f["hmtx"]
+        self.cap = self.f["OS/2"].sCapHeight / self.upm
+
+    def width(self, text, size, track=0.0):
+        s = size / self.upm
+        return sum(self.hmtx[self.cmap[ord(c)]][0] * s for c in text) + track * size * (len(text) - 1)
+
+    def path(self, text, size, x, baseline, track=0.0, fill="#000"):
+        s = size / self.upm; cx = x; d = []
+        for c in text:
+            g = self.cmap[ord(c)]
+            pen = SVGPathPen(self.gs)
+            self.gs[g].draw(TransformPen(pen, (s, 0, 0, -s, cx, baseline)))
+            d.append(pen.getCommands())
+            cx += self.hmtx[g][0] * s + track * size
+        return f'<path fill="{fill}" d="{" ".join(d)}"/>'
+
+
+SEMI = Font("Inter-SemiBold.ttf")
+REG = Font("Inter-Regular.ttf")
+MONO = Font("JetBrainsMono-Regular.ttf")
+WORD_TRACK = -0.02
+
+
+def text_c(font, text, size, cx, baseline, fill, track=0.0):
+    return font.path(text, size, cx - font.width(text, size, track) / 2, baseline, track, fill)
+
+
+# ---------------------------------------------------------------- files
+def write(rel, content):
+    path = os.path.join(BRAND, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(content)
+    return path
+
+
+def svg(w, h, body, title="Jnana", bg=None):
+    rect = f'<rect width="{w}" height="{h}" fill="{bg}"/>' if bg else ""
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w:.0f} {h:.0f}" width="{w:.0f}" height="{h:.0f}" '
+            f'role="img" aria-label="{title}"><title>{title}</title>{rect}{body}</svg>\n')
+
+
+JOBS = []  # render jobs for render.mjs: svg/html -> png
+
+
+def job(src, out, w, h, transparent=True):
+    JOBS.append(dict(src=os.path.join(BRAND, src), out=os.path.join(BRAND, out), w=w, h=h, transparent=transparent))
+
+
+# ---------------------------------------------------------------- 1. mark
+def build_marks():
+    H = 208; box = 256
+    variants = {
+        "jnana-mark": (LIGHT["ink"], LIGHT["lit"]),
+        "jnana-mark-dark": (DARK["ink"], DARK["lit"]),
+        "jnana-mark-black": ("#000000", "#000000"),
+        "jnana-mark-white": ("#FFFFFF", "#FFFFFF"),
+        "jnana-mark-mono": ("currentColor", "currentColor"),
+    }
+    for name, (ink, lit) in variants.items():
+        write(f"logo/{name}.svg", svg(box, box, mark(128, 128, H, ink, lit)))
+        if name != "jnana-mark-mono":
+            for s in (1024, 512, 256, 64, 32, 16):
+                job(f"logo/{name}.svg", f"logo/png/{name}-{s}.png", s, s)
+
+
+# ---------------------------------------------------------------- 2. wordmark and lockups
+def lockup_h(t, pad=0):
+    H = 208; x = ROW * H / 1.0 / 2 * 2 * 0.5  # one row's height on screen ≈ 0.15 H
+    unit = ROW * H / 2  # 31.2: clear-space unit = one row's face height
+    cap = 0.46 * H; size = cap / SEMI.cap
+    gap = 2 * unit
+    mw = mark_width(H); tw = SEMI.width("Jnana", size, WORD_TRACK)
+    W = pad * 2 + mw + gap + tw; Ht = pad * 2 + H
+    cy = pad + H / 2
+    body = mark(pad + mw / 2, cy, H, t["ink"], t["lit"])
+    body += SEMI.path("Jnana", size, pad + mw + gap, cy + cap / 2, WORD_TRACK, t["ink"])
+    return W, Ht, body
+
+
+def lockup_v(t, pad=0):
+    H = 208; unit = ROW * H / 2
+    cap = 0.36 * H; size = cap / SEMI.cap
+    tw = SEMI.width("Jnana", size, WORD_TRACK)
+    gap = 2 * unit
+    W = pad * 2 + max(mark_width(H), tw); Ht = pad * 2 + H + gap + cap
+    body = mark(W / 2, pad + H / 2, H, t["ink"], t["lit"])
+    body += text_c(SEMI, "Jnana", size, W / 2, pad + H + gap + cap, t["ink"], WORD_TRACK)
+    return W, Ht, body
+
+
+def wordmark(t):
+    size = 200; cap = SEMI.cap * size
+    tw = SEMI.width("Jnana", size, WORD_TRACK)
+    return tw, cap, SEMI.path("Jnana", size, 0, cap, WORD_TRACK, t["ink"])
+
+
+def build_lockups():
+    for t in THEMES:
+        sfx = "" if t is LIGHT else "-dark"
+        W, H, b = lockup_h(t); write(f"logo/jnana-lockup-horizontal{sfx}.svg", svg(W, H, b))
+        job(f"logo/jnana-lockup-horizontal{sfx}.svg", f"logo/png/jnana-lockup-horizontal{sfx}.png", 1200, round(1200 * H / W))
+        W, H, b = lockup_v(t); write(f"logo/jnana-lockup-stacked{sfx}.svg", svg(W, H, b))
+        job(f"logo/jnana-lockup-stacked{sfx}.svg", f"logo/png/jnana-lockup-stacked{sfx}.png", 800, round(800 * H / W))
+        W, H, b = wordmark(t); write(f"logo/jnana-wordmark{sfx}.svg", svg(W, H, b))
+        job(f"logo/jnana-wordmark{sfx}.svg", f"logo/png/jnana-wordmark{sfx}.png", 1000, round(1000 * H / W))
+
+
+# ---------------------------------------------------------------- 3. app icons
+def tile(size, t, radius, inset, mark_h, border=True):
+    x = inset; w = size - 2 * inset
+    stroke = f' stroke="{t["border"]}" stroke-width="{size / 512:.2f}"' if border else ""
+    body = f'<rect x="{x}" y="{x}" width="{w}" height="{w}" rx="{radius}" fill="{t["bg"]}"{stroke}/>'
+    body += mark(size / 2, size / 2 - size * 0.004, mark_h, t["ink"], t["lit"])
+    return svg(size, size, body)
+
+
+def build_icons():
+    # macOS: 1024 canvas, 824 body (Apple's grid), continuous-corner radius ≈ 22.5%
+    for t in THEMES:
+        sfx = "" if t is LIGHT else "-dark"
+        write(f"icons/macos/jnana-macos{sfx}.svg", tile(1024, t, 185, 100, 470))
+        for s in (16, 32, 64, 128, 256, 512, 1024):
+            job(f"icons/macos/jnana-macos{sfx}.svg", f"icons/macos/png{sfx}/jnana-{s}.png", s, s)
+    # Windows and Linux: full-canvas rounded square, ink tile by default (holds on light and dark taskbars)
+    for t, sfx in ((DARK, ""), (LIGHT, "-light")):
+        write(f"icons/windows/jnana-windows{sfx}.svg", tile(256, t, 44, 8, 150, border=(t is LIGHT)))
+        for s in (16, 24, 32, 48, 64, 128, 256):
+            job(f"icons/windows/jnana-windows{sfx}.svg", f"icons/windows/png{sfx}/jnana-{s}.png", s, s)
+    write("icons/linux/hicolor/scalable/apps/jnana.svg", tile(256, DARK, 44, 8, 150, border=False))
+    for s in (16, 22, 24, 32, 48, 64, 128, 256, 512):
+        job("icons/linux/hicolor/scalable/apps/jnana.svg", f"icons/linux/hicolor/{s}x{s}/apps/jnana.png", s, s)
+
+
+# ---------------------------------------------------------------- 4. web
+def build_web():
+    fav = ('<style>.i{fill:#1E222B}.l{fill:#2D56C8}'
+           '@media (prefers-color-scheme:dark){.i{fill:#E4E2DC}.l{fill:#7D9BF0}}</style>' + mark(128, 128, 240, None, None, cls=True))
+    write("web/favicon.svg", svg(256, 256, fav))
+    for s in (16, 32, 48):
+        job("icons/windows/jnana-windows.svg", f"web/.ico/{s}.png", s, s)
+    sq = lambda t, mh: svg(512, 512, f'<rect width="512" height="512" fill="{t["bg"]}"/>' + mark(256, 254, mh, t["ink"], t["lit"]))
+    write("web/apple-touch-icon.svg", sq(LIGHT, 300))
+    job("web/apple-touch-icon.svg", "web/apple-touch-icon.png", 180, 180, False)
+    write("web/icon-maskable.svg", sq(DARK, 250))      # mark inside the 80% safe zone
+    for s in (192, 512):
+        job("web/icon-maskable.svg", f"web/icon-{s}.png", s, s, False)
+    write("web/site.webmanifest", json.dumps({
+        "name": "Jnana", "short_name": "Jnana", "theme_color": DARK["bg"], "background_color": DARK["bg"],
+        "icons": [{"src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+                  {"src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}]}, indent=2) + "\n")
+    write("web/head.html", '<link rel="icon" href="/favicon.ico" sizes="32x32">\n'
+          '<link rel="icon" href="/favicon.svg" type="image/svg+xml">\n'
+          '<link rel="apple-touch-icon" href="/apple-touch-icon.png">\n'
+          '<link rel="manifest" href="/site.webmanifest">\n'
+          f'<meta name="theme-color" media="(prefers-color-scheme: light)" content="{LIGHT["bg"]}">\n'
+          f'<meta name="theme-color" media="(prefers-color-scheme: dark)" content="{DARK["bg"]}">\n')
+
+
+# ---------------------------------------------------------------- 5. applications
+TAGLINE = "A fast, native SQL client that shows you everything it does."
+ENGINES = "PostgreSQL · MySQL / MariaDB · Oracle"
+
+
+def build_readme_header():
+    for t in THEMES:
+        sfx = "light" if t is LIGHT else "dark"
+        W, Hh = 1280, 360
+        H = 132; cap = 0.46 * H; size = cap / SEMI.cap
+        mw = mark_width(H); gap = ROW * H; tw = SEMI.width("Jnana", size, WORD_TRACK)
+        x0 = (W - (mw + gap + tw)) / 2; cy = 136
+        b = mark(x0 + mw / 2, cy, H, t["ink"], t["lit"])
+        b += SEMI.path("Jnana", size, x0 + mw + gap, cy + cap / 2, WORD_TRACK, t["ink"])
+        b += text_c(REG, TAGLINE, 30, W / 2, 268, t["ink"])
+        b += text_c(MONO, ENGINES, 20, W / 2, 316, t["mutedFg"])
+        write(f"applications/readme-header-{sfx}.svg", svg(W, Hh, b, "Jnana: " + TAGLINE))
+        job(f"applications/readme-header-{sfx}.svg", f"applications/readme-header-{sfx}.png", W * 2, Hh * 2)
+
+
+def build_social():
+    for t in THEMES:
+        sfx = "light" if t is LIGHT else "dark"
+        W, Hh = 1280, 640
+        b = f'<rect width="{W}" height="{Hh}" fill="{t["bg"]}"/>'
+        b += mark(330, 320, 330, t["ink"], t["lit"])
+        x = 560
+        b += SEMI.path("Jnana", 132, x, 300, WORD_TRACK, t["ink"])
+        b += REG.path("A fast, native SQL client", 38, x + 4, 376, 0, t["ink"])
+        b += REG.path("that shows you everything it does.", 38, x + 4, 426, 0, t["ink"])
+        b += MONO.path(ENGINES, 22, x + 4, 496, 0, t["mutedFg"])
+        b += f'<rect x="0" y="{Hh - 10}" width="{W}" height="10" fill="{t["lit"]}"/>'
+        write(f"applications/social-preview-{sfx}.svg", svg(W, Hh, b, "Jnana social preview"))
+        job(f"applications/social-preview-{sfx}.svg", f"applications/social-preview-{sfx}.png", W, Hh, False)
+
+
+def mock_page(t, inner, w, h):
+    ff = "file://" + FONTS
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+@font-face{{font-family:Inter;src:url({ff}/Inter-Regular.ttf);font-weight:400}}
+@font-face{{font-family:Inter;src:url({ff}/Inter-SemiBold.ttf);font-weight:600}}
+@font-face{{font-family:JBM;src:url({ff}/JetBrainsMono-Regular.ttf)}}
+html,body{{margin:0;width:{w}px;height:{h}px;background:{t['bg']};color:{t['ink']};font:13px/1.45 Inter,sans-serif}}
+.mono{{font-family:JBM,monospace}} .muted{{color:{t['mutedFg']}}}
+.btn{{display:inline-flex;align-items:center;gap:8px;height:30px;padding:0 14px;border-radius:6px;font-weight:600;font-size:13px;border:1px solid {t['border']};background:{t['surface']};color:{t['ink']}}}
+.btn.primary{{background:{t['lit']};border-color:{t['lit']};color:{t['onLit']}}}
+kbd{{font:11px JBM,monospace;padding:1px 5px;border-radius:4px;border:1px solid {t['border']};color:{t['mutedFg']}}}
+</style></head><body>{inner}</body></html>"""
+
+
+def build_about_and_first_run():
+    for t in THEMES:
+        sfx = "light" if t is LIGHT else "dark"
+        m = lambda h: f'<svg width="{mark_width(h):.0f}" height="{h}" viewBox="{-mark_width(h)/2:.2f} {-h/2} {mark_width(h):.2f} {h}">{mark(0, 0, h, t["ink"], t["lit"])}</svg>'
+        rows = "".join(f'<div style="display:flex;justify-content:space-between;padding:7px 0;border-top:1px solid {t["border"]}"><span class="muted">{k}</span><span{c}>{v}</span></div>'
+                       for k, v, c in (("Version", VERSION, ' class="mono"'), ("Engines", "PostgreSQL · MySQL / MariaDB · Oracle", ""),
+                                       ("Rendering", "GPU (GPUI)", ""), ("License", "Apache-2.0", "")))
+        about = f"""<div style="position:absolute;inset:0;background:{t['scrim']}"></div>
+<div style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:400px;background:{t['surface']};border:1px solid {t['border']};border-radius:10px;padding:28px 28px 20px;box-shadow:0 12px 40px rgba(0,0,0,.18)">
+<div style="display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center">{m(72)}
+<div style="font-size:20px;font-weight:600;letter-spacing:-0.01em">Jnana</div>
+<div class="muted" style="max-width:300px">{TAGLINE}</div></div>
+<div style="margin-top:20px">{rows}</div>
+<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:18px"><span class="btn">Copy version info</span><span class="btn primary">Close</span></div></div>"""
+        write(f"applications/.mock/about-{sfx}.html", mock_page(t, about, 720, 520))
+        job(f"applications/.mock/about-{sfx}.html", f"applications/about-{sfx}.png", 720, 520, False)
+        first = f"""<div style="height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center">
+{m(96)}<div style="font-size:17px;font-weight:600;margin-top:6px">No connections yet</div>
+<div class="muted" style="max-width:340px">Jnana connects to PostgreSQL, MySQL, MariaDB and Oracle. Nothing else to install.</div>
+<div style="display:flex;gap:8px;margin-top:6px"><span class="btn primary">New connection <kbd style="border-color:transparent;color:inherit;opacity:.8">Ctrl+N</kbd></span></div></div>"""
+        write(f"applications/.mock/first-run-{sfx}.html", mock_page(t, first, 720, 520))
+        job(f"applications/.mock/first-run-{sfx}.html", f"applications/first-run-{sfx}.png", 720, 520, False)
+        write(f"applications/splash-{sfx}.svg", svg(720, 520, mark(360, 236, 150, t["ink"], t["lit"])
+              + text_c(SEMI, "Jnana", 30, 360, 372, t["ink"], WORD_TRACK), "Jnana", t["bg"]))
+        job(f"applications/splash-{sfx}.svg", f"applications/splash-{sfx}.png", 720, 520, False)
+
+
+# ---------------------------------------------------------------- 6. palette
+def build_palette():
+    pairs = []
+    for t, label in ((LIGHT, "light"), (DARK, "dark")):
+        pal = {n: (l if label == "light" else d) for n, l, d, _ in PALETTE}
+        bg = pal["Paper"]
+        for fg in ("Ink", "Muted ink", "Lapis", "Verdigris", "Ochre", "Madder"):
+            pairs.append(dict(theme=label, fg=fg, bg="Paper", ratio=contrast(pal[fg], bg)))
+        pairs.append(dict(theme=label, fg="On lapis", bg="Lapis", ratio=contrast(t["onLit"], pal["Lapis"])))
+        pairs.append(dict(theme=label, fg="Ink", bg="Wash", ratio=contrast(pal["Ink"], pal["Wash"])))
+    data = dict(colors=[dict(name=n, light=l, dark=d, role=r) for n, l, d, r in PALETTE],
+                on_lapis=dict(light=LIGHT["onLit"], dark=DARK["onLit"]), contrast=pairs)
+    write("palette/palette.json", json.dumps(data, indent=2) + "\n")
+    return data
+
+
+# ---------------------------------------------------------------- render + pack
+def render_and_pack():
+    jobs = os.path.join(HERE, ".jobs.json")
+    with open(jobs, "w") as f:
+        json.dump(JOBS, f)
+    subprocess.run(["node", os.path.join(HERE, "render.mjs"), jobs], check=True)
+    os.remove(jobs)
+    from PIL import Image
+    win = os.path.join(BRAND, "icons", "windows")
+    for sfx in ("", "-light"):
+        imgs = [Image.open(os.path.join(win, f"png{sfx}", f"jnana-{s}.png")) for s in (256, 128, 64, 48, 32, 24, 16)]
+        imgs[0].save(os.path.join(win, f"jnana{sfx}.ico"), sizes=[i.size for i in imgs], append_images=imgs[1:])
+    mac = os.path.join(BRAND, "icons", "macos")
+    for sfx in ("", "-dark"):
+        Image.open(os.path.join(mac, f"png{sfx}", "jnana-1024.png")).save(os.path.join(mac, f"Jnana{sfx}.icns"))
+    ico = [Image.open(os.path.join(BRAND, "web", ".ico", f"{s}.png")) for s in (48, 32, 16)]
+    ico[0].save(os.path.join(BRAND, "web", "favicon.ico"), sizes=[i.size for i in ico], append_images=ico[1:])
+    import shutil
+    shutil.rmtree(os.path.join(BRAND, "web", ".ico"))
+
+
+if __name__ == "__main__":
+    build_marks(); build_lockups(); build_icons(); build_web()
+    build_readme_header(); build_social(); build_about_and_first_run()
+    palette = build_palette()
+    if "--svg-only" not in sys.argv:
+        render_and_pack()
+    sys.modules.setdefault("build", sys.modules[__name__])
+    import guide
+    guide.build_guide(palette); guide.build_md(palette)
+    print(f"built {len(JOBS)} renders")

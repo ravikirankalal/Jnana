@@ -1,0 +1,160 @@
+{
+  "colors": [
+    {
+      "name": "Paper",
+      "light": "#F7F7F4",
+      "dark": "#17191E",
+      "role": "Background, main surface"
+    },
+    {
+      "name": "Ink",
+      "light": "#1E222B",
+      "dark": "#E4E2DC",
+      "role": "Text, the mark's rows"
+    },
+    {
+      "name": "Lapis",
+      "light": "#2D56C8",
+      "dark": "#7D9BF0",
+      "role": "Brand accent, the found part, primary actions, focus"
+    },
+    {
+      "name": "Wash",
+      "light": "#ECECE7",
+      "dark": "#21242B",
+      "role": "Secondary surfaces: sidebar, gutters"
+    },
+    {
+      "name": "Muted ink",
+      "light": "#5B616C",
+      "dark": "#9AA0AB",
+      "role": "Secondary text, captions"
+    },
+    {
+      "name": "Rule",
+      "light": "#DADAD2",
+      "dark": "#2C3039",
+      "role": "Borders and dividers"
+    },
+    {
+      "name": "Verdigris",
+      "light": "#2E8070",
+      "dark": "#6CC3A9",
+      "role": "Strings, success"
+    },
+    {
+      "name": "Ochre",
+      "light": "#8F5A0D",
+      "dark": "#E0AE5C",
+      "role": "Numbers, warning, open transaction"
+    },
+    {
+      "name": "Madder",
+      "light": "#B3362F",
+      "dark": "#F07C72",
+      "role": "Danger, errors"
+    }
+  ],
+  "on_lapis": {
+    "light": "#FFFFFF",
+    "dark": "#10131A"
+  },
+  "contrast": [
+    {
+      "theme": "light",
+      "fg": "Ink",
+      "bg": "Paper",
+      "ratio": 14.83
+    },
+    {
+      "theme": "light",
+      "fg": "Muted ink",
+      "bg": "Paper",
+      "ratio": 5.8
+    },
+    {
+      "theme": "light",
+      "fg": "Lapis",
+      "bg": "Paper",
+      "ratio": 5.97
+    },
+    {
+      "theme": "light",
+      "fg": "Verdigris",
+      "bg": "Paper",
+      "ratio": 4.41
+    },
+    {
+      "theme": "light",
+      "fg": "Ochre",
+      "bg": "Paper",
+      "ratio": 5.38
+    },
+    {
+      "theme": "light",
+      "fg": "Madder",
+      "bg": "Paper",
+      "ratio": 5.61
+    },
+    {
+      "theme": "light",
+      "fg": "On lapis",
+      "bg": "Lapis",
+      "ratio": 6.41
+    },
+    {
+      "theme": "light",
+      "fg": "Ink",
+      "bg": "Wash",
+      "ratio": 13.43
+    },
+    {
+      "theme": "dark",
+      "fg": "Ink",
+      "bg": "Paper",
+      "ratio": 13.57
+    },
+    {
+      "theme": "dark",
+      "fg": "Muted ink",
+      "bg": "Paper",
+      "ratio": 6.69
+    },
+    {
+      "theme": "dark",
+      "fg": "Lapis",
+      "bg": "Paper",
+      "ratio": 6.55
+    },
+    {
+      "theme": "dark",
+      "fg": "Verdigris",
+      "bg": "Paper",
+      "ratio": 8.39
+    },
+    {
+      "theme": "dark",
+      "fg": "Ochre",
+      "bg": "Paper",
+      "ratio": 8.69
+    },
+    {
+      "theme": "dark",
+      "fg": "Madder",
+      "bg": "Paper",
+      "ratio": 6.56
+    },
+    {
+      "theme": "dark",
+      "fg": "On lapis",
+      "bg": "Lapis",
+      "ratio": 6.92
+    },
+    {
+      "theme": "dark",
+      "fg": "Ink",
+      "bg": "Wash",
+      "ratio": 11.99
+    }
+  ]
+}
