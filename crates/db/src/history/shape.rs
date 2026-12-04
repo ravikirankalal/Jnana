@@ -87,13 +87,13 @@ impl KeyRule {
         }
     }
 
-    /// "Rows matched by the primary key (id)", "Rows matched by the first
-    /// column (status)", "Rows matched by content".
+    /// "Rows aligned by the primary key (id)", "Rows aligned by status
+    /// (first column)", "Rows aligned by content" (the approved canvas).
     pub fn label(&self) -> String {
         match self {
-            Self::None => "Rows matched by content".into(),
-            Self::PrimaryKey(c) => format!("Rows matched by the primary key ({})", c.join(", ")),
-            Self::FirstColumn(c) => format!("Rows matched by the first column ({c})"),
+            Self::None => "Rows aligned by content".into(),
+            Self::PrimaryKey(c) => format!("Rows aligned by the primary key ({})", c.join(", ")),
+            Self::FirstColumn(c) => format!("Rows aligned by {c} (first column)"),
         }
     }
 }
@@ -349,7 +349,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 /// The change from `old` to `new` in a few words, by their shape: "count
-/// 1,502 → 1,616", "4 fields changed; 1 column added", "3 changed, 1
+/// changed 1,502 → 1,616", "4 fields changed; 1 column added", "3 changed, 1
 /// added", "No change".
 pub fn change_summary(old: &ResultSet, new: &ResultSet, key: &KeyRule) -> String {
     let diff = super::diff::diff_results_by(old, new, key);
@@ -371,7 +371,7 @@ pub fn change_summary(old: &ResultSet, new: &ResultSet, key: &KeyRule) -> String
                 String::new()
             } else {
                 let show = |v: Option<&str>| v.map_or("NULL".to_string(), pretty_number);
-                format!("{} {} → {}", new.columns[0].name, show(a), show(b))
+                format!("{} changed {} → {}", new.columns[0].name, show(a), show(b))
             }
         }
         (ResultShape::Row, ResultShape::Row) => match diff.rows.iter().find_map(|r| match r {
@@ -505,6 +505,10 @@ mod tests {
         assert_eq!(key_rule(&cols, Some(&["id".into(), "tenant".into()])), KeyRule::FirstColumn("ID".into()));
         assert_eq!(key_rule(&cols, None), KeyRule::FirstColumn("ID".into()));
         assert_eq!(key_rule(&[], None), KeyRule::None);
+        assert_eq!(KeyRule::FirstColumn("id".into()).label(), "Rows aligned by id (first column)");
+        assert_eq!(KeyRule::PrimaryKey(vec!["id".into()]).label(), "Rows aligned by the primary key (id)");
+        assert_eq!(KeyRule::PrimaryKey(vec!["tenant".into(), "id".into()]).label(), "Rows aligned by the primary key (tenant, id)");
+        assert_eq!(KeyRule::None.label(), "Rows aligned by content");
         let k = KeyRule::PrimaryKey(vec!["a".into(), "b".into()]);
         assert_eq!(decode_key(encode_key(&k)), k);
         assert_eq!(decode_columns(encode_columns(&cols)), cols);
@@ -516,7 +520,7 @@ mod tests {
         assert_eq!(pretty_number("-1234567.50"), "-1,234,567.50");
         assert_eq!(pretty_number("12ab"), "12ab");
         let none = KeyRule::None;
-        assert_eq!(change_summary(&rs(&["count"], &[&["1502"]]), &rs(&["count"], &[&["1616"]]), &none), "count 1,502 → 1,616");
+        assert_eq!(change_summary(&rs(&["count"], &[&["1502"]]), &rs(&["count"], &[&["1616"]]), &none), "count changed 1,502 → 1,616");
         assert_eq!(change_summary(&rs(&["count"], &[&["1502"]]), &rs(&["count"], &[&["1502"]]), &none), "No change");
         let a = rs(&["id", "a", "b", "c"], &[&["1", "x", "y", "z"]]);
         let b = rs(&["id", "a", "b", "c", "d"], &[&["1", "x", "Y", "Z", "w"]]);

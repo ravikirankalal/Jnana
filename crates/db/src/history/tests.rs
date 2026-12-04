@@ -504,7 +504,7 @@ fn shape_command_error_and_change_are_recorded() {
     assert_eq!(r(first).key, KeyRule::FirstColumn("count".into()));
     assert_eq!(r(first).change, None, "nothing came before it");
     assert_eq!(r(second).change.as_deref(), Some("No change"));
-    assert_eq!(r(third).change.as_deref(), Some("count 1,502 → 1,616"));
+    assert_eq!(r(third).change.as_deref(), Some("count changed 1,502 → 1,616"));
     let u = r(update);
     assert_eq!((u.shape, u.command.as_deref(), u.affected), (ResultShape::Message, Some("UPDATE 1"), Some(412)));
     let f = r(failed);
