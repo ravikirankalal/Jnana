@@ -175,5 +175,12 @@ The connections were created as environment Local, not Development. The project 
 - **Fail:**
   - F14 (all engines): the error mark in the gutter is blank. `IconName::X` points at `icons/x.svg`, which GPUI Kit's assets don't include. Sent to terminal-owner.
 - **For the owner's eyes:** the type colours, the header hairline, and the message labels.
+- **Wider run, same build:**
+  - **Pass, Postgres:** types (numeric, timestamptz, uuid, json), `\x` records, NOTICE/WARNING/DETAIL/HINT, a transaction aborting with a caret, `\d orders`, a 200k-row aggregate.
+  - **Pass, MariaDB:** JSON, uuid and decimal values, `\G`, `show warnings`, the caret on `wher`, START TRANSACTION … ROLLBACK, `desc`.
+  - **Pass, Oracle:** JSON, a timestamp with zone, DBMS_OUTPUT above "PL/SQL procedure successfully completed.", ORA-00904 / ORA-01476, an insert and rollback, `show user`.
+  - **Fail:**
+    - F15 (MariaDB, minor): the footer lacks the warning count (`1 row in set, 1 warning (…)`). Sent to db-owner.
+    - F16 (Oracle): `desc` of a missing object shows ORA-04043 as ordinary output with an ok mark. Sent to db-owner.
 
 **Not covered by the driver** (manual): C10 completion menu, C11 ⌘↑/⌘C, C12 Open in grid, C15/C16 settings sheet and Reset, C21 `\e`, C22 Show result history, C23 ⌘Y, C24 restart, C25 close with an open transaction, and M7 (the vertical output settings).
