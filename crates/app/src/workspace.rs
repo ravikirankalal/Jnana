@@ -1189,7 +1189,18 @@ impl Workspace {
     }
 
     pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        crate::palette::open_palette(cx.entity().downgrade(), self.open_connections(), window, cx);
+        let open = crate::palette::OpenTabs {
+            connections: self
+                .conns
+                .tabs()
+                .iter()
+                .map(|c| crate::palette::OpenConnection { id: c.id, tabs: c.queries.clone(), front: c.front })
+                .collect(),
+            active: self.conns.active_id(),
+            visited: self.nav.visited().to_vec(),
+            previous: self.nav.previous(),
+        };
+        crate::palette::open_palette(cx.entity().downgrade(), open, window, cx);
     }
 
     /// Opens `sql` in a new query tab on `connection`, opening the connection's
