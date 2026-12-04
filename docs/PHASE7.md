@@ -121,6 +121,8 @@ Phase 7 runs in parallel with phase 6 (`docs/PHASE6.md`). It turns query history
 10. **Table names in Plum (project owner, 5 Dec; canvas row 7.12).** The owner: "the table color and sql keyword colors are too close".
     - `syntax.type` (table names) is `#814893` in light and `#D29EE2` in dark.
     - Data types (`type.builtin`) take the keyword colour at normal weight, so table names are the only plum in a statement.
+      - Built as: the kit's syntax theme has a fixed set of names and maps `type.builtin` to `type`, so the app re-registers the SQL grammar with `@type.builtin` and `@type.qualifier` renamed to `@variant`, and `syntax.variant` carries the keyword colour at normal weight (`crates/ui/src/theme.rs`).
+    - Recent queries highlight at most 16 rows per frame, with one shared highlighter per run (building one costs about 65 ms); before this, ⌘Y froze for about 13 s with 200 rows.
     - Olive and Rose were not chosen.
 
 ## Open questions for the project owner (answered above)
