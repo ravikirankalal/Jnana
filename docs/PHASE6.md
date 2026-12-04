@@ -65,38 +65,7 @@ The canvas records which idea comes from which app.
 5. **Running statements.**
    - Enter runs once the statement is complete: terminator, `\g`, or `/` on Oracle. Otherwise Enter adds a new line.
    - Esc or ⌃C cancels a running statement.
-6. **The scratch file.** It is unaffected; terminals don't write to files.
-
-11. **Files: execute, read and write with each client's standard commands.**
-
-    | | Postgres (psql) | MariaDB (mysql) | Oracle (SQL*Plus / SQLcl) |
-    |---|---|---|---|
-    | Execute a file | `\i`, `\ir` | `source`, `\.` | `@`, `@@`, `START` |
-    | Read statements into the prompt | `\e file` (loads into the prompt; no outside editor) | — | `GET file` (then `/`) |
-    | Read data into a table | `\copy t FROM 'file'` | `LOAD DATA LOCAL INFILE` | `LOAD t file.csv` (SQLcl) |
-    | Write output | `\o file` … `\o` | `tee file` … `notee` | `SPOOL file` … `SPOOL OFF` |
-    | Write the statement | `\w file` | — | `SAVE file` |
-    | Write results as data | `\copy (query) TO 'file' CSV` | (`INTO OUTFILE` is server-side) | `SET SQLFORMAT csv` + `SPOOL` (SQLcl) |
-
-    - File paths complete as you type.
-    - Relative paths resolve from the folder of the file being run.
-    - Each block links the files it read or wrote.
-    - Loading data goes through the Production gate.
-
-## Steps
-
-1. **Plan and mockups (orchestrator and the design agent).** A new canvas, built only after the project owner approves it.
-2. **Engine console layer** (db-owner, `crates/db`):
-   - a meta-command parser and dispatcher per engine;
-   - statement completeness per engine;
-   - text result formatting per engine;
-   - shell-escape refusal.
-3. **Terminal tab** (new `crates/terminal`; owner to be chosen):
-   - prompt, input editor, completion, history search;
-   - blocks, copy actions, the status header;
-   - file references.
-4. **Shell integration** (shell-owner): the tab kind, the shortcut, palette actions, the pool strip entry.
-5. **QA:** live tests on all three engines, visual check at 2x, app tests.
+6. **The scratch file.** Terminals never change it on their own; only `\e` and `EDIT` open a statement there for editing.
 
 7. **Placement.** Terminal tabs live in the connection's tab strip, not a bottom panel.
 8. **Restarts.** A terminal's blocks persist across restarts, and its connection reconnects when the tab is focused. A held Production connection waits for Connect.
@@ -132,6 +101,36 @@ The canvas records which idea comes from which app.
       - `\copy … program`;
       - mysql `pager`.
     - **Server-side commands** (`COPY … TO PROGRAM`, `INTO OUTFILE`) are SQL. They go through as SQL, with a warning on Production.
+11. **Files: execute, read and write with each client's standard commands.**
+
+    | | Postgres (psql) | MariaDB (mysql) | Oracle (SQL*Plus / SQLcl) |
+    |---|---|---|---|
+    | Execute a file | `\i`, `\ir` | `source`, `\.` | `@`, `@@`, `START` |
+    | Read statements into the prompt | `\e file` (loads into the prompt; no outside editor) | — | `GET file` (then `/`) |
+    | Read data into a table | `\copy t FROM 'file'` | `LOAD DATA LOCAL INFILE` | `LOAD t file.csv` (SQLcl) |
+    | Write output | `\o file` … `\o` | `tee file` … `notee` | `SPOOL file` … `SPOOL OFF` |
+    | Write the statement | `\w file` | — | `SAVE file` |
+    | Write results as data | `\copy (query) TO 'file' CSV` | (`INTO OUTFILE` is server-side) | `SET SQLFORMAT csv` + `SPOOL` (SQLcl) |
+
+    - File paths complete as you type.
+    - Relative paths resolve from the folder of the file being run.
+    - Each block links the files it read or wrote.
+    - Loading data goes through the Production gate.
+
+## Steps
+
+1. **Plan and mockups (orchestrator and the design agent).** A new canvas, built only after the project owner approves it.
+2. **Engine console layer** (db-owner, `crates/db`):
+   - a meta-command parser and dispatcher per engine;
+   - statement completeness per engine;
+   - text result formatting per engine;
+   - shell-escape refusal.
+3. **Terminal tab** (new `crates/terminal`; owner to be chosen):
+   - prompt, input editor, completion, history search;
+   - blocks, copy actions, the status header;
+   - file references.
+4. **Shell integration** (shell-owner): the tab kind, the shortcut, palette actions, the pool strip entry.
+5. **QA:** live tests on all three engines, visual check at 2x, app tests.
 
 ## Tracker
 
