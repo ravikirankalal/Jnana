@@ -27,6 +27,24 @@ use crate::{ConnectionProfile, Engine, Origin, ReconnectMode, StatementClass};
 // Ids
 // ---------------------------------------------------------------------------
 
+/// The `TxnId` and `RunId` counters of one connection, shared by all its
+/// sessions, so an id never appears in two sessions.
+#[derive(Debug, Default)]
+pub struct IdSource {
+    txn: AtomicU64,
+    run: AtomicU64,
+}
+
+impl IdSource {
+    pub(crate) fn next_txn(&self) -> TxnId {
+        TxnId(self.txn.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+
+    pub(crate) fn next_run(&self) -> RunId {
+        RunId(self.run.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+}
+
 /// One transaction of a connection: unique per `Connection`, never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TxnId(u64);
@@ -590,7 +608,8 @@ pub struct SessionCore {
     /// when other sessions (the explorer's metadata side) can see it.
     pending_ddl: Vec<String>,
     latency: Option<Duration>,
-    last_txn: u64,
+    /// The connection's id counters (shared by its sessions).
+    ids: Arc<IdSource>,
     /// The transaction a COMMIT / ROLLBACK was asked for and not finished.
     ending: Option<TxnId>,
     /// Transactions lost with their session (newest last, a few kept), so
@@ -608,6 +627,12 @@ pub struct SessionCore {
 
 impl SessionCore {
     pub fn new(now: Instant, latency: Option<Duration>) -> Self {
+        Self::with_ids(now, latency, Arc::default())
+    }
+
+    /// A core whose transaction ids come from `ids` (a connection's shared
+    /// counters).
+    pub fn with_ids(now: Instant, latency: Option<Duration>, ids: Arc<IdSource>) -> Self {
         Self {
             rev: 0,
             link: Link::Connected,
@@ -617,7 +642,7 @@ impl SessionCore {
             epoch: Epoch::FIRST,
             pending_ddl: Vec::new(),
             latency,
-            last_txn: 0,
+            ids,
             ending: None,
             lost_txns: Vec::new(),
             settings: Vec::new(),
@@ -879,8 +904,7 @@ impl SessionCore {
     }
 
     fn open_txn(&mut self, opened_by: TxnOrigin, now: Instant, policy: &TxnPolicy, out: &mut Vec<Output>) {
-        self.last_txn += 1;
-        let id = TxnId(self.last_txn);
+        let id = self.ids.next_txn();
         self.txn = Some(TxnInfo {
             id,
             epoch: self.epoch,
@@ -1130,22 +1154,54 @@ struct Inner {
     upkeep: Option<tokio::task::JoinHandle<()>>,
 }
 
+/// Where a session's events also go (its connection's merged stream),
+/// called under the session's lock (lock order: session, then fanout).
+pub(crate) type Publish = Arc<dyn Fn(&SessionEvent) + Send + Sync>;
+
 pub(crate) struct Session {
     inner: Mutex<Inner>,
     clock: Arc<dyn Clock>,
     policy: TxnPolicy,
-    last_run: AtomicU64,
+    ids: Arc<IdSource>,
+    publish: Option<Publish>,
 }
 
 impl Session {
+    #[cfg(test)]
     pub(crate) fn new(policy: TxnPolicy, clock: Arc<dyn Clock>, latency: Option<Duration>) -> Self {
-        let core = SessionCore::new(clock.now(), latency);
+        Self::with(policy, clock, latency, Arc::default(), None)
+    }
+
+    /// A session of a connection: ids from the connection's `ids`, events
+    /// also to `publish`.
+    pub(crate) fn with(
+        policy: TxnPolicy,
+        clock: Arc<dyn Clock>,
+        latency: Option<Duration>,
+        ids: Arc<IdSource>,
+        publish: Option<Publish>,
+    ) -> Self {
+        let core = SessionCore::with_ids(clock.now(), latency, ids.clone());
         Self {
             inner: Mutex::new(Inner { core, tokens: TokenBook::default(), subscribers: Vec::new(), upkeep: None }),
             clock,
             policy,
-            last_run: AtomicU64::new(0),
+            ids,
+            publish,
         }
+    }
+
+    /// Runs `f` with the current snapshot under the session's lock (a
+    /// subscriber of the connection reads every session's state this way).
+    pub(crate) fn with_snapshot<R>(&self, f: impl FnOnce(&SessionSnapshot) -> R) -> R {
+        let inner = self.inner.lock();
+        f(&inner.core.snapshot())
+    }
+
+    /// Whether `run` is the statement running on the session now, read
+    /// under its lock (a cancel goes only to the run that asked).
+    pub(crate) fn is_running(&self, run: RunId) -> bool {
+        self.inner.lock().core.in_flight.iter().any(|(r, _)| *r == run)
     }
 
     pub(crate) fn now(&self) -> Instant {
@@ -1170,11 +1226,17 @@ impl Session {
 
     fn apply_locked(&self, inner: &mut Inner, input: Input) -> Applied {
         let now = self.clock.now();
+        let was_closed = inner.core.link() == Link::Closed;
         let outputs = inner.core.apply(input, now, &self.policy);
         let mut applied = Applied::default();
         for output in outputs {
             match output {
-                Output::Event(e) => inner.subscribers.retain(|s| s.send(e.clone()).is_ok()),
+                Output::Event(e) => {
+                    if !was_closed && let Some(publish) = &self.publish {
+                        publish(&e);
+                    }
+                    inner.subscribers.retain(|s| s.send(e.clone()).is_ok())
+                }
                 Output::Action(a) => applied.actions.push(a),
                 Output::TxnGone => applied.gone = true,
                 Output::TxnLost { epoch } => applied.lost = Some(epoch),
@@ -1232,7 +1294,7 @@ impl Session {
         if expect.is_some_and(|e| e != inner.core.epoch()) {
             return None;
         }
-        let run = RunId(self.last_run.fetch_add(1, Ordering::Relaxed) + 1);
+        let run = self.ids.next_run();
         self.apply_locked(&mut inner, Input::StatementStarted { run });
         Some((run, inner.core.epoch(), target()))
     }
@@ -1301,35 +1363,41 @@ impl Drop for RunGuard<'_> {
     }
 }
 
-/// Starts the upkeep of `conn`'s session: once a second it reports a dead
+/// Starts the upkeep of one user session: once a second it reports a dead
 /// SSH tunnel, then ticks the core and runs what it asks for. This is the
-/// only place the automatic ROLLBACK is sent.
-pub(crate) fn start_upkeep(conn: &Arc<crate::Connection>) {
-    let weak: Weak<crate::Connection> = Arc::downgrade(conn);
+/// only place the automatic ROLLBACK is sent (it takes the session's run
+/// lock, so it never slips between a run's statements).
+pub(crate) fn start_upkeep(user: &Arc<crate::UserSession>) {
+    let weak: Weak<crate::UserSession> = Arc::downgrade(user);
     let task = crate::runtime().spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
-            let Some(conn) = weak.upgrade() else { break };
-            let link = conn.session.snapshot().link;
+            let Some(user) = weak.upgrade() else { break };
+            let link = user.actor.snapshot().link;
             if link == Link::Closed {
                 break;
             }
             // A tunnel whose SSH session closed takes the session with it.
-            if link == Link::Connected && conn.tunnel.lock().as_ref().is_some_and(|t| !t.is_alive()) {
+            if link == Link::Connected && !user.shared.transport_alive() {
                 // Marked lost only; the next use reconnects (Automatic).
-                let epoch = conn.session.snapshot().epoch;
-                conn.session.apply(Input::LinkLost { in_flight: None, epoch });
+                let epoch = user.actor.snapshot().epoch;
+                user.actor.apply(Input::LinkLost { in_flight: None, epoch });
                 continue;
             }
-            for action in conn.session.apply(Input::Tick).actions {
+            // Decided under the run lock: a run waiting for it can't use the
+            // transaction between the idle check and its rollback. A busy
+            // session is in use, so it needs neither this tick's rollback nor
+            // its ping.
+            let Ok(_lock) = user.run_lock.try_lock() else { continue };
+            for action in user.actor.apply(Input::Tick).actions {
                 match action {
                     Action::Rollback { txn, cause } => {
-                        let _ = conn.send_end(txn, TxnEnd::Rollback(cause), Origin::Internal).await;
+                        let _ = user.send_end(txn, TxnEnd::Rollback(cause), Origin::Internal).await;
                     }
                     Action::Ping => {
-                        conn.ping().await;
+                        user.ping().await;
                     }
                     // Only commands ask for a commit; a lost session
                     // reconnects on its next use, never from here.
@@ -1338,7 +1406,7 @@ pub(crate) fn start_upkeep(conn: &Arc<crate::Connection>) {
             }
         }
     });
-    conn.session.set_upkeep(task);
+    user.actor.set_upkeep(task);
 }
 
 #[cfg(test)]
@@ -1411,6 +1479,66 @@ mod tests {
         fn tick(&mut self) -> Vec<Action> {
             actions(self.apply(Input::Tick))
         }
+    }
+
+    /// Two sessions of one connection: their own cores, shared id counters.
+    fn two_sessions() -> (Harness, Harness) {
+        let ids: Arc<IdSource> = Arc::default();
+        let mk = || {
+            let mut h = Harness::new();
+            h.core = SessionCore::with_ids(h.clock.now(), None, ids.clone());
+            h
+        };
+        (mk(), mk())
+    }
+
+    #[test]
+    fn txn_ids_of_two_sessions_never_collide() {
+        let (mut s2, mut s3) = two_sessions();
+        s2.user("BEGIN", Engine::Postgres, 0);
+        s3.user("BEGIN", Engine::Postgres, 0);
+        assert_ne!(s2.txn().id, s3.txn().id);
+        s2.user("COMMIT", Engine::Postgres, 0);
+        s2.user("BEGIN", Engine::Postgres, 0);
+        assert_ne!(s2.txn().id, s3.txn().id);
+    }
+
+    #[test]
+    fn a_token_of_s2_is_not_found_in_s3() {
+        let ids: Arc<IdSource> = Arc::default();
+        let s2 = Session::with(TxnPolicy::default(), Arc::new(ManualClock::new()), None, ids.clone(), None);
+        let s3 = Session::with(TxnPolicy::default(), Arc::new(ManualClock::new()), None, ids, None);
+        let state = GateState { epoch: Epoch::FIRST, txn: None };
+        let token = s2.issue_token(7, Source::Typed, vec![], state);
+        let again = ConfirmToken(token.0);
+        assert_eq!(s3.take_token(token, 7, Source::Typed, state), None, "presented to S3: a new question");
+        assert_eq!(s2.take_token(again, 7, Source::Typed, state), Some(vec![]), "still valid in S2");
+    }
+
+    #[test]
+    fn a_loss_bumps_only_its_own_sessions_epoch() {
+        let (mut s2, mut s3) = two_sessions();
+        let e = s2.core.epoch();
+        s2.apply(Input::LinkLost { in_flight: None, epoch: e });
+        s2.apply(Input::ReconnectStarted);
+        s2.apply(Input::Reconnected { latency: None });
+        assert_eq!(s2.core.epoch(), Epoch(2));
+        assert_eq!(s3.core.epoch(), Epoch::FIRST);
+        assert_eq!(s3.core.link(), Link::Connected);
+        // An expected epoch is checked against the run's own session.
+        assert_eq!(s3.core.gate_state().epoch, Epoch::FIRST);
+        assert_ne!(s2.core.gate_state().epoch, Epoch::FIRST);
+        let _ = s3.tick();
+    }
+
+    #[test]
+    fn committing_another_sessions_txn_is_gone() {
+        let (mut s2, mut s3) = two_sessions();
+        s2.user("BEGIN", Engine::Postgres, 0);
+        let theirs = s2.txn().id;
+        let out = s3.apply(Input::Commit { txn: theirs });
+        assert!(out.contains(&Output::TxnGone), "{out:?}");
+        assert!(s2.core.snapshot().txn.is_some(), "S2's transaction is untouched");
     }
 
     fn typed(out: Vec<Output>) -> Vec<SessionEvent> {

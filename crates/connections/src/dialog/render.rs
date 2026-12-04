@@ -1004,14 +1004,29 @@ impl ConnectionDialog {
                             )
                             .child(div().text_color(theme.muted_foreground).child(advice.foot))
                     }))
-                    .child(toggle(
-                        "confirm-commits",
-                        "Confirm commits",
-                        "Writes run in a transaction and wait for Commit or Roll back.",
-                        self.profile.confirm_commits,
-                        |this, on| this.profile.confirm_commits = on,
-                        cx,
-                    ))
+                    .child({
+                        // Production always confirms: the switch is locked on.
+                        let production = self.profile.environment == Some(Environment::Production);
+                        let help = if production {
+                            "Production connections always confirm commits."
+                        } else {
+                            "Writes run in a transaction and wait for Commit or Roll back."
+                        };
+                        h_flex()
+                            .items_start()
+                            .gap_3()
+                            .child(v_flex().flex_1().gap(cv(2.)).child("Confirm commits").child(hint(help, &theme)))
+                            .child(
+                                Switch::new("confirm-commits")
+                                    .checked(self.profile.confirm_commits || production)
+                                    .disabled(production)
+                                    .accessibility_label("Confirm commits")
+                                    .on_change(cx.listener(move |this, on: &bool, _, cx| {
+                                        this.profile.confirm_commits = *on;
+                                        this.on_field_changed(cx);
+                                    })),
+                            )
+                    })
                     .child(
                         field(
                             h_flex()
@@ -1045,6 +1060,27 @@ impl ConnectionDialog {
                         )
                         .child(hint(logic::RECONNECT_HINT, &theme)),
                     )
+                    .child({
+                        let f = logic::sessions_field(&self.profile);
+                        let muted = theme.muted_foreground;
+                        field(
+                            div().when(!f.enabled, |d| d.text_color(muted)).child(label("Sessions")),
+                            h_flex()
+                                .gap(cv(10.))
+                                .when(!f.enabled, |d| d.text_color(muted))
+                                .child("One per tab, up to")
+                                .child(
+                                    div().w(cv(56.)).child(
+                                        Input::new(&i.sessions)
+                                            .id("max-sessions")
+                                            .font_family(mono.clone())
+                                            .disabled(!f.enabled),
+                                    ),
+                                )
+                                .child(div().text_color(muted).child("on the server")),
+                        )
+                        .child(hint(f.hint, &theme))
+                    })
                     .child(
                         h_flex()
                             .gap_3()

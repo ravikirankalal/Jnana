@@ -56,6 +56,8 @@ pub enum GutterBadge {
     Failed,
     /// Its writes wait for Commit (a connection that confirms commits).
     Pending,
+    /// Running on a connection that can't cancel: the ring alone (no stop).
+    Busy,
 }
 
 /// The width of the strip the editor reserves for the badges.
@@ -77,7 +79,9 @@ impl QueryTab {
         let running = self.running_statement();
         (0..self.statements.len())
             .map(|ix| {
-                if Some(ix) == running {
+                if Some(ix) == running && self.running.as_ref().is_some_and(|r| r.cancel_off) {
+                    GutterBadge::Busy
+                } else if Some(ix) == running {
                     GutterBadge::Cancel
                 } else if self.pending_marks.contains(&ix) {
                     GutterBadge::Pending
@@ -99,7 +103,7 @@ impl QueryTab {
         self.statements.iter().map(|s| s.kind()).collect()
     }
 
-    pub(super) fn running_statement(&self) -> Option<usize> {
+    pub fn running_statement(&self) -> Option<usize> {
         self.running.as_ref()?;
         let base = self.run_base?;
         match self.run_kind? {
@@ -276,6 +280,21 @@ impl QueryTab {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _: &gpui_kit::ClickEvent, _, cx| this.cancel(cx)))
                     .tooltip(|window, cx| Tooltip::new("Cancel").action(&CancelRun, Some(QUERY_CONTEXT)).build(window, cx))
+                    .into_any_element()
+            }
+            GutterBadge::Busy => {
+                let ring = rems(1.0667).to_pixels(window.rem_size());
+                let glyph = |data: &'static [u8]| Icon::empty().data(data).size(ring);
+                base.role(gpui_kit::Role::Image)
+                    .aria_label(SharedString::from(format!("Statement {number} running; cancel unavailable")))
+                    .relative()
+                    .child(div().absolute().child(glyph(RING_TRACK).text_color(theme.border)))
+                    .child(
+                        div().absolute().child(
+                            Spinner::new().icon(glyph(RING_ARC)).color(accent).with_size(Size::Size(ring)),
+                        ),
+                    )
+                    .tooltip(|window, cx| Tooltip::new("Running. Cancel isn’t available on this connection").build(window, cx))
                     .into_any_element()
             }
             GutterBadge::Pending => {

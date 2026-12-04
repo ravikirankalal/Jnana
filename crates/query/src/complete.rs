@@ -11,7 +11,7 @@ use gpui_kit::component::input::{CompletionProvider, Rope, RopeExt as _};
 use gpui_kit::{App, Task, WeakEntity, Window};
 use jnana_connections::Connections;
 use jnana_db::sql::{TokenKind, completion_keywords, quote_ident, statement_at, tokenize};
-use jnana_db::{ColumnInfo, Engine};
+use jnana_db::{ColumnInfo, Engine, MetaRequest, MetaSlot};
 use lsp_types::{CompletionContext, CompletionTriggerKind, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit, TextEdit};
 
 use crate::tab::QueryTab;
@@ -25,11 +25,13 @@ pub type ColumnCache = Rc<RefCell<HashMap<(String, String), Rc<Vec<ColumnInfo>>>
 pub struct SqlCompletions {
     tab: WeakEntity<QueryTab>,
     columns: ColumnCache,
+    /// The tab's latest-wins slot on the metadata lane.
+    slot: MetaSlot,
 }
 
 impl SqlCompletions {
     pub fn new(tab: WeakEntity<QueryTab>) -> Self {
-        Self { tab, columns: Rc::default() }
+        Self { tab, columns: Rc::default(), slot: MetaSlot::new() }
     }
 }
 
@@ -226,19 +228,23 @@ impl CompletionProvider for SqlCompletions {
             .filter(|k| !cache.borrow().contains_key(&(k.0.to_lowercase(), k.1.to_lowercase())))
             .cloned()
             .collect();
+        // One request per missing table, `Now`, in this tab's slot.
+        let slot = self.slot;
         let fetch = match (&connection, missing.is_empty()) {
             (Some(conn), false) => {
-                let conn = conn.clone();
-                let missing = missing.clone();
-                Some(jnana_ui::on_tokio(cx, async move {
+                let tickets: Vec<_> = missing
+                    .iter()
+                    .map(|(s, t)| ((s.clone(), t.clone()), conn.list_columns(s, t, MetaRequest::now(Some(slot)))))
+                    .collect();
+                Some(async move {
                     let mut out = Vec::new();
-                    for (s, t) in missing {
-                        if let Ok(cols) = conn.list_columns(&s, &t).await {
-                            out.push(((s, t), cols));
+                    for (key, ticket) in tickets {
+                        if let Ok(cols) = ticket.await {
+                            out.push((key, cols));
                         }
                     }
                     out
-                }))
+                })
             }
             _ => None,
         };
@@ -249,7 +255,7 @@ impl CompletionProvider for SqlCompletions {
         cx.spawn(async move |_| {
             if let Some(fetch) = fetch {
                 for ((s, t), cols) in fetch.await {
-                    cache.borrow_mut().insert((s.to_lowercase(), t.to_lowercase()), Rc::new(cols));
+                    cache.borrow_mut().insert((s.to_lowercase(), t.to_lowercase()), Rc::new((*cols).clone()));
                 }
             }
             let mut candidates = Vec::new();

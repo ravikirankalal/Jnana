@@ -865,10 +865,20 @@ pub struct Connection {
 /// python-oracledb's `_break_external` when out-of-band breaks are not
 /// supported (jnana patch).
 ///
-/// EXPERIMENTAL, unused by Jnana: against Oracle Free 23ai the server ignored
-/// the marker during DBMS_SESSION.SLEEP, and with an added urgent (OOB) byte
-/// the session hung on its next call. Do not use until the reset handshake
-/// after a break is implemented and tested.
+/// EXPERIMENTAL, behind Jnana's `control::ORACLE_BREAK_VERIFIED` (false).
+///
+/// - Verified: nothing yet against a live server. Earlier, against Oracle
+///   Free 23ai, the server ignored the marker during DBMS_SESSION.SLEEP, and
+///   with an added urgent (OOB) byte the session hung on its next call.
+/// - The reset handshake is on the reading side: a call that receives the
+///   server's BREAK marker sends RESET, reads until the server's RESET, then
+///   returns the ORA-01013 data packet as the call's error, so the session
+///   stays usable (`handle_marker_protocol`, as python-oracledb does).
+/// - Not verified: that the server answers an in-band INTERRUPT with that
+///   BREAK on every version. Jnana's live test
+///   `oracle_break_interrupts_sleep_and_session_stays_usable` is evidence for
+///   the server and configuration it runs against only; `ORACLE_BREAK_VERIFIED`
+///   is set once it passes on every Oracle version and setup the flag covers.
 #[derive(Debug)]
 pub struct BreakHandle {
     socket: socket2::Socket,
@@ -906,6 +916,13 @@ impl BreakHandle {
             }
         }
         Ok(())
+    }
+
+    /// Shuts the socket down both ways (jnana patch): a close that cannot
+    /// get the connection (a call still holds it) ends the transport anyway,
+    /// and the call then fails.
+    pub fn shutdown(&self) -> std::io::Result<()> {
+        self.socket.shutdown(std::net::Shutdown::Both)
     }
 }
 

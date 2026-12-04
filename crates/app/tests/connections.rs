@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::TestAppContext;
-use jnana_connections::Connections;
+use jnana_connections::{Connections, SessionKey};
 use jnana_db::{
     ConnectionProfile, Engine, Environment, Link, RollbackCause, SessionEvent, SessionSnapshot, TxnId, TxnInfo,
     TxnOrigin, Writes,
@@ -121,7 +121,7 @@ fn open_txn(cx: &mut TestAppContext, connection: Uuid, tab: &gpui_kit::Entity<Qu
     cx.update(|cx| {
         Transactions::ensure(cx).update(cx, |t, cx| {
             let run = RunWrites { statements: vec![UPDATE.into()], marks, tab: Some(tab_id), returned_rows: 0 };
-            t.record(connection, run, cx)
+            t.record(SessionKey::first(connection), run, cx)
         })
     });
     cx.run_until_parked();
@@ -189,7 +189,7 @@ fn pending_writes_show_the_pill_the_strip_and_gutter_marks_until_rolled_back(cx:
     });
     assert_eq!(tab.read_with(cx, |t, _| t.gutter_badges()[1]), GutterBadge::Pending);
     // The countdown reads the session's deadline.
-    let remaining = cx.update(|cx| Transactions::global(cx).read(cx).pending(id).unwrap().remaining(Instant::now()).unwrap());
+    let remaining = cx.update(|cx| Transactions::global(cx).read(cx).pending(SessionKey::first(id)).unwrap().remaining(Instant::now()).unwrap());
     assert!(remaining > Duration::from_secs(290) && remaining <= Duration::from_secs(300), "{remaining:?}");
     // No server behind the session: Roll back drops the pending commit, and with it the strip.
     ui.click(cx, "commit-strip-rollback");
@@ -205,7 +205,7 @@ fn a_pending_commit_ends_when_the_session_rolls_it_back_by_itself(cx: &mut TestA
     let ui = boot(cx);
     let (id, tab) = confirming_session(&ui, cx);
     let txn = open_txn(cx, id, &tab, vec![]);
-    assert!(cx.update(|cx| Transactions::global(cx).read(cx).pending(id).is_some()));
+    assert!(cx.update(|cx| Transactions::global(cx).read(cx).pending(SessionKey::first(id)).is_some()));
     // The session's own auto-rollback: the UI only follows it.
     push(
         cx,
@@ -215,7 +215,7 @@ fn a_pending_commit_ends_when_the_session_rolls_it_back_by_itself(cx: &mut TestA
             SessionEvent::State(snap(2, None)),
         ],
     );
-    assert!(cx.update(|cx| Transactions::global(cx).read(cx).pending(id).is_none()));
+    assert!(cx.update(|cx| Transactions::global(cx).read(cx).pending(SessionKey::first(id)).is_none()));
     ui.look(cx, |window, _| assert!(!shown(window, "commit-strip")));
 }
 
@@ -238,7 +238,7 @@ fn closing_with_writes_pending_asks_with_cancel_focused(cx: &mut TestAppContext)
     // Cancel keeps the tab and the pending commit.
     ui.press(cx, "enter");
     assert!(ui.tabs(cx).contains(&tab));
-    assert!(cx.update(|cx| Transactions::global(cx).read(cx).pending(id).is_some()));
+    assert!(cx.update(|cx| Transactions::global(cx).read(cx).pending(SessionKey::first(id)).is_some()));
     // Roll back, then the tab closes.
     ui.press(cx, "secondary-w");
     ui.click(cx, "tx-guard-rollback");
@@ -276,7 +276,7 @@ fn the_guards_answer_never_covers_a_transaction_opened_since(cx: &mut TestAppCon
     // Rolling back A, as answered, does not close the tab with B open.
     ui.click(cx, "tx-guard-rollback");
     assert!(ui.tabs(cx).contains(&tab));
-    assert!(cx.update(|cx| Transactions::global(cx).read(cx).open(id).is_some_and(|p| p.id() == b)));
+    assert!(cx.update(|cx| Transactions::global(cx).read(cx).open(SessionKey::first(id)).is_some_and(|p| p.id() == b)));
 }
 
 #[gpui_kit::test]

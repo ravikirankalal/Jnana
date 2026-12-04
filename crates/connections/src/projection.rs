@@ -1,12 +1,33 @@
 //! The window's copy of each session's state, built only from the events
 //! its [`jnana_db::Connection`] publishes (see [`crate::Connections`]'s
-//! event bridge). Pure: it takes a batch of [`SessionEvent`]s and says what
-//! to announce, so it is tested without a server or GPUI.
+//! event bridge). Pure: it takes a batch of [`ConnectionEvent`]s and says
+//! what to announce, so it is tested without a server or GPUI.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-use jnana_db::{Epoch, InFlight, LostTxn, RollbackCause, SessionEvent, SessionSnapshot, TxnId};
+use jnana_db::{
+    Capabilities, ConnectionEvent, Epoch, InFlight, Link, LostTxn, RollbackCause, ServerInfo, SessionEvent, SessionId,
+    SessionSnapshot, TxnId,
+};
 use uuid::Uuid;
+
+/// One user session of one connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SessionKey {
+    pub connection: Uuid,
+    pub session: SessionId,
+}
+
+impl SessionKey {
+    pub fn new(connection: Uuid, session: SessionId) -> Self {
+        Self { connection, session }
+    }
+
+    /// The connection's first session (S1), open while the connection is.
+    pub fn first(connection: Uuid) -> Self {
+        Self { connection, session: SessionId::FIRST }
+    }
+}
 
 /// Something the session said happened to it, for the tab that last ran on
 /// the connection (or its front tab).
@@ -56,92 +77,187 @@ pub(crate) enum Typed {
 /// What one batch of events changed.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Changes {
-    /// `link`, `running`, `latency`, `epoch` or `not_restored` changed (or
-    /// the first state arrived).
+    /// A session's `link`, `running`, `latency`, `epoch` or `not_restored`
+    /// changed (or its first state arrived), or the capabilities changed.
     pub status: bool,
-    /// The transaction opened, changed or ended.
-    pub txn: bool,
+    /// A session opened or closed.
+    pub sessions: bool,
+    /// Sessions whose transaction opened, changed or ended.
+    pub txn: Vec<SessionId>,
     /// A statement entered the activity log.
     pub activity: bool,
     /// In the order published.
-    pub typed: Vec<Typed>,
+    pub typed: Vec<(SessionId, Typed)>,
 }
 
 impl Changes {
     pub fn is_empty(&self) -> bool {
         *self == Changes::default()
     }
+
+    fn txn(&mut self, s: SessionId) {
+        if !self.txn.contains(&s) {
+            self.txn.push(s);
+        }
+    }
 }
 
-/// Each connected session's last published [`SessionSnapshot`].
+/// One connection as last published: its capabilities and open sessions.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct ConnView {
+    pub capabilities: Option<Capabilities>,
+    /// Open sessions by id: their state (once published) and server details.
+    pub sessions: BTreeMap<SessionId, (Option<SessionSnapshot>, ServerInfo)>,
+}
+
+/// The worst link over the open sessions: `Lost` > `Reconnecting` >
+/// `Connected`; `Closed` only when none is open.
+pub(crate) fn aggregate_link(links: impl IntoIterator<Item = Link>) -> Option<Link> {
+    let rank = |l: Link| match l {
+        Link::Lost => 3,
+        Link::Reconnecting => 2,
+        Link::Connected => 1,
+        Link::Closed => 0,
+    };
+    links.into_iter().max_by_key(|l| rank(*l))
+}
+
+/// Each connection's last published sessions and capabilities.
 #[derive(Default)]
 pub(crate) struct Projection {
-    snapshots: HashMap<Uuid, SessionSnapshot>,
+    conns: HashMap<Uuid, ConnView>,
 }
 
 impl Projection {
-    pub fn get(&self, id: Uuid) -> Option<&SessionSnapshot> {
-        self.snapshots.get(&id)
+    pub fn connection(&self, id: Uuid) -> Option<&ConnView> {
+        self.conns.get(&id)
     }
 
-    /// Forgets `id` (disconnected, failed); returns its last snapshot.
-    pub fn remove(&mut self, id: Uuid) -> Option<SessionSnapshot> {
-        self.snapshots.remove(&id)
+    pub fn get(&self, key: SessionKey) -> Option<&SessionSnapshot> {
+        self.conns.get(&key.connection)?.sessions.get(&key.session)?.0.as_ref()
+    }
+
+    pub fn info(&self, key: SessionKey) -> Option<&ServerInfo> {
+        self.conns.get(&key.connection)?.sessions.get(&key.session).map(|(_, i)| i)
+    }
+
+    /// The connection's aggregate link (see [`aggregate_link`]).
+    pub fn link(&self, id: Uuid) -> Option<Link> {
+        let c = self.conns.get(&id)?;
+        aggregate_link(c.sessions.values().filter_map(|(s, _)| s.as_ref().map(|s| s.link)))
+    }
+
+    /// Forgets `id` (disconnected, failed); returns whether any of its
+    /// sessions held a transaction, and which.
+    pub fn remove(&mut self, id: Uuid) -> Vec<SessionId> {
+        self.conns
+            .remove(&id)
+            .map(|c| c.sessions.into_iter().filter(|(_, (s, _))| s.as_ref().is_some_and(|s| s.txn.is_some())).map(|(k, _)| k).collect())
+            .unwrap_or_default()
     }
 
     /// Applies a batch of `id`'s events, in order. With `keep` false (the
-    /// session is no longer the connection's) nothing is stored and only
-    /// the typed events are reported, so the last word of a closing session
-    /// (its `TxnRolledBack { SessionLost }`) still reaches the window.
-    pub fn apply(&mut self, id: Uuid, events: Vec<SessionEvent>, keep: bool) -> Changes {
+    /// connection is no longer `id`'s) nothing is stored and only the typed
+    /// events are reported, so the last word of a closing session (its
+    /// `TxnRolledBack { SessionLost }`) still reaches the window. A
+    /// session's `keep: false` rule applies per session too: events of a
+    /// session not open (closed) only report their typed part.
+    pub fn apply(&mut self, id: Uuid, events: Vec<ConnectionEvent>, keep: bool) -> Changes {
         let mut changes = Changes::default();
         for event in events {
             match event {
-                SessionEvent::State(next) => {
+                ConnectionEvent::Capabilities(caps) => {
                     if !keep {
                         continue;
                     }
-                    match self.snapshots.get(&id) {
-                        // A state older than the one held (never expected:
-                        // one stream per session, in order).
-                        Some(old) if next.rev < old.rev => continue,
-                        Some(old) => {
-                            changes.status |=
-                                old.link != next.link || old.running != next.running || old.latency != next.latency;
-                            changes.txn |= old.txn != next.txn;
-                            // A new session, or its settings replayed or dismissed.
-                            changes.status |= old.epoch != next.epoch || old.not_restored != next.not_restored;
-                        }
+                    let c = self.conns.entry(id).or_default();
+                    if c.capabilities.as_ref() != Some(&caps) {
+                        c.capabilities = Some(caps);
+                        changes.status = true;
+                    }
+                }
+                ConnectionEvent::SessionOpened { session, info } => {
+                    if !keep {
+                        continue;
+                    }
+                    let c = self.conns.entry(id).or_default();
+                    match c.sessions.get_mut(&session) {
+                        // Reconnected (or known already): new server details.
+                        Some(slot) => slot.1 = info,
                         None => {
-                            changes.status = true;
-                            changes.txn |= next.txn.is_some();
+                            c.sessions.insert(session, (None, info));
+                            changes.sessions = true;
                         }
                     }
-                    self.snapshots.insert(id, next);
+                    changes.status = true;
                 }
-                SessionEvent::TxnOpened(_) => changes.txn = true,
-                SessionEvent::TxnCommitted(txn) => {
-                    changes.txn = true;
-                    changes.typed.push(Typed::TxnEnded(TxnEnding::Committed(txn)));
+                ConnectionEvent::SessionClosed { session } => {
+                    if let Some(c) = self.conns.get_mut(&id)
+                        && let Some((snap, _)) = c.sessions.remove(&session)
+                    {
+                        changes.sessions = true;
+                        changes.status = true;
+                        if snap.is_some_and(|s| s.txn.is_some()) {
+                            changes.txn(session);
+                        }
+                    }
                 }
-                SessionEvent::TxnRolledBack { txn, cause, statements, rows_changed } => {
-                    changes.txn = true;
-                    changes.typed.push(Typed::TxnEnded(TxnEnding::RolledBack { txn, cause, statements, rows_changed }));
-                }
-                SessionEvent::DdlExecuted { .. } => changes.typed.push(Typed::Ddl),
-                SessionEvent::LogAppended { .. } => changes.activity = true,
-                SessionEvent::SessionLost { epoch, txn, in_flight, settings, temp_objects } => {
-                    changes.typed.push(Typed::Notice(SessionNotice::Lost { epoch, txn, in_flight, settings, temp_objects }));
-                }
-                SessionEvent::Reconnected { epoch, not_restored } => {
-                    changes.typed.push(Typed::Notice(SessionNotice::Reconnected { epoch, not_restored }));
-                }
-                SessionEvent::ReconnectFailed { message } => {
-                    changes.typed.push(Typed::Notice(SessionNotice::ReconnectFailed { message }));
-                }
+                ConnectionEvent::Session { session, event } => self.apply_session(id, session, event, keep, &mut changes),
             }
         }
         changes
+    }
+
+    fn apply_session(&mut self, id: Uuid, session: SessionId, event: SessionEvent, keep: bool, changes: &mut Changes) {
+        let open = keep && self.conns.get(&id).is_some_and(|c| c.sessions.contains_key(&session));
+        match event {
+            SessionEvent::State(next) => {
+                if !open {
+                    return;
+                }
+                let slot = &mut self.conns.get_mut(&id).expect("open").sessions.get_mut(&session).expect("open").0;
+                match slot {
+                    // A state older than the one held (never expected: one
+                    // stream per session, in order).
+                    Some(old) if next.rev < old.rev => return,
+                    Some(old) => {
+                        changes.status |= old.link != next.link || old.running != next.running || old.latency != next.latency;
+                        if old.txn != next.txn {
+                            changes.txn(session);
+                        }
+                        // A new session, or its settings replayed or dismissed.
+                        changes.status |= old.epoch != next.epoch || old.not_restored != next.not_restored;
+                    }
+                    None => {
+                        changes.status = true;
+                        if next.txn.is_some() {
+                            changes.txn(session);
+                        }
+                    }
+                }
+                *slot = Some(next);
+            }
+            SessionEvent::TxnOpened(_) => changes.txn(session),
+            SessionEvent::TxnCommitted(txn) => {
+                changes.txn(session);
+                changes.typed.push((session, Typed::TxnEnded(TxnEnding::Committed(txn))));
+            }
+            SessionEvent::TxnRolledBack { txn, cause, statements, rows_changed } => {
+                changes.txn(session);
+                changes.typed.push((session, Typed::TxnEnded(TxnEnding::RolledBack { txn, cause, statements, rows_changed })));
+            }
+            SessionEvent::DdlExecuted { .. } => changes.typed.push((session, Typed::Ddl)),
+            SessionEvent::LogAppended { .. } => changes.activity = true,
+            SessionEvent::SessionLost { epoch, txn, in_flight, settings, temp_objects } => {
+                changes.typed.push((session, Typed::Notice(SessionNotice::Lost { epoch, txn, in_flight, settings, temp_objects })));
+            }
+            SessionEvent::Reconnected { epoch, not_restored } => {
+                changes.typed.push((session, Typed::Notice(SessionNotice::Reconnected { epoch, not_restored })));
+            }
+            SessionEvent::ReconnectFailed { message } => {
+                changes.typed.push((session, Typed::Notice(SessionNotice::ReconnectFailed { message })));
+            }
+        }
     }
 }
 
@@ -149,104 +265,131 @@ impl Projection {
 mod tests {
     use std::time::Duration;
 
-    use jnana_db::Link;
+    use jnana_db::{CancelPath, Link};
 
     use super::*;
 
+    const S1: SessionId = SessionId::FIRST;
+
     fn snap(rev: u64, link: Link) -> SessionSnapshot {
         SessionSnapshot { rev, link, txn: None, running: None, latency: None, epoch: Epoch::FIRST, not_restored: vec![] }
+    }
+
+    fn st(session: SessionId, s: SessionSnapshot) -> ConnectionEvent {
+        ConnectionEvent::Session { session, event: SessionEvent::State(s) }
+    }
+
+    fn ev(session: SessionId, event: SessionEvent) -> ConnectionEvent {
+        ConnectionEvent::Session { session, event }
+    }
+
+    fn opened(session: SessionId) -> ConnectionEvent {
+        ConnectionEvent::SessionOpened { session, info: ServerInfo::default() }
+    }
+
+    /// A projection with `id`'s S1 open and connected.
+    fn connected() -> (Projection, Uuid) {
+        let mut p = Projection::default();
+        let id = Uuid::new_v4();
+        p.apply(id, vec![opened(S1), st(S1, snap(0, Link::Connected))], true);
+        (p, id)
     }
 
     #[test]
     fn the_first_state_is_a_status_change() {
         let mut p = Projection::default();
         let id = Uuid::new_v4();
-        let c = p.apply(id, vec![SessionEvent::State(snap(0, Link::Connected))], true);
-        assert!(c.status && !c.txn && !c.activity && c.typed.is_empty());
-        assert_eq!(p.get(id).map(|s| s.link), Some(Link::Connected));
+        let caps = Capabilities { cancel: CancelPath::ControlSession, session_limit: 4 };
+        let setup = p.apply(id, vec![ConnectionEvent::Capabilities(caps.clone()), opened(S1)], true);
+        assert!(setup.sessions);
+        assert_eq!(p.connection(id).and_then(|c| c.capabilities.clone()), Some(caps));
+        // The first state alone changes the status.
+        let c = p.apply(id, vec![st(S1, snap(0, Link::Connected))], true);
+        assert!(c.status && c.txn.is_empty() && !c.activity && c.typed.is_empty());
+        assert_eq!(p.get(SessionKey::first(id)).map(|s| s.link), Some(Link::Connected));
     }
 
     #[test]
     fn only_link_running_and_latency_are_status() {
-        let mut p = Projection::default();
-        let id = Uuid::new_v4();
-        p.apply(id, vec![SessionEvent::State(snap(0, Link::Connected))], true);
+        let (mut p, id) = connected();
         let mut s = snap(1, Link::Connected);
         s.latency = Some(Duration::from_millis(12));
-        assert!(p.apply(id, vec![SessionEvent::State(s.clone())], true).status);
+        assert!(p.apply(id, vec![st(S1, s.clone())], true).status);
         // The same state again (a new rev, nothing the bar shows): quiet.
         s.rev = 2;
-        assert!(p.apply(id, vec![SessionEvent::State(s.clone())], true).is_empty());
+        assert!(p.apply(id, vec![st(S1, s.clone())], true).is_empty());
         s.rev = 3;
         s.link = Link::Lost;
-        assert!(p.apply(id, vec![SessionEvent::State(s)], true).status);
-        assert!(p.get(id).is_some_and(|s| s.link == Link::Lost));
+        assert!(p.apply(id, vec![st(S1, s)], true).status);
+        assert_eq!(p.link(id), Some(Link::Lost));
         // An older state is ignored.
-        assert!(p.apply(id, vec![SessionEvent::State(snap(1, Link::Connected))], true).is_empty());
-        assert!(p.get(id).is_some_and(|s| s.link == Link::Lost));
+        assert!(p.apply(id, vec![st(S1, snap(1, Link::Connected))], true).is_empty());
+        assert_eq!(p.link(id), Some(Link::Lost));
     }
 
     #[test]
-    fn typed_events_follow_the_batch_in_order() {
-        let mut p = Projection::default();
-        let id = Uuid::new_v4();
-        p.apply(id, vec![SessionEvent::State(snap(0, Link::Connected))], true);
+    fn the_aggregate_link_is_the_worst_open_session() {
+        assert_eq!(aggregate_link([Link::Connected, Link::Lost, Link::Reconnecting]), Some(Link::Lost));
+        assert_eq!(aggregate_link([Link::Connected, Link::Reconnecting]), Some(Link::Reconnecting));
+        assert_eq!(aggregate_link([Link::Connected, Link::Connected]), Some(Link::Connected));
+        assert_eq!(aggregate_link([Link::Closed]), Some(Link::Closed));
+        assert_eq!(aggregate_link([]), None);
+        let (mut p, id) = connected();
+        let s2 = SessionId::new(2);
+        p.apply(id, vec![opened(s2), st(s2, snap(0, Link::Lost))], true);
+        assert_eq!(p.link(id), Some(Link::Lost));
+        let c = p.apply(id, vec![ConnectionEvent::SessionClosed { session: s2 }], true);
+        assert!(c.sessions);
+        assert_eq!(p.link(id), Some(Link::Connected));
+    }
+
+    #[test]
+    fn typed_events_follow_the_batch_in_order_per_session() {
+        let (mut p, id) = connected();
+        let s2 = SessionId::new(2);
+        p.apply(id, vec![opened(s2), st(s2, snap(0, Link::Connected))], true);
         let c = p.apply(
             id,
             vec![
-                SessionEvent::DdlExecuted { statement: "CREATE TABLE x (a int)".into() },
-                SessionEvent::LogAppended { seq: 7 },
-                SessionEvent::LogAppended { seq: 8 },
+                ev(s2, SessionEvent::DdlExecuted { statement: "CREATE TABLE x (a int)".into() }),
+                ev(S1, SessionEvent::LogAppended { seq: 7 }),
+                ev(s2, SessionEvent::TxnOpened(TxnId::for_test(3))),
             ],
             true,
         );
-        assert!(c.activity && !c.status && !c.txn);
-        assert_eq!(c.typed, vec![Typed::Ddl]);
+        assert!(c.activity && !c.status);
+        assert_eq!(c.txn, vec![s2]);
+        assert_eq!(c.typed, vec![(s2, Typed::Ddl)]);
     }
 
     #[test]
     fn notices_and_a_closed_session_s_last_word() {
-        let mut p = Projection::default();
-        let id = Uuid::new_v4();
+        let (mut p, id) = connected();
         let c = p.apply(
             id,
             vec![
-                SessionEvent::SessionLost {
-                    epoch: Epoch::FIRST,
-                    txn: None,
-                    in_flight: Some(InFlight::Unknown { statement: "SELECT 1".into() }),
-                    settings: vec!["SET ROLE r".into()],
-                    temp_objects: vec![],
-                },
-                SessionEvent::Reconnected { epoch: Epoch::for_test(2), not_restored: vec!["SET ROLE r".into()] },
-                SessionEvent::ReconnectFailed { message: "refused".into() },
-            ],
-            true,
-        );
-        assert_eq!(
-            c.typed,
-            vec![
-                Typed::Notice(SessionNotice::Lost {
+                ev(S1, SessionEvent::SessionLost {
                     epoch: Epoch::FIRST,
                     txn: None,
                     in_flight: Some(InFlight::Unknown { statement: "SELECT 1".into() }),
                     settings: vec!["SET ROLE r".into()],
                     temp_objects: vec![],
                 }),
-                Typed::Notice(SessionNotice::Reconnected { epoch: Epoch::for_test(2), not_restored: vec!["SET ROLE r".into()] }),
-                Typed::Notice(SessionNotice::ReconnectFailed { message: "refused".into() }),
-            ]
-        );
-        // Not kept: no state is stored, typed events still go out.
-        let c = p.apply(
-            id,
-            vec![
-                SessionEvent::DdlExecuted { statement: "DROP TABLE x".into() },
-                SessionEvent::State(snap(9, Link::Closed)),
+                ev(S1, SessionEvent::Reconnected { epoch: Epoch::for_test(2), not_restored: vec!["SET ROLE r".into()] }),
+                ev(S1, SessionEvent::ReconnectFailed { message: "refused".into() }),
             ],
+            true,
+        );
+        assert_eq!(c.typed.len(), 3);
+        assert!(matches!(c.typed[0], (S1, Typed::Notice(SessionNotice::Lost { .. }))));
+        // Not kept: no state is stored, typed events still go out.
+        let id2 = Uuid::new_v4();
+        let c = p.apply(
+            id2,
+            vec![ev(S1, SessionEvent::DdlExecuted { statement: "DROP TABLE x".into() }), st(S1, snap(9, Link::Closed))],
             false,
         );
-        assert!(p.get(id).is_none());
+        assert!(p.get(SessionKey::first(id2)).is_none());
         assert!(!c.status);
         assert_eq!(c.typed.len(), 1);
     }

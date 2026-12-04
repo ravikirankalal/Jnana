@@ -283,3 +283,57 @@ mod tests {
         );
     }
 }
+
+/// The disabled Cancel's tooltip on a connection that can't stop
+/// statements (approved `CancelUnavailable`, C1): its title, then its lines.
+pub fn cancel_unavailable_copy(name: &str, why: &jnana_db::CancelUnavailable) -> (String, Vec<String>) {
+    use jnana_db::CancelUnavailable as U;
+    let title = format!("Cancel isn’t available on {name}");
+    let runs_on = "The statement runs until it finishes. Closing the tab doesn’t stop it either.".to_string();
+    let lines = match why {
+        U::NoPrivilege { privilege, user } => vec![
+            format!("Stopping a statement on this server needs the {privilege} privilege, and {user} doesn’t have it."),
+            runs_on,
+            "Ask your DBA for the privilege.".to_string(),
+        ],
+        U::SessionIdUnknown { user } => vec![
+            format!(
+                "Stopping a statement on this server needs the session’s serial number, and {user} can’t read it (DBMS_DEBUG_JDWP isn’t available)."
+            ),
+            runs_on,
+        ],
+        U::ServerTooOld { version } => {
+            vec![format!("Stopping a statement needs Oracle 18c or later; this server is {version}."), runs_on]
+        }
+        U::LaneFailed { message } => vec![
+            "Jnana couldn’t open the extra connection it uses to stop statements. It tries again on the next Cancel.".to_string(),
+            message.clone(),
+        ],
+    };
+    (title, lines)
+}
+
+#[cfg(test)]
+mod cancel_copy_tests {
+    use super::*;
+
+    #[test]
+    fn approved_lines() {
+        let (title, lines) = cancel_unavailable_copy(
+            "nfs-ora",
+            &jnana_db::CancelUnavailable::NoPrivilege { privilege: "ALTER SYSTEM", user: "nfs_ops".into() },
+        );
+        assert_eq!(title, "Cancel isn’t available on nfs-ora");
+        assert_eq!(
+            lines,
+            vec![
+                "Stopping a statement on this server needs the ALTER SYSTEM privilege, and nfs_ops doesn’t have it.",
+                "The statement runs until it finishes. Closing the tab doesn’t stop it either.",
+                "Ask your DBA for the privilege.",
+            ]
+        );
+        let (_, lines) = cancel_unavailable_copy("x", &jnana_db::CancelUnavailable::ServerTooOld { version: "12.2.0.1".into() });
+        assert_eq!(lines[0], "Stopping a statement needs Oracle 18c or later; this server is 12.2.0.1.");
+    }
+}
+

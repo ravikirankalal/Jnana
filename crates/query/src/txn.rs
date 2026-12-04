@@ -34,9 +34,8 @@ use gpui_kit::{
     ParentElement as _, StatefulInteractiveElement as _,
     SharedString, Styled as _, Subscription, Task, Window, div, rems,
 };
-use jnana_connections::{Connections, ConnectionsEvent, TxnEnding};
+use jnana_connections::{Connections, ConnectionsEvent, SessionKey, TxnEnding};
 use jnana_db::{ConnectionProfile, Engine, RollbackCause, TxnError, TxnId, TxnInfo};
-use uuid::Uuid;
 
 /// Whether runs on `profile` wait for Commit: Production always does, and
 /// any connection with "Confirm commits" on.
@@ -202,6 +201,12 @@ impl RunWrites {
 }
 
 /// "4:32".
+/// The strip's place name: "session 2 of nfs-prod (Production)" when the
+/// connection holds sessions per tab, else the connection's label.
+pub fn session_label(label: &str, session: u8, limit: u8) -> String {
+    if limit > 1 { format!("session {session} of {label}") } else { label.to_string() }
+}
+
 pub fn countdown(d: Duration) -> String {
     let secs = d.as_secs();
     format!("{}:{:02}", secs / 60, secs % 60)
@@ -234,14 +239,14 @@ pub enum Note<Id> {
 /// the pure part of [`Transactions`].
 #[derive(Debug)]
 pub struct Book<T: TxnView = TxnInfo> {
-    open: HashMap<Uuid, OpenTxn<T>>,
+    open: HashMap<SessionKey, OpenTxn<T>>,
     /// A run's writes whose transaction has not been published yet.
-    unbound: HashMap<Uuid, RunWrites>,
+    unbound: HashMap<SessionKey, RunWrites>,
     /// The transaction a Commit or Roll back from Jnana is ending.
-    ending: HashMap<Uuid, T::Id>,
+    ending: HashMap<SessionKey, T::Id>,
     /// The transaction a `State` just closed, until its end event says how
     /// (Connections announces the new state first, then the end).
-    closed: HashMap<Uuid, OpenTxn<T>>,
+    closed: HashMap<SessionKey, OpenTxn<T>>,
 }
 
 impl<T: TxnView> Default for Book<T> {
@@ -252,22 +257,22 @@ impl<T: TxnView> Default for Book<T> {
 
 impl<T: TxnView> Book<T> {
     /// Any open transaction of `connection`.
-    pub fn open(&self, connection: Uuid) -> Option<&OpenTxn<T>> {
+    pub fn open(&self, connection: SessionKey) -> Option<&OpenTxn<T>> {
         self.open.get(&connection)
     }
 
     /// `connection`'s writes waiting for Commit.
-    pub fn pending(&self, connection: Uuid) -> Option<&OpenTxn<T>> {
+    pub fn pending(&self, connection: SessionKey) -> Option<&OpenTxn<T>> {
         self.open(connection).filter(|p| p.waits_for_commit())
     }
 
     /// The connections whose strip shows a countdown.
-    pub fn counting_down(&self) -> Vec<Uuid> {
+    pub fn counting_down(&self) -> Vec<SessionKey> {
         self.open.iter().filter(|(_, p)| p.waits_for_commit() && p.info.deadline().is_some()).map(|(id, _)| *id).collect()
     }
 
     /// The session's open transaction now (`State`): `None` when it has none.
-    pub fn set(&mut self, connection: Uuid, txn: Option<&T>, confirms: bool) -> Vec<Note<T::Id>> {
+    pub fn set(&mut self, connection: SessionKey, txn: Option<&T>, confirms: bool) -> Vec<Note<T::Id>> {
         let Some(info) = txn else {
             return match self.open.remove(&connection) {
                 Some(old) => {
@@ -301,7 +306,7 @@ impl<T: TxnView> Book<T> {
     }
 
     /// The session ended `txn` (`TxnEnded`, after the `State` it left).
-    pub fn end(&mut self, connection: Uuid, txn: T::Id, how: Ended) -> Vec<Note<T::Id>> {
+    pub fn end(&mut self, connection: SessionKey, txn: T::Id, how: Ended) -> Vec<Note<T::Id>> {
         let mut notes = Vec::new();
         let ended = if self.open.get(&connection).is_some_and(|p| p.info.id() == txn) {
             notes.push(Note::Changed);
@@ -326,7 +331,7 @@ impl<T: TxnView> Book<T> {
 
     /// Ties a run's writes to the transaction that holds them: the open one
     /// when it already has them, else the next one published with them.
-    pub fn record(&mut self, connection: Uuid, run: RunWrites) -> Vec<Note<T::Id>> {
+    pub fn record(&mut self, connection: SessionKey, run: RunWrites) -> Vec<Note<T::Id>> {
         if run.statements.is_empty() {
             return Vec::new();
         }
@@ -343,7 +348,7 @@ impl<T: TxnView> Book<T> {
     }
 
     /// Forgets `connection` entirely: its session is gone (closed or replaced).
-    pub fn forget(&mut self, connection: Uuid) -> bool {
+    pub fn forget(&mut self, connection: SessionKey) -> bool {
         self.unbound.remove(&connection);
         self.ending.remove(&connection);
         self.closed.remove(&connection);
@@ -352,12 +357,12 @@ impl<T: TxnView> Book<T> {
 
     /// Jnana is ending `txn` (Commit or Roll back); its end event is then
     /// not reported as [`Note::Ended`].
-    pub fn begin_end(&mut self, connection: Uuid, txn: T::Id) {
+    pub fn begin_end(&mut self, connection: SessionKey, txn: T::Id) {
         self.ending.insert(connection, txn);
     }
 
     /// The end Jnana asked for did not happen (refused, or already gone).
-    pub fn end_failed(&mut self, connection: Uuid, txn: T::Id) {
+    pub fn end_failed(&mut self, connection: SessionKey, txn: T::Id) {
         if self.ending.get(&connection) == Some(&txn) {
             self.ending.remove(&connection);
         }
@@ -368,26 +373,26 @@ impl<T: TxnView> Book<T> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TxEvent {
     /// It began, grew or ended, or its countdown ticked.
-    Changed(Uuid),
+    Changed(SessionKey),
     /// The user's Commit went through. `tab`: the tab whose writes it held.
-    Committed { connection: Uuid, tab: Option<EntityId> },
+    Committed { connection: SessionKey, tab: Option<EntityId> },
     /// Rolled back: by the user's Roll back (`User`), when its time ran out
     /// (`Timeout`), by the server (`Server`) or with the session
     /// (`SessionLost`).
-    RolledBack { connection: Uuid, cause: RollbackCause, tab: Option<EntityId> },
+    RolledBack { connection: SessionKey, cause: RollbackCause, tab: Option<EntityId> },
     /// Commit or Roll back named a transaction that already ended; nothing
     /// was sent.
-    Gone(Uuid),
+    Gone(SessionKey),
     /// Commit or rollback failed: the server's message.
-    Failed { connection: Uuid, message: String },
+    Failed { connection: SessionKey, message: String },
     /// Commit (`commit`) or Roll back named a transaction its session lost:
     /// the server rolled it back; nothing was sent (decision D11).
     /// `writes`: its statements and rows, as the strip last showed them.
-    Lost { connection: Uuid, txn: TxnId, commit: bool, writes: Option<(usize, u64)>, tab: Option<EntityId> },
+    Lost { connection: SessionKey, txn: TxnId, commit: bool, writes: Option<(usize, u64)>, tab: Option<EntityId> },
 }
 
 impl TxEvent {
-    pub fn connection(&self) -> Uuid {
+    pub fn key(&self) -> SessionKey {
         match self {
             TxEvent::Changed(id) | TxEvent::Gone(id) => *id,
             TxEvent::Committed { connection, .. }
@@ -406,7 +411,7 @@ pub struct Transactions {
     /// Repaints the countdown once a second while one shows.
     ticker: Option<Task<()>>,
     /// Commits and rollbacks in flight.
-    busy: HashMap<Uuid, Task<()>>,
+    busy: HashMap<SessionKey, Task<()>>,
     _connections: Subscription,
 }
 
@@ -448,18 +453,18 @@ impl Transactions {
     }
 
     /// `connection`'s writes waiting for Commit.
-    pub fn pending(&self, connection: Uuid) -> Option<&PendingCommit> {
+    pub fn pending(&self, connection: SessionKey) -> Option<&PendingCommit> {
         self.book.pending(connection)
     }
 
     /// Any open transaction of `connection` (also one the user's BEGIN
     /// opened on a connection that does not confirm commits).
-    pub fn open(&self, connection: Uuid) -> Option<&PendingCommit> {
+    pub fn open(&self, connection: SessionKey) -> Option<&PendingCommit> {
         self.book.open(connection)
     }
 
     /// Whether a commit or rollback of `connection` is in flight.
-    pub fn is_busy(&self, connection: Uuid) -> bool {
+    pub fn is_busy(&self, connection: SessionKey) -> bool {
         self.busy.contains_key(&connection)
     }
 
@@ -478,7 +483,7 @@ impl Transactions {
             }
             // "Confirm commits" may have changed.
             ConnectionsEvent::ProfilesChanged => {
-                let ids: Vec<Uuid> = self.book.open.keys().copied().collect();
+                let ids: Vec<SessionKey> = self.book.open.keys().copied().collect();
                 for id in ids {
                     self.refresh_from(connections, id, cx);
                 }
@@ -488,10 +493,10 @@ impl Transactions {
     }
 
     /// Reads `connection`'s open transaction from Connections' projection.
-    fn refresh_from(&mut self, connections: &Entity<Connections>, connection: Uuid, cx: &mut Context<Self>) {
+    fn refresh_from(&mut self, connections: &Entity<Connections>, connection: SessionKey, cx: &mut Context<Self>) {
         let (txn, confirms) = {
             let c = connections.read(cx);
-            (c.txn(connection).cloned(), c.profile(connection).is_some_and(confirms_commits))
+            (c.txn(connection).cloned(), c.profile(connection.connection).is_some_and(confirms_commits))
         };
         let notes = self.book.set(connection, txn.as_ref(), confirms);
         self.publish(connection, notes, cx);
@@ -499,21 +504,44 @@ impl Transactions {
 
     /// Ties a finished run's writes to `connection`'s transaction, for the
     /// tab's gutter marks and the strip's row count.
-    pub fn record(&mut self, connection: Uuid, run: RunWrites, cx: &mut Context<Self>) {
+    pub fn record(&mut self, connection: SessionKey, run: RunWrites, cx: &mut Context<Self>) {
         let notes = self.book.record(connection, run);
         self.publish(connection, notes, cx);
     }
 
+    /// The sessions of connection `id` with an open transaction here, by id.
+    pub fn open_sessions(&self, id: uuid::Uuid) -> Vec<SessionKey> {
+        let mut keys: Vec<SessionKey> = self.book.open.keys().filter(|k| k.connection == id).copied().collect();
+        keys.sort();
+        keys
+    }
+
+    /// Forgets every transaction of connection `id` (its sessions are gone).
+    pub fn forget_connection(&mut self, id: uuid::Uuid, cx: &mut Context<Self>) {
+        let keys: Vec<SessionKey> = self
+            .book
+            .open
+            .keys()
+            .chain(self.book.unbound.keys())
+            .chain(self.book.closed.keys())
+            .filter(|k| k.connection == id)
+            .copied()
+            .collect();
+        for key in keys {
+            self.forget(key, cx);
+        }
+    }
+
     /// Forgets `connection`'s transaction without touching the server: the
     /// session that held it is gone (closed or replaced).
-    pub fn forget(&mut self, connection: Uuid, cx: &mut Context<Self>) {
+    pub fn forget(&mut self, connection: SessionKey, cx: &mut Context<Self>) {
         self.busy.remove(&connection);
         if self.book.forget(connection) {
             self.publish(connection, vec![Note::Changed], cx);
         }
     }
 
-    fn publish(&mut self, connection: Uuid, notes: Vec<Note<TxnId>>, cx: &mut Context<Self>) {
+    fn publish(&mut self, connection: SessionKey, notes: Vec<Note<TxnId>>, cx: &mut Context<Self>) {
         if notes.is_empty() {
             return;
         }
@@ -535,24 +563,24 @@ impl Transactions {
     }
 
     /// Commits `txn`, the transaction on screen.
-    pub fn commit(&mut self, connection: Uuid, txn: TxnId, cx: &mut Context<Self>) {
+    pub fn commit(&mut self, connection: SessionKey, txn: TxnId, cx: &mut Context<Self>) {
         self.finish(connection, txn, true, cx);
     }
 
     /// Rolls back `txn`, the transaction on screen.
-    pub fn rollback(&mut self, connection: Uuid, txn: TxnId, cx: &mut Context<Self>) {
+    pub fn rollback(&mut self, connection: SessionKey, txn: TxnId, cx: &mut Context<Self>) {
         self.finish(connection, txn, false, cx);
     }
 
     /// Asks the session to commit or roll back `txn`. The projection changes
     /// only when the session publishes the end.
-    fn finish(&mut self, connection: Uuid, txn: TxnId, commit: bool, cx: &mut Context<Self>) {
+    fn finish(&mut self, connection: SessionKey, txn: TxnId, commit: bool, cx: &mut Context<Self>) {
         if self.busy.contains_key(&connection) {
             return;
         }
         let tab = self.book.open(connection).filter(|p| p.id() == txn).and_then(|p| p.tab());
         let writes = self.book.open(connection).filter(|p| p.id() == txn).map(|p| (p.statements(), p.rows()));
-        let Some(conn) = Connections::global(cx).read(cx).connection(connection) else {
+        let Some(conn) = Connections::global(cx).read(cx).user_session(connection) else {
             // The session is gone, and its transaction with it: nothing was
             // committed, whichever was asked.
             if self.book.forget(connection) {
@@ -648,17 +676,27 @@ pub enum GuardReason {
     CloseTab,
     CloseConnection,
     Reconnect,
+    /// The tab leaves its session (moved, or Leave the group) as its last tab.
+    LeaveSession { session: u8 },
+}
+
+/// The guard's title: "Transaction open on nfs-prod", or with sessions per
+/// tab "Transaction open in session 2 of nfs-prod" (C1).
+pub fn guard_title(name: &str, session: u8, limit: u8) -> String {
+    if limit > 1 { format!("Transaction open in session {session} of {name}") } else { format!("Transaction open on {name}") }
 }
 
 /// The guard's body: "Commit or roll back before closing this tab. Cancel
 /// keeps it open. Otherwise it rolls back by itself in 4:32."
 pub fn guard_body(reason: GuardReason, remaining: Option<Duration>) -> String {
-    let (before, keeps) = match reason {
-        GuardReason::CloseTab => ("closing this tab", "Cancel keeps it open."),
-        GuardReason::CloseConnection => ("closing this connection", "Cancel keeps it open."),
-        GuardReason::Reconnect => ("reconnecting", "Cancel keeps this session."),
+    let mut body = match reason {
+        GuardReason::CloseTab => "Commit or roll back before closing this tab. Cancel keeps it open.".to_string(),
+        GuardReason::CloseConnection => "Commit or roll back before closing this connection. Cancel keeps it open.".to_string(),
+        GuardReason::Reconnect => "Commit or roll back before reconnecting. Cancel keeps this session.".to_string(),
+        GuardReason::LeaveSession { session } => {
+            format!("Commit or roll back before this tab leaves session {session}. Cancel keeps it there.")
+        }
     };
-    let mut body = format!("Commit or roll back before {before}. {keeps}");
     if let Some(left) = remaining {
         body.push_str(&format!(" Otherwise it rolls back by itself in {}.", countdown(left)));
     }
@@ -670,14 +708,17 @@ pub fn guard_body(reason: GuardReason, remaining: Option<Duration>) -> String {
 /// Roll back and Commit. `then` runs after Roll back or Commit finished
 /// (with `true`), never after Cancel.
 pub fn guard(
-    connection: Uuid,
+    connection: SessionKey,
     reason: GuardReason,
     window: &mut Window,
     cx: &mut App,
     then: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
-    let name = Connections::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default();
-    let title: SharedString = format!("Transaction open on {name}").into();
+    let (name, limit) = {
+        let c = Connections::global(cx).read(cx);
+        (c.profile(connection.connection).map(|p| p.display_name()).unwrap_or_default(), c.session_limit(connection.connection))
+    };
+    let title: SharedString = guard_title(&name, connection.session.number(), limit).into();
     let transactions = Transactions::ensure(cx);
     // The transaction on screen: the answer ends this one, never a later one.
     let txn = transactions.read(cx).open(connection).map(|p| p.id());
@@ -738,6 +779,24 @@ pub fn guard(
     });
 }
 
+/// Asks [`guard`] for each of `keys` in turn (closing a connection asks once
+/// per session with an open transaction, in id order); `then` runs after
+/// the last answer. Cancel at any step stops there.
+pub fn guard_each(
+    mut keys: Vec<SessionKey>,
+    reason: GuardReason,
+    window: &mut Window,
+    cx: &mut App,
+    then: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
+    if keys.is_empty() {
+        then(window, cx);
+        return;
+    }
+    let first = keys.remove(0);
+    guard(first, reason, window, cx, move |window, cx| guard_each(keys, reason, window, cx, then));
+}
+
 /// Commits or rolls back `txn` on `connection`, then runs `then` once the
 /// session answered without error. A transaction that already ended, with
 /// none open since, needs no answer: `then` runs at once. If another one
@@ -745,7 +804,7 @@ pub fn guard(
 /// next close or reconnect asks about that one).
 fn finish_then(
     transactions: &Entity<Transactions>,
-    connection: Uuid,
+    connection: SessionKey,
     txn: Option<TxnId>,
     commit: bool,
     then: Option<Box<dyn FnOnce(&mut Window, &mut App)>>,
@@ -765,7 +824,7 @@ fn finish_then(
     let then = RefCell::new(then);
     // Waits for this connection's answer once; later events find `then` taken.
     cx.subscribe(transactions, move |_, event: &TxEvent, cx| {
-        if event.connection() != connection {
+        if event.key() != connection {
             return;
         }
         let done = match event {
@@ -894,7 +953,25 @@ mod tests {
         OpenTxn::new(txn(1, writes), true)
     }
 
-    const CONN: Uuid = Uuid::from_u128(1);
+    const CONN: SessionKey = SessionKey { connection: uuid::Uuid::from_u128(1), session: jnana_db::SessionId::FIRST };
+
+    #[test]
+    fn the_strip_names_the_session() {
+        assert_eq!(session_label("nfs-prod (Production)", 2, 4), "session 2 of nfs-prod (Production)");
+        assert_eq!(session_label("nfs-prod (Production)", 1, 1), "nfs-prod (Production)");
+        let p = open(&[("UPDATE a SET x = 1", 40), ("UPDATE b SET y = 2", 17)]);
+        assert_eq!(p.summary(&session_label("nfs-prod (Production)", 2, 4)), "2 statements changed 57 rows in session 2 of nfs-prod (Production).");
+    }
+
+    #[test]
+    fn guard_copy_names_the_session() {
+        assert_eq!(guard_title("nfs-prod", 2, 4), "Transaction open in session 2 of nfs-prod");
+        assert_eq!(guard_title("nfs-prod", 1, 1), "Transaction open on nfs-prod");
+        assert_eq!(
+            guard_body(GuardReason::LeaveSession { session: 2 }, None),
+            "Commit or roll back before this tab leaves session 2. Cancel keeps it there."
+        );
+    }
 
     fn tab(n: u64) -> EntityId {
         EntityId::from(n)

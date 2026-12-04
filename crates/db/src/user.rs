@@ -1,0 +1,1210 @@
+//! One user session of a connection: a server session with its own Session
+//! actor (link, transaction, epoch, tokens, upkeep), backend and run lock.
+//! Everything that depends on one server session lives here; the
+//! connection (`crate::Connection`) holds 1..=limit of them.
+
+use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use parking_lot::Mutex;
+
+use crate::control::{self, CancelError, CancelPath, CancelUnavailable, Canceller, Target};
+use crate::run::{RUN, RunDone, RunHandle, RunShared};
+use crate::session::{self, Epoch, Link, RollbackCause, SessionEvents, SessionSnapshot, TxnError, TxnId};
+use crate::stream::{self, StreamEvent, StreamOutcome, StreamSummary};
+use crate::{
+    APPROVED, AppliedEdits, COMMIT_UNKNOWN, Column, ConnectError, Engine, ErrorKind, Exec, Executed, GateStop, Origin, Outcome,
+    ReconnectMode, SESSION_LOST, ServerInfo, SessionBackend, SessionId, SessionSchema, Shared, Stage, StageState,
+    StatementClass, StatementResult, Tracer, UNRECORDED, gate, in_flight_of, plan, safety, sql,
+};
+use crate::gate::{Confirmation, Gated, Reason, RefuseReason, Refusal, RunRequest};
+use crate::plan::Plan;
+
+/// One server session of a connection, with its own Session actor.
+pub struct UserSession {
+    pub id: SessionId,
+    pub(crate) shared: Arc<Shared>,
+    pub(crate) actor: Arc<session::Session>,
+    backend: parking_lot::RwLock<Arc<SessionBackend>>,
+    /// Held for a whole run, and by commit, rollback, grid edits, schema
+    /// switches, replays and the automatic ROLLBACK: nothing slips between a
+    /// run's statements.
+    pub(crate) run_lock: tokio::sync::Mutex<()>,
+    info: parking_lot::RwLock<ServerInfo>,
+    session_schema: parking_lot::RwLock<SessionSchema>,
+    /// What the control lane cancels for this session.
+    address: parking_lot::RwLock<Target>,
+    tracer: Tracer,
+    /// Runs started on the session (for close).
+    runs: Mutex<Vec<Weak<RunShared>>>,
+    /// Closing: queued runs never start.
+    closing: AtomicBool,
+    /// The statement-timeout watchdog said once that it cannot cancel.
+    timeout_warned: AtomicBool,
+}
+
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<UserSession>();
+};
+
+impl UserSession {
+    /// Builds session `id` around an opened backend; its events go to the
+    /// connection's merged stream. The upkeep starts with
+    /// [`session::start_upkeep`].
+    pub(crate) fn new(id: SessionId, shared: Arc<Shared>, backend: SessionBackend, info: ServerInfo, latency: Option<Duration>) -> Arc<Self> {
+        let fanout = shared.clone();
+        let publish: session::Publish = Arc::new(move |e| fanout.fanout.session(id, e));
+        let actor = Arc::new(session::Session::with(
+            session::TxnPolicy::of(&shared.profile),
+            shared.clock.clone(),
+            latency,
+            shared.ids.clone(),
+            Some(publish),
+        ));
+        actor.apply(session::Input::Ping { alive: true, rtt: latency, epoch: Epoch::FIRST });
+        let weak = Arc::downgrade(&actor);
+        let on_append: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(move |seq| {
+            if let Some(s) = weak.upgrade() {
+                s.apply(session::Input::LogAppended { seq });
+            }
+        });
+        let tracer = shared.tracer.for_session(id, on_append);
+        let address = backend.target();
+        Arc::new(Self {
+            id,
+            shared,
+            actor,
+            backend: parking_lot::RwLock::new(Arc::new(backend)),
+            run_lock: tokio::sync::Mutex::new(()),
+            info: parking_lot::RwLock::new(info),
+            session_schema: Default::default(),
+            address: parking_lot::RwLock::new(address),
+            tracer,
+            runs: Mutex::new(Vec::new()),
+            closing: AtomicBool::new(false),
+            timeout_warned: AtomicBool::new(false),
+        })
+    }
+
+    pub(crate) fn backend(&self) -> Arc<SessionBackend> {
+        self.backend.read().clone()
+    }
+
+    pub fn engine(&self) -> Engine {
+        self.shared.profile.engine
+    }
+
+    fn profile(&self) -> &crate::ConnectionProfile {
+        &self.shared.profile
+    }
+
+    /// The session's complete state now (link, transaction, running
+    /// statement, latency, epoch).
+    pub fn snapshot(&self) -> SessionSnapshot {
+        self.actor.snapshot()
+    }
+
+    /// This session's events alone (the connection's merged stream is
+    /// [`crate::Connection::events`]).
+    pub fn events(&self) -> SessionEvents {
+        self.actor.subscribe()
+    }
+
+    /// Server details of this session (its pid / thread / SID,serial).
+    pub fn server_info(&self) -> ServerInfo {
+        self.info.read().clone()
+    }
+
+    /// The session's current schema as last read (see
+    /// [`UserSession::refresh_current_schema`]).
+    pub fn current_schema(&self) -> Option<String> {
+        self.session_schema.read().current.clone()
+    }
+
+    /// PostgreSQL: the session's `search_path` as last read.
+    pub fn search_path(&self) -> Option<String> {
+        self.session_schema.read().search_path.clone()
+    }
+
+    /// The exact statement [`UserSession::set_current_schema`] runs.
+    pub fn schema_switch_sql(&self, schema: &str) -> String {
+        sql::schema_switch_sql(self.engine(), schema, self.search_path().as_deref())
+    }
+
+    fn in_transaction(&self) -> bool {
+        self.snapshot().txn.is_some()
+    }
+
+    /// Time left before the open transaction rolls back by itself.
+    pub fn auto_rollback_in(&self) -> Option<Duration> {
+        self.snapshot().txn?.remaining(self.actor.now())
+    }
+
+    // -----------------------------------------------------------------------
+    // Cancel
+    // -----------------------------------------------------------------------
+
+    /// Whether a dropped run sends a cancel (a failed lane is retried).
+    pub(crate) fn cancel_available(&self) -> bool {
+        self.cancel_unavailable().is_none()
+    }
+
+    /// Why this session cannot cancel, unless a retry might (a failed lane).
+    pub(crate) fn cancel_unavailable(&self) -> Option<CancelUnavailable> {
+        match self.shared.control.path() {
+            CancelPath::Unavailable(CancelUnavailable::LaneFailed { .. }) => None,
+            CancelPath::Unavailable(u) => Some(u),
+            _ => {
+                if let Target::OracleSidSerial(s) = &*self.address.read()
+                    && s.is_empty()
+                    && self.shared.control.path() == CancelPath::ControlSession
+                {
+                    return Some(CancelUnavailable::SessionIdUnknown { user: self.server_info().current_user });
+                }
+                None
+            }
+        }
+    }
+
+    /// Cancels `run` when it is the statement running on this session now
+    /// (checked under the session's lock, so a cancel never reaches another
+    /// run). Through the control lane, or Oracle's break.
+    pub(crate) async fn cancel_running(&self, run: session::RunId) -> Result<(), CancelError> {
+        if let Some(u) = self.cancel_unavailable() {
+            return Err(CancelError::Unavailable(u));
+        }
+        if !self.actor.is_running(run) {
+            return Err(CancelError::NotRunning);
+        }
+        if self.shared.control.path() == CancelPath::Break {
+            let started = Instant::now();
+            let r = control::interrupt(&self.backend()).map_err(|e| e.to_string());
+            self.tracer.record(Origin::Internal, "-- cancel (break)", started, r.clone().map(|_| "cancel requested".into()));
+            return r.map_err(CancelError::Failed);
+        }
+        let target = self.address.read().clone();
+        self.shared.cancel_with(&target, &self.tracer).await
+    }
+
+    fn canceller(&self) -> Canceller {
+        Canceller { lane: self.shared.clone(), target: self.address.read().clone(), tracer: self.tracer.clone() }
+    }
+
+    // -----------------------------------------------------------------------
+    // Owned runs
+    // -----------------------------------------------------------------------
+
+    /// Runs `work` as an owned run: waits for the run lock (a dropped
+    /// handle while waiting never starts it), then runs it to its end. The
+    /// task is never aborted.
+    fn start_owned<T, F>(self: &Arc<Self>, work: impl FnOnce(Arc<Self>) -> F + Send + 'static) -> (RunHandle, RunDone<T>)
+    where
+        T: Send + 'static,
+        F: std::future::Future<Output = T> + Send + 'static,
+    {
+        let shared = RunShared::new(Arc::downgrade(self));
+        {
+            let mut runs = self.runs.lock();
+            runs.retain(|r| r.strong_count() > 0);
+            runs.push(Arc::downgrade(&shared));
+        }
+        let handle = RunHandle::new(shared.clone(), self.id);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let me = self.clone();
+        crate::runtime().spawn(async move {
+            let guard = tokio::select! {
+                g = me.run_lock.lock() => Some(g),
+                _ = shared.wait_dropped() => None,
+            };
+            let Some(_guard) = guard else {
+                shared.finish();
+                return;
+            };
+            if me.closing.load(Ordering::SeqCst) || !shared.start() {
+                shared.finish();
+                return;
+            }
+            let out = RUN.scope(shared.clone(), work(me.clone())).await;
+            shared.finish();
+            let _ = tx.send(out);
+        });
+        (handle, RunDone::new(rx))
+    }
+
+    /// Streams a script typed by the user (see [`UserSession::stream_as`]).
+    pub fn start_streaming(
+        self: &Arc<Self>,
+        script: &str,
+        row_limit: usize,
+        req: RunRequest,
+        tx: tokio::sync::mpsc::Sender<StreamEvent>,
+    ) -> (RunHandle, RunDone<Gated<()>>) {
+        let script = script.to_string();
+        self.start_owned(move |s| async move { s.stream_as(gate::Source::Typed, &script, row_limit, req, tx).await })
+    }
+
+    /// [`UserSession::start_streaming`] for statements Jnana wrote for the
+    /// user (a table query): in Activity, not in History.
+    pub fn start_streaming_unrecorded(
+        self: &Arc<Self>,
+        script: &str,
+        row_limit: usize,
+        req: RunRequest,
+        tx: tokio::sync::mpsc::Sender<StreamEvent>,
+    ) -> (RunHandle, RunDone<Gated<()>>) {
+        let script = script.to_string();
+        self.start_owned(move |s| async move {
+            UNRECORDED.scope((), s.stream_as(gate::Source::Generated, &script, row_limit, req, tx)).await
+        })
+    }
+
+    /// Runs a script statement by statement, collecting results.
+    pub fn start_script(self: &Arc<Self>, script: &str, row_limit: usize, req: RunRequest) -> (RunHandle, RunDone<Gated<Vec<StatementResult>>>) {
+        let script = script.to_string();
+        self.start_owned(move |s| async move { s.script_as(gate::Source::Typed, &script, row_limit, req).await })
+    }
+
+    /// [`UserSession::start_script`] kept out of History (paging a table query).
+    pub fn start_script_unrecorded(
+        self: &Arc<Self>,
+        script: &str,
+        row_limit: usize,
+        req: RunRequest,
+    ) -> (RunHandle, RunDone<Gated<Vec<StatementResult>>>) {
+        let script = script.to_string();
+        self.start_owned(move |s| async move {
+            UNRECORDED.scope((), s.script_as(gate::Source::Generated, &script, row_limit, req)).await
+        })
+    }
+
+    /// Runs the statement of `src` under byte offset `cursor`.
+    #[allow(clippy::type_complexity)]
+    pub fn start_statement_at(
+        self: &Arc<Self>,
+        src: &str,
+        cursor: usize,
+        row_limit: usize,
+        req: RunRequest,
+    ) -> (RunHandle, RunDone<Gated<Option<(Range<usize>, StatementResult)>>>) {
+        let src = src.to_string();
+        self.start_owned(move |s| async move { s.statement_at(&src, cursor, row_limit, req).await })
+    }
+
+    /// The server's plan for one statement (see [`UserSession::explain`]).
+    pub fn start_explain(self: &Arc<Self>, sql_text: &str, analyze: bool, req: RunRequest) -> (RunHandle, RunDone<Result<Gated<Plan>>>) {
+        let sql_text = sql_text.to_string();
+        self.start_owned(move |s| async move { s.explain(&sql_text, analyze, req).await })
+    }
+
+    /// Whether the current owned run (if any) may send its next statement.
+    fn run_may_send() -> bool {
+        RUN.try_with(|r| r.may_send()).unwrap_or(true)
+    }
+
+    // -----------------------------------------------------------------------
+    // Schema and liveness
+    // -----------------------------------------------------------------------
+
+    /// Makes `schema` the session's current schema with
+    /// [`UserSession::schema_switch_sql`], logged as Internal activity, then
+    /// reads the current schema back. Waits for a running statement first.
+    pub async fn set_current_schema(&self, schema: &str) -> Result<()> {
+        let _lock = self.run_lock.lock().await;
+        let stmt = self.schema_switch_sql(schema);
+        // Built from the user's pick: generated SQL, through the gate (a
+        // refusal is the error).
+        if let Err(stop) = self.gated_run(gate::Source::Generated, std::slice::from_ref(&stmt), RunRequest::default()).await {
+            return match stop {
+                GateStop::Refused(r) => Err(r.into()),
+                GateStop::Confirm(_) => Err(anyhow::anyhow!("Switching the schema needs a confirmation, so it was not run.")),
+            };
+        }
+        let result = self.run_one(&stmt, 0, Origin::Internal, gate::Source::Generated).await;
+        let _ = self.refresh_current_schema().await;
+        match result.outcome {
+            Outcome::Error(e) | Outcome::Unknown(e) => Err(anyhow::anyhow!(e)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Reads the session's current schema from the server (logged as
+    /// Internal activity) and stores it; returns it. Callers hold the run
+    /// lock (or run inside a run).
+    pub(crate) async fn refresh_current_schema(&self) -> Result<Option<String>> {
+        let sql = sql::current_schema_sql(self.engine());
+        let row = self.session_row(sql).await?;
+        let get = |i: usize| row.get(i).cloned().flatten().filter(|s| !s.is_empty());
+        let read = SessionSchema { current: get(0), search_path: if self.engine() == Engine::Postgres { get(1) } else { None } };
+        let current = read.current.clone();
+        *self.session_schema.write() = read;
+        Ok(current)
+    }
+
+    /// Runs a one-row query on the session (whose state it reads) directly
+    /// on the backend, logging it as Internal activity.
+    pub(crate) async fn session_row(&self, sql: &str) -> Result<Vec<Option<String>>> {
+        if !self.actor.usable() {
+            anyhow::bail!(SESSION_LOST);
+        }
+        let started = Instant::now();
+        let mut sink = stream::Sink::collect(1);
+        let exec = self.backend().execute(sql, &mut sink, None).await;
+        let result = match exec {
+            Ok(Exec::Rows) => {
+                let rs = sink.into_result_set();
+                Ok((0..rs.columns.len()).map(|i| rs.cell(0, i).map(str::to_string)).collect::<Vec<_>>())
+            }
+            Ok(Exec::Affected(_)) => Err("no rows".to_string()),
+            Ok(Exec::Error(e)) => Err(e),
+            Err(e) => Err(format!("{e:#}")),
+        };
+        let status = result.as_ref().map(|_| "1 row".to_string()).map_err(Clone::clone);
+        self.tracer.record(Origin::Internal, sql, started, status);
+        result.map_err(|e| anyhow::anyhow!(e))
+    }
+
+    /// Pings the session and reports the result (a dead one is lost).
+    pub async fn check_alive(&self) -> bool {
+        let (epoch, backend) = self.actor.current(|| self.backend());
+        let alive = backend.ping().await;
+        self.actor.apply(session::Input::Ping { alive, rtt: None, epoch });
+        alive
+    }
+
+    /// Pings the session now, reporting liveness and latency. Never reconnects.
+    pub async fn ping(&self) -> Option<Duration> {
+        let started = Instant::now();
+        let (epoch, backend) = self.actor.current(|| self.backend());
+        let alive = tokio::time::timeout(Duration::from_secs(10), backend.ping()).await.unwrap_or(false);
+        let rtt = alive.then(|| started.elapsed());
+        self.actor.apply(session::Input::Ping { alive, rtt, epoch });
+        rtt
+    }
+
+    // -----------------------------------------------------------------------
+    // Reconnect
+    // -----------------------------------------------------------------------
+
+    /// Opens a fresh server session for this one and swaps it in (a new
+    /// epoch); its transaction, if any, is gone. Re-establishes the shared
+    /// transport first when it is down (a dead tunnel), once.
+    pub async fn reconnect_staged(&self, progress: impl Fn(Stage, StageState) + Send + Sync) -> Result<(), ConnectError> {
+        self.replace_session(progress, false).await
+    }
+
+    /// See [`UserSession::reconnect_staged`]. `announce`: Jnana's own
+    /// recovery after a loss, so a failure is published as `ReconnectFailed`.
+    pub(crate) async fn replace_session(
+        &self,
+        progress: impl Fn(Stage, StageState) + Send + Sync,
+        announce: bool,
+    ) -> Result<(), ConnectError> {
+        let _one_at_a_time = self.shared.reconnecting.lock().await;
+        self.actor.apply(session::Input::ReconnectStarted);
+        let label = format!("-- reconnect {} {} {}", self.engine().label(), self.profile().target(), self.id);
+        let opened = async {
+            self.shared.ensure_transport(false, &progress).await?;
+            let t = self.shared.transport.read().dial();
+            crate::connect::open_session(&t, &self.tracer, &label, &progress).await.map(|r| (r, t.reach))
+        }
+        .await;
+        let ((backend, info), reach) = match opened {
+            Ok(v) => v,
+            Err(e) => {
+                self.actor.apply(session::Input::ReconnectFailed { message: e.to_string(), announce });
+                return Err(e);
+            }
+        };
+        if self.closing.load(Ordering::SeqCst) {
+            // Closed meanwhile: the new session is not installed or announced.
+            let _ = tokio::time::timeout(Duration::from_secs(2), backend.close()).await;
+            return Ok(());
+        }
+        let address = backend.target();
+        let mut old = None;
+        // The swap and the new epoch go together (see `Session::apply_with`).
+        self.actor.apply_with(session::Input::Reconnected { latency: Some(reach) }, || {
+            old = Some(std::mem::replace(&mut *self.backend.write(), Arc::new(backend)));
+        });
+        let old = old.expect("swapped");
+        *self.info.write() = info.clone();
+        // The new server details (pid / thread / SID) for the projection.
+        self.shared.fanout.publish(crate::ConnectionEvent::SessionOpened { session: self.id, info });
+        *self.address.write() = address;
+        // A fresh session starts from the server's default schema again.
+        *self.session_schema.write() = SessionSchema::default();
+        let _ = self.refresh_current_schema().await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), old.close()).await;
+        Ok(())
+    }
+
+    /// The session was lost before a statement was sent: reconnect once
+    /// (published as `Reconnected` / `ReconnectFailed`) and say so.
+    async fn recover(&self) -> String {
+        let name = self.profile().display_name();
+        match Box::pin(self.replace_session(|_, _| {}, true)).await {
+            Ok(()) => format!("Reconnected to {name}. Your last statement did not run; run it again."),
+            Err(e) => format!("{SESSION_LOST}\nReconnecting failed: {e}"),
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // The gate and execution
+    // -----------------------------------------------------------------------
+
+    fn mode(&self) -> gate::Mode {
+        gate::Mode::of(self.profile())
+    }
+
+    /// Whether the session is lost and the profile waits for Reconnect.
+    fn waits_for_reconnect(&self) -> bool {
+        self.profile().reconnect == ReconnectMode::Manual && !self.actor.usable() && self.snapshot().link != Link::Closed
+    }
+
+    /// The one entry of every gated run, for this session: reads the session
+    /// as the gate sees it, checks the caller's epoch, asks
+    /// [`gate::evaluate`], and checks or issues the confirmation token
+    /// (this session's `TokenBook`).
+    pub(crate) async fn gated_run(&self, source: gate::Source, statements: &[String], req: RunRequest) -> Result<Epoch, GateStop> {
+        let name = self.profile().display_name();
+        let first = statements.first().map(String::as_str).unwrap_or_default();
+        let state = self.actor.gate_state();
+        let hash = session::script_hash(statements);
+        // Consumed whenever presented, valid or not.
+        let covered = req.token.and_then(|t| self.actor.take_token(t, hash, source, state));
+        if let Some(expected) = req.expect_epoch
+            && expected != state.epoch
+        {
+            let reason = RefuseReason::SessionReplaced { expected, current: state.epoch };
+            let message = gate::session_replaced_message(&name, req.expect_txn);
+            return Err(self.refused(Refusal { reason, statement: first.to_string(), message }));
+        }
+        if source != gate::Source::Internal && self.waits_for_reconnect() {
+            return Err(self.refused(gate::refuse(RefuseReason::SessionLost, first, &name)));
+        }
+        match gate::evaluate(self.mode(), self.engine(), gate::prefs(), state, source, statements, &name) {
+            gate::Verdict::Allow => Ok(state.epoch),
+            gate::Verdict::Refuse(r) => Err(self.refused(r)),
+            gate::Verdict::Confirm(reasons) => {
+                if let Some(covered) = covered
+                    && reasons.iter().all(|r| covered.contains(r))
+                {
+                    let kinds: Vec<&str> = reasons.iter().map(Reason::kind).collect();
+                    self.tracer.record(Origin::Internal, &format!("-- confirmed: {}", kinds.join(", ")), Instant::now(), Ok("confirmed".into()));
+                    Ok(state.epoch)
+                } else {
+                    let token = self.actor.issue_token(hash, source, reasons.clone(), state);
+                    Err(GateStop::Confirm(Confirmation { reasons, token }))
+                }
+            }
+        }
+    }
+
+    /// Logs a refusal once, as the user's statement, and stops the run.
+    fn refused(&self, r: Refusal) -> GateStop {
+        self.tracer.record(Origin::User, &r.statement, Instant::now(), Err(r.message.clone()));
+        GateStop::Refused(r)
+    }
+
+    /// Runs one statement on the session, feeding rows to `sink`, reports
+    /// it to the session (which tracks the transaction and the link), and
+    /// logs it with `origin`. Text from the user (`source` not Internal) is
+    /// checked by the gate again right before it is sent, and wrapped as
+    /// [`gate::guard`] says. In an owned run whose handle was dropped,
+    /// nothing more is sent but a guard's closing ROLLBACK.
+    pub(crate) async fn exec(
+        &self,
+        stmt: &str,
+        sink: &mut stream::Sink<'_>,
+        origin: Origin,
+        source: gate::Source,
+        purpose: session::Purpose,
+    ) -> Executed {
+        let started = Instant::now();
+        let engine = self.engine();
+        let class = safety::classify(stmt, engine);
+        let name = self.profile().display_name();
+        // An end (`Purpose::End`) that found its transaction already ended.
+        let mut end_gone = false;
+        let mut note = None;
+        let mut sent = false;
+        let closing_guard = purpose == session::Purpose::Guard && sql::first_keyword(stmt) == "ROLLBACK";
+        if !closing_guard && !Self::run_may_send() {
+            // The handle was dropped: nothing is sent or logged.
+            return Executed {
+                outcome: StreamOutcome::Error(crate::RUN_STOPPED.into()),
+                elapsed: Duration::ZERO,
+                kind: Some(ErrorKind::Refused),
+                end_gone,
+                note,
+                sent,
+            };
+        }
+        let refusal = if source == gate::Source::Internal {
+            None
+        } else {
+            gate::refusal_for(self.mode(), engine, source, self.in_transaction(), stmt, &name)
+        };
+        let (outcome, kind) = if let Some(r) = refusal {
+            (StreamOutcome::Error(r.message), Some(ErrorKind::Refused))
+        } else if !self.actor.usable() {
+            if self.profile().reconnect == ReconnectMode::Manual {
+                (StreamOutcome::Error(gate::session_lost_message(&name)), Some(ErrorKind::SessionLost))
+            } else {
+                // Lost earlier (keep-alive or a failed statement): reconnect
+                // once now, but never run the statement on the new session.
+                let msg = self.recover().await;
+                (StreamOutcome::Error(msg), Some(ErrorKind::SessionLost))
+            }
+        } else {
+            let in_txn = self.in_transaction();
+            let guard = if source == gate::Source::Internal { gate::Guard::None } else { gate::guard(self.mode(), engine, class, in_txn) };
+            let (before, after) = gate::guard_statements(guard, engine);
+            let opened = match before {
+                Some(b) => {
+                    let purpose = if guard == gate::Guard::ReadTxn { session::Purpose::Guard } else { session::Purpose::Statement };
+                    let mut s = stream::Sink::collect(0);
+                    let r = Box::pin(self.exec(b, &mut s, Origin::Internal, gate::Source::Internal, purpose)).await;
+                    match r.outcome {
+                        StreamOutcome::Error(e) | StreamOutcome::Unknown(e) => Err((e, r.kind)),
+                        _ => Ok(()),
+                    }
+                }
+                None => Ok(()),
+            };
+            match opened {
+                // The guard failed: the statement was not sent.
+                Err((e, kind)) => (StreamOutcome::Error(e), kind.or(Some(ErrorKind::Server))),
+                // Dropped between the guard and the statement: only the
+                // guard's ROLLBACK goes out.
+                Ok(()) if !Self::run_may_send() => {
+                    if let Some(a) = after
+                        && self.actor.usable()
+                    {
+                        let mut s = stream::Sink::collect(0);
+                        let _ = Box::pin(self.exec(a, &mut s, Origin::Internal, gate::Source::Internal, session::Purpose::Guard)).await;
+                    }
+                    return Executed {
+                        outcome: StreamOutcome::Error(crate::RUN_STOPPED.into()),
+                        elapsed: started.elapsed(),
+                        kind: Some(ErrorKind::Refused),
+                        end_gone,
+                        note,
+                        sent,
+                    };
+                }
+                Ok(()) => {
+                    let (outcome, kind) = self.send(stmt, sink, class, origin, purpose, &mut end_gone).await;
+                    // `send` refuses (sends nothing) on a replaced session.
+                    sent = kind != Some(ErrorKind::Refused);
+                    if let Some(a) = after
+                        && self.actor.usable()
+                    {
+                        let mut s = stream::Sink::collect(0);
+                        let _ = Box::pin(self.exec(a, &mut s, Origin::Internal, gate::Source::Internal, session::Purpose::Guard)).await;
+                    }
+                    if kind.is_none()
+                        && source != gate::Source::Internal
+                        && matches!(class, StatementClass::Session | StatementClass::Transaction)
+                    {
+                        // A setting that can't be checked or restored stops
+                        // the run: the script never sends its next statement.
+                        match self.recheck_safety().await {
+                            Ok(n) => {
+                                note = n;
+                                (outcome, kind)
+                            }
+                            Err(problem) => (StreamOutcome::Error(problem), Some(ErrorKind::SessionLost)),
+                        }
+                    } else {
+                        (outcome, kind)
+                    }
+                }
+            }
+        };
+        let elapsed = started.elapsed();
+        let status = match &outcome {
+            StreamOutcome::Rows { count, truncated } => Ok(format!(
+                "{count} row{}{}",
+                if *count == 1 { "" } else { "s" },
+                if *truncated { " (limit reached)" } else { "" }
+            )),
+            StreamOutcome::Affected(n) => Ok(format!("{n} affected")),
+            StreamOutcome::Error(e) => Err(e.clone()),
+            // History and Activity keep it unknown, never "failed" alone.
+            StreamOutcome::Unknown(e) => Err(format!("Outcome unknown: {e}")),
+        };
+        let schema_may_have_changed =
+            origin == Origin::User && status.is_ok() && sql::may_change_session_schema(stmt, engine);
+        if origin == Origin::User && UNRECORDED.try_with(|_| ()).is_err() {
+            self.shared.record_history(stmt, elapsed, &status);
+        }
+        self.tracer.record(origin, stmt, started, status);
+        if schema_may_have_changed {
+            // Logged after the statement that caused it.
+            let _ = self.refresh_current_schema().await;
+        }
+        Executed { outcome, elapsed, kind, end_gone, note, sent }
+    }
+
+    /// Sends `stmt` on the backend and reports it to the session. A failure
+    /// on a dead link is the run's loss: the statement may or may not have
+    /// taken effect ([`StreamOutcome::Unknown`]), and the session is told
+    /// what was in flight.
+    async fn send(
+        &self,
+        stmt: &str,
+        sink: &mut stream::Sink<'_>,
+        class: StatementClass,
+        origin: Origin,
+        purpose: session::Purpose,
+        end_gone: &mut bool,
+    ) -> (StreamOutcome, Option<ErrorKind>) {
+        let engine = self.engine();
+        let in_txn = self.snapshot().txn.map(|t| t.id);
+        // A run the gate approved runs only on the session it approved it
+        // for: checked with the backend's pick, under the session's lock.
+        let approved = APPROVED.try_with(|e| *e).ok();
+        let Some((run, epoch, backend)) = self.actor.start_run(approved, || self.backend()) else {
+            let name = self.profile().display_name();
+            return (StreamOutcome::Error(gate::session_replaced_message(&name, None)), Some(ErrorKind::Refused));
+        };
+        // Reports the run finished if this future is dropped midway.
+        let mut guard = session::RunGuard::new(&self.actor, run);
+        let closing_guard = purpose == session::Purpose::Guard && sql::first_keyword(stmt) == "ROLLBACK";
+        if !RUN.try_with(|r| r.statement_started(run, closing_guard)).unwrap_or(true) {
+            // Dropped since the last check: nothing is sent.
+            return (StreamOutcome::Error(crate::RUN_STOPPED.into()), Some(ErrorKind::Refused));
+        }
+        // Oracle has no session statement timeout: cancel from here, through
+        // the control lane (only its timer is ever aborted).
+        let watchdog = match (engine, self.profile().statement_timeout) {
+            (Engine::Oracle, Some(limit)) => {
+                let me = self.shared.session(self.id);
+                Some(tokio::spawn(async move {
+                    tokio::time::sleep(limit).await;
+                    if let Some(me) = me {
+                        me.timeout_cancel(run).await;
+                    }
+                }))
+            }
+            _ => None,
+        };
+        let early_stop = match engine {
+            // Cancelling inside a transaction would abort it: drained instead.
+            Engine::Postgres if in_txn.is_some() => None,
+            Engine::Postgres | Engine::MySql => Some(self.canceller()),
+            Engine::Oracle => None,
+        };
+        let exec = backend.execute(stmt, sink, early_stop.as_ref()).await;
+        if let Some(w) = watchdog {
+            w.abort();
+        }
+        sink.flush().await;
+        let outcome = match exec {
+            Ok(Exec::Rows) => StreamOutcome::Rows { count: sink.row_count(), truncated: sink.truncated() },
+            Ok(Exec::Affected(n)) => StreamOutcome::Affected(n),
+            Ok(Exec::Error(e)) => StreamOutcome::Error(e),
+            Err(e) => StreamOutcome::Error(format!("{e:#}")),
+        };
+        let failed = matches!(outcome, StreamOutcome::Error(_));
+        let lost = failed && !backend.ping().await;
+        guard.disarm();
+        let _ = RUN.try_with(|r| r.statement_ended());
+        let autocommit_off = engine == Engine::MySql && self.profile().confirms_commits();
+        let step = session::TxnStep::with(stmt, engine, autocommit_off);
+        let applied = self.actor.apply(session::Input::StatementFinished {
+            run,
+            statement: stmt.trim().to_string(),
+            class,
+            step,
+            origin,
+            purpose,
+            ok: !failed,
+            rows_changed: if let StreamOutcome::Affected(n) = &outcome { *n } else { 0 },
+            server_rolled_back: matches!(&outcome, StreamOutcome::Error(e)
+                if !lost && (sql::server_rolled_back(engine, e)
+                    || (step == session::TxnStep::Commits && sql::failed_commit_rolled_back(engine, e)))),
+        });
+        *end_gone = applied.gone;
+        match outcome {
+            StreamOutcome::Error(e) if lost => {
+                let in_flight = (purpose != session::Purpose::Guard).then(|| in_flight_of(stmt, step, purpose, in_txn));
+                let applied = self.actor.apply(session::Input::LinkLost { in_flight, epoch });
+                if applied.actions.contains(&session::Action::Reconnect) {
+                    // Published as Reconnected / ReconnectFailed; the
+                    // statement is never re-run.
+                    let _ = Box::pin(self.replace_session(|_, _| {}, true)).await;
+                }
+                if purpose == session::Purpose::Guard {
+                    (StreamOutcome::Error(e), Some(ErrorKind::SessionLost))
+                } else {
+                    (StreamOutcome::Unknown(e), Some(ErrorKind::OutcomeUnknown))
+                }
+            }
+            StreamOutcome::Error(e) => (StreamOutcome::Error(e), Some(ErrorKind::Server)),
+            ok => (ok, None),
+        }
+    }
+
+    /// The Oracle statement timeout ran out for `run`: cancel it through the
+    /// control lane, or say once that it cannot.
+    async fn timeout_cancel(&self, run: session::RunId) {
+        match self.cancel_running(run).await {
+            Err(CancelError::Unavailable(_)) => {
+                if !self.timeout_warned.swap(true, Ordering::SeqCst) {
+                    self.tracer.record(
+                        Origin::Internal,
+                        "-- statement timeout: cancel unavailable",
+                        Instant::now(),
+                        Err("cancel unavailable".into()),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// After a user statement that changes session or transaction
+    /// settings, on a read-only or MySQL confirm-commits connection: checks
+    /// the server still holds the safety settings, and turns a setting back
+    /// on (logged as Internal) when the statement turned it off. Returns
+    /// the note for that statement. `Err` sets the session aside as lost.
+    async fn recheck_safety(&self) -> Result<Option<String>, String> {
+        let version = self.server_info().version;
+        let read = |check: &'static str| async move {
+            self.session_row(check).await.map(|row| row.first().cloned().flatten().unwrap_or_default()).map_err(|e| format!("{e:#}"))
+        };
+        for check in safety::safety_checks(self.profile(), &version) {
+            let value = match read(check.sql).await {
+                Ok(v) => v,
+                Err(e) => return Err(self.set_aside(safety::recheck_failed_message(&e))),
+            };
+            if value.trim().eq_ignore_ascii_case(check.expect) {
+                continue;
+            }
+            let mut sink = stream::Sink::collect(0);
+            let r = Box::pin(self.exec(check.restore, &mut sink, Origin::Internal, gate::Source::Internal, session::Purpose::Statement)).await;
+            let restored = match r.outcome {
+                StreamOutcome::Error(e) | StreamOutcome::Unknown(e) => Err(e),
+                _ => match read(check.sql).await {
+                    Ok(v) if v.trim().eq_ignore_ascii_case(check.expect) => Ok(()),
+                    Ok(v) => Err(format!("it still reads {}", v.trim())),
+                    Err(e) => Err(e),
+                },
+            };
+            return match restored {
+                Ok(()) => Ok(Some(safety::drift_message(&check).to_string())),
+                Err(e) => Err(self.set_aside(safety::restore_failed_message(&check, &e))),
+            };
+        }
+        Ok(None)
+    }
+
+    /// Treats the session as lost after a safety check failed. Returns `message`.
+    fn set_aside(&self, message: String) -> String {
+        let (epoch, ()) = self.actor.current(|| ());
+        let _ = self.actor.apply(session::Input::LinkLost { in_flight: None, epoch });
+        message
+    }
+
+    async fn run_one(&self, stmt: &str, row_limit: usize, origin: Origin, source: gate::Source) -> StatementResult {
+        let mut sink = stream::Sink::collect(row_limit);
+        let r = self.exec(stmt, &mut sink, origin, source, session::Purpose::Statement).await;
+        let outcome = match r.outcome {
+            StreamOutcome::Rows { .. } => Outcome::Rows(sink.into_result_set()),
+            StreamOutcome::Affected(n) => Outcome::Affected(n),
+            StreamOutcome::Error(e) => Outcome::Error(e),
+            StreamOutcome::Unknown(e) => Outcome::Unknown(e),
+        };
+        StatementResult { sql: stmt.to_string(), outcome, elapsed: r.elapsed, error_kind: r.kind, note: r.note }
+    }
+
+    /// Runs a script, delivering results as they arrive: for each statement
+    /// `Started`, then `Columns` and `Rows` chunks, then `Done`. Stops at the
+    /// first error. The whole script passes the gate first.
+    pub(crate) async fn stream_as(
+        &self,
+        source: gate::Source,
+        script: &str,
+        row_limit: usize,
+        req: RunRequest,
+        tx: tokio::sync::mpsc::Sender<StreamEvent>,
+    ) -> Gated<()> {
+        let statements = sql::split_statements(script, self.engine());
+        let approved = match self.gated_run(source, &statements, req).await {
+            Ok(epoch) => epoch,
+            Err(stop) => return stop.into_gated(),
+        };
+        APPROVED
+            .scope(approved, async move {
+                for (i, stmt) in statements.into_iter().enumerate() {
+                    if !Self::run_may_send() {
+                        break;
+                    }
+                    if tx.send(StreamEvent::Started { stmt: i, sql: stmt.clone() }).await.is_err() {
+                        break;
+                    }
+                    let mut sink = stream::Sink::stream(row_limit, &tx, i);
+                    let r = self.exec(&stmt, &mut sink, Origin::User, source, session::Purpose::Statement).await;
+                    let failed = matches!(r.outcome, StreamOutcome::Error(_) | StreamOutcome::Unknown(_));
+                    let summary = StreamSummary {
+                        sql: stmt,
+                        outcome: r.outcome,
+                        elapsed: r.elapsed,
+                        first_rows_after: sink.first_rows_after(),
+                        error_kind: r.kind,
+                        note: r.note,
+                        sent: r.sent,
+                    };
+                    if tx.send(StreamEvent::Done { stmt: i, summary }).await.is_err() || failed {
+                        break;
+                    }
+                }
+            })
+            .await;
+        Gated::Ran(())
+    }
+
+    pub(crate) async fn script_as(&self, source: gate::Source, script: &str, row_limit: usize, req: RunRequest) -> Gated<Vec<StatementResult>> {
+        let statements = sql::split_statements(script, self.engine());
+        let approved = match self.gated_run(source, &statements, req).await {
+            Ok(epoch) => epoch,
+            Err(stop) => return stop.into_gated(),
+        };
+        let results = APPROVED
+            .scope(approved, async move {
+                let mut results = Vec::with_capacity(statements.len());
+                for stmt in statements {
+                    if !Self::run_may_send() {
+                        break;
+                    }
+                    let r = self.run_one(&stmt, row_limit, Origin::User, source).await;
+                    let failed = matches!(r.outcome, Outcome::Error(_) | Outcome::Unknown(_));
+                    results.push(r);
+                    if failed {
+                        break;
+                    }
+                }
+                results
+            })
+            .await;
+        Gated::Ran(results)
+    }
+
+    pub(crate) async fn statement_at(
+        &self,
+        src: &str,
+        cursor: usize,
+        row_limit: usize,
+        req: RunRequest,
+    ) -> Gated<Option<(Range<usize>, StatementResult)>> {
+        let Some(range) = sql::statement_at(src, cursor, self.engine()) else { return Gated::Ran(None) };
+        let stmt = src[range.clone()].trim().to_string();
+        let approved = match self.gated_run(gate::Source::Typed, std::slice::from_ref(&stmt), req).await {
+            Ok(epoch) => epoch,
+            Err(stop) => return stop.into_gated(),
+        };
+        let result = APPROVED.scope(approved, self.run_one(&stmt, row_limit, Origin::User, gate::Source::Typed)).await;
+        Gated::Ran(Some((range, result)))
+    }
+
+    /// The server's plan for one statement, through the gate
+    /// ([`gate::Source::Explain`]); logged as the user's statement, kept out
+    /// of History. Oracle's `EXPLAIN PLAN` runs on the metadata lane (a
+    /// `Now` job that is never shared).
+    pub(crate) async fn explain(&self, sql_text: &str, analyze: bool, req: RunRequest) -> Result<Gated<Plan>> {
+        let mut stmts = sql::split_statements(sql_text, self.engine());
+        if stmts.len() != 1 {
+            anyhow::bail!("Explain needs exactly one statement, got {}.", stmts.len());
+        }
+        let stmt = stmts.remove(0);
+        let source = gate::Source::Explain { analyze };
+        let approved = match self.gated_run(source, std::slice::from_ref(&stmt), req).await {
+            Ok(epoch) => epoch,
+            Err(stop) => return Ok(stop.into_gated()),
+        };
+        let mariadb = self.server_info().version.starts_with("MariaDB");
+        let explain_sql = match (self.engine(), analyze) {
+            (Engine::Oracle, true) => anyhow::bail!(gate::ANALYZE_UNAVAILABLE),
+            (Engine::Oracle, false) => {
+                let plan = self.shared.oracle_explain(&stmt, self.current_schema());
+                // A dropped run stops waiting (its ticket withdraws or drains),
+                // so the run lock is not held behind the metadata queue.
+                let dropped = async {
+                    match RUN.try_with(|r| r.clone()) {
+                        Ok(run) => run.wait_dropped().await,
+                        Err(_) => std::future::pending().await,
+                    }
+                };
+                return tokio::select! {
+                    p = plan => p.map(|p| Gated::Ran((*p).clone())).map_err(|e| anyhow::anyhow!(e)),
+                    () = dropped => anyhow::bail!(crate::RUN_STOPPED),
+                };
+            }
+            (Engine::Postgres, false) => format!("EXPLAIN (FORMAT JSON) {stmt}"),
+            (Engine::Postgres, true) => format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {stmt}"),
+            (Engine::MySql, false) => format!("EXPLAIN FORMAT=JSON {stmt}"),
+            (Engine::MySql, true) if mariadb => format!("ANALYZE FORMAT=JSON {stmt}"),
+            (Engine::MySql, true) => format!("EXPLAIN ANALYZE {stmt}"),
+        };
+        let r = APPROVED.scope(approved, UNRECORDED.scope((), self.run_one(&explain_sql, 10_000, Origin::User, source))).await;
+        let raw = match r.outcome {
+            Outcome::Rows(rs) => (0..rs.row_count()).filter_map(|i| rs.cell(i, 0)).collect::<Vec<_>>().join("\n"),
+            Outcome::Affected(_) => anyhow::bail!("The server returned no plan."),
+            Outcome::Error(e) | Outcome::Unknown(e) => anyhow::bail!(e),
+        };
+        match (self.engine(), analyze) {
+            (Engine::Postgres, _) => plan::parse_postgres(&raw, analyze),
+            (Engine::MySql, true) if !mariadb => plan::parse_mysql_tree(&raw),
+            _ => plan::parse_mysql_json(&raw, analyze),
+        }
+        .map(Gated::Ran)
+    }
+
+    /// Runs the user's session settings the last reconnect did not restore
+    /// again, each through the gate as generated SQL. Refused as a whole
+    /// when the session moved past `epoch`. Clears `not_restored` once done.
+    pub async fn replay_settings(&self, epoch: Epoch, req: RunRequest) -> Gated<Vec<StatementResult>> {
+        let _lock = self.run_lock.lock().await;
+        let snap = self.snapshot();
+        let name = self.profile().display_name();
+        let first = snap.not_restored.first().cloned().unwrap_or_default();
+        if snap.epoch != epoch {
+            let reason = RefuseReason::SessionReplaced { expected: epoch, current: snap.epoch };
+            return Gated::Refused(Refusal { reason, statement: first, message: gate::session_replaced_message(&name, None) });
+        }
+        let mut results = Vec::with_capacity(snap.not_restored.len());
+        for stmt in snap.not_restored {
+            let req = RunRequest { token: None, expect_epoch: req.expect_epoch.or(Some(epoch)), expect_txn: None };
+            match self.gated_run(gate::Source::Generated, std::slice::from_ref(&stmt), req).await {
+                Ok(approved) => results.push(
+                    APPROVED.scope(approved, UNRECORDED.scope((), self.run_one(&stmt, 0, Origin::User, gate::Source::Generated))).await,
+                ),
+                Err(GateStop::Refused(r)) if matches!(r.reason, RefuseReason::SessionReplaced { .. } | RefuseReason::SessionLost) => {
+                    return Gated::Refused(r);
+                }
+                Err(GateStop::Refused(r)) => results.push(StatementResult {
+                    sql: stmt,
+                    outcome: Outcome::Error(r.message),
+                    elapsed: Duration::ZERO,
+                    error_kind: Some(ErrorKind::Refused),
+                    note: None,
+                }),
+                // Settings never need a question; a bug if they do.
+                Err(GateStop::Confirm(c)) => {
+                    debug_assert!(false, "a replayed setting asked for a confirmation: {:?}", c.reasons);
+                    results.push(StatementResult {
+                        sql: stmt,
+                        outcome: Outcome::Error("This setting needs a confirmation, so it was not run.".into()),
+                        elapsed: Duration::ZERO,
+                        error_kind: Some(ErrorKind::Refused),
+                        note: None,
+                    });
+                }
+            }
+        }
+        self.actor.apply(session::Input::ReplayedSettings { epoch });
+        Gated::Ran(results)
+    }
+
+    /// The user dismissed the settings `epoch`'s reconnect did not restore.
+    pub fn dismiss_not_restored(&self, epoch: Epoch) {
+        self.actor.apply(session::Input::DismissNotRestored { epoch });
+    }
+
+    // -----------------------------------------------------------------------
+    // Transactions
+    // -----------------------------------------------------------------------
+
+    /// Commits transaction `txn` of this session (`COMMIT`, logged as a
+    /// user statement). [`TxnError::Gone`], with nothing sent, when `txn` is
+    /// not this session's open transaction (it ended, is ending, or belongs
+    /// to another session). Waits for a run of the session to finish.
+    pub async fn commit(&self, txn: TxnId) -> Result<(), TxnError> {
+        let _lock = self.run_lock.lock().await;
+        self.end_txn(txn, session::TxnEnd::Commit, Origin::User).await
+    }
+
+    /// Rolls back transaction `txn` of this session (`ROLLBACK`).
+    pub async fn rollback(&self, txn: TxnId) -> Result<(), TxnError> {
+        let _lock = self.run_lock.lock().await;
+        self.end_txn(txn, session::TxnEnd::Rollback(RollbackCause::User), Origin::User).await
+    }
+
+    /// Asks the session to end `txn`, then sends the statement. The caller
+    /// holds the run lock.
+    async fn end_txn(&self, txn: TxnId, end: session::TxnEnd, origin: Origin) -> Result<(), TxnError> {
+        let input = match end {
+            session::TxnEnd::Commit => session::Input::Commit { txn },
+            session::TxnEnd::Rollback(cause) => session::Input::Rollback { txn, cause },
+        };
+        let applied = self.actor.apply(input);
+        if let Some(epoch) = applied.lost {
+            return Err(TxnError::Lost { txn, epoch });
+        }
+        if applied.gone {
+            return Err(TxnError::Gone);
+        }
+        self.send_end(txn, end, origin).await
+    }
+
+    /// Sends the COMMIT / ROLLBACK that ends `txn`, once the session asked
+    /// for it (a command above, or its automatic rollback).
+    pub(crate) async fn send_end(&self, txn: TxnId, end: session::TxnEnd, origin: Origin) -> Result<(), TxnError> {
+        let stmt = match end {
+            session::TxnEnd::Commit => "COMMIT",
+            session::TxnEnd::Rollback(_) => "ROLLBACK",
+        };
+        let mut sink = stream::Sink::collect(0);
+        let r = self.exec(stmt, &mut sink, origin, gate::Source::Internal, session::Purpose::End { txn, end }).await;
+        match r.outcome {
+            StreamOutcome::Unknown(_) if matches!(end, session::TxnEnd::Commit) => Err(TxnError::Failed(COMMIT_UNKNOWN.into())),
+            StreamOutcome::Error(e) | StreamOutcome::Unknown(e) => Err(TxnError::Failed(e)),
+            _ if r.end_gone => Err(TxnError::Gone),
+            _ => Ok(()),
+        }
+    }
+
+    /// Applies grid edits to `target` in one transaction of this session
+    /// (see `sql::edit_script`). Refused while the session has a
+    /// transaction of its own. Waits for a run of the session to finish.
+    pub async fn apply_edits(
+        &self,
+        target: &sql::TableRef,
+        columns: &[Column],
+        key_columns: &[usize],
+        changes: &[sql::RowChange],
+    ) -> Result<AppliedEdits> {
+        let _lock = self.run_lock.lock().await;
+        // In Activity, not in History: the user reviewed edits, not SQL.
+        UNRECORDED.scope((), self.apply_edits_in_transaction(target, columns, key_columns, changes)).await
+    }
+
+    async fn apply_edits_in_transaction(
+        &self,
+        target: &sql::TableRef,
+        columns: &[Column],
+        key_columns: &[usize],
+        changes: &[sql::RowChange],
+    ) -> Result<AppliedEdits> {
+        let engine = self.engine();
+        let order = sql::edit_order(changes);
+        let mut statements = Vec::with_capacity(changes.len());
+        let mut kinds = Vec::with_capacity(changes.len());
+        for i in order {
+            if let Some(stmt) = sql::edit_statement(engine, target, columns, key_columns, &changes[i]) {
+                statements.push(stmt);
+                kinds.push(&changes[i]);
+            }
+        }
+        let script = sql::edit_script(engine, &statements);
+        if statements.is_empty() {
+            return Ok(AppliedEdits { sql: String::new(), statements: 0 });
+        }
+        let approved = match self.gated_run(gate::Source::Generated, &statements, RunRequest::default()).await {
+            Ok(epoch) => epoch,
+            Err(GateStop::Refused(r)) => return Err(r.into()),
+            Err(GateStop::Confirm(c)) => {
+                debug_assert!(false, "grid edits asked for a confirmation: {:?}", c.reasons);
+                anyhow::bail!("These changes need a confirmation, so they were not applied.");
+            }
+        };
+        // BEGIN, every edit and COMMIT on the session the gate approved: a
+        // reconnect meanwhile refuses the rest rather than run it in
+        // autocommit.
+        APPROVED.scope(approved, self.send_edits(engine, &statements, kinds)).await?;
+        Ok(AppliedEdits { sql: script, statements: statements.len() })
+    }
+
+    async fn send_edits(&self, engine: Engine, statements: &[String], kinds: Vec<&sql::RowChange>) -> Result<()> {
+        if self.in_transaction() {
+            anyhow::bail!(
+                "A transaction is open on this connection. Commit or roll it back first, so these changes run on their own."
+            );
+        }
+        if engine != Engine::Oracle
+            && let Outcome::Error(e) | Outcome::Unknown(e) = self.run_one("BEGIN", 0, Origin::User, gate::Source::Generated).await.outcome
+        {
+            anyhow::bail!(e);
+        }
+        for (stmt, change) in statements.iter().zip(kinds) {
+            let problem = match self.run_one(stmt, 0, Origin::User, gate::Source::Generated).await.outcome {
+                Outcome::Error(e) | Outcome::Unknown(e) => Some(e),
+                Outcome::Affected(n) => match change {
+                    sql::RowChange::Insert { .. } => None,
+                    sql::RowChange::Update { .. } if n == 0 && engine == Engine::MySql => None,
+                    _ if n == 1 => None,
+                    c if n == 0 => Some(format!(
+                        "{} matched no row: it was changed or deleted since it was fetched.",
+                        c.verb()
+                    )),
+                    c => Some(format!("{} matched {n} rows instead of one.", c.verb())),
+                },
+                Outcome::Rows(_) => None,
+            };
+            if let Some(problem) = problem {
+                self.roll_back_edits().await;
+                anyhow::bail!(problem);
+            }
+        }
+        if let Outcome::Error(e) | Outcome::Unknown(e) = self.run_one("COMMIT", 0, Origin::User, gate::Source::Generated).await.outcome {
+            self.roll_back_edits().await;
+            anyhow::bail!(e);
+        }
+        Ok(())
+    }
+
+    async fn roll_back_edits(&self) {
+        match self.snapshot().txn {
+            Some(t) => {
+                let _ = self.end_txn(t.id, session::TxnEnd::Rollback(RollbackCause::Failed), Origin::User).await;
+            }
+            None => {
+                let _ = self.run_one("ROLLBACK", 0, Origin::User, gate::Source::Internal).await;
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Closing
+    // -----------------------------------------------------------------------
+
+    /// Marks every unfinished run dropped and cancels it; queued runs never
+    /// start.
+    pub(crate) fn abandon_runs(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+        let runs: Vec<Arc<RunShared>> = self.runs.lock().iter().filter_map(Weak::upgrade).collect();
+        for r in runs {
+            if !r.is_finished() {
+                r.abandon();
+            }
+        }
+    }
+
+    /// Closes the session: cancels its runs and waits for them to drain
+    /// (at most `drain`), rolls back an open transaction (Internal, cause
+    /// SessionLost), logs off.
+    pub(crate) async fn close(&self, drain: Duration) {
+        let started = Instant::now();
+        self.abandon_runs();
+        let lock = tokio::time::timeout(drain, self.run_lock.lock()).await.ok();
+        if lock.is_some()
+            && self.actor.usable()
+            && let Some(t) = self.snapshot().txn
+        {
+            let _ = self.send_end(t.id, session::TxnEnd::Rollback(RollbackCause::SessionLost), Origin::Internal).await;
+        }
+        // Past the drain the sockets are closed under the run: the session
+        // ends, so nothing can desync.
+        let _ = tokio::time::timeout(Duration::from_secs(2), self.backend().close()).await;
+        self.actor.stop_upkeep();
+        self.actor.apply(session::Input::Close);
+        self.tracer.record(Origin::Internal, &format!("-- close session {}", self.id), started, Ok("closed".into()));
+        drop(lock);
+    }
+}

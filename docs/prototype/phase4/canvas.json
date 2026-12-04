@@ -120,6 +120,41 @@
       "w": 1440,
       "h": 900,
       "title": "5.2 Share with another tab: move another tab of nfs-prod onto session 2; a tab with an open transaction is disabled"
+    },
+    "ReviewBinds.dc.html": {
+      "x": 0,
+      "y": 6120,
+      "w": 1440,
+      "h": 900,
+      "title": "6.2 Review with bound values: SQL and values (default), each statement with its placeholders and a values line"
+    },
+    "ReviewLiteral.dc.html": {
+      "x": 1520,
+      "y": 6120,
+      "w": 1440,
+      "h": 900,
+      "title": "6.2 Review, Literal SQL tab: today's literal script for copying, with the note that Jnana runs it bound"
+    },
+    "ReviewCopiedLight.dc.html": {
+      "x": 3040,
+      "y": 6120,
+      "w": 1440,
+      "h": 900,
+      "title": "6.2 Review after Copy, light theme: the button reads Copied for 2 s"
+    },
+    "ReviewBindError.dc.html": {
+      "x": 4560,
+      "y": 6120,
+      "w": 1440,
+      "h": 900,
+      "title": "6.2 Bind error on Oracle: a value AMOUNT can't take as a NUMBER, shown in place of the SQL; Apply is disabled"
+    },
+    "ActivityBinds.dc.html": {
+      "x": 6080,
+      "y": 6120,
+      "w": 1440,
+      "h": 900,
+      "title": "6.2 Activity rows of bound statements: first line, then the values; row menu with Copy as literal SQL"
     }
   },
   "createdOnFiles": {
@@ -132,7 +167,8 @@
   },
   "noteOrder": [
     "title",
-    "components"
+    "components",
+    "batchC"
   ],
   "notes": {
     "components": {
@@ -150,6 +186,14 @@
       "w": 240,
       "x": 0,
       "y": -300
+    },
+    "batchC": {
+      "kind": "title1",
+      "maxW": 8000,
+      "text": "Batch C: bound values",
+      "w": 240,
+      "x": 0,
+      "y": 5880
     }
   },
   "order": [
@@ -169,7 +213,12 @@
     "SessionLostLight.dc.html",
     "Shell.dc.html",
     "ConnDialog.dc.html",
-    "Specimens.dc.html"
+    "Specimens.dc.html",
+    "ReviewBinds.dc.html",
+    "ReviewLiteral.dc.html",
+    "ReviewCopiedLight.dc.html",
+    "ReviewBindError.dc.html",
+    "ActivityBinds.dc.html"
   ],
   "pages": [],
   "title": "Jnana v2 phase 4: safety and sessions"

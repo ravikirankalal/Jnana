@@ -71,8 +71,8 @@ impl QueryTab {
     /// the session and transaction the user sees, so a run that would land
     /// on a newer session is refused ([`RefuseReason::SessionReplaced`]).
     pub(super) fn run_request(&self, cx: &App) -> RunRequest {
-        let Some(id) = self.connection(cx) else { return RunRequest::default() };
-        match Connections::global(cx).read(cx).txn(id) {
+        let Some(key) = self.session_key_or_first(cx) else { return RunRequest::default() };
+        match Connections::global(cx).read(cx).txn(key) {
             Some(t) => RunRequest { token: None, expect_epoch: Some(t.epoch), expect_txn: Some(t.id) },
             None => RunRequest::default(),
         }

@@ -395,15 +395,11 @@ impl Workspace {
 
     /// Closes a query tab; in Ask mode a never-saved tab asks first.
     pub(super) fn request_close_query_tab(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
-        // The tab whose writes wait for Commit: Commit, Roll back or Cancel first.
-        if let Some(connection) = tab.read(cx).connection(cx)
-            && jnana_query::txn::Transactions::try_global(cx)
-                .and_then(|t| t.read(cx).pending(connection).map(|p| p.tab()))
-                == Some(Some(tab.entity_id()))
-        {
+        // A transaction would close with the tab: Commit, Roll back or Cancel first.
+        if let Some(key) = closing_ends_transaction(tab, cx) {
             let this = cx.entity().downgrade();
             let tab = tab.clone();
-            jnana_query::txn::guard(connection, jnana_query::txn::GuardReason::CloseTab, window, cx, move |window, cx| {
+            jnana_query::txn::guard(key, jnana_query::txn::GuardReason::CloseTab, window, cx, move |window, cx| {
                 _ = this.update(cx, |this, cx| this.request_close_query_tab(&tab, window, cx));
             });
             return;
@@ -535,4 +531,37 @@ fn connection_name(connection: Uuid, cx: &gpui_kit::App) -> String {
 
 fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.display().to_string())
+}
+
+/// The session whose open transaction closing `tab` would end: with
+/// sessions per tab, when `tab` is the last tab attached to a session with
+/// a transaction; with one shared session, when the pending writes are the
+/// tab's own.
+fn closing_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Option<jnana_connections::SessionKey> {
+    let t = tab.read(cx);
+    let id = t.connection(cx)?;
+    let connections = jnana_connections::Connections::global(cx).read(cx);
+    let transactions = jnana_query::txn::Transactions::try_global(cx);
+    if connections.session_limit(id) <= 1 {
+        let key = jnana_connections::SessionKey::first(id);
+        let mine = transactions.and_then(|tx| tx.read(cx).pending(key).map(|p| p.tab())) == Some(Some(tab.entity_id()));
+        return mine.then_some(key);
+    }
+    leaving_ends_transaction(tab, cx)
+}
+
+/// With sessions per tab: the session `tab` leaves as its last tab while
+/// a transaction is open there (closing it, or moving it to another
+/// connection). Leaving S1 never closes it, but its transaction would stay
+/// behind with no tab, so S1 counts too.
+pub(super) fn leaving_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Option<jnana_connections::SessionKey> {
+    let key = tab.read(cx).session_key(cx)?;
+    let connections = jnana_connections::Connections::global(cx).read(cx);
+    if connections.session_limit(key.connection) <= 1 {
+        return None;
+    }
+    let transactions = jnana_query::txn::Transactions::try_global(cx);
+    let last = connections.tabs_of(key) == vec![tab.entity_id()];
+    let open = transactions.is_some_and(|tx| tx.read(cx).open(key).is_some()) || connections.txn(key).is_some();
+    (last && open).then_some(key)
 }

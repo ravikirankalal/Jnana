@@ -69,6 +69,8 @@ Phase 4 implements the architecture review in `docs/HLD-REVIEW.md` (findings R1�
 - Step 1 review fixes (PR #59): run jnana-db `session::tests` and `sql::tests`, the oracle-rs piggyback test (`cargo test --manifest-path crates/db/vendor/oracle-rs/Cargo.toml`), app `tests/connections.rs::the_guards_answer_never_covers_a_transaction_opened_since`, and `live`.
 - By hand (no automated test): a late failure of an old reconnect never marks the new session Failed; moving a tab during "Reconnect and run again" doesn't replay on the other database; runs are refused while a tab waits for reconnect.
 - Headless explorer DDL-reload tests (need an explorer test hook).
+- PR #61 review (accepted/rejected list: PR comment 7401247103): run run.rs (refused registration, cancel retry), meta.rs slot waiters, inspect.rs VIRTUAL; live: lanes with exact session counts on all three engines, Oracle version ≥18 + ControlSession path, MariaDB CHECK clauses on two tables with same-named columns, PG PK with INCLUDE, Oracle explain in a non-default schema; Oracle break: set ORACLE_BREAK_VERIFIED=true in a test build and run `oracle_break_interrupts_sleep_and_session_stays_usable`; app: leave group when the open fails, close a tab while its session opens, disconnect while a guard dialog is up, reconnect a lost S2 while S1 holds a transaction. Deferred: cancel-by-pid can race into the next statement (needs per-statement tagging).
+- Batch B: run all its unit, live and headless tests; the Oracle no-privilege live case needs `JNANA_ORACLE_NOPRIV=user/password`; flip `ORACLE_BREAK_VERIFIED` only if the break test passes; compare at 2x against Shell `sessions`, `joinPicker`, `sharePicker`, `noCancel` and SessionsSetting.
 - PR #60 review: run the new gate (`WITH … UPDATE`), Run again (`StreamSummary.sent`) and status-Reconnect tests. Known gaps to decide in QA: a writable CTE without WHERE (`WITH x AS (DELETE FROM t RETURNING id) SELECT …`) is not confirmed; a SET rolled back inside a transaction is still offered in "not restored" after a reconnect (CodeRabbit 4791357516, deferred).
 
 - `cargo test --workspace --all-targets` passes; live tests pass against local PostgreSQL, MariaDB and Oracle; visual regression passes; the app is checked at 2x against the approved mockups.
@@ -1533,6 +1535,716 @@ Each grep below must find nothing outside the stated exceptions.
   - **`LeaveSession` body:** "Commit or roll back before this tab leaves session {n}. Cancel keeps it there."
   - **Leave the group at the limit**, a disabled tooltip: "All {limit} sessions are in use. Close a tab, or raise the limit in Safety."
 
+### As built (batch B)
+- Built in a separate cloud session on `phase4/batch-B`: 81bd205 (db), a4c43cd (UI), 918ea89 (headless tests). `cargo check --workspace --all-targets` clean.
+- Deviations from the contract: `Plan` carries a `SessionId`, not a `SessionKey`; `SessionOpened` is republished after a session reconnects (new pid in the status bar); `RunHandle::canceller()` → `RunCancel` lets a tab cancel from another task; `LaneFailed` keeps Cancel enabled (retried on next Cancel) while the status bar says "Cancel unavailable".
+- Gaps: closed in 0af41c5 (LeaveSession guard on moving a tab, and the four remaining headless tests). No new Oracle reset-handshake work; the live break test decides `ORACLE_BREAK_VERIFIED`.
+- PR #61 fix copy approved 4 Dec 2026: the Sessions hint, "Not run: the session was closed.", "The cancel request got no answer within 5 s."
+- Drafted copy, approved 4 Dec 2026 (project owner): "Couldn’t open a session" problem; "Running…" in the session list when the statement number is unknown; join picker placement (under the tab strip, right end); Activity lines `-- open session S2 …`, `-- close session S2`, `-- open control lane …`, `-- open metadata session`, `-- cancel (break)`.
+
+## Contract: batch C (steps 6 and 7)
+
+**Today (phase4/batch-B, 633c8b7).**
+
+*Engines (R6)*
+- **No engine boundary in `jnana-db`.** Engine knowledge is spread across modules as `match engine` arms:
+  - `sql.rs`: lexer, splitting, quoting, `txn_effect`, schema switch (84 matches);
+  - `safety.rs`: classification, implicit commits, setup and safety statements (47);
+  - `gate.rs`: read-only and autocommit switch patterns (14);
+  - `session.rs`: `TxnStep::with`;
+  - `sql/table_query.rs`: `literal`, paging syntax;
+  - `sql/edits.rs`: `INSERT … DEFAULT VALUES` forms;
+  - `plan.rs`, `inspect.rs` (PostgreSQL's composed `CREATE TABLE`), `control.rs` (`cancel_path` and the cancel statements), `connect.rs`.
+- **What batch B already split per engine.**
+  - `SessionBackend::{Postgres(PgSession), MySql(MySession), Oracle(OraSession)}` in `postgres.rs` / `mysql.rs` / `oracle.rs`, with `execute`, `ping`, `close` and `target`.
+  - `meta::MetaBackend::{Postgres(PgMeta), MySql(MyMeta), Oracle(OraMeta)}`, with the dictionary readers in `meta/{postgres,mysql,oracle}.rs` behind the `MetaQueue` scheduler.
+  - `control::Capabilities { cancel, session_limit }`, published as `ConnectionEvent::Capabilities`.
+- **Engine knowledge in UI crates.**
+  - `app/src/workspace.rs::session_label`: pid / thread / SID.
+  - `explorer/src/model.rs::preferred_schema`: default schema per engine.
+  - `explorer/src/inspector.rs`: `engine == Postgres` decides "composed" DDL.
+  - `query/src/logic.rs`: `table_query_sql` (LIMIT vs FETCH FIRST), `extra_keyword_ranges`, `dialect_hint`.
+  - `query/src/complete.rs::insert_ident`: the MySQL rule.
+  - `query/src/formats.rs`: Oracle writes one INSERT per row.
+  - `query/src/statements.rs::classify`: a UI-side verb classifier for the gutter and the Statements dialog. `tab/session_ui.rs::after_run` also uses it (marked `TODO(step 6)`).
+  - `connections/src/dialog/logic.rs`: `read_only_summary`, `read_only_enforced_note`, `oracle_read_only_advice`.
+  - `Engine::Postgres` used as a fallback in `tab.rs`, `complete.rs`, `file_tab.rs`, `inspector.rs` and `sessions_ui.rs`.
+
+*Generated edits (D6)*
+- **The SQL.** `sql::edit_statements` writes every value as a literal (`sql::literal`). The types come from the grid's result `Column.type_name`, which is the driver's type name (for example `INT8`), not the catalog's.
+- **How edits are applied.** `UserSession::apply_edits(target, columns, key_columns, changes)` rebuilds the statements. Under `run_lock` and `UNRECORDED` it sends `BEGIN`, then each statement as `Origin::User` / `Source::Generated` through `gated_run`, checks the row counts, and sends `COMMIT`.
+  - It does this on every connection, including confirm-commit ones. HLD 9 ("Browsing and editing a table") says the transaction stays pending there; the code commits.
+- **The Review dialog.** `table_query.rs::review` builds `sql::edit_script` (literal, `BEGIN; … COMMIT;`) separately from what `apply_edits` later builds. `edit::ReviewPanel` shows it highlighted.
+- **No bind path on user sessions.** PostgreSQL and MySQL `execute` use `sqlx::raw_sql`; Oracle calls `session.execute(stmt, &[])`. Only Oracle's dictionary reads bind, and `oracle::traced_sql` logs their values on the first line (`… -- 'APP', 'O''BRIEN'`).
+- **MySQL quoting.** `quote_literal` doubles backslashes whatever the session's `sql_mode` is. Under `NO_BACKSLASH_ESCAPES` that writes wrong data; this is R6's correctness risk. The profile already has a `sql_mode` setting.
+
+*Explorer*
+- **One fixed tree shape.** schema › object › column, or kind › object › column under Group by › Object type (`model::build_groups`, `group_by_kind` over the closed `ObjectKind` list).
+- **Node ids.** `s␟schema`, `o␟schema␟name`, `c␟…`.
+- **Who loads the schema.** The explorer loads it and stores it in `Connections` (`explorer/src/schema.rs`). DDL invalidation logic also lives in the explorer: `ddl_action`, `stale`, `lost`, `DDL_RELOAD_DELAY` (300 ms), `link_action`.
+
+*Connections (R6)*
+- **One entity holds everything.** `Connections` (`connections/src/model.rs`, 1166 lines) holds:
+  - profiles and `Store`, store errors, recent hosts, `hold`, `pending_schema`;
+  - live connections, the `Projection` and per-connection bridges;
+  - attachments and groups (batch B);
+  - the active connection;
+  - the schema cache, `session_schemas`;
+  - `ActivityLog` and `History`.
+- **One event enum.** `ConnectionsEvent` has 11 variants. About 200 call sites use `Connections::global` / `ConnectionsEvent`.
+- **Activity is broadcast.** `queue_activity` emits `ActivityChanged` once per 16 ms frame, also checks session schemas, and calls `cx.notify()` on the whole model.
+  - Every query tab owns an `ActivityView` (`query/src/tab.rs:429`). Each one clones `log.snapshot()` (up to 5,000 entries) on every broadcast, shown or not.
+  - Query depends on `jnana-activity` (`tab.rs:33`, `OutputKind::Activity`).
+- **Leftover wrappers.** `Connection::{snapshot, in_transaction, is_alive, status, latency, auto_rollback_in, server_info, current_schema}` still exist, marked `TODO(step 7)` (`crates/db/src/lib.rs:1151–1190`).
+
+*Shell*
+- **Size.** `workspace.rs` (2988 lines) plus `workspace/{connection,files,restore_ui,sessions_ui}.rs`.
+- **Events it routes.** `ExplorerEvent`, `InspectorEvent`, `ScriptsViewEvent` and `QueryTabEvent`, each with its own match. The palette calls `Workspace` methods directly (`open_table_tab`, `open_script`, `open_connection`).
+- **Feature logic it holds:**
+  - the session list popover and the pickers (`sessions_ui.rs`);
+  - the schema menu (`schema_menu`, `schema_choices`, `objects_label`);
+  - `uncommitted_pill`, `close_warning`, `connection_settings`;
+  - `session_label(engine)`.
+
+*From batches A and B, kept as they are.* The pure gate and `gated_run` with per-session `TokenBook`s; epochs and `SessionLost` per session; `UserSession` per tab with `SessionKey` projections and attachments; `RunHandle` (cancel on drop, then drain); the control lane; the `MetaQueue` scheduler. Batch C changes none of their behaviour.
+
+**After batch C.**
+- **Four parts per engine.** Each engine lives under `crates/db/src/engine/<name>/` as:
+  - a **Dialect**: splitting, classification, transaction effects, implicit commits, quoting, literal rendering for display, placeholders;
+  - a **Catalog**: dictionary readers plus the tree shape it declares;
+  - a **SessionDriver**: execute with or without binds, streaming, cancel strategy, setup.
+  - A static **EngineCapabilities** descriptor that the gate and the UI read.
+- **Engine knowledge leaves the UI crates.** Adding a fourth engine means a new module, the `Engine` variant, and its profile and transport fields. Nothing changes in query, explorer, app or activity.
+- **Generated edits run with bind variables.** Review and the log show the SQL with its placeholders, the bound values, and a literal preview for copying. Reads (table query, filters, paging, COUNT wrap, preview) stay literal.
+- **The schema tree.** It is built from the catalog's declared levels and looks exactly as it does today.
+- **Connections becomes four models:**
+  - `ProfileStore`;
+  - `ConnectionRegistry` (the projection, with lifecycle and attachments);
+  - `SchemaCatalog` per connection (versioned, invalidated by `DdlExecuted`);
+  - `StatementLog`: the db ring, read by sequence number.
+- **Activity pulls by cursor.** Query no longer depends on Activity; the shell composes the Activity pane.
+- **The shell only composes and navigates.** Features emit one typed `Intent`, the shell handles it in one place, and feature logic moves back to its crates.
+
+---
+
+### `jnana-db` (db-owner: 6.1, 6.2, and the db part of 7.2)
+
+#### 1. Module layout (6.1)
+
+```
+crates/db/src/engine/mod.rs              pub mod engine: Dialect, Catalog, SessionDriver, EngineCapabilities, CatalogShape, dispatch
+crates/db/src/engine/postgres/{mod,dialect,catalog,driver}.rs
+crates/db/src/engine/mysql/{mod,dialect,catalog,driver}.rs
+crates/db/src/engine/oracle/{mod,dialect,catalog,driver}.rs
+```
+
+- **What moves.**
+  - `postgres.rs` / `mysql.rs` / `oracle.rs` → `engine/<e>/driver.rs`.
+  - `meta/{postgres,mysql,oracle}.rs` → `engine/<e>/catalog.rs`.
+  - The engine arms of `sql.rs`, `safety.rs`, `gate.rs` (switch patterns), `session.rs` (`TxnStep::with`), `sql/table_query.rs` (`literal`, paging), `sql/edits.rs`, `plan.rs` (per-engine plan parsing), `inspect.rs` (PostgreSQL composed DDL) and `control.rs` (cancel statements and `cancel_path` inputs) → `engine/<e>/*`.
+- **What stays engine-neutral.**
+  - `control.rs`: the lane mechanics.
+  - `meta.rs`: `MetaQueue` and the worker.
+  - `session.rs`: the core.
+  - `gate.rs`: the policy itself.
+  - `user.rs`, `run.rs`, `stream.rs`.
+- **Public free functions keep their signatures.** Examples: `sql::split_statements(src, engine)`, `sql::quote_ident`, `safety::classify`, `gate::switches_read_only_off`, `jnana_db::preview_sql`. Each becomes a one-line dispatch into the engine module.
+  - Their existing unit tests move verbatim and must pass unchanged. They are the parity tests for the move.
+- **Trait shape.** The owner chooses between trait objects and enum dispatch, and says which in the report. The contract is the module boundary and the review grep, not the exact trait.
+- **Trait outlines.** Async methods return `futures::future::BoxFuture`; no new dependency.
+
+```rust
+// crates/db/src/engine/mod.rs
+pub trait Dialect: Send + Sync + 'static {
+    fn engine(&self) -> Engine;
+    // lexing and splitting (from sql.rs)
+    fn tokenize(&self, src: &str) -> Vec<sql::Token>;
+    fn split(&self, src: &str) -> Vec<Range<usize>>;
+    // classification (from safety.rs, gate.rs, session.rs)
+    fn classify(&self, stmt: &str) -> StatementClass;
+    fn statement_kind(&self, stmt: &str) -> StatementKind;           // Read | Write | Ddl, presentation (replaces query::statements::classify)
+    fn txn_step(&self, stmt: &str, autocommit_off: bool) -> session::TxnStep;
+    fn implicit_commit(&self, stmt: &str) -> bool;
+    fn outside_transaction_verb(&self, stmt: &str) -> Option<String>;
+    fn switches_read_only_off(&self, stmt: &str) -> bool;
+    fn switches_autocommit_on(&self, stmt: &str) -> bool;
+    fn server_rolled_back(&self, message: &str) -> bool;
+    fn failed_commit_rolled_back(&self, message: &str) -> bool;
+    // writing SQL
+    fn quote_ident(&self, ident: &str) -> String;
+    fn quote_literal(&self, s: &str, style: LiteralStyle) -> String;
+    fn literal(&self, type_name: &str, value: Option<&str>, style: LiteralStyle) -> String;   // display and reads only
+    fn placeholder(&self, n: usize, bind: &bind::Bind) -> String;                            // section 2
+    fn insert_defaults(&self, table: &str, first_column: &str) -> String;
+    fn table_query(&self, target: &sql::TableRef, q: &sql::TableQuery, page: Option<(usize, usize)>) -> String;
+    fn preview(&self, schema: &str, name: &str, limit: usize, one_line: bool) -> String;     // replaces query::logic::table_query_sql
+    fn schema_switch_sql(&self, schema: &str, search_path: Option<&str>) -> String;
+    fn completion_ident(&self, name: &str) -> String;                                         // replaces query::complete::insert_ident
+    fn extra_keyword_ranges(&self, sql: &str) -> Vec<Range<usize>>;                           // replaces query::logic::extra_keyword_ranges
+}
+
+/// How literals are written for display (preview, export). Default: today's rules.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LiteralStyle { pub mysql_backslash_escapes: bool /* false under NO_BACKSLASH_ESCAPES */ }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StatementKind { Read, Write, Ddl }    // moved from jnana-query, same doc and `note()` / `is_change()`
+
+pub trait Catalog: Send + Sync + 'static {
+    fn shape(&self) -> &'static CatalogShape;
+    /// The containers a new session lands in, best first (replaces explorer::model::preferred_schema's match).
+    fn default_containers(&self, info: &ServerInfo) -> Vec<String>;
+    /* the dictionary readers over MetaBackend, moved from meta/*: list_objects, list_columns,
+       table_details_part, ddl, list_databases, list_schemas, explain (Oracle) */
+}
+
+pub trait SessionDriver: Send + Sync {
+    fn execute<'a>(&'a self, stmt: &'a str, binds: &'a [bind::Bind], sink: &'a mut stream::Sink<'_>,
+                   early_stop: Option<&'a control::Canceller>) -> BoxFuture<'a, Result<Exec>>;
+    fn ping(&self) -> BoxFuture<'_, bool>;
+    fn close(&self) -> BoxFuture<'_, ()>;
+    fn target(&self) -> control::Target;
+}
+
+impl Engine {
+    pub fn dialect(self) -> &'static dyn Dialect;
+    pub fn capabilities(self) -> &'static EngineCapabilities;
+}
+```
+
+#### 2. Capabilities and catalog shape (6.1)
+
+```rust
+// crates/db/src/engine/mod.rs
+#[derive(Debug, PartialEq, Eq)]
+pub struct EngineCapabilities {
+    pub engine: Engine,
+    pub server_read_only: bool,        // PG, MySQL true; Oracle false (dialog summary, Oracle advice, D5)
+    pub transactional_ddl: bool,       // PG true; MySQL, Oracle false (ImplicitCommit)
+    pub explain_analyze: bool,         // Oracle false (RefuseReason::AnalyzeUnavailable)
+    pub begins_explicitly: bool,       // PG, MySQL send BEGIN; Oracle opens implicitly
+    pub session_noun: &'static str,    // "pid" | "thread" | "SID" (status bar, session list)
+    pub multi_row_insert: bool,        // Oracle false (SQL INSERT export)
+    pub ddl_source: DdlSource,         // Composed (PG) | Server
+    pub bind_style: BindStyle,         // Dollar ($1) | Question (?) | Colon (:1)
+    pub catalog: &'static CatalogShape,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum DdlSource { Composed, Server }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum BindStyle { Dollar, Question, Colon }
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct CatalogShape {
+    /// Container levels above objects, outermost first. Every engine in this batch declares one.
+    pub containers: &'static [ContainerLevel],
+    /// Object kinds the engine lists, in tree order (Group by › Object type).
+    pub kinds: &'static [ObjectKind],
+    pub object_children: ObjectChildren,           // Columns
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct ContainerLevel {
+    pub key: &'static str,      // "schema": node-id prefix and the Group by preference
+    pub title: &'static str,    // "Schema": Group by menu item
+    pub noun: &'static str,     // "schema": "Refresh schema", "Reloads {name} tables…"
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum ObjectChildren { Columns }
+
+// control::Capabilities gains:
+pub struct Capabilities { pub engine: &'static EngineCapabilities, pub cancel: CancelPath, pub session_limit: u8 }
+```
+
+- **What each engine declares.** PostgreSQL, MySQL and Oracle each declare `containers: [Schema]` with noun "schema" (open item C6), plus their own `kinds`. MySQL has no materialized views. `group_by_kind` already drops empty kinds, so the tree is unchanged.
+- **A second container level is out of scope.** A level such as SQL Server's database › schema would add `DbObject::database`; not in this batch. `CatalogShape` debug-asserts `containers.len() == 1`, and the explorer's ids are generic (see `jnana-explorer`).
+- **The gate reads capabilities.** It reads `EngineCapabilities` (`explain_analyze`, `transactional_ddl`) instead of matching `Engine`. `gate::evaluate` / `gate::guard` keep their signatures and stay pure. The batch A gate tests pass unchanged.
+
+#### 3. Bound edits (6.2, decided: bind variables)
+
+```rust
+// crates/db/src/bind.rs (new, pub mod bind)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bind {
+    pub column: String,              // for review, messages and the log
+    pub value: Option<String>,       // None = NULL; the text the grid holds
+    pub kind: ValueKind,             // from the column type: how the driver sends it and the dialect renders it
+    pub bind_type: Option<String>,   // the catalog's base type, when the dialect needs it (PostgreSQL)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundStatement {
+    pub sql: String,                 // with the engine's placeholders
+    pub binds: Vec<Bind>,            // in placeholder order
+}
+impl BoundStatement {
+    /// Display only: the statement with each value written as a literal (Dialect::literal).
+    pub fn literal(&self, engine: Engine, style: LiteralStyle) -> String;
+    /// "$1 = 'cancelled', $2 = 10": the values line of the log and Review (copy C3/C4).
+    pub fn values_line(&self, engine: Engine, style: LiteralStyle) -> String;
+    /// The one-line logged form: first line of `sql`, then "  -- " + values_line (as oracle::traced_sql does today).
+    pub fn logged(&self, engine: Engine, style: LiteralStyle) -> String;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BindError { NotANumber { column: String, value: String }, /* … owner adds others it finds */ }
+```
+
+```rust
+// crates/db/src/sql/edits.rs
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditColumn { pub name: String, pub type_name: String, pub bind_type: Option<String> }   // from the catalog when known
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditStep { pub change: usize /* index into the changes given */, pub verb: &'static str, pub statement: BoundStatement }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditPlan { pub engine: Engine, pub target: TableRef, pub steps: Vec<EditStep> }
+
+/// Updates, then deletes, then inserts (today's order); an update that sets nothing is skipped.
+pub fn edit_plan(engine: Engine, target: &TableRef, columns: &[EditColumn], key_columns: &[usize],
+                 changes: &[RowChange]) -> Result<EditPlan, BindError>;
+impl EditPlan {
+    pub fn is_empty(&self) -> bool;
+    pub fn bound_script(&self) -> String;                          // BEGIN; (unless Oracle) … COMMIT;, placeholders, values lines per C2
+    pub fn literal_script(&self, style: LiteralStyle) -> String;   // today's edit_script output, byte for byte
+}
+
+// crates/db/src/lib.rs
+pub struct ColumnInfo { /* … */ pub bind_type: Option<String> }   // PG: format_type(atttypid, NULL); others None
+pub struct AppliedEdits { pub statements: usize }                  // `sql` goes: Review holds the plan
+
+// crates/db/src/user.rs
+impl UserSession {
+    /// Runs `plan` in one transaction of this session, with binds. Same rules as today: refused while
+    /// the session has a transaction; each step must change exactly one row (MySQL update: 0 or 1);
+    /// any failure rolls everything back.
+    pub async fn apply_edits(&self, plan: &EditPlan) -> Result<AppliedEdits>;
+    /// The literal style of this session, for previews (MySQL: from @@session.sql_mode, read at connect).
+    pub fn literal_style(&self) -> LiteralStyle;
+}
+```
+
+- **What you reviewed is what runs.** `apply_edits` takes the plan the Review dialog showed. `edit_statement`, `edit_statements` and `edit_script` stop being public. The literal forms survive only as `EditPlan::literal_script`, which keeps today's tests as its expected output.
+- **Placeholders.** `Dialect::placeholder(n, bind)`:
+  - **PostgreSQL:** `CAST($n AS <bind_type>)`, values sent as text (`Option<String>`), so the server converts them by the column's type.
+    - `bind_type` is the base type without modifiers, `format_type(atttypid, NULL)`.
+    - The reason: an explicit cast to `varchar(5)` truncates silently, where today's literal assignment fails with "value too long". The modifier must not be in the cast.
+    - With no catalog type, it is a bare `$n`.
+  - **MySQL:** `?`, values sent as text. Booleans are normalised to `1` / `0` as `literal` does today.
+  - **Oracle:** `:n`.
+    - Numbers bind as `Value::Number(OracleNumber::new(v))`, never as text, so `NLS_NUMERIC_CHARACTERS` can't change them. A value that isn't a number is rejected: `BindError::NotANumber`, copy C5.
+    - Dates and timestamps are wrapped exactly as `literal`'s `oracle_temporal` does today (`TO_DATE(:n, 'YYYY-MM-DD HH24:MI:SS')`, `TO_TIMESTAMP(…)`, chosen by the value's shape). RAW is wrapped as `HEXTORAW(:n)`.
+    - Everything else binds as `Value::String`.
+  - A NULL key is still `col IS NULL`, with no bind.
+- **The driver.** `SessionDriver::execute(stmt, binds, …)`:
+  - With empty `binds`, PostgreSQL and MySQL keep `raw_sql` (the simple protocol), so typed scripts behave exactly as today.
+  - With binds, they use `sqlx::query_with(…).persistent(false)`, so no prepared statement stays behind on the server.
+  - Oracle passes the values to `session.execute(stmt, &values)`.
+- **`exec` takes a statement with binds.** `exec(stmt: Stmt<'_>, …)` with `pub(crate) struct Stmt<'a> { text: &'a str, binds: &'a [Bind] }` and `impl From<&str>`.
+  - Binds come only with `Source::Generated` from `apply_edits` (`debug_assert!`). `Source::Typed` never carries binds.
+  - The gate sees `text`. `gated_run(Source::Generated, texts, …)` is unchanged.
+  - The backend `execute` call sites stay `exec`, `session_row` and `run_setup`.
+- **The log (D5).**
+  - `ActivityEntry` gains `pub binds: Option<Arc<BoundStatement>>`; its `sql` is the SQL with placeholders.
+  - `Tracer::record_bound(origin, &BoundStatement, started, status)` logs it as `Origin::User`, as edits are today.
+  - History is unchanged: edits stay `UNRECORDED`.
+- **What the session records.** `Input::StatementFinished.statement` for a bound statement is `BoundStatement::logged(..)`. So `TxnInfo.writes`, `LostTxn.writes` and the refusal log show values, not bare `$1`.
+- **`LiteralStyle`.**
+  - MySQL reads `@@session.sql_mode` once per session, at setup, as Internal, logged (open item C9).
+  - `mysql_backslash_escapes = !sql_mode.contains("NO_BACKSLASH_ESCAPES")`.
+  - The other engines use the default.
+- **Reads stay literal (D6 holds for reads; C8).** `table_query`, `table_query_page`, `table_count_query`, `where_clause`, `preview_sql` and the COUNT wrap are unchanged.
+- **The `TODO(step 6)` in `after_run`.** `StreamSummary` and `StatementResult` gain `pub kind: StatementKind`, from the session's own `Dialect::statement_kind` at exec time. The UI reads that instead of classifying.
+
+#### 4. Statement log read by cursor (db part of 7.2)
+
+```rust
+// crates/db/src/lib.rs
+pub struct LogPage { pub entries: Vec<ActivityEntry>, pub last_seq: u64, pub missed: u64 }
+impl ActivityLog {
+    /// Entries with seq > `after`, oldest first, at most `max`; `missed` counts entries after `after`
+    /// that the ring already dropped (CAP 5_000, drops 500 at a time, as today).
+    pub fn read(&self, after: u64, max: usize) -> LogPage;
+    /// Last seq, updated on every push and clear; runtime-agnostic (tokio::sync::watch).
+    pub fn watch(&self) -> tokio::sync::watch::Receiver<u64>;
+    /// Count of entries kept, by origin (O(1), maintained on push and trim).
+    pub fn counts(&self) -> (usize /* user */, usize /* all */);
+}
+```
+- **What goes.** `snapshot()` is removed. `since()` becomes `read(after, usize::MAX).entries`.
+- **What stays.** `clear()` keeps its rule: the sequence keeps growing.
+
+#### 5. Removed public API
+- `Connection::{snapshot, in_transaction, is_alive, status, latency, auto_rollback_in, server_info, current_schema}` (the `TODO(step 7)` wrappers).
+- `sql::{edit_statement, edit_statements, edit_script}` (now private), `AppliedEdits::sql`, `ActivityLog::snapshot`.
+
+---
+
+### `jnana-query` (query-owner: 6.1 UI part, 6.2 UI part, 7.2)
+
+- **Engine knowledge out.**
+  - `logic::table_query_sql` → `engine.dialect().preview(…, one_line: true)`.
+  - `extra_keyword_ranges` and `dialect_hint` → db.
+  - `complete::insert_ident` → `Dialect::completion_ident`.
+  - `formats.rs` reads `capabilities().multi_row_insert`.
+  - `statements::classify` and `StatementKind` are deleted. `Statements::parse` uses `Dialect::statement_kind`, and `jnana_query::StatementKind` re-exports the db type, so the gutter and the dialog keep their copy.
+  - `after_run` reads `StreamSummary.kind`, and its `TODO(step 6)` goes.
+  - The `Engine::Postgres` fallbacks become `Option<Engine>`: no engine means no dialect-specific behaviour.
+- **Review (6.2).** `table_query.rs::review` builds the plan once: `EditColumn`s come from `TableMeta::Ready`'s catalog columns, matched to the grid's columns by name.
+  - A grid column with no catalog match keeps the grid's type and `bind_type: None`. Cells stay editable, as today.
+  - `edit_plan(…)` → `EditPlan`. On `Err(BindError)`, the Review dialog shows the C5 error instead of SQL.
+  - `ReviewPanel::new(plan, style, summary)` renders per the approved C2.
+  - Until C2 is approved, it shows `plan.literal_script(style)` in today's box, which is visually identical to today, marked `TODO(C2)`. Apply still runs bound.
+  - `apply` calls `session.apply_edits(&plan)`, the plan the panel holds. The panel's error box ("Rolled back. Nothing was changed.") is unchanged.
+- **Activity, the crate (`crates/activity`, 7.2).**
+  - `ActivityView` keeps a `cursor: u64` and its entries (newest first, at most 5,000). It reads only what it has not seen: `StatementLog::read(cursor, 5_000)`.
+  - It reads on `LogEvent::Appended` only if it has been painted since its last read: a flag set in `render`. Otherwise it reads when next rendered, deferred out of render.
+  - `missed > 0` follows C7. `LogEvent::Cleared` resets it.
+  - The "show internal" preference re-filters locally, without a new read.
+  - A bound entry renders per C3. Copy cell and Copy row follow C3, and "Copy as literal SQL" is added only if C3 approves it.
+- **Query does not depend on Activity (7.2).**
+  - `jnana-activity` leaves `crates/query/Cargo.toml`.
+  - `QueryTab` gets its Activity pane from `jnana_ui::panes::activity(window, cx) -> Option<ActivityPane>`, where `ActivityPane { view: AnyView, count: Rc<dyn Fn(&App) -> usize> }`. The app registers the factory (shell, below). `OutputKind::Activity` stays.
+  - The tab label count comes from `count`.
+- **Readers move to the new models.** `Connections::global` becomes `ConnectionRegistry` / `ProfileStore` / `SchemaCatalog` / `StatementLog`, per call. Completion reads `SchemaCatalog::snapshot(id)`.
+
+### `jnana-explorer` (explorer-owner: 6.3, and adopting 7.1)
+
+- **Tree from the shape (6.3).**
+  - `model::build_groups(objects, shape: &CatalogShape, group, sort, preferred)`. Container groups use `shape.containers[0]`; `group_by_kind` iterates `shape.kinds`.
+  - The Group by menu items read `ContainerLevel::title` and "Object type". The Refresh tooltip reads `noun`.
+  - `preferred_schema` asks `Catalog::default_containers(info)` through `capabilities().catalog` (or `connection.default_containers(..)`), with no `match engine`.
+  - Node ids become generic, `container_id(&[&str])`, `object_id(&[&str], name)`, and are **byte-identical** to today's for one level. So expansion, selection, favorites and the goldens are untouched.
+  - The inspector's `composed` reads `capabilities().ddl_source == Composed`.
+- **The `SchemaCatalog` takes over loading (7.1).** `load_objects`, `stale`, `ddl_action`, `DDL_RELOAD_DELAY` and the lost and reload half of `link_action` move to `SchemaCatalog`.
+  - The explorer calls `SchemaCatalog::ensure(id, Soon)` for the active connection and `ensure(id, Later)` on activate.
+  - It rebuilds on `CatalogEvent::Changed { connection, version }` when the version differs from the one its groups were built from.
+  - It keeps only tree state: groups, expanded, columns cache, filter, favorites.
+  - `explorer/src/schema.rs` goes.
+- **The palette (`app/src/palette.rs`).** It reads `SchemaCatalog::snapshot(id)` and emits `Intent`s instead of calling `Workspace` (see the shell, 7.3).
+- **Explorer and inspector intents (7.3).** `ExplorerEvent` and `InspectorEvent` are replaced by `Intent`. Only `InspectorEvent::Close` stays, as `Intent::HideDetails`.
+
+### `jnana-connections`, `jnana-app`, `jnana-ui` (shell-owner: 6.1 UI part, 7.1, 7.3)
+
+#### 7.1 Split Connections
+
+```rust
+// crates/connections/src/profiles.rs
+pub struct ProfileStore { /* profiles, Store, store_error, recent hosts, hold, pending_schema */ }
+pub enum ProfileEvent { Changed }
+impl ProfileStore {
+    pub fn global(cx: &App) -> Entity<Self>;
+    pub fn profiles(&self) -> &[ConnectionProfile];
+    pub fn profile(&self, id: Uuid) -> Option<&ConnectionProfile>;
+    pub fn save(&mut self, p: ConnectionProfile, cx: &mut Context<Self>);
+    pub fn delete(&mut self, id: Uuid, cx: &mut Context<Self>);
+    pub fn store_error(&self) -> Option<&SharedString>;
+    pub fn password_storage(&self) -> Option<jnana_db::store::PasswordStorage>;
+    pub fn recent_hosts(&self) -> Vec<jnana_db::RecentHost>;
+    pub fn note_recent_host(&self, p: &ConnectionProfile);
+}
+
+// crates/connections/src/registry.rs: today's Connections minus profiles, schema cache and log
+pub struct ConnectionRegistry { /* sessions, projection, bridges, attachments, opening, active, session_schemas, test fakes */ }
+pub enum RegistryEvent {
+    StatusChanged(Uuid), SessionsChanged(Uuid), ActiveChanged(Option<Uuid>), SessionSchemaChanged(Uuid),
+    TxnChanged(SessionKey), TxnEnded(SessionKey, TxnEnding), DdlExecuted(Uuid), SessionNotice(SessionKey, SessionNotice),
+}
+// Methods move unchanged: connect, disconnect, reconnect, status, is_lost, link, snapshot, txn, any_txn,
+// server_info, latency, capabilities, session_limit, sessions, user_session, current_schema,
+// schema_switch_sql, set_current_schema, connection, metadata, active, set_active, activate_idle,
+// clear_active, attach/join/leave_group/detach/session_of/tabs_of, simulate_*, push_*.
+
+// crates/connections/src/catalog.rs
+pub struct SchemaCatalog { /* per connection: CatalogEntry; debounce task per connection */ }
+#[derive(Clone)] pub struct CatalogEntry { pub version: u64, pub snapshot: Option<Arc<SchemaSnapshot>>, pub state: CatalogState }
+#[derive(Clone, PartialEq)] pub enum CatalogState { Empty, Loading, Ready, Stale, Failed(SharedString) }
+pub enum CatalogEvent { Changed { connection: Uuid, version: u64 } }
+impl SchemaCatalog {
+    pub fn global(cx: &App) -> Entity<Self>;
+    pub fn get(&self, id: Uuid) -> Option<&CatalogEntry>;
+    pub fn snapshot(&self, id: Uuid) -> Option<Arc<SchemaSnapshot>>;
+    /// Loads when Empty, Stale or Failed (one load per connection at a time, list_objects at `priority`).
+    pub fn ensure(&mut self, id: Uuid, priority: MetaPriority, cx: &mut Context<Self>);
+    /// Refresh: reloads now even when Ready.
+    pub fn reload(&mut self, id: Uuid, cx: &mut Context<Self>);
+    pub fn schema_names(&self, id: Uuid) -> Vec<(SharedString, usize)>;   // moved from Connections
+}
+// pure core, unit-tested: CatalogCore::apply(&mut self, CatalogInput) -> Vec<CatalogOutput>
+
+// crates/connections/src/log.rs
+pub struct StatementLog { /* ActivityLog, History, watch task, frame flush */ }
+pub enum LogEvent { Appended { last_seq: u64 }, Cleared }
+impl StatementLog {
+    pub fn global(cx: &App) -> Entity<Self>;
+    pub fn activity(&self) -> &ActivityLog;          // for jnana-db (Connection::open) and the dialog's test run
+    pub fn history(&self) -> Option<Arc<History>>;
+    pub fn read(&self, after: u64, max: usize) -> LogPage;
+    pub fn counts(&self) -> (usize, usize);
+    pub fn clear(&mut self, cx: &mut Context<Self>);
+}
+```
+
+- **`Connections` and `ConnectionsEvent` are deleted.** No alias is kept (review grep). `init` installs the four globals; `init_for_test` installs them without a store. The `connections` lib re-exports change to match.
+- **`SchemaCatalog` rules.**
+  - `version` goes up by 1 on every new snapshot and on every invalidation.
+  - `RegistryEvent::DdlExecuted(id)` → `Stale`. If the entry was `Ready` or `Loading`, one reload follows 300 ms after the last DDL (the explorer's rule today, moved here; an injected clock lets tests skip the wait).
+  - A session that is back after `SessionLost` → `Stale`, keeping the snapshot shown.
+  - Disconnect, failure or a fresh connect drops the entry.
+  - Loads go through `ConnectionRegistry::metadata(id)` (the scheduler), so the fake metadata of headless tests works unchanged.
+- **`StatementLog` rules.**
+  - One GPUI task awaits `ActivityLog::watch()` and emits `Appended` at most once per frame. The 16 ms coalescing moves here from `queue_activity`.
+  - That covers lane entries too: metadata and control lines announce themselves, which `LogAppended` session events never did.
+  - Nothing calls `cx.notify()` on other models for a log append.
+- **The session-schema check moves.** `check_session_schemas`, piggybacked on `queue_activity` today, moves to the registry on the session `LogAppended` events, coalesced per frame. `SessionSchemaChanged` is unchanged.
+- **Dialog safety descriptors (6.1).** `read_only_summary`, `read_only_enforced_note` and the condition of `oracle_read_only_advice` read `profile.engine.capabilities().server_read_only`. Copy is unchanged; the engine name comes from `engine.label()`.
+  - The connect fields that genuinely differ per engine stay in `dialog/**` and `core_api.rs`: TNS, wallet, sections per engine, ports, URL hints.
+
+#### 7.3 Typed intents, thin shell
+
+```rust
+// crates/ui/src/intent.rs (new, pub mod intent; ui gains uuid.workspace = true)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Intent {
+    OpenTable { connection: Uuid, schema: SharedString, name: SharedString },
+    OpenSql { connection: Uuid, sql: String, run: bool },
+    OpenFile { path: PathBuf, connection: Option<Uuid> },
+    OpenConnection(Uuid),
+    ShowDetails { connection: Uuid, schema: SharedString, name: SharedString },
+    HideDetails,
+    GoToTab(TabTarget),
+    InsertText(String),
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TabTarget { LastTableTab, Tab(EntityId) }
+
+// crates/ui/src/panes.rs (new): the shell registers feature panes other features embed
+pub struct ActivityPane { pub view: AnyView, pub count: Rc<dyn Fn(&App) -> usize> }
+pub fn register_activity(factory: fn(&mut Window, &mut App) -> ActivityPane, cx: &mut App);
+pub fn activity(window: &mut Window, cx: &mut App) -> Option<ActivityPane>;
+```
+
+- **Who emits intents.** Explorer, Inspector and ScriptsView (only `OpenFile`; `Renamed` and `Trashed` stay `ScriptsViewEvent`) implement `EventEmitter<Intent>`. The palette and the session popover call `Workspace::handle_intent`.
+- **One handler.** The workspace has one `fn handle_intent(&mut self, intent: &Intent, window, cx)`. The per-feature matches for navigation go.
+  - `QueryTabEvent` stays: it is window bookkeeping (title, running, file and save state, cursor, picker), not navigation.
+- **Feature logic leaves `crates/app/src/workspace*`.** Destinations:
+  - `sessions_ui.rs` (session list popover, join and share pickers) → `jnana-connections::sessions_ui`. The shell only places it.
+  - `schema_menu`, `schema_choices`, `objects_label` → `jnana-connections::schema_menu`, reading `SchemaCatalog` and the registry.
+  - `uncommitted_pill` and `close_warning` → `jnana-query::txn` (query-owner; copy unchanged).
+  - `connection_settings` → `ConnectionProfile::connect_settings_eq` in `jnana-db::profile`.
+  - `session_label(engine)` → `capabilities().session_noun`.
+- **What the shell keeps.** Window composition (title bar, connection tabs, query tab strip, panes, status bar layout); navigation (intents, `NavHistory`, tab selection, `ShellCommand`, palette opening); session restore; script file open and save; Preferences.
+- **The app registers the Activity pane** at startup: `jnana_ui::panes::register_activity`. `crates/app/Cargo.toml` gains `jnana-activity`.
+
+---
+
+### Docs (orchestrator)
+- **First:** 5.4 (#49, still to do): HLD D3, 7 and 8 for batch B.
+- **HLD 4 (Components).**
+  - The database layer is Engine = Dialect + Catalog + SessionDriver + Capabilities.
+  - Connections becomes ProfileStore, ConnectionRegistry, SchemaCatalog and StatementLog.
+  - Query no longer uses Activity; the shell composes the Activity pane.
+  - The shell routes typed intents.
+  - Redraw the component figure.
+- **HLD D5.** The statement log is a ring read by sequence number, and views pull by cursor. Bound statements are logged as SQL plus values, with a literal preview on request.
+- **HLD D6, rewritten (reverses it).** "Generated edits run with bind variables. Review and the log show the SQL with its bound values, plus a literal preview for copying. Generated reads (table browsing, filters, paging) stay literal and visible."
+  - Trade-off: what runs is not the text you copy for edits. Placeholders and casts are per engine.
+- **HLD D7 and 9, "Schema browsing".** `SchemaCatalog`: versioned, invalidated by `DdlExecuted`, loaded on demand.
+- **HLD 8.** The models table gets the four Connections parts and intents. Remove "activity changed" from the Connections row.
+- **HLD 9, "Browsing and editing a table".** The bound plan and review. Fix the two stale sentences:
+  - "Once the tab has stayed in front" (gone in batch B);
+  - "the transaction stays pending" (the code commits; per C11).
+- **HLD 10.** Edits no longer depend on literal quoting.
+- **HLD 12, Portability.** A fourth engine is one `engine/<name>` module plus its profile fields.
+- **7.4.**
+  - Mark `docs/HLD-REVIEW.md` findings R1–R6 as done, each with its batch and PR, and the "Points to settle" as decided.
+  - Update the `jnana-connections` and `jnana-query` contracts in `docs/OWNERSHIP.md` (they still describe `Connections` and `notify_activity`).
+- **This file.** "As built (batch C)", then the tracker for 6.x and 7.x, plus the QA checklist items below.
+
+---
+
+### Tests to write (nothing is run until the QA phase)
+
+**`jnana-db` unit tests (pure).**
+- **Move parity.** Every existing test of `sql`, `safety`, `gate`, `session::TxnStep`, `table_query`, `edits`, `plan` and `inspect` moves with its code, and no expectation is edited. The orchestrator checks this in the diff.
+- **`EngineCapabilities`.** A table per engine, every field. `CatalogShape` per engine: one container, "schema"; the kinds lists.
+- **`edit_plan`.**
+  - Placeholders per engine (`CAST($1 AS integer)`, `?`, `:1`).
+  - A NULL key → `IS NULL` with no bind.
+  - PostgreSQL cast types come from `bind_type`, with no modifier: `character varying`, never `character varying(40)`.
+  - Without a catalog type → `$n`.
+  - MySQL booleans → `1` / `0`. Oracle DATE, TIMESTAMP and RAW wrappers. An Oracle non-number → `BindError::NotANumber`.
+  - Order: updates, deletes, inserts; `EditStep.change` indexes.
+- **Literal preview.** `literal_script` reproduces `the_board_review_sql` and `nulls_composite_keys_and_dialects` byte for byte. Under `NO_BACKSLASH_ESCAPES`, a backslash is not doubled.
+- **Injection.** Values such as `x'); DROP TABLE t; --` and `\'` stay one bind each, and the SQL text holds no value.
+- **`values_line` and `logged`.** Per engine, NULL, long values per C4.
+- **Gate.** `Source::Generated` with placeholders → `Allow`, class `Write`, guard as today.
+- **`ActivityLog`.** `read` with a cursor, a `max`, and `missed` after a trim; `watch` changes on push and on clear; `counts` after a trim.
+- **`StatementKind`.** It matches the deleted `query::statements::classify` table for every case of that test.
+
+**Live tests** (`crates/db/tests/live.rs`, `JNANA_LIVE_TESTS=1`, local Docker only). Migrate the existing edit test at `live.rs:784` to `apply_edits(&plan)`. Then, on a scratch table per engine:
+- **Round trips.** A quote, a backslash, unicode, NULL, numeric, boolean, date and timestamp, plus PostgreSQL uuid, json, an enum and an array.
+- **Over-long value.** `varchar(5)` given 6 characters → the server's error, rolled back, never truncated.
+- **Activity.** The entry's `sql` has placeholders and `binds` is set.
+- **PostgreSQL.** 50 edits leave `pg_prepared_statements` empty.
+- **MySQL.** A session with `sql_mode` including `NO_BACKSLASH_ESCAPES`: a backslash value round-trips, and the literal preview matches what the server would store.
+- **Oracle.** With `ALTER SESSION SET NLS_NUMERIC_CHARACTERS = ',.'`, 1.5 is stored as 1.5. A DATE round-trips.
+- **Row counts.** A row changed by a second session between fetch and Apply → "matched no row", rolled back.
+
+**Headless UI tests** (`crates/app/tests`). The existing hooks; add `FakeSession`'s probe for `apply_edits(plan)` recording the plan.
+- **Review.** Shows the C2 layout (or, before approval, the literal script). Apply hands the same plan to `apply_edits`. Copy as literal copies `literal_script`. A `BindError` shows C5 and disables Apply.
+- **Activity.**
+  - Three appends add three rows, and only these are read (a probe on `read`).
+  - A tab whose Activity pane is not shown reads nothing until it is shown.
+  - Clear resets the view.
+  - `missed` follows C7.
+  - A bound entry renders per C3.
+- **Intents.**
+  - A double-click in the explorer opens the table tab.
+  - The inspector's Go to tab and Open in tab.
+  - The palette opens a table and a connection.
+  - The scripts tree opens a file.
+  - Insert column name reaches the front editor.
+- **SchemaCatalog.** `DdlExecuted` → `Stale` → one reload after 300 ms for three DDL events in a row (test clock) → the explorer rebuilds. A non-active connection is reloaded only on activate.
+- **Tree parity.** For each engine's shape, `build_groups` with node ids and labels equals today's output, for both Group by values.
+- **Engine knowledge.** The status bar reads "pid 48213" / "thread 12" / "SID 123,45" from capabilities.
+
+**Unit tests in `connections`.** `CatalogCore` transitions and versions. `ProfileStore` save and delete events. The dialog descriptors read capabilities (same strings as today). The moved `sessions.rs` / `plan_attach` tests unchanged.
+
+**Visual regression.** No golden changes in this batch. `group-sort`, `sidebar-row-menu`, `schema-menu`, `main-results` and `status-row` must match at 0 px.
+
+### Review rules (orchestrator, with grep)
+
+Each grep must find nothing outside the stated exceptions.
+
+- **No engine variants in UI crates:**
+
+  ```
+  rg "Engine::(Postgres|MySql|Oracle)" crates/{query,app,explorer,activity,scripts,ui}/src
+  ```
+
+  Exceptions: inside `#[cfg(test)]` modules and test files only.
+  - In `crates/connections/src`, only `dialog/**` and `core_api.rs`, and only for connect fields and sections, never for safety, transactions or presentation of results.
+- **Engine variants in db only in engine modules:**
+
+  ```
+  rg "Engine::(Postgres|MySql|Oracle)" crates/db/src -g '!engine/**'
+  ```
+
+  Allowed:
+  - `profile.rs`, `url.rs`, `parse.rs`, `discover.rs`, `tns.rs`, `store.rs`, `tls.rs` (profile and transport);
+  - `lib.rs`'s `impl Engine` (label, ports, `dialect()`, `capabilities()`);
+  - tests.
+- **No literal edits on the apply path:**
+
+  ```
+  rg "edit_statement|edit_script|sql::literal\(|literal_script" crates/db/src/user.rs crates/query/src
+  ```
+
+  Allowed: `literal_script` in `edit.rs` / `table_query.rs`, for display and copy only.
+- **Binds only from Generated.** `rg "binds" crates/db/src/user.rs`: only `apply_edits` creates them, and `exec` asserts `source == Generated` when they are not empty.
+- **Cancel statements, the batch B rule updated:**
+
+  ```
+  rg "pg_cancel_backend|KILL QUERY|CANCEL SQL|send_break" crates/db/src
+  ```
+
+  Allowed only in `control.rs`, `engine/*/driver.rs` and the vendored driver.
+- **Connections is gone:**
+
+  ```
+  rg "Connections::global|ConnectionsEvent|ActivityChanged|notify_activity" crates
+  ```
+- **Query doesn't use Activity:** `rg "jnana[-_]activity" crates/query`.
+- **No full log reads:** `rg "\.snapshot\(\)" crates/activity/src` and `rg "ActivityLog::snapshot|log\.snapshot" crates`.
+- **Navigation only by intent:**
+
+  ```
+  rg "ExplorerEvent|InspectorEvent::(OpenSql|GoToTab|InsertText)|ws\.open_table_tab|ws\.open_script|ws\.open_connection" crates
+  ```
+
+  Allowed: `Workspace::handle_intent` itself.
+- **Thin shell:**
+
+  ```
+  rg "Transactions::|SchemaSnapshot|close_warning|uncommitted_pill|session_label|schema_menu|jnana_db::Engine::" crates/app/src/workspace.rs crates/app/src/workspace
+  ```
+- **Wrappers gone:** `rg "TODO\(step 7\)|TODO\(step 6\)" crates`.
+- **The batch A and B rules still hold:**
+  - one `gate::guard`;
+  - one automatic ROLLBACK sender;
+  - backend `execute` only in `exec`, `session_row` and `run_setup`;
+  - every user-text path through `gated_run`;
+  - no `.abort()` on runs or metadata jobs;
+  - metadata reads only in `meta.rs` and `engine/*/catalog.rs`.
+
+### Build order (one agent, branch `phase4/batch-C`)
+
+Each chunk ends with one check request (`touch .build/queue/<owner>`, then read `.build/out/<crate>.txt`). The build service enforces at most one plain check per 3 minutes. Tests are written with the code and compiled by the `--all-targets` check, but not run until QA.
+
+1. **Engine skeleton and Dialect** (db). Add `engine/`, move the Dialect arms from `sql.rs`, `safety.rs`, `gate.rs`, `session.rs` and `table_query.rs`; the free functions become dispatches and the tests move verbatim. Check `db`.
+2. **Catalog, SessionDriver and capabilities** (db). Move `meta/*` to `engine/*/catalog.rs`, the backends to `engine/*/driver.rs`, and the cancel statements; also `plan.rs` and `inspect.rs`. Add `EngineCapabilities`, `CatalogShape` and `Capabilities.engine`. Check `db`.
+3. **Binds** (db). `bind.rs`, `Dialect::placeholder`, driver `execute` with binds, `Stmt` in `exec`, `Tracer::record_bound`, `ActivityEntry.binds`, `ColumnInfo.bind_type`, `EditPlan` and `apply_edits(&plan)`, `LiteralStyle` and the MySQL `sql_mode` read, `StreamSummary.kind`, `logged` writes. Unit and live tests written. Check `db`.
+4. **Log read by cursor** (db): `ActivityLog::read`, `watch`, `counts`; remove the wrappers and `snapshot`. Check `db`.
+5. **Engine knowledge out of the UI** (query, explorer, app, connections dialog descriptors); the `after_run` TODO; Review on the plan (literal fallback, `TODO(C2)`). Check the workspace.
+6. **Tree from the shape** (explorer, 6.3), with the parity unit test. Check the workspace.
+7. **Connections split** (7.1). The four models, the call-site migration across all crates, the explorer, palette and completion on `SchemaCatalog`, test hooks moved. Check the workspace.
+8. **Activity by cursor; Query without Activity** (7.2). `jnana_ui::panes`, app registration, Cargo changes (the orchestrator commits `Cargo.lock`). Check the workspace.
+9. **Intents and thin shell** (7.3). `jnana_ui::intent`, emitters, `handle_intent`, and the feature logic moved out of `workspace*`. Check the workspace.
+10. **Headless and unit tests written** for 5–9. Check the workspace (`--all-targets`).
+11. **Gated surfaces.** Only after approval: C2 (Review), C3 and C4 (log line, copy), C5 (copy), C7 (gap marker, if any). Until then the fallbacks above apply. Check the workspace.
+12. **Docs.** HLD (5.4 first, then 6.4 and 7.4), HLD-REVIEW retired, OWNERSHIP contracts, tracker, "As built (batch C)".
+
+**QA checklist additions (carried to the QA phase).** Run every batch C unit, live and headless test, including the PostgreSQL `pg_prepared_statements` check and the MySQL `NO_BACKSLASH_ESCAPES` and Oracle NLS live cases. Visual regression with no golden changes. At 2x, compare the Review dialog (C2) and Activity bound rows (C3) against the approved drafts.
+
+---
+
+### Decisions taken (3 Dec 2026, project owner: "approve all")
+- **Batch C, step 6:** "generated edits use bind variables; review and log show SQL, bound values and a literal preview" (PHASE4.md, *Decisions taken*). Step 6 adds: "This reverses D6. Transparency is kept by showing the SQL with its bound values, plus a literal preview for copying." This contract applies it to grid edits (`apply_edits`). C8 confirms the scope.
+
+### Mockups: what is drawn
+- **Drawn and unchanged by this batch.** These must look exactly as today:
+  - the explorer tree and Group by (Shell scenes `database`, `sort`, goldens `group-sort`, `sidebar-row-menu`);
+  - the schema menu (`schema-menu`);
+  - the status bar session segment (Shell `p4="sessions"`) and the session popover and pickers (`joinPicker`, `sharePicker`);
+  - the Activity table (phase 1 `docs/prototype/Main.dc.html`, `isActivity`);
+  - the Review dialog's literal layout (Shell `scene="review"` / `reviewError`).
+- **Not drawn.** Review with bound values and a literal preview. Activity rows of a bound statement. Any copy for bind errors or a log gap. None of the `p4` variants (`none`, `lostTxn`, `manualLost`, `unknown`, `notRestored`, `noCancel`, `sessions`, `joinPicker`, `sharePicker`) covers batch C.
+
+### Open items for the project owner (before build chunk 11). Each has a proposed default
+- **Answered 4 Dec 2026 (project owner):** C2–C5 to be drawn as proposed (Review with "SQL and values" / "Literal SQL", Activity bound rows, value format, bind error) and approved on the canvas before chunk 11; C8 grid edits only; C9 read sql_mode at setup; C7 no marker; C6/C10 wording unchanged; C11 keep the code (grid edits commit at once, refused while a transaction is open) and fix HLD 9. Mockups approved 4 Dec 2026: canvas row "Batch C: bound values" (6.2 boards ReviewBinds, ReviewLiteral, ReviewCopiedLight, ReviewBindError, ActivityBinds); the bind error uses the engine's column name as written (AMOUNT on Oracle).
+
+- **C2. The Review dialog with binds** (not drawn; Shell `scene="review"` shows the literal form).
+  - **Proposal.** Same 640px dialog, title and summary line, with one sentence added: "3 changes to public.orders on orders (Production), in one transaction. Values are sent separately from the SQL."
+  - **Above the SQL box,** small standard tabs: "SQL and values" (default; what runs) and "Literal SQL".
+    - *SQL and values:* each statement with placeholders, then a muted comment line per statement: `-- $1 status = 'cancelled', $2 id = 10`.
+    - *Literal SQL:* today's literal script, with a muted note under the box: "For copying. Jnana runs the SQL with its values bound, not this text."
+  - **Copy.** A ghost "Copy" button at the box's top right copies the tab shown, then reads "Copied" for 2 s (the inspector's pattern).
+  - **Footer and error box** are unchanged.
+- **C3. A bound statement in Activity, and wherever a bound statement is listed** (lost-transaction writes, the strip's first write).
+  - **Statement cell.** The first line of the SQL, then `  -- $1 = 'cancelled', $2 = 10`. This is today's Oracle internal-read format (`traced_sql`).
+  - **Copy.** Copy cell copies the full SQL with the values comment on its own line. A row menu item, "Copy as literal SQL", appears only on rows with values (new copy).
+  - **Tooltip.** None.
+- **C4. How values read in C2 and C3.**
+  - NULL as `NULL`; strings and dates as their literal; numbers and booleans bare; binary as hex.
+  - MySQL `?` placeholders are numbered `1 = …`.
+  - Values over 120 characters are cut with "…" in the line; the copy is always full.
+  - Column names appear in Review only.
+- **C5. New error copy:** a value that can't be bound, found before anything is sent.
+  - Draft for Review, in place of the SQL: "{column} needs a number, so these changes weren’t applied. Fix the value in the grid and review again."
+  - The grid's own `check_value` catches most of these first. This covers Oracle NUMBER parsing.
+- **C6. Explorer wording under declared levels.** Proposal: no visible change. MySQL keeps "Schema" (Group by › Schema, "Refresh schema"), although the server calls it a database. Goldens unchanged.
+- **C7. Activity after the ring dropped entries a view hadn't read** (more than 5,000 statements).
+  - Proposal: no marker, as today (the oldest entries simply go).
+  - Alternative: one muted row "Older statements are no longer kept." (needs a draw).
+- **C8 (behaviour). Scope of binds.**
+  - Proposal: grid edits only.
+  - The table query, filters, paging, COUNT wrap, previews and "Copy as SQL INSERT" export stay literal: what the bar shows is what runs, and D6 holds for reads.
+- **C9 (behaviour, visible in Activity).** MySQL sessions read `SELECT @@session.sql_mode` once at setup, so the literal preview matches the server's escaping. This adds one "Jnana" line per MySQL session.
+  - Proposal: yes.
+- **C10. Copy unchanged by the engine split.** The status bar's "pid / thread / SID" and the dialog's "Read-only, enforced by the server" / "checked by Jnana" and Oracle advice now read capabilities.
+  - Proposal: identical strings, so no approval is needed beyond acknowledging no change.
+- **C11 (behaviour). Grid edits on confirm-commit connections.**
+  - The code commits them at once, in their own transaction, and refuses them while a transaction is open. HLD 9 says the transaction stays pending.
+  - Proposal: keep the code's behaviour and fix the HLD. Changing it would be new behaviour, out of scope.
+
 ## Tracker
 
 Each ticket is a GitHub issue labelled `phase-4` and `owner:<name>` (number in brackets); owner subagents are defined in `.claude/agents/`.
@@ -1549,20 +2261,21 @@ Each ticket is a GitHub issue labelled `phase-4` and `owner:<name>` (number in b
 | 2.1 (#32) | db-owner (batch A) | built, tests not run | 39e4961. Gate, server-side safety, setup order and post-setup checks, drift re-check. Check clean |
 | 2.2 (#33) | query-owner (batch A) | built, tests not run | 210dc4c, 53c7084. UI checks removed; gate-driven dialogs, refusals, set_prefs wiring |
 | 2.3 (#34) | shell-owner (batch A) | built, tests not run | 9196af9. Oracle advice + enforced note from the approved mockups |
-| 2.4 (#35) | orchestrator | to do | |
-| 3.0 (#36) | orchestrator | to do | mockups |
+| 2.4 (#35) | orchestrator | done | HLD D8, 10 (6f1878a) |
+| 3.0 (#36) | orchestrator | done | mockups approved 3 Dec |
 | 3.1 (#37) | db-owner (batch A) | built, tests not run | 39e4961. Epoch (reuses the u64), SessionLost/Reconnected, Unknown outcomes, replay_settings, ReconnectMode (D9–D11) |
 | 3.2 (#38) | shell-owner, query-owner (batch A) | built, tests not run | 9196af9, 210dc4c, 53c7084. Lost strip, outcome unknown, not restored + Replay, manual reconnect, Session lost |
-| 3.3 (#39) | orchestrator | to do | |
-| 4.0 (#40) | orchestrator | to do | decision + mockup |
-| 4.1 (#41) | db-owner | to do | |
-| 4.2 (#42) | query-owner, explorer-owner | to do | |
-| 4.3 (#43) | shell-owner | to do | |
-| 4.4 (#44) | orchestrator | to do | |
-| 5.0 (#45) | orchestrator | to do | decision + mockups |
-| 5.1 (#46) | db-owner | to do | |
-| 5.2 (#47) | query-owner | to do | |
-| 5.3 (#48) | shell-owner | to do | |
+| 3.3 (#39) | orchestrator | done | HLD 7, 8 (6f1878a) |
+| batch A | orchestrator | merged (PR #60, squash 8083d69) | 9 of 10 review findings fixed; check clean; tests in QA |
+| 4.0 (#40) | orchestrator | done | decisions + mockups approved 3 Dec |
+| 4.1 (#41) | batch B session | built, tests not run | 81bd205. Control lane, metadata scheduler, RunHandle (cancel on drop, then drain); Oracle break behind ORACLE_BREAK_VERIFIED = false |
+| 4.2 (#42) | batch B session | built, tests not run | a4c43cd. Tabs own RunHandles; readers use the scheduler |
+| 4.3 (#43) | batch B session | built, tests not run | a4c43cd. Cancel unavailable: disabled button + tooltip, busy badge, status bar |
+| 4.4 (#44) | orchestrator (docs agent) | done | aed5bbb. HLD D1, D3, 6, 7 |
+| 5.0 (#45) | orchestrator | done | decisions + mockups approved 3 Dec; pickers 5.1/5.2 approved |
+| 5.1 (#46) | batch B session | built, tests not run | 81bd205. UserSession per tab up to max_sessions (default 4, 1..=16) |
+| 5.2 (#47) | batch B session | built, tests not run | a4c43cd. Attach before first run; per-session transactions, strip and guard |
+| 5.3 (#48) | batch B session | built, tests not run | a4c43cd, 918ea89. Per-session status, tags, session list, pickers, dialog field |
 | 5.4 (#49) | orchestrator | to do | |
 | 6.0 (#50) | orchestrator | to do | decision |
 | 6.1 (#51) | db-owner | to do | |

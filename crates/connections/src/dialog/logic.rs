@@ -322,6 +322,36 @@ pub fn parse_row_limit(text: &str) -> Result<Option<usize>, String> {
     t.parse::<usize>().map(|n| (n > 0).then_some(n)).map_err(|_| format!("“{text}” isn’t a number of rows."))
 }
 
+/// The Safety section's Sessions field (approved `SessionsSetting`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionsField {
+    /// Only connections that confirm commits hold a session per tab.
+    pub enabled: bool,
+    pub value: u8,
+    pub hint: &'static str,
+}
+
+pub const SESSIONS_HINT_ON: &str = "Each tab gets its own session and transaction, so Commit in one tab never commits another tab’s writes. Tabs you group share one. Each session is one more connection on the server.";
+pub const SESSIONS_HINT_OFF: &str = "Only for connections that confirm commits. Here, all tabs share one session.";
+
+pub fn sessions_field(p: &ConnectionProfile) -> SessionsField {
+    let enabled = p.confirms_commits();
+    SessionsField {
+        enabled,
+        value: jnana_db::clamp_sessions(p.max_sessions),
+        hint: if enabled { SESSIONS_HINT_ON } else { SESSIONS_HINT_OFF },
+    }
+}
+
+/// The Sessions input's text, clamped to 1–16 (on blur); unreadable text
+/// keeps `current`.
+pub fn parse_sessions(text: &str, current: u8) -> u8 {
+    match text.trim().parse::<i64>() {
+        Ok(n) => jnana_db::clamp_sessions(n.clamp(0, 255) as u8),
+        Err(_) => jnana_db::clamp_sessions(current),
+    }
+}
+
 /// The collapsed summary of an Advanced section.
 pub fn section_summary(key: SectionKey, p: &ConnectionProfile, tns_count: usize) -> String {
     use SectionKey::*;
@@ -342,6 +372,9 @@ pub fn section_summary(key: SectionKey, p: &ConnectionProfile, tns_count: usize)
             }
             if p.reconnect == ReconnectMode::Manual {
                 parts.push("Manual reconnect".into());
+            }
+            if p.confirms_commits() {
+                parts.push(format!("{} sessions", jnana_db::clamp_sessions(p.max_sessions)));
             }
             if let Some(n) = p.row_limit {
                 parts.push(format!("{} rows", thousands(n)));
@@ -530,6 +563,7 @@ pub fn changes(old: &ConnectionProfile, new: &ConnectionProfile) -> Vec<Change> 
     push("Read-only", on(old.read_only), on(new.read_only));
     push("Confirm commits", on(old.confirm_commits), on(new.confirm_commits));
     push("Reconnect", old.reconnect.label().into(), new.reconnect.label().into());
+    push("Sessions", old.max_sessions.to_string(), new.max_sessions.to_string());
     let rows = |n: Option<usize>| n.map(thousands).unwrap_or_else(|| "Default".into());
     push("Row limit", rows(old.row_limit), rows(new.row_limit));
     let t = |d: Option<std::time::Duration>| d.map(timeout_label).unwrap_or_else(|| "None".into());
@@ -738,10 +772,43 @@ mod tests {
         p.confirm_commits = true;
         let old = p.clone();
         p.reconnect = ReconnectMode::Manual;
-        assert_eq!(section_summary(SectionKey::Safety, &p, 0), "Confirm commits · Manual reconnect");
+        assert_eq!(section_summary(SectionKey::Safety, &p, 0), "Confirm commits · Manual reconnect · 4 sessions");
         assert_eq!(advanced_summary(&p), "Confirm commits · Manual reconnect");
         let c = changes(&old, &p);
         assert!(c.iter().any(|c| c.label == "Reconnect" && c.old == "Automatic" && c.new == "Manual"), "{c:?}");
-        assert_eq!(section_summary(SectionKey::Safety, &old, 0), "Confirm commits");
+        assert_eq!(section_summary(SectionKey::Safety, &old, 0), "Confirm commits · 4 sessions");
     }
+
+    #[test]
+    fn sessions_field_follows_confirm_commits() {
+        let mut p = pg();
+        let f = sessions_field(&p);
+        assert!(!f.enabled);
+        assert_eq!(f.hint, SESSIONS_HINT_OFF);
+        assert_eq!(f.value, 4);
+        p.confirm_commits = true;
+        let f = sessions_field(&p);
+        assert!(f.enabled);
+        assert_eq!(f.hint, SESSIONS_HINT_ON);
+        p.confirm_commits = false;
+        p.environment = Some(jnana_db::Environment::Production);
+        assert!(sessions_field(&p).enabled, "production always confirms");
+        assert_eq!(parse_sessions("0", 4), 1);
+        assert_eq!(parse_sessions("40", 4), 16);
+        assert_eq!(parse_sessions(" 7 ", 4), 7);
+        assert_eq!(parse_sessions("many", 5), 5);
+    }
+
+    #[test]
+    fn sessions_in_summary_and_diff() {
+        let mut p = pg();
+        p.confirm_commits = true;
+        p.reconnect = ReconnectMode::Manual;
+        assert_eq!(section_summary(SectionKey::Safety, &p, 0), "Confirm commits · Manual reconnect · 4 sessions");
+        let mut q = p.clone();
+        q.max_sessions = 2;
+        let c = changes(&p, &q);
+        assert!(c.iter().any(|c| c.label == "Sessions" && c.old == "4" && c.new == "2"), "{c:?}");
+    }
+
 }
