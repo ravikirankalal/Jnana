@@ -160,15 +160,19 @@ impl ControlConn {
         })
     }
 
-    async fn execute(&mut self, sql: &str) -> Result<(), String> {
+    /// Runs a cancel statement; `Ok(false)` when the server says there was
+    /// nothing to signal (PostgreSQL's `pg_cancel_backend` answers false).
+    async fn execute(&mut self, sql: &str) -> Result<bool, String> {
         match self {
-            ControlConn::Postgres(c) => {
-                sqlx::raw_sql(AssertSqlSafe(sql.to_string())).execute(c).await.map(|_| ()).map_err(|e| crate::postgres::describe_error(&e))
-            }
+            ControlConn::Postgres(c) => sqlx::query_scalar::<_, Option<bool>>(AssertSqlSafe(sql.to_string()))
+                .fetch_one(c)
+                .await
+                .map(|signalled| signalled.unwrap_or(false))
+                .map_err(|e| crate::postgres::describe_error(&e)),
             ControlConn::MySql(c) => {
-                sqlx::raw_sql(AssertSqlSafe(sql.to_string())).execute(c).await.map(|_| ()).map_err(|e| crate::mysql::describe_error(&e))
+                sqlx::raw_sql(AssertSqlSafe(sql.to_string())).execute(c).await.map(|_| true).map_err(|e| crate::mysql::describe_error(&e))
             }
-            ControlConn::Oracle(c) => c.execute(sql, &[]).await.map(|_| ()).map_err(|e| crate::oracle::describe_error(&e)),
+            ControlConn::Oracle(c) => c.execute(sql, &[]).await.map(|_| true).map_err(|e| crate::oracle::describe_error(&e)),
         }
     }
 
@@ -300,8 +304,15 @@ impl ControlLane {
             Some(c) => c.execute(&sql).await,
             None => Err("The control session is not open.".into()),
         };
-        tracer.record(Origin::Internal, &sql, started, r.clone().map(|_| "cancel requested".into()));
-        r.map_err(CancelError::Failed)?;
+        tracer.record(
+            Origin::Internal,
+            &sql,
+            started,
+            r.clone().map(|signalled| if signalled { "cancel requested" } else { "nothing to cancel" }.into()),
+        );
+        if !r.map_err(CancelError::Failed)? {
+            return Err(CancelError::NotRunning);
+        }
         Ok(if reopened { Sent::ReopenedAndRequested } else { Sent::Requested })
     }
 

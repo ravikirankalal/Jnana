@@ -1535,25 +1535,37 @@ fn ping_sql(engine: Engine) -> &'static str {
     if engine == Engine::Postgres { "SELECT 1" } else { "SELECT 1 FROM DUAL" }
 }
 
-/// Server sessions of the test user (PostgreSQL by application name,
-/// MariaDB by user and database).
-async fn server_sessions(admin: &Connection, engine: Engine) -> usize {
+/// A profile whose server sessions only this test opens: PostgreSQL by a
+/// unique application name, MariaDB by a current database no other live
+/// test uses.
+fn lanes_profile(engine: Engine, tag: &str) -> ConnectionProfile {
+    let mut p = profile(engine);
+    match engine {
+        Engine::Postgres => p.engine_settings.postgres.application_name = tag.to_string(),
+        _ => p.database = "information_schema".into(),
+    }
+    p
+}
+
+/// The server sessions of [`lanes_profile`]'s connections.
+async fn server_sessions(admin: &Connection, engine: Engine, tag: &str) -> usize {
     let sql = match engine {
-        Engine::Postgres => "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'jnana' AND datname = 'shop'",
-        _ => "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER = 'jnana' AND DB = 'shop'",
+        Engine::Postgres => format!("SELECT count(*) FROM pg_stat_activity WHERE application_name = '{tag}'"),
+        _ => "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER = 'jnana' AND DB = 'information_schema' AND ID <> CONNECTION_ID()".to_string(),
     };
-    count(admin, sql).await.parse().unwrap_or(0)
+    count(admin, &sql).await.parse().unwrap_or(0)
 }
 
 async fn lanes_and_cancel(engine: Engine) {
     let log = ActivityLog::default();
     let admin = step("connect admin", Connection::open(profile(engine), log.clone())).await.expect("connect");
-    let before = server_sessions(&admin, engine).await;
-    let conn = step("connect", Connection::open(profile(engine), log.clone())).await.expect("connect");
+    let tag = format!("jnana-lanes-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    assert_eq!(server_sessions(&admin, engine, &tag).await, 0);
+    let conn = step("connect", Connection::open(lanes_profile(engine, &tag), log.clone())).await.expect("connect");
     assert_eq!(conn.capabilities().cancel, jnana_db::CancelPath::ControlSession);
-    assert_eq!(server_sessions(&admin, engine).await, before + 2, "S1 + the control lane");
+    assert_eq!(server_sessions(&admin, engine, &tag).await, 2, "S1 + the control lane");
     step("first metadata read", objects(&conn)).await.expect("objects");
-    assert_eq!(server_sessions(&admin, engine).await, before + 3, "+ the metadata session");
+    assert_eq!(server_sessions(&admin, engine, &tag).await, 3, "+ the metadata session");
 
     // RunHandle::cancel ends a 30 s sleep within 2 s.
     let (handle, done) = conn.s1().start_script(&sleep_sql(engine, 30), 10, RunRequest::default());
@@ -1590,7 +1602,7 @@ async fn lanes_and_cancel(engine: Engine) {
     // A sink stopped early cancels through the control lane (no session).
     let big = match engine {
         Engine::Postgres => "SELECT g FROM generate_series(1, 2000000) g",
-        _ => "SELECT a.seq FROM seq_1_to_1000 a, seq_1_to_1000 b",
+        _ => "SELECT 1 FROM information_schema.COLUMNS a, information_schema.COLUMNS b",
     };
     let seen = log.last_seq();
     let r = one(&conn, big, 10).await;

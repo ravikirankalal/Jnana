@@ -52,6 +52,11 @@ marked `jnana patch` in `src/connection.rs`. All were found against Oracle Free
    data packet is the call's error) is what a break relies on; whether the
    server answers the in-band INTERRUPT with a BREAK is what the live test
    `oracle_break_interrupts_sleep_and_session_stays_usable` checks in QA.
+   While the flag is false that test returns before it connects (a skip, not
+   a pass): QA sets the flag to true in a test build and runs it against a
+   live Oracle. A pass is evidence for that server version and configuration
+   only; turning the flag on for everyone needs passes on each Oracle version
+   and setup (TLS off, plain TCP) the flag is meant to cover.
 7. **Row-header bit vector** (`parse_row_header`, query path). The bit vector in
    a RowHeader message marks which columns of the next row repeat the previous
    row's value; it was skipped on the query path (the fetch path applied it).

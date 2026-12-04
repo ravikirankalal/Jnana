@@ -876,8 +876,9 @@ pub struct Connection {
 ///   stays usable (`handle_marker_protocol`, as python-oracledb does).
 /// - Not verified: that the server answers an in-band INTERRUPT with that
 ///   BREAK on every version. Jnana's live test
-///   `oracle_break_interrupts_sleep_and_session_stays_usable` decides; only its
-///   pass sets `ORACLE_BREAK_VERIFIED`.
+///   `oracle_break_interrupts_sleep_and_session_stays_usable` is evidence for
+///   the server and configuration it runs against only; `ORACLE_BREAK_VERIFIED`
+///   is set once it passes on every Oracle version and setup the flag covers.
 #[derive(Debug)]
 pub struct BreakHandle {
     socket: socket2::Socket,

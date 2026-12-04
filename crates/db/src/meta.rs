@@ -16,7 +16,7 @@ pub(crate) mod postgres;
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 use std::time::Instant;
@@ -58,19 +58,27 @@ impl MetaSlot {
 pub struct MetaRequest {
     pub priority: MetaPriority,
     pub slot: Option<MetaSlot>,
+    /// The result must come from a read that starts after this request (a
+    /// Refresh): it shares a queued job, never one already running.
+    pub fresh: bool,
 }
 
 impl MetaRequest {
     pub fn now(slot: Option<MetaSlot>) -> Self {
-        Self { priority: MetaPriority::Now, slot }
+        Self { priority: MetaPriority::Now, slot, fresh: false }
     }
 
     pub fn soon() -> Self {
-        Self { priority: MetaPriority::Soon, slot: None }
+        Self { priority: MetaPriority::Soon, slot: None, fresh: false }
     }
 
     pub fn later() -> Self {
-        Self { priority: MetaPriority::Later, slot: None }
+        Self { priority: MetaPriority::Later, slot: None, fresh: false }
+    }
+
+    /// See [`MetaRequest::fresh`].
+    pub fn fresh(self) -> Self {
+        Self { fresh: true, ..self }
     }
 }
 
@@ -167,7 +175,7 @@ impl MetaQueue {
         }
         self.last_waiter += 1;
         let waiter = WaiterId(self.last_waiter);
-        let shared = key.shareable().then(|| self.jobs.iter_mut().find(|j| j.key == key)).flatten();
+        let shared = key.shareable().then(|| self.jobs.iter_mut().find(|j| j.key == key && !(req.fresh && j.running))).flatten();
         let job = match shared {
             Some(job) => {
                 job.waiters.push(waiter);
@@ -417,12 +425,14 @@ struct State {
     queue: MetaQueue,
     work: HashMap<JobId, JobFn>,
     deliver: HashMap<WaiterId, Delivery>,
+    /// Shut down: nothing is admitted or dispatched any more; only the
+    /// running job drains.
+    closed: bool,
 }
 
 struct Shared {
     state: Mutex<State>,
     wake: tokio::sync::Notify,
-    closed: AtomicBool,
     opener: Opener,
     tracer: Tracer,
     /// The open metadata session; only the worker replaces it.
@@ -430,6 +440,28 @@ struct Shared {
 }
 
 impl Shared {
+    /// Stops admitting and dispatching jobs: queued jobs are removed and
+    /// their tickets answered "closed"; the running job drains.
+    fn shut_down(&self) {
+        let deliveries: Vec<Delivery> = {
+            let mut st = self.state.lock();
+            st.closed = true;
+            let queued: Vec<JobId> = st.queue.jobs.iter().filter(|j| !j.running).map(|j| j.id).collect();
+            let mut out = Vec::new();
+            for id in queued {
+                st.work.remove(&id);
+                for w in st.queue.finish(id) {
+                    out.extend(st.deliver.remove(&w));
+                }
+            }
+            out
+        };
+        for d in deliveries {
+            let _ = d.send(Err(MetaError::Failed("The connection was closed.".into())));
+        }
+        self.wake.notify_one();
+    }
+
     fn withdraw(&self, waiter: WaiterId) {
         let mut s = self.state.lock();
         s.deliver.remove(&waiter);
@@ -514,9 +546,8 @@ impl MetaScheduler {
     /// the first job.
     pub(crate) fn new(opener: Opener, tracer: Tracer) -> Self {
         let shared = Arc::new(Shared {
-            state: Mutex::new(State { queue: MetaQueue::default(), work: HashMap::new(), deliver: HashMap::new() }),
+            state: Mutex::new(State { queue: MetaQueue::default(), work: HashMap::new(), deliver: HashMap::new(), closed: false }),
             wake: tokio::sync::Notify::new(),
-            closed: AtomicBool::new(false),
             opener,
             tracer,
             backend: Mutex::new(None),
@@ -528,12 +559,13 @@ impl MetaScheduler {
 
     /// Queues `work` under `key` and returns the caller's ticket.
     pub(crate) fn submit<T>(&self, key: MetaKey, req: MetaRequest, work: JobFn, map: fn(MetaOutput) -> Option<T>) -> MetaTicket<T> {
-        if self.shared.closed.load(Ordering::SeqCst) {
-            return MetaTicket::failed(MetaError::Failed("The connection is closed.".into()), map);
-        }
         let (tx, rx) = oneshot::channel();
         let superseded = {
+            // Admitted before shutdown, or refused: one lock decides.
             let mut s = self.shared.state.lock();
+            if s.closed {
+                return MetaTicket::failed(MetaError::Failed("The connection is closed.".into()), map);
+            }
             let (job, waiter, superseded) = s.queue.push(key, req);
             s.work.entry(job).or_insert(work);
             s.deliver.insert(waiter, tx);
@@ -565,8 +597,7 @@ impl MetaScheduler {
     /// Stops taking jobs; the worker ends after the running one, and the
     /// metadata session is closed.
     pub(crate) async fn close(&self) {
-        self.shared.closed.store(true, Ordering::SeqCst);
-        self.shared.wake.notify_one();
+        self.shared.shut_down();
         let backend = self.shared.backend.lock().take();
         if let Some(b) = backend {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), b.close()).await;
@@ -576,8 +607,7 @@ impl MetaScheduler {
 
 impl Drop for MetaScheduler {
     fn drop(&mut self) {
-        self.shared.closed.store(true, Ordering::SeqCst);
-        self.shared.wake.notify_one();
+        self.shared.shut_down();
     }
 }
 
@@ -594,7 +624,21 @@ async fn open_backend(shared: &Shared) -> Result<Arc<MetaBackend>, String> {
         opened.as_ref().map(|_| "opened".to_string()).map_err(Clone::clone),
     );
     let b = Arc::new(opened?);
-    *shared.backend.lock() = Some(b.clone());
+    // Published only while the scheduler is open; one that opened during
+    // shutdown is retired at once.
+    let late = {
+        let mut slot = shared.backend.lock();
+        if shared.state.lock().closed {
+            true
+        } else {
+            *slot = Some(b.clone());
+            false
+        }
+    };
+    if late {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), b.close()).await;
+        return Err("The connection was closed.".into());
+    }
     Ok(b)
 }
 
@@ -635,6 +679,9 @@ async fn run_worker(shared: Weak<Shared>) {
         let Some(s) = shared.upgrade() else { return };
         let next = {
             let mut st = s.state.lock();
+            if st.closed {
+                return;
+            }
             st.queue.next().map(|(id, key)| {
                 let work = st.work.remove(&id);
                 (id, key, work)
@@ -655,7 +702,6 @@ async fn run_worker(shared: Weak<Shared>) {
                     let _ = d.send(result.clone());
                 }
             }
-            None if s.closed.load(Ordering::SeqCst) => return,
             None => {
                 // The permit of a `notify_one` sent meanwhile is kept.
                 let wake = WakeOnDrop(s);
@@ -763,7 +809,7 @@ mod tests {
     use super::*;
 
     fn req(p: MetaPriority) -> MetaRequest {
-        MetaRequest { priority: p, slot: None }
+        MetaRequest { priority: p, slot: None, fresh: false }
     }
 
     fn cols(t: &str) -> MetaKey {
@@ -796,9 +842,9 @@ mod tests {
     fn a_slot_replaces_its_queued_job() {
         let mut q = MetaQueue::default();
         let slot = Some(MetaSlot::new());
-        let (_, w1, s1) = q.push(cols("a"), MetaRequest { priority: MetaPriority::Now, slot });
+        let (_, w1, s1) = q.push(cols("a"), MetaRequest { priority: MetaPriority::Now, slot, fresh: false });
         assert!(s1.is_empty());
-        let (j2, w2, s2) = q.push(cols("b"), MetaRequest { priority: MetaPriority::Now, slot });
+        let (j2, w2, s2) = q.push(cols("b"), MetaRequest { priority: MetaPriority::Now, slot, fresh: false });
         assert_eq!(s2, vec![(w1, MetaError::Superseded)]);
         assert_eq!(q.queued(), 1, "the replaced job went");
         assert_eq!(q.next(), Some((j2, cols("b"))));
@@ -809,11 +855,11 @@ mod tests {
     fn a_slot_never_replaces_its_running_job() {
         let mut q = MetaQueue::default();
         let slot = Some(MetaSlot::new());
-        let (j1, w1, _) = q.push(cols("a"), MetaRequest { priority: MetaPriority::Now, slot });
+        let (j1, w1, _) = q.push(cols("a"), MetaRequest { priority: MetaPriority::Now, slot, fresh: false });
         assert_eq!(q.next(), Some((j1, cols("a"))));
-        let (j2, _, s2) = q.push(cols("b"), MetaRequest { priority: MetaPriority::Now, slot });
+        let (j2, _, s2) = q.push(cols("b"), MetaRequest { priority: MetaPriority::Now, slot, fresh: false });
         assert!(s2.is_empty(), "the running job is not replaced");
-        let (_, w3, s3) = q.push(cols("c"), MetaRequest { priority: MetaPriority::Now, slot });
+        let (_, w3, s3) = q.push(cols("c"), MetaRequest { priority: MetaPriority::Now, slot, fresh: false });
         assert_eq!(s3.len(), 1, "the queued one is");
         assert_eq!(q.finish(j1), vec![w1], "the running job delivers");
         assert_eq!(q.queued(), 1);
@@ -826,9 +872,9 @@ mod tests {
     fn a_shared_queued_job_stays_for_its_other_waiter() {
         let mut q = MetaQueue::default();
         let slot = Some(MetaSlot::new());
-        let (j1, w1, _) = q.push(cols("a"), MetaRequest { priority: MetaPriority::Now, slot });
+        let (j1, w1, _) = q.push(cols("a"), MetaRequest { priority: MetaPriority::Now, slot, fresh: false });
         let (_, w_other, _) = q.push(cols("a"), req(MetaPriority::Soon));
-        let (_, _, s) = q.push(cols("b"), MetaRequest { priority: MetaPriority::Now, slot });
+        let (_, _, s) = q.push(cols("b"), MetaRequest { priority: MetaPriority::Now, slot, fresh: false });
         assert_eq!(s, vec![(w1, MetaError::Superseded)]);
         assert_eq!(q.queued(), 2, "a is still queued for the other waiter");
         let (first, _) = q.next().unwrap();
@@ -849,6 +895,20 @@ mod tests {
         assert!(q.next().is_some());
         q.withdraw(w);
         assert!(q.finish(j).is_empty(), "a running job keeps running and delivers to nobody");
+    }
+
+    #[test]
+    fn a_fresh_request_never_joins_a_running_job() {
+        let mut q = MetaQueue::default();
+        let (j1, _, _) = q.push(MetaKey::Objects, req(MetaPriority::Soon));
+        assert!(q.next().is_some());
+        let fresh = MetaRequest { priority: MetaPriority::Soon, slot: None, fresh: true };
+        let (j2, _, _) = q.push(MetaKey::Objects, fresh);
+        assert_ne!(j1, j2, "a read that began before the Refresh can't answer it");
+        let (j3, _, _) = q.push(MetaKey::Objects, req(MetaPriority::Soon));
+        assert!(j3 == j1 || j3 == j2);
+        let (j4, _, _) = q.push(MetaKey::Objects, fresh);
+        assert_eq!(j4, j2, "a queued job starts later: it may be shared");
     }
 
     #[test]

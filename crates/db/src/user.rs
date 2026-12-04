@@ -403,7 +403,7 @@ impl UserSession {
         self.actor.apply(session::Input::ReconnectStarted);
         let label = format!("-- reconnect {} {} {}", self.engine().label(), self.profile().target(), self.id);
         let opened = async {
-            self.shared.ensure_transport(&progress).await?;
+            self.shared.ensure_transport(false, &progress).await?;
             let t = self.shared.transport.read().dial();
             crate::connect::open_session(&t, &self.tracer, &label, &progress).await.map(|r| (r, t.reach))
         }

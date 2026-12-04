@@ -84,11 +84,24 @@ impl OraMeta {
             }
             if out.len() > 100_000 {
                 // Stopping early: the cursor still has rows, so give it up.
+                // A partial dictionary read is never returned as complete
+                // (the explorer would store it as the whole schema).
                 self.meta.release_cursor(cursor_id).await;
-                break;
+                let msg = format!("More than {} rows: the read was stopped and nothing is shown from it.", out.len());
+                tracer.record(Origin::Internal, &traced, started, Err(msg.clone()));
+                return Err(anyhow!(msg));
             }
             let cols = result.columns.clone();
-            result = self.meta.fetch_more(cursor_id, &cols, FETCH_BATCH).await.map_err(|e| anyhow!(describe_error(&e)))?;
+            result = match self.meta.fetch_more(cursor_id, &cols, FETCH_BATCH).await {
+                Ok(next) => next,
+                Err(e) => {
+                    // Not every driver error queues the cursor's close.
+                    self.meta.release_cursor(cursor_id).await;
+                    let msg = describe_error(&e);
+                    tracer.record(Origin::Internal, &traced, started, Err(msg.clone()));
+                    return Err(anyhow!(msg));
+                }
+            };
             result.columns = cols;
         }
         tracer.record(Origin::Internal, &traced, started, Ok(format!("{} rows", out.len())));

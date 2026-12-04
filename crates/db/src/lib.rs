@@ -725,15 +725,18 @@ impl Fanout {
         for e in first {
             let _ = tx.send(e);
         }
+        // Checked and registered under one lock, so `close` can't fall between.
+        let mut subscribers = self.subscribers.lock();
         if !self.closed.load(std::sync::atomic::Ordering::SeqCst) {
-            self.subscribers.lock().push(tx);
+            subscribers.push(tx);
         }
         ConnectionEvents(rx)
     }
 
     fn close(&self) {
+        let mut subscribers = self.subscribers.lock();
         self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
-        self.subscribers.lock().clear();
+        subscribers.clear();
     }
 }
 
@@ -782,13 +785,10 @@ impl Shared {
     }
 
     fn set_capabilities(&self, caps: Capabilities) {
-        let changed = {
-            let mut c = self.capabilities.write();
-            let changed = *c != caps;
+        // Published under the write lock: notifications keep the writes' order.
+        let mut c = self.capabilities.write();
+        if *c != caps {
             *c = caps.clone();
-            changed
-        };
-        if changed {
             self.fanout.publish(ConnectionEvent::Capabilities(caps));
         }
     }
@@ -831,10 +831,15 @@ impl Shared {
 
     /// Re-establishes the transport when it is down (a dead tunnel), under
     /// the caller's `reconnecting` lock. Direct connections run the Reach
-    /// and TLS stages again, as a reconnect always did.
-    pub(crate) async fn ensure_transport(&self, progress: &(dyn Fn(Stage, StageState) + Send + Sync)) -> Result<(), ConnectError> {
+    /// and TLS stages again, as a reconnect always did; an additional session
+    /// (`reuse_direct`) keeps a direct transport as it is.
+    pub(crate) async fn ensure_transport(
+        &self,
+        reuse_direct: bool,
+        progress: &(dyn Fn(Stage, StageState) + Send + Sync),
+    ) -> Result<(), ConnectError> {
         let has_tunnel = self.transport.read().tunnel.is_some();
-        if has_tunnel && self.transport_alive() {
+        if (has_tunnel || reuse_direct) && self.transport_alive() {
             return Ok(());
         }
         let t = connect::establish_transport(&self.profile, progress).await?;
@@ -1028,7 +1033,7 @@ impl Connection {
         let id = next_session_id(&open, self.session_limit())?;
         let dial = {
             let _r = self.shared.reconnecting.lock().await;
-            self.shared.ensure_transport(&|_, _| {}).await.map_err(OpenSessionError::Connect)?;
+            self.shared.ensure_transport(true, &|_, _| {}).await.map_err(OpenSessionError::Connect)?;
             self.shared.transport.read().dial()
         };
         let label = format!("-- open session {id} {} {}", self.engine().label(), self.profile.target());
