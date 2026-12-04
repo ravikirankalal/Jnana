@@ -402,8 +402,26 @@ pub(super) fn parse_keys(keys: &str) -> Result<Vec<Keystroke>, String> {
 
 fn press(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let keys = parse_keys(required(args, "keys")?)?;
-    let handled = in_window(t, cx, |window, cx| keys.into_iter().map(|k| window.dispatch_keystroke(k, cx)).collect::<Vec<bool>>())?;
-    Ok(json!({ "handled": handled }))
+    // Each key also reports where it landed: the focused key contexts and the
+    // bindings it resolved to there, in the order dispatch tries them.
+    let pressed = in_window(t, cx, |window, cx| {
+        keys.into_iter()
+            .map(|k| {
+                let contexts = window.context_stack();
+                let (bindings, _) = cx.key_bindings().borrow().bindings_for_input(std::slice::from_ref(&k), &contexts);
+                let bindings: Vec<String> = bindings
+                    .iter()
+                    .map(|b| format!("{} in {}", b.action().name(), b.predicate().map_or("any".to_string(), |p| p.to_string())))
+                    .collect();
+                let contexts: Vec<String> = contexts.iter().map(|c| format!("{c:?}")).collect();
+                let handled = window.dispatch_keystroke(k, cx);
+                (handled, json!({ "handled": handled, "contexts": contexts, "bindings": bindings }))
+            })
+            .collect::<Vec<_>>()
+    })?;
+    let handled: Vec<bool> = pressed.iter().map(|(h, _)| *h).collect();
+    let keys: Vec<Value> = pressed.into_iter().map(|(_, k)| k).collect();
+    Ok(json!({ "handled": handled, "keys": keys }))
 }
 
 #[cfg(test)]
