@@ -151,7 +151,8 @@ The canvas records which idea comes from which app.
     - **The context sits before the cursor, on the line you type on:**
       - Joined pills: the engine with its short version (`pg 16`, `maria 11.4`, `ora 23ai`), then `user@db` (plus `/schema` when it isn't the default).
       - `txn N` (ochre) or `aborted` (red, Postgres only), only while one applies; `prod` (red) on Production.
-      - The pills take at most a third of the columns. Collapse order: the version, then user@db becomes db, then icons only.
+      - The pills take at most a third of the columns. Collapse order: user@db becomes db, then the db pill becomes an icon.
+      - The engine pill with its version never collapses on the live line (owner, 5 Dec, after a live check: "it should always show up").
     - **One cursor on every engine:** `❯` (danger tone when aborted) replaces `shop=>`, `MariaDB [shop]>` and `SQL>` on screen.
       - Continuation lines get a muted `❯` aligned under it, and long input wraps with a hanging indent.
       - Files (tee, SPOOL) keep the client-native prompt.
