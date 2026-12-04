@@ -87,7 +87,7 @@ thread_local! {
     static CACHE: RefCell<(usize, HashMap<QueryKey, Rc<QueryHl>>)> = RefCell::default();
 }
 
-fn theme_id(theme: &Theme) -> usize {
+pub fn theme_id(theme: &Theme) -> usize {
     Arc::as_ptr(&theme.highlight_theme) as *const () as usize
 }
 
@@ -264,6 +264,36 @@ pub fn preview_lines(sql: &str, spans: &[(Range<usize>, Tok)], cap: usize) -> Ve
             toks: Vec::new(),
             more: true,
         });
+    }
+    out
+}
+
+/// Whether a preview line is the "… 9 more lines" that `preview::sql_lines`
+/// ends a long text with.
+pub fn is_more_line(line: &str) -> bool {
+    line.starts_with("… ") && line.ends_with(" more lines")
+}
+
+/// A tab's or file's preview lines (as `preview::sql_lines` gives them) in
+/// the editor's colours; the "… N more lines" line stays plain (muted).
+pub fn text_lines(lines: &[SharedString], theme: &Theme) -> Vec<PreviewLine> {
+    text_lines_with(lines, &*theme.highlight_theme)
+}
+
+pub fn text_lines_with(lines: &[SharedString], resolver: &dyn HighlightStyleResolver) -> Vec<PreviewLine> {
+    let more = lines.last().is_some_and(|l| is_more_line(l));
+    let body = &lines[..lines.len() - usize::from(more)];
+    let text = body.iter().map(|l| l.as_ref()).collect::<Vec<&str>>().join("\n");
+    let toks = highlight_with(&text, resolver);
+    let mut out = Vec::with_capacity(lines.len());
+    let mut at = 0;
+    for line in body {
+        let range = at..at + line.len();
+        out.push(PreviewLine { text: line.clone(), toks: slice(&toks, range), more: false });
+        at += line.len() + 1;
+    }
+    if more {
+        out.push(PreviewLine { text: lines[lines.len() - 1].clone(), toks: Vec::new(), more: true });
     }
     out
 }
@@ -496,6 +526,28 @@ mod tests {
         }
         let took = started.elapsed();
         assert!(took < std::time::Duration::from_secs(2), "200 queries took {took:?}");
+    }
+
+    #[test]
+    fn a_tab_preview_is_highlighted_and_its_more_line_kept_plain() {
+        let theme = HighlightTheme::default_light();
+        let lines: Vec<SharedString> = ["-- orders", "select id, total", "  from orders", "… 9 more lines"].map(SharedString::from).to_vec();
+        let out = text_lines_with(&lines, &*theme);
+        let texts: Vec<&str> = out.iter().map(|l| l.text.as_ref()).collect();
+        assert_eq!(texts, vec!["-- orders", "select id, total", "  from orders", "… 9 more lines"], "the lines as given");
+        assert!(out[0].toks.iter().all(|(_, t)| t.comment), "the comment line");
+        assert!(out[1].toks.iter().all(|(_, t)| !t.comment), "the comment ends with its line");
+        assert!(
+            out[1].toks.iter().any(|(r, t)| &out[1].text[r.clone()] == "select" && t.style.color.is_some()),
+            "select is coloured"
+        );
+        assert!(out[3].more && out[3].toks.is_empty(), "the more line stays plain");
+        assert!(!out[2].more);
+        // No more line: every line highlighted.
+        let short = text_lines_with(&lines[1..3], &*theme);
+        assert_eq!(short.len(), 2);
+        assert!(short.iter().all(|l| !l.more));
+        assert!(is_more_line("… 12 more lines") && !is_more_line("…select"));
     }
 
     #[test]
