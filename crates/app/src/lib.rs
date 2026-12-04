@@ -5,7 +5,6 @@
 
 mod conn_tabs;
 pub mod dialogs;
-mod history;
 mod nav;
 mod palette;
 mod preferences;

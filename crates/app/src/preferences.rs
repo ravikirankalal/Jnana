@@ -66,24 +66,35 @@ pub fn open_about(window: &mut Window, cx: &mut App) {
     open_at(Section::About, window, cx);
 }
 
-/// Preferences opened at Terminal: the palette's
-/// `actions::open_terminal_preferences` (explorer-owner) calls it.
+/// Preferences opened at Terminal, on the engine of the connection in
+/// front: the palette's `actions::open_terminal_preferences`
+/// (explorer-owner) calls it.
 #[allow(dead_code, reason = "called by the palette once explorer-owner wires it")]
 pub fn open_terminal_preferences(window: &mut Window, cx: &mut App) {
     open_at(Section::Terminal, window, cx);
 }
 
-fn open_at(section: Section, window: &mut Window, cx: &mut App) {
+/// Preferences opened at Terminal on `engine`'s tab (a terminal's settings
+/// sheet: "Defaults: Preferences › Terminal").
+pub fn open_terminal_preferences_for(engine: jnana_db::Engine, window: &mut Window, cx: &mut App) {
+    let view = open_at(Section::Terminal, window, cx);
+    let pane = view.read(cx).terminal.clone();
+    pane.update(cx, |pane, cx| pane.select_engine(engine, window, cx));
+}
+
+fn open_at(section: Section, window: &mut Window, cx: &mut App) -> Entity<PreferencesView> {
     let view = cx.new(|cx| {
         let mut view = PreferencesView::new(window, cx);
         view.section = section;
         view
     });
+    let dialog_view = view.clone();
     // 940×712 as the phase 6 and 7 canvases draw it (Terminal's four-column
     // table needs the width), at Jnana's 15px rem, centred on the scrim; a
     // short window keeps a margin.
     let width = rems(62.5).to_pixels(window.rem_size());
-    window.open_dialog(cx, move |dialog, _, _| dialog.w(width).p_0().centered().close_button(false).child(view.clone()));
+    window.open_dialog(cx, move |dialog, _, _| dialog.w(width).p_0().centered().close_button(false).child(dialog_view.clone()));
+    view
 }
 
 impl PreferencesView {
@@ -435,7 +446,7 @@ impl PreferencesView {
                         dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "Unavailable".into()),
                     ))
                     .child(row("Passwords", passwords))
-                    .child(mono_row("Query history", history))
+                    .child(mono_row("History", history))
                     .children(dir.map(|dir| {
                         h_flex().child(
                             Button::new("show-in-folder")

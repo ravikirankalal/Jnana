@@ -1268,8 +1268,9 @@ impl Workspace {
         }
     }
 
-    pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = crate::palette::OpenTabs {
+    /// The window's tabs, as the palette lists them.
+    fn palette_tabs(&self) -> crate::palette::OpenTabs {
+        crate::palette::OpenTabs {
             connections: self
                 .conns
                 .tabs()
@@ -1279,8 +1280,19 @@ impl Workspace {
             active: self.conns.active_id(),
             visited: self.nav.visited().to_vec(),
             previous: self.nav.previous(),
-        };
+        }
+    }
+
+    pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.palette_tabs();
         crate::palette::open_palette(cx.entity().downgrade(), open, window, cx);
+    }
+
+    /// ⌘Y, "Recent queries": the palette in its `!` scope (phase 7,
+    /// decision 8).
+    pub fn open_recent_queries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.palette_tabs();
+        crate::palette::open_palette_in(cx.entity().downgrade(), crate::palette::Scope::Queries, open, window, cx);
     }
 
     /// Opens `sql` in a new query tab on `connection`, opening the connection's
@@ -2971,11 +2983,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &PrevQueryTab, window, cx| this.run_command(ShellCommand::PrevQueryTab, window, cx)))
             .on_action(cx.listener(|this, _: &NextQueryTab, window, cx| this.run_command(ShellCommand::NextQueryTab, window, cx)))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)))
-            .on_action(cx.listener(|_, _: &ShowHistory, window, cx| {
-                crate::history::open_history(cx.entity().downgrade(), window, cx)
-            }))
-            // A query tab answers ⌘Y itself; in a terminal it is the
-            // selected block's statement (else the last block's).
+            // ⌘Y: Recent queries, the palette in its `!` scope (decision 8).
+            .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.open_recent_queries(window, cx)))
+            // Show result history: a query tab answers it itself; in a
+            // terminal it is the selected block's statement (else the last
+            // block's).
             .on_action(cx.listener(|this, _: &ShowStatementHistory, _, cx| {
                 if let Some(terminal) = this.front_terminal() {
                     terminal.update(cx, |t, cx| {

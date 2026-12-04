@@ -178,9 +178,10 @@ impl Workspace {
         tab.focus_handle(cx).focus(window, cx);
     }
 
-    /// The history tabs of `connection` for its strip, after its terminals:
-    /// the history mark, the query's first words (its full text on hover),
-    /// the close button.
+    /// The result history tabs of `connection` for its strip, after its
+    /// terminals: the stacked-results mark, "Results · " and the query's
+    /// first words ("Result history: " and its full text on hover), the
+    /// close button.
     pub(super) fn render_history_tabs(&self, connection: Uuid, cx: &mut Context<Self>) -> Vec<Tab> {
         let front = self.conns.front_other();
         let theme = cx.theme().clone();
@@ -197,19 +198,20 @@ impl Workspace {
                 Tab::new()
                     .group(group.clone())
                     .label(title.clone())
-                    .aria_label(SharedString::from(format!("History: {title}")))
+                    // "Result history: " and the full SQL, as the tooltip.
+                    .aria_label(tip.clone())
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     .prefix(
                         div()
                             .pl_2()
                             .mr(rems(-0.375))
-                            .child(Icon::new(AppIcon::History).xsmall().text_color(theme.muted_foreground)),
+                            .child(Icon::new(AppIcon::ResultHistory).xsmall().text_color(theme.muted_foreground)),
                     )
                     .suffix(h_flex().items_center().child(tab_close(
                         group,
                         is_front,
                         Button::new(("close-history", tab.entity_id().as_u64()))
-                            .accessibility_label("Close history")
+                            .accessibility_label("Close result history")
                             .on_click(cx.listener(move |this, _, window, cx| this.close_history(&close, window, cx))),
                     )))
             })

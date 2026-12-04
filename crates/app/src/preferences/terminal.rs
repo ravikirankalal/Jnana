@@ -148,7 +148,7 @@ impl TerminalPane {
         }
     }
 
-    fn select_engine(&mut self, engine: Engine, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn select_engine(&mut self, engine: Engine, window: &mut Window, cx: &mut Context<Self>) {
         if self.engine != engine {
             self.engine = engine;
             self.make_inputs(window, cx);

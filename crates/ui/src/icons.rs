@@ -118,10 +118,17 @@ pub enum AppIcon {
     Moon,
     /// A terminal tab (Lucide square-terminal).
     Terminal,
+    /// One surface's own settings (the terminal's settings sheet); the
+    /// app's are [`AppIcon::Preferences`].
+    Settings,
+    /// Put settings back to their defaults.
+    Reset,
+    /// Result history: the results a query kept, stacked (Lucide layers).
+    ResultHistory,
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 55] = [
+    pub const ALL: [AppIcon; 58] = [
         Self::Brand,
         Self::Schema,
         Self::SchemaOpen,
@@ -177,6 +184,9 @@ impl AppIcon {
         Self::Sun,
         Self::Moon,
         Self::Terminal,
+        Self::Settings,
+        Self::Reset,
+        Self::ResultHistory,
     ];
 
     /// The icon of a table, view or materialized view.
@@ -248,6 +258,9 @@ impl IconNamed for AppIcon {
             Self::Sun => Lucide::Sun,
             Self::Moon => Lucide::Moon,
             Self::Terminal => Lucide::SquareTerminal,
+            Self::Settings => Lucide::Settings2,
+            Self::Reset => Lucide::Undo2,
+            Self::ResultHistory => Lucide::Layers,
         };
         lucide.path()
     }

@@ -280,11 +280,12 @@ impl HistoryPane {
         let Some(history) = history(cx) else { return };
         self.clearing = true;
         cx.notify();
-        // TODO(#74): History::clear_all / clear_connection (db-owner) once
-        // they land; until then the confirmation clears nothing.
+        // Waits until the store has committed it, off the UI thread.
         let task = cx.background_spawn(async move {
-            let _ = (&history, scope);
-            anyhow::Ok(())
+            match scope {
+                ClearScope::All => history.clear_all(),
+                ClearScope::Connection(id) => history.clear_connection(id),
+            }
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
