@@ -52,6 +52,7 @@ fn read(conn: uuid::Uuid, sql: &str, at: i64, result: CapturedResult) -> NewRun 
         ok: true,
         summary: format!("{rows} rows"),
         capture: Capture::Result(result),
+        ..Default::default()
     }
 }
 
@@ -465,4 +466,115 @@ fn scale_100k_runs() {
     h.flush();
     assert_eq!(h.len(), 100_000);
     eprintln!("1,000 runs past the limit in {:?}", t.elapsed());
+}
+
+fn count_of(n: &str) -> CapturedResult {
+    CapturedResult { columns: vec![("count".into(), "INT8".into())], cells: vec![Some(n.into())] }
+}
+
+#[test]
+fn shape_command_error_and_change_are_recorded() {
+    let (_d, h) = open(HistoryLimits::default());
+    let c = uuid::Uuid::new_v4();
+    let count = "SELECT count(*) FROM orders";
+    let first = h.record_run(read(c, count, 1, count_of("1502")));
+    let second = h.record_run(read(c, count, 2, count_of("1502")));
+    let third = h.record_run(read(c, count, 3, count_of("1616")));
+    assert!(first.0 < second.0 && second.0 < third.0, "ids in order");
+    let update = h.record_run(NewRun { affected: Some(412), ..write(c, "UPDATE orders SET x = 1", 4) });
+    let failed = h.record_run(NewRun {
+        ok: false,
+        rows: None,
+        summary: "ERROR 42P01: relation \"nope\" does not exist".into(),
+        error: Some("ERROR 42P01: relation \"nope\" does not exist\nHINT: check the name".into()),
+        capture: Capture::NotRead,
+        ..read(c, "SELECT * FROM nope", 5, CapturedResult::default())
+    });
+    // Rows not kept: the shape and columns still are.
+    let wide = h.record_run(NewRun {
+        capture: Capture::TooLarge,
+        rows: Some(5000),
+        columns: vec![ColumnShape { name: "id".into(), type_name: "INT4".into() }, ColumnShape { name: "name".into(), type_name: "TEXT".into() }],
+        ..read(c, "SELECT id, name FROM customers", 6, CapturedResult::default())
+    });
+    h.flush();
+    let r = |id| h.run(id).unwrap().expect("run");
+    assert_eq!(r(first).shape, ResultShape::Cell);
+    assert_eq!(r(first).command.as_deref(), Some("SELECT 1"));
+    assert_eq!(r(first).key, KeyRule::FirstColumn("count".into()));
+    assert_eq!(r(first).change, None, "nothing came before it");
+    assert_eq!(r(second).change.as_deref(), Some("No change"));
+    assert_eq!(r(third).change.as_deref(), Some("count 1,502 → 1,616"));
+    let u = r(update);
+    assert_eq!((u.shape, u.command.as_deref(), u.affected), (ResultShape::Message, Some("UPDATE 1"), Some(412)));
+    let f = r(failed);
+    assert_eq!(f.shape, ResultShape::Message);
+    let e = f.error.expect("error");
+    assert_eq!((e.code.as_deref(), e.sqlstate.as_deref()), (Some("42P01"), Some("42P01")));
+    assert!(e.text.contains("HINT: check the name"), "verbatim");
+    let w = r(wide);
+    assert_eq!((w.shape, w.columns.len(), w.result), (ResultShape::Table, 2, ResultState::TooLarge));
+    assert_eq!(h.kept_results(key(c, count)).unwrap(), 2);
+
+    // The cell series, oldest first, without the error.
+    let series = h.cell_series(key(c, count), &RunFilter::default()).unwrap();
+    let values: Vec<Option<&str>> = series.iter().map(|(_, _, v)| v.as_deref()).collect();
+    assert_eq!(values, [Some("1502"), Some("1502"), Some("1616")]);
+    assert_eq!(series[0].0, first);
+    let d = h.diff_runs(second, third).unwrap().expect("diff");
+    assert_eq!(d.cell.expect("cell").delta, Some(114.0));
+}
+
+#[test]
+fn keep_results_markers_and_clearing_one_connection() {
+    let (_d, h) = open(HistoryLimits::default());
+    let (c1, c2) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    h.record_keep_results(c1, false);
+    h.record_keep_results(c1, false);
+    h.record_keep_results(c1, true);
+    h.record_keep_results(c2, false);
+    h.record_run(read(c1, "SELECT id, name FROM a", 1, answer(3, "x")));
+    h.record_run(read(c2, "SELECT id, name FROM b", 2, answer(3, "x")));
+    h.record_run(read(c1, "SELECT id, name FROM c", 3, answer(4, "y")));
+    h.flush();
+    let marks = h.keep_results_changes(c1, None, None).unwrap();
+    assert_eq!(marks.iter().map(|m| m.keep).collect::<Vec<_>>(), [false, true], "a repeat is not a change");
+    assert_eq!(h.result_usage().unwrap().0, 2);
+
+    h.clear_connection(c1).unwrap();
+    assert!(h.query(key(c1, "SELECT id, name FROM a")).unwrap().is_none());
+    assert!(h.keep_results_changes(c1, None, None).unwrap().is_empty());
+    assert_eq!(h.keep_results_changes(c2, None, None).unwrap().len(), 1);
+    // c2's run still holds the shared result; c1's own result is gone.
+    assert_eq!(h.result_usage().unwrap().0, 1);
+    assert_eq!(h.len(), 1);
+
+    // Ids keep counting after a clear.
+    let next = h.record_run(read(c1, "SELECT id, name FROM a", 4, answer(3, "x")));
+    h.clear_all().unwrap();
+    assert!(h.is_empty());
+    assert_eq!(h.result_usage().unwrap().0, 0);
+    assert!(h.record_run(read(c1, "SELECT 1", 5, count_of("1"))).0 > next.0);
+}
+
+#[test]
+fn a_schema_1_file_gets_the_new_columns() {
+    let dir = Dir(temp_dir());
+    fs::create_dir_all(&dir.0).unwrap();
+    {
+        let conn = rusqlite::Connection::open(dir.0.join(HISTORY_DB)).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE runs (id INTEGER PRIMARY KEY, query_id INTEGER NOT NULL, at INTEGER NOT NULL, \
+             source_kind INTEGER NOT NULL, source_detail TEXT, class INTEGER, elapsed_us INTEGER NOT NULL, rows INTEGER, \
+             ok INTEGER NOT NULL, summary TEXT NOT NULL, result_state INTEGER NOT NULL, result_id INTEGER); \
+             INSERT INTO runs VALUES (7, 1, 0, 0, NULL, NULL, 0, NULL, 1, 'old', 0, NULL);",
+        )
+        .unwrap();
+    }
+    let h = History::open(&dir.0, HistoryLimits::default()).unwrap();
+    let c = uuid::Uuid::new_v4();
+    let id = h.record_run(read(c, "SELECT 1", 1, count_of("1")));
+    assert_eq!(id.0, 8, "numbered after the runs already there");
+    h.flush();
+    assert_eq!(h.run(id).unwrap().expect("run").shape, ResultShape::Cell);
 }

@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 
+use super::shape::{KeyRule, ResultShape};
 use crate::ResultSet;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -39,7 +40,7 @@ pub enum RowChange {
     Changed { old: usize, new: usize, cells: Vec<usize> },
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ResultDiff {
     pub columns: ColumnDiff,
     /// In the new result's order, removed rows where they were.
@@ -48,8 +49,34 @@ pub struct ResultDiff {
     pub removed: usize,
     pub changed: usize,
     pub unchanged: usize,
-    /// The column rows were matched by, when one was found.
+    /// The column rows were matched by, when one was found ("id"; a
+    /// primary key's columns joined: "order_id, line").
     pub key_column: Option<String>,
+    /// The shape compared by: both results' shape, else Table.
+    pub shape: ResultShape,
+    /// A cell compare's values, delta and percent.
+    pub cell: Option<CellChange>,
+}
+
+/// Two runs' cell values: "1,502 → 1,616 (+114, +7.6%)".
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CellChange {
+    pub old: Option<String>,
+    pub new: Option<String>,
+    /// `new - old` when both are numbers.
+    pub delta: Option<f64>,
+    /// The delta in percent of `old` (none when `old` is 0).
+    pub percent: Option<f64>,
+}
+
+impl CellChange {
+    pub fn new(old: Option<&str>, new: Option<&str>) -> Self {
+        let num = |v: Option<&str>| v.and_then(|v| v.trim().replace(',', "").parse::<f64>().ok()).filter(|n| n.is_finite());
+        let (a, b) = (num(old), num(new));
+        let delta = a.zip(b).map(|(a, b)| b - a);
+        let percent = a.zip(delta).filter(|(a, _)| *a != 0.0).map(|(a, d)| d / a.abs() * 100.0);
+        Self { old: old.map(Into::into), new: new.map(Into::into), delta, percent }
+    }
 }
 
 impl ResultDiff {
@@ -59,8 +86,21 @@ impl ResultDiff {
     }
 }
 
-/// The diff from `old` to `new`.
+/// The diff from `old` to `new`, rows matched by a column found in both (see
+/// the module docs).
 pub fn diff_results(old: &ResultSet, new: &ResultSet) -> ResultDiff {
+    diff(old, new, None)
+}
+
+/// The diff from `old` to `new`, rows matched by `key` (the newer run's
+/// recorded rule, [`super::RunRecord::key`]) when both results have its
+/// columns and its values are distinct in each; otherwise as
+/// [`diff_results`].
+pub fn diff_results_by(old: &ResultSet, new: &ResultSet, key: &KeyRule) -> ResultDiff {
+    diff(old, new, Some(key))
+}
+
+fn diff(old: &ResultSet, new: &ResultSet, rule: Option<&KeyRule>) -> ResultDiff {
     let mut columns = ColumnDiff::default();
     // (old index, new index) of the columns both have.
     let mut shared: Vec<(usize, usize)> = Vec::new();
@@ -86,15 +126,35 @@ pub fn diff_results(old: &ResultSet, new: &ResultSet) -> ResultDiff {
     };
 
     let mut diff = ResultDiff { columns, ..ResultDiff::default() };
-    match key_column(old, new, &shared) {
-        Some((ok, nk)) => {
-            diff.key_column = Some(new.columns[nk].name.clone());
-            let old_by_key: HashMap<&str, usize> =
-                (0..old.row_count()).filter_map(|r| old.cell(r, ok).map(|v| (v, r))).collect();
+    diff.shape = match (ResultShape::of_result(old), ResultShape::of_result(new)) {
+        (a, b) if a == b => b,
+        _ => ResultShape::Table,
+    };
+    if diff.shape == ResultShape::Cell {
+        diff.cell = Some(CellChange::new(old.cell(0, 0), new.cell(0, 0)));
+    }
+    let key = match rule {
+        Some(KeyRule::PrimaryKey(cols)) => {
+            let found: Option<Vec<(usize, usize)>> = cols.iter().map(|c| shared_named(new, &shared, c)).collect();
+            found.filter(|k| unique_key(old, new, k)).or_else(|| key_column(old, new, &shared).map(|k| vec![k]))
+        }
+        Some(KeyRule::FirstColumn(c)) => shared_named(new, &shared, c)
+            .map(|k| vec![k])
+            .filter(|k| unique_key(old, new, k))
+            .or_else(|| key_column(old, new, &shared).map(|k| vec![k])),
+        Some(KeyRule::None) | None => key_column(old, new, &shared).map(|k| vec![k]),
+    };
+    match key {
+        Some(key) => {
+            diff.key_column = Some(key.iter().map(|&(_, nk)| new.columns[nk].name.as_str()).collect::<Vec<_>>().join(", "));
+            let key_of = |rs: &ResultSet, r: usize, old_side: bool| -> String {
+                key.iter().map(|&(oi, ni)| rs.cell(r, if old_side { oi } else { ni }).unwrap_or_default()).collect::<Vec<_>>().join("\u{1f}")
+            };
+            let old_by_key: HashMap<String, usize> = (0..old.row_count()).map(|r| (key_of(old, r, true), r)).collect();
             let mut matched = vec![false; old.row_count()];
             for n in 0..new.row_count() {
-                let key = new.cell(n, nk).unwrap_or_default();
-                match old_by_key.get(key) {
+                let key = key_of(new, n, false);
+                match old_by_key.get(&key) {
                     Some(&o) => {
                         matched[o] = true;
                         let cells = differing(o, n);
@@ -167,6 +227,23 @@ pub fn diff_results(old: &ResultSet, new: &ResultSet) -> ResultDiff {
         }
     }
     diff
+}
+
+/// The shared column named `name` (case-insensitive), as (old, new) indexes.
+fn shared_named(new: &ResultSet, shared: &[(usize, usize)], name: &str) -> Option<(usize, usize)> {
+    shared.iter().copied().find(|&(_, ni)| new.columns[ni].name.eq_ignore_ascii_case(name))
+}
+
+/// The key's values are present and distinct in both results.
+fn unique_key(old: &ResultSet, new: &ResultSet, key: &[(usize, usize)]) -> bool {
+    let unique = |rs: &ResultSet, old_side: bool| {
+        let mut seen = std::collections::HashSet::with_capacity(rs.row_count());
+        (0..rs.row_count()).all(|r| {
+            let cells: Option<Vec<&str>> = key.iter().map(|&(oi, ni)| rs.cell(r, if old_side { oi } else { ni })).collect();
+            cells.is_some_and(|c| seen.insert(c.join("\u{1f}")))
+        })
+    };
+    !key.is_empty() && unique(old, true) && unique(new, false)
 }
 
 /// A shared column whose values are all non-null and distinct in both.
@@ -269,6 +346,27 @@ mod tests {
         assert_eq!(d.columns.removed, ["gone"]);
         assert_eq!(d.columns.retyped, [("v".to_string(), "INT4".to_string(), "INT8".to_string())]);
         assert_eq!(d.unchanged, 1, "shared columns are equal");
+    }
+
+    #[test]
+    fn by_recorded_key_and_cell_change() {
+        let cols = [("order_id", "INT4"), ("line", "INT4"), ("qty", "INT4")];
+        let old = rs(&cols, &[&[Some("1"), Some("1"), Some("5")], &[Some("1"), Some("2"), Some("6")]]);
+        let new = rs(&cols, &[&[Some("1"), Some("2"), Some("7")], &[Some("1"), Some("1"), Some("5")]]);
+        let d = diff_results_by(&old, &new, &KeyRule::PrimaryKey(vec!["ORDER_ID".into(), "line".into()]));
+        assert_eq!(d.key_column.as_deref(), Some("order_id, line"));
+        assert_eq!((d.unchanged, d.changed), (1, 1));
+        assert_eq!(d.shape, ResultShape::Table);
+        // A key whose values repeat falls back to the column found.
+        let d = diff_results_by(&old, &new, &KeyRule::FirstColumn("order_id".into()));
+        assert_ne!(d.key_column.as_deref(), Some("order_id"));
+        let a = rs(&[("count", "INT8")], &[&[Some("1,502")]]);
+        let b = rs(&[("count", "INT8")], &[&[Some("1616")]]);
+        let d = diff_results(&a, &b);
+        assert_eq!(d.shape, ResultShape::Cell);
+        let c = d.cell.expect("cell");
+        assert_eq!(c.delta, Some(114.0));
+        assert!((c.percent.unwrap() - 7.59).abs() < 0.01);
     }
 
     #[test]

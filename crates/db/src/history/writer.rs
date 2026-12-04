@@ -12,16 +12,21 @@ use rusqlite::{Connection, OptionalExtension as _, params};
 
 use super::codec;
 use super::identity::{QueryKey, normalize, normalize_by};
+use super::shape::{self, ColumnShape, KeyRule, ResultShape};
 use super::{Capture, HistoryEntry, Inner, NewRun, PRUNED_CODE, ResultState, class_code, micros};
 use crate::sql::LexRules;
 use crate::store::HISTORY_FILE;
 
 /// Messages queued before it are written first.
 pub(crate) enum Msg {
-    Run(Box<NewRun>),
+    /// A run and the id reserved for it.
+    Run(Box<NewRun>, i64),
+    /// A connection's Keep results switch changed.
+    KeepResults { connection: uuid::Uuid, at: i64, keep: bool },
     /// Limits changed: prune to them.
     Prune,
-    Clear(mpsc::SyncSender<Result<()>>),
+    /// Everything (`None`) or one connection's history.
+    Clear(Option<uuid::Uuid>, mpsc::SyncSender<Result<()>>),
     Flush(mpsc::SyncSender<()>),
 }
 
@@ -85,9 +90,26 @@ CREATE TABLE IF NOT EXISTS runs (
     ok INTEGER NOT NULL,
     summary TEXT NOT NULL,
     result_state INTEGER NOT NULL,
-    result_id INTEGER
+    result_id INTEGER,
+    shape INTEGER,
+    columns TEXT,
+    command TEXT,
+    affected INTEGER,
+    error_text TEXT,
+    key_rule TEXT,
+    change TEXT,
+    cell TEXT,
+    cell_kept INTEGER
 );
 CREATE INDEX IF NOT EXISTS runs_query ON runs (query_id, id);
+
+CREATE TABLE IF NOT EXISTS keep_results_log (
+    id INTEGER PRIMARY KEY,
+    connection BLOB NOT NULL,
+    at INTEGER NOT NULL,
+    keep INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS keep_results_log_connection ON keep_results_log (connection, at);
 CREATE INDEX IF NOT EXISTS runs_result ON runs (result_id) WHERE result_id IS NOT NULL;
 
 -- A run going away releases its query and its result.
@@ -105,7 +127,33 @@ WHEN old.result_id IS NOT NULL AND new.result_id IS NOT old.result_id BEGIN
 END;
 "#;
 
-const SCHEMA_VERSION: &str = "1";
+const SCHEMA_VERSION: &str = "2";
+
+/// Columns added to `runs` after schema 1 (compare by shape), added to a
+/// file made before them.
+const RUNS_ADDED: &[(&str, &str)] = &[
+    ("shape", "INTEGER"),
+    ("columns", "TEXT"),
+    ("command", "TEXT"),
+    ("affected", "INTEGER"),
+    ("error_text", "TEXT"),
+    ("key_rule", "TEXT"),
+    ("change", "TEXT"),
+    ("cell", "TEXT"),
+    ("cell_kept", "INTEGER"),
+];
+
+fn migrate(conn: &Connection) -> Result<()> {
+    let have: Vec<String> =
+        conn.prepare("PRAGMA table_info(runs)")?.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<_>>()?;
+    for (name, ty) in RUNS_ADDED {
+        if !have.iter().any(|h| h == name) {
+            conn.execute_batch(&format!("ALTER TABLE runs ADD COLUMN {name} {ty};"))?;
+        }
+    }
+    conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema', ?1)", [SCHEMA_VERSION])?;
+    Ok(())
+}
 const IMPORTED_KEY: &str = "imported_jsonl";
 
 /// Creates the file (0600) and the schema; the write connection.
@@ -127,18 +175,27 @@ pub(crate) fn open_db(path: &Path) -> Result<Connection> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.execute_batch(SCHEMA).context("creating the history schema")?;
-    conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', ?1)", [SCHEMA_VERSION])?;
+    migrate(&conn).context("updating the history schema")?;
     Ok(conn)
 }
 
-pub(crate) fn spawn(conn: Connection, dir: PathBuf, inner: Arc<Inner>, rx: mpsc::Receiver<Msg>) -> Result<std::thread::JoinHandle<()>> {
+/// Imports `history.jsonl` once and prunes to the limits (before the
+/// first run is numbered), then starts the writer thread. The highest run
+/// id so far.
+pub(crate) fn spawn(
+    conn: Connection,
+    dir: PathBuf,
+    inner: Arc<Inner>,
+    rx: mpsc::Receiver<Msg>,
+) -> Result<(std::thread::JoinHandle<()>, i64)> {
     let mut w = Writer { conn, dir, inner, stats: Stats::default() };
-    std::thread::Builder::new()
+    if let Err(e) = w.start() {
+        log::warn!("history: {e:#}");
+    }
+    let last: i64 = w.conn.query_row("SELECT coalesce(max(id), 0) FROM runs", [], |r| r.get(0))?;
+    let thread = std::thread::Builder::new()
         .name("jnana-history".into())
         .spawn(move || {
-            if let Err(e) = w.start() {
-                log::warn!("history: {e:#}");
-            }
             while let Ok(first) = rx.recv() {
                 let mut batch = vec![first];
                 while batch.len() < BATCH {
@@ -150,7 +207,8 @@ pub(crate) fn spawn(conn: Connection, dir: PathBuf, inner: Arc<Inner>, rx: mpsc:
                 w.apply(batch);
             }
         })
-        .context("starting the history writer")
+        .context("starting the history writer")?;
+    Ok((thread, last))
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -198,7 +256,7 @@ impl Writer {
         let mut n = 0usize;
         for line in text.lines().filter(|l| !l.trim().is_empty()) {
             if let Ok(entry) = serde_json::from_str::<HistoryEntry>(line) {
-                insert_run(&tx, entry.into_run(), &limits, &mut self.stats)?;
+                insert_run(&tx, entry.into_run(), None, &limits, &mut self.stats)?;
                 n += 1;
             }
         }
@@ -220,15 +278,35 @@ impl Writer {
             let mut cleared = false;
             for msg in batch {
                 match msg {
-                    Msg::Run(run) => {
-                        if let Err(e) = insert_run(&tx, *run, &limits, &mut self.stats) {
+                    Msg::Run(run, id) => {
+                        if let Err(e) = insert_run(&tx, *run, Some(id), &limits, &mut self.stats) {
                             log::warn!("history: recording a run: {e:#}");
                         }
                     }
+                    Msg::KeepResults { connection, at, keep } => {
+                        tx.prepare_cached(
+                            "INSERT INTO keep_results_log (connection, at, keep) SELECT ?1, ?2, ?3 \
+                             WHERE coalesce((SELECT keep FROM keep_results_log WHERE connection = ?1 \
+                                             ORDER BY id DESC LIMIT 1), -1) != ?3",
+                        )?
+                        .execute(params![connection.as_bytes().as_slice(), at, keep])?;
+                    }
                     Msg::Prune => {}
-                    Msg::Clear(ack) => {
-                        tx.execute_batch("DELETE FROM runs; DELETE FROM queries; DELETE FROM results;")?;
+                    Msg::Clear(None, ack) => {
+                        tx.execute_batch(
+                            "DELETE FROM runs; DELETE FROM queries; DELETE FROM results; DELETE FROM keep_results_log;",
+                        )?;
                         self.stats = Stats::default();
+                        cleared = true;
+                        clears.push(ack);
+                    }
+                    Msg::Clear(Some(connection), ack) => {
+                        let c = connection.as_bytes().as_slice();
+                        // The triggers drop its queries and release results.
+                        tx.execute("DELETE FROM runs WHERE query_id IN (SELECT id FROM queries WHERE connection = ?1)", [c])?;
+                        tx.execute("DELETE FROM queries WHERE connection = ?1", [c])?;
+                        tx.execute("DELETE FROM keep_results_log WHERE connection = ?1", [c])?;
+                        self.stats = count(&tx)?;
                         cleared = true;
                         clears.push(ack);
                     }
@@ -319,7 +397,48 @@ fn store_result(conn: &Connection, r: &codec::CapturedResult, at: i64, limits: &
     Ok(ResultState::Kept(super::ResultId(id)))
 }
 
-pub(crate) fn insert_run(conn: &Connection, run: NewRun, limits: &super::HistoryLimits, stats: &mut Stats) -> Result<()> {
+/// The kept result `id`, decoded.
+fn load_result(conn: &Connection, id: i64) -> Result<Option<crate::ResultSet>> {
+    let found: Option<(Vec<u8>, i64)> = conn
+        .prepare_cached("SELECT data, size FROM results WHERE id = ?1")?
+        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let Some((data, size)) = found else { return Ok(None) };
+    Ok(Some(codec::decode(&codec::decompress(&data, size.max(0) as usize)?)?))
+}
+
+/// What changed from the query's previous kept result (before run `id`)
+/// to `new` (kept as `rid`).
+fn change_from_previous(
+    conn: &Connection,
+    query_id: i64,
+    id: Option<i64>,
+    rid: i64,
+    new: &codec::CapturedResult,
+    key: &KeyRule,
+) -> Result<Option<String>> {
+    let prev: Option<i64> = conn
+        .prepare_cached(
+            "SELECT result_id FROM runs WHERE query_id = ?1 AND id < ?2 AND result_id IS NOT NULL ORDER BY id DESC LIMIT 1",
+        )?
+        .query_row(params![query_id, id.unwrap_or(i64::MAX)], |r| r.get(0))
+        .optional()?;
+    let Some(prev) = prev else { return Ok(None) };
+    if prev == rid {
+        return Ok(Some("No change".into()));
+    }
+    let Some(old) = load_result(conn, prev)? else { return Ok(None) };
+    let new = codec::decode(&new.encode())?;
+    Ok(Some(shape::change_summary(&old, &new, key)))
+}
+
+pub(crate) fn insert_run(
+    conn: &Connection,
+    run: NewRun,
+    id: Option<i64>,
+    limits: &super::HistoryLimits,
+    stats: &mut Stats,
+) -> Result<()> {
     let text = run.sql.trim();
     let normalized = match run.engine {
         Some(engine) => normalize(text, engine),
@@ -351,9 +470,43 @@ pub(crate) fn insert_run(conn: &Connection, run: NewRun, limits: &super::History
         Capture::NotRead => ResultState::NotRead,
         Capture::Off => ResultState::Off,
     };
+    // The shape, recorded whether or not the rows are kept.
+    let captured = match &run.capture {
+        Capture::Result(r) => Some(r),
+        _ => None,
+    };
+    let columns: Vec<ColumnShape> = match (run.ok, run.columns.is_empty(), captured) {
+        (false, ..) => Vec::new(),
+        (true, false, _) => run.columns.clone(),
+        (true, true, Some(r)) => r.columns.iter().map(|(n, t)| ColumnShape { name: n.clone(), type_name: t.clone() }).collect(),
+        (true, true, None) => Vec::new(),
+    };
+    let read_rows = run.rows.or(captured.map(|r| r.row_count() as u64));
+    let shape = if columns.is_empty() { ResultShape::Message } else { ResultShape::of(read_rows.unwrap_or(0), columns.len()) };
+    let command = run.command.clone().or_else(|| shape::command_tag(text, run.engine, if run.ok { run.rows } else { None }));
+    let affected = run.affected.or(if run.ok && columns.is_empty() { run.rows } else { None });
+    let error_text = if run.ok { None } else { Some(run.error.clone().unwrap_or_else(|| run.summary.clone())) };
+    let key = match &run.key {
+        KeyRule::None => shape::key_rule(&columns, None),
+        k => k.clone(),
+    };
+    let (cell, cell_kept) = match captured {
+        Some(r) if shape == ResultShape::Cell && r.cells.len() == 1 && state.result().is_some() => {
+            (r.cells[0].as_deref().map(str::to_string), true)
+        }
+        _ => (None, false),
+    };
+    let change = match (state.result(), captured) {
+        (Some(rid), Some(r)) => change_from_previous(conn, query_id, id, rid.0, r, &key).unwrap_or_else(|e| {
+            log::debug!("history: the change from the previous result: {e:#}");
+            None
+        }),
+        _ => None,
+    };
     conn.prepare_cached(
-        "INSERT INTO runs (query_id, at, source_kind, source_detail, class, elapsed_us, rows, ok, summary, result_state, result_id) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        "INSERT INTO runs (id, query_id, at, source_kind, source_detail, class, elapsed_us, rows, ok, summary, result_state, \
+         result_id, shape, columns, command, affected, error_text, key_rule, change, cell, cell_kept) \
+         VALUES (?21, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
     )?
     .execute(params![
         query_id,
@@ -367,6 +520,16 @@ pub(crate) fn insert_run(conn: &Connection, run: NewRun, limits: &super::History
         run.summary,
         state.code(),
         state.result().map(|r| r.0),
+        shape.code(),
+        shape::encode_columns(&columns),
+        command,
+        affected.map(|n| n.min(i64::MAX as u64) as i64),
+        error_text,
+        shape::encode_key(&key),
+        change,
+        cell,
+        cell_kept,
+        id,
     ])?;
     stats.runs += 1;
     Ok(())

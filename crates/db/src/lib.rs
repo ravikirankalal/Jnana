@@ -985,6 +985,9 @@ pub(crate) struct Shared {
     /// History keeps read results ([`ConnectionProfile::keep_results`],
     /// changed with [`Connection::set_keep_results`]).
     keep_results: std::sync::atomic::AtomicBool,
+    /// Primary keys read for History's row keys, by (schema, table)
+    /// (`None`: the table has none); emptied by a DDL statement.
+    primary_keys: Mutex<std::collections::HashMap<(String, String), Option<Vec<String>>>>,
     pub transport: parking_lot::RwLock<connect::Transport>,
     /// One reconnect (and transport re-establishment) at a time.
     pub reconnecting: tokio::sync::Mutex<()>,
@@ -1074,15 +1077,21 @@ impl Shared {
     }
 
     /// Records a user statement's run in History (queued; written in the
-    /// background). `captured`: what the sink kept of a read's result.
+    /// background). `captured`: what the sink kept of a read's result;
+    /// `columns`: the result's columns; `schema`: the session's current
+    /// schema (for the row key of a plain one-table SELECT: the table's
+    /// primary key, read on the metadata lane when it is open).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_history(
-        &self,
+        self: &Arc<Self>,
         stmt: &str,
         class: StatementClass,
         elapsed: Duration,
         outcome: &StreamOutcome,
         status: &Result<String, String>,
         captured: Option<stream::Captured>,
+        columns: &[Column],
+        schema: Option<String>,
     ) {
         let history = self.history.lock().clone();
         let Some(history) = history else { return };
@@ -1105,8 +1114,16 @@ impl Shared {
             (StreamOutcome::Rows { .. }, Some(stream::Captured::Incomplete)) => history::Capture::Incomplete,
             _ => history::Capture::NotRead,
         };
-        // History is a convenience: queued, never failing the statement.
-        history.record_run(history::NewRun {
+        if class == StatementClass::Ddl {
+            self.primary_keys.lock().clear();
+        }
+        let columns: Vec<history::ColumnShape> = match outcome {
+            StreamOutcome::Rows { .. } => {
+                columns.iter().map(|c| history::ColumnShape { name: c.name.clone(), type_name: c.type_name.clone() }).collect()
+            }
+            _ => Vec::new(),
+        };
+        let mut run = history::NewRun {
             connection: self.profile.id,
             engine: Some(self.profile.engine),
             sql: stmt.trim().to_string(),
@@ -1118,7 +1135,75 @@ impl Shared {
             ok,
             summary,
             capture,
+            affected: match outcome {
+                StreamOutcome::Affected(n) => Some(*n),
+                _ => None,
+            },
+            error: status.as_ref().err().cloned(),
+            columns,
+            ..Default::default()
+        };
+        // History is a convenience: queued, never failing the statement.
+        let table = if ok && class == StatementClass::Read && !run.columns.is_empty() {
+            history::single_table(stmt, self.profile.engine)
+        } else {
+            None
+        };
+        let Some((Some(schema), table)) = table.map(|(s, t)| (s.or(schema), t)) else {
+            history.record_run(run);
+            return;
+        };
+        let cached = self.primary_keys.lock().get(&(schema.clone(), table.clone())).cloned();
+        if let Some(pk) = cached {
+            run.key = history::key_rule(&run.columns, pk.as_deref());
+            history.record_run(run);
+            return;
+        }
+        if !self.meta.is_open() {
+            // Not worth opening the metadata session for: the first column.
+            history.record_run(run);
+            return;
+        }
+        // Numbered now (runs keep their order), written once the key is read.
+        let id = history.reserve_run_id();
+        let ticket = self.list_columns(&schema, &table, MetaRequest::later());
+        let me = self.clone();
+        runtime().spawn(async move {
+            let pk = match tokio::time::timeout(Duration::from_secs(5), ticket).await {
+                Ok(Ok(cols)) => {
+                    let pk: Vec<String> = cols.iter().filter(|c| c.primary_key).map(|c| c.name.clone()).collect();
+                    let pk = (!pk.is_empty()).then_some(pk);
+                    me.primary_keys.lock().insert((schema, table), pk.clone());
+                    pk
+                }
+                _ => None,
+            };
+            run.key = history::key_rule(&run.columns, pk.as_deref());
+            history.record_run_as(id, run);
         });
+    }
+
+    /// The columns of one table or view, on the metadata lane.
+    pub(crate) fn list_columns(&self, schema: &str, table: &str, r: MetaRequest) -> MetaTicket<Arc<Vec<ColumnInfo>>> {
+        let (s, n) = (schema.to_string(), table.to_string());
+        let tracer = self.tracer.clone();
+        let work: meta::JobFn = Arc::new(move |b| {
+            let (s, n, t) = (s.clone(), n.clone(), tracer.clone());
+            Box::pin(async move {
+                let v = match &*b {
+                    meta::MetaBackend::Postgres(m) => m.list_columns(&s, &n, &t).await,
+                    meta::MetaBackend::MySql(m) => m.list_columns(&s, &n, &t).await,
+                    meta::MetaBackend::Oracle(m) => m.list_columns(&s, &n, &t).await,
+                    #[cfg(any(test, feature = "test-support"))]
+                    meta::MetaBackend::Fake => Ok(Vec::new()),
+                }?;
+                Ok(meta::MetaOutput::Columns(Arc::new(v)))
+            })
+        });
+        self.meta.submit(meta::MetaKey::Columns(schema.into(), table.into()), r, work, |o| match o {
+            meta::MetaOutput::Columns(v) => Some(v),
+            _ => None,
+        })
     }
 
     /// Re-establishes the transport when it is down (a dead tunnel), under
@@ -1241,6 +1326,7 @@ impl Connection {
             info: info.clone(),
             history: Mutex::new(None),
             keep_results: std::sync::atomic::AtomicBool::new(profile.keep_results),
+            primary_keys: Mutex::default(),
             transport: parking_lot::RwLock::new(transport),
             reconnecting: tokio::sync::Mutex::new(()),
             control: control::ControlLane::new(profile.engine),
@@ -1552,7 +1638,13 @@ impl Connection {
     /// per-connection switch, [`ConnectionProfile::keep_results`]); applies
     /// from the next statement. Runs are recorded either way.
     pub fn set_keep_results(&self, on: bool) {
-        self.shared.keep_results.store(on, std::sync::atomic::Ordering::Relaxed);
+        let was = self.shared.keep_results.swap(on, std::sync::atomic::Ordering::Relaxed);
+        // A marker on the history timeline ("Keep results turned off").
+        if was != on
+            && let Some(h) = self.shared.history.lock().clone()
+        {
+            h.record_keep_results(self.profile.id, on);
+        }
     }
 
     /// See [`Connection::set_keep_results`].
@@ -1652,28 +1744,7 @@ impl Connection {
 
     /// The columns of one table or view.
     pub fn list_columns(&self, schema: &str, table: &str, r: MetaRequest) -> MetaTicket<Arc<Vec<ColumnInfo>>> {
-        let (s, n) = (schema.to_string(), table.to_string());
-        self.submit(
-            meta::MetaKey::Columns(s.clone(), n.clone()),
-            r,
-            move |b, t| {
-                let (s, n) = (s.clone(), n.clone());
-                Box::pin(async move {
-                    let v = match &*b {
-                        meta::MetaBackend::Postgres(m) => m.list_columns(&s, &n, &t).await,
-                        meta::MetaBackend::MySql(m) => m.list_columns(&s, &n, &t).await,
-                        meta::MetaBackend::Oracle(m) => m.list_columns(&s, &n, &t).await,
-                        #[cfg(any(test, feature = "test-support"))]
-                        meta::MetaBackend::Fake => Ok(Vec::new()),
-                    }?;
-                    Ok(meta::MetaOutput::Columns(Arc::new(v)))
-                })
-            },
-            |o| match o {
-                meta::MetaOutput::Columns(v) => Some(v),
-                _ => None,
-            },
-        )
+        self.shared.list_columns(schema, table, r)
     }
 
     /// One part of a table's details, for the inspector tab that shows it:

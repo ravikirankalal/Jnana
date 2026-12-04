@@ -846,7 +846,16 @@ impl UserSession {
             origin == Origin::User && status.is_ok() && sql::may_change_session_schema(stmt, engine);
         if recorded {
             let captured = sink.take_capture();
-            self.shared.record_history(input.typed.unwrap_or(stmt), class, elapsed, &outcome, &status, captured);
+            self.shared.record_history(
+                input.typed.unwrap_or(stmt),
+                class,
+                elapsed,
+                &outcome,
+                &status,
+                captured,
+                sink.columns(),
+                self.current_schema(),
+            );
         }
         match input.bound {
             Some(bound) => self.tracer.record_bound(origin, bound, started, status),

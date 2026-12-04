@@ -24,6 +24,7 @@
 mod codec;
 mod diff;
 mod identity;
+mod shape;
 mod writer;
 
 #[cfg(test)]
@@ -59,8 +60,10 @@ pub(crate) fn codec_column_bytes(c: &crate::Column) -> usize {
 pub(crate) fn codec_cell_bytes(cell: &Option<Box<str>>) -> usize {
     codec::cell_bytes(cell)
 }
-pub use diff::{ColumnDiff, ResultDiff, RowChange, diff_results};
+pub use diff::{CellChange, ColumnDiff, ResultDiff, RowChange, diff_results, diff_results_by};
 pub use identity::{QueryKey, normalize};
+pub use shape::{ColumnShape, KeyRule, ResultShape, RunError, change_summary, command_tag, pretty_number};
+pub(crate) use shape::{key_rule, single_table};
 
 /// The SQLite file, in the config directory.
 pub const HISTORY_DB: &str = "history.db";
@@ -344,6 +347,22 @@ pub struct RunRecord {
     /// "12 rows", "3 affected" or the error's first line.
     pub summary: String,
     pub result: ResultState,
+    /// Its result's shape, recorded whether or not the rows were kept.
+    pub shape: ResultShape,
+    /// Its result's columns (empty when no rows were read).
+    pub columns: Vec<ColumnShape>,
+    /// "SELECT 12", "UPDATE 412", "CREATE TABLE", "CALL".
+    pub command: Option<String>,
+    /// Rows a write affected.
+    pub affected: Option<u64>,
+    /// The error, verbatim, when it failed.
+    pub error: Option<RunError>,
+    /// How its rows are matched with another run's (Compare).
+    pub key: KeyRule,
+    /// What changed from the query's previous kept result ("count 1,502 →
+    /// 1,616", "3 changed, 1 added", "No change"); `None` when this run kept
+    /// no result or none came before it.
+    pub change: Option<String>,
 }
 
 /// What a run produced, as recorded.
@@ -375,6 +394,23 @@ pub struct NewRun {
     pub ok: bool,
     pub summary: String,
     pub capture: Capture,
+    /// The result's columns when rows were read (empty: taken from a
+    /// captured result, else no rows were read).
+    pub columns: Vec<ColumnShape>,
+    /// See [`RunRecord::command`]; `None`: derived from `sql` and `rows`.
+    pub command: Option<String>,
+    pub affected: Option<u64>,
+    /// The full error text when it failed (`None`: `summary`).
+    pub error: Option<String>,
+    /// See [`RunRecord::key`]; `None`: the first column.
+    pub key: KeyRule,
+}
+
+/// A change of a connection's Keep results switch ([`History::keep_results_changes`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeepResultsChange {
+    pub at: DateTime<Local>,
+    pub keep: bool,
 }
 
 /// The history tab's filters. The default shows every run.
@@ -500,6 +536,7 @@ impl HistoryEntry {
             ok: self.ok,
             summary: self.summary,
             capture: Capture::NotRead,
+            ..Default::default()
         }
     }
 }
@@ -522,6 +559,8 @@ pub struct History {
     tx: Mutex<Option<mpsc::Sender<writer::Msg>>>,
     inner: Arc<Inner>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// The id the next recorded run gets (runs are numbered when queued).
+    next_id: std::sync::atomic::AtomicI64,
 }
 
 impl std::fmt::Debug for History {
@@ -549,7 +588,8 @@ fn local(us: i64) -> DateTime<Local> {
 }
 
 const RUN_COLUMNS: &str = "r.id, q.key, q.connection, r.at, r.source_kind, r.source_detail, r.class, r.elapsed_us, \
-     r.rows, r.ok, r.summary, r.result_state, r.result_id";
+     r.rows, r.ok, r.summary, r.result_state, r.result_id, r.shape, r.columns, r.command, r.affected, r.error_text, \
+     r.key_rule, r.change";
 
 fn key_of(b: Vec<u8>) -> QueryKey {
     let mut k = [0u8; 16];
@@ -577,6 +617,13 @@ fn run_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
         ok: row.get(9)?,
         summary: row.get(10)?,
         result: ResultState::from_stored(row.get(11)?, row.get(12)?),
+        shape: ResultShape::from_code(row.get(13)?),
+        columns: shape::decode_columns(row.get(14)?),
+        command: row.get(15)?,
+        affected: row.get::<_, Option<i64>>(16)?.map(|n| n.max(0) as u64),
+        error: row.get::<_, Option<String>>(17)?.map(|t| RunError::parse(&t)),
+        key: shape::decode_key(row.get(18)?),
+        change: row.get(19)?,
     })
 }
 
@@ -660,8 +707,15 @@ impl History {
         let (changes, _) = tokio::sync::watch::channel(0u64);
         let inner = Arc::new(Inner { limits: Mutex::new(limits), changes });
         let (tx, rx) = mpsc::channel();
-        let thread = writer::spawn(write, dir.to_path_buf(), inner.clone(), rx)?;
-        Ok(Self { dir: dir.to_path_buf(), read: Mutex::new(read), tx: Mutex::new(Some(tx)), inner, thread: Mutex::new(Some(thread)) })
+        let (thread, last_id) = writer::spawn(write, dir.to_path_buf(), inner.clone(), rx)?;
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            read: Mutex::new(read),
+            tx: Mutex::new(Some(tx)),
+            inner,
+            thread: Mutex::new(Some(thread)),
+            next_id: std::sync::atomic::AtomicI64::new(last_id + 1),
+        })
     }
 
     pub fn path(&self) -> PathBuf {
@@ -690,9 +744,27 @@ impl History {
         }
     }
 
-    /// Queues a run (written in the background).
-    pub fn record_run(&self, run: NewRun) {
-        self.send(writer::Msg::Run(Box::new(run)));
+    /// Queues a run (written in the background); its id, readable once the
+    /// write is committed ([`History::flush`], [`History::changes`]).
+    pub fn record_run(&self, run: NewRun) -> HistoryRunId {
+        let id = self.reserve_run_id();
+        self.record_run_as(id, run);
+        id
+    }
+
+    /// An id for a run recorded later with [`History::record_run_as`].
+    pub(crate) fn reserve_run_id(&self) -> HistoryRunId {
+        HistoryRunId(self.next_id.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+    }
+
+    pub(crate) fn record_run_as(&self, id: HistoryRunId, run: NewRun) {
+        self.send(writer::Msg::Run(Box::new(run), id.0));
+    }
+
+    /// Records that `connection`'s Keep results switch is now `keep` (a
+    /// marker on its timeline; nothing when it already was).
+    pub fn record_keep_results(&self, connection: uuid::Uuid, keep: bool) {
+        self.send(writer::Msg::KeepResults { connection, at: micros(Local::now()), keep });
     }
 
     /// Waits until every run queued before it is committed.
@@ -853,10 +925,65 @@ impl History {
         }
     }
 
-    /// The diff of two runs' kept results (`None` when either kept none).
+    /// The diff of two runs' kept results (`None` when either kept none),
+    /// rows matched by the newer run's recorded key rule.
     pub fn diff_runs(&self, old: HistoryRunId, new: HistoryRunId) -> Result<Option<ResultDiff>> {
         let (Some(a), Some(b)) = (self.run_result(old)?, self.run_result(new)?) else { return Ok(None) };
-        Ok(Some(diff_results(&a, &b)))
+        let key = self.run(new)?.map(|r| r.key).unwrap_or_default();
+        Ok(Some(diff_results_by(&a, &b, &key)))
+    }
+
+    /// How many distinct results a query's runs kept ("48 runs, 3 results
+    /// kept").
+    pub fn kept_results(&self, key: QueryKey) -> Result<u64> {
+        let db = self.read.lock();
+        let Some(qid) = Self::query_id(&db, key)? else { return Ok(0) };
+        let n: i64 = db
+            .prepare_cached("SELECT count(DISTINCT result_id) FROM runs WHERE query_id = ?1 AND result_id IS NOT NULL")?
+            .query_row([qid], |r| r.get(0))?;
+        Ok(n.max(0) as u64)
+    }
+
+    /// The values of a cell query's runs matching `filter`, oldest first
+    /// (the cell compare's trend), read without decompressing results: each
+    /// run whose result was one row of one column and was kept when it ran
+    /// (the value stays after the result is pruned). `None`: NULL.
+    pub fn cell_series(&self, key: QueryKey, filter: &RunFilter) -> Result<Vec<(HistoryRunId, DateTime<Local>, Option<String>)>> {
+        let db = self.read.lock();
+        let Some(qid) = Self::query_id(&db, key)? else { return Ok(Vec::new()) };
+        let mut params = vec![Value::Integer(qid), Value::Integer(ResultShape::Cell.code())];
+        let cond = filter_sql(filter, &mut params);
+        let sql = format!(
+            "SELECT id, at, cell FROM runs WHERE query_id = ?1 AND shape = ?2 AND cell_kept = 1{cond} ORDER BY id"
+        );
+        let mut stmt = db.prepare_cached(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(params), |r| {
+            Ok((HistoryRunId(r.get(0)?), local(r.get(1)?), r.get::<_, Option<String>>(2)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The changes of `connection`'s Keep results switch between `since`
+    /// and `until` (`None`: open), oldest first: markers on the timeline.
+    pub fn keep_results_changes(
+        &self,
+        connection: uuid::Uuid,
+        since: Option<DateTime<Local>>,
+        until: Option<DateTime<Local>>,
+    ) -> Result<Vec<KeepResultsChange>> {
+        let db = self.read.lock();
+        let mut stmt = db.prepare_cached(
+            "SELECT at, keep FROM keep_results_log WHERE connection = ?1 AND at >= ?2 AND at < ?3 ORDER BY at, id",
+        )?;
+        let rows = stmt.query_map(
+            rusqlite::params![
+                connection.as_bytes().as_slice(),
+                since.map_or(i64::MIN, micros),
+                until.map_or(i64::MAX, micros)
+            ],
+            |r| Ok(KeepResultsChange { at: local(r.get(0)?), keep: r.get(1)? }),
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Distinct results stored and their stored bytes.
@@ -934,10 +1061,27 @@ impl History {
         })
     }
 
-    /// Forgets everything.
+    /// Forgets everything (see [`History::clear_all`]).
     pub fn clear(&self) -> Result<()> {
+        self.clear_all()
+    }
+
+    /// "Clear history…" › All: every query, run, result and Keep results
+    /// marker. Waits until it is committed.
+    pub fn clear_all(&self) -> Result<()> {
+        self.clear_where(None)
+    }
+
+    /// "Clear history…" › one connection: its queries, runs and Keep
+    /// results markers; a result goes only when no other connection's run
+    /// still points at it. Waits until it is committed.
+    pub fn clear_connection(&self, connection: uuid::Uuid) -> Result<()> {
+        self.clear_where(Some(connection))
+    }
+
+    fn clear_where(&self, connection: Option<uuid::Uuid>) -> Result<()> {
         let (tx, rx) = mpsc::sync_channel(1);
-        if !self.send(writer::Msg::Clear(tx)) {
+        if !self.send(writer::Msg::Clear(connection, tx)) {
             anyhow::bail!("the history writer stopped");
         }
         rx.recv().context("the history writer stopped")?
