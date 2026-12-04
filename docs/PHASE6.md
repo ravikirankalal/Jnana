@@ -67,6 +67,22 @@ The canvas records which idea comes from which app.
    - Esc or ⌃C cancels a running statement.
 6. **The scratch file.** It is unaffected; terminals don't write to files.
 
+11. **Files: execute, read and write with each client's standard commands.**
+
+    | | Postgres (psql) | MariaDB (mysql) | Oracle (SQL*Plus / SQLcl) |
+    |---|---|---|---|
+    | Execute a file | `\i`, `\ir` | `source`, `\.` | `@`, `@@`, `START` |
+    | Read statements into the prompt | `\e file` (loads into the prompt; no outside editor) | — | `GET file` (then `/`) |
+    | Read data into a table | `\copy t FROM 'file'` | `LOAD DATA LOCAL INFILE` | `LOAD t file.csv` (SQLcl) |
+    | Write output | `\o file` … `\o` | `tee file` … `notee` | `SPOOL file` … `SPOOL OFF` |
+    | Write the statement | `\w file` | — | `SAVE file` |
+    | Write results as data | `\copy (query) TO 'file' CSV` | (`INTO OUTFILE` is server-side) | `SET SQLFORMAT csv` + `SPOOL` (SQLcl) |
+
+    - File paths complete as you type.
+    - Relative paths resolve from the folder of the file being run.
+    - Each block links the files it read or wrote.
+    - Loading data goes through the Production gate.
+
 ## Steps
 
 1. **Plan and mockups (orchestrator and the design agent).** A new canvas, built only after the project owner approves it.
