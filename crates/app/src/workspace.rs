@@ -300,6 +300,8 @@ impl Workspace {
         let scripts_view = cx.new(|cx| ScriptsView::new(window, cx));
         let connections = ConnectionRegistry::global(cx);
         let subscriptions = vec![
+            // The active tab's line is muted while the window is not active.
+            cx.observe_window_activation(window, |_, _, cx| cx.notify()),
             cx.subscribe_in(&scripts_view, window, |this, _, event: &ScriptsViewEvent, _, cx| match event {
                 // Tabs on any connection showing the renamed file follow it.
                 ScriptsViewEvent::Renamed { from, to } => {
@@ -1804,6 +1806,8 @@ impl Workspace {
         };
         let titles: Vec<SharedString> = conn.all().map(|q| q.read(cx).title()).collect();
         let labels = self.tab_labels(&titles, conn.front, window, cx);
+        // The selected tab's line (canvas 6.15 A), muted in an inactive window.
+        let line = jnana_ui::active_tab_line_color(window, cx);
         let tabs: Vec<Tab> = conn
             .all()
             .enumerate()
@@ -1868,7 +1872,7 @@ impl Workspace {
                             this.child(Icon::new(icon).xsmall().text_color(cx.theme().muted_foreground))
                         }
                     }))
-                    .suffix(
+                    .suffix(jnana_ui::tab_suffix(
                         h_flex()
                             .items_center()
                             // The tab in front has a menu of its own: rename,
@@ -1898,7 +1902,8 @@ impl Workspace {
                                         })),
                                 ))
                             }),
-                    )
+                        front.then_some(line),
+                    ))
             })
             .collect();
         // Terminal tabs after the query tabs (decision 1), history tabs after
@@ -1917,8 +1922,8 @@ impl Workspace {
             None => (!conn.is_empty()).then_some(conn.front),
         };
         let n_terminals = terminals.len();
-        let terminal_tabs = self.render_terminal_tabs(conn_id, cx);
-        let history_tabs = self.render_history_tabs(conn_id, cx);
+        let terminal_tabs = self.render_terminal_tabs(conn_id, line, cx);
+        let history_tabs = self.render_history_tabs(conn_id, line, cx);
         TabBar::new(ElementId::Name(format!("documents-{}", conn_id).into()))
             .track_scroll(&self.query_tabs_scroll)
             .when_some(selected, |bar, ix| bar.selected_index(ix))

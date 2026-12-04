@@ -217,7 +217,8 @@ impl Workspace {
     /// The terminal tabs of connection `connection` for its strip, after its
     /// query tabs: the terminal mark (a spinner while running), the
     /// transaction pin, the close button.
-    pub(super) fn render_terminal_tabs(&self, connection: Uuid, cx: &mut Context<Self>) -> Vec<Tab> {
+    /// `line` is the selected tab's line colour (canvas 6.15 A).
+    pub(super) fn render_terminal_tabs(&self, connection: Uuid, line: gpui_kit::Hsla, cx: &mut Context<Self>) -> Vec<Tab> {
         let front = self.conns.front_other();
         let theme = cx.theme().clone();
         self.terminals_of(connection)
@@ -252,13 +253,16 @@ impl Workspace {
                             this.child(Icon::new(AppIcon::Terminal).xsmall().text_color(theme.muted_foreground))
                         }
                     }))
-                    .suffix(h_flex().items_center().child(tab_close(
-                        group,
-                        is_front,
-                        Button::new(("close-terminal", tab.entity_id().as_u64()))
-                            .accessibility_label("Close terminal")
-                            .on_click(cx.listener(move |this, _, window, cx| this.request_close_terminal(&close, window, cx))),
-                    )))
+                    .suffix(jnana_ui::tab_suffix(
+                        h_flex().items_center().child(tab_close(
+                            group,
+                            is_front,
+                            Button::new(("close-terminal", tab.entity_id().as_u64()))
+                                .accessibility_label("Close terminal")
+                                .on_click(cx.listener(move |this, _, window, cx| this.request_close_terminal(&close, window, cx))),
+                        )),
+                        is_front.then_some(line),
+                    ))
             })
             .collect()
     }

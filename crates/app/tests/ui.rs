@@ -874,6 +874,21 @@ fn bracket_shortcuts_step_through_connection_tabs_and_wrap(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn only_the_selected_tab_has_the_active_line(cx: &mut TestAppContext) {
+    // Canvas 6.15 A: one line, under the selected tab, whatever its kind.
+    let ui = boot(cx);
+    let lines = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.look(cx, |w, _| w.find_all(jnana_ui::ACTIVE_TAB_LINE_ID).iter().filter(|e| e.visible()).count())
+    };
+    assert_eq!(lines(&ui, cx), 1, "the query tab in front has it");
+    ui.press(cx, "secondary-t");
+    assert_eq!(lines(&ui, cx), 1, "a new tab takes it");
+    ui.press(cx, "ctrl-`");
+    assert!(ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).is_some());
+    assert_eq!(lines(&ui, cx), 1, "a terminal in front has it, and no query tab");
+}
+
+#[gpui_kit::test]
 fn shift_brackets_and_back_step_through_terminal_tabs_too(cx: &mut TestAppContext) {
     // The owner's report: ⌘⇧[ / ⌘⇧] skipped terminal tabs and, from a
     // terminal, started again at the first tab.

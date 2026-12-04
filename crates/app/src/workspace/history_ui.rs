@@ -183,7 +183,8 @@ impl Workspace {
     /// terminals: the stacked-results mark, "Results · " and the query's
     /// first words ("Result history: " and its full text on hover), the
     /// close button.
-    pub(super) fn render_history_tabs(&self, connection: Uuid, cx: &mut Context<Self>) -> Vec<Tab> {
+    /// `line` is the selected tab's line colour (canvas 6.15 A).
+    pub(super) fn render_history_tabs(&self, connection: Uuid, line: gpui_kit::Hsla, cx: &mut Context<Self>) -> Vec<Tab> {
         let front = self.conns.front_other();
         let theme = cx.theme().clone();
         self.histories_of(connection)
@@ -208,13 +209,16 @@ impl Workspace {
                             .mr(rems(-0.375))
                             .child(Icon::new(AppIcon::ResultHistory).xsmall().text_color(theme.muted_foreground)),
                     )
-                    .suffix(h_flex().items_center().child(tab_close(
-                        group,
-                        is_front,
-                        Button::new(("close-history", tab.entity_id().as_u64()))
-                            .accessibility_label("Close result history")
-                            .on_click(cx.listener(move |this, _, window, cx| this.close_history(&close, window, cx))),
-                    )))
+                    .suffix(jnana_ui::tab_suffix(
+                        h_flex().items_center().child(tab_close(
+                            group,
+                            is_front,
+                            Button::new(("close-history", tab.entity_id().as_u64()))
+                                .accessibility_label("Close result history")
+                                .on_click(cx.listener(move |this, _, window, cx| this.close_history(&close, window, cx))),
+                        )),
+                        is_front.then_some(line),
+                    ))
             })
             .collect()
     }
