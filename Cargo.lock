@@ -4488,6 +4488,7 @@ dependencies = [
  "jnana-connections",
  "jnana-db",
  "jnana-explorer",
+ "jnana-history",
  "jnana-query",
  "jnana-scripts",
  "jnana-terminal",
@@ -4558,6 +4559,20 @@ dependencies = [
  "gpui-kit",
  "jnana-connections",
  "jnana-db",
+ "jnana-ui",
+ "uuid",
+]
+
+[[package]]
+name = "jnana-history"
+version = "0.1.0-alpha.8"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "gpui-kit",
+ "jnana-connections",
+ "jnana-db",
+ "jnana-query",
  "jnana-ui",
  "uuid",
 ]
