@@ -22,6 +22,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     kbd::Kbd,
+    scroll::ScrollableElement as _,
     v_flex,
 };
 use gpui_kit::{
@@ -146,6 +147,10 @@ pub struct PaletteView {
     /// The selected tab's or file's preview lines highlighted, by a hash of
     /// the theme and the lines.
     text_hl: RefCell<Option<(u64, Rc<Vec<PreviewLine>>)>>,
+    /// The preview's SQL box, scrolled back to the top for each new
+    /// selection (`preview_for`: the item it last showed).
+    preview_scroll: ScrollHandle,
+    preview_for: RefCell<Option<String>>,
     first_render: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -246,6 +251,8 @@ impl PaletteView {
             _files_task: Some(files_task),
             hl: sql_hl::Budget::default(),
             text_hl: RefCell::default(),
+            preview_scroll: ScrollHandle::new(),
+            preview_for: RefCell::default(),
             first_render: true,
             _subscriptions: subscriptions,
         };
@@ -1296,17 +1303,14 @@ impl PaletteView {
                     StyledText::new(line.text.clone()).with_highlights(styles)
                 })
         };
+        // A new selection starts its preview at the top.
+        let key = Some(item.key.clone());
+        if *self.preview_for.borrow() != key {
+            self.preview_scroll.set_offset(Default::default());
+            *self.preview_for.borrow_mut() = key;
+        }
         let sql = (!p.sql.is_empty()).then(|| {
-            v_flex()
-                .mx(rems(1.0667))
-                .mt(rems(0.8))
-                .px(rems(0.8))
-                .py(rems(0.5333))
-                .rounded(theme.radius)
-                .overflow_hidden()
-                .bg(theme.background)
-                .border_1()
-                .border_color(theme.border)
+            let lines = v_flex()
                 .font_family(mono.clone())
                 .text_xs()
                 .map(|this| match (&hl, &text_hl) {
@@ -1323,7 +1327,8 @@ impl PaletteView {
                             .text_color(if comment { theme.muted_foreground } else { theme.foreground })
                             .child(if line.is_empty() { SharedString::from(" ") } else { line.clone() })
                     })),
-                })
+                });
+            sql_box(lines, &self.preview_scroll, &theme)
         });
         let facts = v_flex()
             .gap(rems(0.4))
@@ -1421,14 +1426,24 @@ impl PaletteView {
                 .aria_label(SharedString::from(format!("Preview: {}", p.title)))
                 .flex_1()
                 .min_w_0()
-                .overflow_y_scroll()
+                // The pane's full height, so what overflows it scrolls.
+                .h_full()
                 .bg(theme.sidebar)
                 .border_l_1()
                 .border_color(theme.border)
-                .child(header)
-                .children(sql)
-                .child(facts)
-                .children(columns)
+                .map(|this| {
+                    if columns.is_some() {
+                        // A table: the whole pane scrolls (its columns).
+                        this.overflow_y_scroll().child(header).child(facts).children(columns)
+                    } else {
+                        // SQL: its box scrolls between the header and the
+                        // facts, which stay in view.
+                        this.overflow_hidden()
+                            .child(header.flex_none())
+                            .children(sql)
+                            .child(facts.flex_none())
+                    }
+                })
                 .into_any_element(),
         )
     }
@@ -1660,6 +1675,36 @@ impl Render for PaletteView {
 // Helpers
 // ----------------------------------------------------------------------
 
+/// The preview's SQL box: as tall as its lines, shrinking to the room the
+/// pane leaves between its header and facts, then scrolling (wheel over it,
+/// the kit's scrollbar); ↑↓ stay with the list, whose box has the focus.
+fn sql_box(lines: gpui_kit::Div, scroll: &ScrollHandle, theme: &gpui_kit::component::Theme) -> gpui_kit::Div {
+    v_flex()
+        .relative()
+        .flex_shrink_1()
+        .min_h_0()
+        .mx(rems(1.0667))
+        .mt(rems(0.8))
+        .rounded(theme.radius)
+        .overflow_hidden()
+        .bg(theme.background)
+        .border_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .id("palette-preview-sql")
+                .test_support()
+                .flex_shrink_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .px(rems(0.8))
+                .py(rems(0.5333))
+                .child(lines),
+        )
+        .vertical_scrollbar(scroll)
+}
+
 /// Whether `item`'s preview text is SQL, to show in the editor's colours:
 /// query tabs (table tabs too: their editor holds the table's script),
 /// scratch files and `.sql` files. Recent queries have their own path.
@@ -1825,5 +1870,44 @@ mod tests {
         assert!(previews_sql(&with(Kind::QueryTab, tab())), "query and table tabs");
         assert!(!previews_sql(&with(Kind::ConnTab, tab())), "a connection tab has no SQL");
         assert!(!previews_sql(&with(Kind::Table, Target::Connection(connection))));
+    }
+
+    /// A pane of the preview's height holding a 150-line statement's box.
+    struct LongPreview(ScrollHandle);
+
+    impl Render for LongPreview {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let lines = v_flex().children((0..150).map(|i| {
+                div().debug_selector(move || format!("preview-line-{i}")).child(format!("  , column_{i}"))
+            }));
+            v_flex().size_full().child(sql_box(lines, &self.0, &cx.theme().clone()))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_long_preview_scrolls_inside_the_pane(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let scroll = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view({
+            let scroll = scroll.clone();
+            move |_, _| LongPreview(scroll)
+        });
+        let draw = |cx: &mut gpui_kit::VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+        draw(cx);
+        assert!(scroll.max_offset().y > gpui_kit::px(0.), "150 lines overflow the pane, so the box scrolls");
+        let viewport = scroll.bounds();
+        let late = cx.debug_bounds("preview-line-149").expect("the last line is laid out");
+        assert!(late.top() > viewport.bottom(), "before scrolling the last line is below the box");
+
+        // Scrolled to the end (as the wheel or the scrollbar would), the
+        // last line shows inside the box.
+        scroll.set_offset(gpui_kit::point(gpui_kit::px(0.), -scroll.max_offset().y));
+        draw(cx);
+        let late = cx.debug_bounds("preview-line-149").expect("the last line is laid out");
+        let viewport = scroll.bounds();
+        assert!(
+            late.top() >= viewport.top() && late.bottom() <= viewport.bottom() + gpui_kit::px(1.),
+            "the last line is inside the box: {late:?} in {viewport:?}"
+        );
     }
 }
