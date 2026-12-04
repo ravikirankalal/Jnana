@@ -9,7 +9,7 @@
   "user": "postgres",
   "password": "jnana",
   "tls": false,
-  "environment": "production"
+  "environment": "development"
  },
  {
   "id": "7a0c2a41-5f39-4c1e-9d0b-000000000002",

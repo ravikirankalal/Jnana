@@ -67,7 +67,7 @@ fi
 WIN_X=0 WIN_Y=0 WIN_W=0 WIN_H=0
 # Pixels are ignored inside these rectangles (logical x,y,w,h) in every shot:
 # the status bar's backend pid, whose width also moves "Auto-commit".
-GLOBAL_MASKS=(340,876,170,24)
+GLOBAL_MASKS=(380,876,160,24)
 
 source "$VIS/masks.sh"
 
