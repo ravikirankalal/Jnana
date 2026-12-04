@@ -13,7 +13,7 @@ The project owner asked to test the app module by module and fill the gaps. Bran
 | Module | Owner | Before (tests) | Gaps found | Tests added | Bugs fixed | State |
 |---|---|---|---|---|---|---|
 | db | db-owner | 310 + live | type decoding, cancel mid-stream, splitting edge cases, the verb after a CTE, completion quoting, introspection after DDL and uncommitted state untested; FakeMeta could not fail | 8 (5 live) + FakeMeta failure API | 6: MySQL binary shown as text; Oracle BLOB as a locator; Oracle cancel between fetches ended "complete" and hung the session (oracle-rs patch 29); PostgreSQL nested comments split; `first_keyword` returned WITH; MySQL completion left reserved words bare | done: 310 unit, 28 live pass; 100k scale test 11.8 s |
-| query, activity, history | query-owner | 112 / 3 / 31 | | | | running |
+| query, activity, history | query-owner | 112 / 3 / 31 | timeline day headers after groups, Compare alignment, Activity row alignment, Pin shortcut, cell right-click | 32 / 5 / 10 | 4: a new day's run sat under "Today" after a group; Compare numbers left-aligned; Activity time and pid off-centre; Pin column had no shortcut (now ⌘⇧P) | done: 144 / 8 / 41 pass |
 | explorer, palette | explorer-owner | 19 + palette | | | | running |
 | terminal | terminal-owner | 38 | ⌃R search and the settings sheet untested; path completion of folders and dot files; duration rounding; the empty terminal's version line | 10 (8 unit, 2 headless) | 4: ⌃R and settings-filter keys went to the prompt; `sub//`; "60.0 s"; version line | done: 46 unit, 7 headless pass |
 | automation | terminal-owner | 3 | tools covered only the terminal | 21 tools + unit tests | 1: plain build used a test-only accessor | committed; live QA after the full build |
