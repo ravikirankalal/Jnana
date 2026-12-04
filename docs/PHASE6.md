@@ -147,6 +147,7 @@ The canvas records which idea comes from which app.
     - **Read-only PL/SQL stays a write.** An anonymous block or EXEC that the classifier can't prove read-only (even `dbms_output.put_line`) opens the commit gate, as any unclassifiable statement does.
     - **`WHENEVER SQLERROR EXIT` stops without committing.** On an error it stops the rest of the script or input and rolls back. It never commits implicitly, and the block says so. `EXIT COMMIT` in the clause is not honoured either; the terminal never commits on its own.
     - **Postgres notices are shown.** `RAISE NOTICE` / `WARNING` print above the result as psql prints them (`NOTICE:  …`, `DETAIL:`, `HINT:`), also when the statement then fails. This needs a vendored sqlx-postgres 0.9.1 that keeps notices (owner's choice over a log hook).
+    - **Oracle `LOAD` doesn't commit (owner, 5 Dec).** Unlike SQLcl, the loaded rows stay in the open transaction, shown by the `txn` pill and kept behind the commit gate. A commit there would also commit the session's other pending work and get around the gate. psql `\copy` and mysql `LOAD DATA` commit only when no transaction is open, as their clients do.
 16. **Terminal look (project owner, 5 Dec; canvas Dcjn6nPmQErXrEgV82Q7vx, row 6.14 D and 6.13). The owner first picked C, then D.**
     - **The context sits before the cursor, on the line you type on:**
       - Joined pills: the engine with its short version (`pg 16`, `maria 11.4`, `ora 23ai`), then `user@db` (plus `/schema` when it isn't the default).
