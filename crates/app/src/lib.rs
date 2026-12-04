@@ -20,6 +20,9 @@ mod session;
 mod startup;
 pub mod workspace;
 
+/// For crates/shots: draws SQL once so the first capture is highlighted.
+#[doc(hidden)]
+pub use palette::warm_highlighter;
 pub use startup::Startup;
 pub use workspace::{ShellCommand, Workspace};
 

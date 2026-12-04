@@ -1296,6 +1296,18 @@ fn a_saved_as_script_shows_in_the_tree_at_once(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_cursor_position_shows_only_for_an_editor_tab(cx: &mut TestAppContext) {
+    // Module sweep (headless shots): "Ln 1, Col 1" showed on terminals.
+    let ui = boot(cx);
+    ui.look(cx, |w, _| assert!(shown(w, "status-cursor"), "a query tab in front has its cursor"));
+    ui.press(cx, "ctrl-`");
+    assert!(ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).is_some());
+    ui.look(cx, |w, _| assert!(!shown(w, "status-cursor"), "a terminal has none"));
+    ui.press(cx, "secondary-t");
+    ui.look(cx, |w, _| assert!(shown(w, "status-cursor"), "back on an editor"));
+}
+
+#[gpui_kit::test]
 fn every_preferences_section_opens_and_general_switches_persist(cx: &mut TestAppContext) {
     // Module sweep: each section shows its own controls; a General switch
     // changes the preference (and the gate's copy) at once.
@@ -1316,8 +1328,9 @@ fn every_preferences_section_opens_and_general_switches_persist(cx: &mut TestApp
     let before = cx.update(|cx| AppPrefs::global(cx).is_confirm_unsafe_dml());
     ui.click(cx, "confirm-dml");
     assert_eq!(cx.update(|cx| AppPrefs::global(cx).is_confirm_unsafe_dml()), !before, "the switch flips the preference");
+    let internal = cx.update(|cx| AppPrefs::global(cx).is_show_internal());
     ui.click(cx, "show-internal");
-    assert!(cx.update(|cx| AppPrefs::global(cx).is_show_internal()), "and so does Activity's");
+    assert_eq!(cx.update(|cx| AppPrefs::global(cx).is_show_internal()), !internal, "and so does Activity's");
     ui.click(cx, "pref-done");
     ui.look(cx, |w, _| assert!(!shown(w, "pref-done"), "Done closes it"));
     ui.press(cx, "secondary-;");

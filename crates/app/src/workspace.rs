@@ -173,6 +173,11 @@ const TITLE_BAR_RESERVED_REMS: f32 = 20.;
 /// The empty title bar always left before the Preferences gear, to drag the
 /// window by: 96px at the 15px base (canvas 7.13).
 const TITLE_BAR_DRAG_REMS: f32 = 6.4;
+/// What the strip's cap leaves besides [`TITLE_BAR_RESERVED_REMS`]: the
+/// overflow chevron, the title bar's own padding and the gap before the
+/// gear, which the tab-width share doesn't count. Without it 14 tabs pushed
+/// the gear 18px past the window's edge (title_bar.rs).
+const CONN_STRIP_SLACK_REMS: f32 = 2.;
 
 /// Query-tab row width that is not for tabs: the "+" after them and the
 /// Table details toggle at the end.
@@ -1701,6 +1706,11 @@ impl Workspace {
             .flex()
             .flex_initial()
             .min_w_0()
+            // Capped, so the title bar (whose own row the kit doesn't let
+            // shrink below its content) never grows past the window with
+            // many tabs: the tabs scroll and the chevron, "+" and the gear
+            // stay on screen (module sweep, title_bar.rs).
+            .max_w((room - rem * CONN_STRIP_SLACK_REMS).max(px(0.)))
             .h_full()
             // The tabs stand on the title bar's bottom hairline (canvas 6.16):
             // bottom-aligned and lowered over its 1px row, so the selected
@@ -2133,8 +2143,10 @@ impl Workspace {
             path = path
                 .child("/")
                 .child(div().id("path-table").test_support().min_w_0().truncate().text_color(theme.foreground).child(table));
-        } else if let Some(file) = scripts::tab_file(&tab, cx) {
-            // A script: its file name, the whole path on hover.
+        } else if let Some(file) = scripts::tab_file(&tab, cx).filter(|_| !self.is_scratch_tab(&tab)) {
+            // A script: its file name, the whole path on hover. Not a scratch
+            // tab: its file is named by an id, and the row stays
+            // `connection / database` (DESIGN.md, module sweep).
             let name: SharedString = file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().into();
             let full: SharedString = file.display().to_string().into();
             path = path.child("/").child(
@@ -2662,23 +2674,30 @@ impl Workspace {
                 let words = (state != ConnState::Connected).then(|| state.status_text(&name, self.sessions.since(id, now)));
                 bar = bar.left(state_segment(id, state, words, cx));
                 let full_version: SharedString = info.version.clone().into();
+                // A detail not known yet (server info still loading) takes no
+                // room: an empty segment would leave a gap in the row.
+                let known = |text: &str| (!text.trim().is_empty()).then(|| SharedString::from(text.to_string()));
                 bar = bar
-                    .left(
-                        div()
-                            .id("server-version")
-                            .px_2()
-                            .text_xs()
-                            .text_color(foreground)
-                            .child(short_version(&info.version))
-                            .tooltip(move |window, cx| Tooltip::new(full_version.clone()).build(window, cx)),
-                    )
+                    .when(!info.version.trim().is_empty(), |bar| {
+                        bar.left(
+                            div()
+                                .id("server-version")
+                                .px_2()
+                                .text_xs()
+                                .text_color(foreground)
+                                .child(short_version(&info.version))
+                                .tooltip(move |window, cx| Tooltip::new(full_version.clone()).build(window, cx)),
+                        )
+                    })
                     // As in the approved mockup: plain gaps, no dividers.
-                    .left(segment(info.current_database.clone().into()).text_color(muted))
+                    .when_some(known(&info.current_database), |bar, db| bar.left(segment(db).text_color(muted)))
                     .when_some(
-                        connections.current_schema(key).filter(|s| s.as_ref() != info.current_database),
+                        connections
+                            .current_schema(key)
+                            .filter(|s| s.as_ref() != info.current_database && !s.trim().is_empty()),
                         |bar, schema| bar.left(segment(schema).text_color(muted)),
                     )
-                    .left(segment(info.current_user.clone().into()).text_color(muted))
+                    .when_some(known(&info.current_user), |bar, user| bar.left(segment(user).text_color(muted)))
                     .when_some(held, |bar, (_, pin)| {
                         let title: SharedString = jnana_connections::pool_ui::pid_title(pin.as_ref()).into();
                         let pid = jnana_connections::session_id_label(engine, &info.session_id);
@@ -2736,8 +2755,11 @@ impl Workspace {
         if let Some(status) = self.render_save_status(cx) {
             bar = bar.right(status);
         }
+        // The editor's segments (Statements, Saved, the cursor) only while
+        // a query tab is in front, not a terminal or a Result history tab.
+        let editor_front = self.front_terminal().is_none() && self.front_history().is_none();
         // A tab with statements lists them on ⌘E.
-        if self.active_tab().is_some_and(|t| !t.read(cx).sql(cx).trim().is_empty()) {
+        if editor_front && self.active_tab().is_some_and(|t| !t.read(cx).sql(cx).trim().is_empty()) {
             bar = bar.right(
                 h_flex()
                     .px_2()
@@ -2749,11 +2771,15 @@ impl Workspace {
             );
         }
         // A script whose file holds the tab's text.
-        if self.active_tab().is_some_and(|t| t.read(cx).save_state(cx) == Some(jnana_scripts::SaveState::Saved)) {
+        if editor_front && self.active_tab().is_some_and(|t| t.read(cx).save_state(cx) == Some(jnana_scripts::SaveState::Saved)) {
             bar = bar.right(segment("Saved".into()).text_color(muted));
         }
-        bar.right(segment(format!("Ln {}, Col {}", self.cursor.0, self.cursor.1).into()).text_color(muted))
-            .right(segment(format!("Limit {} rows", fmt::count(limit as u64)).into()).text_color(muted))
+        let editor_front = editor_front && self.active_tab().is_some();
+        bar.when(editor_front, |bar| {
+            let cursor: SharedString = format!("Ln {}, Col {}", self.cursor.0, self.cursor.1).into();
+            bar.right(segment(cursor.clone()).id("status-cursor").test_support().aria_label(cursor).text_color(muted))
+        })
+        .right(segment(format!("Limit {} rows", fmt::count(limit as u64)).into()).text_color(muted))
         .into_any_element()
     }
 }

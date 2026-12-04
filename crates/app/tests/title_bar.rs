@@ -19,7 +19,8 @@ fn the_gear_ends_the_title_bar_after_room_to_drag(cx: &mut TestAppContext) {
     ui.settle_connection(cx);
     ui.look(cx, |window, _| {
         let gear = window.find("preferences").bounds();
-        let strip = window.find("connection-strip").bounds();
+        // The strip ends with its "+".
+        let strip = window.find("open-connection").bounds();
         let details = window.find("toggle-details").bounds();
         let width = window.viewport_size().width;
         assert!((gear.center().y - strip.center().y).abs() < gpui_kit::px(3.), "the gear is in the title bar row");
@@ -62,7 +63,20 @@ fn the_overflow_menu_lists_the_names_and_a_pick_brings_one_forward(cx: &mut Test
     ui.look(cx, |window, _| assert!(!shown(window, "more"), "no overflow menu with one connection"));
     let extra = open_many(&ui, cx, 14);
     assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_connection()), Some(profile().id));
-    ui.look(cx, |window, _| assert!(shown(window, "more"), "the strip overflows and offers its menu"));
+    ui.look(cx, |window, cx| {
+        let open = jnana_connections::ConnectionRegistry::global(cx).read(cx).profiles().len();
+        let more: Vec<_> = window.find_all("more").iter().map(|e| (e.path().to_vec(), e.bounds(), e.visible())).collect();
+        let plus = window.find("open-connection").bounds();
+        let width = window.viewport_size().width;
+        assert!(
+            shown(window, "more"),
+            "the strip overflows and offers its menu: {open} profiles, viewport {width:?}, + at {plus:?}, more: {more:?}"
+        );
+        // Many tabs scroll; "+" and the gear stay in the window, 96px apart.
+        let gear = window.find("preferences").bounds();
+        assert!(plus.right() <= width && gear.right() <= width, "+ {plus:?} and gear {gear:?} in {width:?}");
+        assert!(gear.left() - plus.right() >= gpui_kit::px(96.), "room to drag: + {plus:?}, gear {gear:?}");
+    });
     ui.click(cx, "more");
     ui.look(cx, |window, _| {
         // Every connection by name; never the kit's "Unnamed".
