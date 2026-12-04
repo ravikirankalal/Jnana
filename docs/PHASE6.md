@@ -117,6 +117,16 @@ The canvas records which idea comes from which app.
     - Each block links the files it read or wrote.
     - Loading data goes through the Production gate.
 
+12. **Terminal settings (project owner, 4 Dec, after testing).**
+    - Every console behaviour setting a client sets with its own commands shows up in a settings view for that terminal. Examples: psql `\x`, `\timing`, `\pset …`, `\set`; mysql `\G`-style vertical output, `delimiter`, `warnings`; SQL*Plus `SET LINESIZE`, `PAGESIZE`, `SERVEROUTPUT`, `TIMING`, `FEEDBACK`, `NULL`, `COLUMN … FORMAT`, `DEFINE`.
+    - The settings are bound to that terminal only: a SET in one terminal never changes another. They persist with the terminal across restarts. Changing one in the view is the same as typing the command.
+    - Defaults for a clean render in a terminal are set per engine in Preferences, and every new terminal starts from them. Mockups come first.
+13. **Owner's test findings (4 Dec):**
+    - LIMIT works on Oracle: a top-level `LIMIT` is rewritten to `FETCH FIRST`/`OFFSET`, shown as "Ran as".
+    - Results never soft-wrap; wide output scrolls horizontally.
+    - The tab is one flowing transcript, with the live prompt inline after the last output.
+    - The native prompt and the typed text share one line, and the oh-my-zsh segments become a right prompt.
+
 ## Steps
 
 1. **Plan and mockups (orchestrator and the design agent).** A new canvas, built only after the project owner approves it.
