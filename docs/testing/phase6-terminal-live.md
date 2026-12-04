@@ -132,4 +132,19 @@ The connections were created as environment Local, not Development. The project 
 - Q1: a PL/SQL block or EXEC that only reads (e.g. `dbms_output.put_line`) counts as a write and opens the commit gate. That's the classifier's "unclassifiable = write" rule.
 - Q2: after `WHENEVER SQLERROR EXIT`, an error printed "Commit complete." and the terminal carried on. SQL*Plus would commit and disconnect.
 
+**Re-test (5 Dec, build 4892740):**
+- **Pass:**
+  - F1: no stale warnings; a real warning shows once.
+  - F2: two result sets, a group stops at its first error, and CALL shows both sets and then "Query OK".
+  - F3: `.368` and `19:08:59.488 +00:00`.
+  - F4: "Ran as:" shown muted, for psql and SQL*Plus.
+  - F5: the transaction shows `exec :n := 41 + 1`.
+  - F6: "Warning: Procedure created with compilation errors."
+  - F7: `\d` cells are blank.
+  - F8: the `\o` file holds only the output.
+  - Q2 / decision 15: an inserted row was rolled back, with "Stopped: WHENEVER SQLERROR EXIT. Rolled back; nothing was committed."
+  - K1: Esc cancels a run. Not reproduced on this build; `press` showed Interrupt in `Terminal > Input` handled it.
+  - K2: Tab completes (3628e07). It still needs the owner's check by hand.
+- **Open:** F9. The db logged 2.8 ms for `select 1 as one` while the block showed 107 ms, so the delay is in the terminal's path. Sent to terminal-owner.
+
 **Not covered by the driver** (manual): C10 completion menu, C11 ⌘↑/⌘C, C12 Open in grid, C15/C16 settings sheet and Reset, C21 `\e`, C22 Show result history, C23 ⌘Y, C24 restart, C25 close with an open transaction, and M7 (the vertical output settings).
