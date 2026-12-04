@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Two histories</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div style="display: flex; flex-direction: column; gap: 4px">
+    <h1 style="margin: 0; font-size: 20px; font-weight: 600">Two histories</h1>
+    <span style="{{s.muted}}">Recent queries is what you ran. Result history is what one statement returned, run after run. Different names, icons and ways in.</span>
+  </div>
+
+  <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; flex: 1; min-height: 0">
+
+    <!-- Recent queries -->
+    <section aria-label="Recent queries" style="{{s.card}}">
+      <div style="{{s.head}}">
+        <span style="{{s.iconBox}}"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.hist}}"></path></svg></span>
+        <span style="display: flex; flex-direction: column; gap: 2px"><span style="{{s.name}}">Recent queries</span><span style="{{s.muted}}">Query history: every statement you ran</span></span>
+        <span style="{{s.keyBig}}">⌘Y</span>
+      </div>
+      <div style="{{s.facts}}">
+        <div style="{{s.fact}}"><span style="{{s.factK}}">What</span><span>Every statement run, newest first, across connections: its text, time and source.</span></div>
+        <div style="{{s.fact}}"><span style="{{s.factK}}">Where</span><span>⌘K › Recent queries (the ! scope). The Query history dialog is retired.</span></div>
+        <div style="{{s.fact}}"><span style="{{s.factK}}">Open</span><span><span style="{{s.kbd}}">⌘Y</span>, or <span style="{{s.kbd}}">⌘K</span> then <span style="{{s.kbd}}">!</span></span></div>
+        <div style="{{s.fact}}"><span style="{{s.factK}}">A pick</span><span>Opens the statement in its file or a new tab, focused, with the statement selected.</span></div>
+      </div>
+      <div style="{{s.mock}}">
+        <div style="{{s.palInput}}"><span style="{{s.chip}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.hist}}"></path></svg>Recent queries</span><span style="{{s.muted}}">Search what you ran</span></div>
+        <sc-for list="{{recent}}" as="r" hint-placeholder-count="4">
+          <div style="{{r.style}}"><span style="{{s.sql}}">{{r.sql}}</span><span style="{{s.meta}}">{{r.meta}}</span></div>
+        </sc-for>
+        <div style="{{s.rowActNote}}"><span style="{{s.rowAct}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.res}}"></path></svg>Show result history</span><span>the selected row’s action leads to the other history</span></div>
+      </div>
+    </section>
+
+    <!-- Result history -->
+    <section aria-label="Result history" style="{{s.card}}">
+      <div style="{{s.head}}">
+        <span style="{{s.iconBox}}"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.res}}"></path></svg></span>
+        <span style="display: flex; flex-direction: column; gap: 2px"><span style="{{s.name}}">Result history</span><span style="{{s.muted}}">The runs of one statement on one connection</span></span>
+        <span style="{{s.noKey}}">No shortcut</span>
+      </div>
+      <div style="{{s.facts}}">
+        <div style="{{s.fact}}"><span style="{{s.factK}}">What</span><span>Each run of one statement on one connection, its kept result, and Compare.</span></div>
+        <div style="{{s.fact}}"><span style="{{s.factK}}">Where</span><span>A read-only tab in the connection’s strip: “Results · &lt;first words&gt;”.</span></div>
+        <div style="{{s.fact}}"><span style="{{s.factK}}">Open</span><span>Show result history: a query tab’s context menu and the receipt’s Result history button, a terminal block’s menu, a Recent queries row action.</span></div>
+        <div style="{{s.fact}}"><span style="{{s.factK}}">Shortcut</span><span>None, anywhere.</span></div>
+      </div>
+      <div style="{{s.mock}}">
+        <div style="{{s.strip}}">
+          <span style="{{s.tabOff}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.file}}"></path></svg>orders_report.sql</span>
+          <span style="{{s.tabOn}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="{{s.primaryC}}"><path d="{{I.res}}"></path></svg>Results · select status, count(*)…</span>
+        </div>
+        <div style="{{s.groupRow}}"><span style="font-weight: 500">Same result as 37 runs, 2 Dec – 4 Dec</span><span style="{{s.meta}}">5 rows · kept once</span></div>
+        <div style="{{s.change}}"><span style="{{s.changeLine}}"></span><span>3 rows changed, 1 added</span><span style="{{s.link}}">Compare</span><span style="{{s.changeLine}}"></span></div>
+        <sc-for list="{{runs}}" as="r" hint-placeholder-count="3">
+          <div style="{{s.runRow}}"><span style="{{s.time}}">{{r.when}}</span><span style="flex: 1; min-width: 0">{{r.src}}</span><span style="{{s.meta}}">{{r.rows}}</span></div>
+        </sc-for>
+      </div>
+    </section>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":720}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = { bg: '#F7F7F4', chrome: '#EFEFEA', muted: '#E5E5DF', border: '#DADAD2', popover: '#FBFBF9', fg: '#1E222B', mutedFg: '#5B616C', primary: '#2D56C8', sel: 'rgba(45,86,200,0.12)', ochre: '#8F5A0D' };
+    const sans = 'Inter, sans-serif', mono = "'JetBrains Mono', monospace";
+    const I = {
+      hist: 'M3 12a9 9 0 1 0 2.6-6.4L3 8 M3 3v5h5 M12 7v5l3 2',
+      res: 'M12 2 3 6.5l9 4.5 9-4.5z M3 11.5l9 4.5 9-4.5 M3 16.5l9 4.5 9-4.5',
+      file: 'M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z M14 3v5h5 M9 13h6 M9 17h4'
+    };
+    const btn = 'display: inline-flex; align-items: center; gap: 6px; border-radius: 6px; white-space: nowrap; ';
+    const tab = 'display: flex; align-items: center; gap: 6px; height: 31px; padding: 0 12px; font-size: 13px; white-space: nowrap; ';
+    const row = 'display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 32px; padding: 0 12px; margin: 0 6px; border-radius: 6px;';
+    const s = {
+      root: 'width: 1200px; height: 720px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px; padding: 28px 32px 32px; font-family: ' + sans + '; font-size: 13px; color: ' + t.fg + '; background: ' + t.chrome + ';',
+      muted: 'font-size: 12px; color: ' + t.mutedFg + ';', meta: 'flex: none; font-size: 11px; color: ' + t.mutedFg + ';', primaryC: 'color: ' + t.primary + '; flex: none;',
+      card: 'display: flex; flex-direction: column; gap: 14px; min-height: 0; padding: 18px; border-radius: 10px; background: ' + t.bg + '; border: 1px solid ' + t.border + ';',
+      head: 'display: flex; align-items: center; gap: 12px;',
+      iconBox: 'display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; flex: none; border-radius: 10px; color: ' + t.primary + '; background: ' + t.sel + ';',
+      name: 'font-size: 17px; font-weight: 600;',
+      keyBig: 'margin-left: auto; padding: 2px 8px; border-radius: 6px; font-family: ' + mono + '; font-size: 13px; border: 1px solid ' + t.border + '; background: ' + t.popover + ';',
+      noKey: 'margin-left: auto; padding: 2px 8px; border-radius: 6px; font-size: 12px; color: ' + t.mutedFg + '; border: 1px dashed ' + t.border + ';',
+      kbd: 'display: inline-block; padding: 0 5px; border-radius: 4px; font-family: ' + mono + '; font-size: 11px; line-height: 16px; border: 1px solid ' + t.border + '; background: ' + t.popover + ';',
+      facts: 'display: flex; flex-direction: column; border-top: 1px solid ' + t.border + ';',
+      fact: 'display: flex; gap: 10px; padding: 7px 0; font-size: 13px; line-height: 18px; border-bottom: 1px solid ' + t.border + ';',
+      factK: 'width: 64px; flex: none; font-size: 12px; color: ' + t.mutedFg + ';',
+      mock: 'flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 2px; overflow: hidden; border-radius: 8px; border: 1px solid ' + t.border + '; background: ' + t.popover + ';',
+      palInput: 'display: flex; align-items: center; gap: 8px; height: 40px; flex: none; padding: 0 12px; border-bottom: 1px solid ' + t.border + '; margin-bottom: 4px;',
+      chip: btn + 'gap: 5px; height: 22px; padding: 0 8px; font-size: 12px; background: ' + t.muted + ';',
+      sql: 'min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-family: ' + mono + '; font-size: 12px;',
+      rowActNote: 'display: flex; align-items: center; gap: 8px; margin-top: auto; padding: 8px 12px; font-size: 12px; color: ' + t.mutedFg + '; border-top: 1px solid ' + t.border + ';',
+      rowAct: btn + 'height: 24px; padding: 0 8px; font-size: 12px; color: ' + t.fg + '; border: 1px solid ' + t.border + '; background: ' + t.bg + ';',
+      strip: 'display: flex; align-items: stretch; height: 32px; flex: none; box-sizing: border-box; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      tabOn: tab + 'color: ' + t.fg + '; background: ' + t.bg + '; border-left: 1px solid ' + t.border + '; border-right: 1px solid ' + t.border + ';', tabOff: tab + 'color: ' + t.mutedFg + ';',
+      groupRow: 'display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 36px; padding: 0 12px;',
+      change: 'display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px; font-size: 12px; color: ' + t.ochre + ';',
+      changeLine: 'flex: 1; height: 1px; min-width: 12px; background: ' + t.border + ';',
+      link: 'font-size: 12px; color: ' + t.primary + ';',
+      runRow: 'display: flex; align-items: center; gap: 10px; height: 30px; padding: 0 12px; font-size: 13px;',
+      time: 'width: 112px; flex: none; font-family: ' + mono + '; font-size: 12px; color: ' + t.mutedFg + ';'
+    };
+    const recent = [
+      ['select status, count(*) from orders group by status', 'shop · orders_report.sql · 14:32', true],
+      ['select count(*) from customers where tier = \'gold\'', 'shop · tiers.sql · 14:20'],
+      ['select * from fm_request where status = \'PENDING\' …', 'podimpl · Terminal 2 · 14:03'],
+      ['update orders set status = \'shipped\' where …', 'shop · orders_fulfil.sql · 2 Dec']
+    ].map((r) => ({ sql: r[0], meta: r[1], style: row + (r[2] ? ' background: ' + t.sel + ';' : '') }));
+    const runs = [
+      { when: '1 Dec  16:40', src: 'Scratch', rows: '4 rows' },
+      { when: '30 Nov  10:22', src: 'orders_report.sql', rows: '4 rows' },
+      { when: '27 Nov  10:15', src: 'orders_report.sql', rows: '5 rows' }
+    ];
+    return { s, I, recent, runs };
+  }
+}
+</script>
+</body>
+</html>

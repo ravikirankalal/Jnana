@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Jnana history tab</title>
+<title>Jnana result history tab</title>
 <script src="./support.js"></script>
 </head>
 <body>
@@ -55,7 +55,7 @@
     <!-- Main area -->
     <div style="flex: 1; min-width: 0; display: flex; flex-direction: column">
 
-      <!-- Tab strip: scratch, file, terminal, and the history tab in front -->
+      <!-- Tab strip: scratch, file, terminal, and the Results tab (result history) in front -->
       <div style="{{s.queryBar}}">
         <div role="tablist" aria-label="Tabs on this connection" style="display: flex; align-items: stretch; min-width: 0">
           <sc-for list="{{tabs}}" as="tb" hint-placeholder-count="4">
@@ -67,12 +67,12 @@
           </sc-for>
           <button type="button" aria-label="New query tab" style="{{s.plus}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button>
         </div>
-        <div style="{{s.roNote}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.lock}}"></path></svg>Read-only history</div>
+        <div style="{{s.roNote}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.lock}}"></path></svg>Read-only result history</div>
       </div>
 
       <!-- Location row and the tab's actions -->
       <div style="{{s.pathBar}}">
-        <div style="display: flex; align-items: center; gap: 6px; min-width: 0"><span>{{d.conn}}</span><span>/</span><span style="{{s.fg}}">{{d.db}}</span><span style="{{s.vsep}}"></span><span>History of one query on this connection</span></div>
+        <div style="display: flex; align-items: center; gap: 6px; min-width: 0"><span>{{d.conn}}</span><span>/</span><span style="{{s.fg}}">{{d.db}}</span><span style="{{s.vsep}}"></span><span>Result history: every run of one statement on this connection</span></div>
         <div style="display: flex; align-items: center; gap: 4px">
           <button type="button" style="{{s.outlineSm}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.open}}"></path></svg>Open in new query tab</button>
           <button type="button" style="{{s.ghostSm}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.copy}}"></path></svg>Copy SQL</button>
@@ -87,14 +87,14 @@
         <div style="{{s.sqlMeta}}">{{d.meta}}</div>
       </div>
 
-      <!-- Empty history -->
+      <!-- Empty result history -->
       <sc-if value="{{isEmpty}}" hint-placeholder-val="{{ false }}">
         <div style="{{s.emptyWrap}}">
-          <div style="{{s.emptyIcon}}"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.hist}}"></path></svg></div>
+          <div style="{{s.emptyIcon}}"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.res}}"></path></svg></div>
           <div style="font-size: 15px; font-weight: 600">No runs on {{d.conn}} yet</div>
           <div style="{{s.emptyBody}}">Run this statement from a file, the scratch file, a query tab, a terminal or the palette, and each run appears here with its result.</div>
           <div style="display: flex; gap: 8px; margin-top: 4px"><button type="button" style="{{s.primarySm}}">Open in new query tab</button></div>
-          <div style="{{s.emptyKeys}}">Run statement <span style="{{s.kbd}}">⌘↵</span> in the new tab, then come back with Show history <span style="{{s.kbd}}">⌘Y</span></div>
+          <div style="{{s.emptyKeys}}">Run statement <span style="{{s.kbd}}">⌘↵</span> in the new tab, then come back with the result’s Result history button or Show result history in the tab’s menu</div>
         </div>
       </sc-if>
 
@@ -392,7 +392,7 @@ class Component extends DCLogic {
       copy: 'M9 9h11v11H9z M5 15H4V4h11v1', dl: 'M12 3v12 M7 10l5 5 5-5 M5 21h14',
       cmp: 'M8 3 4 7l4 4 M4 7h16 M16 21l4-4-4-4 M20 17H4',
       open: 'M15 3h6v6 M21 3l-9 9 M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5',
-      layers: 'M12 3 3 8l9 5 9-5z M3 13l9 5 9-5', pen: 'M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z',
+      layers: 'M12 3 3 8l9 5 9-5z M3 13l9 5 9-5', res: 'M12 2 3 6.5l9 4.5 9-4.5z M3 11.5l9 4.5 9-4.5 M3 16.5l9 4.5 9-4.5', pen: 'M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z',
       big: 'M3 3h18v18H3z M3 9h18 M3 15h18 M9 3v18', off: ring + ' M5.6 5.6l12.8 12.8',
       table: 'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M3 9h18 M3 15h18 M12 3v18',
       folder: 'M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
@@ -693,9 +693,9 @@ class Component extends DCLogic {
       style: p.startsWith("'") ? 'color: ' + t.str + ';' : /^\d/.test(p) ? 'color: ' + t.num + ';' : KW.test(p) ? 'color: ' + t.kw + '; font-weight: 500;' : /^[^\sA-Za-z0-9_]+$/.test(p) ? 'color: ' + t.mutedFg + ';' : 'color: ' + t.fg + ';'
     })) }));
 
-    const tabs = [['Scratch', I.scratch, 'shop scratch'], ['orders_report.sql', I.file, 'orders_report.sql'], ['Terminal 1', I.term, 'Terminal 1'], [d.tab, I.hist, 'History: ' + d.sql.map((l) => l.trim()).join(' ')]].map((x, i) => {
+    const tabs = [['Scratch', I.scratch, 'shop scratch'], ['orders_report.sql', I.file, 'orders_report.sql'], ['Terminal 1', I.term, 'Terminal 1'], ['Results · ' + d.tab, I.res, 'Result history: ' + d.sql.map((l) => l.trim()).join(' ')]].map((x, i) => {
       const sel = i === 3;
-      return { label: x[0], icon: x[1], title: x[2], selected: sel ? 'true' : 'false', style: tabS(sel, 31) + (sel ? ' max-width: 250px;' : ''), iconStyle: 'flex: none; color: ' + (sel ? t.primary : t.mutedFg) + ';', xStyle: s.x + (sel ? '' : ' visibility: hidden;') };
+      return { label: x[0], icon: x[1], title: x[2], selected: sel ? 'true' : 'false', style: tabS(sel, 31) + (sel ? ' max-width: 300px;' : ''), iconStyle: 'flex: none; color: ' + (sel ? t.primary : t.mutedFg) + ';', xStyle: s.x + (sel ? '' : ' visibility: hidden;') };
     });
     const tree = [['public', I.folder, '5 objects', 0], ['customers', I.table, '≈ 50k', 1], ['order_items', I.table, '0', 1], ['orders', I.table, '≈ 200k', 1], ['products', I.table, '≈ 2.0k', 1], ['revenue_by_country', I.view, 'view', 1]]
       .map((x) => ({ name: x[0], icon: x[1], meta: x[2], style: 'display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 26px; padding: 0 8px 0 ' + (8 + x[3] * 16) + 'px; border-radius: 6px;' }));
@@ -979,7 +979,7 @@ class Component extends DCLogic {
         pane.facts = baseFacts(r).concat(r.err.facts.map((f) => ({ k: f[0], v: f[1], style: monoFact })));
       } else if (r.kind === 'write') {
         pane.record = true; pane.recIcon = I.pen; pane.recTitle = 'Run record only';
-        pane.recBody = 'This statement writes, so its history keeps when and where it ran, how long it took and what the server reported. Rows are never kept for writes, DDL or session statements such as SET.';
+        pane.recBody = 'This statement writes, so its result history keeps when and where it ran, how long it took and what the server reported. Rows are never kept for writes, DDL or session statements such as SET.';
         pane.actions = [compareWith];
         pane.facts = baseFacts(r).concat([{ k: 'Server reported', v: r.rowsText, style: monoFact }, { k: 'Kind', v: 'Write, as classified by the safety check', style: factStyle }]);
       } else if (r.kind === 'large') {

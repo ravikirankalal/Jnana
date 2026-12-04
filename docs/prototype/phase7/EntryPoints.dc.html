@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Show history entry points</title>
+<title>Show result history entry points</title>
 <script src="./support.js"></script>
 </head>
 <body>
@@ -13,15 +13,15 @@
 </helmet>
 <div style="{{s.root}}">
   <div style="display: flex; align-items: baseline; justify-content: space-between">
-    <h1 style="margin: 0; font-size: 20px; font-weight: 600">Show history: four ways in</h1>
-    <span style="{{s.muted}}">Each opens the history tab for that query on its own connection, or brings an open one to the front. <span style="{{s.kbd}}">⌘Y</span> wherever a statement is selected.</span>
+    <h1 style="margin: 0; display: flex; align-items: center; gap: 10px; font-size: 20px; font-weight: 600"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="{{s.primaryC}}"><path d="{{I.res}}"></path></svg>Show result history: four ways in</h1>
+    <span style="{{s.muted}}">Each opens the Results tab for that statement on its own connection, or brings an open one to the front. It has no keyboard shortcut; <span style="{{s.kbd}}">⌘Y</span> opens Recent queries.</span>
   </div>
 
   <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; flex: 1; min-height: 0">
 
     <!-- 1 Query tab -->
     <section style="{{s.card}}">
-      <div style="{{s.cap}}"><span style="{{s.num}}">1</span><span><b style="font-weight: 600">Query tab.</b> The editor’s menu and <span style="{{s.kbd}}">⌘Y</span> open the history of the statement at the cursor; the result receipt gets a History button with the run count.</span></div>
+      <div style="{{s.cap}}"><span style="{{s.num}}">1</span><span><b style="font-weight: 600">Query tab.</b> The editor’s context menu offers Show result history for the statement at the cursor; the result receipt gets a Result history button with the run count.</span></div>
       <div style="{{s.frame}}">
         <div style="{{s.strip}}">
           <span style="{{s.tabOn}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.file}}"></path></svg>orders_report.sql</span>
@@ -38,7 +38,7 @@
         </div>
         <div style="{{s.receipt}}">
           <span style="{{s.tabOn}} height: 28px">Results</span>
-          <span style="display: flex; align-items: center; gap: 4px; padding-right: 6px"><span style="{{s.monoMuted}}">5 rows</span><span style="{{s.vsep}}"></span><span style="{{s.monoMuted}}">18 ms</span><span style="{{s.vsep}}"></span><span style="{{s.btnOn}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.hist}}"></path></svg>History <span style="{{s.muted}}">48</span></span><span style="{{s.btn}}">Export…</span></span>
+          <span style="display: flex; align-items: center; gap: 4px; padding-right: 6px"><span style="{{s.monoMuted}}">5 rows</span><span style="{{s.vsep}}"></span><span style="{{s.monoMuted}}">18 ms</span><span style="{{s.vsep}}"></span><span style="{{s.btnOn}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.res}}"></path></svg>Result history <span style="{{s.muted}}">48</span></span><span style="{{s.btn}}">Export…</span></span>
         </div>
         <div role="menu" aria-label="Editor menu" style="{{s.menu}} left: 300px; top: 96px; width: 250px">
           <div style="{{s.mi}}"><span>Run statement</span><span style="{{s.key}}">⌘↵</span></div>
@@ -48,14 +48,14 @@
           <div style="{{s.mi}}"><span>Copy</span><span style="{{s.key}}">⌘C</span></div>
           <div style="{{s.mi}}"><span>Paste</span><span style="{{s.key}}">⌘V</span></div>
           <div style="{{s.sep}}"></div>
-          <div style="{{s.miOn}}"><span style="display: flex; align-items: center; gap: 8px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.hist}}"></path></svg>Show history</span><span style="{{s.key}}">⌘Y</span></div>
+          <div style="{{s.miOn}}"><span style="display: flex; align-items: center; gap: 8px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.res}}"></path></svg>Show result history</span><span style="{{s.key}}"></span></div>
         </div>
       </div>
     </section>
 
     <!-- 2 Terminal block -->
     <section style="{{s.card}}">
-      <div style="{{s.cap}}"><span style="{{s.num}}">2</span><span><b style="font-weight: 600">Terminal block.</b> Show history sits in the block’s toolbar beside Open in grid and Copy, and in its menu; <span style="{{s.kbd}}">⌘Y</span> on the selected block.</span></div>
+      <div style="{{s.cap}}"><span style="{{s.num}}">2</span><span><b style="font-weight: 600">Terminal block.</b> The block’s menu (⋯, or right-click) lists Show result history after Open in grid.</span></div>
       <div style="{{s.frame}}">
         <div style="{{s.strip}}">
           <span style="{{s.tabOff}}">orders_report.sql</span>
@@ -77,8 +77,15 @@ Time: 18.204 ms</span></div></div>
             <div style="{{s.blockBar}}">
               <span style="{{s.btn}}">Open in grid</span>
               <span style="{{s.btn}}">Copy<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></span>
-              <span style="{{s.btnOn}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.hist}}"></path></svg>Show history</span>
-              <span style="{{s.btn}}" aria-label="More">⋯</span>
+              <span style="{{s.btnOn}}" aria-label="More">⋯</span>
+            </div>
+            <div role="menu" aria-label="Block menu" style="{{s.menu}} right: 10px; top: 36px; width: 236px; font-family: Inter, sans-serif; white-space: normal">
+              <div style="{{s.mi}}"><span>Copy statement</span><span style="{{s.key}}"></span></div>
+              <div style="{{s.mi}}"><span>Copy result</span><span style="{{s.key}}">›</span></div>
+              <div style="{{s.mi}}"><span>Copy both</span><span style="{{s.key}}"></span></div>
+              <div style="{{s.sep}}"></div>
+              <div style="{{s.mi}}"><span>Open in grid</span><span style="{{s.key}}"></span></div>
+              <div style="{{s.miOn}}"><span style="display: flex; align-items: center; gap: 8px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.res}}"></path></svg>Show result history</span><span style="{{s.key}}"></span></div>
             </div>
           </div>
           <div style="{{s.blockDim}}"><span style="{{s.gOk}}"></span><span><span style="{{s.prompt}}">shop=#</span> <span style="{{s.caret}}"></span></span></div>
@@ -88,12 +95,12 @@ Time: 18.204 ms</span></div></div>
 
     <!-- 3 Palette ! then Actions -->
     <section style="{{s.card}}">
-      <div style="{{s.cap}}"><span style="{{s.num}}">3</span><span><b style="font-weight: 600">⌘K, then ! for recent queries.</b> Actions (<span style="{{s.kbd}}">⌘K</span>) on a query lists Show history, which replaces today’s “Show in query history”; <span style="{{s.kbd}}">⌘Y</span> runs it directly.</span></div>
+      <div style="{{s.cap}}"><span style="{{s.num}}">3</span><span><b style="font-weight: 600">A Recent queries row.</b> <span style="{{s.kbd}}">⌘Y</span> (or <span style="{{s.kbd}}">⌘K</span> then !) opens Recent queries; the selected row shows a Show result history row action, also in its Actions menu, with no shortcut.</span></div>
       <div style="{{s.frame}}">
         <div style="{{s.pal}}">
-          <div style="{{s.palInput}}"><span style="{{s.chip}}">Recent queries</span><span>status</span><span style="{{s.caret}}"></span></div>
+          <div style="{{s.palInput}}"><span style="{{s.chip}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.hist}}"></path></svg>Recent queries</span><span>status</span><span style="{{s.caret}}"></span></div>
           <div style="{{s.palGroup}}">Recent queries</div>
-          <div style="{{s.palRowOn}}"><span style="{{s.sqlMono}}">select <b style="{{s.hl}}">status</b>, count(*) from orders group by <b style="{{s.hl}}">status</b></span><span style="{{s.muted}}">orders_report.sql · 14:32</span></div>
+          <div style="{{s.palRowOn}}"><span style="{{s.sqlMono}}">select <b style="{{s.hl}}">status</b>, count(*) from orders group by <b style="{{s.hl}}">status</b></span><span style="display: flex; align-items: center; gap: 8px; flex: none"><span style="{{s.muted}}">orders_report.sql · 14:32</span><span style="{{s.rowAct}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.res}}"></path></svg>Show result history</span></span></div>
           <div style="{{s.palRow}}"><span style="{{s.sqlMono}}">select <b style="{{s.hl}}">status</b>, sum(total) from orders where …</span><span style="{{s.muted}}">Scratch · Yesterday</span></div>
           <div style="{{s.palRow}}"><span style="{{s.sqlMono}}">update orders set <b style="{{s.hl}}">status</b> = 'shipped' where …</span><span style="{{s.muted}}">orders_fulfil.sql · 15:10</span></div>
           <div style="{{s.palRow}}"><span style="{{s.sqlMono}}">select * from orders where <b style="{{s.hl}}">status</b> = 'pending' …</span><span style="{{s.muted}}">Query 3 · 13:58</span></div>
@@ -103,7 +110,7 @@ Time: 18.204 ms</span></div></div>
             <div style="{{s.mi}}"><span>Open in orders_report.sql</span><span style="{{s.key}}">↵</span></div>
             <div style="{{s.mi}}"><span>Run in orders_report.sql</span><span style="{{s.key}}">⌘↵</span></div>
             <div style="{{s.mi}}"><span>Copy SQL</span><span style="{{s.key}}">⌘C</span></div>
-            <div style="{{s.miOn}}"><span style="display: flex; align-items: center; gap: 8px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.hist}}"></path></svg>Show history</span><span style="{{s.key}}">⌘Y</span></div>
+            <div style="{{s.miOn}}"><span style="display: flex; align-items: center; gap: 8px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.res}}"></path></svg>Show result history</span><span style="{{s.key}}"></span></div>
           </div>
         </div>
       </div>
@@ -111,14 +118,14 @@ Time: 18.204 ms</span></div></div>
 
     <!-- 4 Recent view -->
     <section style="{{s.card}}">
-      <div style="{{s.cap}}"><span style="{{s.num}}">4</span><span><b style="font-weight: 600">The palette’s Recent view</b> (empty box). A recent query’s preview gains a History line with the run count and a Show history button.</span></div>
+      <div style="{{s.cap}}"><span style="{{s.num}}">4</span><span><b style="font-weight: 600">The Recent queries preview.</b> A recent query’s preview gains a Result history line with the run count and an outline Show result history button.</span></div>
       <div style="{{s.frame}}">
         <div style="{{s.pal}} flex-direction: row; padding: 0">
           <div style="display: flex; flex-direction: column; flex: 1; min-width: 0; border-right: 1px solid {{t.border}}">
             <div style="{{s.palInput}}"><span style="{{s.mutedSpan}}">Search tables, files, queries and actions</span></div>
             <div style="{{s.palGroup}}">Recently used</div>
             <div style="{{s.palRow}}"><span>orders</span><span style="{{s.muted}}">table · shop</span></div>
-            <div style="{{s.palGroup}}">Recent queries</div>
+            <div style="{{s.palGroup}}"><span style="display: inline-flex; align-items: center; gap: 6px"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.hist}}"></path></svg>Recent queries · ⌘Y</span></div>
             <div style="{{s.palRowOn}}"><span style="{{s.sqlMono}}">select status, count(*) from orders …</span><span style="{{s.muted}}">14:32</span></div>
             <div style="{{s.palRow}}"><span style="{{s.sqlMono}}">select * from products where stock …</span><span style="{{s.muted}}">10:02</span></div>
             <div style="{{s.palRow}}"><span style="{{s.sqlMono}}">update orders set status = 'shipped' …</span><span style="{{s.muted}}">09:03</span></div>
@@ -131,8 +138,9 @@ Time: 18.204 ms</span></div></div>
             <div style="{{s.fact}}"><span style="{{s.factK}}">Statement</span><span>Still in the file, line 12</span></div>
             <div style="{{s.fact}}"><span style="{{s.factK}}">Ran</span><span>Today 14:32, 3 min ago</span></div>
             <div style="{{s.fact}}"><span style="{{s.factK}}">Result</span><span>5 rows in 18 ms</span></div>
-            <div style="{{s.fact}}"><span style="{{s.factK}}">History</span><span>48 runs, 3 results kept</span></div>
-            <span style="{{s.btnOutline}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.hist}}"></path></svg>Show history <span style="{{s.muted}}">⌘Y</span></span>
+            <div style="{{s.fact}}"><span style="{{s.factK}}">Results</span><span>48 runs on shop, 3 results kept</span></div>
+            <span style="{{s.btnOutline}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.res}}"></path></svg>Show result history</span>
+            <span style="{{s.muted}}">↵ opens it in orders_report.sql, with the statement selected.</span>
           </div>
         </div>
       </div>
@@ -148,7 +156,8 @@ class Component extends DCLogic {
     const I = {
       file: 'M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z M14 3v5h5 M9 13h6 M9 17h4',
       term: 'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M7 11l2-2-2-2 M11 13h4',
-      hist: 'M3 12a9 9 0 1 0 2.6-6.4L3 8 M3 3v5h5 M12 7v5l3 2'
+      hist: 'M3 12a9 9 0 1 0 2.6-6.4L3 8 M3 3v5h5 M12 7v5l3 2',
+      res: 'M12 2 3 6.5l9 4.5 9-4.5z M3 11.5l9 4.5 9-4.5 M3 16.5l9 4.5 9-4.5'
     };
     const btn = 'display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 6px; font-size: 12px; ';
     const tab = 'display: flex; align-items: center; gap: 6px; height: 31px; padding: 0 12px; font-size: 13px; ';
@@ -182,7 +191,9 @@ class Component extends DCLogic {
       prompt: 'color: ' + t.mutedFg + ';', out: 'margin-top: 4px; white-space: pre; color: ' + t.fg + ';',
       pal: 'position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; background: ' + t.popover + ';',
       palInput: 'display: flex; align-items: center; gap: 8px; height: 44px; flex: none; padding: 0 14px; font-size: 14px; border-bottom: 1px solid ' + t.border + ';',
-      chip: 'display: flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 6px; font-size: 12px; background: ' + t.muted + ';',
+      primaryC: 'color: ' + t.primary + '; flex: none;',
+      rowAct: btn + 'height: 22px; padding: 0 7px; font-size: 11px; color: ' + t.fg + '; border: 1px solid ' + t.border + '; background: ' + t.bg + ';',
+      chip: 'display: flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 6px; font-size: 12px; background: ' + t.muted + ';',
       palGroup: 'padding: 10px 14px 4px; font-size: 11px; font-weight: 500; color: ' + t.mutedFg + ';',
       palRow: 'display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 32px; padding: 0 14px; margin: 0 6px; border-radius: 6px;',
       palRowOn: 'display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 32px; padding: 0 14px; margin: 0 6px; border-radius: 6px; background: ' + t.sel + ';',
