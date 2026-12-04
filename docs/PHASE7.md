@@ -115,7 +115,7 @@ Phase 7 runs in parallel with phase 6 (`docs/PHASE6.md`). It turns query history
 | Step | State |
 |---|---|
 | 1 Plan and mockups | Plan drafted 4 Dec; decisions taken 4 Dec; history tab canvas in progress |
-| 2 Store | db-owner, #72: API drafted and approved 4 Dec (RunSource on RunRequest, HistoryLimits, QueryKey, runs/results/streak/diff); implementing |
+| 2 Store | Built (#72, 2134005; console gaps ef3dc9f, 3d75120): history.db, global SHA-256 dedup with a byte compare, LRU result budget, incremental vacuum, jsonl import. Deviations: `HistoryRunId`, `result_streak` → Option, `result_usage()` added. Tests written, run in QA |
 | 3 Recording | Automatic in the db layer (#72); callers pass their source: query crate done (#73, b2832be, be8fd6a: file, scratch, query tab; Show history seam `QueryTabEvent::ShowHistory`), terminal (#70, terminal-owner), scratch flag in the app (terminal-owner) |
 | 4 History tab | — |
 | 5 Integration | — |
