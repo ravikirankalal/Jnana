@@ -89,27 +89,87 @@ td:first-child { font-weight: 500; }
 td p, td li { max-width: none; }
 
 figure { margin: 0 0 1.25rem; }
-.fig { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r); background: var(--wash); padding: 0.75rem; }
-.fig svg { display: block; min-width: 600px; width: 100%; height: auto; }
-figcaption { font-size: var(--s-sm); color: var(--ink-2); margin-top: 0.4rem; max-width: 72ch; }
-svg text { font-family: var(--f-ui); fill: var(--ink); }
-svg .t-sm { font-size: 11px; }
-svg .t-md { font-size: 13px; font-weight: 600; }
-svg .t-lbl { font-size: 10.5px; fill: var(--ink-2); }
-svg .t-muted { fill: var(--ink-2); }
-svg .t-lapis { fill: var(--lapis); }
-svg .t-ochre { fill: var(--ochre); }
-svg .node { fill: var(--panel); stroke: var(--line); stroke-width: 1.2; }
-svg .node-em { fill: var(--panel); stroke: var(--lapis); stroke-width: 1.5; }
-svg .node-ext { fill: var(--wash); stroke: var(--line); stroke-width: 1.2; stroke-dasharray: 4 3; }
-svg .band { fill: var(--sel); stroke: none; }
-svg .edge { stroke: var(--ink-2); stroke-width: 1.2; fill: none; }
-svg .edge-lapis { stroke: var(--lapis); stroke-width: 1.4; fill: none; }
-svg .edge-ochre { stroke: var(--ochre); stroke-width: 1.4; fill: none; stroke-dasharray: 5 3; }
-svg .life { stroke: var(--line); stroke-width: 1.5; stroke-dasharray: 3 4; }
-svg .ah { fill: var(--ink-2); }
-svg .ah-lapis { fill: var(--lapis); }
-svg .ah-ochre { fill: var(--ochre); }
+.fig { border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); padding: 0.5rem; }
+.fig svg { display: block; width: 100%; height: auto; }
+figcaption { font-size: var(--s-sm); color: var(--ink-2); margin-top: 0.45rem; max-width: 74ch; }
+/* Diagram language, shared by every figure and the key in section 3.
+   Roles: lapis = call and data path; madder dashed = control (cancel);
+   verdigris dotted, open head = events to projections; ochre = safety gate;
+   ink-2 thin, open head = dependency, local I/O, state transition. */
+svg text { font-family: var(--f-ui); fill: var(--ink); font-size: 12px; }
+svg .nm { font-size: 13px; font-weight: 600; }
+svg .rl { font-size: 11.5px; fill: var(--ink-2); }
+svg .mono, svg .ctm, svg .tag { font-family: var(--f-mono); }
+svg .mono { font-size: 12.5px; font-weight: 600; }
+svg .ctm { font-size: 11px; }
+svg .ct { font-size: 11.5px; }
+svg .tag { font-size: 11px; fill: var(--ink-2); }
+svg .rg-t { font-size: 11.5px; font-weight: 600; fill: var(--ink-2); }
+svg .el { font-size: 11.5px; fill: var(--ink-2); paint-order: stroke; stroke: var(--panel); stroke-width: 4px; stroke-linejoin: round; }
+svg .c-data { fill: var(--lapis); }
+svg .c-ctl { fill: var(--madder); }
+svg .c-evt { fill: var(--verdigris); }
+svg .c-gate { fill: var(--ochre); }
+svg .tr-t { font-size: 11px; font-weight: 600; fill: var(--ink-2); }
+svg .rg { fill: var(--wash); stroke: none; }
+svg .rg-proc { fill: none; stroke: var(--ink-2); stroke-width: 1.25; }
+svg .rg-thr { fill: color-mix(in srgb, var(--wash) 65%, transparent); stroke: var(--ink-2); stroke-opacity: 0.55; stroke-width: 1; stroke-dasharray: 6 4; }
+svg .rg-ext { fill: color-mix(in srgb, var(--ink-2) 7%, transparent); stroke: var(--ink-2); stroke-opacity: 0.6; stroke-width: 1; stroke-dasharray: 1.5 3; stroke-linecap: round; }
+svg .grp-crate { fill: none; stroke: var(--line); stroke-width: 1.2; }
+svg .bx { fill: var(--panel); stroke: var(--line); stroke-width: 1.2; }
+svg .bx-strong { fill: var(--panel); stroke: var(--ink-2); stroke-width: 1.3; }
+svg .bx-ext { fill: var(--panel); stroke: var(--ink-2); stroke-opacity: 0.7; stroke-width: 1; stroke-dasharray: 4 3; }
+svg .bx-ctl { fill: color-mix(in srgb, var(--madder) 9%, var(--panel)); stroke: var(--madder); stroke-width: 1.2; }
+svg .bx-gate { fill: color-mix(in srgb, var(--ochre) 10%, var(--panel)); stroke: var(--ochre); stroke-width: 1.2; }
+svg .gate { fill: color-mix(in srgb, var(--ochre) 13%, var(--panel)); stroke: var(--ochre); stroke-width: 1.6; }
+svg .gate-act { fill: color-mix(in srgb, var(--ochre) 30%, var(--panel)); stroke: var(--ochre); stroke-width: 1.2; }
+svg .ctl-band { fill: color-mix(in srgb, var(--ochre) 7%, var(--panel)); stroke: var(--ochre); stroke-width: 1; stroke-dasharray: 4 3; }
+svg .core { fill: color-mix(in srgb, var(--ink) 6%, var(--panel)); stroke: var(--ink); stroke-width: 1.4; }
+svg .stream { fill: color-mix(in srgb, var(--verdigris) 8%, var(--panel)); stroke: var(--verdigris); stroke-width: 1.2; }
+svg .chip { fill: var(--panel); stroke: var(--line); stroke-width: 1; }
+svg .chip-dash { fill: none; stroke: var(--ink-2); stroke-opacity: 0.7; stroke-width: 1; stroke-dasharray: 4 3; }
+svg .chip-data { fill: color-mix(in srgb, var(--lapis) 10%, var(--panel)); stroke: var(--lapis); stroke-width: 1; }
+svg .chip-ctl { fill: color-mix(in srgb, var(--madder) 10%, var(--panel)); stroke: var(--madder); stroke-width: 1; }
+svg .chip-gate { fill: color-mix(in srgb, var(--ochre) 12%, var(--panel)); stroke: var(--ochre); stroke-width: 1; }
+svg .chip-evt { fill: color-mix(in srgb, var(--verdigris) 10%, var(--panel)); stroke: var(--verdigris); stroke-width: 1; }
+svg .pill { fill: var(--panel); stroke: var(--ink-2); stroke-width: 1.2; }
+svg .pill-em { fill: color-mix(in srgb, var(--lapis) 12%, var(--panel)); stroke: var(--lapis); stroke-width: 1.6; }
+svg .pill-bad { fill: color-mix(in srgb, var(--madder) 8%, var(--panel)); stroke: var(--madder); stroke-width: 1.2; }
+svg .lane { fill: var(--panel); stroke: var(--line); stroke-width: 1.2; }
+svg .lane-ctl { fill: color-mix(in srgb, var(--madder) 9%, var(--panel)); stroke: var(--madder); stroke-width: 1.2; }
+svg .lane-grp { fill: color-mix(in srgb, var(--lapis) 9%, var(--panel)); stroke: var(--lapis); stroke-width: 1.2; }
+svg .lane-dash { fill: none; stroke: var(--ink-2); stroke-opacity: 0.7; stroke-width: 1; stroke-dasharray: 4 3; }
+svg .grp { fill: color-mix(in srgb, var(--lapis) 9%, transparent); stroke: var(--lapis); stroke-width: 1; stroke-dasharray: 4 3; }
+svg .transport { fill: color-mix(in srgb, var(--ink-2) 14%, var(--panel)); stroke: var(--ink-2); stroke-width: 1; }
+svg .cancel-band { fill: color-mix(in srgb, var(--madder) 6%, transparent); stroke: none; }
+svg .thr-line { stroke: var(--ink-2); stroke-width: 1; stroke-dasharray: 6 4; fill: none; }
+svg .brace { stroke: var(--ink-2); stroke-width: 1; fill: none; }
+svg .life { stroke: var(--ink-2); stroke-opacity: 0.45; stroke-width: 1; stroke-dasharray: 2 4; fill: none; }
+svg .ic { stroke: var(--ink-2); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+svg .ic-sm { stroke-width: 1.5; }
+svg .ic-ctl { stroke: var(--madder); }
+svg .ic-gate { stroke: var(--ochre); }
+svg .e-data { stroke: var(--lapis); stroke-width: 1.6; fill: none; }
+svg .e-ctl { stroke: var(--madder); stroke-width: 1.6; stroke-dasharray: 7 4; fill: none; }
+svg .e-evt { stroke: var(--verdigris); stroke-width: 1.8; stroke-dasharray: 0.5 4.5; stroke-linecap: round; fill: none; }
+svg .e-gate { stroke: var(--ochre); stroke-width: 1.6; fill: none; }
+svg .e-dep { stroke: var(--ink-2); stroke-width: 1.1; fill: none; }
+svg .mk-data { fill: var(--lapis); }
+svg .mk-ctl { fill: var(--madder); }
+svg .mk-gate { fill: var(--ochre); }
+svg .mk-evt { fill: none; stroke: var(--verdigris); stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+svg .mk-dep { fill: none; stroke: var(--ink-2); stroke-width: 1.3; stroke-linejoin: round; stroke-linecap: round; }
+svg .st { stroke-width: 0; }
+svg .st-data { fill: var(--lapis); }
+svg .st-gate { fill: var(--ochre); }
+svg .st-dep { fill: var(--ink-2); }
+svg .st-n { font-size: 11px; font-weight: 700; fill: var(--panel); }
+.key { border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); padding: 0.6rem 0.8rem; margin: 0 0 1rem; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); gap: 0.35rem 1.25rem; font-size: var(--s-sm); }
+.key h3 { grid-column: 1 / -1; margin: 0 0 0.15rem; font-size: var(--s-md); }
+.key div { display: flex; align-items: center; gap: 0.6rem; min-width: 0; }
+.key svg { flex: none; width: 44px; height: 16px; overflow: visible; }
+.key span { color: var(--ink-2); }
+.key b { color: var(--ink); font-weight: 600; }
 
 .note { border-left: 3px solid var(--lapis); background: var(--panel); padding: 0.6rem 0.9rem; border-radius: 0 var(--r) var(--r) 0; font-size: var(--s-sm); margin: 0 0 1rem; max-width: 74ch; }
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 0.75rem; margin: 0 0 1rem; }
@@ -190,45 +250,98 @@ html { scroll-behavior: smooth; }
 
     <section id="context">
       <h2>3. System context</h2>
+      <div class="key" role="note" aria-labelledby="key-h">
+        <h3 id="key-h">How to read the diagrams</h3>
+        <div><svg viewBox="0 0 44 16" aria-hidden="true"><path class="e-data" d="M2 8 L41 8"/><path class="mk-data" d="M33 3 L43 8 L33 13 z"/></svg><span><b>Call and data</b>: statements, rows, tasks</span></div>
+        <div><svg viewBox="0 0 44 16" aria-hidden="true"><path class="e-ctl" d="M2 8 L41 8"/><path class="mk-ctl" d="M33 3 L43 8 L33 13 z"/></svg><span><b>Control</b>: cancel, and only cancel</span></div>
+        <div><svg viewBox="0 0 44 16" aria-hidden="true"><path class="e-evt" d="M2 8 L41 8"/><path class="mk-evt" d="M34.5 3.5 L42 8 L34.5 12.5"/></svg><span><b>Events</b>: published, applied to projections</span></div>
+        <div><svg viewBox="0 0 44 16" aria-hidden="true"><path class="e-gate" d="M2 8 L41 8"/><path class="mk-gate" d="M33 3 L43 8 L33 13 z"/></svg><span><b>Safety gate</b>: verdicts, token, guards</span></div>
+        <div><svg viewBox="0 0 44 16" aria-hidden="true"><path class="e-dep" d="M2 8 L41 8"/><path class="mk-dep" d="M34.5 3.5 L42 8 L34.5 12.5"/></svg><span><b>Other</b>: dependency, local I/O, transition</span></div>
+        <div><svg viewBox="0 0 44 16" aria-hidden="true"><rect class="rg-proc" x="1" y="1" width="42" height="14" rx="3"/></svg><span><b>Process</b> boundary</span></div>
+        <div><svg viewBox="0 0 44 16" aria-hidden="true"><rect class="rg-thr" x="1" y="1" width="42" height="14" rx="3"/></svg><span><b>Thread</b>: UI thread or database runtime</span></div>
+        <div><svg viewBox="0 0 44 16" aria-hidden="true"><rect class="rg-ext" x="1" y="1" width="42" height="14" rx="3"/></svg><span><b>Outside Jnana</b>: servers, hops</span></div>
+      </div>
       <figure>
         <div class="fig">
-          <svg viewBox="0 0 760 340" role="img" aria-labelledby="ctx-t ctx-d">
+          <svg viewBox="0 0 760 396" role="img" aria-labelledby="ctx-t ctx-d">
             <title id="ctx-t">System context</title>
-            <desc id="ctx-d">The user works in Jnana, a single desktop process. Jnana talks to database servers over TCP with TLS or an SSH tunnel, probes local Docker and ports for servers, keeps secrets in the OS keychain, and keeps settings and scripts in local folders.</desc>
-            <defs><marker id="m1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ah"/></marker></defs>
-            <path class="edge" marker-end="url(#m1)" d="M140 165 L278 165"/>
-            <text class="t-lbl" x="150" y="157">keyboard, mouse</text>
-            <path class="edge" marker-end="url(#m1)" d="M480 140 L598 88"/>
-            <text class="t-lbl" x="470" y="100">SQL · TCP, TLS, SSH tunnel</text>
-            <path class="edge" marker-end="url(#m1)" d="M480 190 L598 225"/>
-            <text class="t-lbl" x="500" y="222">discovery</text>
-            <path class="edge" marker-end="url(#m1)" d="M330 210 L235 278"/>
-            <path class="edge" marker-end="url(#m1)" d="M380 210 L380 278"/>
-            <path class="edge" marker-end="url(#m1)" d="M430 210 L525 278"/>
-
-            <rect class="node" x="20" y="140" width="120" height="50" rx="6"/>
-            <text class="t-md" x="80" y="170" text-anchor="middle">User</text>
-
-            <rect class="node-em" x="280" y="120" width="200" height="90" rx="8"/>
-            <text class="t-md" x="380" y="160" text-anchor="middle">Jnana</text>
-            <text class="t-sm t-muted" x="380" y="178" text-anchor="middle">single desktop process</text>
-
-            <rect class="node-ext" x="600" y="55" width="145" height="60" rx="6"/>
-            <text class="t-md" x="672" y="80" text-anchor="middle">Database servers</text>
-            <text class="t-sm t-muted" x="672" y="98" text-anchor="middle">PostgreSQL · MySQL · Oracle</text>
-
-            <rect class="node-ext" x="600" y="200" width="145" height="50" rx="6"/>
-            <text class="t-sm" x="672" y="229" text-anchor="middle">Local Docker, ports</text>
-
-            <rect class="node-ext" x="160" y="280" width="140" height="44" rx="6"/>
-            <text class="t-sm" x="230" y="306" text-anchor="middle">OS keychain · secrets</text>
-            <rect class="node-ext" x="310" y="280" width="140" height="44" rx="6"/>
-            <text class="t-sm" x="380" y="306" text-anchor="middle">Config folder</text>
-            <rect class="node-ext" x="460" y="280" width="140" height="44" rx="6"/>
-            <text class="t-sm" x="530" y="306" text-anchor="middle">Script folders</text>
+            <desc id="ctx-d">The user works in Jnana, one desktop process with two threads: the UI thread holds the window and all application state, the database runtime holds connections and sessions. The runtime sends SQL to PostgreSQL, MySQL or MariaDB and Oracle servers over TCP with TLS, optionally through SSH hops. On the user&#x27;s machine Jnana reads passwords from the OS keychain, keeps profiles and history in the config folder, watches script folders, and probes local Docker and ports for servers.</desc>
+            <defs><marker id="ctx-m-data" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-data" d="M0 0 L10 5 L0 10 z"/></marker><marker id="ctx-m-ctl" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-ctl" d="M0 0 L10 5 L0 10 z"/></marker><marker id="ctx-m-evt" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-evt" d="M1.5 1 L9 5 L1.5 9"/></marker><marker id="ctx-m-gate" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-gate" d="M0 0 L10 5 L0 10 z"/></marker><marker id="ctx-m-dep" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-dep" d="M1.5 1.5 L9 5 L1.5 8.5"/></marker><symbol id="ctx-i-box" viewBox="0 0 16 16"><g fill="none"><path d="M8 1.5l6 3v7l-6 3-6-3v-7zM2 4.5l6 3 6-3M8 7.5v7"/></g></symbol><symbol id="ctx-i-db" viewBox="0 0 16 16"><g fill="none"><ellipse cx="8" cy="3.6" rx="5.5" ry="2"/><path d="M2.5 3.6v8.8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2V3.6M2.5 8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2"/></g></symbol><symbol id="ctx-i-file" viewBox="0 0 16 16"><g fill="none"><path d="M3.5 1.5h6l3 3v10h-9zM9.5 1.5v3h3M5.5 8.5h5M5.5 11h5"/></g></symbol><symbol id="ctx-i-folder" viewBox="0 0 16 16"><g fill="none"><path d="M1.5 4h4.3l1.5 1.6h7.2v7.9h-13z"/></g></symbol><symbol id="ctx-i-key" viewBox="0 0 16 16"><g fill="none"><circle cx="5" cy="8" r="3"/><path d="M8 8h6.5M12.2 8v2.6M14.5 8v2"/></g></symbol><symbol id="ctx-i-thread" viewBox="0 0 16 16"><g fill="none"><path d="M1.5 5h11M1.5 11h11"/><path d="M10.5 3l2.5 2-2.5 2M10.5 9l2.5 2-2.5 2"/></g></symbol><symbol id="ctx-i-tunnel" viewBox="0 0 16 16"><g fill="none"><path d="M1.5 14V8.5a6.5 6.5 0 0 1 13 0V14M5 14V9a3 3 0 0 1 6 0v5"/></g></symbol><symbol id="ctx-i-user" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="5.3" r="2.8"/><path d="M2.5 14.5c.6-3 2.8-4.6 5.5-4.6s4.9 1.6 5.5 4.6"/></g></symbol><symbol id="ctx-i-win" viewBox="0 0 16 16"><g fill="none"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 5.8h13"/></g></symbol></defs>
+            <rect class="rg-proc" x="170" y="18" width="330" height="256" rx="10"/>
+            <text class="rg-t" x="182" y="37">Jnana: one desktop process</text>
+            <rect class="rg-thr" x="184" y="44" width="302" height="94" rx="10"/>
+            <use href="#ctx-i-win" x="196" y="51" width="14" height="14" class="ic ic-sm"/>
+            <text class="rg-t" x="216" y="63">UI thread</text>
+            <rect class="rg-thr" x="184" y="164" width="302" height="96" rx="10"/>
+            <use href="#ctx-i-thread" x="196" y="171" width="14" height="14" class="ic ic-sm"/>
+            <text class="rg-t" x="216" y="183">Database runtime</text>
+            <rect class="rg-ext" x="540" y="18" width="204" height="256" rx="10"/>
+            <use href="#ctx-i-db" x="552" y="25" width="14" height="14" class="ic ic-sm"/>
+            <text class="rg-t" x="572" y="37">Database servers</text>
+            <rect class="rg" x="16" y="292" width="728" height="92" rx="10"/>
+            <text class="rg-t" x="28" y="346">This machine</text>
+            <rect class="bx" x="20" y="72" width="110" height="54" rx="4"/>
+            <use href="#ctx-i-user" x="30" y="83.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="53" y="95.5">User</text>
+            <text class="rl" x="53" y="110.5">one person</text>
+            <rect class="bx" x="198" y="72" width="276" height="52" rx="4"/>
+            <use href="#ctx-i-win" x="208" y="82.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="231" y="94.5">Window and shared models</text>
+            <text class="rl" x="231" y="109.5">GPUI renders; all app state lives here</text>
+            <rect class="bx" x="198" y="192" width="276" height="52" rx="4"/>
+            <use href="#ctx-i-thread" x="208" y="202.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="231" y="214.5">Connections and sessions</text>
+            <text class="rl" x="231" y="229.5">small async worker pool</text>
+            <rect class="bx-ext" x="556" y="46" width="172" height="48" rx="4"/>
+            <use href="#ctx-i-tunnel" x="566" y="54.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="589" y="66.5">SSH bastion</text>
+            <text class="rl" x="589" y="81.5">optional hops</text>
+            <rect class="bx" x="556" y="112" width="172" height="40" rx="4"/>
+            <use href="#ctx-i-db" x="566" y="123.5" width="16" height="16" class="ic"/>
+            <text class="nm" x="589" y="136.0">PostgreSQL</text>
+            <rect class="bx" x="556" y="162" width="172" height="40" rx="4"/>
+            <use href="#ctx-i-db" x="566" y="173.5" width="16" height="16" class="ic"/>
+            <text class="nm" x="589" y="186.0">MySQL / MariaDB</text>
+            <rect class="bx" x="556" y="212" width="172" height="40" rx="4"/>
+            <use href="#ctx-i-db" x="566" y="223.5" width="16" height="16" class="ic"/>
+            <text class="nm" x="589" y="236.0">Oracle</text>
+            <rect class="bx" x="184" y="316" width="130" height="52" rx="4"/>
+            <use href="#ctx-i-key" x="194" y="326.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="217" y="338.5">OS keychain</text>
+            <text class="rl" x="217" y="353.5">passwords</text>
+            <rect class="bx" x="323" y="316" width="130" height="52" rx="4"/>
+            <use href="#ctx-i-folder" x="333" y="326.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="356" y="338.5">Config folder</text>
+            <text class="rl" x="356" y="353.5">profiles, history</text>
+            <rect class="bx" x="462" y="316" width="130" height="52" rx="4"/>
+            <use href="#ctx-i-file" x="472" y="326.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="495" y="338.5">Script folders</text>
+            <text class="rl" x="495" y="353.5">your .sql, watched</text>
+            <rect class="bx" x="601" y="316" width="130" height="52" rx="4"/>
+            <use href="#ctx-i-box" x="611" y="326.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="634" y="338.5">Docker, ports</text>
+            <text class="rl" x="634" y="353.5">local discovery</text>
+            <path class="e-dep" d="M130 99 L196 99" marker-end="url(#ctx-m-dep)"/>
+            <text class="el" x="163" y="91" text-anchor="middle">input</text>
+            <path class="e-data" d="M290 124 L290 190" marker-end="url(#ctx-m-data)"/>
+            <text class="el c-data" x="298" y="160">start task</text>
+            <path class="e-evt" d="M400 190 L400 126" marker-end="url(#ctx-m-evt)"/>
+            <text class="el c-evt" x="408" y="160">results, events</text>
+            <path class="e-data" d="M474 218 L520 218"/>
+            <path class="e-data" d="M520 232 L520 70"/>
+            <text class="el c-data" x="497" y="210" text-anchor="middle">SQL</text>
+            <path class="e-data" d="M520 70 L554 70" marker-end="url(#ctx-m-data)"/>
+            <path class="e-data" d="M520 132 L554 132" marker-end="url(#ctx-m-data)"/>
+            <path class="e-data" d="M520 182 L554 182" marker-end="url(#ctx-m-data)"/>
+            <path class="e-data" d="M520 232 L554 232" marker-end="url(#ctx-m-data)"/>
+            <text class="el c-data" x="516" y="150" text-anchor="middle" transform="rotate(-90 516 150)">TCP + TLS</text>
+            <path class="e-dep" d="M236 274 L249 314" marker-end="url(#ctx-m-dep)"/>
+            <path class="e-dep" d="M316 274 L388 314" marker-end="url(#ctx-m-dep)"/>
+            <path class="e-dep" d="M396 274 L527 314" marker-end="url(#ctx-m-dep)"/>
+            <path class="e-dep" d="M470 274 L666 314" marker-end="url(#ctx-m-dep)"/>
           </svg>
         </div>
-        <figcaption>Jnana has no backend of its own. Everything it depends on is either a database server the user points it at or a local resource of the user's machine.</figcaption>
+        <figcaption>Jnana has no backend of its own. Everything it depends on is either a database server the user points it at or a local resource of the user's machine. Server I/O leaves only from the database runtime, never from the UI thread (D1).</figcaption>
       </figure>
     </section>
 
@@ -236,56 +349,105 @@ html { scroll-behavior: smooth; }
       <h2>4. Components</h2>
       <figure>
         <div class="fig">
-          <svg viewBox="0 0 760 380" role="img" aria-labelledby="cmp-t cmp-d">
+          <svg viewBox="0 0 760 492" role="img" aria-labelledby="cmp-t cmp-d">
             <title id="cmp-t">Component layers</title>
-            <desc id="cmp-d">Five layers from top to bottom: the window shell; features (Explorer, Query, Activity, Scripts); shared state (Connections, Transactions, Preferences and layout); the database layer; and the drivers. Dependencies point downward only.</desc>
-            <rect class="band" x="10" y="10" width="740" height="60" rx="6"/>
-            <rect class="band" x="10" y="80" width="740" height="70" rx="6"/>
-            <rect class="band" x="10" y="160" width="740" height="70" rx="6"/>
-            <rect class="band" x="10" y="240" width="740" height="80" rx="6"/>
-            <text class="t-sm t-muted" x="22" y="45">Shell</text>
-            <text class="t-sm t-muted" x="22" y="119">Features</text>
-            <text class="t-sm t-muted" x="22" y="199">Shared state</text>
-            <text class="t-sm t-muted" x="22" y="284">Database layer</text>
-            <text class="t-sm t-muted" x="22" y="355">Drivers</text>
-
-            <rect class="node-em" x="150" y="20" width="590" height="40" rx="6"/>
-            <text class="t-md" x="445" y="44" text-anchor="middle">Window shell — composes the window, routes events, restores the session</text>
-
-            <rect class="node" x="150" y="92" width="140" height="46" rx="6"/>
-            <text class="t-md" x="220" y="112" text-anchor="middle">Explorer</text>
-            <text class="t-sm t-muted" x="220" y="128" text-anchor="middle">schema tree · details</text>
-            <rect class="node" x="300" y="92" width="140" height="46" rx="6"/>
-            <text class="t-md" x="370" y="112" text-anchor="middle">Query</text>
-            <text class="t-sm t-muted" x="370" y="128" text-anchor="middle">editor · run · grid · edits</text>
-            <rect class="node" x="450" y="92" width="140" height="46" rx="6"/>
-            <text class="t-md" x="520" y="112" text-anchor="middle">Activity</text>
-            <text class="t-sm t-muted" x="520" y="128" text-anchor="middle">statement log view</text>
-            <rect class="node" x="600" y="92" width="140" height="46" rx="6"/>
-            <text class="t-md" x="670" y="112" text-anchor="middle">Scripts</text>
-            <text class="t-sm t-muted" x="670" y="128" text-anchor="middle">.sql files · autosave</text>
-
-            <rect class="node" x="150" y="172" width="290" height="46" rx="6"/>
-            <text class="t-md" x="295" y="192" text-anchor="middle">Connections</text>
-            <text class="t-sm t-muted" x="295" y="208" text-anchor="middle">profiles · sessions · status · schema cache · log · history</text>
-            <rect class="node" x="450" y="172" width="140" height="46" rx="6"/>
-            <text class="t-md" x="520" y="192" text-anchor="middle">Transactions</text>
-            <text class="t-sm t-muted" x="520" y="208" text-anchor="middle">pending commits</text>
-            <rect class="node" x="600" y="172" width="140" height="46" rx="6"/>
-            <text class="t-md" x="670" y="192" text-anchor="middle">UI foundation</text>
-            <text class="t-sm t-muted" x="670" y="208" text-anchor="middle">prefs · layout · theme</text>
-
-            <rect class="node-em" x="150" y="252" width="590" height="56" rx="6"/>
-            <text class="t-md" x="445" y="274" text-anchor="middle">Database layer — no UI</text>
-            <text class="t-sm t-muted" x="445" y="294" text-anchor="middle">connection handle · engine backends · streaming · cancel · introspection · statement log · safety rules · storage</text>
-
-            <rect class="node-ext" x="150" y="332" width="290" height="36" rx="6"/>
-            <text class="t-sm" x="295" y="354" text-anchor="middle">sqlx (PostgreSQL, MySQL)</text>
-            <rect class="node-ext" x="450" y="332" width="290" height="36" rx="6"/>
-            <text class="t-sm" x="595" y="354" text-anchor="middle">Oracle driver (vendored)</text>
+            <desc id="cmp-d">Five layers, top to bottom: the window shell; features (Explorer, Query, Activity, Scripts); shared state (Connections, Transactions, UI foundation); the database layer; and the drivers. Dependencies point downward only. The top three layers run on the UI thread, the database layer and drivers on the database runtime. The UI foundation&#x27;s bridge starts database tasks; the session&#x27;s events come back up into Connections. Inside the database layer sit the connection handle, the Session (the one state writer), the policy gate, streaming, cancel, the metadata scheduler, introspection, the statement log, connecting over TLS and SSH, and local storage.</desc>
+            <defs><marker id="cmp-m-data" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-data" d="M0 0 L10 5 L0 10 z"/></marker><marker id="cmp-m-ctl" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-ctl" d="M0 0 L10 5 L0 10 z"/></marker><marker id="cmp-m-evt" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-evt" d="M1.5 1 L9 5 L1.5 9"/></marker><marker id="cmp-m-gate" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-gate" d="M0 0 L10 5 L0 10 z"/></marker><marker id="cmp-m-dep" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-dep" d="M1.5 1.5 L9 5 L1.5 8.5"/></marker><symbol id="cmp-i-box" viewBox="0 0 16 16"><g fill="none"><path d="M8 1.5l6 3v7l-6 3-6-3v-7zM2 4.5l6 3 6-3M8 7.5v7"/></g></symbol><symbol id="cmp-i-clock" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.4 1.5"/></g></symbol><symbol id="cmp-i-db" viewBox="0 0 16 16"><g fill="none"><ellipse cx="8" cy="3.6" rx="5.5" ry="2"/><path d="M2.5 3.6v8.8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2V3.6M2.5 8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2"/></g></symbol><symbol id="cmp-i-file" viewBox="0 0 16 16"><g fill="none"><path d="M3.5 1.5h6l3 3v10h-9zM9.5 1.5v3h3M5.5 8.5h5M5.5 11h5"/></g></symbol><symbol id="cmp-i-gear" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="8" r="2.4"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></g></symbol><symbol id="cmp-i-grid" viewBox="0 0 16 16"><g fill="none"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M1.5 6.2h13M1.5 9.8h13M6 2.5v11"/></g></symbol><symbol id="cmp-i-lock" viewBox="0 0 16 16"><g fill="none"><rect x="3" y="7" width="10" height="7.5" rx="1.2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2M8 10v1.6"/></g></symbol><symbol id="cmp-i-log" viewBox="0 0 16 16"><g fill="none"><path d="M3 3.5h10M3 6.5h10M3 9.5h10M3 12.5h6"/></g></symbol><symbol id="cmp-i-shield" viewBox="0 0 16 16"><g fill="none"><path d="M8 1.5l5.5 2v4.3c0 3.2-2.4 5.6-5.5 6.7-3.1-1.1-5.5-3.5-5.5-6.7V3.5z"/><path d="M5.6 8.2l1.7 1.7 3.2-3.4"/></g></symbol><symbol id="cmp-i-stop" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="8" r="6.2"/><path d="M5.7 5.7l4.6 4.6M10.3 5.7l-4.6 4.6"/></g></symbol><symbol id="cmp-i-tree" viewBox="0 0 16 16"><g fill="none"><path d="M3 2.5v10M3 6h4M3 12.5h4"/><rect x="7.5" y="4" width="6" height="4" rx="1"/><rect x="7.5" y="10.5" width="6" height="4" rx="1"/></g></symbol><symbol id="cmp-i-win" viewBox="0 0 16 16"><g fill="none"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 5.8h13"/></g></symbol></defs>
+            <rect class="rg" x="118" y="16" width="634" height="56" rx="10"/>
+            <text class="rg-t" x="108" y="48.0" text-anchor="end">Shell</text>
+            <rect class="rg" x="118" y="84" width="634" height="86" rx="10"/>
+            <text class="rg-t" x="108" y="131.0" text-anchor="end">Features</text>
+            <rect class="rg" x="118" y="182" width="634" height="72" rx="10"/>
+            <text class="rg-t" x="108" y="222.0" text-anchor="end">Shared state</text>
+            <rect class="rg" x="118" y="282" width="634" height="128" rx="10"/>
+            <text class="rg-t" x="108" y="350.0" text-anchor="end">Database layer</text>
+            <rect class="rg" x="118" y="422" width="634" height="58" rx="10"/>
+            <text class="rg-t" x="108" y="455.0" text-anchor="end">Drivers</text>
+            <path class="e-dep" d="M22 40 L22 470" marker-end="url(#cmp-m-dep)"/>
+            <text class="el" x="16" y="255" text-anchor="middle" transform="rotate(-90 16 255)">depends on</text>
+            <rect class="bx-strong" x="130" y="24" width="614" height="40" rx="4"/>
+            <use href="#cmp-i-win" x="140" y="28.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="163" y="40.5">Window shell</text>
+            <text class="rl" x="163" y="55.5">composes the window, routes events, palette, session restore</text>
+            <text class="tag" x="735" y="39" text-anchor="end">app</text>
+            <rect class="bx" x="130" y="96" width="146" height="48" rx="4"/>
+            <use href="#cmp-i-tree" x="140" y="104.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="163" y="116.5">Explorer</text>
+            <text class="rl" x="163" y="131.5">schema tree, details</text>
+            <rect class="bx" x="286" y="96" width="146" height="48" rx="4"/>
+            <use href="#cmp-i-grid" x="296" y="104.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="319" y="116.5">Query</text>
+            <text class="rl" x="319" y="131.5">editor, run, grid, edits</text>
+            <rect class="bx" x="442" y="96" width="146" height="48" rx="4"/>
+            <use href="#cmp-i-log" x="452" y="104.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="475" y="116.5">Activity</text>
+            <text class="rl" x="475" y="131.5">statement log view</text>
+            <rect class="bx" x="598" y="96" width="146" height="48" rx="4"/>
+            <use href="#cmp-i-file" x="608" y="104.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="631" y="116.5">Scripts</text>
+            <text class="rl" x="631" y="131.5">.sql files, autosave</text>
+            <path class="e-dep" d="M372 144 C372 162 512 162 512 146" marker-end="url(#cmp-m-dep)"/>
+            <path class="e-dep" d="M388 144 C388 168 668 168 668 146" marker-end="url(#cmp-m-dep)"/>
+            <text class="el" x="364" y="160" text-anchor="end">uses</text>
+            <rect class="bx" x="130" y="194" width="302" height="48" rx="4"/>
+            <use href="#cmp-i-db" x="140" y="202.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="163" y="214.5">Connections</text>
+            <text class="rl" x="163" y="229.5">profiles, session projection, schema cache, log</text>
+            <rect class="bx" x="442" y="194" width="146" height="48" rx="4"/>
+            <use href="#cmp-i-clock" x="452" y="202.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="475" y="214.5">Transactions</text>
+            <text class="rl" x="475" y="229.5">pending commits</text>
+            <rect class="bx" x="598" y="194" width="146" height="48" rx="4"/>
+            <use href="#cmp-i-gear" x="608" y="202.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="631" y="214.5">UI foundation</text>
+            <text class="rl" x="631" y="229.5">prefs, layout, bridge</text>
+            <path class="thr-line" d="M118 268 L752 268"/>
+            <text class="rg-t" x="108" y="264" text-anchor="end">UI thread</text>
+            <text class="rg-t" x="108" y="282" text-anchor="end">DB runtime</text>
+            <path class="e-data" d="M671 242 L671 288" marker-end="url(#cmp-m-data)"/>
+            <text class="el c-data" x="663" y="262" text-anchor="end">start task, await</text>
+            <path class="e-evt" d="M280 290 L280 244" marker-end="url(#cmp-m-evt)"/>
+            <text class="el c-evt" x="288" y="262">session events</text>
+            <rect class="bx-strong" x="130" y="290" width="614" height="112" rx="4"/>
+            <text class="nm" x="141" y="350.0"></text>
+            <use href="#cmp-i-box" x="141" y="299" width="16" height="16" class="ic"/>
+            <text class="nm" x="163" y="311">Database layer</text>
+            <text class="rl" x="270" y="311">no UI; hides engine differences; tested without a window</text>
+            <text class="tag" x="735" y="305" text-anchor="end">db</text>
+            <rect class="chip" x="142" y="330" width="125" height="24" rx="3"/>
+            <text class="ct" x="151.0" y="346.0">Connection handle</text>
+            <rect class="chip" x="275.1" y="330" width="156" height="24" rx="3"/>
+            <use href="#cmp-i-lock" x="282.1" y="335.5" width="13" height="13" class="ic ic-sm"/>
+            <text class="ct" x="301.1" y="346.0">Session, one writer</text>
+            <rect class="chip-gate" x="438.8" y="330" width="105" height="24" rx="3"/>
+            <use href="#cmp-i-shield" x="445.8" y="335.5" width="13" height="13" class="ic ic-sm"/>
+            <text class="ct" x="464.8" y="346.0">Policy gate</text>
+            <rect class="chip-data" x="552.1" y="330" width="75" height="24" rx="3"/>
+            <text class="ct" x="561.1" y="346.0">Streaming</text>
+            <rect class="chip-ctl" x="634.8" y="330" width="74" height="24" rx="3"/>
+            <use href="#cmp-i-stop" x="641.8" y="335.5" width="13" height="13" class="ic ic-sm"/>
+            <text class="ct" x="660.8" y="346.0">Cancel</text>
+            <rect class="chip" x="142" y="364" width="131" height="24" rx="3"/>
+            <text class="ct" x="151.0" y="380.0">Metadata scheduler</text>
+            <rect class="chip" x="281.4" y="364" width="100" height="24" rx="3"/>
+            <text class="ct" x="290.4" y="380.0">Introspection</text>
+            <rect class="chip" x="389.29999999999995" y="364" width="100" height="24" rx="3"/>
+            <text class="ct" x="398.3" y="380.0">Statement log</text>
+            <rect class="chip" x="497.19999999999993" y="364" width="68" height="24" rx="3"/>
+            <text class="ct" x="506.2" y="380.0">TLS, SSH</text>
+            <rect class="chip" x="573.5999999999999" y="364" width="100" height="24" rx="3"/>
+            <text class="ct" x="582.6" y="380.0">Local storage</text>
+            <rect class="bx-ext" x="130" y="430" width="302" height="42" rx="4"/>
+            <use href="#cmp-i-db" x="140" y="435.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="163" y="447.5">sqlx</text>
+            <text class="rl" x="163" y="462.5">PostgreSQL, MySQL / MariaDB</text>
+            <rect class="bx-ext" x="442" y="430" width="302" height="42" rx="4"/>
+            <use href="#cmp-i-db" x="452" y="435.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="475" y="447.5">Oracle driver</text>
+            <text class="rl" x="475" y="462.5">pure Rust, vendored and patched</text>
           </svg>
         </div>
-        <figcaption>Each box is a crate in the workspace. Dependencies point downward only; within the feature layer, Query uses Activity and Scripts. The database layer can be used and tested without any UI.</figcaption>
+        <figcaption>Dependencies point downward only; within the feature layer, Query uses Activity and Scripts. Each box is a crate in the workspace of the same name, except the shell (app), the UI foundation (ui), the database layer (db) and Transactions, which lives in the query crate. The dashed line is the thread boundary: the bridge starts database tasks, and session events come back up into Connections. The database layer can be used and tested without any UI.</figcaption>
       </figure>
       <div class="tbl"><table>
         <thead><tr><th>Component</th><th>Responsibility</th></tr></thead>
@@ -403,40 +565,76 @@ html { scroll-behavior: smooth; }
       <h2>7. Connection model</h2>
       <figure>
         <div class="fig">
-          <svg viewBox="0 0 620 290" role="img" aria-labelledby="cn-t cn-d">
+          <svg viewBox="0 0 760 352" role="img" aria-labelledby="cn-t cn-d">
             <title id="cn-t">Connection lifecycle</title>
-            <desc id="cn-d">Idle goes to Connecting on first use. Connecting goes to Connected when all stages pass, or to Failed. Failed can retry. Connected goes to Lost when a ping or a statement finds the session dead; the next use (or the user's Reconnect, which a manual profile waits for) reconnects once without re-running the statement. Disconnect returns to Idle.</desc>
-            <defs><marker id="m2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ah"/></marker></defs>
-            <path class="edge" marker-end="url(#m2)" d="M140 110 L218 110"/>
-            <text class="t-lbl" x="146" y="102">first use</text>
-            <path class="edge" marker-end="url(#m2)" d="M340 110 L418 110"/>
-            <text class="t-lbl" x="346" y="102">stages pass</text>
-            <path class="edge" marker-end="url(#m2)" d="M265 130 L265 218"/>
-            <text class="t-lbl" x="200" y="180">a stage fails</text>
-            <path class="edge" marker-end="url(#m2)" d="M300 220 L300 132"/>
-            <text class="t-lbl" x="306" y="180">retry</text>
-            <path class="edge" marker-end="url(#m2)" d="M480 130 L480 218"/>
-            <text class="t-lbl" x="486" y="172">ping or statement</text>
-            <text class="t-lbl" x="486" y="185">finds it dead</text>
-            <path class="edge" marker-end="url(#m2)" d="M420 232 L344 126"/>
-            <text class="t-lbl" x="355" y="215">next use:</text>
-            <text class="t-lbl" x="355" y="228">reconnect once</text>
-            <path class="edge" marker-end="url(#m2)" d="M480 88 C480 36 90 36 90 88"/>
-            <text class="t-lbl" x="250" y="48">disconnect</text>
-
-            <rect class="node" x="40" y="90" width="100" height="40" rx="20"/>
-            <text class="t-md" x="90" y="115" text-anchor="middle">Idle</text>
-            <rect class="node" x="220" y="90" width="120" height="40" rx="20"/>
-            <text class="t-md" x="280" y="115" text-anchor="middle">Connecting</text>
-            <rect class="node-em" x="420" y="90" width="120" height="40" rx="20"/>
-            <text class="t-md" x="480" y="115" text-anchor="middle">Connected</text>
-            <rect class="node" x="220" y="220" width="120" height="40" rx="20"/>
-            <text class="t-md" x="280" y="245" text-anchor="middle">Failed</text>
-            <rect class="node" x="420" y="220" width="120" height="40" rx="20"/>
-            <text class="t-md" x="480" y="245" text-anchor="middle">Lost</text>
+            <desc id="cn-d">Before it has a session, a connection is Idle, Connecting or Failed: first use connects, all stages passing leads to Connected, a failing stage to Failed, and Failed can retry. Once it has a session, the Session publishes its link: Connected goes to Lost when a ping or a statement finds it dead (event SessionLost); the next use, or the user&#x27;s Reconnect on a manual profile, starts Reconnecting, which reaches Connected with the epoch increased by one (event Reconnected) or stays Lost. Disconnect returns to Idle. Connecting passes through stages: reach the host, SSH hops, TLS, sign in, open the session, apply setup, then open the control and metadata lanes.</desc>
+            <defs><marker id="cn-m-data" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-data" d="M0 0 L10 5 L0 10 z"/></marker><marker id="cn-m-ctl" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-ctl" d="M0 0 L10 5 L0 10 z"/></marker><marker id="cn-m-evt" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-evt" d="M1.5 1 L9 5 L1.5 9"/></marker><marker id="cn-m-gate" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-gate" d="M0 0 L10 5 L0 10 z"/></marker><marker id="cn-m-dep" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-dep" d="M1.5 1.5 L9 5 L1.5 8.5"/></marker><symbol id="cn-i-lock" viewBox="0 0 16 16"><g fill="none"><rect x="3" y="7" width="10" height="7.5" rx="1.2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2M8 10v1.6"/></g></symbol></defs>
+            <rect class="rg" x="16" y="40" width="354" height="222" rx="10"/>
+            <text class="rg-t" x="28" y="252">Connection, before a session</text>
+            <rect class="rg" x="384" y="40" width="360" height="222" rx="10"/>
+            <use href="#cn-i-lock" x="396" y="240" width="14" height="14" class="ic ic-sm"/>
+            <text class="rg-t" x="416" y="252">Session link</text>
+            <rect class="pill" x="30" y="80" width="100" height="36" rx="18"/>
+            <text class="nm" x="80.0" y="102.5" text-anchor="middle">Idle</text>
+            <rect class="pill" x="200" y="80" width="118" height="36" rx="18"/>
+            <text class="nm" x="259.0" y="102.5" text-anchor="middle">Connecting</text>
+            <rect class="pill-bad" x="200" y="190" width="118" height="36" rx="18"/>
+            <text class="nm" x="259.0" y="212.5" text-anchor="middle">Failed</text>
+            <rect class="pill-em" x="420" y="80" width="118" height="36" rx="18"/>
+            <text class="nm" x="479.0" y="102.5" text-anchor="middle">Connected</text>
+            <rect class="pill-bad" x="420" y="190" width="118" height="36" rx="18"/>
+            <text class="nm" x="479.0" y="212.5" text-anchor="middle">Lost</text>
+            <rect class="pill" x="604" y="190" width="126" height="36" rx="18"/>
+            <text class="nm" x="667.0" y="212.5" text-anchor="middle">Reconnecting</text>
+            <text class="rl" x="80" y="134" text-anchor="middle">Production waits</text>
+            <text class="rl" x="80" y="149" text-anchor="middle">for you</text>
+            <path class="e-dep" d="M130 98 L198 98" marker-end="url(#cn-m-dep)"/>
+            <text class="el" x="164" y="90" text-anchor="middle">first use</text>
+            <path class="e-dep" d="M318 98 L418 98" marker-end="url(#cn-m-dep)"/>
+            <text class="el" x="368" y="90" text-anchor="middle">stages pass</text>
+            <path class="e-dep" d="M236 116 L236 188" marker-end="url(#cn-m-dep)"/>
+            <text class="el" x="228" y="156" text-anchor="end">a stage fails</text>
+            <path class="e-dep" d="M284 188 L284 118" marker-end="url(#cn-m-dep)"/>
+            <text class="el" x="292" y="156">retry</text>
+            <path class="e-dep" d="M452 116 L452 188" marker-end="url(#cn-m-dep)"/>
+            <text class="el" x="460" y="148">ping or statement</text>
+            <text class="el" x="460" y="162">finds it dead</text>
+            <rect class="chip-evt" x="460" y="168" width="84" height="18" rx="3"/>
+            <text class="ctm c-evt" x="502" y="181" text-anchor="middle">SessionLost</text>
+            <path class="e-dep" d="M538 208 L602 208" marker-end="url(#cn-m-dep)"/>
+            <text class="el" x="571" y="222" text-anchor="middle">next use</text>
+            <text class="el" x="571" y="238" text-anchor="middle">or Reconnect</text>
+            <path class="e-dep" d="M667 190 L667 140 L540 104" marker-end="url(#cn-m-dep)"/>
+            <text class="el" x="659" y="152" text-anchor="end">epoch +1</text>
+            <rect class="chip-evt" x="573" y="158" width="86" height="18" rx="3"/>
+            <text class="ctm c-evt" x="616" y="171" text-anchor="middle">Reconnected</text>
+            <text class="rl" x="667" y="242" text-anchor="middle">fails: stays Lost</text>
+            <path class="e-dep" d="M479 80 C479 16 80 16 80 78" marker-end="url(#cn-m-dep)"/>
+            <text class="el" x="280" y="22" text-anchor="middle">disconnect (link Closed)</text>
+            <text class="rg-t" x="16" y="306">Connecting, stage by stage:</text>
+            <rect class="chip" x="16" y="316" width="43" height="24" rx="3"/>
+            <text class="ct" x="25.0" y="332.0">host</text>
+            <path class="e-dep" d="M61.2 328 L77.2 328" marker-end="url(#cn-m-dep)"/>
+            <rect class="chip" x="79.2" y="316" width="68" height="24" rx="3"/>
+            <text class="ct" x="88.2" y="332.0">SSH hops</text>
+            <path class="e-dep" d="M149.60000000000002 328 L165.60000000000002 328" marker-end="url(#cn-m-dep)"/>
+            <rect class="chip" x="167.60000000000002" y="316" width="37" height="24" rx="3"/>
+            <text class="ct" x="176.6" y="332.0">TLS</text>
+            <path class="e-dep" d="M206.50000000000003 328 L222.50000000000003 328" marker-end="url(#cn-m-dep)"/>
+            <rect class="chip" x="224.50000000000003" y="316" width="62" height="24" rx="3"/>
+            <text class="ct" x="233.5" y="332.0">sign in</text>
+            <path class="e-dep" d="M288.6 328 L304.6 328" marker-end="url(#cn-m-dep)"/>
+            <rect class="chip" x="306.6" y="316" width="62" height="24" rx="3"/>
+            <text class="ct" x="315.6" y="332.0">session</text>
+            <path class="e-dep" d="M370.70000000000005 328 L386.70000000000005 328" marker-end="url(#cn-m-dep)"/>
+            <rect class="chip" x="388.70000000000005" y="316" width="50" height="24" rx="3"/>
+            <text class="ct" x="397.7" y="332.0">setup</text>
+            <path class="e-dep" d="M440.20000000000005 328 L456.20000000000005 328" marker-end="url(#cn-m-dep)"/>
+            <rect class="chip-dash" x="458.20000000000005" y="316" width="251" height="24" rx="3"/>
+            <text class="ct" x="467.2" y="332.0">control and metadata lanes, no stages</text>
           </svg>
         </div>
-        <figcaption>The session reports its link as Connected, Reconnecting, Lost or Closed; the figure's Idle, Connecting and Failed belong to the connection before it has a session. A Lost session reconnects on next use, or, on a profile set to manual reconnect (the default for Production), stays Lost until the user reconnects. Each user session has its own epoch and its own loss: a reconnect starts a new epoch (+1) for that session only, and the others are unaffected until they find their own loss (a dead SSH tunnel marks every session lost; the transport is re-established first, once). the session publishes SessionLost, saying what was lost, when it finds the loss and Reconnected when the new session is up. A transaction open at the loss ends as rolled back (cause: session lost), and a statement in flight ends as Outcome unknown. The new session gets only Jnana's setup again; the user's own settings are reported as not restored, and Replay runs them again. Connecting passes through visible stages: reach the host, open each SSH hop, negotiate TLS, sign in, open the session, apply session setup (read-only mode, timeouts). A restored Production connection stays Idle until the user connects it. Connecting reaches the host once (the transport: tunnel, TLS, endpoint, shared by every session), opens the first user session with the stages above, then opens the control and metadata lanes without stages; a failure of either lane does not fail the connect.</figcaption>
+        <figcaption>The session reports its link as Connected, Reconnecting, Lost or Closed; the figure's Idle, Connecting and Failed belong to the connection before it has a session. A Lost session reconnects on next use, or, on a profile set to manual reconnect (the default for Production), stays Lost until the user reconnects. Each user session has its own epoch and its own loss: a reconnect starts a new epoch (+1) for that session only, and the others are unaffected until they find their own loss (a dead SSH tunnel marks every session lost; the transport is re-established first, once). The session publishes SessionLost, saying what was lost, when it finds the loss and Reconnected when the new session is up. A transaction open at the loss ends as rolled back (cause: session lost), and a statement in flight ends as Outcome unknown. The new session gets only Jnana's setup again; the user's own settings are reported as not restored, and Replay runs them again. Connecting passes through visible stages: reach the host, open each SSH hop, negotiate TLS, sign in, open the session, apply session setup (read-only mode, timeouts). A restored Production connection stays Idle until the user connects it. Connecting reaches the host once (the transport: tunnel, TLS, endpoint, shared by every session), opens the first user session with the stages above, then opens the control and metadata lanes without stages; a failure of either lane does not fail the connect.</figcaption>
       </figure>
       <div class="tbl"><table>
         <thead><tr><th>Engine</th><th>User sessions</th><th>Metadata (one session, scheduled)</th><th>Cancel lane</th><th>How cancel capability is detected</th></tr></thead>
@@ -446,6 +644,100 @@ html { scroll-behavior: smooth; }
           <tr><td>Oracle</td><td>As above</td><td>One session</td><td>Dedicated control session issuing ALTER SYSTEM CANCEL SQL by session id and serial. The protocol break on the session's own socket replaces it only once verified on a server (not yet)</td><td>Read the session's id and serial and the ALTER SYSTEM privilege on the first session. Unavailable without the privilege, without a readable serial, or on a server older than 18c</td></tr>
         </tbody>
       </table></div>
+      <figure>
+        <div class="fig">
+          <svg viewBox="0 0 760 420" role="img" aria-labelledby="ln-t ln-d">
+            <title id="ln-t">One connection: transport, lanes and user sessions</title>
+            <desc id="ln-d">Inside one connection, one transport (host, SSH tunnel, TLS) carries every server session. The control lane carries cancel only; the metadata lane is one session behind a scheduler with priorities, de-duplication and latest-wins slots, fed by the Explorer and details panel. User sessions S1 to the profile&#x27;s limit carry the tabs: S1 opens at connect, others open on demand. Two tabs share S2 as a group and share its transaction. The control session cancels the statement running on a user session on the server.</desc>
+            <defs><marker id="ln-m-data" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-data" d="M0 0 L10 5 L0 10 z"/></marker><marker id="ln-m-ctl" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-ctl" d="M0 0 L10 5 L0 10 z"/></marker><marker id="ln-m-evt" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-evt" d="M1.5 1 L9 5 L1.5 9"/></marker><marker id="ln-m-gate" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-gate" d="M0 0 L10 5 L0 10 z"/></marker><marker id="ln-m-dep" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-dep" d="M1.5 1.5 L9 5 L1.5 8.5"/></marker><symbol id="ln-i-db" viewBox="0 0 16 16"><g fill="none"><ellipse cx="8" cy="3.6" rx="5.5" ry="2"/><path d="M2.5 3.6v8.8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2V3.6M2.5 8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2"/></g></symbol><symbol id="ln-i-grid" viewBox="0 0 16 16"><g fill="none"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M1.5 6.2h13M1.5 9.8h13M6 2.5v11"/></g></symbol><symbol id="ln-i-stop" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="8" r="6.2"/><path d="M5.7 5.7l4.6 4.6M10.3 5.7l-4.6 4.6"/></g></symbol><symbol id="ln-i-tab" viewBox="0 0 16 16"><g fill="none"><path d="M1.5 13.5V4.5h5l1.2 2h6.8v7z"/></g></symbol><symbol id="ln-i-thread" viewBox="0 0 16 16"><g fill="none"><path d="M1.5 5h11M1.5 11h11"/><path d="M10.5 3l2.5 2-2.5 2M10.5 9l2.5 2-2.5 2"/></g></symbol><symbol id="ln-i-tree" viewBox="0 0 16 16"><g fill="none"><path d="M3 2.5v10M3 6h4M3 12.5h4"/><rect x="7.5" y="4" width="6" height="4" rx="1"/><rect x="7.5" y="10.5" width="6" height="4" rx="1"/></g></symbol><symbol id="ln-i-win" viewBox="0 0 16 16"><g fill="none"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 5.8h13"/></g></symbol></defs>
+            <rect class="rg-thr" x="16" y="34" width="172" height="376" rx="10"/>
+            <use href="#ln-i-win" x="28" y="41" width="14" height="14" class="ic ic-sm"/>
+            <text class="rg-t" x="48" y="53">UI thread: tabs</text>
+            <rect class="rg-thr" x="202" y="34" width="340" height="376" rx="10"/>
+            <use href="#ln-i-thread" x="214" y="41" width="14" height="14" class="ic ic-sm"/>
+            <text class="rg-t" x="234" y="53">Database runtime: one connection</text>
+            <rect class="rg-ext" x="556" y="34" width="188" height="376" rx="10"/>
+            <use href="#ln-i-db" x="568" y="41" width="14" height="14" class="ic ic-sm"/>
+            <text class="rg-t" x="588" y="53">Database server</text>
+            <rect class="lane-ctl" x="214" y="66" width="284" height="34" rx="4"/>
+            <text class="nm" x="226" y="88">Control lane</text>
+            <text class="rl" x="327.2" y="88">cancel only</text>
+            <path class="e-ctl" d="M498 83 L572 83"/>
+            <rect class="bx-ctl" x="572" y="66" width="132" height="34" rx="4"/>
+            <text class="nm" x="583" y="87.0">control session</text>
+            <rect class="lane" x="214" y="112" width="284" height="34" rx="4"/>
+            <text class="nm" x="226" y="134">Metadata lane</text>
+            <text class="rl" x="334.8" y="134">priority, de-dup, latest-wins</text>
+            <path class="e-data" d="M498 129 L572 129"/>
+            <rect class="bx" x="572" y="112" width="132" height="34" rx="4"/>
+            <text class="nm" x="583" y="133.0">metadata session</text>
+            <rect class="lane" x="214" y="172" width="284" height="34" rx="4"/>
+            <text class="nm" x="226" y="194">S1</text>
+            <text class="rl" x="256" y="194">opens at connect, stays</text>
+            <path class="e-data" d="M498 189 L572 189"/>
+            <rect class="bx" x="572" y="172" width="132" height="34" rx="4"/>
+            <text class="nm" x="583" y="193.0">session 1</text>
+            <rect class="lane-grp" x="214" y="236" width="284" height="34" rx="4"/>
+            <text class="nm" x="226" y="258">S2</text>
+            <text class="rl" x="256" y="258">group of two tabs</text>
+            <path class="e-data" d="M498 253 L572 253"/>
+            <rect class="bx" x="572" y="236" width="132" height="34" rx="4"/>
+            <text class="nm" x="583" y="257.0">session 2</text>
+            <rect class="lane" x="214" y="300" width="284" height="34" rx="4"/>
+            <text class="nm" x="226" y="322">S3</text>
+            <text class="rl" x="256" y="322">on demand</text>
+            <path class="e-data" d="M498 317 L572 317"/>
+            <rect class="bx" x="572" y="300" width="132" height="34" rx="4"/>
+            <text class="nm" x="583" y="321.0">session 3</text>
+            <rect class="lane-dash" x="214" y="350" width="284" height="34" rx="4"/>
+            <text class="nm" x="226" y="372">S4</text>
+            <text class="rl" x="256" y="372">opens on first run</text>
+            <rect class="transport" x="508" y="62" width="24" height="334" rx="4"/>
+            <text class="tr-t" x="524" y="229" text-anchor="middle" transform="rotate(-90 524 229)">one transport: host, SSH tunnel, TLS</text>
+            <rect class="chip" x="430" y="177" width="43" height="22" rx="3"/>
+            <text class="ct" x="439.0" y="192.0">idle</text>
+            <rect class="chip-data" x="410" y="242" width="68" height="22" rx="3"/>
+            <text class="ct" x="419.0" y="257.0">txn open</text>
+            <rect class="chip-data" x="418" y="306" width="62" height="22" rx="3"/>
+            <text class="ct" x="427.0" y="321.0">running</text>
+            <text class="rl" x="356" y="400" text-anchor="middle">user sessions: 1 to limit (default 4, max 16)</text>
+            <path class="brace" d="M210 172 L206 172 L206 384 L210 384"/>
+            <rect class="bx-ctl" x="28" y="66" width="150" height="34" rx="4"/>
+            <use href="#ln-i-stop" x="38" y="67.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="61" y="79.5">Cancel</text>
+            <text class="rl" x="61" y="94.5">Esc, button</text>
+            <rect class="bx" x="28" y="112" width="150" height="34" rx="4"/>
+            <use href="#ln-i-tree" x="38" y="113.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="61" y="125.5">Explorer</text>
+            <text class="rl" x="61" y="140.5">tree, details</text>
+            <rect class="bx" x="28" y="172" width="150" height="34" rx="4"/>
+            <use href="#ln-i-tab" x="38" y="180.5" width="16" height="16" class="ic"/>
+            <text class="nm" x="61" y="193.0">orders.sql</text>
+            <rect class="grp" x="22" y="224" width="162" height="70" rx="6"/>
+            <rect class="bx" x="28" y="230" width="150" height="26" rx="4"/>
+            <use href="#ln-i-tab" x="38" y="234.5" width="16" height="16" class="ic"/>
+            <text class="nm" x="61" y="247.0">report.sql</text>
+            <rect class="bx" x="28" y="262" width="150" height="26" rx="4"/>
+            <use href="#ln-i-tab" x="38" y="266.5" width="16" height="16" class="ic"/>
+            <text class="nm" x="61" y="279.0">fix.sql</text>
+            <rect class="bx" x="28" y="300" width="150" height="34" rx="4"/>
+            <use href="#ln-i-grid" x="38" y="301.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="61" y="313.5">customers</text>
+            <text class="rl" x="61" y="328.5">table tab</text>
+            <text class="rl" x="100" y="360" text-anchor="middle">next tab joins S4,</text>
+            <text class="rl" x="100" y="375" text-anchor="middle">or asks which to join</text>
+            <path class="e-ctl" d="M178 83 L212 83" marker-end="url(#ln-m-ctl)"/>
+            <path class="e-data" d="M178 129 L212 129" marker-end="url(#ln-m-data)"/>
+            <path class="e-data" d="M178 189 L212 189" marker-end="url(#ln-m-data)"/>
+            <path class="e-data" d="M178 243 L212 251" marker-end="url(#ln-m-data)"/>
+            <path class="e-data" d="M178 275 L212 255" marker-end="url(#ln-m-data)"/>
+            <path class="e-data" d="M178 317 L212 317" marker-end="url(#ln-m-data)"/>
+            <path class="e-ctl" d="M704 83 L726 83 L726 317 L706 317" marker-end="url(#ln-m-ctl)"/>
+            <text class="el c-ctl" x="738" y="200" text-anchor="middle" transform="rotate(-90 738 200)">cancels the running statement</text>
+          </svg>
+        </div>
+        <figcaption>One connection on a confirm-commit profile. A single transport carries every server session. The control lane carries cancel and nothing else; the metadata lane carries Jnana's own schema reads in priority order; each tab attaches to a user session, up to the profile's limit. report.sql and fix.sql share S2 as a group, and with it S2's transaction. Connections that do not confirm commits keep one user session shared by all tabs, run one at a time.</figcaption>
+      </figure>
       <p><b>Sessions.</b> The first session (S1) opens at connect and stays open while the connection does; others open on demand when a tab first needs one (its first run or table query) and close when their last tab leaves. A tab reuses an idle session with no transaction before a new one is opened. With every session in use, a new query or file tab asks which session to join, and table and restored tabs join the one with no open transaction and the fewest tabs. Groups are not persisted; restored tabs attach again on first use. The tab strip tags attached tabs S1, S2 and so on (grouped tabs are highlighted), and the status bar names the front tab's session and opens the session list. The limit is the profile's Sessions setting in Safety; it is read when the connection opens, so a change applies through Save and reconnect.</p>
       <p><b>Cancel unavailable.</b> Cancel capability is detected at connect and published with the connection, so the interface knows before a statement runs. When it is unavailable, the status bar shows "Cancel unavailable", the Cancel button is disabled with a tooltip giving the reason (for Oracle without the privilege: the ALTER SYSTEM privilege is missing, the statement runs until it finishes, closing the tab does not stop it, ask your DBA or set a statement timeout), and Esc does nothing.</p>
     </section>
@@ -464,6 +756,113 @@ html { scroll-behavior: smooth; }
         </tbody>
       </table></div>
       <p>Session state has one writer, the Session in the database layer, and reaches the UI only as events through the per-connection bridge; the status bar, connection state and close guard read the projection, never the connection. There is no polling and no scanning of the statement log. Your DDL is announced by the session when it runs; the Explorer reloads the active connection's schema shortly after and marks other connections' schemas stale. A loss and a reconnect arrive as events of the session (SessionLost, Reconnected with the new epoch and the settings not restored). Notices about a session's recovery go to the tab that last ran on the connection, else its front tab. The one UI timer repaints the countdown and never ends a transaction.</p>
+      <figure>
+        <div class="fig">
+          <svg viewBox="0 0 760 490" role="img" aria-labelledby="ss-t ss-d">
+            <title id="ss-t">The Session: one writer, events out</title>
+            <desc id="ss-d">On the database runtime, inputs (statement started or done, ping results, link lost, reconnect progress, commit, rollback and the clock&#x27;s tick) all go through SessionCore::apply, the only code that writes the session&#x27;s state: link, transaction, epoch, statements in flight and latency. Apply sends actions to the engine backend and publishes ordered events: State, TxnOpened, TxnCommitted, TxnRolledBack, DdlExecuted, LogAppended, SessionLost, Reconnected, ReconnectFailed. On the UI thread one event task per connection applies them to the session projection in the connections crate, read by the status bar and close guard. Connections republishes them to the query crate (Transactions, tab notices) and the explorer crate (schema reload or stale).</desc>
+            <defs><marker id="ss-m-data" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-data" d="M0 0 L10 5 L0 10 z"/></marker><marker id="ss-m-ctl" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-ctl" d="M0 0 L10 5 L0 10 z"/></marker><marker id="ss-m-evt" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-evt" d="M1.5 1 L9 5 L1.5 9"/></marker><marker id="ss-m-gate" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-gate" d="M0 0 L10 5 L0 10 z"/></marker><marker id="ss-m-dep" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-dep" d="M1.5 1.5 L9 5 L1.5 8.5"/></marker><symbol id="ss-i-bolt" viewBox="0 0 16 16"><g fill="none"><path d="M9 1.5L3.5 9H8l-1 5.5L12.5 7H8z"/></g></symbol><symbol id="ss-i-clock" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.4 1.5"/></g></symbol><symbol id="ss-i-db" viewBox="0 0 16 16"><g fill="none"><ellipse cx="8" cy="3.6" rx="5.5" ry="2"/><path d="M2.5 3.6v8.8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2V3.6M2.5 8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2"/></g></symbol><symbol id="ss-i-lock" viewBox="0 0 16 16"><g fill="none"><rect x="3" y="7" width="10" height="7.5" rx="1.2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2M8 10v1.6"/></g></symbol><symbol id="ss-i-tab" viewBox="0 0 16 16"><g fill="none"><path d="M1.5 13.5V4.5h5l1.2 2h6.8v7z"/></g></symbol><symbol id="ss-i-thread" viewBox="0 0 16 16"><g fill="none"><path d="M1.5 5h11M1.5 11h11"/><path d="M10.5 3l2.5 2-2.5 2M10.5 9l2.5 2-2.5 2"/></g></symbol><symbol id="ss-i-tree" viewBox="0 0 16 16"><g fill="none"><path d="M3 2.5v10M3 6h4M3 12.5h4"/><rect x="7.5" y="4" width="6" height="4" rx="1"/><rect x="7.5" y="10.5" width="6" height="4" rx="1"/></g></symbol><symbol id="ss-i-win" viewBox="0 0 16 16"><g fill="none"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 5.8h13"/></g></symbol></defs>
+            <rect class="rg-thr" x="16" y="30" width="728" height="194" rx="10"/>
+            <use href="#ss-i-thread" x="28" y="37" width="14" height="14" class="ic ic-sm"/>
+            <text class="rg-t" x="48" y="49">Database runtime</text>
+            <rect class="rg-thr" x="16" y="242" width="728" height="238" rx="10"/>
+            <use href="#ss-i-win" x="28" y="249" width="14" height="14" class="ic ic-sm"/>
+            <text class="rg-t" x="48" y="261">UI thread</text>
+            <text class="rl" x="30" y="70">inputs</text>
+            <rect class="chip" x="30" y="78" width="160" height="22" rx="3"/>
+            <text class="ct" x="39.0" y="93.0">statement started, done</text>
+            <path class="e-data" d="M190 89 C204 89 210 123 222 123" marker-end="url(#ss-m-data)"/>
+            <rect class="chip" x="30" y="104" width="160" height="22" rx="3"/>
+            <text class="ct" x="39.0" y="119.0">ping result</text>
+            <path class="e-data" d="M190 115 C204 115 210 123 222 123" marker-end="url(#ss-m-data)"/>
+            <rect class="chip" x="30" y="130" width="160" height="22" rx="3"/>
+            <text class="ct" x="39.0" y="145.0">link lost</text>
+            <path class="e-data" d="M190 141 C204 141 210 123 222 123" marker-end="url(#ss-m-data)"/>
+            <rect class="chip" x="30" y="156" width="160" height="22" rx="3"/>
+            <text class="ct" x="39.0" y="171.0">reconnect progress</text>
+            <path class="e-data" d="M190 167 C204 167 210 123 222 123" marker-end="url(#ss-m-data)"/>
+            <rect class="chip" x="30" y="182" width="160" height="22" rx="3"/>
+            <text class="ct" x="39.0" y="197.0">commit, rollback, tick</text>
+            <path class="e-data" d="M190 193 C204 193 210 123 222 123" marker-end="url(#ss-m-data)"/>
+            <rect class="bx-strong" x="204" y="48" width="200" height="164" rx="6"/>
+            <use href="#ss-i-lock" x="214" y="57" width="16" height="16" class="ic"/>
+            <text class="nm" x="236" y="70">Session</text>
+            <text class="rl" x="214" y="92">one per user session</text>
+            <rect class="core" x="224" y="106" width="166" height="34" rx="4"/>
+            <text class="mono" x="307" y="128" text-anchor="middle">SessionCore::apply</text>
+            <text class="rl" x="214" y="160">only code that writes state:</text>
+            <rect class="chip" x="214" y="166" width="44" height="20" rx="3"/>
+            <text class="ctm" x="223.0" y="180.0">link</text>
+            <rect class="chip" x="262" y="166" width="38" height="20" rx="3"/>
+            <text class="ctm" x="271.0" y="180.0">txn</text>
+            <rect class="chip" x="304" y="166" width="52" height="20" rx="3"/>
+            <text class="ctm" x="313.0" y="180.0">epoch</text>
+            <rect class="chip" x="214" y="189" width="76" height="20" rx="3"/>
+            <text class="ctm" x="223.0" y="203.0">in flight</text>
+            <rect class="chip" x="294" y="189" width="64" height="20" rx="3"/>
+            <text class="ctm" x="303.0" y="203.0">latency</text>
+            <rect class="bx" x="432" y="50" width="298" height="50" rx="4"/>
+            <use href="#ss-i-db" x="442" y="59.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="465" y="71.5">Engine backend</text>
+            <text class="rl" x="465" y="86.5">actions: commit, rollback, ping, reconnect</text>
+            <path class="e-data" d="M390 116 C410 116 410 75 430 75" marker-end="url(#ss-m-data)"/>
+            <text class="el c-data" x="412" y="64" text-anchor="middle">actions</text>
+            <rect class="stream" x="432" y="116" width="298" height="96" rx="6"/>
+            <text class="rg-t c-evt" x="444" y="134">events, in order</text>
+            <text class="ctm" x="444" y="156">State</text>
+            <text class="ctm" x="538" y="156">TxnOpened</text>
+            <text class="ctm" x="622" y="156">TxnCommitted</text>
+            <text class="ctm" x="444" y="176">TxnRolledBack</text>
+            <text class="ctm" x="538" y="176">DdlExecuted</text>
+            <text class="ctm" x="622" y="176">LogAppended</text>
+            <text class="ctm" x="444" y="196">SessionLost</text>
+            <text class="ctm" x="538" y="196">Reconnected</text>
+            <text class="ctm" x="622" y="196">ReconnectFailed</text>
+            <path class="e-evt" d="M390 130 C412 130 412 164 430 164" marker-end="url(#ss-m-evt)"/>
+            <path class="e-evt" d="M600 212 L600 292" marker-end="url(#ss-m-evt)"/>
+            <text class="el c-evt" x="608" y="256">to the UI thread</text>
+            <rect class="bx" x="470" y="294" width="260" height="46" rx="4"/>
+            <use href="#ss-i-bolt" x="480" y="301.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="503" y="313.5">Event task</text>
+            <text class="rl" x="503" y="328.5">one per connection</text>
+            <rect class="grp-crate" x="30" y="272" width="416" height="80" rx="10"/>
+            <text class="tag" x="42" y="287">connections</text>
+            <rect class="bx" x="236" y="294" width="198" height="46" rx="4"/>
+            <use href="#ss-i-db" x="246" y="301.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="269" y="313.5">Session projection</text>
+            <text class="rl" x="269" y="328.5">link, running, latency, txn</text>
+            <rect class="bx" x="42" y="294" width="150" height="46" rx="4"/>
+            <use href="#ss-i-win" x="52" y="301.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="75" y="313.5">Status bar</text>
+            <text class="rl" x="75" y="328.5">close guard</text>
+            <path class="e-evt" d="M470 317 L436 317" marker-end="url(#ss-m-evt)"/>
+            <path class="e-dep" d="M194 317 L234 317" marker-end="url(#ss-m-dep)"/>
+            <text class="el" x="214" y="309" text-anchor="middle">read</text>
+            <rect class="grp-crate" x="30" y="372" width="440" height="96" rx="10"/>
+            <text class="tag" x="42" y="387">query</text>
+            <rect class="grp-crate" x="484" y="372" width="246" height="96" rx="10"/>
+            <text class="tag" x="496" y="387">explorer</text>
+            <rect class="bx" x="42" y="400" width="204" height="54" rx="4"/>
+            <use href="#ss-i-clock" x="52" y="411.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="75" y="423.5">Transactions</text>
+            <text class="rl" x="75" y="438.5">pending commit, countdown</text>
+            <rect class="bx" x="256" y="400" width="202" height="54" rx="4"/>
+            <use href="#ss-i-tab" x="266" y="411.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="289" y="423.5">Tab notices</text>
+            <text class="rl" x="289" y="438.5">lost, reconnected, Replay</text>
+            <rect class="bx" x="496" y="400" width="222" height="54" rx="4"/>
+            <use href="#ss-i-tree" x="506" y="403.5" width="16" height="16" class="ic"/>
+            <text class="nm" x="529" y="416.0">Schema</text>
+            <text class="rl" x="529" y="431.0">DDL: reload active, mark</text>
+            <text class="rl" x="529" y="446.0">others stale</text>
+            <path class="e-evt" d="M335 340 L335 360 L144 360 L144 398" marker-end="url(#ss-m-evt)"/>
+            <path class="e-evt" d="M335 360 L357 360 L357 398" marker-end="url(#ss-m-evt)"/>
+            <path class="e-evt" d="M335 360 L607 360 L607 398" marker-end="url(#ss-m-evt)"/>
+            <text class="el c-evt" x="480" y="356" text-anchor="middle">republished as connection events</text>
+          </svg>
+        </div>
+        <figcaption>The Session is the only writer of a session's state: every input goes through SessionCore::apply, which returns actions for the backend and an ordered stream of events. The UI never asks the connection; it applies the events to projections, and features subscribe to those.</figcaption>
+      </figure>
     </section>
 
     <section id="flows">
@@ -471,52 +870,83 @@ html { scroll-behavior: smooth; }
       <h3>Running a statement</h3>
       <figure>
         <div class="fig">
-          <svg viewBox="0 0 760 420" role="img" aria-labelledby="run-t run-d">
-            <title id="run-t">Running a statement</title>
-            <desc id="run-d">The query tab starts the run on the database runtime. The connection passes the script through the policy gate (asking the tab to confirm when a reason needs it), then executes on the user session and fetches rows, which stream back in batches over a bounded channel into the grid. Each statement is recorded in the statement log. Cancel goes over the metadata channel.</desc>
-            <defs>
-              <marker id="m3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ah"/></marker>
-              <marker id="m3l" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ah-lapis"/></marker>
-              <marker id="m3o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" class="ah-ochre"/></marker>
-            </defs>
-            <rect class="band" x="20" y="14" width="180" height="394" rx="6"/>
-            <rect class="band" x="240" y="14" width="200" height="394" rx="6"/>
-            <text class="t-sm t-muted" x="110" y="402" text-anchor="middle">UI thread</text>
-            <text class="t-sm t-muted" x="340" y="402" text-anchor="middle">Database runtime</text>
-            <rect class="node-em" x="40" y="24" width="140" height="40" rx="6"/>
-            <text class="t-md" x="110" y="48" text-anchor="middle">Query tab</text>
-            <rect class="node-em" x="270" y="24" width="140" height="40" rx="6"/>
-            <text class="t-md" x="340" y="48" text-anchor="middle">Connection</text>
-            <rect class="node" x="490" y="24" width="110" height="40" rx="6"/>
-            <text class="t-md" x="545" y="48" text-anchor="middle">Server</text>
-            <rect class="node" x="630" y="24" width="110" height="40" rx="6"/>
-            <text class="t-md" x="685" y="48" text-anchor="middle">Statement log</text>
-            <line class="life" x1="110" y1="64" x2="110" y2="388"/>
-            <line class="life" x1="340" y1="64" x2="340" y2="388"/>
-            <line class="life" x1="545" y1="64" x2="545" y2="388"/>
-            <line class="life" x1="685" y1="64" x2="685" y2="388"/>
-            <text class="t-sm" x="118" y="92">answer the gate if it asks</text>
-            <path class="edge-lapis" marker-end="url(#m3l)" d="M110 112 L338 112"/>
-            <text class="t-sm t-lapis" x="118" y="106">start run</text>
-            <path class="edge" marker-end="url(#m3)" d="M340 142 L543 142"/>
-            <text class="t-sm" x="350" y="136">execute on user session</text>
-            <path class="edge" marker-end="url(#m3)" d="M545 172 L342 172"/>
-            <text class="t-sm" x="372" y="166">rows, fetched in batches</text>
-            <path class="edge-lapis" marker-end="url(#m3l)" d="M340 206 L112 206"/>
-            <text class="t-sm t-lapis" x="122" y="200">row batches (bounded)</text>
-            <path class="edge" marker-end="url(#m3)" d="M110 232 C150 232 150 254 112 254"/>
-            <text class="t-sm" x="156" y="248">append to grid</text>
-            <path class="edge" marker-end="url(#m3)" d="M340 282 L683 282"/>
-            <text class="t-sm" x="350" y="276">record statement, outcome</text>
-            <path class="edge-lapis" marker-end="url(#m3l)" d="M340 310 L112 310"/>
-            <text class="t-sm t-lapis" x="122" y="304">done</text>
-            <path class="edge-ochre" marker-end="url(#m3o)" d="M110 346 L338 346"/>
-            <text class="t-sm t-ochre" x="118" y="340">cancel</text>
-            <path class="edge-ochre" marker-end="url(#m3o)" d="M340 374 L543 374"/>
-            <text class="t-sm t-ochre" x="350" y="368">cancel via metadata channel</text>
+          <svg viewBox="0 0 760 580" role="img" aria-labelledby="run-t run-d">
+            <title id="run-t">Running and cancelling a statement</title>
+            <desc id="run-d">1: the query tab starts a run on the database runtime and keeps its handle. 2: the connection checks the epoch and passes the whole script through the policy gate. 3 and 4, only when the gate asks: it returns its reasons with a single-use token and the tab resubmits with the token. 5: the run takes its session&#x27;s run lock and executes on the tab&#x27;s user session. 6: the server returns rows in batches. 7: batches cross to the UI thread over a bounded channel and are appended to the grid. 8: the statement and its outcome are recorded in the statement log. 9: the result arrives. Cancel, from the button, Esc or dropping the handle, goes through the control lane to the server, only while this run is on the wire; the run then drains to its end.</desc>
+            <defs><marker id="run-m-data" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-data" d="M0 0 L10 5 L0 10 z"/></marker><marker id="run-m-ctl" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-ctl" d="M0 0 L10 5 L0 10 z"/></marker><marker id="run-m-evt" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-evt" d="M1.5 1 L9 5 L1.5 9"/></marker><marker id="run-m-gate" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-gate" d="M0 0 L10 5 L0 10 z"/></marker><marker id="run-m-dep" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-dep" d="M1.5 1.5 L9 5 L1.5 8.5"/></marker><symbol id="run-i-db" viewBox="0 0 16 16"><g fill="none"><ellipse cx="8" cy="3.6" rx="5.5" ry="2"/><path d="M2.5 3.6v8.8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2V3.6M2.5 8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2"/></g></symbol><symbol id="run-i-stop" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="8" r="6.2"/><path d="M5.7 5.7l4.6 4.6M10.3 5.7l-4.6 4.6"/></g></symbol><symbol id="run-i-thread" viewBox="0 0 16 16"><g fill="none"><path d="M1.5 5h11M1.5 11h11"/><path d="M10.5 3l2.5 2-2.5 2M10.5 9l2.5 2-2.5 2"/></g></symbol><symbol id="run-i-win" viewBox="0 0 16 16"><g fill="none"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 5.8h13"/></g></symbol></defs>
+            <rect class="rg-thr" x="16" y="24" width="140" height="544" rx="10"/>
+            <use href="#run-i-win" x="28" y="31" width="14" height="14" class="ic ic-sm"/>
+            <text class="rg-t" x="48" y="43">UI thread</text>
+            <rect class="rg-thr" x="170" y="24" width="400" height="544" rx="10"/>
+            <use href="#run-i-thread" x="182" y="31" width="14" height="14" class="ic ic-sm"/>
+            <text class="rg-t" x="202" y="43">Database runtime</text>
+            <rect class="rg-ext" x="584" y="24" width="160" height="544" rx="10"/>
+            <use href="#run-i-db" x="596" y="31" width="14" height="14" class="ic ic-sm"/>
+            <text class="rg-t" x="616" y="43">Database server</text>
+            <g transform="translate(0 14)">
+            <rect class="bx-strong" x="24.0" y="46" width="124" height="44" rx="4"/>
+            <text class="nm" x="86.0" y="64.5" text-anchor="middle">Query tab</text>
+            <text class="rl" x="86.0" y="79.5" text-anchor="middle">owns the handle</text>
+            <rect class="bx-strong" x="190.0" y="46" width="140" height="44" rx="4"/>
+            <text class="nm" x="260.0" y="64.5" text-anchor="middle">Connection</text>
+            <text class="rl" x="260.0" y="79.5" text-anchor="middle">session, gate</text>
+            <rect class="bx" x="330.0" y="46" width="100" height="44" rx="4"/>
+            <text class="nm" x="380.0" y="64.5" text-anchor="middle">Statement log</text>
+            <text class="rl" x="380.0" y="79.5" text-anchor="middle">shared</text>
+            <rect class="bx-ctl" x="440.0" y="46" width="108" height="44" rx="4"/>
+            <text class="nm" x="494.0" y="64.5" text-anchor="middle">Control lane</text>
+            <text class="rl" x="494.0" y="79.5" text-anchor="middle">cancel only</text>
+            <rect class="bx-ext" x="598.0" y="46" width="132" height="44" rx="4"/>
+            <text class="nm" x="664.0" y="64.5" text-anchor="middle">User session</text>
+            <text class="rl" x="664.0" y="79.5" text-anchor="middle">server side</text>
+            <path class="life" d="M86 90 L86 540"/>
+            <path class="life" d="M260 90 L260 540"/>
+            <path class="life" d="M380 90 L380 540"/>
+            <path class="life" d="M494 90 L494 540"/>
+            <path class="life" d="M664 90 L664 540"/>
+            <path class="e-data" d="M86 122 L258 122" marker-end="url(#run-m-data)"/>
+            <circle class="st st-data" cx="100" cy="109" r="8.5"/><text class="st-n" x="100" y="112.8" text-anchor="middle">1</text>
+            <text class="el c-data" x="114" y="113">start run</text>
+            <rect class="gate-act" x="253" y="140" width="14" height="44" rx="2"/>
+            <circle class="st st-gate" cx="282" cy="152" r="8.5"/><text class="st-n" x="282" y="155.8" text-anchor="middle">2</text>
+            <text class="el c-gate" x="296" y="156">epoch check, then the gate</text>
+            <text class="el c-gate" x="296" y="172">judges the whole script</text>
+            <path class="e-gate" d="M252 208 L88 208" marker-end="url(#run-m-gate)"/>
+            <circle class="st st-gate" cx="238" cy="195" r="8.5"/><text class="st-n" x="238" y="198.8" text-anchor="middle">3</text>
+            <text class="el c-gate" x="224" y="199" text-anchor="end">asks: reasons, token</text>
+            <path class="e-gate" d="M86 244 L258 244" marker-end="url(#run-m-gate)"/>
+            <circle class="st st-gate" cx="100" cy="231" r="8.5"/><text class="st-n" x="100" y="234.8" text-anchor="middle">4</text>
+            <text class="el c-gate" x="114" y="235">resubmit + token</text>
+            <path class="brace" d="M74 196 L68 196 L68 252 L74 252"/>
+            <text class="el" x="62" y="224" text-anchor="middle" transform="rotate(-90 62 224)">only if asked</text>
+            <path class="e-data" d="M260 290 L662 290" marker-end="url(#run-m-data)"/>
+            <circle class="st st-data" cx="274" cy="277" r="8.5"/><text class="st-n" x="274" y="280.8" text-anchor="middle">5</text>
+            <text class="el c-data" x="288" y="281">run lock, then execute on the tab&#x27;s session</text>
+            <path class="e-data" d="M664 326 L262 326" marker-end="url(#run-m-data)"/>
+            <circle class="st st-data" cx="650" cy="313" r="8.5"/><text class="st-n" x="650" y="316.8" text-anchor="middle">6</text>
+            <text class="el c-data" x="636" y="317" text-anchor="end">rows, fetched in batches</text>
+            <path class="e-data" d="M260 362 L88 362" marker-end="url(#run-m-data)"/>
+            <circle class="st st-data" cx="246" cy="349" r="8.5"/><text class="st-n" x="246" y="352.8" text-anchor="middle">7</text>
+            <text class="el c-data" x="232" y="353" text-anchor="end">bounded batches</text>
+            <path class="e-dep" d="M86 372 C122 372 122 396 88 396" marker-end="url(#run-m-dep)"/>
+            <text class="el" x="126" y="389">append to grid</text>
+            <path class="e-dep" d="M260 420 L378 420" marker-end="url(#run-m-dep)"/>
+            <circle class="st st-dep" cx="274" cy="407" r="8.5"/><text class="st-n" x="274" y="410.8" text-anchor="middle">8</text>
+            <text class="el" x="288" y="411">record, outcome</text>
+            <path class="e-data" d="M260 456 L88 456" marker-end="url(#run-m-data)"/>
+            <circle class="st st-data" cx="246" cy="443" r="8.5"/><text class="st-n" x="246" y="446.8" text-anchor="middle">9</text>
+            <text class="el c-data" x="232" y="447" text-anchor="end">result</text>
+            <rect class="cancel-band" x="24" y="476" width="712" height="70" rx="6"/>
+            <path class="e-ctl" d="M86 500 L492 500" marker-end="url(#run-m-ctl)"/>
+            <use href="#run-i-stop" x="30" y="492" width="16" height="16" class="ic ic-ctl"/>
+            <text class="el c-ctl" x="98" y="493">cancel: Esc, button or drop the handle</text>
+            <path class="e-ctl" d="M494 530 L662 530" marker-end="url(#run-m-ctl)"/>
+            <text class="el c-ctl" x="504" y="523">only if this run is on the wire</text>
+            <text class="el" x="260" y="534" text-anchor="middle">run drains to its end</text>
+            </g>
           </svg>
         </div>
-        <figcaption>Blue: the run's path between threads. Ochre: cancel, sent on the metadata channel so it does not queue behind the running statement.</figcaption>
+        <figcaption>The numbers follow one run. Blue: the run's call and data path. Ochre: the gate; steps 3 and 4 happen only when it asks for confirmation. Red, dashed: cancel, sent on the control lane so it never queues behind the running statement or behind schema reads.</figcaption>
       </figure>
 
       <h3>Launch and restore</h3>
@@ -552,6 +982,90 @@ html { scroll-behavior: smooth; }
         <li><b>Guarded edits.</b> Grid edits only on tables with a primary key, one row per statement, all or nothing.</li>
         <li><b>Visibility.</b> Every statement and its outcome is in the statement log; server errors are shown verbatim.</li>
       </ol>
+      <figure>
+        <div class="fig">
+          <svg viewBox="0 0 760 478" role="img" aria-labelledby="sf-t sf-d">
+            <title id="sf-t">The safety gate and its guards</title>
+            <desc id="sf-d">A statement, yours or one Jnana generated, reaches the session&#x27;s execute. An epoch check refuses a run, transaction or token from a session that has since been replaced. The policy gate then judges the whole script before anything is sent and answers Allow, Confirm or Refuse. Refuse shows the reason and sends nothing. Confirm shows the reasons with a single-use token, and the tab resubmits with it. Allow passes to the guards: a read-only transaction around reads, or Jnana&#x27;s BEGIN around writes, and on to the user session. On the server, read-only mode and autocommit off are set last at connect and checked; after a statement that changes session settings they are checked again and turned back on.</desc>
+            <defs><marker id="sf-m-data" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-data" d="M0 0 L10 5 L0 10 z"/></marker><marker id="sf-m-ctl" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-ctl" d="M0 0 L10 5 L0 10 z"/></marker><marker id="sf-m-evt" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-evt" d="M1.5 1 L9 5 L1.5 9"/></marker><marker id="sf-m-gate" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-gate" d="M0 0 L10 5 L0 10 z"/></marker><marker id="sf-m-dep" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-dep" d="M1.5 1.5 L9 5 L1.5 8.5"/></marker><symbol id="sf-i-clock" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.4 1.5"/></g></symbol><symbol id="sf-i-db" viewBox="0 0 16 16"><g fill="none"><ellipse cx="8" cy="3.6" rx="5.5" ry="2"/><path d="M2.5 3.6v8.8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2V3.6M2.5 8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2"/></g></symbol><symbol id="sf-i-file" viewBox="0 0 16 16"><g fill="none"><path d="M3.5 1.5h6l3 3v10h-9zM9.5 1.5v3h3M5.5 8.5h5M5.5 11h5"/></g></symbol><symbol id="sf-i-gear" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="8" r="2.4"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></g></symbol><symbol id="sf-i-key" viewBox="0 0 16 16"><g fill="none"><circle cx="5" cy="8" r="3"/><path d="M8 8h6.5M12.2 8v2.6M14.5 8v2"/></g></symbol><symbol id="sf-i-lock" viewBox="0 0 16 16"><g fill="none"><rect x="3" y="7" width="10" height="7.5" rx="1.2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2M8 10v1.6"/></g></symbol><symbol id="sf-i-shield" viewBox="0 0 16 16"><g fill="none"><path d="M8 1.5l5.5 2v4.3c0 3.2-2.4 5.6-5.5 6.7-3.1-1.1-5.5-3.5-5.5-6.7V3.5z"/><path d="M5.6 8.2l1.7 1.7 3.2-3.4"/></g></symbol><symbol id="sf-i-stop" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="8" r="6.2"/><path d="M5.7 5.7l4.6 4.6M10.3 5.7l-4.6 4.6"/></g></symbol><symbol id="sf-i-win" viewBox="0 0 16 16"><g fill="none"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 5.8h13"/></g></symbol></defs>
+            <rect class="rg-thr" x="16" y="24" width="136" height="444" rx="10"/>
+            <use href="#sf-i-win" x="28" y="31" width="14" height="14" class="ic ic-sm"/>
+            <text class="rg-t" x="48" y="43">UI thread</text>
+            <rect class="rg-thr" x="166" y="24" width="578" height="196" rx="10"/>
+            <use href="#sf-i-lock" x="178" y="199" width="14" height="14" class="ic ic-sm"/>
+            <text class="rg-t" x="198" y="211">Database layer: the session&#x27;s execute</text>
+            <rect class="rg-ext" x="432" y="240" width="312" height="228" rx="10"/>
+            <use href="#sf-i-db" x="444" y="247" width="14" height="14" class="ic ic-sm"/>
+            <text class="rg-t" x="464" y="259">Database server</text>
+            <rect class="bx-ctl" x="26" y="52" width="116" height="46" rx="4"/>
+            <use href="#sf-i-stop" x="36" y="59.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="59" y="71.5">Refusal</text>
+            <text class="rl" x="59" y="86.5">nothing sent</text>
+            <rect class="bx" x="26" y="124" width="116" height="58" rx="4"/>
+            <use href="#sf-i-file" x="36" y="129.5" width="16" height="16" class="ic"/>
+            <text class="nm" x="59" y="142.0">Statement</text>
+            <text class="rl" x="59" y="157.0">yours, or</text>
+            <text class="rl" x="59" y="172.0">generated</text>
+            <rect class="bx-gate" x="26" y="266" width="116" height="58" rx="4"/>
+            <use href="#sf-i-win" x="36" y="271.5" width="16" height="16" class="ic"/>
+            <text class="nm" x="59" y="284.0">Confirm</text>
+            <text class="rl" x="59" y="299.0">shows the</text>
+            <text class="rl" x="59" y="314.0">reasons</text>
+            <rect class="bx" x="176" y="124" width="140" height="58" rx="4"/>
+            <use href="#sf-i-clock" x="186" y="129.5" width="16" height="16" class="ic"/>
+            <text class="nm" x="209" y="142.0">Epoch check</text>
+            <text class="rl" x="209" y="157.0">session replaced</text>
+            <text class="rl" x="209" y="172.0">since?</text>
+            <path class="e-data" d="M142 153 L174 153" marker-end="url(#sf-m-data)"/>
+            <path class="gate" d="M352 62 L488 62 L508 82 L508 172 L488 192 L352 192 L332 172 L332 82 Z"/>
+            <use href="#sf-i-shield" x="346" y="74" width="18" height="18" class="ic ic-gate"/>
+            <text class="nm" x="370" y="88">Policy gate</text>
+            <text class="rl" x="346" y="112">judges the whole script</text>
+            <text class="rl" x="346" y="127">before anything is sent;</text>
+            <text class="rl" x="346" y="148">answers Allow, Confirm</text>
+            <text class="rl" x="346" y="163">or Refuse</text>
+            <path class="e-data" d="M316 153 L330 153" marker-end="url(#sf-m-data)"/>
+            <path class="e-ctl" d="M240 124 L240 75 L144 75" marker-end="url(#sf-m-ctl)"/>
+            <text class="el c-ctl" x="248" y="98">stale epoch</text>
+            <path class="e-ctl" d="M452 62 L452 42 L240 42 L240 75"/>
+            <text class="el c-ctl" x="460" y="54">Refuse</text>
+            <rect class="bx-gate" x="560" y="62" width="172" height="52" rx="4"/>
+            <use href="#sf-i-lock" x="570" y="72.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="593" y="84.5">Guards</text>
+            <text class="rl" x="593" y="99.5">read-only txn, or BEGIN</text>
+            <path class="e-gate" d="M508 88 L558 88" marker-end="url(#sf-m-gate)"/>
+            <text class="el c-gate" x="533" y="80" text-anchor="middle">Allow</text>
+            <path class="e-gate" d="M384 192 L384 284 L144 284" marker-end="url(#sf-m-gate)"/>
+            <text class="el c-gate" x="258" y="277" text-anchor="middle">Confirm: reasons, token</text>
+            <path class="e-gate" d="M142 310 L424 310 L424 194" marker-end="url(#sf-m-gate)"/>
+            <text class="el c-gate" x="272" y="328" text-anchor="middle">resubmit with the single-use token</text>
+            <use href="#sf-i-key" x="160" y="316" width="16" height="16" class="ic ic-gate"/>
+            <rect class="bx" x="612" y="272" width="120" height="50" rx="4"/>
+            <use href="#sf-i-db" x="622" y="281.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="645" y="293.5">User session</text>
+            <text class="rl" x="645" y="308.5">runs it</text>
+            <path class="e-data" d="M672 114 L672 270" marker-end="url(#sf-m-data)"/>
+            <text class="el c-data" x="680" y="200">send</text>
+            <rect class="bx-gate" x="444" y="268" width="146" height="58" rx="4"/>
+            <use href="#sf-i-gear" x="454" y="273.5" width="16" height="16" class="ic"/>
+            <text class="nm" x="477" y="286.0">Re-check</text>
+            <text class="rl" x="477" y="301.0">after a statement</text>
+            <text class="rl" x="477" y="316.0">changes settings</text>
+            <path class="e-gate" d="M610 297 L592 297" marker-end="url(#sf-m-gate)"/>
+            <rect class="ctl-band" x="444" y="348" width="288" height="64" rx="4"/>
+            <use href="#sf-i-shield" x="454" y="357" width="16" height="16" class="ic ic-gate"/>
+            <text class="nm" x="476" y="369">Server-side controls</text>
+            <text class="rl" x="456" y="386">read-only mode, autocommit off,</text>
+            <text class="rl" x="456" y="400">set last at connect, then checked</text>
+            <path class="e-gate" d="M517 326 L517 346" marker-end="url(#sf-m-gate)"/>
+            <text class="el c-gate" x="525" y="339">restore if off</text>
+            <path class="e-dep" d="M672 322 L672 346" marker-end="url(#sf-m-dep)"/>
+            <text class="rl" x="444" y="438">Oracle: no session-wide control;</text>
+            <text class="rl" x="444" y="453">the lexical check holds alone</text>
+          </svg>
+        </div>
+        <figcaption>Each layer is meant to hold when the one before it is wrong. A stale epoch or a refusal sends nothing; a confirmation needs the single-use token; the guards make a write the classifier missed fail on the server; and the server-side controls are turned back on after a statement switches them off.</figcaption>
+      </figure>
     </section>
 
     <section id="data">

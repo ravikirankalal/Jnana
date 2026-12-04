@@ -69,7 +69,7 @@ Phase 4 implements the architecture review in `docs/HLD-REVIEW.md` (findings R1�
 - Step 1 review fixes (PR #59): run jnana-db `session::tests` and `sql::tests`, the oracle-rs piggyback test (`cargo test --manifest-path crates/db/vendor/oracle-rs/Cargo.toml`), app `tests/connections.rs::the_guards_answer_never_covers_a_transaction_opened_since`, and `live`.
 - By hand (no automated test): a late failure of an old reconnect never marks the new session Failed; moving a tab during "Reconnect and run again" doesn't replay on the other database; runs are refused while a tab waits for reconnect.
 - Headless explorer DDL-reload tests (need an explorer test hook).
-- Batch B: run all its unit, live and headless tests; the Oracle no-privilege live case needs `JNANA_ORACLE_NOPRIV=user/password`; flip `ORACLE_BREAK_VERIFIED` only if the break test passes; write the four missing headless tests (inspector click-through with a fake-metadata hook, table tabs switch without a wait, "Commit in S2 leaves S3 pending", solo-tab vs group close guards); wire `GuardReason::LeaveSession`; compare at 2x against Shell `sessions`, `joinPicker`, `sharePicker`, `noCancel` and SessionsSetting.
+- Batch B: run all its unit, live and headless tests; the Oracle no-privilege live case needs `JNANA_ORACLE_NOPRIV=user/password`; flip `ORACLE_BREAK_VERIFIED` only if the break test passes; compare at 2x against Shell `sessions`, `joinPicker`, `sharePicker`, `noCancel` and SessionsSetting.
 - PR #60 review: run the new gate (`WITH … UPDATE`), Run again (`StreamSummary.sent`) and status-Reconnect tests. Known gaps to decide in QA: a writable CTE without WHERE (`WITH x AS (DELETE FROM t RETURNING id) SELECT …`) is not confirmed; a SET rolled back inside a transaction is still offered in "not restored" after a reconnect (CodeRabbit 4791357516, deferred).
 
 - `cargo test --workspace --all-targets` passes; live tests pass against local PostgreSQL, MariaDB and Oracle; visual regression passes; the app is checked at 2x against the approved mockups.
@@ -1537,8 +1537,8 @@ Each grep below must find nothing outside the stated exceptions.
 ### As built (batch B)
 - Built in a separate cloud session on `phase4/batch-B`: 81bd205 (db), a4c43cd (UI), 918ea89 (headless tests). `cargo check --workspace --all-targets` clean.
 - Deviations from the contract: `Plan` carries a `SessionId`, not a `SessionKey`; `SessionOpened` is republished after a session reconnects (new pid in the status bar); `RunHandle::canceller()` → `RunCancel` lets a tab cancel from another task; `LaneFailed` keeps Cancel enabled (retried on next Cancel) while the status bar says "Cancel unavailable".
-- Gaps: `GuardReason::LeaveSession` exists but nothing calls it yet (moving the last tab of a session with an open transaction doesn't ask). No new Oracle reset-handshake work; the live break test decides `ORACLE_BREAK_VERIFIED`.
-- Drafted copy needing approval: "Couldn’t open a session" problem; "Running…" in the session list when the statement number is unknown; join picker placement (under the tab strip, right end); Activity lines `-- open session S2 …`, `-- close session S2`, `-- open control lane …`, `-- open metadata session`, `-- cancel (break)`.
+- Gaps: closed in 0af41c5 (LeaveSession guard on moving a tab, and the four remaining headless tests). No new Oracle reset-handshake work; the live break test decides `ORACLE_BREAK_VERIFIED`.
+- Drafted copy, approved 4 Dec 2026 (project owner): "Couldn’t open a session" problem; "Running…" in the session list when the statement number is unknown; join picker placement (under the tab strip, right end); Activity lines `-- open session S2 …`, `-- close session S2`, `-- open control lane …`, `-- open metadata session`, `-- cancel (break)`.
 
 ## Tracker
 
