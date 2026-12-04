@@ -1,6 +1,6 @@
 //! Headless screenshots of Jnana's screens, light and dark, at 2× like a
 //! Retina display: the real `Workspace` in a GPUI test window, drawn by the
-//! real offscreen renderer (Metal on macOS, WGPU on Linux) with the real
+//! real offscreen Metal renderer with the real
 //! text system and Jnana's embedded fonts. No server: connections are
 //! simulated (`ConnectionRegistry::simulate_session`), runs are replayed
 //! (`QueryTab::replay_run`), and History is seeded on disk before launch.
@@ -13,15 +13,18 @@
 //! `cargo test -p jnana-shots -- palette terminal`. A harness of its own
 //! (`harness = false`): GPUI's macOS platform must be created on the main
 //! thread, and libtest runs tests on other threads.
+//!
+//! macOS only, and only with a working GPU renderer: anywhere else (Linux
+//! CI without a GPU, for one) it prints why it skipped and exits 0.
 
 fn main() {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     std::process::exit(shots::run());
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    println!("shots: skipped; GPUI has no headless renderer on this platform");
+    #[cfg(not(target_os = "macos"))]
+    println!("shots: skipped: the screenshots run on macOS only (Metal renderer, the app's fonts)");
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 mod shots {
     use std::panic::AssertUnwindSafe;
     use std::path::{Path, PathBuf};
@@ -84,6 +87,18 @@ mod shots {
                 args.next();
             } else if !a.starts_with('-') {
                 only.push(a);
+            }
+        }
+        // No GPU (a headless CI machine, a VM without Metal): skip, don't fail.
+        match gpui_kit::platform::current_headless_renderer() {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                println!("shots: skipped: GPUI has no headless renderer on this machine");
+                return 0;
+            }
+            Err(e) => {
+                println!("shots: skipped: the headless renderer is unavailable ({e:#})");
+                return 0;
             }
         }
         let out = out_dir();
