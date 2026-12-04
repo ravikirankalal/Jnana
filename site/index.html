@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jnana: a fast, native SQL client that shows you everything it does</title>
+<meta name="description" content="A desktop SQL client for PostgreSQL, MySQL, MariaDB and Oracle, written in Rust and drawn on the GPU. It shows every statement it sends and treats production with care.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#F7F7F4">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#17191E">
+<meta property="og:title" content="Jnana">
+<meta property="og:description" content="A fast, native SQL client that shows you everything it does. PostgreSQL, MySQL / MariaDB, Oracle.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://ravikirankalal.github.io/Jnana/">
+<meta property="og:image" content="https://ravikirankalal.github.io/Jnana/brand/social-preview-dark.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="brand/favicon.ico" sizes="32x32">
+<link rel="icon" href="brand/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="brand/apple-touch-icon.png">
+<link rel="manifest" href="brand/site.webmanifest">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <nav class="wrap nav" aria-label="Main">
+    <a href="./" class="brand" aria-label="Jnana home">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="brand/jnana-lockup-horizontal-dark.svg">
+        <img src="brand/jnana-lockup-horizontal.svg" alt="Jnana" width="114" height="30">
+      </picture>
+    </a>
+    <div class="links">
+      <a href="#features">Features</a>
+      <a href="#install">Install</a>
+      <a href="#compare">Compare</a>
+      <a href="https://github.com/ravikirankalal/Jnana">GitHub</a>
+    </div>
+    <a class="btn primary" href="https://github.com/ravikirankalal/Jnana/releases/latest">Download for macOS</a>
+  </nav>
+</header>
+
+<main id="main">
+  <section class="wrap hero">
+    <p class="engines">PostgreSQL · MySQL / MariaDB · Oracle</p>
+    <h1>A fast, native SQL client that shows you everything it does.</h1>
+    <p class="lede">Written in Rust and drawn on the GPU. One small binary: no client libraries, no JVM, no Electron. It tells you what it sent, what it is about to send, and what happened when a connection dropped.</p>
+    <div class="actions">
+      <a class="btn primary large" href="https://github.com/ravikirankalal/Jnana/releases/latest">Download for macOS</a>
+      <a class="btn large" href="https://github.com/ravikirankalal/Jnana">View on GitHub</a>
+      <span class="note">Alpha · Apple Silicon, macOS 11+ · Apache-2.0</span>
+    </div>
+  </section>
+  <div class="hero-shot">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="screenshots/hero-dark.png">
+      <img class="shot raised" src="screenshots/hero-light.png" alt="Jnana: the schema tree, a SQL query and its results" width="2880" height="1800">
+    </picture>
+  </div>
+
+  <section id="install" class="band">
+    <div class="wrap install">
+      <div class="stack">
+        <h2>Install on macOS</h2>
+        <p class="muted">Paste this into Terminal. It installs Jnana.app in Applications from the latest release, checks the download against its published SHA-256, and opens straight away. Run it again to update.</p>
+        <div class="code">
+          <code id="install-cmd">curl -fsSL https://raw.githubusercontent.com/ravikirankalal/Jnana/main/script/install-macos.sh | bash</code>
+          <button type="button" class="copy" data-copy="install-cmd">Copy</button>
+        </div>
+        <p class="small muted">Or <a href="https://github.com/ravikirankalal/Jnana/releases/latest">download the .zip</a> from the latest release. Jnana isn't notarized yet: the first time, right-click Jnana.app and choose Open.</p>
+      </div>
+      <div class="stack">
+        <h2 class="h3">Linux, Windows and Intel Macs</h2>
+        <p class="muted">No release builds yet. Build from source with Rust:</p>
+        <pre class="code block">git clone https://github.com/ravikirankalal/Jnana
+cd Jnana
+cargo run --release</pre>
+        <a class="small strong" href="https://github.com/ravikirankalal/Jnana/blob/main/docs/DEVELOPING.md">Developer guide: platform libraries, tests, code layout</a>
+      </div>
+    </div>
+  </section>
+
+  <section id="features" class="wrap section">
+    <h2>Why Jnana</h2>
+    <div class="pillars">
+      <div><h3>Native and fast</h3><p>GPU-rendered with <a href="https://www.gpui.rs">GPUI</a>, the framework behind the Zed editor. The first rows paint immediately while the rest stream in. Database work never blocks the window.</p></div>
+      <div class="lit"><h3>Nothing hidden</h3><p>Every statement Jnana sends is in the Activity log, including its own. Server errors appear verbatim with their SQLSTATE or ORA code. When a row limit cuts a result short, it says so.</p></div>
+      <div><h3>Careful with production</h3><p>Writes on Production wait for an explicit Commit, with an auto-rollback timer as a backstop. Grid edits are shown as the exact SQL, with bound values, before anything runs.</p></div>
+      <div><h3>Three engines, nothing to install</h3><p>Pure-Rust drivers for PostgreSQL, MySQL, MariaDB and Oracle. Oracle works without Instant Client.</p></div>
+    </div>
+  </section>
+
+  <section class="wrap features">
+    <article class="feature">
+      <div class="text"><h3>Edit data, then review the exact SQL</h3><p>Change cells, add or delete rows, then press Review. Jnana shows the statements it will run, in one transaction, with every value as a bind variable (<code>$1</code>, <code>?</code> or <code>:1</code>, as the engine expects). Apply runs exactly what you reviewed; if anything fails, the transaction rolls back and nothing changes.</p></div>
+      <picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/review-edits-dark.png"><img class="shot" src="screenshots/review-edits-light.png" alt="Review dialog showing two UPDATEs with their bound values" loading="lazy" width="2880" height="1800"></picture>
+    </article>
+    <article class="feature flip">
+      <div class="text"><h3>See every statement, including Jnana’s own</h3><p>The Activity log (⌘J) records the last 5,000 statements sent to the server with their timing and outcome, tagged as yours or Jnana’s: schema browsing, session setup, cancels. Nothing reaches your database without appearing here.</p></div>
+      <picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/activity-dark.png"><img class="shot" src="screenshots/activity-light.png" alt="Activity log listing your statements and Jnana’s own catalog queries, with timings" loading="lazy" width="2880" height="1800"></picture>
+    </article>
+    <article class="feature">
+      <div class="text"><h3>A session per tab</h3><p>On connections with Confirm commits, each query tab gets its own session and transaction, up to a limit you set, so a transaction in one tab never leaks into another. Group tabs to share a session when you want them to.</p></div>
+      <picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/sessions-per-tab-dark.png"><img class="shot" src="screenshots/sessions-per-tab-light.png" alt="Three query tabs on a Production connection, each with its own session" loading="lazy" width="2880" height="1800"></picture>
+    </article>
+    <article class="feature flip">
+      <div class="text"><h3>Query plans you can read</h3><p>Explain as a tree with estimated against actual rows, cost and time, or as the server’s raw output. PostgreSQL <code>EXPLAIN (ANALYZE, BUFFERS)</code>, MySQL <code>EXPLAIN ANALYZE</code>, MariaDB <code>ANALYZE FORMAT=JSON</code> and Oracle <code>PLAN_TABLE</code>.</p></div>
+      <img class="shot" src="screenshots/explain-analyze-light.png" alt="Query plan tree with estimated and actual rows, cost and time" loading="lazy" width="2880" height="1800">
+    </article>
+    <article class="feature">
+      <div class="text"><h3>Built for the keyboard</h3><p>A command palette (⌘K) for tables, scripts, commands and connections. Completion from the live schema, including columns through aliases. Run any statement by number (⌘1–⌘9), search your history (⌘Y), and keep scripts as real <code>.sql</code> files.</p></div>
+      <picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/palette-dark.png"><img class="shot" src="screenshots/palette-light.png" alt="Command palette searching tables and commands" loading="lazy" width="2880" height="1800"></picture>
+    </article>
+  </section>
+
+  <section class="band">
+    <div class="wrap section">
+      <h2>Guardrails for production</h2>
+      <div class="guards">
+        <div><b>Environment tags</b><span>Production, Staging, Development or Local, visible on every tab.</span></div>
+        <div><b>Confirm commits</b><span>Writes stay in an open transaction until you Commit or Roll back; a countdown rolls back automatically after 5 minutes.</span></div>
+        <div><b>Read-only connections</b><span>Enforced by the server on PostgreSQL and MySQL as well as by Jnana’s own check.</span></div>
+        <div><b>A second look before risky statements</b><span><code>UPDATE</code> or <code>DELETE</code> without <code>WHERE</code>, DDL that commits implicitly, and <code>EXPLAIN ANALYZE</code> of a write outside a transaction.</span></div>
+        <div><b>Honest recovery</b><span>If the connection drops: “Your last statement did not run”, or “Outcome unknown” when it can’t know. It never retries a statement by itself.</span></div>
+        <div><b>No surprise connects</b><span>Restored tabs never connect to Production until you ask.</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="wrap section">
+    <h2>One client for all three</h2>
+    <p class="muted measure">Paste a URL, a JDBC string, a <code>psql</code> or <code>mysql</code> command line, a <code>.env</code> line or an Oracle descriptor, and Jnana fills in the form. It finds local databases (including Docker containers), reads <code>tnsnames.ora</code>, tunnels over SSH with jump hosts, and supports TLS with client certificates. Passwords live in the system keychain.</p>
+    <div class="engines-grid">
+      <figure><img class="shot" src="screenshots/hero-light.png" alt="Jnana connected to PostgreSQL" loading="lazy" width="2880" height="1800"><figcaption>PostgreSQL</figcaption></figure>
+      <figure><img class="shot" src="screenshots/mariadb-result-light.png" alt="Jnana connected to MariaDB" loading="lazy" width="2880" height="1800"><figcaption>MySQL / MariaDB</figcaption></figure>
+      <figure><img class="shot" src="screenshots/oracle-result-light.png" alt="Jnana connected to Oracle" loading="lazy" width="2880" height="1800"><figcaption>Oracle, no Instant Client</figcaption></figure>
+    </div>
+  </section>
+
+  <section id="compare" class="wrap section">
+    <h2>How it compares</h2>
+    <div class="table">
+      <table>
+        <thead><tr><th scope="col"><span class="sr">Aspect</span></th><th scope="col" class="us">Jnana</th><th scope="col">DBeaver Community</th><th scope="col">DataGrip</th><th scope="col">TablePlus</th><th scope="col">pgAdmin</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Built with</th><td class="us">Rust, GPU-rendered</td><td>Java (Eclipse)</td><td>Java (IntelliJ)</td><td>Native (Swift / C#)</td><td>Python, web UI</td></tr>
+          <tr><th scope="row">License</th><td class="us">Apache-2.0</td><td>Apache-2.0</td><td>Proprietary</td><td>Proprietary</td><td>PostgreSQL</td></tr>
+          <tr><th scope="row">Price</th><td class="us">Free</td><td>Free</td><td>Free for non-commercial use, otherwise paid</td><td>Free tier limited to 2 tabs, otherwise paid</td><td>Free</td></tr>
+          <tr><th scope="row">PostgreSQL, MySQL and Oracle</th><td class="us">✓</td><td>✓</td><td>✓</td><td>✓</td><td>PostgreSQL only</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="muted measure small">DBeaver and DataGrip support many more databases and have far larger feature sets; Jnana focuses on three engines and on being quick, transparent and safe with them.</p>
+  </section>
+
+  <section class="cta">
+    <div class="wrap cta-row">
+      <picture class="cta-mark">
+        <source media="(prefers-color-scheme: dark)" srcset="brand/jnana-mark-dark.svg">
+        <img src="brand/jnana-mark.svg" alt="" width="88" height="88">
+      </picture>
+      <div class="grow"><h2>Try the alpha</h2><p class="muted">Free and open source. Expect rough edges, and tell us about them.</p></div>
+      <div class="actions">
+        <a class="btn primary large" href="https://github.com/ravikirankalal/Jnana/releases/latest">Download for macOS</a>
+        <a class="btn large" href="https://github.com/ravikirankalal/Jnana/issues">Report an issue</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-row">
+    <span>Jnana (<span lang="hi">ज्ञान</span>, “knowledge”) · Apache-2.0</span>
+    <span class="grow"></span>
+    <a href="https://github.com/ravikirankalal/Jnana">GitHub</a>
+    <a href="https://github.com/ravikirankalal/Jnana/releases">Releases</a>
+    <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/DEVELOPING.md">Developer guide</a>
+    <a href="https://github.com/ravikirankalal/Jnana/blob/main/LICENSE">License</a>
+  </div>
+</footer>
+
+<script>
+{
+  // Copy buttons: copy the text of the element they name, and say so.
+  for (const button of document.querySelectorAll('button[data-copy]')) {
+    button.addEventListener('click', async () => {
+      const text = document.getElementById(button.dataset.copy)?.textContent ?? '';
+      try {
+        await navigator.clipboard.writeText(text);
+        button.textContent = 'Copied';
+      } catch {
+        button.textContent = 'Select and copy';
+      }
+      setTimeout(() => { button.textContent = 'Copy'; }, 2000);
+    });
+  }
+}
+</script>
+</body>
+</html>
