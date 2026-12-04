@@ -782,7 +782,7 @@ impl HistoryTab {
                 }
                 (Shape::Row, Some(rsa), Some(rsb)) => Computed::Row(compare::row_compare(&rsa, &rsb)),
                 (_, Some(rsa), Some(rsb)) => {
-                    // Rows matched by the newer run's recorded key.
+                    // Rows aligned by the newer run's recorded key.
                     let diff = diff_results_by(&rsa, &rsb, &bc.key);
                     let table = TableDiff::new(&rsa, &rsb, &diff, &bc.key);
                     Computed::Table(Arc::new(table), Arc::new(rsa), Arc::new(rsb))
@@ -912,7 +912,7 @@ impl HistoryTab {
         let text = match &self.view {
             View::Single(v) => match &v.table {
                 Some(table) => Some(table.read(cx).delegate().export_rows().render(TextFormat::Tsv, &FormatOptions::default())),
-                None => self.run(v.run).filter(|r| !r.ok).map(|r| r.summary.clone()),
+                None => self.run(v.run).filter(|r| !r.ok).map(|r| r.error.as_ref().map_or_else(|| r.summary.clone(), |e| e.text.clone())),
             },
             View::Compare(c) => match &c.body {
                 CompareBody::Table(t) => Some(t.grid.read(cx).delegate().to_tsv()),

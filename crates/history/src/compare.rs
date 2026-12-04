@@ -356,7 +356,7 @@ pub struct TableDiff {
     pub removed: usize,
     pub changed: usize,
     pub unchanged: usize,
-    /// How rows were matched: the recorded key's label ("Rows matched by the
+    /// How rows were matched: the recorded key's label ("Rows aligned by the
     /// primary key (id)"), the column the diff fell back to, or content.
     pub alignment: String,
 }
@@ -366,7 +366,7 @@ pub struct TableDiff {
 pub fn alignment(diff: &ResultDiff, key: &KeyRule) -> String {
     match &diff.key_column {
         Some(k) if *k == key.columns().join(", ") => key.label(),
-        Some(k) => format!("Rows matched by {k}"),
+        Some(k) => format!("Rows aligned by {k}"),
         None => KeyRule::None.label(),
     }
 }
@@ -470,31 +470,42 @@ pub fn message_compare(a: &RunRecord, b: &RunRecord, now: chrono::DateTime<chron
         (false, true) => Some("now succeeds".to_string()),
         _ => None,
     };
-    let rows = |r: &RunRecord| match (r.ok, r.rows) {
+    // Rows a write affected, else the rows a read returned.
+    let count = |r: &RunRecord| r.affected.or(r.rows);
+    let rows = |r: &RunRecord| match (r.ok, count(r)) {
         (false, _) => "none, the statement failed".to_string(),
         (true, Some(n)) => jnana_db::fmt::count(n),
         (true, None) => "—".to_string(),
     };
-    let rows_change = match (a.ok && b.ok, a.rows, b.rows) {
+    let rows_change = match (a.ok && b.ok, count(a), count(b)) {
         (true, Some(x), Some(y)) if x != y => Some(signed(y as f64 - x as f64, 0)),
         _ => None,
     };
+    // What the server reported: the error verbatim, else the command tag.
+    let message = |r: &RunRecord| match (&r.error, &r.command) {
+        (Some(e), _) => e.text.clone(),
+        (None, Some(c)) if r.ok => c.clone(),
+        _ => r.summary.clone(),
+    };
+    let state = |r: &RunRecord| r.error.as_ref().and_then(|e| e.sqlstate.clone().or_else(|| e.code.clone())).unwrap_or_else(|| "—".into());
     let ms = |r: &RunRecord| jnana_db::fmt::duration(r.elapsed);
     let elapsed_change = {
         let d = b.elapsed.as_secs_f64() * 1000.0 - a.elapsed.as_secs_f64() * 1000.0;
         (a.elapsed != b.elapsed).then(|| format!("{} ms", signed(d, if d.abs() < 10.0 { 2 } else { 1 })))
     };
-    let same = |x: &String, y: &String| (x != y).then(|| "changed".to_string());
-    let (ma, mb) = (a.summary.clone(), b.summary.clone());
-    let message_change = same(&ma, &mb);
+    let (ma, mb) = (message(a), message(b));
+    // A different message is plain to see; the change column is for what
+    // a word sums up.
     let (fa, fb) = (a.source.label(), b.source.label());
+    let from_change = (fa != fb).then(|| "different source".to_string());
     let (ra, rb) = (crate::text::when_of(a, now), crate::text::when_of(b, now));
     vec![
         MessageLine { label: "Outcome", a: outcome(a), b: outcome(b), change: outcome_change },
-        MessageLine { label: "Message", a: ma, b: mb, change: message_change },
+        MessageLine { label: "Message", a: ma, b: mb, change: None },
         MessageLine { label: "Rows affected", a: rows(a), b: rows(b), change: rows_change },
         MessageLine { label: "Elapsed", a: ms(a), b: ms(b), change: elapsed_change },
-        MessageLine { label: "From", a: fa, b: fb, change: None },
+        MessageLine { label: "SQLSTATE", a: state(a), b: state(b), change: None },
+        MessageLine { label: "From", a: fa, b: fb, change: from_change },
         MessageLine { label: "Ran", a: ra, b: rb, change: None },
     ]
 }
@@ -573,9 +584,9 @@ mod tests {
         let tags: Vec<String> = t.columns.iter().map(DiffColumn::tag).collect();
         assert_eq!(tags, ["int4", "retyped int4 → int8", "removed · text", "added · text"]);
         assert_eq!((t.added, t.removed, t.changed, t.unchanged), (1, 1, 1, 1));
-        assert_eq!(t.alignment, "Rows matched by the first column (id)");
+        assert_eq!(t.alignment, "Rows aligned by id (first column)");
         // No recorded key: the column the diff found is named.
-        assert_eq!(alignment(&diff, &KeyRule::None), "Rows matched by id");
+        assert_eq!(alignment(&diff, &KeyRule::None), "Rows aligned by id");
         assert_eq!(t.shown(true).len(), 3);
         let changed = t.rows.iter().find(|r| r.state == RowState::Changed).unwrap();
         let qty = &t.columns[1];
@@ -592,13 +603,15 @@ mod tests {
 
     #[test]
     fn the_message_compare_says_what_changed() {
-        let a = run(1, 120, true, Some(412));
+        let a = RunRecord { command: Some("UPDATE 412".into()), affected: Some(412), ..run(1, 120, true, Some(412)) };
         let mut b = run(2, 0, false, None);
-        b.summary = "relation \"orders\" does not exist".into();
+        b.error = Some(jnana_db::history::RunError::parse("ERROR 42P01: relation \"orders\" does not exist"));
         let lines = message_compare(&a, &b, chrono::Local::now());
         assert_eq!(lines[0].change.as_deref(), Some("now fails"));
-        assert_eq!(lines[2].b, "none, the statement failed");
-        assert_eq!(lines[1].change.as_deref(), Some("changed"));
+        assert_eq!(lines[1].a, "UPDATE 412");
+        assert_eq!(lines[1].b, "ERROR 42P01: relation \"orders\" does not exist");
+        assert_eq!((lines[2].a.as_str(), lines[2].b.as_str()), ("412", "none, the statement failed"));
+        assert_eq!((lines[4].label, lines[4].b.as_str()), ("SQLSTATE", "42P01"));
     }
 
     #[test]

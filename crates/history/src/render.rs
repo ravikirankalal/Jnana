@@ -836,6 +836,22 @@ impl HistoryTab {
 
     fn render_error(&self, run: &RunRecord, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        // The error as the server sent it (runs from before phase 7: the
+        // summary, which is its first line).
+        let full = run.error.as_ref().map(|e| e.text.clone()).unwrap_or_else(|| run.summary.clone());
+        let headline = text::error_headline(&full);
+        let code = run.error.as_ref().and_then(|e| e.code.clone().or_else(|| e.sqlstate.clone()));
+        let mut facts = Vec::new();
+        if let Some(e) = &run.error {
+            if let Some(state) = &e.sqlstate {
+                facts.push(("SQLSTATE", state.clone(), true));
+            }
+            match (e.line, e.column) {
+                (Some(l), Some(c)) => facts.push(("Position", format!("line {l}, column {c}"), true)),
+                (Some(l), None) => facts.push(("Position", format!("line {l}"), true)),
+                _ => {}
+            }
+        }
         v_flex()
             .flex_1()
             .min_h_0()
@@ -853,14 +869,27 @@ impl HistoryTab {
                         h_flex()
                             .gap_2()
                             .child(Icon::new(AppIcon::Error).small().text_color(theme.danger))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("The server returned an error")),
+                            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(headline)))
+                            .when_some(code, |this, code| {
+                                this.child(
+                                    div()
+                                        .flex_none()
+                                        .px_1()
+                                        .rounded_sm()
+                                        .bg(theme.danger.opacity(0.13))
+                                        .text_color(theme.danger)
+                                        .font_family(theme.mono_font_family.clone())
+                                        .text_xs()
+                                        .child(SharedString::from(code)),
+                                )
+                            }),
                     )
                     .child(
                         div()
                             .font_family(theme.mono_font_family.clone())
                             .text_xs()
                             .whitespace_normal()
-                            .child(SharedString::from(run.summary.clone())),
+                            .children(full.lines().map(|line| div().min_h(rems(1.)).child(SharedString::from(line.to_string())))),
                     ),
             )
             .child(
@@ -869,7 +898,7 @@ impl HistoryTab {
                     .text_color(theme.muted_foreground)
                     .child("Errors keep the run record and the server’s message verbatim. No rows are kept."),
             )
-            .child(self.render_facts(run, Vec::new(), cx))
+            .child(self.render_facts(run, facts, cx))
             .into_any_element()
     }
 
@@ -932,7 +961,7 @@ impl HistoryTab {
         };
         let mut extra = Vec::new();
         if run.result == ResultState::NotRead && run.ok {
-            extra.push(("Server reported", run.summary.clone(), true));
+            extra.push(("Server reported", run.command.clone().unwrap_or_else(|| run.summary.clone()), true));
             if let Some(class) = run.class {
                 extra.push(("Kind", format!("{class:?}, as classified by the safety check"), false));
             }

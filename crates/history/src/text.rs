@@ -114,6 +114,18 @@ pub fn keep_results_marker(keep: bool, at: DateTime<Local>, connection: &str, no
     crate::timeline::Marker { at, text }
 }
 
+/// An error's first line without the server's tag: `relation "orders" does
+/// not exist` from `ERROR:  relation "orders" does not exist`, `ERROR 1146
+/// (42S02): …` or `ORA-00942: …`.
+pub fn error_headline(text: &str) -> String {
+    let first = text.lines().next().unwrap_or_default().trim();
+    let tagged = ["ERROR", "FATAL", "PANIC", "WARNING", "ORA-", "PLS-", "SP2-"];
+    match first.split_once(':') {
+        Some((tag, rest)) if tagged.iter().any(|t| tag.trim_start().starts_with(t)) && !rest.trim().is_empty() => rest.trim().to_string(),
+        _ => first.to_string(),
+    }
+}
+
 /// Elapsed time as everywhere in Jnana: "18.0 ms", "1.82 s".
 pub fn elapsed_label(run: &RunRecord) -> String {
     fmt::duration(run.elapsed)
@@ -212,6 +224,14 @@ mod tests {
         assert_eq!(run_rows_text(&write, None), "UPDATE 412");
         let large = RunRecord { shape: ResultShape::Table, result: ResultState::TooLarge, ..run(now, true, Some(1279)) };
         assert_eq!(run_rows_text(&large, None), "1,279 rows · not kept");
+    }
+
+    #[test]
+    fn error_headlines_drop_the_servers_tag() {
+        assert_eq!(error_headline("ERROR:  relation \"orders\" does not exist\nLINE 1: select"), "relation \"orders\" does not exist");
+        assert_eq!(error_headline("ERROR 1146 (42S02): Table 'shop.x' doesn't exist"), "Table 'shop.x' doesn't exist");
+        assert_eq!(error_headline("ORA-00942: table or view does not exist"), "table or view does not exist");
+        assert_eq!(error_headline("connection reset"), "connection reset");
     }
 
     #[test]

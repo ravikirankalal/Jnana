@@ -99,7 +99,7 @@ fn the_timeline_folds_same_results_and_marks_changes(cx: &mut TestAppContext) {
         let changes: Vec<&str> =
             t.items().iter().filter_map(|i| if let Item::Change { text, .. } = i { Some(text.as_str()) } else { None }).collect();
         // As the store recorded them (RunRecord::change).
-        assert_eq!(changes, ["count 1,502 → 1,616", "count 1,204 → 1,502"]);
+        assert_eq!(changes, ["count changed 1,502 → 1,616", "count changed 1,204 → 1,502"]);
     });
 }
 
