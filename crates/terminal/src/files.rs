@@ -71,6 +71,13 @@ pub fn complete_path(prefix: &str, base: &Path) -> Vec<String> {
     };
     let folder = resolve(&dir, None, base);
     let Ok(entries) = std::fs::read_dir(&folder) else { return Vec::new() };
+    // What goes before each name: the folder as typed, with one `/` (a typed
+    // `sub/` or `/` already ends with it).
+    let lead = match dir.to_string_lossy().into_owned() {
+        d if d.is_empty() => String::new(),
+        d if d.ends_with('/') => d,
+        d => format!("{d}/"),
+    };
     let mut out: Vec<String> = entries
         .filter_map(Result::ok)
         .filter_map(|e| {
@@ -79,7 +86,7 @@ pub fn complete_path(prefix: &str, base: &Path) -> Vec<String> {
                 return None;
             }
             let slash = if e.file_type().ok()?.is_dir() { "/" } else { "" };
-            Some(format!("{}{name}{slash}", if dir.as_os_str().is_empty() { String::new() } else { format!("{}/", dir.display()) }))
+            Some(format!("{lead}{name}{slash}"))
         })
         .collect();
     out.sort();
@@ -110,6 +117,27 @@ mod tests {
         start_output(&path, false).unwrap();
         assert_eq!(read_text(&path).unwrap(), "");
         assert_eq!(complete_path("ou", &dir), vec!["out.txt".to_string()]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn path_completion_lists_folders_hides_dot_files_and_keeps_one_slash() {
+        let dir = std::env::temp_dir().join(format!("jnana-term-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        for f in ["sub/a.sql", "sub/b.sql", ".hidden.sql", "seed.sql"] {
+            write_text(&dir.join(f), "select 1;").unwrap();
+        }
+        // Folders end with `/`; dot files only when the typed part starts with a dot.
+        assert_eq!(complete_path("s", &dir), vec!["seed.sql".to_string(), "sub/".to_string()]);
+        assert_eq!(complete_path("", &dir), vec!["seed.sql".to_string(), "sub/".to_string()]);
+        assert_eq!(complete_path(".h", &dir), vec![".hidden.sql".to_string()]);
+        // Inside a folder, typed with or without a name after its slash: one slash.
+        assert_eq!(complete_path("sub/", &dir), vec!["sub/a.sql".to_string(), "sub/b.sql".to_string()]);
+        assert_eq!(complete_path("sub/a", &dir), vec!["sub/a.sql".to_string()]);
+        let abs = format!("{}/", dir.join("sub").display());
+        assert_eq!(complete_path(&abs, Path::new("/elsewhere")), vec![format!("{abs}a.sql"), format!("{abs}b.sql")]);
+        // A folder that isn't there: nothing.
+        assert!(complete_path("nope/x", &dir).is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

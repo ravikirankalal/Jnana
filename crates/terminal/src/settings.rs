@@ -301,4 +301,35 @@ mod tests {
         assert_eq!(also_remove_text(&["network".into()]), "Also remove the variable network");
         assert_eq!(also_remove_text(&["a".into(), "b".into()]), "Also remove 2 variables: a, b");
     }
+
+    #[test]
+    fn switches_take_the_clients_words_and_bad_text_is_refused() {
+        let b = SettingValue::Bool(false);
+        for (text, want) in [("on", Some(true)), (" TRUE ", Some(true)), ("1", Some(true)), ("Off", Some(false)), ("0", Some(false)), ("yes", None)] {
+            assert_eq!(parse_value(text, &b), want.map(SettingValue::Bool), "{text}");
+        }
+        let c = SettingValue::Choice { value: "off".into(), options: vec!["off".into(), "auto".into()] };
+        assert_eq!(parse_value("sometimes", &c), None);
+        assert_eq!(parse_value(" 12abc", &SettingValue::Int(1)), None);
+        assert_eq!(parse_value("  (none) ", &SettingValue::Text(String::new())), Some(SettingValue::Text("(none)".into())));
+        // Oracle says ON/OFF, the others on/off.
+        assert_eq!((word(&SettingValue::Bool(true), Engine::Oracle), word(&SettingValue::Bool(false), Engine::MySql)), ("ON".into(), "off".into()));
+    }
+
+    #[test]
+    fn the_sheets_counts_columns_and_add_buttons() {
+        assert_eq!(changed_words(0), (String::new(), "All defaults".into()));
+        assert_eq!(changed_words(2), ("2 changed".into(), "2 changed in this terminal".into()));
+        // Every group shows in exactly one column, on every engine.
+        for engine in [Engine::Postgres, Engine::MySql, Engine::Oracle] {
+            let [left, right] = columns(engine);
+            assert!(left.iter().all(|g| !right.contains(g)), "{engine:?}");
+        }
+        assert_eq!(add_action(Engine::Postgres, SettingGroup::Variables), Some(("Add a variable", "\\set name value")));
+        assert_eq!(add_action(Engine::MySql, SettingGroup::Variables), None);
+        assert_eq!(add_action(Engine::Oracle, SettingGroup::Display).map(|a| a.0), Some("Add a column format"));
+        // A switch matches its on/off word.
+        let rows = rows(vec![info("timing", SettingValue::Bool(true), SettingValue::Bool(false), None)], Engine::Postgres, |_| None);
+        assert!(matches(&rows[0], "ON") && !matches(&rows[0], "off"));
+    }
 }

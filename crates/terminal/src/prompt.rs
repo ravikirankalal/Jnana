@@ -196,12 +196,15 @@ pub fn collapse_level(w: &Where, columns: usize) -> u8 {
 /// "6 ms", "1.2 s", "2 min 5 s".
 pub fn duration(d: Duration) -> String {
     let ms = d.as_millis();
+    // Tenths of a second, rounded as `{:.1}` would; 59.95 s and up is a minute.
+    let tenths = (ms + 50) / 100;
     if ms < 1000 {
         format!("{ms} ms")
-    } else if ms < 60_000 {
-        format!("{:.1} s", d.as_secs_f64())
+    } else if tenths < 600 {
+        format!("{}.{} s", tenths / 10, tenths % 10)
     } else {
-        format!("{} min {} s", ms / 60_000, (ms % 60_000) / 1000)
+        let s = (ms + 500) / 1000;
+        format!("{} min {} s", s / 60, s % 60)
     }
 }
 
@@ -304,5 +307,17 @@ mod tests {
         assert_eq!(txn_header(3, Duration::from_secs(108)), "In transaction · 3 writes · open 1 min 48 s");
         assert_eq!(txn_header(1, Duration::from_secs(40)), "In transaction · 1 write · open 40 s");
         assert_eq!(running(Duration::from_millis(12_400)), "running 12.4 s");
+    }
+
+    #[test]
+    fn durations_never_say_sixty_seconds() {
+        assert_eq!(duration(Duration::from_millis(6)), "6 ms");
+        assert_eq!(duration(Duration::from_millis(999)), "999 ms");
+        assert_eq!(duration(Duration::from_millis(1_000)), "1.0 s");
+        assert_eq!(duration(Duration::from_millis(1_249)), "1.2 s");
+        assert_eq!(duration(Duration::from_millis(59_940)), "59.9 s");
+        // Rounding up to 60.0 s would read wrong: it is a minute.
+        assert_eq!(duration(Duration::from_millis(59_960)), "1 min 0 s");
+        assert_eq!(duration(Duration::from_millis(125_000)), "2 min 5 s");
     }
 }

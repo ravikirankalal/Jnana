@@ -777,7 +777,7 @@ impl TerminalTab {
                     .items_start()
                     .child(prompt_column(first, &starts, line_h, theme))
                     .child(
-                        div().key_context(crate::CONTEXT).flex_1().min_w_0().h(line_h * rows as f32).child(
+                        div().key_context(crate::PROMPT_CONTEXT).flex_1().min_w_0().h(line_h * rows as f32).child(
                             Editor::new(&self.editor)
                                 .appearance(false)
                                 .bordered(false)
@@ -825,7 +825,8 @@ fn pid_word(engine: Engine) -> &'static str {
 /// "PostgreSQL 16.15", "MariaDB 11.4.4", "Oracle Database 23ai".
 fn short_version_line(engine: Engine, version: &str) -> String {
     match engine {
-        Engine::Postgres => version.split(" on ").next().unwrap_or(version).split(',').next().unwrap_or(version).trim().to_string(),
+        // `version()`: "PostgreSQL 16.4 (Debian 16.4-1.pgdg120+2) on x86_64…": the name and number.
+        Engine::Postgres => version.split(" on ").next().unwrap_or(version).split(',').next().unwrap_or(version).split_whitespace().take(2).collect::<Vec<_>>().join(" "),
         Engine::MySql => {
             let v = version.split_whitespace().next().unwrap_or(version);
             match v.split_once("-MariaDB") {
@@ -833,7 +834,11 @@ fn short_version_line(engine: Engine, version: &str) -> String {
                 None => format!("MySQL {v}"),
             }
         }
-        Engine::Oracle => version.split_whitespace().take(3).collect::<Vec<_>>().join(" "),
+        // "Oracle 23.0.0.0.0" (the driver) or "Oracle Database 23ai Free …": the release's name.
+        Engine::Oracle => match crate::prompt::dialect_label(engine, version).strip_prefix("ora ") {
+            Some(release) => format!("Oracle Database {release}"),
+            None => "Oracle Database".into(),
+        },
     }
 }
 
@@ -1000,12 +1005,27 @@ pub(super) const FIRST_BLOCK_ITEM: usize = 1;
 
 #[cfg(test)]
 mod tests {
-    use super::rows_word;
+    use super::{pid_word, rows_word, short_version_line};
+    use jnana_db::Engine;
 
     #[test]
     fn one_row_is_singular() {
         assert_eq!(rows_word(1), "1 row");
         assert_eq!(rows_word(0), "0 rows");
         assert_eq!(rows_word(2), "2 rows");
+    }
+
+    #[test]
+    fn the_first_line_names_the_server_shortly() {
+        let line = |e, v| short_version_line(e, v);
+        assert_eq!(line(Engine::Postgres, "PostgreSQL 16.15 on aarch64-apple-darwin23.6.0, compiled by Apple clang"), "PostgreSQL 16.15");
+        assert_eq!(line(Engine::Postgres, "PostgreSQL 16.4 (Debian 16.4-1.pgdg120+2) on x86_64-pc-linux-gnu, compiled by gcc"), "PostgreSQL 16.4");
+        assert_eq!(line(Engine::Postgres, "PostgreSQL 17.2, compiled by Visual C++"), "PostgreSQL 17.2");
+        assert_eq!(line(Engine::MySql, "11.4.4-MariaDB-ubu2404"), "MariaDB 11.4.4");
+        assert_eq!(line(Engine::MySql, "8.0.36"), "MySQL 8.0.36");
+        assert_eq!(line(Engine::Oracle, "Oracle 23.0.0.0.0"), "Oracle Database 23ai");
+        assert_eq!(line(Engine::Oracle, "Oracle 19.3.0.0.0"), "Oracle Database 19c");
+        assert_eq!(line(Engine::Oracle, "Oracle"), "Oracle Database");
+        assert_eq!((pid_word(Engine::Postgres), pid_word(Engine::MySql), pid_word(Engine::Oracle)), ("pid", "id", "sid"));
     }
 }
