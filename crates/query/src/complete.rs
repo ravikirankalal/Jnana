@@ -338,6 +338,50 @@ mod tests {
     }
 
     #[test]
+    fn quoted_names_deletes_and_joins_name_their_tables() {
+        assert_eq!(
+            referenced_tables("select * from \"Sales\".\"Order Lines\" as ol"),
+            vec![TableRef { schema: Some("Sales".into()), table: "Order Lines".into(), alias: Some("ol".into()) }]
+        );
+        assert_eq!(
+            referenced_tables("select * from `shop`.`orders` o"),
+            vec![TableRef { schema: Some("shop".into()), table: "orders".into(), alias: Some("o".into()) }]
+        );
+        assert_eq!(referenced_tables("delete from logs where id = 1")[0], TableRef { schema: None, table: "logs".into(), alias: None });
+        // A join keyword after a table is not its alias.
+        let refs = referenced_tables("select * from orders left join items i on i.order_id = orders.id natural join notes");
+        assert_eq!(
+            refs.iter().map(|r| (r.table.as_str(), r.alias.as_deref())).collect::<Vec<_>>(),
+            [("orders", None), ("items", Some("i")), ("notes", None)]
+        );
+        // A subquery names no table of its own; the tables inside it count.
+        let refs = referenced_tables("select * from (select * from customers) c");
+        assert_eq!(refs.iter().map(|r| r.table.as_str()).collect::<Vec<_>>(), ["customers"]);
+        assert!(referenced_tables("select 1").is_empty());
+    }
+
+    #[test]
+    fn a_qualifier_after_a_quoted_name_and_completions_inside_words() {
+        // Inside a word: the prefix is what is before the cursor.
+        assert_eq!(site("select custo_id", 10), Site { start: 7, qualifier: None, prefix: "cus".into() });
+        assert_eq!(site("from `shop`.or", 14), Site { start: 12, qualifier: Some("shop".into()), prefix: "or".into() });
+        // Non-ASCII names are words.
+        assert_eq!(site("select prénom", 12), Site { start: 7, qualifier: None, prefix: "prén".into() });
+        // An offset past the end is the end.
+        assert_eq!(site("select a", 99).prefix, "a");
+    }
+
+    #[test]
+    fn inserted_names_are_quoted_only_when_the_engine_needs_it() {
+        assert_eq!(insert_ident("orders", None), "orders");
+        assert_eq!(insert_ident("ORDERS", Some(Engine::Oracle)), "ORDERS");
+        assert_eq!(insert_ident("orders", Some(Engine::Oracle)), "\"orders\"");
+        assert_eq!(insert_ident("Order Lines", Some(Engine::Postgres)), "\"Order Lines\"");
+        assert_eq!(insert_ident("orders", Some(Engine::MySql)), "orders");
+        assert_eq!(insert_ident("order lines", Some(Engine::MySql)), "`order lines`");
+    }
+
+    #[test]
     fn prefixes() {
         assert!(matches_prefix("customers", "CUS"));
         assert!(matches_prefix("x", ""));

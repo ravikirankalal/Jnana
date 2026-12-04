@@ -1602,4 +1602,36 @@ mod tests {
         g.set_edit_session(None);
         assert_eq!(g.lead(), 1);
     }
+
+    #[test]
+    fn an_edited_key_is_found_by_its_fetched_value() {
+        let mut g = grid(&[[Some("10"), Some("pending")]]);
+        g.set_edit_session(Some(EditSession::new(TableRef::new("public", "orders"), vec![0])));
+        g.set_edit_value(EditCell::Fetched(0, 0), Some("11".into()));
+        assert_eq!(
+            g.edit_changes(),
+            [RowChange::Update { key: vec![Some("10".into())], values: vec![(0, Some("11".into()))] }],
+            "the WHERE finds the row by the key it had"
+        );
+    }
+
+    #[test]
+    fn edits_reach_the_row_shown_after_a_sort_a_filter_or_a_hidden_key() {
+        let mut g = grid(&[[Some("10"), Some("pending")], [Some("25"), Some("paid")], [Some("7"), Some("paid")]]);
+        g.set_edit_session(Some(EditSession::new(TableRef::new("public", "orders"), vec![0])));
+        // Sorted by id descending: view row 0 is id 25 (data row 1).
+        g.sort = Some((0, ColumnSort::Descending));
+        g.apply_sort(0, ColumnSort::Descending);
+        assert_eq!(g.value(0, 0), Some("25"));
+        // Table column 3 is data column 1 (after the checkbox and row number).
+        g.set_cell_null(0, 3);
+        assert_eq!(g.edit_changes(), [RowChange::Update { key: vec![Some("25".into())], values: vec![(1, None)] }]);
+        g.edit_session_mut().unwrap().discard();
+        // The key column hidden: table column 2 is now the note, and the key
+        // still comes from the hidden id.
+        g.hide_column(0);
+        assert_eq!(g.data_col(2), Some(1));
+        g.set_cell_null(2, 2);
+        assert_eq!(g.edit_changes(), [RowChange::Update { key: vec![Some("7".into())], values: vec![(1, None)] }]);
+    }
 }

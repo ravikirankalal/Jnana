@@ -224,6 +224,21 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_script_says_where_and_a_leading_comment_is_not_the_verb() {
+        let m = script_stopped(2, 5).expect("stopped early");
+        assert_eq!(m.title, "Script stopped after statement 2 of 5");
+        assert_eq!(m.body.as_deref(), Some("Statements after the error were not sent."));
+        assert!(script_stopped(5, 5).is_none(), "a finished script has no note");
+        assert_eq!(verb("-- monthly\n/* v2 */ delete from t"), "DELETE");
+        assert_eq!(verb("(select 1)"), "SELECT");
+        assert_eq!(verb("   "), "Statement");
+        let m = for_summary(&result("-- fix\ndelete from t where id = 3", StreamOutcome::Affected(0)), 1000);
+        assert_eq!(m.title, "DELETE affected 0 rows in 12.4 ms", "a write says how many rows, even none");
+        assert_eq!(plural(1, "write"), "1 write");
+        assert_eq!(plural(1200, "row"), "1,200 rows");
+    }
+
+    #[test]
     fn titles() {
         let m = for_summary(&result("select * from t", StreamOutcome::Rows { count: 1000, truncated: true }), 1000);
         assert_eq!(m.title, "SELECT returned 1,000 rows in 12.4 ms");

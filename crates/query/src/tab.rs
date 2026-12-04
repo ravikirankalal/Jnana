@@ -166,6 +166,32 @@ enum RunKind {
     Table,
 }
 
+/// What a run of `kind` sends from the editor's `text`: the range it marks
+/// (none for the whole file) and the script. ⌘↵ sends the selection when
+/// there is one, else the statement at the cursor; `numbered` gives a file
+/// statement's range.
+fn run_text(
+    kind: RunKind,
+    text: &str,
+    selection: std::ops::Range<usize>,
+    cursor: usize,
+    engine: Engine,
+    numbered: impl FnOnce(usize) -> Option<std::ops::Range<usize>>,
+) -> (Option<std::ops::Range<usize>>, String) {
+    let ran = match kind {
+        RunKind::Statement if !selection.is_empty() => Some(selection),
+        RunKind::Statement => jnana_db::sql::statement_at(text, cursor, engine),
+        RunKind::Numbered(ix) => numbered(ix),
+        RunKind::Script | RunKind::Table => None,
+    };
+    let script = match (kind, &ran) {
+        (RunKind::Script | RunKind::Table, _) => text.to_string(),
+        (_, Some(range)) => text.get(range.clone()).unwrap_or_default().to_string(),
+        (_, None) => String::new(),
+    };
+    (ran, script)
+}
+
 /// The table a table tab is tied to for its whole life (schema and name, as
 /// the server spells them), whatever SQL is typed below its table query.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1513,12 +1539,9 @@ impl QueryTab {
         if text.trim().is_empty() {
             return;
         }
-        let ran = match kind {
-            RunKind::Statement if !selection.is_empty() => Some(selection.clone()),
-            RunKind::Statement => jnana_db::sql::statement_at(&text, cursor, connection.engine()),
-            RunKind::Numbered(ix) => self.statements.get(ix).map(|s| s.range().clone()),
-            RunKind::Script | RunKind::Table => None,
-        };
+        let (ran, script) = run_text(kind, &text, selection.clone(), cursor, connection.engine(), |ix| {
+            self.statements.get(ix).map(|s| s.range().clone())
+        });
         // Which file statement the run starts at, to number its results and
         // mark its progress in the gutter.
         let base = match kind {
@@ -1536,14 +1559,6 @@ impl QueryTab {
             None => self.ran_range.clear(cx),
         }
 
-        let script = match kind {
-            RunKind::Statement if !selection.is_empty() => text.get(selection).unwrap_or_default().to_string(),
-            RunKind::Statement | RunKind::Numbered(_) => match &ran {
-                Some(range) => text[range.clone()].to_string(),
-                None => String::new(),
-            },
-            RunKind::Script | RunKind::Table => text,
-        };
         let statements = jnana_db::sql::split_statements(&script, connection.engine());
         let total = statements.len();
         if total == 0 {
@@ -3425,6 +3440,27 @@ impl Render for QueryTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_sends_the_selection_else_the_cursor_statement_and_a_script_the_file() {
+        let text = "SELECT 1;\nSELECT 2;\nUPDATE t SET a = 1;";
+        let none = |_: usize| None;
+        // ⌘↵ with the cursor in the second statement: that one only.
+        let (ran, script) = run_text(RunKind::Statement, text, 13..13, 13, Engine::Postgres, none);
+        assert!(script.trim_end_matches(';').trim() == "SELECT 2", "{script:?}");
+        assert_eq!(&text[ran.unwrap()], script);
+        // A selection wins over the cursor, even across statements.
+        let (ran, script) = run_text(RunKind::Statement, text, 0..19, 13, Engine::Postgres, none);
+        assert_eq!((ran, script.as_str()), (Some(0..19), "SELECT 1;\nSELECT 2;"));
+        // ⌘⇧↵: the whole file, with no range marked.
+        let (ran, script) = run_text(RunKind::Script, text, 0..5, 3, Engine::Postgres, none);
+        assert_eq!((ran, script.as_str()), (None, text));
+        // A numbered run takes the file statement's range.
+        let (ran, script) = run_text(RunKind::Numbered(2), text, 0..5, 3, Engine::Postgres, |ix| (ix == 2).then_some(20..39));
+        assert_eq!((ran, script.as_str()), (Some(20..39), "UPDATE t SET a = 1;"));
+        // No such statement: nothing to send.
+        assert_eq!(run_text(RunKind::Numbered(9), text, 0..0, 0, Engine::Postgres, none), (None, String::new()));
+    }
 
     #[test]
     fn durations_split_into_figure_and_unit() {

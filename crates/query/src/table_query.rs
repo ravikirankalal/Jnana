@@ -1964,6 +1964,30 @@ mod tests {
     }
 
     #[test]
+    fn local_filters_treat_null_as_sql_does_and_text_eq_exactly() {
+        // NULL passes only IS NULL: not "≠ x", not "does not contain x".
+        assert!(!local_match(&f(FilterOp::Ne, "text", "x"), None));
+        assert!(!local_match(&f(FilterOp::NotContains, "text", "x"), None));
+        assert!(!local_match(&f(FilterOp::IsNotNull, "text", ""), None));
+        assert!(local_match(&f(FilterOp::IsNotNull, "text", ""), Some("")), "an empty string is a value");
+        // "Filter by this value" on text is exact: case counts.
+        assert!(local_match(&f(FilterOp::Eq, "text", "Paid"), Some("Paid")));
+        assert!(!local_match(&f(FilterOp::Eq, "text", "Paid"), Some("paid")));
+        assert!(local_match(&f(FilterOp::Ne, "text", "Paid"), Some("paid")));
+        // The LIKE operators ignore case beyond ASCII.
+        assert!(local_match(&f(FilterOp::EndsWith, "text", "STRASSE"), Some("Hauptstrasse")));
+        assert!(local_match(&f(FilterOp::Contains, "text", "ÜB"), Some("über")));
+        assert!(local_match(&f(FilterOp::NotContains, "text", "x"), Some("abc")));
+        // Booleans as each engine prints them.
+        assert!(local_match(&f(FilterOp::IsFalse, "bool", ""), Some("f")));
+        assert!(local_match(&f(FilterOp::IsTrue, "tinyint", ""), Some("1")));
+        assert!(!local_match(&f(FilterOp::IsTrue, "bool", ""), Some("false")));
+        // Numbers by value, whatever their scale.
+        assert!(local_match(&f(FilterOp::Le, "numeric", "10"), Some("9.999")));
+        assert!(local_match(&f(FilterOp::Lt, "int8", "-1"), Some("-2")));
+    }
+
+    #[test]
     fn limit_labels() {
         assert_eq!(limit_label(Some(10_000)), "10,000");
         assert_eq!(limit_label(None), "No limit");
