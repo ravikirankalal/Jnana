@@ -174,8 +174,9 @@ impl TerminalTab {
     /// A past block, as psql in a terminal shows it: the prompt line with the
     /// statement as typed (continuation prompts on its further lines), then
     /// the client's output exactly as formatted. Nothing wraps: a block
-    /// wider than the view scrolls sideways on its own. The gutter mark sits
-    /// left of it, the timing right of it.
+    /// wider than the view scrolls sideways on its own, across the block's
+    /// full width. The gutter mark sits left of it; the timing sits over its
+    /// first line, at the right.
     fn render_block(&self, ix: usize, block: &Block, state: &PromptState, line_h: Pixels, gate: Option<AnyElement>, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let selected = self.selected == Some(ix);
@@ -349,7 +350,32 @@ impl TerminalTab {
                     // transaction (board 6.2); it doesn't scroll sideways.
                     .children(gate),
             )
-            .child(div().flex_none().h(line_h).flex().items_center().text_xs().text_color(timing_color).child(timing))
+            // The time at the right of the prompt line, as on the canvas
+            // (its `pline`), laid over the block instead of beside it so the
+            // output below uses the block's full width. Its background keeps
+            // it readable over a long first line; the selected block's bar
+            // goes over it.
+            .when(!timing.is_empty(), |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right_4()
+                        .bg(theme.background)
+                        .child(
+                            div()
+                                .h(line_h)
+                                .pl_3()
+                                .flex()
+                                .items_center()
+                                .when(selected, |d| d.bg(theme.selection))
+                                .whitespace_nowrap()
+                                .text_xs()
+                                .text_color(timing_color)
+                                .child(timing),
+                        ),
+                )
+            })
             .children(bar)
             .context_menu(move |menu, window, cx| copy_menu(menu, menu_tab.clone(), ix, format, has_table, has_sql, window, cx))
             .into_any_element()
