@@ -12,8 +12,10 @@ mod preferences;
 pub mod scripts;
 pub mod restore;
 mod session;
+mod startup;
 pub mod workspace;
 
+pub use startup::Startup;
 pub use workspace::{ShellCommand, Workspace};
 
 use gpui_kit::App;

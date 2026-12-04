@@ -7,10 +7,12 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::{App, AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
 
 fn main() {
+    // The splash shows only when opening takes long, counted from here.
+    let launched = std::time::Instant::now();
     logging::init();
     gpui_kit::application()
         .with_assets(jnana_ui::JnanaAssets)
-        .run(|cx: &mut App| {
+        .run(move |cx: &mut App| {
             gpui_kit::init(cx);
             jnana::init(cx);
 
@@ -22,7 +24,7 @@ fn main() {
                 window_min_size: Some(size(px(880.), px(560.))),
                 ..TitleBar::window_options()
             };
-            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| jnana::Workspace::new(window, cx)))
+            gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| jnana::Startup::new(launched, window, cx)))
                 .expect("failed to open the Jnana window");
             cx.activate(true);
         });
