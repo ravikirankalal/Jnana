@@ -222,7 +222,24 @@ impl Item {
     }
 
     /// The query matched against this item, `None` when it doesn't match.
+    /// Words after the first may name what the row shows beside the name,
+    /// its schema or folder and its connection: `jnana_sessions shop`.
     pub fn matches(&self, query: &str) -> Option<Match> {
+        if let Some(m) = self.matches_name(query) {
+            return Some(m);
+        }
+        if self.kind == Kind::Query || !query.contains(' ') {
+            return None;
+        }
+        let mut words = query.split_whitespace();
+        let m = self.matches_name(words.next()?)?;
+        let beside = |w: &str| matcher::fuzzy(w, &self.detail).is_some() || matcher::fuzzy(w, &self.conn_name).is_some();
+        words.all(beside).then_some(m)
+    }
+
+    /// The query matched against the shown name (a table's qualified name
+    /// when it has a dot, a recent query's SQL as a substring).
+    fn matches_name(&self, query: &str) -> Option<Match> {
         match self.kind {
             Kind::Query => matcher::substring(query, &self.label),
             Kind::Table if query.contains('.') => {
@@ -353,14 +370,15 @@ fn group_by<K: PartialEq + Clone>(ixs: &[usize], key: impl Fn(usize) -> K) -> Ve
     groups
 }
 
-/// The rows for `scope` and `query` (trimmed by the caller).
-pub fn rows(items: &[Item], scope: Scope, query: &str, memory: &Memory, now: i64) -> Vec<Row> {
+/// The rows for `scope` and `query` (trimmed by the caller). `front` is the
+/// connection in front: its tables and files are listed first.
+pub fn rows(items: &[Item], scope: Scope, query: &str, memory: &Memory, now: i64, front: Option<Uuid>) -> Vec<Row> {
     let query = query.trim();
     match scope {
         Scope::Help => help_rows(),
         Scope::All if query.is_empty() => recent_rows(items),
         Scope::All => typed_rows(items, query, memory, now),
-        scope => scope_rows(items, scope, query, memory, now),
+        scope => scope_rows(items, scope, query, memory, now, front),
     }
 }
 
@@ -440,7 +458,7 @@ fn typed_rows(items: &[Item], query: &str, memory: &Memory, now: i64) -> Vec<Row
 }
 
 /// One scope: its kind only, grouped as the scope draws it.
-fn scope_rows(items: &[Item], scope: Scope, query: &str, memory: &Memory, now: i64) -> Vec<Row> {
+fn scope_rows(items: &[Item], scope: Scope, query: &str, memory: &Memory, now: i64, front: Option<Uuid>) -> Vec<Row> {
     let in_scope = |item: &Item| item.kind.scope() == scope;
     // The scope's items in order: by score when typed, else by recency.
     let (ordered, hits): (Vec<usize>, Vec<Vec<usize>>) = if query.is_empty() {
@@ -501,7 +519,10 @@ fn scope_rows(items: &[Item], scope: Scope, query: &str, memory: &Memory, now: i
         }
         Scope::Tables | Scope::Files => {
             let label = if scope == Scope::Tables { "Tables" } else { "Files" };
-            for (_, group) in group_by(&ordered, |ix| items[ix].connection) {
+            let mut groups = group_by(&ordered, |ix| items[ix].connection);
+            // The connection you are on first; the others keep their order.
+            groups.sort_by_key(|(conn, _)| front.is_none() || *conn != front);
+            for (_, group) in groups {
                 push_group(&mut out, items, label, with_hits(group), None);
             }
         }
@@ -643,7 +664,7 @@ pub(crate) mod tests {
         ];
         let mut memory = Memory::default();
         memory.record(&items[3].key, 1_000);
-        let rows = rows(&items, Scope::All, " ord ", &memory, 1_000);
+        let rows = rows(&items, Scope::All, " ord ", &memory, 1_000, None);
         assert_eq!(
             labels(&items, &rows),
             vec!["# Top hit", "TOP orders", "# Tables · shop", "orders", "order_items", "# Tabs · shop", "orders report", "# Actions", "Toggle word wrap"]
@@ -681,7 +702,7 @@ pub(crate) mod tests {
         t.used = Some(10);
         items.push(t);
         items.push(table("never_used", s, "shop"));
-        let rows = rows(&items, Scope::All, "", &Memory::default(), 0);
+        let rows = rows(&items, Scope::All, "", &Memory::default(), 0, None);
         assert_eq!(
             labels(&items, &rows),
             vec![
@@ -718,7 +739,7 @@ pub(crate) mod tests {
             item(Kind::ConnTab, "shop"),
             item(Kind::SavedConn, "nfs-uat"),
         ];
-        let rows = rows(&items, Scope::Tabs, "", &Memory::default(), 0);
+        let rows = rows(&items, Scope::Tabs, "", &Memory::default(), 0, None);
         assert_eq!(
             labels(&items, &rows),
             vec![
@@ -747,12 +768,12 @@ pub(crate) mod tests {
             it.rank = rank as u32;
         }
         items[1].used = Some(5);
-        let rows = rows(&items, Scope::Actions, "", &Memory::default(), 0);
+        let rows = rows(&items, Scope::Actions, "", &Memory::default(), 0, None);
         assert_eq!(
             labels(&items, &rows),
             vec!["# Recently used", "Format SQL", "# Actions", "Run statement", "Explain", "# Panes", "Toggle sidebar"]
         );
-        let typed = super::rows(&items, Scope::Actions, "tog", &Memory::default(), 0);
+        let typed = super::rows(&items, Scope::Actions, "tog", &Memory::default(), 0, None);
         assert_eq!(labels(&items, &typed), vec!["# Panes", "Toggle sidebar"]);
     }
 
@@ -768,7 +789,7 @@ pub(crate) mod tests {
             q.day = *day;
             items.push(q);
         }
-        let rows = rows(&items, Scope::Queries, "disp", &Memory::default(), 0);
+        let rows = rows(&items, Scope::Queries, "disp", &Memory::default(), 0, None);
         assert_eq!(
             labels(&items, &rows),
             vec!["# Today · shop", "SELECT * FROM dispute_txn", "# Yesterday · shop", "UPDATE dispute_txn SET x = 1", "# Earlier · shop", "SELECT dispute"]
@@ -782,9 +803,38 @@ pub(crate) mod tests {
         assert_eq!(t.matches("public.ord").map(|m| m.hits), Some(vec![0, 1, 2]));
         assert!(t.matches("audit.ord").is_none());
         let items: Vec<Item> = (0..SCOPE_CAP + 5).map(|i| table(&format!("t{i}"), s, "shop")).collect();
-        let rows = rows(&items, Scope::Tables, "", &Memory::default(), 0);
+        let rows = rows(&items, Scope::Tables, "", &Memory::default(), 0, None);
         assert_eq!(rows.last(), Some(&Row::More { shown: SCOPE_CAP, total: SCOPE_CAP + 5 }));
         assert_eq!(rows.iter().filter(|r| r.item().is_some()).count(), SCOPE_CAP);
+    }
+
+    #[test]
+    fn later_words_may_name_the_schema_or_connection() {
+        let (pg, my) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut t = table("jnana_sessions", my, "crm");
+        t.detail = "shop".into();
+        assert_eq!(t.matches("jnana_sessions shop").map(|m| m.hits.len()), Some(14), "hits stay on the name");
+        assert!(t.matches("jnana_sess crm").is_some());
+        assert!(t.matches("jnana_sess audit").is_none());
+        assert!(table("jnana_sessions", pg, "orders").matches("jnana_sessions shop").is_none(), "its schema is public");
+        let tog = item(Kind::Action, "Toggle word wrap");
+        assert!(tog.matches("toggle word").is_some(), "a name with spaces still matches whole");
+    }
+
+    #[test]
+    fn the_front_connection_is_listed_first() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let items = vec![table("orders", a, "orders"), table("customers", b, "crm")];
+        let first_header = |front| {
+            rows(&items, Scope::Tables, "", &Memory::default(), 0, front)
+                .into_iter()
+                .find_map(|r| match r {
+                    Row::Header { conn, .. } => conn,
+                    _ => None,
+                })
+        };
+        assert_eq!(first_header(Some(b)).as_deref(), Some("crm"));
+        assert_eq!(first_header(Some(a)).as_deref(), Some("orders"));
     }
 
     #[test]

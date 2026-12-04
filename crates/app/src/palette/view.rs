@@ -112,8 +112,10 @@ pub struct PaletteView {
     details: HashMap<TableKey, TableInfo>,
     details_task: Option<Task<()>>,
     slot: MetaSlot,
-    /// Files' text, read once per opening (`None` while reading).
-    texts: HashMap<PathBuf, Option<String>>,
+    /// Files' text, read once per opening. Stored only once read: a read
+    /// dropped because the selection moved on leaves nothing behind, so the
+    /// file is read again when it is selected again.
+    texts: HashMap<PathBuf, String>,
     text_task: Option<Task<()>>,
     _files_task: Option<Task<()>>,
     first_render: bool,
@@ -151,7 +153,8 @@ impl PaletteView {
                 }
             }),
             // ⌫ with no results drops the scope too (the empty state says
-            // so), wherever the cursor is.
+            // so), wherever the cursor is; with text selected it deletes
+            // the selection as usual, and the scope stays.
             cx.intercept_keystrokes(move |event, window, cx| {
                 let k = &event.keystroke;
                 if k.key != "backspace" || k.modifiers.modified() {
@@ -164,6 +167,7 @@ impl PaletteView {
                         && this.chip().is_some()
                         && this.selectable.is_empty()
                         && !this.input.read(cx).value().is_empty()
+                        && this.input.read(cx).selected_range().is_empty()
                 };
                 if drop {
                     view.update(cx, |this, cx| this.set_scope(Scope::All, window, cx));
@@ -241,7 +245,8 @@ impl PaletteView {
     /// when it is still listed, else the first row.
     fn rebuild_rows(&mut self, keep: Option<String>, cx: &mut Context<Self>) {
         let query = self.query(cx);
-        self.rows = index::rows(&self.items, self.scope, &query, &self.memory, self.now);
+        let front = ConnectionRegistry::global(cx).read(cx).active();
+        self.rows = index::rows(&self.items, self.scope, &query, &self.memory, self.now, front);
         self.selectable = index::selectable(&self.rows);
         self.selected = keep
             .and_then(|key| {
@@ -386,7 +391,6 @@ impl PaletteView {
                 if self.texts.contains_key(&path) {
                     return;
                 }
-                self.texts.insert(path.clone(), None);
                 self.text_task = Some(cx.spawn(async move |this, cx| {
                     let read_path = path.clone();
                     let text = cx
@@ -400,7 +404,7 @@ impl PaletteView {
                         .await
                         .unwrap_or_default();
                     _ = this.update(cx, |this, cx| {
-                        this.texts.insert(path, Some(text));
+                        this.texts.insert(path, text);
                         cx.notify();
                     });
                 }));
@@ -913,7 +917,7 @@ impl PaletteView {
             _ => None,
         };
         let (text, tab_file) = match &item.target {
-            Target::File { path, .. } => (self.texts.get(path).cloned().flatten(), None),
+            Target::File { path, .. } => (self.texts.get(path).cloned(), None),
             Target::Tab { id, .. } => match self.tabs.get(id) {
                 Some(tab) => (
                     Some(tab.read(cx).sql(cx)),
