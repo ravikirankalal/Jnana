@@ -42,7 +42,7 @@ Phase 5b runs in parallel with phase 5a (`docs/PHASE5A.md`). It redesigns ⌘K s
 
 | Step | State |
 |---|---|
-| 1 Mockups | In progress |
-| 2 Sources | Not started |
-| 3 Palette UI | Not started |
+| 1 Mockups | Approved 4 Dec (https://claude.ai/artifact/MX5hSsrx9YRgQXsmqg3pVH) |
+| 2 Sources | In progress (branch phase5a/pool, shared with 5a) |
+| 3 Palette UI | In progress |
 | 4 QA | Not started |
