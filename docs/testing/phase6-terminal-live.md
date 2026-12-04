@@ -189,4 +189,11 @@ The connections were created as environment Local, not Development. The project 
 - F16: `desc orders` (Oracle, ORA-04043), `\d nosuch` (Postgres) and `desc nosuch` (MariaDB, ERROR 1146) each fail the block with the client's own wording.
 - Colour results now starts from Preferences › Terminal (51c939d; on by default).
 
+**Full run (5 Dec, build da190dd, driven in the app through the MCP bridge `jnana --mcp`):**
+- **Pass, Postgres:** P1–P10; C2–C9, C13, C14, C18–C20; Esc cancels a running `\watch`; ↑ recalls history.
+- **Pass, MariaDB:** M1–M8 (M7 by driver only), `delimiter`, `source` / `\.`, `tee` (the file keeps the native `MariaDB [shop]>` prompt), LOAD DATA LOCAL, the refusals, hex output, the `txn` pill and commit gate, the 1064 caret, NULL.
+- **Pass, Oracle:** O1–O12; `WHENEVER SQLERROR EXIT ROLLBACK` rolls the insert back (count 0); SPOOL keeps `SQL>`.
+- **Driver gap, not a product defect:** the bridge lists 8 tools. It has no `focus_terminal`, `terminal_settings`, `dispatch_action` or `wait_idle`, though AUTOMATION.md lists them. Keys go to whatever has focus, so a run must start with `connect` or `new_terminal`. Without that, the first keys of this run went to a hidden terminal. Sent to terminal-owner.
+- **Open, minor:** meta commands that wait on the clock (`\dt`, describe, `show user`, save/get) still take about 100–170 ms longer than their query before the UI wakes.
+
 **Not covered by the driver** (manual): C10 completion menu, C11 ⌘↑/⌘C, C12 Open in grid, C15/C16 settings sheet and Reset, C21 `\e`, C22 Show result history, C23 ⌘Y, C24 restart, C25 close with an open transaction, and M7 (the vertical output settings).
