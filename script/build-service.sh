@@ -109,4 +109,13 @@ while true; do
   for o in $owners; do cp "$B/status" "$B/done/$o"; done
   echo "$(cat "$B/status")"
   last_build=$(date +%s)
+
+  # Between builds (nothing compiling), prune stale workspace build output so
+  # target/ stops growing (script/prune-target.sh; dependencies are never
+  # touched). At most once per PRUNE_EVERY seconds; PRUNE_EVERY=0 turns it off.
+  if [ "${PRUNE_EVERY:-3600}" -gt 0 ] && [ $(( $(date +%s) - ${last_prune:-0} )) -ge "${PRUNE_EVERY:-3600}" ]; then
+    script/prune-target.sh > "$B/prune.log" 2>&1 || true
+    tail -1 "$B/prune.log"
+    last_prune=$(date +%s)
+  fi
 done
