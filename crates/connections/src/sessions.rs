@@ -135,3 +135,10 @@ mod tests {
         assert_eq!(auto_join(&tie), Some(SessionId::FIRST));
     }
 }
+
+/// A session's server id as the status bar and the session list show it:
+/// "pid 48213", "thread 12", "SID 123,45" (the engine's noun, from its
+/// capabilities).
+pub fn session_id_label(engine: jnana_db::Engine, session_id: &str) -> gpui_kit::SharedString {
+    format!("{} {session_id}", engine.capabilities().session_noun).into()
+}

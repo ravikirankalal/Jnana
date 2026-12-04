@@ -71,11 +71,7 @@ impl QueryTab {
     /// Ties the tab to `target`: its default table query, and the grid's
     /// table query bar on it. Every table tab is made here.
     pub(super) fn make_table_tab(&mut self, connection: Uuid, target: TableTarget, cx: &mut Context<Self>) {
-        let engine = Connections::global(cx)
-            .read(cx)
-            .profile(connection)
-            .map(|p| p.engine)
-            .unwrap_or(jnana_db::Engine::Postgres);
+        let Some(engine) = Connections::global(cx).read(cx).profile(connection).map(|p| p.engine) else { return };
         let sql = crate::logic::table_query_sql(engine, target.schema(), target.name(), TABLE_QUERY_LIMIT);
         // The grid's table query bar and Edit toggle follow the same table,
         // whichever way the tab opened (Database, a script, Scripts view).

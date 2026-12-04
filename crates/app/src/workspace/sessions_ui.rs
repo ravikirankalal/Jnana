@@ -157,7 +157,7 @@ impl Workspace {
             RowState::Running(_) => theme.primary,
             RowState::Lost => theme.danger,
         };
-        let engine = Connections::global(cx).read(cx).profile(view.key.connection).map(|p| p.engine).unwrap_or(jnana_db::Engine::Postgres);
+        let engine = Connections::global(cx).read(cx).profile(view.key.connection).map(|p| p.engine);
         let grouped = view.tabs.len() > 1;
         h_flex()
             .id(id)
@@ -184,7 +184,7 @@ impl Workspace {
                     .text_size(rems(0.7333))
                     .font_family(theme.mono_font_family.clone())
                     .text_color(theme.muted_foreground)
-                    .child(super::session_label(engine, &view.info.session_id)),
+                    .children(engine.map(|e| jnana_connections::session_id_label(e, &view.info.session_id))),
             )
     }
 

@@ -338,12 +338,12 @@ impl Inspector {
 
     /// Insert at cursor: the column name, quoted when the engine needs it.
     fn insert_name(&mut self, name: &str, cx: &mut Context<Self>) {
-        let engine = self
-            .object
-            .as_ref()
-            .and_then(|o| self.connections.read(cx).profile(o.0).map(|p| p.engine))
-            .unwrap_or(jnana_db::Engine::Postgres);
-        cx.emit(InspectorEvent::InsertText(jnana_db::sql::quote_ident(name, engine)));
+        let engine = self.object.as_ref().and_then(|o| self.connections.read(cx).profile(o.0).map(|p| p.engine));
+        let text = match engine {
+            Some(engine) => jnana_db::sql::quote_ident(name, engine),
+            None => name.to_string(),
+        };
+        cx.emit(InspectorEvent::InsertText(text));
     }
 
     fn on_connections_event(&mut self, _: Entity<Connections>, event: &ConnectionsEvent, cx: &mut Context<Self>) {
@@ -963,7 +963,7 @@ impl Inspector {
             .object
             .as_ref()
             .and_then(|o| self.connections.read(cx).profile(o.0))
-            .is_some_and(|p| p.engine == jnana_db::Engine::Postgres);
+            .is_some_and(|p| p.engine.capabilities().ddl_source == jnana_db::DdlSource::Composed);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let bar = h_flex()

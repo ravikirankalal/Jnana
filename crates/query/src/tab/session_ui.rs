@@ -560,9 +560,8 @@ impl QueryTab {
         }
         let mut run = RunWrites { tab: Some(cx.entity_id()), ..Default::default() };
         for output in &self.outputs {
-            // TODO(step 6): take the writes from the session's own
-            // classification once runs report it, instead of classifying here.
-            if !crate::classify_statement(&output.sql).is_change() {
+            // The session's own classification, reported with the run.
+            if !output.kind.is_some_and(|k| k.is_change()) {
                 continue;
             }
             match &output.body {

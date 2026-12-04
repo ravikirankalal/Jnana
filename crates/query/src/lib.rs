@@ -24,7 +24,7 @@ pub use grid::ResultsGrid;
 pub use plan::{PlanGrid, PlanNode};
 pub use file::SaveOutcome;
 pub use jnana_scripts::SaveState;
-pub use statements::{StatementKind, classify as classify_statement};
+pub use statements::StatementKind;
 pub use messages::{Detail, Message, Tone};
 pub use edit::{ReviewPanel, ReviewView};
 pub use tab::{GutterBadge, LostStrip, NotRestored, OutputKind, QueryTab, QueryTabEvent, Replay, TableTarget};

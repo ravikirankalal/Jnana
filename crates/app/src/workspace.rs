@@ -2362,7 +2362,7 @@ impl Workspace {
                         |bar, schema| bar.left(segment(schema).text_color(muted)),
                     )
                     .left(segment(info.current_user.clone().into()).text_color(muted))
-                    .left(segment(session_label(conn.engine(), &info.session_id)).text_color(muted));
+                    .left(segment(jnana_connections::session_id_label(conn.engine(), &info.session_id)).text_color(muted));
                 bar = if lost {
                     // A lost session (Manual profiles wait here): Reconnect
                     // right beside its state (approved mockup 3.0d).
@@ -2777,14 +2777,6 @@ fn query_tab_menu(
 /// group (drawn in the primary colour), else "Session 2".
 pub(crate) fn session_segment_text(session: u8, tabs: usize) -> (SharedString, bool) {
     if tabs > 1 { (format!("Session {session} · shared by {tabs} tabs").into(), true) } else { (format!("Session {session}").into(), false) }
-}
-
-fn session_label(engine: jnana_db::Engine, session_id: &str) -> SharedString {
-    match engine {
-        jnana_db::Engine::Oracle => format!("SID {session_id}").into(),
-        jnana_db::Engine::MySql => format!("thread {session_id}").into(),
-        jnana_db::Engine::Postgres => format!("pid {session_id}").into(),
-    }
 }
 
 /// "PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)" → "PostgreSQL 16.15";

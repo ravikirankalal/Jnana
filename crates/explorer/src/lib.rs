@@ -229,6 +229,14 @@ impl Explorer {
         this
     }
 
+    /// The container level the active connection's catalog declares (the
+    /// schema level when none is active).
+    fn container_level(&self, cx: &App) -> &'static jnana_db::ContainerLevel {
+        self.active(cx)
+            .and_then(|id| self.connections.read(cx).profile(id).map(|p| p.engine.capabilities().catalog.container()))
+            .unwrap_or(&jnana_db::engine::SCHEMA_LEVEL)
+    }
+
     fn active(&self, cx: &App) -> Option<Uuid> {
         self.connections.read(cx).active()
     }
@@ -280,7 +288,7 @@ impl Explorer {
             return;
         };
         let section = view.groups.iter().find(|g| g.objects.contains(&index)).map(|g| g.id());
-        let table = model::object_id(&schema, &name);
+        let table = model::object_id(&[&schema], &name);
         // The shell shows this table in the inspector already.
         self.followed = Some(table.clone());
         // Opened from one of its rows (or already bound): that row stays.
@@ -525,7 +533,7 @@ impl Explorer {
         let objects = schema::objects(&snapshot);
         let by_schema = model::group_by_schema(objects, None);
         let preferred = model::preferred_schema(conn.engine(), &conn.info, current.as_deref(), &by_schema);
-        view.groups = model::build_groups(objects, prefs.group_by, prefs.sort_by, preferred.as_deref());
+        view.groups = model::build_groups(objects, conn.engine().capabilities().catalog, prefs.group_by, prefs.sort_by, preferred.as_deref());
         // Something opens: the session's schema on first load and when the
         // session moves to another; the first section when none is open
         // (after switching the grouping).
@@ -533,7 +541,7 @@ impl Explorer {
         let schema_moved = view.current_schema.is_some() && view.current_schema != current;
         match (prefs.group_by, &preferred) {
             (SidebarGroup::Schema, Some(p)) if none_open || schema_moved => {
-                view.expanded.insert(model::schema_id(p));
+                view.expanded.insert(model::container_id(&[p]));
             }
             (_, _) if none_open => {
                 if let Some(g) = view.groups.first() {
@@ -1034,6 +1042,7 @@ impl Explorer {
     fn render_group_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let prefs = Self::sidebar_prefs(cx);
         let weak = cx.weak_entity();
+        let level = self.container_level(cx);
         Button::new("explorer-group-sort")
             .ghost()
             .small()
@@ -1047,7 +1056,7 @@ impl Explorer {
                     })
                 };
                 menu.label("Group by")
-                    .item(choice("Schema", prefs.group_by == SidebarGroup::Schema, |p| p.group_by = SidebarGroup::Schema))
+                    .item(choice(level.title, prefs.group_by == SidebarGroup::Schema, |p| p.group_by = SidebarGroup::Schema))
                     .item(choice("Object type", prefs.group_by == SidebarGroup::ObjectType, |p| {
                         p.group_by = SidebarGroup::ObjectType
                     }))
@@ -1131,7 +1140,7 @@ fn object_item(
     favorite: bool,
     nodes: &mut HashMap<SharedString, Node>,
 ) -> TreeItem {
-    let key = model::object_id(&obj.schema, &obj.name);
+    let key = model::object_id(&[&obj.schema], &obj.name);
     let place = |id: SharedString| if favorite { model::favorite_id(&id) } else { id };
     let oid = place(key.clone());
     let meta: SharedString = match obj.kind {
@@ -1153,7 +1162,7 @@ fn object_item(
             Some(Columns::Ready(cols)) => cols
                 .iter()
                 .map(|c| {
-                    let id = place(model::column_id(&obj.schema, &obj.name, &c.name));
+                    let id = place(model::column_id(&[&obj.schema], &obj.name, &c.name));
                     let meta = if c.primary_key { format!("{} · PK", c.data_type) } else { c.data_type.clone() };
                     nodes.insert(id.clone(), Node::Column { meta: meta.into(), primary_key: c.primary_key });
                     TreeItem::new(id, c.name.clone())
@@ -1182,6 +1191,8 @@ fn render_section(
     cx: &mut App,
 ) -> ListItem {
     let item = entry.item();
+    // "Refresh schema": the noun of the container level the catalog declares.
+    let noun = explorer.upgrade().map_or(jnana_db::engine::SCHEMA_LEVEL.noun, |e| e.read(cx).container_level(cx).noun);
     let theme = cx.theme();
     let muted = theme.muted_foreground;
     let meta = match node {
@@ -1204,7 +1215,7 @@ fn render_section(
             .tooltip(move |window, cx| {
                 let schema = tip_schema.clone();
                 Tooltip::element(move |_, cx| {
-                    v_flex().gap_0p5().child("Refresh schema").child(
+                    v_flex().gap_0p5().child(format!("Refresh {noun}")).child(
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
@@ -1218,7 +1229,7 @@ fn render_section(
                     .ghost()
                     .xsmall()
                     .icon(AppIcon::Refresh)
-                    .accessibility_label(SharedString::from(format!("Refresh schema {schema}")))
+                    .accessibility_label(SharedString::from(format!("Refresh {noun} {schema}")))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         _ = weak.update(cx, |this, cx| this.refresh(cx));

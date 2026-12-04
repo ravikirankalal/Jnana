@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use crate::bind::Bind;
-use crate::engine::{Dialect, LiteralStyle, double_quoted, single_quoted};
+use crate::engine::{Dialect, LiteralStyle, single_quoted};
 use crate::gate::{Guard, assigns, has_pair, switch_words};
 use crate::safety::{ClassRules, SafetyCheck, StatementClass, classify_by, words};
 use crate::session::TxnStep;
@@ -122,11 +122,9 @@ impl Dialect for PgDialect {
         }
     }
 
+    /// Standard quoting: lower-case simple names bare.
     fn quote_ident(&self, ident: &str) -> String {
-        let simple = ident.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c == '_')
-            && ident.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-            && !sql::is_keyword(ident);
-        if simple { ident.to_string() } else { double_quoted(ident) }
+        sql::quote_ident_standard(ident)
     }
 
     fn quote_literal(&self, s: &str, _style: LiteralStyle) -> String {

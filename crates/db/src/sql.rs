@@ -454,7 +454,15 @@ pub fn split_ranges(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> 
 
 /// The statement containing (or immediately preceding) byte offset `cursor`.
 pub fn statement_at(src: &str, cursor: usize, engine: Engine) -> Option<std::ops::Range<usize>> {
-    let ranges = split_with_ranges(src, engine);
+    statement_in(split_with_ranges(src, engine), cursor)
+}
+
+/// [`statement_at`] by lexical `rules` (no engine known: [`LexRules::STANDARD`]).
+pub fn statement_at_by(src: &str, cursor: usize, rules: &LexRules) -> Option<std::ops::Range<usize>> {
+    statement_in(split_ranges(src, rules), cursor)
+}
+
+fn statement_in(ranges: Vec<std::ops::Range<usize>>, cursor: usize) -> Option<std::ops::Range<usize>> {
     ranges
         .iter()
         .find(|r| cursor >= r.start && cursor <= r.end)
@@ -465,6 +473,20 @@ pub fn statement_at(src: &str, cursor: usize, engine: Engine) -> Option<std::ops
 
 pub fn quote_ident(ident: &str, engine: Engine) -> String {
     engine.dialect().quote_ident(ident)
+}
+
+/// Standard SQL quoting, when no engine is known: a lower-case simple name
+/// as it is, anything else in double quotes.
+pub fn quote_ident_standard(ident: &str) -> String {
+    let simple = ident.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+        && ident.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && !is_keyword(ident);
+    if simple { ident.to_string() } else { crate::engine::double_quoted(ident) }
+}
+
+/// A standard SQL string literal, when no engine is known.
+pub fn quote_literal_standard(s: &str) -> String {
+    crate::engine::single_quoted(s, false)
 }
 
 /// SQL string literal (MySQL also doubles backslashes, by today's rules).

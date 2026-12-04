@@ -192,6 +192,9 @@ struct StatementOutput {
     statement: Option<usize>,
     engine: Engine,
     elapsed: Duration,
+    /// Read, write or DDL, as the session classified it at exec time
+    /// (`None` until the statement is done).
+    kind: Option<jnana_db::StatementKind>,
     body: OutputBody,
 }
 
@@ -1271,12 +1274,10 @@ impl QueryTab {
         cx.notify();
     }
 
-    /// The engine the tab's SQL is written for: its connection's, else
-    /// PostgreSQL.
-    fn engine(&self, cx: &App) -> Engine {
-        self.connection(cx)
-            .and_then(|id| Connections::global(cx).read(cx).profile(id).map(|p| p.engine))
-            .unwrap_or(Engine::Postgres)
+    /// The engine the tab's SQL is written for: its connection's; `None`
+    /// without one (no dialect-specific behaviour).
+    fn engine(&self, cx: &App) -> Option<Engine> {
+        self.connection(cx).and_then(|id| Connections::global(cx).read(cx).profile(id).map(|p| p.engine))
     }
 
     /// The text changed by an edit (typing, paste, Format SQL, an insert):
@@ -1325,7 +1326,10 @@ impl QueryTab {
         let engine = self.engine(cx);
         let text = self.editor.read(cx).value();
         let Some(style) = cx.theme().highlight_theme.style("keyword") else { return };
-        let marks = if text.len() > MAX_BYTES { Vec::new() } else { extra_keyword_ranges(&text, engine) };
+        let marks = match engine {
+            Some(engine) if text.len() <= MAX_BYTES => extra_keyword_ranges(&text, engine),
+            _ => Vec::new(),
+        };
         self.keyword_marks.set(marks.into_iter().map(|r| TextDecoration::new(r, style)).collect(), cx);
     }
 
@@ -1587,7 +1591,7 @@ impl QueryTab {
         match event {
             StreamEvent::Started { sql, stmt } => {
                 let statement = self.run_base.map(|base| base + stmt);
-                self.outputs.push(StatementOutput { sql, statement, engine, elapsed: Duration::ZERO, body: OutputBody::Pending });
+                self.outputs.push(StatementOutput { sql, statement, engine, elapsed: Duration::ZERO, kind: None, body: OutputBody::Pending });
             }
             StreamEvent::Columns { stmt, columns } => {
                 let connection = self.connection(cx);
@@ -1645,6 +1649,7 @@ impl QueryTab {
                 }
                 let Some(output) = self.outputs.get_mut(stmt) else { return };
                 output.elapsed = summary.elapsed;
+                output.kind = Some(summary.kind);
                 match summary.outcome {
                     StreamOutcome::Rows { truncated, .. } => {
                         if let OutputBody::Rows(table) = &output.body {

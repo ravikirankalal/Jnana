@@ -43,7 +43,7 @@ fn leading_comment(sql: &str) -> Option<String> {
 
 /// The first (possibly qualified) name after FROM, INTO, UPDATE, JOIN or TABLE.
 pub(crate) fn first_table_name(sql: &str) -> Option<String> {
-    let tokens: Vec<_> = tokenize(sql, dialect_hint(sql))
+    let tokens: Vec<_> = tokenize_unknown(sql)
         .into_iter()
         .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
         .collect();
@@ -153,18 +153,17 @@ pub(crate) fn single_source_table(sql: &str, engine: jnana_db::Engine) -> Option
 /// A table tab's read-only table query on one line, in `engine`'s dialect:
 /// `SELECT * FROM <schema>.<name> LIMIT <limit>;` (Oracle: `FETCH FIRST`).
 pub fn table_query_sql(engine: jnana_db::Engine, schema: &str, name: &str, limit: usize) -> String {
-    let q = |s: &str| jnana_db::sql::quote_ident(s, engine);
-    let table = format!("{}.{}", q(schema), q(name));
-    match engine {
-        jnana_db::Engine::Oracle => format!("SELECT * FROM {table} FETCH FIRST {limit} ROWS ONLY;"),
-        _ => format!("SELECT * FROM {table} LIMIT {limit};"),
-    }
+    engine.dialect().preview(schema, name, limit, true)
 }
 
 /// Byte ranges of the keywords and numbers in `sql`, for colouring a line
 /// of SQL drawn outside the editor (a table tab's table query).
-pub(crate) fn keyword_and_number_ranges(sql: &str, engine: jnana_db::Engine) -> Vec<(std::ops::Range<usize>, bool)> {
-    tokenize(sql, engine)
+pub(crate) fn keyword_and_number_ranges(sql: &str, engine: impl Into<Option<jnana_db::Engine>>) -> Vec<(std::ops::Range<usize>, bool)> {
+    let tokens = match engine.into() {
+        Some(engine) => tokenize(sql, engine),
+        None => tokenize_unknown(sql),
+    };
+    tokens
         .into_iter()
         .filter_map(|t| match t.kind {
             TokenKind::Keyword => Some((t.start..t.end, true)),
@@ -174,10 +173,10 @@ pub(crate) fn keyword_and_number_ranges(sql: &str, engine: jnana_db::Engine) -> 
         .collect()
 }
 
-/// The dialect to tokenize with when the engine is unknown: backticks mean
-/// MySQL quoting, otherwise standard double quotes.
-pub(crate) fn dialect_hint(sql: &str) -> jnana_db::Engine {
-    if sql.contains('`') { jnana_db::Engine::MySql } else { jnana_db::Engine::Postgres }
+/// The tokens of `sql` when the engine is unknown: backticks mean MySQL
+/// quoting, otherwise standard double quotes.
+pub(crate) fn tokenize_unknown(sql: &str) -> Vec<jnana_db::sql::Token> {
+    jnana_db::sql::lex(sql, jnana_db::sql::LexRules::hint(sql))
 }
 
 fn unquote(ident: &str) -> String {
@@ -190,82 +189,9 @@ fn unquote(ident: &str) -> String {
 }
 
 /// Byte ranges of multi-word clauses the editor's SQL grammar does not
-/// highlight: `FETCH FIRST|NEXT n ROW|ROWS ONLY|WITH TIES` and `OFFSET n
-/// ROW|ROWS` (PostgreSQL and Oracle), plus Oracle's `CONNECT BY [NOCYCLE]`,
-/// `START WITH` and `PRIOR`. Words are only marked inside those shapes, so a
-/// column named `first` keeps its colour.
+/// highlight (see [`jnana_db::Dialect::extra_keyword_ranges`]).
 pub fn extra_keyword_ranges(sql: &str, engine: jnana_db::Engine) -> Vec<std::ops::Range<usize>> {
-    use jnana_db::Engine;
-    if engine == Engine::MySql {
-        return Vec::new();
-    }
-    let tokens: Vec<_> = tokenize(sql, engine)
-        .into_iter()
-        .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
-        .collect();
-    let word = |i: usize| tokens.get(i).map(|t| sql[t.start..t.end].to_ascii_uppercase()).unwrap_or_default();
-    let is = |i: usize, options: &[&str]| {
-        tokens.get(i).is_some_and(|t| !matches!(t.kind, TokenKind::String | TokenKind::QuotedIdent)) && options.contains(&word(i).as_str())
-    };
-    let mut marks = Vec::new();
-    let mut mark = |i: usize| marks.push(tokens[i].start..tokens[i].end);
-    let oracle = engine == Engine::Oracle;
-    let mut i = 0;
-    while i < tokens.len() {
-        if is(i, &["FETCH"]) && is(i + 1, &["FIRST", "NEXT"]) {
-            mark(i);
-            mark(i + 1);
-            let mut j = i + 2;
-            if !is(j, &["ROW", "ROWS"]) {
-                j += 1; // the count
-            }
-            if is(j, &["PERCENT"]) {
-                mark(j);
-                j += 1;
-            }
-            if is(j, &["ROW", "ROWS"]) {
-                mark(j);
-                j += 1;
-                if is(j, &["ONLY"]) {
-                    mark(j);
-                    j += 1;
-                } else if is(j, &["WITH"]) && is(j + 1, &["TIES"]) {
-                    mark(j);
-                    mark(j + 1);
-                    j += 2;
-                }
-            }
-            i = j;
-            continue;
-        }
-        if is(i, &["OFFSET"]) && is(i + 2, &["ROW", "ROWS"]) {
-            mark(i);
-            mark(i + 2);
-            i += 3;
-            continue;
-        }
-        if oracle && is(i, &["CONNECT"]) && is(i + 1, &["BY"]) {
-            mark(i);
-            mark(i + 1);
-            i += 2;
-            if is(i, &["NOCYCLE"]) {
-                mark(i);
-                i += 1;
-            }
-            continue;
-        }
-        if oracle && is(i, &["START"]) && is(i + 1, &["WITH"]) {
-            mark(i);
-            mark(i + 1);
-            i += 2;
-            continue;
-        }
-        if oracle && is(i, &["PRIOR"]) {
-            mark(i);
-        }
-        i += 1;
-    }
-    marks
+    engine.dialect().extra_keyword_ranges(sql)
 }
 
 // ---------------------------------------------------------------------------

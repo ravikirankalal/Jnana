@@ -145,20 +145,16 @@ pub fn advanced_summary(p: &ConnectionProfile) -> String {
 
 /// "Read-only" in the Safety summary: who enforces it (approved mockup 2.3).
 pub fn read_only_summary(engine: Engine) -> &'static str {
-    match engine {
-        Engine::Postgres | Engine::MySql => "Read-only, enforced by the server",
-        Engine::Oracle => "Read-only, checked by Jnana",
-    }
+    if engine.capabilities().server_read_only { "Read-only, enforced by the server" } else { "Read-only, checked by Jnana" }
 }
 
 /// Under the Read-only switch, when the server enforces it (PostgreSQL,
 /// MySQL); `None` otherwise.
 pub fn read_only_enforced_note(p: &ConnectionProfile) -> Option<String> {
-    let engine = match p.engine {
-        Engine::Postgres => "PostgreSQL",
-        Engine::MySql => "MySQL",
-        Engine::Oracle => return None,
-    };
+    if !p.engine.capabilities().server_read_only {
+        return None;
+    }
+    let engine = p.engine.label();
     p.read_only
         .then(|| format!("{engine} enforces this: the session is read-only on the server, checked after every connect."))
 }
@@ -181,7 +177,7 @@ pub struct Advice {
 
 /// The advice for `p`: `None` unless it is an Oracle profile with Read-only on.
 pub fn oracle_read_only_advice(p: &ConnectionProfile) -> Option<Advice> {
-    if p.engine != Engine::Oracle || !p.read_only {
+    if p.engine.capabilities().server_read_only || !p.read_only {
         return None;
     }
     let user = if p.user.trim().is_empty() { "this user".to_string() } else { p.user.trim().to_string() };
@@ -738,6 +734,21 @@ mod tests {
         assert_eq!(parse_timeout("2 min").unwrap(), Some(std::time::Duration::from_secs(120)));
         assert_eq!(timeout_label(std::time::Duration::from_secs(30)), "30 s");
         assert!(parse_timeout("soon").is_err());
+    }
+
+    /// The descriptors read the engine's capabilities; the copy is unchanged (C10).
+    #[test]
+    fn safety_descriptors_read_capabilities() {
+        assert_eq!(read_only_summary(Engine::Postgres), "Read-only, enforced by the server");
+        assert_eq!(read_only_summary(Engine::MySql), "Read-only, enforced by the server");
+        assert_eq!(read_only_summary(Engine::Oracle), "Read-only, checked by Jnana");
+        let mut my = ConnectionProfile::new(Engine::MySql);
+        my.read_only = true;
+        assert_eq!(
+            read_only_enforced_note(&my).as_deref(),
+            Some("MySQL enforces this: the session is read-only on the server, checked after every connect.")
+        );
+        assert_eq!(oracle_read_only_advice(&my), None);
     }
 
     #[test]

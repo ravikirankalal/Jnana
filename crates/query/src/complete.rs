@@ -10,7 +10,7 @@ use anyhow::Result;
 use gpui_kit::component::input::{CompletionProvider, Rope, RopeExt as _};
 use gpui_kit::{App, Task, WeakEntity, Window};
 use jnana_connections::Connections;
-use jnana_db::sql::{TokenKind, completion_keywords, quote_ident, statement_at, tokenize};
+use jnana_db::sql::{TokenKind, completion_keywords, statement_at};
 use jnana_db::{ColumnInfo, Engine, MetaRequest, MetaSlot};
 use lsp_types::{CompletionContext, CompletionTriggerKind, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit, TextEdit};
 
@@ -70,7 +70,7 @@ pub struct TableRef {
 
 /// Tables after FROM, JOIN, UPDATE and INTO, with `AS alias` or a bare alias.
 pub fn referenced_tables(stmt: &str) -> Vec<TableRef> {
-    let tokens: Vec<_> = tokenize(stmt, crate::logic::dialect_hint(stmt))
+    let tokens: Vec<_> = crate::logic::tokenize_unknown(stmt)
         .into_iter()
         .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
         .collect();
@@ -124,11 +124,12 @@ fn matches_prefix(candidate: &str, prefix: &str) -> bool {
 
 /// Identifiers are inserted as written by the server, quoted only when the
 /// engine needs it (MySQL never needs backticks for ordinary names).
-fn insert_ident(name: &str, engine: Engine) -> String {
-    if engine == Engine::MySql && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        return name.to_string();
+fn insert_ident(name: &str, engine: Option<Engine>) -> String {
+    match engine {
+        Some(engine) => engine.dialect().completion_ident(name),
+        // No engine: no dialect-specific quoting.
+        None => name.to_string(),
     }
-    quote_ident(name, engine)
 }
 
 struct Candidate {
@@ -160,11 +161,16 @@ impl CompletionProvider for SqlCompletions {
         let connections = Connections::global(cx);
         let connection_id = tab.read(cx).connection(cx);
         let state = connections.read(cx);
-        let engine = connection_id.and_then(|id| state.profile(id)).map_or(Engine::Postgres, |p| p.engine);
+        let engine = connection_id.and_then(|id| state.profile(id)).map(|p| p.engine);
         let schema = connection_id.and_then(|id| state.schema(id));
         let connection = connection_id.and_then(|id| state.connection(id));
 
-        let stmt = statement_at(&source, offset, engine).map(|r| source[r].to_string()).unwrap_or_default();
+        let stmt = match engine {
+            Some(engine) => statement_at(&source, offset, engine),
+            None => jnana_db::sql::statement_at_by(&source, offset, &jnana_db::sql::LexRules::STANDARD),
+        }
+        .map(|r| source[r].to_string())
+        .unwrap_or_default();
         let refs = referenced_tables(&stmt);
         // Which tables' columns to offer: after `x.`, the table or alias `x`;
         // otherwise every table the statement names.

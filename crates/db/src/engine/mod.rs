@@ -20,6 +20,7 @@
 //! Adding an engine means a new module here, the [`Engine`] variant, and its
 //! profile and transport fields; nothing above `jnana-db` changes.
 
+mod kind;
 pub mod mysql;
 pub mod oracle;
 pub mod postgres;
@@ -58,33 +59,7 @@ impl LiteralStyle {
     }
 }
 
-/// What a statement does, for presentation: the gutter mark, the Statements
-/// dialog and a tab's result note.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum StatementKind {
-    /// Returns rows and changes nothing (SELECT, WITH … SELECT, SHOW, EXPLAIN…).
-    Read,
-    /// Changes data or session state (INSERT, UPDATE, DELETE, CALL, SET…).
-    Write,
-    /// Changes the schema (CREATE, ALTER, DROP, TRUNCATE…).
-    Ddl,
-}
-
-impl StatementKind {
-    /// The muted note after a statement in the Statements dialog.
-    pub fn note(self) -> Option<&'static str> {
-        match self {
-            StatementKind::Read => None,
-            StatementKind::Write => Some("changes data"),
-            StatementKind::Ddl => Some("DDL"),
-        }
-    }
-
-    /// Whether the statement changes something (data or schema).
-    pub fn is_change(self) -> bool {
-        !matches!(self, StatementKind::Read)
-    }
-}
+pub use kind::StatementKind;
 
 /// An engine's SQL dialect. Pure: no I/O, no session state.
 pub trait Dialect: Send + Sync + 'static {
@@ -108,13 +83,10 @@ pub trait Dialect: Send + Sync + 'static {
 
     fn classify(&self, stmt: &str) -> StatementClass;
 
-    /// Read, write or DDL, for presentation (the gutter, the Statements dialog).
+    /// Read, write or DDL, for presentation (the gutter, the Statements
+    /// dialog, a tab's result note), by the statement's leading words.
     fn statement_kind(&self, stmt: &str) -> StatementKind {
-        match self.classify(stmt) {
-            StatementClass::Read => StatementKind::Read,
-            StatementClass::Ddl => StatementKind::Ddl,
-            StatementClass::Write | StatementClass::Transaction | StatementClass::Session => StatementKind::Write,
-        }
+        kind::classify(stmt)
     }
 
     fn txn_effect(&self, stmt: &str) -> TxnEffect;
