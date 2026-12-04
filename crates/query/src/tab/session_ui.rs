@@ -455,7 +455,7 @@ impl QueryTab {
                                 tab.show_problem("Every connection is busy", Some("Replay the settings once a run ends.".into()), cx);
                                 return;
                             };
-                            let req = RunRequest { token: Some(token), expect_epoch, expect_txn };
+                            let req = RunRequest { token: Some(token), expect_epoch, expect_txn, ..RunRequest::default() };
                             tab.start_replay(lease, epoch, req, window, cx);
                         });
                     });

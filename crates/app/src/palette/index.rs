@@ -149,8 +149,36 @@ pub enum Target {
     /// Bring the connection's tab forward, opening it when needed.
     Connection(Uuid),
     Table { connection: Uuid, schema: SharedString, name: SharedString, object: ObjectKind, rows: Option<i64>, size: Option<i64> },
-    Query { connection: Uuid, sql: SharedString, at: chrono::DateTime<chrono::Local>, elapsed: Duration, summary: SharedString, ok: bool },
+    Query {
+        connection: Uuid,
+        sql: SharedString,
+        at: chrono::DateTime<chrono::Local>,
+        elapsed: Duration,
+        summary: SharedString,
+        ok: bool,
+        /// The script file it ran from, if it ran from one.
+        file: Option<QueryFile>,
+    },
     File { path: PathBuf, connection: Uuid },
+}
+
+/// The script file a recent query ran from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QueryFile {
+    pub path: PathBuf,
+    /// Still there when the palette opened; a moved or deleted file sends
+    /// the query to a new tab instead.
+    pub exists: bool,
+}
+
+impl Target {
+    /// A recent query's file, when it is still there to open.
+    pub fn live_file(&self) -> Option<&std::path::Path> {
+        match self {
+            Target::Query { file: Some(QueryFile { path, exists: true }), .. } => Some(path),
+            _ => None,
+        }
+    }
 }
 
 /// One searchable thing.
@@ -170,6 +198,9 @@ pub struct Item {
     pub sub: SharedString,
     /// The second line is an error.
     pub bad: bool,
+    /// Recent queries: the file it ran from, leading the second line
+    /// ("reports/monthly.sql", or "monthly.sql — moved or deleted").
+    pub file_note: SharedString,
     /// The muted column at the right.
     pub meta: SharedString,
     /// The connection the row names (in its detail, or once in the group
@@ -202,7 +233,8 @@ pub struct Item {
 impl Item {
     /// The row's detail, naming the connection unless the group header does.
     pub fn detail_text(&self, with_conn: bool) -> SharedString {
-        if !with_conn || self.conn_name.is_empty() || self.connection.is_none() {
+        // A two-line row names the connection on its second line (once).
+        if !with_conn || self.conn_name.is_empty() || self.connection.is_none() || !self.sub.is_empty() {
             return self.detail.clone();
         }
         if self.detail.is_empty() {
@@ -215,10 +247,19 @@ impl Item {
     /// The second line, starting with the connection unless the group
     /// header names it.
     pub fn sub_text(&self, with_conn: bool) -> SharedString {
-        if self.sub.is_empty() || !with_conn || self.conn_name.is_empty() || self.connection.is_none() {
+        if self.sub.is_empty() {
             return self.sub.clone();
         }
-        format!("{} · {}", self.conn_name, self.sub).into()
+        let conn = with_conn && !self.conn_name.is_empty() && self.connection.is_some();
+        let mut parts: Vec<&str> = Vec::with_capacity(3);
+        if !self.file_note.is_empty() {
+            parts.push(&self.file_note);
+        }
+        if conn {
+            parts.push(&self.conn_name);
+        }
+        parts.push(&self.sub);
+        parts.join(" · ").into()
     }
 
     /// The query matched against this item, `None` when it doesn't match.
@@ -583,6 +624,7 @@ pub(crate) mod tests {
             detail: SharedString::default(),
             sub: SharedString::default(),
             bad: false,
+            file_note: SharedString::default(),
             meta: SharedString::default(),
             connection: None,
             conn_name: SharedString::default(),
@@ -844,6 +886,10 @@ pub(crate) mod tests {
         q.sub = "1 row · 2 ms".into();
         assert_eq!(q.sub_text(true), "shop · 1 row · 2 ms");
         assert_eq!(q.sub_text(false), "1 row · 2 ms");
+        assert_eq!(q.detail_text(true), "", "a two-line row names its connection once, on its second line");
+        q.file_note = "reports/monthly.sql".into();
+        assert_eq!(q.sub_text(true), "reports/monthly.sql · shop · 1 row · 2 ms", "as drawn: the file first");
+        assert_eq!(q.sub_text(false), "reports/monthly.sql · 1 row · 2 ms");
         let t = table("orders", s, "shop");
         assert_eq!(t.detail_text(true), "public · shop");
         assert_eq!(t.detail_text(false), "public");

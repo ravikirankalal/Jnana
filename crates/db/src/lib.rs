@@ -301,6 +301,9 @@ tokio::task_local! {
     /// The session epoch the gate approved the current run for: a statement
     /// of it is never sent on a later session.
     pub(crate) static APPROVED: Epoch;
+    /// The script file the current run comes from ([`RunRequest::source_file`]),
+    /// written with each statement it records in History.
+    pub(crate) static SOURCE_FILE: Option<std::path::PathBuf>;
 }
 
 /// A statement not sent because its run's handle was dropped.
@@ -1054,6 +1057,7 @@ impl Shared {
                 elapsed,
                 summary,
                 ok,
+                file: SOURCE_FILE.try_with(|f| f.clone()).ok().flatten(),
             };
             // History is a convenience; a full disk must not fail the statement.
             let _ = history.record(entry);

@@ -24,6 +24,7 @@ mod sources;
 mod view;
 
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, AppContext as _, ParentElement as _, Styled as _, WeakEntity, Window, rems};
 use jnana_connections::ConnectionRegistry;
 use jnana_ui::PaneLayout;
@@ -64,7 +65,8 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: OpenTabs, window: &m
     let registry = ConnectionRegistry::global(cx).read(cx);
     let front_name = open.active.and_then(|id| registry.profile(id).map(|p| p.display_name()));
     let dock = PaneLayout::global(cx).output_dock();
-    let commands = commands::all(front_name.as_deref(), dock);
+    let dark = cx.theme().is_dark();
+    let commands = commands::all(front_name.as_deref(), dock, dark);
     let view = cx.new(|cx| PaletteView::new(workspace, open, commands, window, cx));
     // 960px, as drawn.
     let width = rems(64.).to_pixels(window.rem_size());

@@ -18,7 +18,7 @@ use crate::stream::{self, StreamEvent, StreamOutcome, StreamSummary};
 use crate::{
     APPROVED, AppliedEdits, COMMIT_UNKNOWN, ConnectError, Engine, ErrorKind, Exec, Executed, GateStop, Origin, Outcome,
     ReconnectMode, SESSION_LOST, ServerInfo, SessionBackend, SessionId, SessionSchema, Shared, Stage, StageState,
-    StatementClass, StatementResult, Tracer, UNRECORDED, gate, in_flight_of, safety, sql,
+    SOURCE_FILE, StatementClass, StatementResult, Tracer, UNRECORDED, gate, in_flight_of, safety, sql,
 };
 use crate::gate::{Confirmation, Gated, Reason, RefuseReason, Refusal, RunRequest};
 use crate::plan::Plan;
@@ -326,7 +326,8 @@ impl UserSession {
         tx: tokio::sync::mpsc::Sender<StreamEvent>,
     ) -> (RunHandle, RunDone<Gated<()>>) {
         let script = script.to_string();
-        self.start_owned(move |s| async move { s.stream_as(gate::Source::Typed, &script, row_limit, req, tx).await })
+        let file = req.source_file.clone();
+        self.start_owned(move |s| async move { SOURCE_FILE.scope(file, s.stream_as(gate::Source::Typed, &script, row_limit, req, tx)).await })
     }
 
     /// [`UserSession::start_streaming`] for statements Jnana wrote for the
@@ -347,7 +348,8 @@ impl UserSession {
     /// Runs a script statement by statement, collecting results.
     pub fn start_script(self: &Arc<Self>, script: &str, row_limit: usize, req: RunRequest) -> (RunHandle, RunDone<Gated<Vec<StatementResult>>>) {
         let script = script.to_string();
-        self.start_owned(move |s| async move { s.script_as(gate::Source::Typed, &script, row_limit, req).await })
+        let file = req.source_file.clone();
+        self.start_owned(move |s| async move { SOURCE_FILE.scope(file, s.script_as(gate::Source::Typed, &script, row_limit, req)).await })
     }
 
     /// [`UserSession::start_script`] kept out of History (paging a table query).
@@ -373,7 +375,8 @@ impl UserSession {
         req: RunRequest,
     ) -> (RunHandle, RunDone<Gated<Option<(Range<usize>, StatementResult)>>>) {
         let src = src.to_string();
-        self.start_owned(move |s| async move { s.statement_at(&src, cursor, row_limit, req).await })
+        let file = req.source_file.clone();
+        self.start_owned(move |s| async move { SOURCE_FILE.scope(file, s.statement_at(&src, cursor, row_limit, req)).await })
     }
 
     /// The server's plan for one statement (see [`UserSession::explain`]).
@@ -1092,7 +1095,7 @@ impl UserSession {
         }
         let mut results = Vec::with_capacity(snap.not_restored.len());
         for stmt in snap.not_restored {
-            let req = RunRequest { token: None, expect_epoch: req.expect_epoch.or(Some(epoch)), expect_txn: None };
+            let req = RunRequest { token: None, expect_epoch: req.expect_epoch.or(Some(epoch)), expect_txn: None, source_file: None };
             match self.gated_run(gate::Source::Generated, std::slice::from_ref(&stmt), req).await {
                 Ok(approved) => results.push(
                     APPROVED.scope(approved, UNRECORDED.scope((), self.run_one(&stmt, 0, Origin::User, gate::Source::Generated))).await,
@@ -1141,13 +1144,15 @@ impl UserSession {
     /// to another session). Waits for a run of the session to finish.
     pub async fn commit(&self, txn: TxnId) -> Result<(), TxnError> {
         let _lock = self.run_lock.lock().await;
-        self.end_txn(txn, session::TxnEnd::Commit, Origin::User).await
+        // The strip's button, not a statement typed: Activity, not History.
+        UNRECORDED.scope((), self.end_txn(txn, session::TxnEnd::Commit, Origin::User)).await
     }
 
     /// Rolls back transaction `txn` of this session (`ROLLBACK`).
     pub async fn rollback(&self, txn: TxnId) -> Result<(), TxnError> {
         let _lock = self.run_lock.lock().await;
-        self.end_txn(txn, session::TxnEnd::Rollback(RollbackCause::User), Origin::User).await
+        // The strip's button, not a statement typed: Activity, not History.
+        UNRECORDED.scope((), self.end_txn(txn, session::TxnEnd::Rollback(RollbackCause::User), Origin::User)).await
     }
 
     /// Asks the session to end `txn`, then sends the statement. The caller

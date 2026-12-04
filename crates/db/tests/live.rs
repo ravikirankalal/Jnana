@@ -604,7 +604,7 @@ fn live_postgres() {
         let orders = step("orders details", details(&conn, "public", "orders", ObjectKind::Table)).await.expect("orders");
         assert!(orders.is_foreign_key("customer_id"), "{:?}", orders.constraints);
         assert_eq!(orders.references(), ["customers(id)"]);
-        let fk = orders.listed_constraints().next().expect("fk listed");
+        let fk = orders.listed_constraints().find(|c| c.kind == jnana_db::ConstraintKind::ForeignKey).expect("fk listed");
         assert!(fk.definition.contains("\n  REFERENCES customers(id) ON DELETE"), "{}", fk.definition);
         assert!(orders.size_bytes.is_some() && orders.indexes.iter().all(|i| i.size_bytes.is_some()));
         eprintln!("{}", orders.ddl.as_ref().unwrap());

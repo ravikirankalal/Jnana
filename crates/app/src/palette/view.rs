@@ -9,7 +9,7 @@
 //! closes the panel, then the palette.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -116,6 +116,9 @@ pub struct PaletteView {
     /// dropped because the selection moved on leaves nothing behind, so the
     /// file is read again when it is selected again.
     texts: HashMap<PathBuf, String>,
+    /// Recent queries from a file: the line their statement starts on in
+    /// it (`None`: edited away), read like `texts`.
+    statement_lines: HashMap<(PathBuf, SharedString), Option<usize>>,
     text_task: Option<Task<()>>,
     _files_task: Option<Task<()>>,
     first_render: bool,
@@ -202,6 +205,7 @@ impl PaletteView {
             details_task: None,
             slot: MetaSlot::new(),
             texts: HashMap::new(),
+            statement_lines: HashMap::new(),
             text_task: None,
             _files_task: Some(files_task),
             first_render: true,
@@ -312,7 +316,7 @@ impl PaletteView {
 
     fn move_selection(&mut self, down: bool, cx: &mut Context<Self>) {
         if let Some(ix) = self.panel {
-            let len = self.selected_item().map(|i| actions_for(i.kind).len()).unwrap_or(0);
+            let len = self.selected_item().map(|i| actions_for(i).len()).unwrap_or(0);
             self.panel = Some(if down { (ix + 1).min(len.saturating_sub(1)) } else { ix.saturating_sub(1) });
             cx.notify();
             return;
@@ -327,7 +331,8 @@ impl PaletteView {
     }
 
     /// Reads what the selected row's preview needs and the palette doesn't
-    /// have yet: a table's details (on its UI connection), a file's text.
+    /// have yet: a table's details (on its UI connection), a file's text,
+    /// where a recent query's statement is in its file.
     fn load_preview(&mut self, cx: &mut Context<Self>) {
         let Some(item) = self.selected_item().cloned() else { return };
         match item.target {
@@ -409,6 +414,27 @@ impl PaletteView {
                     });
                 }));
             }
+            Target::Query { .. } => {
+                let Some(path) = item.target.live_file().map(Path::to_path_buf) else { return };
+                let Target::Query { sql, .. } = &item.target else { return };
+                let key = (path, sql.clone());
+                if self.statement_lines.contains_key(&key) {
+                    return;
+                }
+                self.text_task = Some(cx.spawn(async move |this, cx| {
+                    let (read_path, sql) = (key.0.clone(), key.1.clone());
+                    let line = cx
+                        .background_spawn(async move {
+                            let text = std::fs::read_to_string(&read_path).ok()?;
+                            sources::find_statement(&text, &sql).map(|r| sources::line_of(&text, r.start))
+                        })
+                        .await;
+                    _ = this.update(cx, |this, cx| {
+                        this.statement_lines.insert(key, line);
+                        cx.notify();
+                    });
+                }));
+            }
             _ => {}
         }
     }
@@ -427,7 +453,7 @@ impl PaletteView {
 
     fn on_confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         let action = match (self.panel, self.selected_item()) {
-            (Some(ix), Some(item)) => actions_for(item.kind).get(ix).map(|e| e.action).unwrap_or(RowAction::Primary),
+            (Some(ix), Some(item)) => actions_for(item).get(ix).map(|e| e.action).unwrap_or(RowAction::Primary),
             _ => RowAction::Primary,
         };
         self.run(action, window, cx);
@@ -471,7 +497,7 @@ impl PaletteView {
     }
 
     fn on_copy_row(&mut self, _: &CopyRow, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_item().is_some_and(|i| actions_for(i.kind).iter().any(|e| e.action == RowAction::Copy)) {
+        if self.selected_item().is_some_and(|i| actions_for(i).iter().any(|e| e.action == RowAction::Copy)) {
             self.run(RowAction::Copy, window, cx);
         } else {
             cx.propagate();
@@ -488,7 +514,7 @@ impl PaletteView {
             return;
         }
         let Some(item) = self.selected_item().cloned() else { return };
-        if !actions_for(item.kind).iter().any(|e| e.action == action) {
+        if !actions_for(&item).iter().any(|e| e.action == action) {
             return;
         }
         memory::record(&item.key, cx);
@@ -688,7 +714,7 @@ impl PaletteView {
     fn render_top(&self, ix: usize, item: &Item, hits: &[usize], cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let selected = self.selectable.get(self.selected) == Some(&ix);
-        let action = actions_for(item.kind).first().map(|e| e.label).unwrap_or_default();
+        let action = actions_for(item).first().map(|e| e.label.clone()).unwrap_or_default();
         let detail = item.detail_text(true);
         let detail = if detail.is_empty() { kind_word(item).to_string() } else { format!("{} · {detail}", kind_word(item)) };
         h_flex()
@@ -932,6 +958,12 @@ impl PaletteView {
             table,
             text: text.as_deref(),
             tab_file,
+            statement_line: match &item.target {
+                target @ Target::Query { sql, .. } => target
+                    .live_file()
+                    .and_then(|path| self.statement_lines.get(&(path.to_path_buf(), sql.clone())).copied()),
+                _ => None,
+            },
             now: self.now,
             local_now: chrono::Local::now(),
         };
@@ -1097,9 +1129,9 @@ impl PaletteView {
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let help = matches!(self.selected_row(), Some(Row::Prefix(_)));
-        let entries = self.selected_item().map(|i| actions_for(i.kind)).unwrap_or_default();
-        let primary: Option<&'static str> = if help { Some("Use prefix") } else { entries.first().map(|e| e.label) };
-        let secondary = entries.iter().find(|e| e.action == RowAction::Secondary).map(|e| e.label);
+        let entries = self.selected_item().map(actions_for).unwrap_or_default();
+        let primary: Option<SharedString> = if help { Some("Use prefix".into()) } else { entries.first().map(|e| e.label.clone()) };
+        let secondary = entries.iter().find(|e| e.action == RowAction::Secondary).map(|e| e.label.clone());
         let hint = |key: AnyElement, text: &'static str| h_flex().gap(rems(0.4)).child(key).child(text);
         h_flex()
             .flex_none()
@@ -1123,7 +1155,7 @@ impl PaletteView {
             .child(
                 h_flex()
                     .gap(rems(0.2667))
-                    .when_some(primary, |this, label| {
+                    .when_some(primary.clone(), |this, label| {
                         this.child(
                             Button::new("palette-primary")
                                 .ghost()
@@ -1168,7 +1200,7 @@ impl PaletteView {
         let selected = self.panel?;
         let item = self.selected_item()?;
         let theme = cx.theme().clone();
-        let entries = actions_for(item.kind);
+        let entries = actions_for(item);
         Some(
             v_flex()
                 .id("palette-actions-panel")
@@ -1203,7 +1235,7 @@ impl PaletteView {
                         .id(ElementId::Name(format!("palette-action-{}", e.label).into()))
                         .test_support()
                         .role(gpui_kit::Role::MenuItem)
-                        .aria_label(SharedString::from(e.label))
+                        .aria_label(e.label.clone())
                         .h(rems(1.8667))
                         .px(rems(0.5333))
                         .gap(rems(0.5333))
@@ -1214,7 +1246,7 @@ impl PaletteView {
                         .when(ix != selected, |this| this.hover(|s| s.bg(theme.list_hover)))
                         .on_click(cx.listener(move |this, _, window, cx| this.run(action, window, cx)))
                         .child(Icon::new(e.icon).small().text_color(theme.muted_foreground))
-                        .child(div().flex_1().child(e.label))
+                        .child(div().flex_1().child(e.label.clone()))
                         .children(e.key.map(|k| keycap_for(k, cx)))
                 }))
                 .into_any_element(),

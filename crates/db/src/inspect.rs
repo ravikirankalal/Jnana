@@ -99,11 +99,11 @@ impl TableDetails {
                 .any(|c| c.kind == ConstraintKind::ForeignKey && c.columns.iter().any(|k| k == column))
     }
 
-    /// The constraints the Constraints tab lists: foreign keys, checks and
-    /// unique constraints. The primary key shows as the key mark on its
-    /// columns and as its index.
+    /// The constraints the Constraints tab lists and counts, and the
+    /// palette's preview counts: every one, the primary key first.
     pub fn listed_constraints(&self) -> impl Iterator<Item = &ConstraintInfo> {
-        self.constraints.iter().filter(|c| c.kind != ConstraintKind::PrimaryKey)
+        let primary = self.constraints.iter().filter(|c| c.kind == ConstraintKind::PrimaryKey);
+        primary.chain(self.constraints.iter().filter(|c| c.kind != ConstraintKind::PrimaryKey))
     }
 
     /// The tables this one references, as `customers(id)`, in constraint order.
@@ -352,7 +352,8 @@ CREATE INDEX orders_placed_at_idx
             size_bytes: None,
         };
         assert!(d.is_foreign_key("customer_id") && !d.is_foreign_key("id"));
-        assert_eq!(d.listed_constraints().count(), 2);
+        assert_eq!(d.listed_constraints().count(), 3, "the primary key counts");
+        assert_eq!(d.listed_constraints().next().map(|c| c.kind), Some(ConstraintKind::PrimaryKey));
         assert_eq!(d.references(), ["customers(id)"]);
     }
 

@@ -77,10 +77,11 @@ pub fn file_location(shown: &str) -> String {
     format!("…{sep}{out}")
 }
 
-/// The constraints the inspector lists and counts: all but the primary
-/// key, which the column list marks (PK) instead.
+/// The constraints the inspector lists and counts: every one, the
+/// primary key first ("2: primary key, unique").
 pub fn listed_kinds(constraints: &[(ConstraintKind, Vec<String>)]) -> Vec<ConstraintKind> {
-    constraints.iter().map(|(k, _)| *k).filter(|k| *k != ConstraintKind::PrimaryKey).collect()
+    let kinds = constraints.iter().map(|(k, _)| *k);
+    kinds.clone().filter(|k| *k == ConstraintKind::PrimaryKey).chain(kinds.filter(|k| *k != ConstraintKind::PrimaryKey)).collect()
 }
 
 /// "3: foreign key, 2 checks".
@@ -158,6 +159,10 @@ pub struct PreviewContext<'a> {
     pub text: Option<&'a str>,
     /// Query tabs: the file the tab shows.
     pub tab_file: Option<String>,
+    /// Recent queries from a file that is still there: the line the
+    /// statement starts on, `Some(None)` when it was edited away, `None`
+    /// while the file is read.
+    pub statement_line: Option<Option<usize>>,
     pub now: i64,
     pub local_now: chrono::DateTime<chrono::Local>,
 }
@@ -219,10 +224,25 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
                 });
             }
         }
-        (Kind::Query, Target::Query { sql, at, elapsed, summary, ok, .. }) => {
+        (Kind::Query, Target::Query { sql, at, elapsed, summary, ok, file, .. }) => {
             out.title = "Recent query".into();
-            out.place = format!("ran {}", super::sources::ran_at(*at, cx.local_now)).into();
+            out.place = match file {
+                Some(f) if f.exists => format!("from {}", item.file_note).into(),
+                Some(_) => "its file was moved or deleted".into(),
+                None => format!("ran {}", super::sources::ran_at(*at, cx.local_now)).into(),
+            };
             out.sql = sql_lines(sql);
+            if let Some(f) = file {
+                out.facts.push(fact("File", item.file_note.clone()));
+                if f.exists {
+                    let statement = match cx.statement_line {
+                        Some(Some(line)) => format!("Still in the file, line {line}"),
+                        Some(None) => "Changed in the file since it ran".to_string(),
+                        None => "…".to_string(),
+                    };
+                    out.facts.push(fact("Statement", statement));
+                }
+            }
             let day = match super::sources::day_of(*at, cx.local_now) {
                 0 => "Today".to_string(),
                 1 => "Yesterday".to_string(),
@@ -311,9 +331,9 @@ mod tests {
             assert_eq!(file_location(long), "…/pal-scripts/orders/orders_by_day.sql", "the file name stays");
             assert_eq!(file_location("~/Documents/Jnana/a.sql"), "~/Documents/Jnana/a.sql");
         }
-        // Counted as the inspector counts them: the primary key is in the columns.
-        let products = vec![(K::PrimaryKey, vec!["id".to_string()]), (K::Unique, vec!["sku".to_string()])];
-        assert_eq!(constraint_summary(&listed_kinds(&products)), "1: unique");
+        // Counted as the inspector counts them, the primary key first.
+        let products = vec![(K::Unique, vec!["sku".to_string()]), (K::PrimaryKey, vec!["id".to_string()])];
+        assert_eq!(constraint_summary(&listed_kinds(&products)), "2: primary key, unique");
     }
 
     #[test]

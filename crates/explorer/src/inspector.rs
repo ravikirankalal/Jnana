@@ -936,7 +936,7 @@ impl Inspector {
                 .p_3()
                 .text_sm()
                 .text_color(muted)
-                .child("No foreign key, check or unique constraints")
+                .child("No constraints")
                 .into_any_element();
         }
         v_flex()
