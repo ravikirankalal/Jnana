@@ -1,4 +1,6 @@
-//! Preferences (⌘; and ⌘,): General, Editor, Results, Scripts, Keyboard shortcuts, About.
+//! Preferences (⌘; and ⌘,): General, Editor, Results, History, Scripts, Keyboard shortcuts, About.
+
+mod history;
 
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
@@ -25,15 +27,17 @@ enum Section {
     General,
     Editor,
     Results,
+    History,
     Scripts,
     Shortcuts,
     About,
 }
 
-const SECTIONS: [(Section, &str); 6] = [
+const SECTIONS: [(Section, &str); 7] = [
     (Section::General, "General"),
     (Section::Editor, "Editor"),
     (Section::Results, "Results"),
+    (Section::History, "History"),
     (Section::Scripts, "Scripts"),
     (Section::Shortcuts, "Keyboard shortcuts"),
     (Section::About, "About"),
@@ -43,6 +47,8 @@ struct PreferencesView {
     section: Section,
     row_limit: Entity<InputState>,
     font_size: Entity<InputState>,
+    /// Preferences › History (phase 7).
+    history: Entity<history::HistoryPane>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -89,7 +95,8 @@ impl PreferencesView {
                 }
             }),
         ];
-        Self { section: Section::Shortcuts, row_limit, font_size, _subscriptions: subscriptions }
+        let history = cx.new(|cx| history::HistoryPane::new(window, cx));
+        Self { section: Section::Shortcuts, row_limit, font_size, history, _subscriptions: subscriptions }
     }
 
     fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -433,6 +440,7 @@ impl Render for PreferencesView {
             Section::General => self.render_general(cx),
             Section::Editor => self.render_editor(),
             Section::Results => self.render_results(cx),
+            Section::History => self.history.clone().into_any_element(),
             Section::Scripts => self.render_scripts(cx),
             Section::Shortcuts => self.render_shortcuts(window, cx),
             Section::About => self.render_about(cx),
