@@ -701,8 +701,8 @@ impl QueryTab {
     }
 
     /// The table query bar, find, paging and edit mode around the grid, for
-    /// headless tests.
-    #[cfg(any(test, feature = "test-support"))]
+    /// headless tests and the automation driver (debug builds).
+    #[cfg(any(test, feature = "test-support", debug_assertions))]
     pub fn results_controls(&self) -> &Entity<crate::table_query::ResultsControls> {
         &self.results_ui
     }
