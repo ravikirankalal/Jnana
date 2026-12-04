@@ -65,6 +65,11 @@ kit (`text_xs`…`text_lg`); no ad-hoc sizes.
 (`small`) for the result grid, schema tree and activity table. Spacing from the
 kit's rem scale. No raw `px()` except documented hairlines.
 
+Documented terminal hairlines and sizes (phase 6, decision 16):
+- the psql header rule, a 1px bottom border under a result's headings, as wide as the table (the rule row itself takes no height);
+- the mysql `+---+` and SQL*Plus dash rows, drawn at half the line height;
+- the gutter's transaction rail and status dot.
+
 ## Icons
 
 One family: Lucide, the set GPUI Kit's components already draw. Code names the
