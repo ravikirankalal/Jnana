@@ -153,4 +153,15 @@ The connections were created as environment Local, not Development. The project 
 - **F10 (new, Postgres):** `RAISE NOTICE` / `RAISE WARNING` in a DO block show only "DO". psql prints `NOTICE:  …` and `WARNING:  …` before it.
 - **Theme:** the ⌘K "Switch to light theme" command works through the driver (preference now `light`). The terminal's colours all come from theme tokens, with no hard-coded values. Its look in each theme is for the owner to judge on screen (the driver has no screenshots yet).
 
+**Re-test (5 Dec, build 9fa03a0: variant D chunk 1, notices, prompt commands):**
+- **Pass:**
+  - F10: the DO block prints `NOTICE:  hello from a notice`, `WARNING:  and a warning`, then `DO`.
+  - The pills: `[pg 16][postgres@shop] ❯`. `/pg_catalog` shows while search_path is changed, and Oracle shows `SYSTEM` after `ALTER SESSION SET CURRENT_SCHEMA`.
+  - The Oracle `[txn 1]` pill after an insert. Each block records the context it was typed in (`at`).
+  - `\set PROMPT1`, mysql `prompt` and `SET SQLPROMPT` are refused with "Jnana's terminal uses its own prompt."
+- **Fail:**
+  - F11 (MariaDB): the user pill reads `jnana@%@shop` (host part kept). Sent to terminal-owner.
+  - F12 (Oracle): the dialect reads `ora 23.0.0.0.0`, not `ora 23ai`. Sent to terminal-owner.
+  - F13 (MariaDB, safety): a typed `SET autocommit = 0` isn't tracked, so a following write opens a server transaction with no commit gate and no `txn` pill. Sent to db-owner.
+
 **Not covered by the driver** (manual): C10 completion menu, C11 ⌘↑/⌘C, C12 Open in grid, C15/C16 settings sheet and Reset, C21 `\e`, C22 Show result history, C23 ⌘Y, C24 restart, C25 close with an open transaction, and M7 (the vertical output settings).
