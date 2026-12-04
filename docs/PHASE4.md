@@ -2294,4 +2294,4 @@ Each ticket is a GitHub issue labelled `phase-4` and `owner:<name>` (number in b
 | 7.1 (#55) | batch C session | built, tests not run | 8e9708c. ProfileStore, ConnectionRegistry, SchemaCatalog, StatementLog |
 | 7.2 (#56) | batch C session | built, tests not run | 7aec171, 8e9708c. ActivityView reads by cursor; Query no longer depends on Activity |
 | 7.3 (#57) | batch C session | built, tests not run | 0de33dc. `Intent` + `Workspace::handle_intent` |
-| 7.4 (#58) | orchestrator | to do | |
+| 7.4 (#58) | orchestrator (docs agent) | done | 41ef1c4. HLD final; R1–R6 retired; "Open after phase 4" in §14 |
