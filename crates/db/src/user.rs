@@ -217,7 +217,9 @@ impl UserSession {
     }
 
     fn canceller(&self) -> Canceller {
-        Canceller { lane: self.shared.clone(), target: self.address.read().clone(), tracer: self.tracer.clone() }
+        // The cancel runs on the control lane, its own server session: it is
+        // logged as the lane's (`session: None`), like every lane statement.
+        Canceller { lane: self.shared.clone(), target: self.address.read().clone(), tracer: self.shared.tracer.clone() }
     }
 
     // -----------------------------------------------------------------------

@@ -941,6 +941,7 @@ impl ConnectionDialog {
                     .children(logic::read_only_enforced_note(&self.profile).map(|note| {
                         h_flex()
                             .id("read-only-enforced")
+                            .test_support()
                             .items_start()
                             .gap_2()
                             .text_xs()
@@ -1079,7 +1080,7 @@ impl ConnectionDialog {
                                 )
                                 .child(div().text_color(muted).child("on the server")),
                         )
-                        .child(hint(f.hint, &theme))
+                        .child(hint(f.hint, &theme).id("sessions-hint").test_support())
                     })
                     .child(
                         h_flex()

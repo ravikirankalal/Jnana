@@ -722,6 +722,8 @@ pub struct FakeMeta {
     started: Arc<Mutex<Vec<String>>>,
     release: tokio::sync::watch::Sender<bool>,
     objects: Mutex<Vec<DbObject>>,
+    /// Object lists answer at once, without waiting for a release.
+    objects_ungated: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -737,7 +739,13 @@ impl FakeMeta {
         let opener: Opener = Arc::new(|| Box::pin(async { Ok(MetaBackend::Fake) }));
         let tracer = Tracer::new(crate::ActivityLog::default(), "fake".into(), None);
         let (release, _) = tokio::sync::watch::channel(false);
-        Self { scheduler: MetaScheduler::new(opener, tracer), started: Arc::default(), release, objects: Mutex::default() }
+        Self {
+            scheduler: MetaScheduler::new(opener, tracer),
+            started: Arc::default(),
+            release,
+            objects: Mutex::default(),
+            objects_ungated: Default::default(),
+        }
     }
 
     /// What [`FakeMeta::list_objects`] answers from now on.
@@ -745,23 +753,38 @@ impl FakeMeta {
         *self.objects.lock() = objects;
     }
 
+    /// Object lists answer at once from now on (the schema catalog's load
+    /// on connect), while other reads still wait for [`FakeMeta::release`].
+    pub fn ungate_objects(&self) {
+        self.objects_ungated.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Like `Connection::list_objects`: the objects set with [`FakeMeta::set_objects`].
     pub fn list_objects(&self, r: MetaRequest) -> MetaTicket<Arc<Vec<DbObject>>> {
         let out = MetaOutput::Objects(Arc::new(self.objects.lock().clone()));
-        self.gated(MetaKey::Objects, "objects".into(), r, out, |o| match o {
+        let at_once = self.objects_ungated.load(std::sync::atomic::Ordering::SeqCst);
+        self.job(MetaKey::Objects, "objects".into(), r, out, at_once, |o| match o {
             MetaOutput::Objects(v) => Some(v),
             _ => None,
         })
     }
 
     fn gated<T>(&self, key: MetaKey, label: String, req: MetaRequest, out: MetaOutput, map: fn(MetaOutput) -> Option<T>) -> MetaTicket<T> {
+        self.job(key, label, req, out, false, map)
+    }
+
+    /// A job that is recorded when it starts and answers on release, or at
+    /// once when `at_once`.
+    fn job<T>(&self, key: MetaKey, label: String, req: MetaRequest, out: MetaOutput, at_once: bool, map: fn(MetaOutput) -> Option<T>) -> MetaTicket<T> {
         let started = self.started.clone();
         let rx = self.release.subscribe();
         let work: JobFn = Arc::new(move |_| {
             let (started, label, out, mut rx) = (started.clone(), label.clone(), out.clone(), rx.clone());
             Box::pin(async move {
                 started.lock().push(label);
-                let _ = rx.wait_for(|released| *released).await;
+                if !at_once {
+                    let _ = rx.wait_for(|released| *released).await;
+                }
                 Ok(out)
             })
         });
@@ -817,7 +840,9 @@ impl FakeMeta {
 
     /// Lets every job, running or to come, answer.
     pub fn release(&self) {
-        let _ = self.release.send(true);
+        // `send` keeps nothing while no job listens yet: a release before
+        // the first job would be lost.
+        self.release.send_replace(true);
     }
 }
 

@@ -310,8 +310,14 @@ mod tests {
         assert_eq!(bare.sql, "UPDATE public.orders SET status = $1 WHERE id = $2");
         let my = one(Engine::MySql, &t, &columns(), &[0], change()).unwrap();
         assert_eq!(my.sql, "UPDATE `public`.`orders` SET `status` = ? WHERE `id` = ?");
-        let ora = one(Engine::Oracle, &TableRef::new("JNANA", "ORDERS"), &columns(), &[0], change()).unwrap();
-        assert_eq!(ora.sql, "UPDATE JNANA.ORDERS SET status = :1 WHERE id = :2");
+        // Oracle's catalog reports unquoted names in upper case: those stay
+        // bare, and a lower-case name is quoted (it names another column).
+        let upper: Vec<EditColumn> =
+            columns().into_iter().map(|c| EditColumn::new(&c.name.to_uppercase(), &c.type_name, None)).collect();
+        let ora = one(Engine::Oracle, &TableRef::new("JNANA", "ORDERS"), &upper, &[0], change()).unwrap();
+        assert_eq!(ora.sql, "UPDATE JNANA.ORDERS SET STATUS = :1 WHERE ID = :2");
+        let lower = one(Engine::Oracle, &TableRef::new("JNANA", "ORDERS"), &columns(), &[0], change()).unwrap();
+        assert_eq!(lower.sql, "UPDATE JNANA.ORDERS SET \"status\" = :1 WHERE \"id\" = :2");
         assert_eq!(pg.binds.iter().map(|b| b.value.as_deref()).collect::<Vec<_>>(), [Some("cancelled"), Some("10")]);
         assert_eq!(pg.binds[0].column, "status");
     }

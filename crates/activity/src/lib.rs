@@ -8,13 +8,14 @@
 
 use std::collections::VecDeque;
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{
     FontWeight,
     App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, SharedString, Styled as _, StyledText, Subscription, Window,
+    IntoElement, ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription, Window,
     div, prelude::FluentBuilder as _,
 };
 use jnana_connections::{LogEvent, StatementLog};
@@ -176,6 +177,7 @@ impl Render for ActivityView {
         let empty = self.count(cx) == 0;
         div()
             .id("activity")
+            .test_support()
             .key_context(RESULTS_CONTEXT)
             .on_action(cx.listener(Self::copy_cell))
             .on_action(cx.listener(Self::copy_row))
@@ -225,26 +227,46 @@ fn origin_label(origin: Origin) -> &'static str {
     }
 }
 
-/// A statement on one line: line breaks and runs of spaces become one space.
+/// A statement on one line: line breaks and runs of spaces become one space,
+/// except inside quotes (a quoted name or string is kept byte for byte).
 fn one_line(sql: &str, max_chars: usize) -> String {
     let mut out = String::with_capacity(sql.len().min(max_chars + 1));
+    let mut count = 0;
     let mut last_space = false;
+    let mut quote: Option<char> = None;
     for c in sql.chars() {
-        if out.chars().count() >= max_chars {
+        if count >= max_chars {
             out.push('…');
             break;
+        }
+        match quote {
+            Some(q) => {
+                out.push(c);
+                count += 1;
+                if c == q {
+                    quote = None;
+                }
+                last_space = false;
+                continue;
+            }
+            None if matches!(c, '\'' | '"' | '`') => quote = Some(c),
+            None => {}
         }
         if c.is_whitespace() {
             if !last_space && !out.is_empty() {
                 out.push(' ');
+                count += 1;
             }
             last_space = true;
         } else {
             out.push(c);
+            count += 1;
             last_space = false;
         }
     }
-    out.truncate(out.trim_end().len());
+    if quote.is_none() || out.ends_with('…') {
+        out.truncate(out.trim_end().len());
+    }
     out
 }
 
@@ -348,14 +370,24 @@ impl TableDelegate for ActivityGrid {
             3 => {
                 // A bound statement: its first line, then its values, muted (C3).
                 let (text, values) = statement_cell(e);
-                let muted = theme.muted_foreground;
-                let highlights = values.map(|r| (r, gpui_kit::HighlightStyle { color: Some(muted), ..Default::default() }));
-                div()
-                    .w_full()
-                    .truncate()
-                    .font_family(mono)
-                    .child(StyledText::new(SharedString::from(text)).with_highlights(highlights))
-                    .into_any_element()
+                match values {
+                    // The SQL gives way first: the values stay in view
+                    // (ActivityBinds mockup).
+                    Some(r) => h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .font_family(mono)
+                        .child(div().flex_shrink(1.).min_w_0().truncate().child(SharedString::from(text[..r.start].to_string())))
+                        .child(
+                            div()
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .text_color(theme.muted_foreground)
+                                .child(SharedString::from(text[r].to_string())),
+                        )
+                        .into_any_element(),
+                    None => div().w_full().truncate().font_family(mono).child(SharedString::from(text)).into_any_element(),
+                }
             }
             4 => div()
                 .w_full()
@@ -454,5 +486,6 @@ mod tests {
         assert_eq!(one_line("SELECT *\n  FROM t\n", 100), "SELECT * FROM t");
         assert_eq!(one_line("  SELECT 1", 100), "SELECT 1");
         assert_eq!(one_line("abcdef", 3), "abc…");
+        assert_eq!(one_line("SELECT  'a  b',\n \"x  y\"", 100), "SELECT 'a  b', \"x  y\"");
     }
 }

@@ -226,6 +226,11 @@ fn clicking_through_ten_tables_reads_at_most_one_running_and_one_queued(cx: &mut
     for n in 0..10 {
         let name = format!("t{n}");
         inspector.update(cx, |i, cx| i.show(id, "public".into(), name.into(), cx));
+        if n == 0 {
+            // The lane's worker (on the database runtime's thread) takes the
+            // first read before the user clicks on.
+            settle_until(cx, |_| !fake.started().is_empty());
+        }
     }
     cx.run_until_parked();
     // The first read runs; the inspector's slot keeps only the latest wish.
