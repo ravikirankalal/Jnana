@@ -35,8 +35,8 @@ mod shots {
     use chrono::Local;
     use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
-        AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, HeadlessAppContext, MouseButton, Window,
-        WindowBounds, WindowOptions, point, px, size,
+        AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, HeadlessAppContext, MouseButton, ScrollDelta,
+        Window, WindowBounds, WindowOptions, point, px, size,
     };
     use jnana::restore::{SavedConnection, SavedSession};
     use jnana::{ShellCommand, Workspace};
@@ -68,6 +68,7 @@ mod shots {
         ("grid-menus", grid_menus),
         ("editor-menu", editor_menu),
         ("palette", palette),
+        ("palette-recent-long", palette_recent_long),
         ("sidebar", sidebar),
         ("activity", activity),
         ("preferences", preferences),
@@ -113,7 +114,7 @@ mod shots {
                 let label = format!("{name} ({})", theme_name(theme));
                 let started = Instant::now();
                 let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                    Shot::new(theme, out.clone(), name.starts_with("start"))
+                    Shot::new(theme, out.clone(), name.starts_with("start"), *name == "palette-recent-long")
                 }))
                 .and_then(|mut shot| {
                     let ran = std::panic::catch_unwind(AssertUnwindSafe(|| screen(&mut shot)));
@@ -284,7 +285,13 @@ mod shots {
 
     /// History on disk before launch: five runs of [`HISTORY_SQL`] whose
     /// result changes, and a few other queries for Recent queries.
-    fn seed_history(dir: &Path, shop: Uuid) {
+    /// A ~150-line statement, for the preview's scrolling (palette-recent-long).
+    fn long_sql() -> String {
+        let cols: Vec<String> = (1..=150).map(|i| format!("  col_{i}")).collect();
+        format!("SELECT\n{}\nFROM public.orders", cols.join(",\n"))
+    }
+
+    fn seed_history(dir: &Path, shop: Uuid, long: bool) {
         let history = History::open(dir, HistoryLimits::default()).expect("open history");
         let result = |paid: &str, shipped: &str, revenue: &str| CapturedResult {
             columns: vec![("status".into(), "text".into()), ("orders".into(), "int8".into()), ("revenue".into(), "numeric".into())],
@@ -314,14 +321,36 @@ mod shots {
             capture,
             ..Default::default()
         };
-        history.record_run(run(HISTORY_SQL, 300, true, Some(3), Capture::Result(result("1204", "880", "250311.07")), "3 rows"));
-        history.record_run(run(HISTORY_SQL, 240, true, Some(3), Capture::Result(result("1502", "880", "301872.55")), "3 rows"));
-        history.record_run(run(HISTORY_SQL, 180, true, Some(3), Capture::Result(result("1502", "880", "301872.55")), "3 rows"));
-        history.record_run(run(HISTORY_SQL, 120, false, None, Capture::NotRead, "relation \"orders\" does not exist"));
-        history.record_run(run(HISTORY_SQL, 30, true, Some(3), Capture::Result(result("1616", "915", "322940.18")), "3 rows"));
+        // Minutes from `days` ago at `hour`:`minute` (local) until now, so the
+        // timeline shows three days: today, yesterday and three days ago (a
+        // dated header), each with a folded group or a change line before the next.
+        let ago = |days: i64, hour: u32, minute: u32| {
+            let day = Local::now().date_naive() - chrono::Duration::days(days);
+            let at = day.and_hms_opt(hour, minute, 0).expect("a time").and_local_timezone(Local).single().expect("one local time");
+            (Local::now() - at).num_minutes()
+        };
+        let (a, b, c) = (("1204", "880", "250311.07"), ("1502", "880", "301872.55"), ("1616", "915", "322940.18"));
+        let ok = |minutes: i64, (paid, shipped, revenue): (&str, &str, &str)| {
+            run(HISTORY_SQL, minutes, true, Some(3), Capture::Result(result(paid, shipped, revenue)), "3 rows")
+        };
+        // Three days ago: a folded group of two equal results, then a change.
+        history.record_run(ok(ago(3, 10, 0), a));
+        history.record_run(ok(ago(3, 10, 30), a));
+        history.record_run(ok(ago(3, 15, 0), b));
+        // Yesterday: another group, an error, then a change.
+        history.record_run(ok(ago(1, 11, 0), b));
+        history.record_run(ok(ago(1, 11, 20), b));
+        history.record_run(run(HISTORY_SQL, ago(1, 14, 5), false, None, Capture::NotRead, "relation \"orders\" does not exist"));
+        history.record_run(ok(ago(1, 16, 40), c));
+        // Today.
+        history.record_run(ok(30, c));
         history.record_run(run("SELECT * FROM customers WHERE email ILIKE '%@example.com' ORDER BY created_at DESC", 95, true, Some(42), Capture::NotRead, "42 rows"));
         history.record_run(run("UPDATE orders SET status = 'shipped' WHERE id = 1041", 64, true, Some(1), Capture::NotRead, "1 row affected"));
         history.record_run(run("SELECT p.name, sum(i.quantity) FROM order_items i JOIN products p ON p.id = i.product_id GROUP BY p.name", 12, true, Some(18), Capture::NotRead, "18 rows"));
+        if long {
+            // The newest run, so ⌘Y opens with it selected.
+            history.record_run(run(&long_sql(), 2, true, Some(5000), Capture::NotRead, "5000 rows"));
+        }
         history.flush();
     }
 
@@ -342,7 +371,7 @@ mod shots {
     impl Shot {
         /// Jnana as `main` starts it, in a fresh settings folder: with the
         /// [`Profiles`] saved and History seeded, or with nothing (`empty`).
-        fn new(theme: ThemeMode, out: PathBuf, empty: bool) -> Self {
+        fn new(theme: ThemeMode, out: PathBuf, empty: bool, long_history: bool) -> Self {
             let dir = std::env::temp_dir().join(format!("jnana-shots-{}", Uuid::new_v4().simple()));
             std::fs::create_dir_all(&dir).expect("create the settings folder");
             // SAFETY: screens run one after another on this thread; nothing
@@ -351,16 +380,12 @@ mod shots {
                 std::env::set_var("JNANA_CONFIG_DIR", &dir);
                 std::env::set_var("JNANA_NO_KEYCHAIN", "1");
                 std::env::set_var("JNANA_NO_SESSION", "1");
-                // Build the palette's shared SQL highlighter in `init`: it's
-                // otherwise built on the next frame, which never comes headless.
-                // TODO: call `jnana::warm_highlighter(cx)` once it's exported.
-                std::env::set_var("JNANA_WARM_SQL_HIGHLIGHTER", "1");
             }
             let profiles = profiles();
             if !empty {
                 let saved = [profiles.shop.clone(), profiles.warehouse.clone(), profiles.billing.clone()];
                 jnana_db::Store::at(&dir).save_profiles(&saved).expect("save the profiles");
-                seed_history(&dir, profiles.shop.id);
+                seed_history(&dir, profiles.shop.id, long_history);
             }
 
             let mut cx = HeadlessAppContext::with_platform(
@@ -374,6 +399,9 @@ mod shots {
             cx.update(|cx| {
                 gpui_kit::init(cx);
                 jnana::init(cx);
+                // The palette's shared SQL highlighter is otherwise built on
+                // the next frame, which never comes in a headless window.
+                jnana::warm_highlighter(cx);
                 jnana_ui::AppPrefs::update(cx, |p| p.theme = theme);
                 jnana_ui::apply_theme_mode(theme, None, cx);
                 jnana_scripts::Scripts::global(cx).update(cx, |s, cx| {
@@ -638,12 +666,10 @@ mod shots {
         });
         shot.capture("grid-column-menu");
         shot.press("escape");
-        // The grid's right-click menu on a cell.
+        // The grid's right-click menu on a cell: the kit sends it only for a
+        // data cell, and column 0 holds the row numbers.
         shot.act(|window, cx| {
-            let at = window.find(ElementId::from(("row", 1usize))).bounds().center();
-            window.pointer_move(at, None, cx);
-            window.pointer_down(at, MouseButton::Right, cx);
-            window.pointer_up(at, MouseButton::Right, cx);
+            window.within("results-grid").right_click(ElementId::Name("table-cell-1:2".into()), cx);
         });
         shot.capture("grid-cell-menu");
     }
@@ -688,6 +714,20 @@ mod shots {
         shot.ws(|ws, window, cx| ws.open_recent_queries(window, cx));
         shot.press("down");
         shot.capture("palette-recent");
+    }
+
+    /// 5b. A ~150-line recent query: the preview shows its top with a
+    /// scrollbar, then (wheel over the preview) its end, `FROM public.orders`.
+    fn palette_recent_long(shot: &mut Shot) {
+        shot.connect();
+        shot.query_tabs();
+        shot.ws(|ws, window, cx| ws.open_recent_queries(window, cx));
+        shot.look(|w, _| assert!(w.try_find("palette-preview-sql").is_some(), "the preview shows the SQL"));
+        shot.capture("palette-recent-long");
+        shot.act(|window, cx| {
+            window.scroll("palette-preview-sql", ScrollDelta::Pixels(point(px(0.), px(-100_000.))), cx);
+        });
+        shot.capture("palette-recent-long-end");
     }
 
     /// 6. The sidebar's tree with a table selected, and the inspector.
