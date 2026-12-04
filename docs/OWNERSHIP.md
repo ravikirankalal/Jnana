@@ -21,7 +21,7 @@ crates, reviews, integrates, commits and pushes. Code owners write the code.
 | **db-owner** | `crates/db/**` (incl. `vendor/oracle-rs`), `dev/**` | Engines, sessions, cancel, introspection, activity log, store, formatting, live tests |
 | **shell-owner** | `crates/ui/**`, `crates/connections/**`, `crates/app/**`, `crates/scripts/**` | Theme, tokio bridge, actions + keymap, connection manager + dialog, window shell (title bar, sidebar slot, tabs, status bar), ⌘K palette, Preferences, script folders |
 | **query-owner** | `crates/query/**`, `crates/activity/**` | Query tab (editor, run/cancel, results grid, messages), Activity view |
-| **explorer-owner** | `crates/explorer/**`, `crates/app/src/palette.rs` | Sidebar: connection list + schema tree, filter, preview actions |
+| **explorer-owner** | `crates/explorer/**`, `crates/app/src/palette.rs`, `crates/app/src/palette/**` | Sidebar: connection list + schema tree, filter, preview actions |
 | **orchestrator** | `Cargo.toml`, `Cargo.lock`, `CLAUDE.md`, `docs/**` (except `docs/screenshots`), `.claude/**` | Contracts, integration, review, git |
 
 ## Dependency direction

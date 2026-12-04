@@ -38,11 +38,35 @@ Phase 5b runs in parallel with phase 5a (`docs/PHASE5A.md`). It redesigns ⌘K s
 3. **Palette UI (explorer-owner).** Fuzzy matching, scopes, preview, actions and the footer.
 4. **QA,** together with phase 5a.
 
+## Build notes (4 Dec 2026)
+
+- **Code:** `crates/app/src/palette.rs` plus `crates/app/src/palette/`, split into these modules:
+  - actions;
+  - commands;
+  - index;
+  - matcher (written in-house, no new dependency);
+  - memory (pick frecency, saved to `palette.txt`);
+  - preview;
+  - sources;
+  - view.
+  Small additions to `nav.rs`, `history.rs` and `workspace.rs`.
+- **Not shown, because nothing records it:**
+  - functions (the catalog has only tables and views);
+  - the tab a recent query ran in;
+  - a file's last run;
+  - the server version;
+  - tab visit times.
+- **Run in current tab** adds the SQL after the editor's text and runs it. If the front tab is on another connection, it opens a new tab on the query's own connection instead.
+- **Action panels for kinds the canvas didn't draw:**
+  - table: open, query here, copy name, details;
+  - file: open, copy path;
+  - tabs and connections: switch or open, copy.
+
 ## Tracker
 
 | Step | State |
 |---|---|
 | 1 Mockups | Approved 4 Dec (https://claude.ai/artifact/MX5hSsrx9YRgQXsmqg3pVH) |
-| 2 Sources | In progress (branch phase5a/pool, shared with 5a) |
-| 3 Palette UI | In progress |
-| 4 QA | Not started |
+| 2 Sources | Built (be70a41, 4cc0304) |
+| 3 Palette UI | Built (2fd22b6, ba87f8a) |
+| 4 QA | Done 4 Dec: app tests pass; 2x check of all 6 states matches the canvas; fix 314606a (double ≈) |

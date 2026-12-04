@@ -72,4 +72,4 @@ Deviations from the plan:
 | 2 Pool | Built (2b6553c), check clean |
 | 3 Tabs | Built (2f6d1a9, 3b1960c) |
 | 4 Shell | Built (ea19bfa, 9551db4) |
-| 5 QA | Not started |
+| 5 QA | Done 4 Dec: unit db 237, connections 52, query 116, explorer 19, activity 3; app 159; live 24 (new `live_pool`); 2x check. Fixes 54b9a77, 482e6ec (stale phase 4 live tests updated; close guard; popover Esc and focus; sidebar header overlap from phase 3) |
