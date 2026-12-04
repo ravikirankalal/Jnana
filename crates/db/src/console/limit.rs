@@ -1,5 +1,6 @@
-//! Oracle has no `LIMIT`: a terminal statement that ends in one is sent with
-//! the row-limiting clause Oracle 12c and later know instead
+//! Oracle has no `LIMIT`: a statement the user runs (in a terminal or a
+//! query tab, never one Jnana writes) that ends in one is sent with the
+//! row-limiting clause Oracle 12c and later know instead
 //! (`FETCH FIRST n ROWS ONLY`, `OFFSET m ROWS FETCH NEXT n ROWS ONLY`).
 //! Only a top-level `LIMIT` at the end of a query, outside strings and
 //! comments; the result says what ran (see [`oracle_limit`]).
@@ -10,6 +11,87 @@
 pub(crate) struct Rewritten {
     pub sql: String,
     pub note: String,
+    /// Byte offsets: where the LIMIT clause starts (the same in both
+    /// texts), where it ends in the typed text, where its replacement ends
+    /// in the sent one.
+    start: usize,
+    typed_end: usize,
+    sent_end: usize,
+}
+
+impl Rewritten {
+    /// A byte offset in the sent text, as one in the typed text: before the
+    /// clause unchanged, inside it the clause's start, after it shifted.
+    fn typed_offset(&self, sent: usize) -> usize {
+        if sent < self.start {
+            sent
+        } else if sent < self.sent_end {
+            self.start
+        } else {
+            sent - self.sent_end + self.typed_end
+        }
+    }
+
+    /// The server's error for the sent text, with every "line L, column C"
+    /// it names moved to the same place in the typed text (`typed`), and
+    /// never past the end of a typed line.
+    pub(crate) fn map_error(&self, error: &str, typed: &str) -> String {
+        let lower = error.to_ascii_lowercase();
+        let mut out = String::with_capacity(error.len());
+        let mut copied = 0;
+        let mut from = 0;
+        while let Some(i) = lower[from..].find("line ").map(|i| i + from) {
+            from = i + 5;
+            let Some((line, column, end)) = line_column(&lower, from) else { continue };
+            let sent = offset_of(&self.sql, line, column);
+            let (l, c) = line_column_of(typed, self.typed_offset(sent));
+            out.push_str(&error[copied..i]);
+            // "line" as the server cased it.
+            out.push_str(&format!("{} {l}, column {c}", &error[i..i + 4]));
+            copied = end;
+            from = end;
+        }
+        out.push_str(&error[copied..]);
+        out
+    }
+}
+
+/// "L, column C" at `at` in `lower`: line, column, and the end offset.
+fn line_column(lower: &str, at: usize) -> Option<(usize, usize, usize)> {
+    let digits = |s: usize| -> Option<(usize, usize)> {
+        let n = lower[s..].bytes().take_while(u8::is_ascii_digit).count();
+        (n > 0).then(|| (lower[s..s + n].parse().unwrap_or(0), s + n))
+    };
+    let (line, i) = digits(at)?;
+    let rest = lower[i..].strip_prefix(", column ")?;
+    let (column, end) = digits(lower.len() - rest.len())?;
+    Some((line, column, end))
+}
+
+/// The byte offset of 1-based `line` and `column` (in characters) in `text`,
+/// at most its end.
+fn offset_of(text: &str, line: usize, column: usize) -> usize {
+    let mut start = 0;
+    for _ in 1..line.max(1) {
+        match text[start..].find('\n') {
+            Some(i) => start += i + 1,
+            None => return text.len(),
+        }
+    }
+    let line_text = &text[start..text[start..].find('\n').map_or(text.len(), |i| start + i)];
+    start + line_text.char_indices().nth(column.saturating_sub(1)).map_or(line_text.len(), |(i, _)| i)
+}
+
+/// The 1-based line and column of byte `offset` in `text`, the column no
+/// further than the line's last character.
+fn line_column_of(text: &str, offset: usize) -> (usize, usize) {
+    let offset = offset.min(text.len());
+    let before = &text[..offset];
+    let line = before.matches('\n').count() + 1;
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    let line_len = text[line_start..].split('\n').next().unwrap_or_default().chars().count();
+    let column = before[line_start..].chars().count() + 1;
+    (line, column.min(line_len.max(1)))
 }
 
 /// `sql` with a trailing top-level `LIMIT n`, `LIMIT n OFFSET m` or
@@ -46,8 +128,10 @@ pub(crate) fn oracle_limit(sql: &str, major: Option<u32>) -> Option<Rewritten> {
         None => format!("FETCH FIRST {} ROWS ONLY", count.text),
     };
     let start = words[at].start;
+    let sent_end = start + clause.len();
+    let note = format!("Ran as: … {clause} (Oracle has no LIMIT)");
     let sql = format!("{}{clause}{}", &sql[..start], &sql[end..]);
-    Some(Rewritten { sql, note: format!("Ran as: … {clause} (Oracle has no LIMIT)") })
+    Some(Rewritten { sql, note, start, typed_end: end, sent_end })
 }
 
 /// The major version in a server version string ("Oracle 19.0.0.0.0" → 19).
@@ -189,6 +273,26 @@ mod tests {
             oracle_limit("select * from t limit 10 offset 20", None).map(|r| r.note).as_deref(),
             Some("Ran as: … OFFSET 20 ROWS FETCH NEXT 10 ROWS ONLY (Oracle has no LIMIT)")
         );
+    }
+
+    #[test]
+    fn error_positions_map_to_the_typed_text() {
+        let typed = "select nope\nfrom t\nlimit 10";
+        let r = oracle_limit(typed, Some(23)).expect("rewritten");
+        assert_eq!(r.sql, "select nope\nfrom t\nFETCH FIRST 10 ROWS ONLY");
+        // Before the clause: unchanged.
+        assert_eq!(r.map_error("ORA-06550: line 1, column 8:\nPLS-00201", typed), "ORA-06550: line 1, column 8:\nPLS-00201");
+        // Inside the replacement (column 20 of "FETCH FIRST 10 ROWS ONLY"): the
+        // clause's start, never past the typed line.
+        assert_eq!(r.map_error("ORA-00933: at line 3, column 20", typed), "ORA-00933: at line 3, column 1");
+        // Past the end of the sent text: the typed text's last character.
+        assert_eq!(r.map_error("Line 9, column 99", typed), "Line 3, column 8");
+        // Text after the clause shifts back.
+        let typed = "select * from t limit 5 -- x";
+        let r = oracle_limit(typed, Some(23)).expect("rewritten");
+        let sent_col = r.sql.find("--").unwrap() + 1;
+        assert_eq!(r.map_error(&format!("line 1, column {sent_col}"), typed), format!("line 1, column {}", typed.find("--").unwrap() + 1));
+        assert_eq!(r.map_error("ORA-00942: table or view does not exist", typed), "ORA-00942: table or view does not exist");
     }
 
     #[test]

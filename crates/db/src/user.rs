@@ -379,27 +379,8 @@ impl UserSession {
             Ok(epoch) => epoch,
             Err(stop) => return stop.into_gated(),
         };
-        // Oracle has no LIMIT: a query ending in one is sent with the
-        // row-limiting clause (12c+), and the result says so. History keeps
-        // the statement as typed.
-        let rewritten = if self.engine() == Engine::Oracle {
-            crate::console::limit::oracle_limit(stmt, crate::console::limit::major_version(&self.server_info().version))
-        } else {
-            None
-        };
-        let r = match &rewritten {
-            None => APPROVED.scope(approved, self.run_one(stmt, row_limit, Origin::User, gate::Source::Typed)).await,
-            Some(rw) => {
-                let input = Stmt { text: &rw.sql, bound: None, typed: Some(stmt) };
-                let mut r = APPROVED.scope(approved, self.run_stmt(input, row_limit, Origin::User, gate::Source::Typed)).await;
-                r.sql = stmt.to_string();
-                r.note = Some(match r.note.take() {
-                    Some(n) => format!("{}\n{n}", rw.note),
-                    None => rw.note.clone(),
-                });
-                r
-            }
-        };
+        // Oracle's LIMIT rewrite happens in `exec`, as for a query tab.
+        let r = APPROVED.scope(approved, self.run_one(stmt, row_limit, Origin::User, gate::Source::Typed)).await;
         // A terminal's NLS format, as typed, is kept for its reconnects.
         if self.id.is_terminal()
             && self.engine() == Engine::Oracle
@@ -717,6 +698,32 @@ impl UserSession {
         purpose: session::Purpose,
     ) -> Executed {
         debug_assert!(input.bound.is_none() || source == gate::Source::Generated, "binds only on generated statements");
+        // Oracle has no LIMIT (decision 13): a query the user typed (a query
+        // tab's statement, selection or script, a terminal's statement) that
+        // ends in one is sent with the row-limiting clause (12c+); the result
+        // says what ran, History keeps the typed text, and an error's
+        // "line L, column C" points into the typed text. Never Jnana's own
+        // statements (table preview, paging, metadata).
+        if source == gate::Source::Typed
+            && origin == Origin::User
+            && input.bound.is_none()
+            && input.typed.is_none()
+            && self.engine() == Engine::Oracle
+            && let Some(rw) =
+                crate::console::limit::oracle_limit(input.text, crate::console::limit::major_version(&self.server_info().version))
+        {
+            let typed = input.text;
+            let sent = Stmt { text: &rw.sql, bound: None, typed: Some(typed) };
+            let mut r = Box::pin(self.exec(sent, sink, origin, source, purpose)).await;
+            if let StreamOutcome::Error(e) | StreamOutcome::Unknown(e) = &mut r.outcome {
+                *e = rw.map_error(e, typed);
+            }
+            r.note = Some(match r.note.take() {
+                Some(n) => format!("{}\n{n}", rw.note),
+                None => rw.note,
+            });
+            return r;
+        }
         let stmt = input.text;
         let started = Instant::now();
         let engine = self.engine();
@@ -846,12 +853,21 @@ impl UserSession {
             origin == Origin::User && status.is_ok() && sql::may_change_session_schema(stmt, engine);
         if recorded {
             let captured = sink.take_capture();
+            // A LIMIT rewrite's error, with its position in the typed text.
+            let typed_status: Option<Result<String, String>> = match (&status, input.typed) {
+                (Err(e), Some(typed)) if engine == Engine::Oracle => crate::console::limit::oracle_limit(
+                    typed,
+                    crate::console::limit::major_version(&self.server_info().version),
+                )
+                .map(|rw| Err(rw.map_error(e, typed))),
+                _ => None,
+            };
             self.shared.record_history(
                 input.typed.unwrap_or(stmt),
                 class,
                 elapsed,
                 &outcome,
-                &status,
+                typed_status.as_ref().unwrap_or(&status),
                 captured,
                 sink.columns(),
                 self.current_schema(),

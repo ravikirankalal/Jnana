@@ -449,8 +449,8 @@ async fn exercise(case: Case) -> Arc<Connection> {
     // Streaming: first chunk right away, then bigger chunks, limit respected.
     let (tx, mut rx) = tokio::sync::mpsc::channel(16);
     let runner = conn.clone();
-    let script = format!("{};\n{}", case.big_select, case.zero_rows);
-    let task = jnana_db::spawn(async move { runner.run_streaming(&script, 5_000, RunRequest::default(), tx).await });
+    let streamed = format!("{};\n{}", case.big_select, case.zero_rows);
+    let task = jnana_db::spawn(async move { runner.run_streaming(&streamed, 5_000, RunRequest::default(), tx).await });
     let mut chunks: Vec<usize> = Vec::new();
     let mut ncols = Vec::new();
     let mut done = Vec::new();
@@ -524,6 +524,26 @@ async fn exercise(case: Case) -> Arc<Connection> {
     // The preview query runs.
     let r = one(&conn, &conn.preview_sql(obj, 5), 100).await;
     assert_eq!(rows(&r).row_count(), 5);
+
+    if case.engine == Engine::Oracle {
+        // Oracle has no LIMIT: a query tab's statement, and each statement
+        // of a script, is sent with FETCH FIRST / OFFSET (decision 13); the
+        // result keeps the typed text and says what ran.
+        let typed = "SELECT id FROM customers ORDER BY id LIMIT 2";
+        let Gated::Ran(Some((_, r))) = step("LIMIT at the cursor", conn.run_statement_at(typed, 0, 100, RunRequest::default())).await
+        else {
+            panic!("{typed}: not run")
+        };
+        assert_eq!(r.sql, typed);
+        assert_eq!(rows(&r).row_count(), 2);
+        assert_eq!(r.note.as_deref(), Some("Ran as: … FETCH FIRST 2 ROWS ONLY (Oracle has no LIMIT)"));
+        let rs = script(&conn, "SELECT id FROM customers ORDER BY id LIMIT 1;\nSELECT id FROM customers ORDER BY id LIMIT 1 OFFSET 1", 100).await;
+        assert_eq!(rs.len(), 2);
+        assert!(rs.iter().all(|r| rows(r).row_count() == 1 && r.note.as_deref().is_some_and(|n| n.starts_with("Ran as: …"))), "{rs:?}");
+        assert_ne!(rows(&rs[0]).cell(0, 0), rows(&rs[1]).cell(0, 0), "OFFSET 1 skips the first row");
+        // Activity shows what was sent.
+        assert!(log.since(0).iter().any(|e| e.origin == Origin::User && e.sql.contains("FETCH FIRST 2 ROWS ONLY")));
+    }
 
     // Query plans.
     let plan = explain(&conn, case.typed_select, false).await.expect("explain");
