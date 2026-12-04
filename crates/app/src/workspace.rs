@@ -1272,8 +1272,18 @@ impl Workspace {
                     .on_click(self.listener_for(ShellCommand::NavigateForward, cx)),
             );
         // The mark heads the rail's column: always there, it says which app
-        // this is. It opens About.
-        let mark = h_flex().flex_none().w(jnana_ui::RAIL_WIDTH).h_full().justify_center().child(
+        // this is. It opens About. The kit's title bar insets its content by
+        // 12px off macOS; the mark's box starts at the window edge instead, so
+        // it shares the rail's centre line. On macOS it follows the window
+        // buttons, which own that corner.
+        const TITLE_BAR_INSET: gpui_kit::Pixels = px(12.);
+        let mark = h_flex()
+            .flex_none()
+            .w(jnana_ui::RAIL_WIDTH)
+            .h_full()
+            .justify_center()
+            .when(cfg!(not(target_os = "macos")), |this| this.ml(-TITLE_BAR_INSET))
+            .child(
             Button::new("brand-mark")
                 .ghost()
                 .small()
