@@ -251,3 +251,94 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Quit", Box::new(Quit), None),
     ]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{Keystroke, TestAppContext};
+
+    /// The actions `keys` triggers anywhere (context not checked).
+    fn bound(cx: &App, keys: &'static str) -> Vec<Box<dyn Action>> {
+        let stroke = Keystroke::parse(keys).expect("a keystroke");
+        cx.all_bindings_for_input(&[stroke]).iter().map(|b| b.action().boxed_clone()).collect()
+    }
+
+    fn binds(cx: &App, keys: &'static str, action: &dyn Action) -> bool {
+        bound(cx, keys).iter().any(|a| a.partial_eq(action))
+    }
+
+    #[gpui_kit::test]
+    fn the_documented_shortcuts_are_bound(cx: &mut TestAppContext) {
+        // CLAUDE.md's list, plus tab switching and Recent queries.
+        cx.update(|cx| {
+            bind_keys(cx);
+            let expected: Vec<(&str, Box<dyn Action>)> = vec![
+                ("secondary-k", Box::new(OpenPalette)),
+                ("secondary-;", Box::new(OpenPreferences)),
+                ("secondary-,", Box::new(OpenPreferences)),
+                ("secondary-enter", Box::new(RunStatement)),
+                ("secondary-shift-enter", Box::new(RunScript)),
+                ("escape", Box::new(CancelRun)),
+                ("secondary-t", Box::new(NewTab)),
+                ("secondary-w", Box::new(CloseTab)),
+                ("secondary-n", Box::new(NewConnection)),
+                ("secondary-b", Box::new(ToggleSidebar)),
+                ("secondary-j", Box::new(ToggleActivity)),
+                ("secondary-[", Box::new(PrevConnectionTab)),
+                ("secondary-]", Box::new(NextConnectionTab)),
+                ("secondary-shift-[", Box::new(PrevQueryTab)),
+                ("secondary-shift-]", Box::new(NextQueryTab)),
+                (SHOW_HISTORY_KEYS, Box::new(ShowHistory)),
+            ];
+            for (keys, action) in expected {
+                assert!(binds(cx, keys, action.as_ref()), "{keys} runs {}", action.name());
+            }
+            // ⌘/ is intentionally unbound for now.
+            assert!(bound(cx, "secondary-/").is_empty(), "⌘/ stays unbound");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn no_keystroke_means_two_actions_in_one_context(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            bind_keys(cx);
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            let all: Vec<_> = keymap.bindings().collect();
+            for (i, a) in all.iter().enumerate() {
+                for b in &all[i + 1..] {
+                    let same_keys = format!("{:?}", a.keystrokes()) == format!("{:?}", b.keystrokes());
+                    if same_keys && a.predicate() == b.predicate() {
+                        assert!(
+                            a.action().partial_eq(b.action()),
+                            "{:?} in {:?} means both {} and {}",
+                            a.keystrokes(),
+                            a.predicate(),
+                            a.action().name(),
+                            b.action().name()
+                        );
+                    }
+                }
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn every_shortcut_in_the_reference_has_a_key(cx: &mut TestAppContext) {
+        // Preferences lists these; one without a binding would show no key.
+        cx.update(|cx| {
+            bind_keys(cx);
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            for (label, action, context) in shortcut_reference() {
+                let found = keymap.bindings().any(|b| {
+                    b.action().partial_eq(action.as_ref())
+                        && b.predicate().map(|p| p.to_string()) == context.map(|c| {
+                            KeyBindingContextPredicate::parse(c).expect("a context").to_string()
+                        })
+                });
+                assert!(found, "{label} has a key in its context {context:?}");
+            }
+        });
+    }
+}

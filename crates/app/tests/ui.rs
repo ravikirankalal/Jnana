@@ -1294,3 +1294,32 @@ fn a_saved_as_script_shows_in_the_tree_at_once(cx: &mut TestAppContext) {
     ui.look(cx, |w, _| assert!(shown(w, script_row(&path)), "the new script is listed"));
     assert_eq!(tree_selection(&ui, cx), Some(path), "and selected");
 }
+
+#[gpui_kit::test]
+fn every_preferences_section_opens_and_general_switches_persist(cx: &mut TestAppContext) {
+    // Module sweep: each section shows its own controls; a General switch
+    // changes the preference (and the gate's copy) at once.
+    let ui = boot(cx);
+    ui.press(cx, "secondary-,");
+    ui.look(cx, |w, _| assert!(shown(w, "pref-done"), "⌘, opens Preferences"));
+    for (section, control) in [
+        ("pref-Results", "show-column-types"),
+        ("pref-History", "history-clear"),
+        ("pref-Terminal", "terminal-restore-defaults"),
+        ("pref-Scripts", "pref-jnana-root-change"),
+        ("pref-About", "show-in-folder"),
+        ("pref-General", "confirm-dml"),
+    ] {
+        ui.click(cx, section);
+        ui.look(cx, |w, _| assert!(shown(w, control), "{section} shows {control}"));
+    }
+    let before = cx.update(|cx| AppPrefs::global(cx).is_confirm_unsafe_dml());
+    ui.click(cx, "confirm-dml");
+    assert_eq!(cx.update(|cx| AppPrefs::global(cx).is_confirm_unsafe_dml()), !before, "the switch flips the preference");
+    ui.click(cx, "show-internal");
+    assert!(cx.update(|cx| AppPrefs::global(cx).is_show_internal()), "and so does Activity's");
+    ui.click(cx, "pref-done");
+    ui.look(cx, |w, _| assert!(!shown(w, "pref-done"), "Done closes it"));
+    ui.press(cx, "secondary-;");
+    ui.look(cx, |w, _| assert!(shown(w, "pref-done"), "⌘; opens it too"));
+}

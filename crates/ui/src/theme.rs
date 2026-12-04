@@ -113,6 +113,38 @@ mod tests {
     }
 
     #[test]
+    fn light_and_dark_define_the_same_tokens() {
+        // A token set in one theme only falls back to the kit's default in
+        // the other: a wrong colour in one appearance.
+        let set: serde_json::Value = serde_json::from_str(THEMES).expect("the embedded theme parses");
+        let themes = set["themes"].as_array().expect("themes");
+        assert_eq!(themes.len(), 2);
+        let keys = |theme: &serde_json::Value, section: &str| -> std::collections::BTreeSet<String> {
+            let value = match section {
+                "syntax" => &theme["highlight"]["syntax"],
+                _ => &theme[section],
+            };
+            value.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default()
+        };
+        for section in ["colors", "syntax"] {
+            let (light, dark) = (keys(&themes[0], section), keys(&themes[1], section));
+            assert!(!light.is_empty(), "{section} is set");
+            assert_eq!(light, dark, "{section}: the same tokens in light and dark");
+        }
+        // Every colour reads as a colour, and the two appearances differ.
+        let parsed: ThemeSet = serde_json::from_value(set.clone()).expect("the kit reads it");
+        let modes: Vec<_> = parsed.themes.iter().map(|t| t.mode).collect();
+        assert_ne!(modes[0], modes[1], "one light, one dark");
+        for theme in themes {
+            for (key, value) in theme["colors"].as_object().expect("colors") {
+                if let Some(text) = value.as_str() {
+                    assert!(text.starts_with('#') && matches!(text.len(), 7 | 9), "{key}: {text}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn sql_data_type_captures_are_renamed() {
         let query = "[(keyword_int)] @type.builtin\n[(keyword_stats)] @type.qualifier\n(object_reference name: (identifier) @type)";
         let out = sql_highlights(query);
