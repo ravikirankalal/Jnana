@@ -1640,7 +1640,7 @@ impl QueryTab {
                             return;
                         }
                         let source_file = this.file_path().map(Path::to_path_buf);
-                        let req = RunRequest { token: Some(token), expect_epoch: r.expect_epoch, expect_txn: r.expect_txn, source_file };
+                        let req = RunRequest { token: Some(token), expect_epoch: r.expect_epoch, expect_txn: r.expect_txn, source_file, ..RunRequest::default() };
                         this.launch(r.script, r.total, r.kind, r.base, r.session, r.row_limit, req, window, cx);
                     });
                 });
