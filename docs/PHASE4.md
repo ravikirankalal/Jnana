@@ -6,6 +6,8 @@ Phase 4 implements the architecture review in `docs/HLD-REVIEW.md` (findings R1â
 
 ## How the phase runs
 
+> **Standing instruction (project owner, 4 Dec 2026):** until phase 4 is complete, take the recommended approach on every open question; drafted copy and mockups are auto-approved. Record each such choice in this file.
+
 - **Batches (changed 3 Dec, project owner).** The remaining steps are grouped to cut builds, test runs and hand-offs:
   - **Batch A: steps 2 and 3** (policy gate, server-side safety, session epochs, explicit loss).
   - **Batch B: steps 4 and 5** (control lane, owned runs, metadata scheduling, a session per tab).
