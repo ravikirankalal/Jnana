@@ -4490,6 +4490,7 @@ dependencies = [
  "jnana-explorer",
  "jnana-query",
  "jnana-scripts",
+ "jnana-terminal",
  "jnana-ui",
  "log",
  "uuid",
