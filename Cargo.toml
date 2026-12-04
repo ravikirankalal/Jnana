@@ -2,6 +2,9 @@
 resolver = "3"
 members = ["crates/*"]
 default-members = ["crates/app"]
+# Vendored third-party crates are patches, not workspace members (their own
+# tests and dev-dependencies stay out of `--workspace` checks).
+exclude = ["crates/db/vendor/sqlx-mysql"]
 
 [workspace.package]
 version = "0.1.0-alpha.8"
@@ -38,6 +41,12 @@ log = "0.4"
 sqlformat = "0.3.5"
 
 jnana-db = { path = "crates/db" }
+
+# sqlx-mysql 0.9.1 with the statement's warning count exposed, so the terminal
+# shows MariaDB warnings only when a statement raised some (project owner,
+# 5 Dec 2026). See crates/db/vendor/sqlx-mysql/VENDORED.md.
+[patch.crates-io]
+sqlx-mysql = { path = "crates/db/vendor/sqlx-mysql" }
 
 # Framework crates optimised even in debug builds, per GPUI Kit's installation
 # guide; our own code stays debuggable.
