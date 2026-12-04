@@ -183,4 +183,10 @@ The connections were created as environment Local, not Development. The project 
     - F15 (MariaDB, minor): the footer lacks the warning count (`1 row in set, 1 warning (…)`). Sent to db-owner.
     - F16 (Oracle): `desc` of a missing object shows ORA-04043 as ordinary output with an ok mark. Sent to db-owner.
 
+**Re-test (5 Dec, build da190dd):**
+- F14: the error × and the transaction pill's icon draw; the log has no missing-asset errors.
+- F15: `1 row in set, 1 warning (0.004 sec)`.
+- F16: `desc orders` (Oracle, ORA-04043), `\d nosuch` (Postgres) and `desc nosuch` (MariaDB, ERROR 1146) each fail the block with the client's own wording.
+- Colour results now starts from Preferences › Terminal (51c939d; on by default).
+
 **Not covered by the driver** (manual): C10 completion menu, C11 ⌘↑/⌘C, C12 Open in grid, C15/C16 settings sheet and Reset, C21 `\e`, C22 Show result history, C23 ⌘Y, C24 restart, C25 close with an open transaction, and M7 (the vertical output settings).
