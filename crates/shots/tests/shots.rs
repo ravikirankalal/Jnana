@@ -1,0 +1,833 @@
+//! Headless screenshots of Jnana's screens, light and dark, at 2× like a
+//! Retina display: the real `Workspace` in a GPUI test window, drawn by the
+//! real offscreen renderer (Metal on macOS, WGPU on Linux) with the real
+//! text system and Jnana's embedded fonts. No server: connections are
+//! simulated (`ConnectionRegistry::simulate_session`), runs are replayed
+//! (`QueryTab::replay_run`), and History is seeded on disk before launch.
+//!
+//! Each capture is written to `target/shots/<screen>-<theme>.png` and
+//! checked to have rendered and not be blank. There are no pixel goldens
+//! yet: the PNGs are for review against the design.
+//!
+//! Run: `cargo test -p jnana-shots` (all screens), or name screens:
+//! `cargo test -p jnana-shots -- palette terminal`. A harness of its own
+//! (`harness = false`): GPUI's macOS platform must be created on the main
+//! thread, and libtest runs tests on other threads.
+
+fn main() {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    std::process::exit(shots::run());
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    println!("shots: skipped; GPUI has no headless renderer on this platform");
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod shots {
+    use std::panic::AssertUnwindSafe;
+    use std::path::{Path, PathBuf};
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use chrono::Local;
+    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{
+        AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, HeadlessAppContext, MouseButton, Window,
+        WindowBounds, WindowOptions, point, px, size,
+    };
+    use jnana::restore::{SavedConnection, SavedSession};
+    use jnana::{ShellCommand, Workspace};
+    use jnana_connections::{CatalogState, ConnStatus, ConnectionRegistry, SchemaCatalog, StatementLog};
+    use jnana_db::history::{Capture, CapturedResult, History, HistoryLimits, NewRun, QueryKey, RunSource};
+    use jnana_db::{
+        ColumnInfo, ConnectionProfile, DbObject, Engine, Environment, Gated, ObjectKind, Origin, Outcome, ResultSet,
+        StatementClass, StatementKind, StatementResult, TableDetails, ThemeMode, Tracer,
+    };
+    use jnana_query::OutputKind;
+    use jnana_query::test_support::{failed, rows};
+    use uuid::Uuid;
+
+    /// The design canvas (docs/DESIGN.md, the prototype's frame).
+    const WINDOW: (f32, f32) = (1440., 900.);
+    /// GPUI's test window draws at 2× (TestWindow's scale factor).
+    const SCALE: f32 = 2.;
+
+    // -----------------------------------------------------------------------
+    // Runner
+    // -----------------------------------------------------------------------
+
+    type Screen = fn(&mut Shot);
+
+    /// Every screen, in the order of the review list.
+    const SCREENS: &[(&str, Screen)] = &[
+        ("start", start),
+        ("workspace", workspace),
+        ("grid-menus", grid_menus),
+        ("editor-menu", editor_menu),
+        ("palette", palette),
+        ("sidebar", sidebar),
+        ("activity", activity),
+        ("preferences", preferences),
+        ("dialog", dialog),
+        ("dialog-safety", dialog_safety),
+        ("history", history),
+        ("terminal", terminal),
+    ];
+
+    pub fn run() -> i32 {
+        // Arguments that aren't flags name screens (prefix match); the build
+        // service passes `--skip keychain`, which applies to no screen here.
+        let mut args = std::env::args().skip(1);
+        let mut only = Vec::new();
+        while let Some(a) = args.next() {
+            if a == "--skip" {
+                args.next();
+            } else if !a.starts_with('-') {
+                only.push(a);
+            }
+        }
+        let out = out_dir();
+        std::fs::create_dir_all(&out).expect("create target/shots");
+        let mut failures = Vec::new();
+        let mut written = 0;
+        for (name, screen) in SCREENS {
+            if !only.is_empty() && !only.iter().any(|o| name.starts_with(o.as_str())) {
+                continue;
+            }
+            for theme in [ThemeMode::Light, ThemeMode::Dark] {
+                let label = format!("{name} ({})", theme_name(theme));
+                let started = Instant::now();
+                let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                    Shot::new(theme, out.clone(), name.starts_with("start"))
+                }))
+                .and_then(|mut shot| {
+                    let ran = std::panic::catch_unwind(AssertUnwindSafe(|| screen(&mut shot)));
+                    let files = std::mem::take(&mut shot.written);
+                    match ran {
+                        // A clean shutdown of the app.
+                        Ok(()) => {
+                            drop(shot);
+                            Ok(files)
+                        }
+                        // A screen that panicked is leaked: shutting down its
+                        // half-built state could panic again and abort the run.
+                        Err(e) => {
+                            std::mem::forget(shot);
+                            Err(e)
+                        }
+                    }
+                });
+                match result {
+                    Ok(files) => {
+                        written += files.len();
+                        println!("ok    {label:<28} {:>5} ms  {}", started.elapsed().as_millis(), files.join(", "));
+                    }
+                    Err(e) => {
+                        let why = e
+                            .downcast_ref::<String>()
+                            .cloned()
+                            .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+                            .unwrap_or_else(|| "panic".into());
+                        println!("FAIL  {label:<28} {why}");
+                        failures.push(label);
+                    }
+                }
+            }
+        }
+        println!("\n{written} PNGs in {}", out.display());
+        if failures.is_empty() {
+            println!("shots: all screens rendered");
+            0
+        } else {
+            println!("shots: {} failed: {}", failures.len(), failures.join(", "));
+            1
+        }
+    }
+
+    fn theme_name(theme: ThemeMode) -> &'static str {
+        match theme {
+            ThemeMode::Dark => "dark",
+            _ => "light",
+        }
+    }
+
+    /// `<workspace>/target/shots` (git-ignored with the rest of `target/`).
+    fn out_dir() -> PathBuf {
+        if let Some(dir) = std::env::var_os("JNANA_SHOTS_DIR") {
+            return PathBuf::from(dir);
+        }
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"));
+        target.join("shots")
+    }
+
+    // -----------------------------------------------------------------------
+    // Fixtures
+    // -----------------------------------------------------------------------
+
+    /// The saved connections every workspace screen starts with. Nothing
+    /// listens on port 1: the launch attempt fails at once, and the shots
+    /// then simulate the sessions.
+    struct Profiles {
+        shop: ConnectionProfile,
+        warehouse: ConnectionProfile,
+        billing: ConnectionProfile,
+    }
+
+    fn profile(name: &str, engine: Engine, database: &str, env: Environment) -> ConnectionProfile {
+        let mut p = ConnectionProfile::new(engine);
+        p.name = name.into();
+        p.host = "127.0.0.1".into();
+        p.port = 1;
+        p.database = database.into();
+        p.user = "jnana".into();
+        p.environment = Some(env);
+        p
+    }
+
+    fn profiles() -> Profiles {
+        Profiles {
+            shop: profile("shop", Engine::Postgres, "shop", Environment::Development),
+            warehouse: profile("warehouse", Engine::MySql, "warehouse", Environment::Staging),
+            billing: profile("billing", Engine::Oracle, "FREEPDB1", Environment::Production),
+        }
+    }
+
+    const MAIN_SQL: &str = "SELECT o.id, o.status, c.name AS customer, o.total, o.placed_at\nFROM orders o\nJOIN customers c ON c.id = o.customer_id\nWHERE o.status IN ('paid', 'shipped')\n  AND o.total > 100\nORDER BY o.placed_at DESC\nLIMIT 50;";
+
+    const SECOND_SQL: &str = "SELECT count(*) FROM customers;";
+
+    const HISTORY_SQL: &str = "SELECT status, count(*) AS orders, sum(total) AS revenue FROM orders GROUP BY status ORDER BY status";
+
+    fn main_rows() -> Vec<jnana_db::StreamEvent> {
+        rows(
+            0,
+            MAIN_SQL,
+            &[("id", "int8"), ("status", "text"), ("customer", "varchar"), ("total", "numeric"), ("placed_at", "timestamptz")],
+            &[
+                &[Some("1042"), Some("paid"), Some("Ada Lovelace"), Some("1068.81"), Some("2026-12-04 14:52:10+00")],
+                &[Some("1041"), Some("shipped"), Some("Grace Hopper"), Some("748.52"), Some("2026-12-04 13:20:44+00")],
+                &[Some("1039"), Some("paid"), Some("Linus Torvalds"), Some("1909.82"), Some("2026-12-04 11:02:05+00")],
+                &[Some("1036"), Some("shipped"), Some("Barbara Liskov"), Some("212.00"), Some("2026-12-03 18:47:31+00")],
+                &[Some("1031"), Some("paid"), Some("Edsger Dijkstra"), None, Some("2026-12-03 09:15:00+00")],
+                &[Some("1027"), Some("paid"), Some("Margaret Hamilton"), Some("530.40"), Some("2026-12-02 16:33:12+00")],
+                &[Some("1019"), Some("shipped"), Some("Ken Thompson"), Some("145.99"), Some("2026-12-01 10:05:58+00")],
+            ],
+            false,
+        )
+    }
+
+    fn objects() -> Vec<DbObject> {
+        let t = |schema: &str, name: &str, kind: ObjectKind, rows: i64, bytes: i64| DbObject {
+            schema: schema.into(),
+            name: name.into(),
+            kind,
+            row_estimate: Some(rows),
+            size_bytes: Some(bytes),
+        };
+        vec![
+            t("public", "customers", ObjectKind::Table, 1_616, 245_760),
+            t("public", "invoices", ObjectKind::Table, 4_210, 663_552),
+            t("public", "order_items", ObjectKind::Table, 18_304, 2_490_368),
+            t("public", "orders", ObjectKind::Table, 5_002, 1_048_576),
+            t("public", "products", ObjectKind::Table, 312, 73_728),
+            t("public", "order_totals", ObjectKind::View, 0, 0),
+            t("sales", "orders_2024", ObjectKind::Table, 12_877, 1_802_240),
+            t("sales", "monthly_revenue", ObjectKind::MaterializedView, 24, 8_192),
+        ]
+    }
+
+    fn orders_details() -> TableDetails {
+        let column = |name: &str, data_type: &str, nullable: bool, primary_key: bool, foreign_key: bool| ColumnInfo {
+            name: name.into(),
+            data_type: data_type.into(),
+            nullable,
+            primary_key,
+            foreign_key,
+            default: None,
+            bind_type: None,
+        };
+        TableDetails {
+            schema: "public".into(),
+            name: "orders".into(),
+            kind: ObjectKind::Table,
+            columns: vec![
+                column("id", "bigint", false, true, false),
+                column("customer_id", "bigint", false, false, true),
+                column("status", "text", false, false, false),
+                column("total", "numeric(12,2)", true, false, false),
+                column("placed_at", "timestamptz", false, false, false),
+            ],
+            indexes: Vec::new(),
+            constraints: Vec::new(),
+            ddl: Ok("CREATE TABLE public.orders (\n  id bigint PRIMARY KEY,\n  customer_id bigint NOT NULL REFERENCES customers,\n  status text NOT NULL,\n  total numeric(12,2),\n  placed_at timestamptz NOT NULL\n);".into()),
+            row_estimate: Some(5_002),
+            size_bytes: Some(1_048_576),
+        }
+    }
+
+    /// History on disk before launch: five runs of [`HISTORY_SQL`] whose
+    /// result changes, and a few other queries for Recent queries.
+    fn seed_history(dir: &Path, shop: Uuid) {
+        let history = History::open(dir, HistoryLimits::default()).expect("open history");
+        let result = |paid: &str, shipped: &str, revenue: &str| CapturedResult {
+            columns: vec![("status".into(), "text".into()), ("orders".into(), "int8".into()), ("revenue".into(), "numeric".into())],
+            cells: vec![
+                Some("paid".into()),
+                Some(paid.into()),
+                Some(revenue.into()),
+                Some("refunded".into()),
+                Some("12".into()),
+                Some("1840.10".into()),
+                Some("shipped".into()),
+                Some(shipped.into()),
+                Some("98112.73".into()),
+            ],
+        };
+        let run = |sql: &str, minutes: i64, ok: bool, rows: Option<u64>, capture: Capture, summary: &str| NewRun {
+            connection: shop,
+            engine: Some(Engine::Postgres),
+            sql: sql.into(),
+            at: Local::now() - chrono::Duration::minutes(minutes),
+            source: RunSource::QueryTab { title: "Query 1".into() },
+            class: Some(StatementClass::Read),
+            elapsed: Duration::from_millis(9 + minutes as u64 % 7),
+            rows,
+            ok,
+            summary: summary.into(),
+            capture,
+            ..Default::default()
+        };
+        history.record_run(run(HISTORY_SQL, 300, true, Some(3), Capture::Result(result("1204", "880", "250311.07")), "3 rows"));
+        history.record_run(run(HISTORY_SQL, 240, true, Some(3), Capture::Result(result("1502", "880", "301872.55")), "3 rows"));
+        history.record_run(run(HISTORY_SQL, 180, true, Some(3), Capture::Result(result("1502", "880", "301872.55")), "3 rows"));
+        history.record_run(run(HISTORY_SQL, 120, false, None, Capture::NotRead, "relation \"orders\" does not exist"));
+        history.record_run(run(HISTORY_SQL, 30, true, Some(3), Capture::Result(result("1616", "915", "322940.18")), "3 rows"));
+        history.record_run(run("SELECT * FROM customers WHERE email ILIKE '%@example.com' ORDER BY created_at DESC", 95, true, Some(42), Capture::NotRead, "42 rows"));
+        history.record_run(run("UPDATE orders SET status = 'shipped' WHERE id = 1041", 64, true, Some(1), Capture::NotRead, "1 row affected"));
+        history.record_run(run("SELECT p.name, sum(i.quantity) FROM order_items i JOIN products p ON p.id = i.product_id GROUP BY p.name", 12, true, Some(18), Capture::NotRead, "18 rows"));
+        history.flush();
+    }
+
+    // -----------------------------------------------------------------------
+    // A Jnana window to capture
+    // -----------------------------------------------------------------------
+
+    struct Shot {
+        cx: HeadlessAppContext,
+        window: AnyWindowHandle,
+        workspace: Entity<Workspace>,
+        theme: ThemeMode,
+        out: PathBuf,
+        profiles: Profiles,
+        written: Vec<String>,
+    }
+
+    impl Shot {
+        /// Jnana as `main` starts it, in a fresh settings folder: with the
+        /// [`Profiles`] saved and History seeded, or with nothing (`empty`).
+        fn new(theme: ThemeMode, out: PathBuf, empty: bool) -> Self {
+            let dir = std::env::temp_dir().join(format!("jnana-shots-{}", Uuid::new_v4().simple()));
+            std::fs::create_dir_all(&dir).expect("create the settings folder");
+            // SAFETY: screens run one after another on this thread; nothing
+            // else reads the environment while it changes.
+            unsafe {
+                std::env::set_var("JNANA_CONFIG_DIR", &dir);
+                std::env::set_var("JNANA_NO_KEYCHAIN", "1");
+                std::env::set_var("JNANA_NO_SESSION", "1");
+            }
+            let profiles = profiles();
+            if !empty {
+                let saved = [profiles.shop.clone(), profiles.warehouse.clone(), profiles.billing.clone()];
+                jnana_db::Store::at(&dir).save_profiles(&saved).expect("save the profiles");
+                seed_history(&dir, profiles.shop.id);
+            }
+
+            let mut cx = HeadlessAppContext::with_platform(
+                gpui_kit::platform::current_platform(true).text_system(),
+                Arc::new(jnana_ui::JnanaAssets),
+                gpui_kit::platform::current_headless_renderer,
+            );
+            cx.allow_parking();
+            let scripts = dir.join("Jnana");
+            let scratch = dir.join("scratch");
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                jnana::init(cx);
+                jnana_ui::AppPrefs::update(cx, |p| p.theme = theme);
+                jnana_ui::apply_theme_mode(theme, None, cx);
+                jnana_scripts::Scripts::global(cx).update(cx, |s, cx| {
+                    s.set_save_new_mode(jnana_scripts::SaveNewMode::JnanaFolder, cx);
+                    s.set_root(Some(scripts), cx);
+                });
+                jnana::scratch::set_dir(scratch, cx);
+            });
+            let (window, workspace) = cx
+                .update(|cx| {
+                    let options = WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            Default::default(),
+                            size(px(WINDOW.0), px(WINDOW.1)),
+                        ))),
+                        ..Default::default()
+                    };
+                    gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(window, cx)))
+                })
+                .expect("open the window");
+            let mut shot =
+                Shot { cx, window: window.into(), workspace, theme, out, profiles, written: Vec::new() };
+            shot.settle();
+            shot
+        }
+
+        /// Lets queued work finish, including what the database runtime's
+        /// threads hand back (failed launch attempts, metadata answers).
+        fn settle(&mut self) {
+            for _ in 0..6 {
+                self.cx.run_until_parked();
+                std::thread::sleep(Duration::from_millis(4));
+            }
+            self.cx.advance_clock(Duration::from_millis(50));
+            self.cx.run_until_parked();
+        }
+
+        /// Runs the app until `done` holds (at most 5 s).
+        fn wait(&mut self, what: &str, mut done: impl FnMut(&mut HeadlessAppContext) -> bool) {
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                self.cx.run_until_parked();
+                if done(&mut self.cx) {
+                    return;
+                }
+                assert!(Instant::now() < until, "timed out waiting for {what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        /// One step in the window, after a fresh frame (so lookups by id
+        /// see what is drawn), then whatever it queued.
+        fn act(&mut self, f: impl FnOnce(&mut Window, &mut App)) {
+            self.cx
+                .update_window(self.window, |_, window, cx| {
+                    window.render_frame(cx);
+                    f(window, cx)
+                })
+                .expect("the window is open");
+            self.settle();
+        }
+
+        fn look<R>(&mut self, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+            self.cx
+                .update_window(self.window, |_, window, cx| {
+                    window.render_frame(cx);
+                    f(window, cx)
+                })
+                .expect("the window is open")
+        }
+
+        fn ws(&mut self, f: impl FnOnce(&mut Workspace, &mut Window, &mut gpui_kit::Context<Workspace>) + 'static) {
+            let ws = self.workspace.clone();
+            self.act(move |window, cx| ws.update(cx, |ws, cx| f(ws, window, cx)));
+        }
+
+        fn command(&mut self, command: ShellCommand) {
+            self.ws(move |ws, window, cx| ws.run_command(command, window, cx));
+        }
+
+        fn click(&mut self, id: impl Into<ElementId>) {
+            let id = id.into();
+            self.act(move |window, cx| window.click(id, cx));
+        }
+
+        fn press(&mut self, key: &str) {
+            let key = key.to_string();
+            self.act(move |window, cx| window.press(&key, cx));
+        }
+
+        fn type_text(&mut self, text: &str) {
+            let text = text.to_string();
+            self.act(move |window, cx| window.input(&text, cx));
+        }
+
+        /// Draws the window and writes `target/shots/<name>-<theme>.png`,
+        /// after checking the capture rendered and isn't blank.
+        fn capture(&mut self, name: &str) {
+            self.settle();
+            // Several frames, over real time: some views place things from
+            // the previous frame's layout (the editor's gutter badges,
+            // popover anchors), the palette highlights Recent queries a few
+            // rows per frame, and open animations (the palette's and
+            // dialogs' fade-in) run on the wall clock.
+            for _ in 0..8 {
+                self.look(|_, _| ());
+                std::thread::sleep(Duration::from_millis(40));
+                self.cx.advance_clock(Duration::from_millis(16));
+                self.cx.run_until_parked();
+            }
+            self.look(|_, _| ());
+            let image = self.cx.capture_screenshot(self.window).expect("the offscreen renderer drew the frame");
+            let (w, h) = image.dimensions();
+            assert_eq!(
+                (w, h),
+                ((WINDOW.0 * SCALE) as u32, (WINDOW.1 * SCALE) as u32),
+                "{name}: captured at the window's size and scale"
+            );
+            assert_not_blank(name, &image);
+            let file = format!("{name}-{}.png", theme_name(self.theme));
+            image.save(self.out.join(&file)).unwrap_or_else(|e| panic!("write {file}: {e}"));
+            self.written.push(file);
+        }
+
+        fn shop(&self) -> Uuid {
+            self.profiles.shop.id
+        }
+
+        /// The connection tabs of shop (Postgres, in front) and warehouse
+        /// (MariaDB), both connected without a server; shop's schema loaded.
+        fn connect(&mut self) {
+            let (shop, warehouse) = (self.shop(), self.profiles.warehouse.id);
+            let session = SavedSession {
+                connections: vec![
+                    SavedConnection { id: shop, tabs: Vec::new() },
+                    SavedConnection { id: warehouse, tabs: Vec::new() },
+                ],
+                front: Some(shop),
+            };
+            self.ws(move |ws, window, cx| ws.restore_session(session, window, cx));
+            // The launch attempts fail at once (nothing listens on port 1).
+            self.wait("the launch attempts to end", |cx| {
+                cx.update(|cx| {
+                    let registry = ConnectionRegistry::global(cx).read(cx);
+                    [shop, warehouse].iter().all(|id| registry.status(*id) != ConnStatus::Connecting)
+                })
+            });
+            let fake = self.cx.update(|cx| {
+                ConnectionRegistry::global(cx).update(cx, |r, cx| {
+                    r.simulate_session(warehouse, cx);
+                    r.simulate_session(shop, cx);
+                    let fake = r.simulate_metadata(shop);
+                    fake.set_objects(objects());
+                    fake.ungate_objects();
+                    fake.release();
+                    fake
+                })
+            });
+            let catalog = self.cx.update(|cx| SchemaCatalog::global(cx));
+            let c = catalog.clone();
+            self.cx.update(move |cx| c.update(cx, |c, cx| c.ensure(shop, jnana_db::MetaPriority::Soon, cx)));
+            self.wait("shop's schema to load", move |cx| {
+                cx.update(|cx| catalog.read(cx).get(shop).is_some_and(|e| e.state == CatalogState::Ready))
+            });
+            drop(fake);
+            self.settle();
+        }
+
+        /// Two query tabs on shop, the front one with [`MAIN_SQL`] and its
+        /// replayed result.
+        fn query_tabs(&mut self) -> Entity<jnana_query::QueryTab> {
+            let shop = self.shop();
+            self.ws(move |ws, window, cx| ws.open_sql_on(shop, SECOND_SQL.into(), false, window, cx));
+            self.ws(move |ws, window, cx| ws.open_sql_on(shop, MAIN_SQL.into(), false, window, cx));
+            let tab = self.workspace.read_with(&self.cx, |ws, _| ws.front_query()).expect("a query tab in front");
+            let t = tab.clone();
+            self.act(move |window, cx| {
+                t.update(cx, |t, cx| t.replay_run(Engine::Postgres, 1, main_rows(), window, cx))
+            });
+            tab
+        }
+    }
+
+    /// Fails when the image is one flat colour or close to it: a frame that
+    /// drew nothing, or only a background.
+    fn assert_not_blank(name: &str, image: &image::RgbaImage) {
+        let (w, h) = image.dimensions();
+        let mut colours = std::collections::HashSet::new();
+        let first = *image.get_pixel(0, 0);
+        let mut differing = 0u64;
+        let mut samples = 0u64;
+        for y in (0..h).step_by(3) {
+            for x in (0..w).step_by(3) {
+                let p = *image.get_pixel(x, y);
+                samples += 1;
+                if p != first {
+                    differing += 1;
+                }
+                if colours.len() < 4096 {
+                    colours.insert(p.0);
+                }
+            }
+        }
+        assert!(colours.len() >= 16, "{name}: only {} colours: blank or nearly blank", colours.len());
+        assert!(differing * 200 > samples, "{name}: more than 99.5% of the frame is one colour");
+        let opaque = image.pixels().filter(|p| p.0[3] == 255).count() as u64;
+        assert!(opaque * 2 > (w as u64 * h as u64), "{name}: mostly transparent");
+    }
+
+    // -----------------------------------------------------------------------
+    // Screens
+    // -----------------------------------------------------------------------
+
+    /// 1. No saved connection: the start screen is the window.
+    fn start(shot: &mut Shot) {
+        shot.look(|w, _| assert!(w.try_find("first-run").is_some(), "the start screen shows"));
+        shot.capture("start");
+    }
+
+    /// 2–3. Two connection tabs, query tabs with the active-tab lines, the
+    /// gear; the editor's highlighted SQL, the grid with typed headers, the
+    /// receipt; then Messages.
+    fn workspace(shot: &mut Shot) {
+        shot.connect();
+        let tab = shot.query_tabs();
+        shot.look(|w, _| {
+            assert!(w.try_find("preferences").is_some(), "the gear");
+            assert!(w.try_find("results-grid").is_some(), "the grid");
+        });
+        shot.capture("workspace");
+        let t = tab.clone();
+        shot.act(move |_, cx| t.update(cx, |t, cx| t.set_output_kind(OutputKind::Messages, cx)));
+        shot.capture("query-messages");
+        // A failed statement: the Messages tab with the error.
+        let t = tab.clone();
+        shot.act(move |window, cx| {
+            t.update(cx, |t, cx| {
+                t.replay_run(
+                    Engine::Postgres,
+                    1,
+                    failed(0, MAIN_SQL, "column o.placed_at does not exist\nLINE 1: SELECT o.id, o.status, c.name AS customer, o.total, o.placed_at\n                                                                ^"),
+                    window,
+                    cx,
+                )
+            })
+        });
+        shot.capture("query-error");
+    }
+
+    /// 4a. The column header menu (with Pin column).
+    fn grid_menus(shot: &mut Shot) {
+        shot.connect();
+        shot.query_tabs();
+        // The menu button shows on the hovered header.
+        shot.act(|window, cx| {
+            let at = window.find(ElementId::from(("sort-header", 1usize))).bounds().center();
+            window.pointer_move(at, None, cx);
+        });
+        shot.click(ElementId::from(("column-menu", 1usize)));
+        shot.look(|w, _| {
+            assert!(w.find_all_by_label("Pin column").iter().any(|e| e.visible()), "the header menu has Pin column")
+        });
+        shot.capture("grid-column-menu");
+        shot.press("escape");
+        // The grid's right-click menu on a cell.
+        shot.act(|window, cx| {
+            let at = window.find(ElementId::from(("row", 1usize))).bounds().center();
+            window.pointer_move(at, None, cx);
+            window.pointer_down(at, MouseButton::Right, cx);
+            window.pointer_up(at, MouseButton::Right, cx);
+        });
+        shot.capture("grid-cell-menu");
+    }
+
+    /// 4b. The editor's drawn right-click menu.
+    fn editor_menu(shot: &mut Shot) {
+        shot.connect();
+        shot.query_tabs();
+        shot.act(|window, cx| {
+            // The editor fills the tab above the output panel.
+            let grid = window.find("results-grid").bounds();
+            let y = grid.top() - px(170.);
+            let at = point(grid.left() + px(180.), if y < px(150.) { px(150.) } else { y });
+            window.pointer_move(at, None, cx);
+            window.pointer_down(at, MouseButton::Left, cx);
+            window.pointer_up(at, MouseButton::Left, cx);
+            window.pointer_down(at, MouseButton::Right, cx);
+            window.pointer_up(at, MouseButton::Right, cx);
+        });
+        shot.look(|w, _| {
+            assert!(
+                w.find_all_by_label("Format SQL").iter().any(|e| e.visible())
+                    || w.find_all_by_label("Run statement").iter().any(|e| e.visible()),
+                "the editor menu is open"
+            )
+        });
+        shot.capture("editor-menu");
+    }
+
+    /// 5. ⌘K: All, a table with its preview, Recent queries with a row
+    /// selected and its preview.
+    fn palette(shot: &mut Shot) {
+        shot.connect();
+        shot.query_tabs();
+        shot.ws(|ws, window, cx| ws.open_palette(window, cx));
+        shot.look(|w, _| assert!(w.try_find("command").is_some(), "the palette is open"));
+        shot.capture("palette-all");
+        shot.type_text("orders");
+        shot.capture("palette-table");
+        shot.press("escape");
+        shot.press("escape");
+        shot.ws(|ws, window, cx| ws.open_recent_queries(window, cx));
+        shot.press("down");
+        shot.capture("palette-recent");
+    }
+
+    /// 6. The sidebar's tree with a table selected, and the inspector.
+    fn sidebar(shot: &mut Shot) {
+        shot.connect();
+        shot.query_tabs();
+        let explorer = shot.workspace.read_with(&shot.cx, |ws, _| ws.explorer().clone());
+        let node = explorer.read_with(&shot.cx, |e, cx| e.node_of("orders", cx));
+        if let Some(node) = node {
+            shot.click(ElementId::Name(format!("explorer-row-{node}").into()));
+        }
+        if !shot.workspace.read_with(&shot.cx, |ws, _| ws.is_inspector_visible()) {
+            shot.command(ShellCommand::ToggleDetails);
+        }
+        let inspector = shot.workspace.read_with(&shot.cx, |ws, _| ws.inspector().clone());
+        let id = shot.shop();
+        shot.act(move |_, cx| inspector.update(cx, |i, cx| i.show_loaded(id, orders_details(), cx)));
+        shot.capture("sidebar-inspector");
+    }
+
+    /// 7. The Activity panel with your statements and an error.
+    fn activity(shot: &mut Shot) {
+        shot.connect();
+        let tab = shot.query_tabs();
+        let shop = shot.shop();
+        shot.cx.update(|cx| {
+            let log = StatementLog::global(cx).read(cx).activity().clone();
+            let t = Tracer::new(log, "shop".into(), Some(shop)).with_engine(Engine::Postgres);
+            let now = Instant::now();
+            t.record(Origin::User, "SELECT count(*) FROM customers", now, Ok("1 row".into()));
+            t.record(Origin::User, MAIN_SQL, now, Ok("7 rows".into()));
+            t.record(Origin::User, "UPDATE orders SET status = 'shipped' WHERE id = 1041", now, Ok("1 row affected".into()));
+            t.record(Origin::User, "SELECT * FROM order_item", now, Err("relation \"order_item\" does not exist".into()));
+            t.record(Origin::User, "SELECT p.name, sum(i.quantity) FROM order_items i JOIN products p ON p.id = i.product_id GROUP BY p.name", now, Ok("18 rows".into()));
+        });
+        shot.cx.advance_clock(Duration::from_millis(20));
+        let t = tab.clone();
+        shot.act(move |_, cx| t.update(cx, |t, cx| t.set_output_kind(OutputKind::Activity, cx)));
+        shot.capture("activity");
+    }
+
+    /// 8. Preferences, each section.
+    fn preferences(shot: &mut Shot) {
+        shot.connect();
+        shot.command(ShellCommand::Preferences);
+        shot.look(|w, _| assert!(w.try_find("pref-done").is_some(), "Preferences is open"));
+        for (id, name) in [
+            ("pref-General", "prefs-general"),
+            ("pref-Editor", "prefs-editor"),
+            ("pref-Results", "prefs-results"),
+            ("pref-History", "prefs-history"),
+            ("pref-Terminal", "prefs-terminal"),
+            ("pref-Scripts", "prefs-scripts"),
+            ("pref-Keyboard shortcuts", "prefs-shortcuts"),
+            ("pref-About", "prefs-about"),
+        ] {
+            shot.click(id);
+            shot.capture(name);
+        }
+    }
+
+    /// 9. The connection dialog: its start, each engine's form.
+    fn dialog(shot: &mut Shot) {
+        shot.connect();
+        shot.command(ShellCommand::NewConnection);
+        shot.look(|w, _| assert!(w.try_find("engine-tile-PG").is_some(), "the dialog's start"));
+        shot.capture("dialog-start");
+        for (tile, name) in [("engine-tile-PG", "dialog-postgres"), ("engine-tile-MY", "dialog-mysql"), ("engine-tile-OR", "dialog-oracle")] {
+            shot.click(tile);
+            shot.look(|w, _| assert!(w.try_find("host").is_some() || w.try_find("form").is_some(), "{name}: the form"));
+            shot.capture(name);
+            shot.click("back");
+        }
+    }
+
+    /// 9b. Edit connection, opened on Safety (a production profile).
+    fn dialog_safety(shot: &mut Shot) {
+        shot.connect();
+        let billing = shot.profiles.billing.id;
+        shot.act(move |window, cx| {
+            jnana_connections::open_connection_dialog(
+                jnana_connections::Mode::Edit(billing, Some(jnana_connections::Section::Safety)),
+                window,
+                cx,
+            )
+        });
+        shot.capture("dialog-safety");
+    }
+
+    /// 10. Result history: the timeline, then a Compare.
+    fn history(shot: &mut Shot) {
+        shot.connect();
+        let shop = shot.shop();
+        let key = QueryKey::of(shop, Engine::Postgres, HISTORY_SQL);
+        shot.ws(move |ws, window, cx| ws.show_history(shop, key, Some(HISTORY_SQL.into()), window, cx));
+        let tab = shot.workspace.read_with(&shot.cx, |ws, _| ws.front_history()).expect("the history tab is in front");
+        let t = tab.clone();
+        shot.wait("the history tab to load", move |cx| t.read_with(cx, |t, _| t.is_loaded() && !t.runs().is_empty()));
+        shot.capture("history-timeline");
+        let (newest, oldest) = tab.read_with(&shot.cx, |t, _| (t.runs()[0].id, t.runs()[t.runs().len() - 1].id));
+        let t = tab.clone();
+        shot.act(move |window, cx| t.update(cx, |t, cx| t.compare(newest, oldest, window, cx)));
+        let t = tab.clone();
+        shot.wait("the compare to open", move |cx| t.read_with(cx, |t, _| t.is_comparing()));
+        shot.capture("history-compare");
+    }
+
+    /// 11. A terminal tab with a few blocks: rows, a write, an error.
+    fn terminal(shot: &mut Shot) {
+        shot.connect();
+        let shop = shot.shop();
+        shot.ws(move |ws, window, cx| ws.open_terminal(Some(shop), window, cx));
+        let tab = shot.workspace.read_with(&shot.cx, |ws, _| ws.front_terminal()).expect("the terminal is in front");
+        let t = tab.clone();
+        shot.act(move |_, cx| t.update(cx, |t, _| t.simulate(Rc::new(answer))));
+        for sql in [
+            "select id, name, email from customers order by id limit 4;",
+            "update orders set status = 'shipped' where id = 1041;",
+            "select * from order_item;",
+        ] {
+            let t = tab.clone();
+            shot.act(move |window, cx| t.update(cx, |t, cx| t.submit(sql, window, cx)));
+            let t = tab.clone();
+            shot.wait("the statement to finish", move |cx| t.read_with(cx, |t, _| !t.is_running()));
+        }
+        shot.capture("terminal");
+    }
+
+    /// The simulated server behind the terminal.
+    fn answer(sql: &str) -> Option<Gated<StatementResult>> {
+        let lower = sql.to_ascii_lowercase();
+        let (outcome, kind) = if lower.contains("order_item;") || lower.contains("order_item ") {
+            (Outcome::Error("relation \"order_item\" does not exist".into()), StatementKind::Read)
+        } else if lower.starts_with("update") {
+            (Outcome::Affected(1), StatementKind::Write)
+        } else {
+            let columns = vec![
+                jnana_db::Column::new("id", "int4"),
+                jnana_db::Column::new("name", "text"),
+                jnana_db::Column::new("email", "text"),
+            ];
+            let data = [
+                ["1", "Ada Lovelace", "ada@example.com"],
+                ["2", "Grace Hopper", "grace@example.com"],
+                ["3", "Linus Torvalds", "linus@example.com"],
+                ["4", "Barbara Liskov", "barbara@example.com"],
+            ];
+            let cells = data.iter().flat_map(|r| r.iter().map(|v| Some(Box::<str>::from(*v)))).collect();
+            (Outcome::Rows(ResultSet { columns, cells, truncated: false }), StatementKind::Read)
+        };
+        let error_kind = matches!(outcome, Outcome::Error(_)).then_some(jnana_db::ErrorKind::Server);
+        Some(Gated::Ran(StatementResult {
+            sql: sql.to_string(),
+            outcome,
+            elapsed: Duration::from_millis(4),
+            error_kind,
+            note: None,
+            kind,
+            warnings: 0,
+        }))
+    }
+}
