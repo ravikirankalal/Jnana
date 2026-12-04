@@ -196,4 +196,15 @@ The connections were created as environment Local, not Development. The project 
 - **Driver gap, not a product defect:** the bridge lists 8 tools. It has no `focus_terminal`, `terminal_settings`, `dispatch_action` or `wait_idle`, though AUTOMATION.md lists them. Keys go to whatever has focus, so a run must start with `connect` or `new_terminal`. Without that, the first keys of this run went to a hidden terminal. Sent to terminal-owner.
 - **Open, minor:** meta commands that wait on the clock (`\dt`, describe, `show user`, save/get) still take about 100–170 ms longer than their query before the UI wakes.
 
+**QA run (5 Dec, through 30cc927):**
+- **Workspace tests:** two failures, fixed. `preferences_rows_and_set` gained the Colour results row (12d44a8). `palette_focus` raced on a shared history.db across parallel tests (dfb19ab); the product side of that race is with db-owner.
+- **Live DB tests:** `live` 24/24. `live_console` (Oracle) assumed a committing LOAD; LOAD stays uncommitted (decision 15), and the test now commits (12d44a8).
+- **Found by the rerun:** Oracle TIMESTAMP WITH TIME ZONE showed UTC wall time with the zone's offset (18:31 +05:30 read 13:01 +05:30), in the grid too. Fixed in oracle-rs patch 28 (b973e49).
+- **Owner's report:** ⌘⇧[ / ⌘⇧] skipped terminal tabs (bea8ce4). Verified via MCP on 30cc927, Oracle with three query tabs and a terminal:
+  - ⌘⇧] steps Test file.sql → Terminal → (wrap) scratch, and ⌘⇧[ steps back the same way.
+  - ⌃- / ⌃⇧- return to the terminal.
+  - ⌘] / ⌘[ switch connections from a terminal and back to it.
+- **Driver tools:** focus_terminal, terminal_settings, dispatch_action and wait_idle exist now (b3eefde, b740e3c).
+- **Visual regression:** not run; it needs Xvfb and ImageMagick (Linux), which this Mac doesn't have.
+
 **Not covered by the driver** (manual): C10 completion menu, C11 ⌘↑/⌘C, C12 Open in grid, C15/C16 settings sheet and Reset, C21 `\e`, C22 Show result history, C23 ⌘Y, C24 restart, C25 close with an open transaction, and M7 (the vertical output settings).
