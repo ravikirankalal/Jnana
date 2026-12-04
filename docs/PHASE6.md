@@ -47,7 +47,7 @@ The canvas records which idea comes from which app.
 | iTerm2 | Marks per command, jump between commands, copy mode |
 | Warp | Each command and its output as one block you can select and copy |
 
-## Decisions to confirm with the mockups
+## Decisions (project owner, 4 Dec 2026; canvas approved: https://claude.ai/artifact/L7Nf4taz5kkwGMeS5z1iPc)
 
 1. **Where it lives.** A terminal tab sits in its connection's tab strip, like a query tab. A connection can have several. Proposed shortcut: ⌃` to open a terminal on the front connection.
 2. **The dedicated connection.**
@@ -82,17 +82,46 @@ The canvas records which idea comes from which app.
 4. **Shell integration** (shell-owner): the tab kind, the shortcut, palette actions, the pool strip entry.
 5. **QA:** live tests on all three engines, visual check at 2x, app tests.
 
-## Open questions
-
-- Should terminal tabs stay inside their connection's tab strip, or be a separate bottom panel like an IDE terminal? Proposed: in the strip.
-- Should a terminal tab persist across restarts? Proposed: its blocks persist and the connection reconnects on focus; a held Production connection waits for Connect.
-- Oracle with no SQL*Plus installed: emulate the common SQL*Plus commands and refuse the rest by name. Is that acceptable?
+7. **Placement.** Terminal tabs live in the connection's tab strip, not a bottom panel.
+8. **Restarts.** A terminal's blocks persist across restarts, and its connection reconnects when the tab is focused. A held Production connection waits for Connect.
+9. **Console commands.**
+   - Jnana implements each client's commands itself. It never runs psql, mysql or SQL*Plus.
+   - **First release:**
+     - **Postgres:**
+       - describing: `\d`, `\dt`, `\dv`, `\df`, `\dn`, `\du`, `\l`;
+       - display: `\x`, `\timing`, `\pset`;
+       - running: `\g`, `\gx`, `\watch`;
+       - files: `\i`, `\ir`;
+       - variables: `\set`, `\echo`;
+       - help: `\?`, `\h`.
+     - **MariaDB:** `\G`, `use`, `source`, `warnings`, `status`, `help`, `delimiter`.
+     - **Oracle:**
+       - `/`, `@`, `@@`, `DESCRIBE`, `EXEC`, `PROMPT`;
+       - `SET SERVEROUTPUT`, `LINESIZE`, `PAGESIZE`, `TIMING`, `FEEDBACK`, `NULL`;
+       - `SHOW USER`, `SHOW ERRORS`, `COLUMN … FORMAT`;
+       - `DEFINE` and `&` substitution, `VARIABLE`/`PRINT`;
+       - `WHENEVER SQLERROR`.
+   - **Editing:** `\e` and `EDIT` open the statement in the connection's scratch tab.
+   - **Refused by name, with a reason:**
+     - `STARTUP`, `SHUTDOWN`, `RECOVER`, `ARCHIVE LOG`, `COPY`;
+     - `CONNECT`, because the terminal's connection is fixed. The message suggests opening a terminal on the other connection.
+   - **Unsupported:** any other client command says "`<command>` isn't supported in Jnana's terminal yet". It is never sent to the server as SQL.
+10. **Files: allowed. Programs: refused.**
+    - **Allowed, like the official clients:**
+      - `\o file`, `\copy … to file`, `SPOOL file` and `tee`, at any path the user types. The block links the written file.
+      - `\copy … from file` loads data, through the Production gate like any write.
+    - **Refused:**
+      - anything that runs a program: `\!`, `HOST`, `system`;
+      - output piped to a command: `\o |cmd`, `\g |cmd`;
+      - `\copy … program`;
+      - mysql `pager`.
+    - **Server-side commands** (`COPY … TO PROGRAM`, `INTO OUTFILE`) are SQL. They go through as SQL, with a warning on Production.
 
 ## Tracker
 
 | Step | State |
 |---|---|
-| 1 Plan and mockups | Plan drafted 4 Dec; canvas in progress |
+| 1 Plan and mockups | Approved 4 Dec (https://claude.ai/artifact/L7Nf4taz5kkwGMeS5z1iPc); Refused artboard updated for decision 10 |
 | 2 Console layer | — |
 | 3 Terminal tab | — |
 | 4 Shell integration | — |
