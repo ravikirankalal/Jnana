@@ -84,6 +84,15 @@ pub fn is_read_only(stmt: &str, engine: Engine) -> bool {
         .filter(|t| matches!(t.kind, TokenKind::Keyword | TokenKind::Ident | TokenKind::Function | TokenKind::Type))
         .map(|t| stmt[t.start..t.end].to_ascii_uppercase())
         .collect();
+    // The text actually sent wraps the statement (`EXPLAIN (ANALYZE, …)`,
+    // `EXPLAIN ANALYZE`, MariaDB's `ANALYZE FORMAT=JSON`): what counts is the
+    // statement it plans, which starts at the first statement keyword.
+    let start = if matches!(words.first().map(String::as_str), Some("EXPLAIN" | "ANALYZE")) {
+        words.iter().position(|w| is_statement_start(w)).unwrap_or(words.len())
+    } else {
+        0
+    };
+    let words = &words[start..];
     matches!(words.first().map(String::as_str), Some("SELECT" | "WITH" | "VALUES" | "TABLE"))
         && !words.iter().any(|w| {
             matches!(
@@ -94,9 +103,29 @@ pub fn is_read_only(stmt: &str, engine: Engine) -> bool {
         })
 }
 
+/// A keyword a statement can start with (after an EXPLAIN wrapper).
+fn is_statement_start(w: &str) -> bool {
+    matches!(
+        w,
+        "SELECT" | "WITH" | "VALUES" | "TABLE" | "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "UPSERT" | "REPLACE" | "CREATE"
+            | "DROP" | "ALTER" | "TRUNCATE" | "CALL" | "LOCK" | "GRANT" | "REVOKE"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_explain_wrapper_is_read_through() {
+        // What `exec` re-checks is the text sent, wrapper included.
+        assert!(is_read_only("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT id FROM customers LIMIT 3", Engine::Postgres));
+        assert!(is_read_only("EXPLAIN ANALYZE SELECT id FROM customers", Engine::MySql));
+        assert!(is_read_only("ANALYZE FORMAT=JSON SELECT id FROM customers", Engine::MySql));
+        assert!(!is_read_only("EXPLAIN (ANALYZE, FORMAT JSON) DELETE FROM customers WHERE 1 = 0", Engine::Postgres));
+        assert!(!is_read_only("EXPLAIN ANALYZE UPDATE t SET a = 1", Engine::MySql));
+        assert!(!is_read_only("EXPLAIN", Engine::Postgres));
+    }
 
     #[test]
     fn postgres_json() {

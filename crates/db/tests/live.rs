@@ -1057,9 +1057,15 @@ fn live_safety_and_session_setup() {
                 _ => "SET @jnana_live = 42".into(),
             };
             let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
-            // The statement check refuses writes before sending them.
-            let r = one(&conn, "UPDATE customers SET email = email WHERE 1 = 0", 10).await;
-            assert!(error(&r).starts_with("nfs-prod is read-only."), "{r:?}");
+            // The gate refuses writes before sending them (batch A: a
+            // refusal, not a statement result).
+            match gated(&conn, "UPDATE customers SET email = email WHERE 1 = 0").await {
+                Gated::Refused(r) => {
+                    assert_eq!(r.reason, RefuseReason::ReadOnly);
+                    assert!(r.message.starts_with("nfs-prod is read-only."), "{}", r.message);
+                }
+                other => panic!("a write on a read-only connection: {other:?}"),
+            }
             let r = one(&conn, "SELECT count(*) FROM customers", 10).await;
             rows(&r);
             // The session itself is read-only too.
@@ -1297,6 +1303,13 @@ async fn count(conn: &Connection, sql: &str) -> String {
     rows(&r).cell(0, 0).unwrap_or_default().to_string()
 }
 
+/// Whether the Oracle test user may run ALTER SYSTEM (cancel or kill
+/// another session). A local user often may not: the tests that need it
+/// skip that part and say so.
+async fn oracle_alter_system(conn: &Connection) -> bool {
+    count(conn, "SELECT COUNT(*) FROM session_privs WHERE privilege = 'ALTER SYSTEM'").await != "0"
+}
+
 /// A connect that must fail at Open, naming `statement`.
 async fn connect_fails_naming(p: ConnectionProfile, statement: &str) {
     let e = step("connect", Connection::open(p, ActivityLog::default())).await.err().expect("connect must fail");
@@ -1476,12 +1489,17 @@ async fn kill(engine: Engine, killer: &Connection, victim: &Connection) {
         Engine::Oracle => format!("ALTER SYSTEM KILL SESSION '{id}' IMMEDIATE"),
     };
     let r = one(killer, &sql, 10).await;
-    assert!(!matches!(r.outcome, Outcome::Error(_)), "{r:?}");
+    assert!(!matches!(r.outcome, Outcome::Error(_)), "the kill failed: {r:?}");
 }
 
 async fn loss(engine: Engine) {
     let log = ActivityLog::default();
     let admin = step("connect", Connection::open(profile(engine), log.clone())).await.expect("connect");
+    if engine == Engine::Oracle && !oracle_alter_system(&admin).await {
+        eprintln!("skipped: the Oracle test user has no ALTER SYSTEM, so no session can be killed (GRANT ALTER SYSTEM TO jnana to run this)");
+        admin.close().await;
+        return;
+    }
     let table = "jnana_loss";
     scratch(&admin, engine, table).await;
     let ping = if engine == Engine::Postgres { "SELECT 1" } else { "SELECT 1 FROM DUAL" };
@@ -1700,19 +1718,31 @@ fn live_oracle_cancel_capability() {
             eprintln!("skipped: with the break verified, the break test covers this server");
             return;
         }
-        // A user with ALTER SYSTEM: the control session cancels.
+        // With ALTER SYSTEM the control session cancels; without it the
+        // capability names the missing privilege.
         let conn = step("connect", Connection::open(profile(Engine::Oracle), log.clone())).await.expect("connect");
         // The version comes from the server (the driver leaves it empty), so
         // the pre-18 guard of the cancel path can see it.
         let version = conn.server_info().version;
         assert!(version.trim_start_matches("Oracle").trim().split('.').next().is_some_and(|m| m.parse::<u32>().is_ok_and(|m| m >= 18)), "{version}");
-        assert_eq!(conn.capabilities().cancel, jnana_db::CancelPath::ControlSession);
-        let (handle, done) = conn.s1().start_script(&sleep_sql(Engine::Oracle, 30), 10, RunRequest::default());
-        tokio::time::sleep(Duration::from_millis(1000)).await;
-        step("cancel", handle.cancel()).await.expect("cancel");
-        let r = step("cancelled", done).await.expect("ran").ran().expect("ran");
-        assert!(matches!(r[0].outcome, Outcome::Error(_)), "{r:?}");
-        drop(handle);
+        if oracle_alter_system(&conn).await {
+            assert_eq!(conn.capabilities().cancel, jnana_db::CancelPath::ControlSession);
+            let (handle, done) = conn.s1().start_script(&sleep_sql(Engine::Oracle, 30), 10, RunRequest::default());
+            tokio::time::sleep(Duration::from_millis(1000)).await;
+            step("cancel", handle.cancel()).await.expect("cancel");
+            let r = step("cancelled", done).await.expect("ran").ran().expect("ran");
+            assert!(matches!(r[0].outcome, Outcome::Error(_)), "{r:?}");
+            drop(handle);
+        } else {
+            // Without the privilege the capability says so, naming it.
+            match conn.capabilities().cancel {
+                jnana_db::CancelPath::Unavailable(jnana_db::CancelUnavailable::NoPrivilege { privilege, .. }) => {
+                    assert_eq!(privilege, "ALTER SYSTEM");
+                }
+                other => panic!("without ALTER SYSTEM: {other:?}"),
+            }
+            eprintln!("skipped the control-session cancel: the test user has no ALTER SYSTEM (GRANT ALTER SYSTEM TO jnana to run it)");
+        }
 
         // The metadata session survives a ticket dropped mid-DBMS_METADATA.
         let t = conn.table_details_part("JNANA", "CUSTOMERS", ObjectKind::Table, DetailsPart::Ddl, MetaRequest::now(None));
@@ -1826,27 +1856,32 @@ async fn sessions_per_tab(engine: Engine) {
     assert_eq!(count(&admin, &format!("SELECT v FROM {table} WHERE id = 1")).await, "1", "S2's write is not committed");
     step("roll back S2", s2.rollback(s2_txn)).await.expect("rollback S2");
 
-    // Killing S2's backend loses S2 only.
-    let id = s2.server_info().session_id;
-    let kill_sql = match engine {
-        Engine::Postgres => format!("SELECT pg_terminate_backend({id})"),
-        Engine::MySql => format!("KILL {id}"),
-        Engine::Oracle => format!("ALTER SYSTEM KILL SESSION '{id}' IMMEDIATE"),
-    };
-    one(&admin, &kill_sql, 10).await;
-    assert!(!step("S2 alive?", s2.check_alive()).await);
-    assert_eq!(s2.snapshot().link, Link::Lost);
-    assert_eq!(s3.snapshot().epoch, Epoch::FIRST);
-    assert_eq!(s3.snapshot().link, Link::Connected);
-    let seen: Vec<ConnectionEvent> = std::iter::from_fn(|| events.try_recv()).collect();
-    let lost: Vec<SessionId> = seen
-        .iter()
-        .filter_map(|e| match e {
-            ConnectionEvent::Session { session, event: SessionEvent::SessionLost { .. } } => Some(*session),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(lost, vec![s2.id], "{seen:?}");
+    // Killing S2's backend loses S2 only (Oracle needs ALTER SYSTEM).
+    if engine == Engine::Oracle && !oracle_alter_system(&admin).await {
+        eprintln!("skipped losing S2 on Oracle: the test user has no ALTER SYSTEM");
+    } else {
+        let id = s2.server_info().session_id;
+        let kill_sql = match engine {
+            Engine::Postgres => format!("SELECT pg_terminate_backend({id})"),
+            Engine::MySql => format!("KILL {id}"),
+            Engine::Oracle => format!("ALTER SYSTEM KILL SESSION '{id}' IMMEDIATE"),
+        };
+        let killed = one(&admin, &kill_sql, 10).await;
+        assert!(!matches!(killed.outcome, Outcome::Error(_)), "{}: the kill failed: {killed:?}", engine.label());
+        assert!(!step("S2 alive?", s2.check_alive()).await, "{}: S2 survived the kill", engine.label());
+        assert_eq!(s2.snapshot().link, Link::Lost);
+        assert_eq!(s3.snapshot().epoch, Epoch::FIRST);
+        assert_eq!(s3.snapshot().link, Link::Connected);
+        let seen: Vec<ConnectionEvent> = std::iter::from_fn(|| events.try_recv()).collect();
+        let lost: Vec<SessionId> = seen
+            .iter()
+            .filter_map(|e| match e {
+                ConnectionEvent::Session { session, event: SessionEvent::SessionLost { .. } } => Some(*session),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lost, vec![s2.id], "{seen:?}");
+    }
 
     // Closing S3 with an open transaction commits nothing.
     run(&s3, format!("UPDATE {table} SET v = 99 WHERE id = 2")).await;
