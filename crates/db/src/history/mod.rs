@@ -559,7 +559,11 @@ pub struct History {
     tx: Mutex<Option<mpsc::Sender<writer::Msg>>>,
     inner: Arc<Inner>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
-    /// The id the next recorded run gets (runs are numbered when queued).
+    /// Takes run ids from the file's shared counter (runs are numbered when
+    /// queued; other processes may use the same file).
+    ids: Mutex<rusqlite::Connection>,
+    /// Only when the file's counter can't be read: the next id after the
+    /// highest this process has seen.
     next_id: std::sync::atomic::AtomicI64,
 }
 
@@ -707,6 +711,7 @@ impl History {
         let (changes, _) = tokio::sync::watch::channel(0u64);
         let inner = Arc::new(Inner { limits: Mutex::new(limits), changes });
         let (tx, rx) = mpsc::channel();
+        let ids = writer::open_ids(&path)?;
         let (thread, last_id) = writer::spawn(write, dir.to_path_buf(), inner.clone(), rx)?;
         Ok(Self {
             dir: dir.to_path_buf(),
@@ -714,6 +719,7 @@ impl History {
             tx: Mutex::new(Some(tx)),
             inner,
             thread: Mutex::new(Some(thread)),
+            ids: Mutex::new(ids),
             next_id: std::sync::atomic::AtomicI64::new(last_id + 1),
         })
     }
@@ -753,8 +759,21 @@ impl History {
     }
 
     /// An id for a run recorded later with [`History::record_run_as`].
+    /// Taken from the file's counter, so two processes sharing the file
+    /// (the app and an automation instance, parallel tests) never hand
+    /// out the same id and lose a run to the clash.
     pub(crate) fn reserve_run_id(&self) -> HistoryRunId {
-        HistoryRunId(self.next_id.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+        use std::sync::atomic::Ordering::SeqCst;
+        match writer::take_run_id(&self.ids.lock()) {
+            Ok(id) => {
+                self.next_id.fetch_max(id + 1, SeqCst);
+                HistoryRunId(id)
+            }
+            Err(e) => {
+                log::warn!("history: taking a run id: {e:#}");
+                HistoryRunId(self.next_id.fetch_add(1, SeqCst))
+            }
+        }
     }
 
     pub(crate) fn record_run_as(&self, id: HistoryRunId, run: NewRun) {
