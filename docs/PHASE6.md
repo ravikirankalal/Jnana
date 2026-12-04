@@ -175,6 +175,8 @@ The canvas records which idea comes from which app.
       - Development is blue for now (open point).
       - The window-wide 2px Production rule is removed: "let us not use full line for production, we will keep it limited to the active tab".
     - **Unchanged:** the tab style (TabVariant::Tab), the 32px rows, the fill and the close button. The kit's Underline variant (6.15 B) was not chosen.
+    - **Width:** the line spans the tab's full outer box, side hairlines included. On a question about the line looking wider than the tab, the owner kept it.
+    - **Built and approved:** the owner checked it live on build fcc99f3 ("Looks good", 5 Dec).
 
 ## Steps
 
