@@ -75,12 +75,24 @@ fn a_recent_query_from_a_file_lands_in_its_editor_with_the_keyboard(cx: &mut Tes
     remember(&ui, cx, sql, Some(path.clone()));
 
     find_query(&ui, cx, "focus_from_file");
+    // The row goes back to its file (History kept the run's file, and the
+    // file is there).
+    ui.press(cx, "secondary-k");
+    ui.look(cx, |w, _| assert!(has_visible_label(w, "Open in focus_report.sql"), "the pick opens its file"));
+    ui.press(cx, "escape");
+    ui.look(cx, |w, _| assert!(shown(w, "command"), "Esc closed only the actions"));
     ui.press(cx, "enter");
+    let file_of = |tab: &Entity<QueryTab>, cx: &mut TestAppContext| tab.read_with(cx, |t, _| t.file_path().map(|p| p.to_path_buf()));
+    let tabs = ui.tabs(cx);
+    let opened: Vec<_> = tabs.iter().map(|t| file_of(t, cx)).collect();
+    assert!(opened.contains(&Some(path.clone())), "the file has a tab right after the pick: {opened:?}");
+    let front = ui.front(cx);
+    assert_eq!(file_of(&front, cx), Some(path.clone()), "its file is in front right after the pick");
     after_exit(cx);
 
     ui.look(cx, |w, _| assert!(!shown(w, "command"), "the palette closed"));
     let front = ui.front(cx);
-    assert_eq!(front.read_with(cx, |t, _| t.file_path().map(|p| p.to_path_buf())), Some(path), "its file is in front");
+    assert_eq!(file_of(&front, cx), Some(path), "its file is still in front after the palette left");
     let (focused, selected) = editor_state(&ui, cx, &front);
     assert!(focused, "the file's editor has the keyboard after the palette left");
     assert_eq!(selected, sql, "with the statement selected");
