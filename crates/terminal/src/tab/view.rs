@@ -7,8 +7,8 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Editor;
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, DismissEvent, Focusable as _, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
     Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, WeakEntity, Window, anchored, deferred, div,
@@ -23,8 +23,8 @@ use super::{TerminalEvent, TerminalTab};
 use crate::block::{Block, CopyFormat, CopyPart, Faint, LineKind, Mark, faint_ranges};
 use crate::prompt::{self, Tone, TxnShown};
 
-/// "Show history" in a block's menu: on once phase 7's history tab lands
-/// (the app answers [`TerminalEvent::ShowHistory`]).
+/// "Show result history", last in a block's menu (phase 7 decision 8, no
+/// key; the app answers [`TerminalEvent::ShowHistory`]).
 const SHOW_HISTORY: bool = true;
 
 /// The transcript's rows, as a multiple of the code font's size (the
@@ -259,8 +259,52 @@ impl TerminalTab {
         let block_id = block.id;
         let (format, has_table, has_sql) = (self.copy_format, block.table.is_some(), !block.statements.is_empty());
         let menu_tab = cx.weak_entity();
+        // The selected block's bar (phase 7 board 7.2): Open in grid, Copy ▾
+        // and ⋯, the block's menu.
+        let bar = selected.then(|| {
+            let (grid_tab, copy_tab, more_tab) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
+            h_flex()
+                .absolute()
+                .top(rems(0.4))
+                .right(rems(0.6667))
+                .gap(rems(0.1333))
+                .p(rems(0.1333))
+                .rounded(theme.radius_lg)
+                .bg(theme.popover)
+                .border_1()
+                .border_color(theme.border)
+                .font_family(theme.font_family.clone())
+                .line_height(rems(1.25))
+                .child(
+                    Button::new(("terminal-block-grid", block_id as usize))
+                        .ghost()
+                        .xsmall()
+                        .label("Open in grid")
+                        .disabled(!has_sql || !has_table)
+                        .on_click(move |_, _, cx| {
+                            _ = grid_tab.update(cx, |t, cx| t.open_in_grid(ix, cx));
+                        }),
+                )
+                .child(
+                    Button::new(("terminal-block-copy", block_id as usize))
+                        .ghost()
+                        .xsmall()
+                        .label("Copy")
+                        .dropdown_caret(true)
+                        .dropdown_menu(move |menu, window, cx| copy_items(menu, copy_tab.clone(), ix, format, has_table, window, cx)),
+                )
+                .child(
+                    Button::new(("terminal-block-more", block_id as usize))
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(AppIcon::More))
+                        .accessibility_label("More")
+                        .dropdown_menu(move |menu, window, cx| copy_menu(menu, more_tab.clone(), ix, format, has_table, has_sql, window, cx)),
+                )
+        });
         h_flex()
             .id(("terminal-block", block_id as usize))
+            .relative()
             .items_start()
             .gap_2()
             .px_4()
@@ -306,6 +350,7 @@ impl TerminalTab {
                     .children(gate),
             )
             .child(div().flex_none().h(line_h).flex().items_center().text_xs().text_color(timing_color).child(timing))
+            .children(bar)
             .context_menu(move |menu, window, cx| copy_menu(menu, menu_tab.clone(), ix, format, has_table, has_sql, window, cx))
             .into_any_element()
     }
@@ -524,7 +569,8 @@ fn short_version_line(engine: Engine, version: &str) -> String {
     }
 }
 
-/// Copy statement / result (in a format) / both, then Open in grid.
+/// The block's menu (⋯, right-click, ⌘C): Copy statement / result (in a
+/// format) / both, then Open in grid and Show result history.
 #[allow(clippy::too_many_arguments)]
 fn copy_menu(
     menu: PopupMenu,
@@ -536,14 +582,37 @@ fn copy_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
+    let grid_tab = tab.clone();
+    let history_tab = tab.clone();
+    copy_items(menu, tab, ix, format, has_table, window, cx)
+        .separator()
+        .item(PopupMenuItem::new("Open in grid").disabled(!has_sql || !has_table).on_click(move |_, _, cx| {
+            _ = grid_tab.update(cx, |t, cx| t.open_in_grid(ix, cx));
+        }))
+        .when(SHOW_HISTORY, |menu| {
+            menu.item(PopupMenuItem::new("Show result history").icon(Icon::new(AppIcon::ResultHistory)).disabled(!has_sql).on_click(move |_, _, cx| {
+                _ = history_tab.update(cx, |t, cx| t.show_history(ix, cx));
+            }))
+        })
+}
+
+/// Copy statement / result (in a format) / both: the block bar's Copy ▾,
+/// and the head of the block's menu.
+fn copy_items(
+    menu: PopupMenu,
+    tab: WeakEntity<TerminalTab>,
+    ix: usize,
+    format: CopyFormat,
+    has_table: bool,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
     let item = |label: &str, part: CopyPart, tab: WeakEntity<TerminalTab>| {
         PopupMenuItem::new(label.to_string()).on_click(move |_, _, cx| {
             _ = tab.update(cx, |t, cx| t.copy(ix, part, cx));
         })
     };
     let formats_tab = tab.clone();
-    let grid_tab = tab.clone();
-    let history_tab = tab.clone();
     menu.item(item("Copy statement", CopyPart::Statement, tab.clone()))
         .submenu("Copy result", window, cx, move |mut submenu, _, _| {
             for f in CopyFormat::ALL {
@@ -560,15 +629,6 @@ fn copy_menu(
             submenu
         })
         .item(item("Copy both", CopyPart::Both(format), tab))
-        .separator()
-        .item(PopupMenuItem::new("Open in grid").disabled(!has_sql || !has_table).on_click(move |_, _, cx| {
-            _ = grid_tab.update(cx, |t, cx| t.open_in_grid(ix, cx));
-        }))
-        .when(SHOW_HISTORY, |menu| {
-            menu.item(PopupMenuItem::new("Show history").disabled(!has_sql).on_click(move |_, _, cx| {
-                _ = history_tab.update(cx, |t, cx| t.show_history(ix, cx));
-            }))
-        })
 }
 
 impl Render for TerminalTab {

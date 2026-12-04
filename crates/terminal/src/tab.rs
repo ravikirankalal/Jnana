@@ -52,7 +52,7 @@ pub enum TerminalEvent {
     /// `\q`, `quit`, `EXIT`: close this tab (asking first with a
     /// transaction open, as any close does).
     Quit,
-    /// "Show history" on a block: phase 7's history tab for this statement
+    /// "Show result history" on a block: phase 7's history tab for this statement
     /// (`QueryKey::of(connection, engine, sql)`).
     ShowHistory { connection: Uuid, engine: Engine, sql: String },
     /// The settings sheet's "Defaults: Preferences › Terminal".

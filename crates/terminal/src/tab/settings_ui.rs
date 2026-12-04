@@ -12,7 +12,6 @@
 
 use std::collections::HashMap;
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -25,6 +24,8 @@ use gpui_kit::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, rems,
 };
+
+use jnana_ui::AppIcon;
 
 use super::{TerminalEvent, TerminalTab};
 use crate::settings::{self, Control, Row, SettingValue};
@@ -204,7 +205,7 @@ impl TerminalTab {
                 Button::new("terminal-settings")
                     .ghost()
                     .xsmall()
-                    .icon(Icon::new(IconName::Settings2))
+                    .icon(Icon::new(AppIcon::Settings))
                     .label("Settings")
                     .selected(self.sheet.is_some())
                     .accessibility_label(tip_title.clone())
@@ -269,7 +270,7 @@ impl TerminalTab {
                                             Button::new(SharedString::from(format!("settings-add-{}", settings::group_label(*g))))
                                                 .ghost()
                                                 .xsmall()
-                                                .icon(Icon::new(IconName::Plus))
+                                                .icon(Icon::new(AppIcon::Add))
                                                 .label(label)
                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                     // Its command goes to the prompt to finish and run.
@@ -317,7 +318,7 @@ impl TerminalTab {
                             Button::new("terminal-settings-close")
                                 .ghost()
                                 .xsmall()
-                                .icon(Icon::new(IconName::Close))
+                                .icon(Icon::new(AppIcon::Close))
                                 .accessibility_label("Close terminal settings")
                                 .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx))),
                         ),
@@ -337,7 +338,7 @@ impl TerminalTab {
                             div().flex_1().child(
                                 Input::new(&sheet.filter)
                                     .small()
-                                    .prefix(Icon::new(IconName::Search).xsmall().text_color(theme.muted_foreground))
+                                    .prefix(Icon::new(AppIcon::Search).xsmall().text_color(theme.muted_foreground))
                                     .aria_label("Filter settings"),
                             ),
                         )
@@ -408,7 +409,7 @@ impl TerminalTab {
             Button::new(id("reset"))
                 .ghost()
                 .xsmall()
-                .icon(Icon::new(IconName::Undo2))
+                .icon(Icon::new(AppIcon::Reset))
                 .accessibility_label(label.clone())
                 .tooltip(label)
                 .on_click(cx.listener(move |this, _, window, cx| this.set_setting(&key, &default, window, cx)))
@@ -468,7 +469,7 @@ impl TerminalTab {
                             Button::new(id("remove"))
                                 .ghost()
                                 .xsmall()
-                                .icon(Icon::new(IconName::Close))
+                                .icon(Icon::new(AppIcon::Close))
                                 .accessibility_label(label.clone())
                                 .tooltip(label)
                                 .on_click(cx.listener(move |this, _, window, cx| this.run_setting(command.clone(), window, cx))),
