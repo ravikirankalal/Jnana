@@ -38,7 +38,7 @@ Wherever a `terminal` argument is optional, the front terminal is used.
 | `terminal_send` | text, terminal?, wait_ms? (default 30,000) | Shows the text in the input for a moment (about 400 ms) so a watcher can read it, then submits it the way Enter does. Waits until nothing is running | The new blocks, as `terminal_read` returns them |
 | `terminal_read` | terminal?, since_block? | Reads the terminal | Blocks (id, prompt, input, mark, lines with kind and link, statements, elapsed ms, finished, from_settings), the live prompt, input, running, the transaction summary, the settings changed count, the server pid, and the hidden-line count per block |
 | `terminal_settings` | terminal?, open? | Lists the terminal's settings (`setting_list`). With `open: true` it opens the settings sheet | Settings with their group, value, default and changed flag |
-| `press` | keys (e.g. `"ctrl-c"`, `"escape"`, `"cmd-k"`, `"ctrl-\`"`, `"up"`, `"tab"`, `"ctrl-r"`) | Dispatches the keystrokes to the focused element, as the keyboard would | — |
+| `press` | keys (e.g. `"ctrl-c"`, `"escape"`, `"cmd-k"`, `"ctrl-\`"`, `"up"`, `"tab"`, `"ctrl-r"`) | Dispatches the keystrokes to the focused element, as the keyboard would | `handled` (one bool per key), and `keys`: for each key, `{handled, contexts, bindings}`. `contexts` is the focused key-context stack; `bindings` lists the bindings it resolved to, in dispatch order |
 | `dispatch_action` | name (e.g. `"jnana::OpenPalette"`) | Builds the action by name and dispatches it on the window | — |
 | `wait_idle` | terminal?, timeout_ms | Returns once the terminal is not running | Whether it timed out |
 
