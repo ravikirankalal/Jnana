@@ -122,7 +122,7 @@ pub enum RunSource {
 }
 
 /// [`RunSource`] without its detail: the history tab's source filter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum SourceKind {
     File,
     Scratch,
