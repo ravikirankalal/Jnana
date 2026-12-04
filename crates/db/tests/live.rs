@@ -433,6 +433,15 @@ async fn exercise(case: Case) -> Arc<Connection> {
             // Allowed only for Oracle (needs ALTER SYSTEM); it must report, not hang.
             assert_eq!(case.engine, Engine::Oracle, "cancel failed: {e:#}");
             eprintln!("{}: cancel reported: {e:#}", case.engine.label());
+            // The block then ran to its end. Jnana can't see inside PL/SQL, so
+            // a block that succeeded may have written: it holds an implicit
+            // transaction until it is ended (batch B). Nothing changed here.
+            if !matches!(results[0].outcome, Outcome::Error(_))
+                && let Some(t) = conn.snapshot().txn
+            {
+                assert_eq!(t.opened_by, TxnOrigin::Implicit);
+                step("roll back the block", conn.rollback(t.id)).await.expect("rollback");
+            }
         }
     }
     // Usable after the cancel attempt, whatever its result.
@@ -544,7 +553,15 @@ async fn exercise(case: Case) -> Arc<Connection> {
     assert!(entries.iter().any(|e| e.origin == Origin::User && e.status.is_ok()));
     assert!(entries.iter().any(|e| e.origin == Origin::User && e.status.is_err()));
     assert!(entries.iter().any(|e| e.origin == Origin::Internal && e.sql.starts_with("-- connect")));
-    assert!(entries.iter().any(|e| e.origin == Origin::Internal && e.sql.to_ascii_uppercase().contains("EXPLAIN")));
+    // Explain runs the user's statement and is logged as theirs (batch A:
+    // "every path goes through the gate, including Explain"); Oracle's
+    // EXPLAIN PLAN is Jnana's own statement on the metadata lane.
+    let explain_origin = if case.engine == Engine::Oracle { Origin::Internal } else { Origin::User };
+    assert!(
+        entries.iter().any(|e| e.origin == explain_origin && e.sql.to_ascii_uppercase().contains("EXPLAIN")),
+        "{}: an EXPLAIN logged as {explain_origin:?}",
+        case.engine.label()
+    );
     assert!(entries.iter().any(|e| e.origin == Origin::Internal && e.status.is_ok() && !e.sql.starts_with("--")));
     conn
 }
