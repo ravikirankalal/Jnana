@@ -358,3 +358,26 @@ fn moving_the_last_tab_of_a_session_with_a_transaction_asks_first(cx: &mut TestA
         assert!(body.contains("Commit or roll back before this tab leaves session 2. Cancel keeps it there."), "{body}");
     });
 }
+
+#[gpui_kit::test]
+fn a_tab_in_the_join_picker_names_no_session_and_cancel_leaves_nothing_open(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = simulated(&ui, cx, 2);
+    let a = new_tab(&ui, cx);
+    attach(&ui, cx, &a, id);
+    ui.look(cx, |w, _| assert!(w.try_find("status-session").is_some(), "an attached tab names its session"));
+    // The session list was opened, then a new tab waits in the join picker.
+    ui.click(cx, "status-session");
+    let c = new_tab(&ui, cx);
+    c.update(cx, |t, cx| t.simulate_join_pick(id, cx));
+    cx.run_until_parked();
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "join-picker"));
+        assert!(w.try_find("status-session").is_none(), "no session named while the tab has none");
+    });
+    ui.click(cx, "join-cancel");
+    ui.look(cx, |w, _| {
+        assert!(!shown(w, "join-picker"));
+        assert!(!shown(w, "session-list"), "the list does not reappear after Cancel");
+    });
+}

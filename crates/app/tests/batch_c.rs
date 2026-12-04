@@ -10,6 +10,7 @@ mod common;
 use std::time::Instant;
 
 use common::*;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use jnana_connections::StatementLog;
 use jnana_query::{QueryTab, ReviewPanel, ReviewView};
@@ -170,4 +171,59 @@ fn session_ids_read_the_engines_noun(cx: &mut TestAppContext) {
     assert_eq!(jnana_connections::session_id_label(Engine::Postgres, "48213").as_ref(), "pid 48213");
     assert_eq!(jnana_connections::session_id_label(Engine::MySql, "12").as_ref(), "thread 12");
     assert_eq!(jnana_connections::session_id_label(Engine::Oracle, "123,45").as_ref(), "SID 123,45");
+}
+
+#[gpui_kit::test]
+fn an_activity_row_with_values_has_copy_as_literal_sql(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    cx.update(|cx| {
+        let tracer = jnana_db::Tracer::new(StatementLog::global(cx).read(cx).activity().clone(), "shop".into(), None)
+            .with_engine(jnana_db::Engine::Postgres);
+        tracer.record(jnana_db::Origin::User, "SELECT 1", Instant::now(), Ok("1 row".into()));
+        let stmt = jnana_db::BoundStatement {
+            sql: "UPDATE public.orders SET status = $1 WHERE id = $2".into(),
+            binds: vec![
+                jnana_db::Bind::new("status", "text", Some("cancelled".into())),
+                jnana_db::Bind::new("id", "int8", Some("10".into())),
+            ],
+        };
+        tracer.record_bound(jnana_db::Origin::User, &stmt, Instant::now(), Ok("1 row".into()));
+    });
+    cx.executor().advance_clock(std::time::Duration::from_millis(16));
+    cx.run_until_parked();
+    let tab = ui.front(cx);
+    ui.act(cx, move |_, cx| tab.update(cx, |t, cx| t.set_output_kind(jnana_query::OutputKind::Activity, cx)));
+    ui.look(cx, |w, _| assert!(shown(w, "activity")));
+    // Newest first: row 0 is the bound UPDATE, row 1 the plain SELECT.
+    let cell = |row: usize| gpui_kit::ElementId::Name(format!("table-cell-{row}:3").into());
+    ui.act(cx, move |w, cx| w.within("activity").right_click(cell(1), cx));
+    ui.look(cx, |w, _| assert!(!has_visible_label(w, "Copy as literal SQL"), "no menu on a row without values (C3)"));
+    ui.act(cx, move |w, cx| w.within("activity").right_click(cell(0), cx));
+    ui.look(cx, |w, _| assert!(has_visible_label(w, "Copy as literal SQL"), "the bound row's menu"));
+    ui.click_label(cx, "Copy as literal SQL");
+    assert_eq!(ui.clipboard(cx).as_deref(), Some("UPDATE public.orders SET status = 'cancelled' WHERE id = 10"));
+}
+
+#[gpui_kit::test]
+fn the_inspector_follows_the_connection_in_front(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let first = profile().id;
+    // The first connection's table, inspected from the tree.
+    let inspector = ui.workspace.read_with(cx, |ws, _| ws.inspector().clone());
+    inspector.update(cx, |i, cx| i.show(first, "public".into(), "customers".into(), cx));
+    // A second connection with nothing selected: its tab shows nothing of the first's.
+    let mut other = jnana_db::ConnectionProfile::new(jnana_db::Engine::MySql);
+    other.name = "shop (mariadb)".into();
+    other.host = "127.0.0.1".into();
+    other.port = 1;
+    let second = other.id;
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(other, cx)));
+    cx.run_until_parked();
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_connection(second, window, cx)));
+    assert_eq!(inspector.read_with(cx, |i, _| i.object().cloned()), None, "not the first connection's customers");
+    // Back on the first connection: its table tab context returns (none here), nothing stale either.
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_connection(first, window, cx)));
+    assert!(inspector.read_with(cx, |i, _| i.object().is_none_or(|o| o.0 == first)));
 }

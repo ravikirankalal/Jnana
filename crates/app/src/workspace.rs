@@ -209,6 +209,9 @@ pub struct Workspace {
     cursor: (usize, usize),
     /// The connection tab last right-clicked, for its context menu.
     menu_target: Rc<Cell<Option<Uuid>>>,
+    /// The connection tab whose tooltip a press hid, until the pointer
+    /// leaves it.
+    tip_hushed: Rc<Cell<Option<Uuid>>>,
     /// Each connection's state and how long it has lasted, for the tabs,
     /// the sidebar header and the status bar.
     sessions: crate::session::SessionWatch,
@@ -362,6 +365,7 @@ impl Workspace {
             rename_subscription: None,
             cursor: (1, 1),
             menu_target: Rc::default(),
+            tip_hushed: Rc::default(),
             sessions: Default::default(),
             applied: HashMap::new(),
             apply_pending: HashSet::new(),
@@ -670,6 +674,13 @@ impl Workspace {
         let object = target.map(|t| (connection, t.schema().clone(), t.name().clone()));
         if let Some(object) = object.clone() {
             self.inspector.update(cx, |inspector, cx| inspector.present(object, from_tab, cx));
+        } else if self.inspector.read(cx).object().is_some_and(|o| o.0 != connection) {
+            // Another connection's table never stays in view: show what this
+            // connection's tree has selected, else nothing.
+            match self.explorer.read(cx).selected_object(cx).filter(|o| o.0 == connection) {
+                Some(selected) => self.inspector.update(cx, |inspector, cx| inspector.present(selected, None, cx)),
+                None => self.inspector.update(cx, |inspector, cx| inspector.clear(cx)),
+            }
         } else {
             self.inspector.update(cx, |inspector, cx| inspector.set_from_tab(None, cx));
         }
@@ -772,6 +783,12 @@ impl Workspace {
                 && let Some(key) = tab.read(cx).session_key_or_first(cx)
             {
                 this.last_ran.insert(key, tab.downgrade());
+            }
+            // The join picker came or went: no session list or share picker
+            // waits under it, to show up once it closes.
+            if matches!(event, QueryTabEvent::SessionPickChanged) {
+                this.session_list = None;
+                this.share_from = None;
             }
             // A run that finished out of sight marks its tab until it is seen.
             if matches!(event, QueryTabEvent::RunningChanged)
@@ -1353,6 +1370,7 @@ impl Workspace {
             .map(|(ix, info)| {
                 let id = info.id;
                 let target = self.menu_target.clone();
+                let hushed = self.tip_hushed.clone();
                 let tip = info.tip.clone();
                 // Every tab shows its session's state: a dot when connected,
                 // a ring when closed, a spinner while connecting, the error
@@ -1430,7 +1448,26 @@ impl Workspace {
                                     })),
                             )),
                     )
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    // A press hides the tooltip until the pointer leaves the
+                    // tab: it neither lingers after a click nor covers the
+                    // context menu.
+                    .when(hushed.get() != Some(id), |tab| tab.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)))
+                    .on_hover({
+                        let hushed = hushed.clone();
+                        move |hovered, window, _| {
+                            if !*hovered && hushed.get() == Some(id) {
+                                hushed.set(None);
+                                window.refresh();
+                            }
+                        }
+                    })
+                    .on_any_mouse_down({
+                        let hushed = hushed.clone();
+                        move |_, window, _| {
+                            hushed.set(Some(id));
+                            window.refresh();
+                        }
+                    })
                     // Remember which tab the context menu is for; the strip's
                     // menu reads it when it opens.
                     .on_mouse_down(MouseButton::Right, move |_, _, _| target.set(Some(id)))
@@ -2365,6 +2402,9 @@ impl Workspace {
                     .and_then(|t| t.read(cx).session_key_or_first(cx))
                     .filter(|k| k.connection == id)
                     .unwrap_or(SessionKey::first(id));
+                // A new tab waiting in the join picker has no session yet: the
+                // bar names none (not S1's).
+                let picking = self.active_tab().is_some_and(|t| t.read(cx).session_pick() == Some(id));
                 let info = &connections
                     .server_info(key)
                     .cloned()
@@ -2395,7 +2435,7 @@ impl Workspace {
                         |bar, schema| bar.left(segment(schema).text_color(muted)),
                     )
                     .left(segment(info.current_user.clone().into()).text_color(muted))
-                    .left(segment(jnana_connections::session_id_label(engine, &info.session_id)).text_color(muted));
+                    .when(!picking, |bar| bar.left(segment(jnana_connections::session_id_label(engine, &info.session_id)).text_color(muted)));
                 bar = if lost {
                     // A lost session (Manual profiles wait here): Reconnect
                     // right beside its state (approved mockup 3.0d).
@@ -2417,7 +2457,7 @@ impl Workspace {
                 };
                 // With sessions per tab: the front tab's session, which opens
                 // the session list.
-                if connections.session_limit(id) > 1 {
+                if connections.session_limit(id) > 1 && !picking {
                     let tabs = connections.tabs_of(key).len();
                     let (text, grouped) = session_segment_text(key.session.number(), tabs);
                     let primary = cx.theme().primary;
