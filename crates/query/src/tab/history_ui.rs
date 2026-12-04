@@ -60,8 +60,9 @@ pub(crate) fn history_target_of(connection: Uuid, engine: Engine, sql: &str) -> 
 }
 
 /// The query editor's right-click menu (canvas 7.2): the run commands, the
-/// kit's edit items, then "Show history". Each item dispatches its action,
-/// so the shortcuts show from the key bindings.
+/// kit's edit items, then "Show result history". Each item dispatches its
+/// action, so the shortcuts show from the key bindings (Show result history
+/// has none, decision 8).
 pub(super) fn editor_context_menu(
     tab: WeakEntity<QueryTab>,
 ) -> impl Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu + 'static {
@@ -82,7 +83,7 @@ pub(super) fn editor_context_menu(
             .menu("Paste", Box::new(input::Paste))
             .menu("Select all", Box::new(input::SelectAll))
             .separator()
-            .menu_with_disabled("Show history", !has_history, Box::new(ShowStatementHistory))
+            .menu_with_disabled("Show result history", !has_history, Box::new(ShowStatementHistory))
     }
 }
 

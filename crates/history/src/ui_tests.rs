@@ -91,7 +91,7 @@ fn the_timeline_folds_same_results_and_marks_changes(cx: &mut TestAppContext) {
     tab.read_with(cx, |t, _| {
         assert!(t.is_loaded());
         assert_eq!(t.runs().len(), 5);
-        assert_eq!(t.title().as_ref(), "select count(*) from cu…");
+        assert_eq!(t.title().as_ref(), "Results · select count(*) from cu…");
         // The newest run is selected.
         assert_eq!(t.selected(), Some(t.runs()[0].id));
         let groups = t.items().iter().filter(|i| matches!(i, Item::Group { .. })).count();
@@ -159,7 +159,7 @@ fn a_query_that_never_ran_shows_its_text_and_opens_in_a_query_tab(cx: &mut TestA
     tab.update(cx, |t, cx| t.set_sql(SQL.into(), cx));
     tab.read_with(cx, |t, _| {
         assert!(t.runs().is_empty());
-        assert_eq!(t.tooltip().as_ref(), SQL);
+        assert_eq!(t.tooltip().as_ref(), format!("Result history: {SQL}"));
     });
     tab.update(cx, |t, cx| t.open_in_query_tab(cx));
     let events = events.lock().unwrap().clone();

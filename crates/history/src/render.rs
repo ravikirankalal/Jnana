@@ -154,7 +154,7 @@ impl HistoryTab {
                         this.child("/").child(div().text_color(theme.foreground).child(SharedString::from(db)))
                     })
                     .child(hairline(cx))
-                    .child(div().truncate().child("History of one query on this connection")),
+                    .child(div().truncate().child("Result history: every run of one statement on this connection")),
             )
             .child(
                 h_flex()
@@ -165,7 +165,7 @@ impl HistoryTab {
                             .gap_1()
                             .px_1()
                             .child(Icon::new(gpui_kit::assets::IconName::Lock).xsmall())
-                            .child("Read-only history"),
+                            .child("Read-only result history"),
                     )
                     .child(
                         Button::new("open-in-query-tab")
@@ -214,7 +214,7 @@ impl HistoryTab {
             .justify_center()
             .gap_2()
             .px_6()
-            .child(Icon::new(AppIcon::History).large().text_color(theme.muted_foreground))
+            .child(Icon::new(AppIcon::ResultHistory).large().text_color(theme.muted_foreground))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(format!("No runs on {name} yet"))))
             .child(
                 div().max_w(rems(28.)).text_center().text_sm().text_color(theme.muted_foreground).child(
@@ -233,7 +233,11 @@ impl HistoryTab {
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Run statement ⌘↵ in the new tab, then come back with Show history ⌘Y"),
+                    .max_w(rems(28.))
+                    .text_center()
+                    .child(
+                        "Run statement ⌘↵ in the new tab, then come back with the result’s Result history button or Show result history in the tab’s menu",
+                    ),
             )
     }
 
@@ -877,7 +881,7 @@ impl HistoryTab {
             ResultState::NotRead => (
                 Icon::new(gpui_kit::assets::IconName::Pencil),
                 "Run record only".into(),
-                "This statement writes, so its history keeps when and where it ran, how long it took and what the server reported. Rows are never kept for writes, DDL or session statements such as SET.".into(),
+                "This statement writes, so its result history keeps when and where it ran, how long it took and what the server reported. Rows are never kept for writes, DDL or session statements such as SET.".into(),
             ),
             ResultState::TooLarge => {
                 let rows = limits.map(|l| l.max_result_rows).unwrap_or(100);

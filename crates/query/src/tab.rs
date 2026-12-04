@@ -2495,10 +2495,10 @@ impl QueryTab {
             Button::new("receipt-history")
                 .ghost()
                 .small()
-                .icon(AppIcon::History)
-                .label("History")
+                .icon(AppIcon::ResultHistory)
+                .label("Result history")
                 .child(div().text_color(muted).child(SharedString::from(fmt::count(count))))
-                .tooltip_with_action("Show history", &ShowStatementHistory, Some(QUERY_CONTEXT))
+                .tooltip("Show result history")
                 .on_click(cx.listener(|this, _, _, cx| this.show_output_history(cx)))
                 .into_any_element(),
         )

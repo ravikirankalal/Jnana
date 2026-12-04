@@ -280,15 +280,15 @@ impl HistoryTab {
         }
     }
 
-    /// The tab's label: the query's first words, about 24 characters.
+    /// The tab's label: "Results · " and the query's first words.
     pub fn title(&self) -> SharedString {
         let sql = self.sql();
-        if sql.trim().is_empty() { "History".into() } else { text::title_of(sql).into() }
+        if sql.trim().is_empty() { "Result history".into() } else { text::title_of(sql).into() }
     }
 
-    /// The full SQL.
+    /// "Result history: " and the full SQL on one line.
     pub fn tooltip(&self) -> SharedString {
-        self.sql().to_string().into()
+        format!("Result history: {}", self.sql().split_whitespace().collect::<Vec<_>>().join(" ")).into()
     }
 
     /// The SQL to show while the store has no text (the query never ran).
@@ -949,7 +949,7 @@ impl HistoryTab {
         }
         let rows = table.read(cx).delegate().export_rows();
         let directory = std::env::var_os("HOME").map(std::path::PathBuf::from).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
-        let name = format!("{}.{}", file_stem(&self.title()), format.extension());
+        let name = format!("{}.{}", file_stem(&text::first_words(self.sql())), format.extension());
         let path = cx.prompt_for_new_path(&directory, Some(&name));
         self.exporting = true;
         cx.spawn_in(window, async move |this, cx| {

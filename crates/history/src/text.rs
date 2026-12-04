@@ -97,8 +97,13 @@ pub fn meta_line(summary: Option<&QuerySummary>, connection: &str, now: DateTime
     )
 }
 
-/// The tab's label: the query's first words, about 24 characters, on one line.
+/// The tab's label: "Results · " and the query's first words.
 pub fn title_of(sql: &str) -> String {
+    format!("Results · {}", first_words(sql))
+}
+
+/// The query's first words, about 24 characters, on one line.
+pub fn first_words(sql: &str) -> String {
     let flat = sql.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.chars().count() <= TITLE_CHARS {
         return flat;
@@ -173,8 +178,8 @@ mod tests {
 
     #[test]
     fn the_title_is_the_first_words() {
-        assert_eq!(title_of("select 1"), "select 1");
-        assert_eq!(title_of("select count(*)\n  from customers\n where tier = 'gold'"), "select count(*) from cu…");
-        assert!(title_of(&"x".repeat(100)).chars().count() <= TITLE_CHARS);
+        assert_eq!(title_of("select 1"), "Results · select 1");
+        assert_eq!(title_of("select count(*)\n  from customers\n where tier = 'gold'"), "Results · select count(*) from cu…");
+        assert!(first_words(&"x".repeat(100)).chars().count() <= TITLE_CHARS);
     }
 }
