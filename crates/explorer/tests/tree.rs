@@ -248,12 +248,10 @@ fn a_table_opens_on_its_columns(cx: &mut TestAppContext) {
 fn a_rows_keys_copy_open_and_favorite_it(cx: &mut TestAppContext) {
     let tree = boot(cx, Engine::Postgres, shop());
     tree.select(cx, "orders");
-    // Selecting a table shows it in the details pane.
-    assert!(
-        tree.intents.borrow().iter().any(|i| matches!(i, Intent::ShowDetails { name, .. } if name.as_ref() == "orders")),
-        "{:?}",
-        tree.intents.borrow()
-    );
+    // A click selects the table (the details pane follows it directly, not
+    // through an intent).
+    let selected = tree.explorer.read_with(cx, |e, cx| e.selected_object(cx).map(|(_, s, n)| (s.to_string(), n.to_string())));
+    assert_eq!(selected, Some(("public".to_string(), "orders".to_string())));
     tree.press(cx, "secondary-c");
     assert_eq!(tree.clipboard(cx).as_deref(), Some("orders"));
     tree.press(cx, "secondary-shift-c");
@@ -297,7 +295,7 @@ fn the_context_menu_offers_a_query_on_the_table_and_quotes_its_name(cx: &mut Tes
         Intent::OpenSql { sql, run, .. } => Some((sql.clone(), *run)),
         _ => None,
     });
-    assert_eq!(sql, Some((r#"SELECT * FROM public."Order Items" LIMIT 100;"#.to_string(), false)), "the preview query, not run");
+    assert_eq!(sql, Some(("SELECT *\nFROM public.\"Order Items\"\nLIMIT 100".to_string(), false)), "the preview query, quoted, not run");
 
     // Copy qualified name quotes what needs it, for the engine.
     tree.select(cx, "Order Items");
