@@ -2451,9 +2451,11 @@ impl Workspace {
                             .child("Transaction open"),
                     )
                 } else {
-                    // The connection's commit mode, as in the mockups.
-                    let confirm = connections.profile(id).is_some_and(|p| p.confirm_commits);
-                    bar.left(segment(if confirm { "Confirm commits" } else { "Auto-commit" }.into()).text_color(muted))
+                    // The connection's commit mode, as in the mockups (Production
+                    // always confirms).
+                    let confirm = connections.profile(id).is_some_and(|p| p.confirms_commits());
+                    let mode: SharedString = if confirm { "Confirm commits" } else { "Auto-commit" }.into();
+                    bar.left(segment(mode.clone()).id("status-commit-mode").test_support().aria_label(mode).text_color(muted))
                 };
                 // With sessions per tab: the front tab's session, which opens
                 // the session list.

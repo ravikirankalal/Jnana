@@ -381,3 +381,32 @@ fn a_tab_in_the_join_picker_names_no_session_and_cancel_leaves_nothing_open(cx: 
         assert!(!shown(w, "session-list"), "the list does not reappear after Cancel");
     });
 }
+
+#[gpui_kit::test]
+fn the_status_bar_says_confirm_commits_for_production_even_with_the_switch_off(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    let mode = |ui: &Ui, cx: &mut TestAppContext| label_of(ui, cx, "status-commit-mode".to_string());
+    ui.act(cx, move |_, cx| {
+        let mut p = jnana_connections::ProfileStore::global(cx).read(cx).profile(id).cloned().expect("profile");
+        p.confirm_commits = false;
+        p.environment = None;
+        p.max_sessions = 1;
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+    ui.act(cx, move |_, cx| {
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.simulate_session(id, cx);
+            c.push_session_events(id, vec![SessionEvent::State(snap(0, Link::Connected))], cx);
+        })
+    });
+    assert_eq!(mode(&ui, cx).as_deref(), Some("Auto-commit"));
+    // Production always confirms commits, whatever the switch says.
+    ui.act(cx, move |_, cx| {
+        let mut p = jnana_connections::ProfileStore::global(cx).read(cx).profile(id).cloned().expect("profile");
+        p.environment = Some(jnana_db::Environment::Production);
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+    assert_eq!(mode(&ui, cx).as_deref(), Some("Confirm commits"));
+}

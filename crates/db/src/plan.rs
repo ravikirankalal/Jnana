@@ -86,11 +86,19 @@ pub fn is_read_only(stmt: &str, engine: Engine) -> bool {
         .collect();
     // The text actually sent wraps the statement (`EXPLAIN (ANALYZE, …)`,
     // `EXPLAIN ANALYZE`, MariaDB's `ANALYZE FORMAT=JSON`): what counts is the
-    // statement it plans, which starts at the first statement keyword.
-    let start = if matches!(words.first().map(String::as_str), Some("EXPLAIN" | "ANALYZE")) {
-        words.iter().position(|w| is_statement_start(w)).unwrap_or(words.len())
-    } else {
-        0
+    // statement it plans. A leading ANALYZE is a wrapper only right before
+    // a plannable statement (after an optional FORMAT=…): `ANALYZE TABLE t`
+    // and PostgreSQL's `ANALYZE t` update statistics, and are not reads.
+    let start = match words.first().map(String::as_str) {
+        Some("EXPLAIN") => words.iter().position(|w| is_statement_start(w)).unwrap_or(words.len()),
+        Some("ANALYZE") => {
+            let at = if words.get(1).is_some_and(|w| w == "FORMAT") { 3 } else { 1 };
+            match words.get(at).map(String::as_str) {
+                Some(w) if w != "TABLE" && is_statement_start(w) => at,
+                _ => return false,
+            }
+        }
+        _ => 0,
     };
     let words = &words[start..];
     matches!(words.first().map(String::as_str), Some("SELECT" | "WITH" | "VALUES" | "TABLE"))
@@ -125,6 +133,15 @@ mod tests {
         assert!(!is_read_only("EXPLAIN (ANALYZE, FORMAT JSON) DELETE FROM customers WHERE 1 = 0", Engine::Postgres));
         assert!(!is_read_only("EXPLAIN ANALYZE UPDATE t SET a = 1", Engine::MySql));
         assert!(!is_read_only("EXPLAIN", Engine::Postgres));
+        assert!(is_read_only("ANALYZE FORMAT=JSON SELECT 1", Engine::MySql));
+        assert!(is_read_only("EXPLAIN ANALYZE SELECT 1", Engine::MySql));
+        assert!(is_read_only("EXPLAIN ANALYZE SELECT 1", Engine::Postgres));
+        // Maintenance, not a wrapper: statistics are written and locks taken.
+        assert!(!is_read_only("ANALYZE TABLE t", Engine::MySql));
+        assert!(!is_read_only("ANALYZE FORMAT=JSON TABLE t", Engine::MySql));
+        assert!(!is_read_only("ANALYZE t", Engine::Postgres));
+        assert!(!is_read_only("ANALYZE VERBOSE t", Engine::Postgres));
+        assert!(!is_read_only("ANALYZE", Engine::Postgres));
     }
 
     #[test]
