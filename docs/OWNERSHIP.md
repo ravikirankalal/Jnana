@@ -30,6 +30,7 @@ crates, reviews, integrates, commits and pushes. Code owners write the code.
 ```
 app ─┬─> explorer ─┐
      ├─> terminal ─┤
+     ├─> history ──┤  (history ─> query, for the read-only grid)
      ├─> query ────┼─> connections ─> ui ─> gpui-kit
      ├─> activity ─┘        │
      └──────────────────────┴─> db (no UI)
