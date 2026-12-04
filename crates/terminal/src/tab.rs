@@ -196,6 +196,9 @@ pub struct TerminalTab {
     /// Repaints the running time and the transaction's age while either
     /// shows.
     ticking: bool,
+    /// Colour results (the settings sheet's Display group): values in
+    /// their type's tone. Jnana's, not the client's; kept per terminal.
+    colour_results: bool,
     /// Statements in SQL colours (past blocks', those inside errors), by
     /// their text, for the highlight theme they were made with (its address).
     sql_styles: RefCell<(usize, HashMap<String, Rc<view::SqlStyles>>)>,
@@ -284,6 +287,7 @@ impl TerminalTab {
             settings_queue: VecDeque::new(),
             txn_block: None,
             ticking: false,
+            colour_results: saved.display.unwrap_or_default().colour_results,
             sql_styles: RefCell::default(),
             #[cfg(feature = "test-support")]
             simulated: None,
@@ -637,10 +641,13 @@ impl TerminalTab {
         }
     }
 
-    /// The live prompt's pills at the tab's width (automation, QA).
-    pub fn prompt_pills(&self, cx: &App) -> Vec<prompt::Pill> {
+    /// The live prompt's pills as drawn at the tab's width, after collapse,
+    /// with the collapse level and the columns it was measured on
+    /// (automation, QA).
+    pub fn prompt_pills(&self, cx: &App) -> (Vec<prompt::Pill>, u8, usize) {
         let w = self.prompt_where(cx);
-        prompt::pills(&w, prompt::collapse_level(&w, self.columns))
+        let level = prompt::collapse_level(&w, self.columns);
+        (prompt::pills(&w, level), level, self.columns)
     }
 
     /// The engine client's prompt now ("nfs=*>"): what files (tee, SPOOL)
@@ -1189,7 +1196,7 @@ impl TerminalTab {
     }
 
     fn save(&self, cx: &App) {
-        store::save(self.id, &self.blocks, &self.recall, Some(&self.cwd), Some(self.console.snapshot()), cx);
+        store::save(self.id, &self.blocks, &self.recall, Some(&self.cwd), Some(self.console.snapshot()), store::Display { colour_results: self.colour_results }, cx);
     }
 
     /// Forgets the saved blocks (the tab was closed, not the app).

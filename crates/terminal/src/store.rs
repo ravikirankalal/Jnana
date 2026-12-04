@@ -32,6 +32,23 @@ pub struct Saved {
     /// keeps its LINESIZE, COLUMN formats and variables across restarts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub console: Option<ConsoleState>,
+    /// Jnana's own display settings (not the client's), as the sheet set
+    /// them; `None` in files from before them: the defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<Display>,
+}
+
+/// The terminal's own display settings, beside the client's (variant D).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Display {
+    /// Colour results: values coloured by type.
+    pub colour_results: bool,
+}
+
+impl Default for Display {
+    fn default() -> Self {
+        Self { colour_results: true }
+    }
 }
 
 pub(crate) fn init(cx: &mut App) {
@@ -61,10 +78,10 @@ pub fn load(id: Uuid, cx: &App) -> Saved {
 
 /// Writes the finished blocks (a running one is left out) and the
 /// console's settings.
-pub fn save(id: Uuid, blocks: &[Block], recall: &Recall, cwd: Option<&PathBuf>, console: Option<ConsoleState>, cx: &App) {
+pub fn save(id: Uuid, blocks: &[Block], recall: &Recall, cwd: Option<&PathBuf>, console: Option<ConsoleState>, display: Display, cx: &App) {
     let finished: Vec<Block> = blocks.iter().filter(|b| !b.is_running()).cloned().collect();
     let skip = finished.len().saturating_sub(KEEP_BLOCKS);
-    let saved = Saved { blocks: finished.into_iter().skip(skip).collect(), recall: recall.clone(), cwd: cwd.cloned(), console };
+    let saved = Saved { blocks: finished.into_iter().skip(skip).collect(), recall: recall.clone(), cwd: cwd.cloned(), console, display: Some(display) };
     let path = path(id, cx);
     let write = || -> std::io::Result<()> {
         if let Some(dir) = path.parent() {

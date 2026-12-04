@@ -1,7 +1,7 @@
 //! The terminal's own prompt (canvas 6.14, variant D): joined tinted pills
 //! (the dialect, user@db, the transaction, Production) and then one `❯`,
-//! the same on every engine. The pills give way to the input as the tab
-//! narrows ([`collapse_level`]). Pure data: the view picks each tone's
+//! the same on every engine. Who and where give way to the input as the
+//! tab narrows ([`collapse_level`]); the engine and its version stay. Pure data: the view picks each tone's
 //! colours from the theme. Files keep the client's own prompt.
 
 use std::time::Duration;
@@ -76,10 +76,11 @@ pub struct Where {
     pub production: bool,
 }
 
-/// How far the pills have collapsed: 0 all, 1 no version, 2 the database
-/// alone, 3 icons only. The transaction and Production pills keep their
-/// text, and `❯` always shows.
-pub const MAX_LEVEL: u8 = 3;
+/// How far the pills have collapsed: 0 all, 1 the database alone (no
+/// user), 2 who and where as an icon. The engine and its version, the
+/// transaction and Production keep their text, and `❯` always shows (the
+/// owner, 5 Dec: the version never collapses on the live line).
+pub const MAX_LEVEL: u8 = 2;
 
 /// The dialect's short name ("pg", "maria", "mysql", "ora").
 pub fn dialect(engine: Engine, version: &str) -> &'static str {
@@ -147,12 +148,7 @@ pub fn shown_schema(engine: Engine, user: &str, schema: &str) -> Option<String> 
 pub fn pills(w: &Where, level: u8) -> Vec<Pill> {
     let mut out = Vec::new();
     if let Some(engine) = w.engine {
-        let text = match level {
-            0 => dialect_label(engine, &w.version),
-            1 | 2 => dialect(engine, &w.version).to_string(),
-            _ => String::new(),
-        };
-        out.push(Pill { kind: PillKind::Engine, text, tone: Tone::Primary, icon: true });
+        out.push(Pill { kind: PillKind::Engine, text: dialect_label(engine, &w.version), tone: Tone::Primary, icon: true });
     }
     let db = match &w.schema {
         Some(s) if !w.database.is_empty() => format!("{}/{s}", w.database),
@@ -160,10 +156,10 @@ pub fn pills(w: &Where, level: u8) -> Vec<Pill> {
         None => w.database.clone(),
     };
     let who = match level {
-        0 | 1 if w.user.is_empty() => db,
-        0 | 1 if db.is_empty() => w.user.clone(),
-        0 | 1 => format!("{}@{db}", w.user),
-        2 => if db.is_empty() { w.user.clone() } else { db },
+        0 if w.user.is_empty() => db,
+        0 if db.is_empty() => w.user.clone(),
+        0 => format!("{}@{db}", w.user),
+        1 => if db.is_empty() { w.user.clone() } else { db },
         _ => String::new(),
     };
     if !who.is_empty() || level >= MAX_LEVEL {
@@ -272,25 +268,35 @@ mod tests {
         let mut w = at(Engine::Postgres, "PostgreSQL 16.4", "shop_app", "shop");
         w.schema = Some("sales".into());
         assert_eq!(texts(&pills(&w, 0))[1], "shop_app@shop/sales");
-        assert_eq!(texts(&pills(&w, 2))[1], "shop/sales");
+        assert_eq!(texts(&pills(&w, 1))[1], "shop/sales");
     }
 
     #[test]
-    fn pills_collapse_version_then_user_then_to_icons_and_txn_never() {
+    fn pills_collapse_user_then_to_an_icon_and_never_the_version_or_txn() {
         let mut w = at(Engine::Postgres, "PostgreSQL 16.4", "postgres", "shop");
         w.txn = TxnShown::Open { writes: 2 };
         w.production = true;
-        assert_eq!(texts(&pills(&w, 1)), ["pg", "postgres@shop", "txn 2", "prod"]);
-        assert_eq!(texts(&pills(&w, 2)), ["pg", "shop", "txn 2", "prod"]);
-        let icons = pills(&w, 3);
-        assert_eq!(texts(&icons), ["", "", "txn 2", "prod"]);
-        assert!(icons[0].icon && icons[1].icon);
+        assert_eq!(texts(&pills(&w, 1)), ["pg 16", "shop", "txn 2", "prod"]);
+        let icons = pills(&w, 2);
+        assert_eq!(texts(&icons), ["pg 16", "", "txn 2", "prod"]);
+        assert!(icons[1].icon);
         // "pg 16" (2+5+2) + "postgres@shop" (13+2) + "txn 2" (2+5+2) + "prod" (4+2) = 39.
         assert_eq!(width(&pills(&w, 0)), 39);
         assert_eq!(collapse_level(&w, 117), 0);
         assert_eq!(collapse_level(&w, 116), 1);
         assert_eq!(collapse_level(&w, 10), MAX_LEVEL);
         assert_eq!(collapse_level(&w, 0), 0, "not measured yet");
+    }
+
+    #[test]
+    fn a_new_pill_never_brings_back_a_collapsed_one() {
+        let o = at(Engine::Oracle, "Oracle 23.0.0.0.0", "JNANA", "FREEPDB1");
+        let mut txn = o.clone();
+        txn.txn = TxnShown::Open { writes: 1 };
+        for columns in 0..200 {
+            assert!(collapse_level(&txn, columns) >= collapse_level(&o, columns), "{columns} columns");
+            assert_eq!(pills(&o, collapse_level(&o, columns))[0].text, "ora 23ai");
+        }
     }
 
     #[test]

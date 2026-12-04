@@ -63,6 +63,71 @@ pub fn variables(sql: &str) -> Vec<Range<usize>> {
     out
 }
 
+/// A part of a JSON value, for Colour results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsonPart {
+    /// `"key":` (muted).
+    Key,
+    /// `{ } [ ] ,` (faint).
+    Punct,
+    Number,
+    /// `true` / `false`.
+    Bool,
+}
+
+/// The coloured parts of a JSON value as a client printed it (possibly
+/// cut, padded or not valid JSON at all: it never fails). Strings that
+/// aren't keys and `null` stay plain.
+pub fn json_parts(s: &str) -> Vec<(Range<usize>, JsonPart)> {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' => {
+                let start = i;
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i = (i + 1).min(b.len());
+                let mut j = i;
+                while j < b.len() && b[j] == b' ' {
+                    j += 1;
+                }
+                if b.get(j) == Some(&b':') {
+                    out.push((start..j + 1, JsonPart::Key));
+                    i = j + 1;
+                }
+            }
+            b'{' | b'}' | b'[' | b']' | b',' => {
+                out.push((i..i + 1, JsonPart::Punct));
+                i += 1;
+            }
+            c if c == b'-' || c.is_ascii_digit() => {
+                let start = i;
+                i += 1;
+                while i < b.len() && (b[i].is_ascii_digit() || matches!(b[i], b'.' | b'e' | b'E' | b'+' | b'-')) {
+                    i += 1;
+                }
+                if b[start..i].iter().any(u8::is_ascii_digit) {
+                    out.push((start..i, JsonPart::Number));
+                }
+            }
+            b't' if s[i..].starts_with("true") => {
+                out.push((i..i + 4, JsonPart::Bool));
+                i += 4;
+            }
+            b'f' if s[i..].starts_with("false") => {
+                out.push((i..i + 5, JsonPart::Bool));
+                i += 5;
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
 /// `base` (sorted, not overlapping) with `extra` laid over it in `style`:
 /// the result is sorted and not overlapping, as `StyledText` wants.
 pub fn overlay<T: Clone>(base: &[(Range<usize>, T)], extra: &[Range<usize>], style: T) -> Vec<(Range<usize>, T)> {
@@ -113,6 +178,35 @@ mod tests {
         assert_eq!(texts("select :'name', :\"tbl\", :1"), [":'name'", ":\"tbl\"", ":1"]);
         assert_eq!(texts("select '1'::int, ':nope', a && b -- :not"), Vec::<&str>::new());
         assert_eq!(texts("x := 1; select &cid from dual"), ["&cid"]);
+    }
+
+    #[test]
+    fn json_keys_punctuation_numbers_and_booleans() {
+        let s = r#"{"tier": "gold", "n": -1.5, "ok": true, "tags": [1,null]}"#;
+        let parts: Vec<(&str, JsonPart)> = json_parts(s).into_iter().map(|(r, p)| (&s[r], p)).collect();
+        assert_eq!(
+            parts,
+            [
+                ("{", JsonPart::Punct),
+                ("\"tier\":", JsonPart::Key),
+                (",", JsonPart::Punct),
+                ("\"n\":", JsonPart::Key),
+                ("-1.5", JsonPart::Number),
+                (",", JsonPart::Punct),
+                ("\"ok\":", JsonPart::Key),
+                ("true", JsonPart::Bool),
+                (",", JsonPart::Punct),
+                ("\"tags\":", JsonPart::Key),
+                ("[", JsonPart::Punct),
+                ("1", JsonPart::Number),
+                (",", JsonPart::Punct),
+                ("]", JsonPart::Punct),
+                ("}", JsonPart::Punct),
+            ]
+        );
+        // Cut or not JSON: no panic.
+        assert!(!json_parts(r#"{"a": "b\"#).is_empty());
+        assert!(json_parts("plain - text").is_empty());
     }
 
     #[test]

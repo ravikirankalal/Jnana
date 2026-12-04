@@ -165,6 +165,7 @@ fn block_json(b: &Block) -> Value {
 fn read_terminal(tab: &Entity<TerminalTab>, since: Option<u64>, cx: &App) -> Value {
     let t = tab.read(cx);
     let txn = t.txn(cx).map(|x| json!({ "writes": x.writes, "rows": x.rows, "first_write": x.first_write, "pid": x.pid }));
+    let (pills, collapse, columns) = t.prompt_pills(cx);
     json!({
         "terminal": tab.entity_id().as_u64(),
         "uuid": t.id().to_string(),
@@ -175,8 +176,13 @@ fn read_terminal(tab: &Entity<TerminalTab>, since: Option<u64>, cx: &App) -> Val
         "open_error": t.open_error(),
         "held": t.is_held(),
         "prompt": t.native_prompt(cx),
-        // What the prompt shows (variant D): its pills at the tab's width, then ❯.
-        "prompt_pills": t.prompt_pills(cx).iter().map(|p| json!({ "kind": format!("{:?}", p.kind), "text": p.text, "icon": p.icon })).collect::<Vec<_>>(),
+        // What the prompt draws (variant D): its pills after collapse (an
+        // empty text is an icon alone), then ❯; the collapse level (0 all,
+        // 1 the database alone, 2 who as an icon) and the columns measured.
+        "prompt_pills": pills.iter().map(|p| json!({ "kind": format!("{:?}", p.kind), "text": p.text, "icon": p.icon })).collect::<Vec<_>>(),
+        "prompt_collapse": collapse,
+        "prompt_columns": columns,
+        "colour_results": t.colour_results(),
         "input": t.input(cx),
         "running": t.is_running(),
         "transaction": txn,

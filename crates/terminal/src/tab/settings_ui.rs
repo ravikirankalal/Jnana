@@ -47,7 +47,22 @@ pub(crate) struct SettingsSheet {
 impl TerminalTab {
     /// The settings as the sheet lists them, from the console now.
     pub fn settings_rows(&self) -> Vec<Row> {
-        settings::rows(self.console.setting_list(), self.engine, |key| self.console.remove_command(key))
+        let mut rows = settings::rows(self.console.setting_list(), self.engine, |key| self.console.remove_command(key));
+        rows.push(settings::colour_row(self.colour_results, self.engine));
+        rows
+    }
+
+    /// Colour results: values in their type's tone (Jnana's own setting).
+    pub fn colour_results(&self) -> bool {
+        self.colour_results
+    }
+
+    pub fn set_colour_results(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.colour_results != on {
+            self.colour_results = on;
+            self.save(cx);
+            cx.notify();
+        }
     }
 
     /// How many settings differ from the defaults (the status header's
@@ -120,11 +135,19 @@ impl TerminalTab {
         for command in commands {
             self.run_setting(command, window, cx);
         }
+        self.set_colour_results(true, cx);
         cx.notify();
     }
 
     /// Sets `key` to `value` by running its command in the transcript.
     pub fn set_setting(&mut self, key: &str, value: &SettingValue, window: &mut Window, cx: &mut Context<Self>) {
+        // Jnana's own: no command, nothing in the transcript.
+        if key == settings::COLOUR_RESULTS {
+            if let SettingValue::Bool(on) = value {
+                self.set_colour_results(*on, cx);
+            }
+            return;
+        }
         if let Some(command) = self.console.command_for(key, value) {
             self.run_setting(command, window, cx);
         }

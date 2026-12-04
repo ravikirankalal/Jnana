@@ -132,8 +132,10 @@ fn cursor_mark(color: Hsla, strong: bool) -> gpui_kit::Div {
 /// line starts (`starts`) and nothing where a long line wrapped. The rows
 /// align right, so the pills' width stays blank under them.
 fn prompt_column(first: gpui_kit::Div, starts: &[bool], line_h: Pixels, theme: &Theme) -> gpui_kit::Div {
-    v_flex().flex_none().child(h_flex().w_full().h(line_h).items_center().justify_end().child(first)).children(starts.iter().skip(1).map(|&start| {
-        h_flex().w_full().h(line_h).items_center().justify_end().when(start, |d| d.child(cursor_mark(rule_color(theme), false)))
+    // The column is as wide as its first row (rows sized to their content,
+    // aligned right): no percentage widths, so the pills are never cut.
+    v_flex().flex_none().items_end().child(h_flex().flex_none().h(line_h).items_center().child(first)).children(starts.iter().skip(1).map(|&start| {
+        h_flex().flex_none().h(line_h).items_center().when(start, |d| d.child(cursor_mark(rule_color(theme), false)))
     }))
 }
 
@@ -178,16 +180,50 @@ fn rail(before: TxnShown, after: TxnShown, mid: Pixels, theme: &Theme) -> Vec<An
     out
 }
 
+/// A syntax colour of the editor's theme, else `fallback`.
+fn syntax(theme: &Theme, name: &str, fallback: Hsla) -> Hsla {
+    theme.highlight_theme.style(name).and_then(|s| s.color).unwrap_or(fallback)
+}
+
 /// How a part of a result line is drawn: headings semibold, rules faint,
-/// NULLs muted; values plain.
-fn span_style(kind: SpanKind, theme: &Theme) -> Option<HighlightStyle> {
+/// NULLs muted; with Colour results, values by type (numbers in the
+/// number tone, booleans in the keyword tone, dates in the string tone,
+/// UUIDs muted; text plain). JSON is split up by [`result_highlights`].
+fn span_style(kind: SpanKind, colour: bool, theme: &Theme) -> Option<HighlightStyle> {
     let color = |c: Hsla| Some(HighlightStyle { color: Some(c), ..Default::default() });
     match kind {
         SpanKind::Header => Some(HighlightStyle { color: Some(theme.foreground), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() }),
         SpanKind::Rule => color(rule_color(theme)),
         SpanKind::Null => color(theme.muted_foreground),
-        _ => None,
+        _ if !colour => None,
+        SpanKind::Number => color(syntax(theme, "number", theme.warning)),
+        SpanKind::Bool => color(syntax(theme, "keyword", theme.primary)),
+        SpanKind::Temporal => color(syntax(theme, "string", theme.success)),
+        SpanKind::Uuid => color(theme.muted_foreground),
+        SpanKind::Text | SpanKind::Json | SpanKind::Binary | SpanKind::Other => None,
     }
+}
+
+/// A result line's highlights from its spans (sorted, inside `len`).
+fn result_highlights(text: &str, spans: &[block::Span], colour: bool, theme: &Theme) -> Vec<(Range<usize>, HighlightStyle)> {
+    let color = |c: Hsla| HighlightStyle { color: Some(c), ..Default::default() };
+    let mut out = Vec::new();
+    for s in spans.iter().filter(|s| s.range.end <= text.len() && text.is_char_boundary(s.range.start) && text.is_char_boundary(s.range.end)) {
+        if s.kind == SpanKind::Json && colour {
+            out.extend(highlight::json_parts(&text[s.range.clone()]).into_iter().map(|(r, part)| {
+                let style = match part {
+                    highlight::JsonPart::Key => color(theme.muted_foreground),
+                    highlight::JsonPart::Punct => color(rule_color(theme)),
+                    highlight::JsonPart::Number => color(syntax(theme, "number", theme.warning)),
+                    highlight::JsonPart::Bool => color(syntax(theme, "keyword", theme.primary)),
+                };
+                (r.start + s.range.start..r.end + s.range.start, style)
+            }));
+        } else if let Some(style) = span_style(s.kind, colour, theme) {
+            out.push((s.range.clone(), style));
+        }
+    }
+    out
 }
 
 /// A statement in the editor's SQL colours, with `:var` / `&var` in the
@@ -451,7 +487,7 @@ impl TerminalTab {
                 // A result line: headings semibold, rules faint, NULLs muted
                 // (the console's spans).
                 None if !l.spans.is_empty() => {
-                    let ranges: Vec<_> = l.spans.iter().filter_map(|s| span_style(s.kind, theme).map(|st| (s.range.clone(), st))).filter(|(r, _)| r.end <= text.len()).collect();
+                    let ranges = result_highlights(&text, &l.spans, self.colour_results, theme);
                     line.child(StyledText::new(text).with_highlights(ranges)).into_any_element()
                 }
                 // Other client output (catalog commands, older blocks): NULLs
