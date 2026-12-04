@@ -18,11 +18,15 @@
 //! Tab::new().label(title).suffix(jnana_ui::tab_suffix(close, selected.then_some(line)))
 //! ```
 
+use std::rc::Rc;
+
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{
-    App, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    Anchor, App, Div, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems,
+    ScrollHandle, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 
 /// The kit's `TabVariant::Tab` height at the default size (and so the tab
@@ -32,6 +36,59 @@ pub const TAB_HEIGHT: Pixels = px(32.);
 /// The active tab's line: a documented hairline-class value, two device
 /// pixels per pixel at 2x.
 pub const ACTIVE_TAB_LINE: Pixels = px(2.);
+
+/// Tab labels in both strips: 12px at the 15px base (canvas 7.13), between
+/// the kit's text_sm (13.1px) and text_xs (11.25px). The kit's `Tab` sets
+/// text_sm on itself after any style we give it, so the label is drawn as a
+/// child ([`tab_label`]), not with `Tab::label`.
+pub const TAB_LABEL_SIZE: Rems = rems(0.8);
+
+/// A tab's label as a child at [`TAB_LABEL_SIZE`], truncated with an
+/// ellipsis inside the tab's max width as the kit truncates its own label.
+/// The tab gets `.aria_label(name)` for its accessible name.
+pub fn tab_label(name: impl Into<SharedString>) -> Div {
+    div().min_w_0().whitespace_nowrap().text_ellipsis().text_size(TAB_LABEL_SIZE).child(name.into())
+}
+
+/// One entry of [`tab_overflow_menu`]: a tab's name, whether it is the
+/// selected one, and whether it is disabled.
+pub struct TabMenuEntry {
+    pub name: SharedString,
+    pub selected: bool,
+    pub disabled: bool,
+}
+
+/// The kit's tab-bar overflow menu, rebuilt because it lists `Tab::label`,
+/// which our tabs leave empty ([`TAB_LABEL_SIZE`]): the same chevron
+/// button, the same items (the name, the selected one checked), anchored
+/// the same way. Put it first in the bar's suffix, where the kit draws its
+/// own, and track the bar's scroll with `scroll`: picking an item scrolls
+/// that tab into view and runs `on_pick` with its index.
+pub fn tab_overflow_menu(
+    id: impl Into<ElementId>,
+    entries: Vec<TabMenuEntry>,
+    scroll: ScrollHandle,
+    on_pick: Rc<dyn Fn(usize, &mut Window, &mut App)>,
+) -> impl IntoElement {
+    let entries = Rc::new(entries);
+    Button::new(id).xsmall().ghost().dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
+        menu = menu.scrollable(true);
+        for (ix, entry) in entries.iter().enumerate() {
+            let scroll = scroll.clone();
+            let on_pick = on_pick.clone();
+            menu = menu.item(
+                PopupMenuItem::new(entry.name.clone()).checked(entry.selected).disabled(entry.disabled).on_click(
+                    move |_, window, cx| {
+                        scroll.scroll_to_item(ix);
+                        on_pick(ix, window, cx);
+                    },
+                ),
+            );
+        }
+        menu
+    })
+    .anchor(Anchor::TopRight)
+}
 
 /// How far the line reaches past the suffix on each side; the tab's clip
 /// trims it to the tab, however wide the tab is.

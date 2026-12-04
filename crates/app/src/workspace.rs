@@ -166,13 +166,17 @@ impl SaveStatus {
 const CONN_TAB_MAX_REMS: f32 = 20.;
 /// Below this width per tab the strip scrolls and offers its overflow menu.
 const CONN_TAB_MIN_REMS: f32 = 8.;
-/// Title-bar width that is not for tabs: the macOS window buttons, the "+"
-/// and some empty bar left to drag the window by.
-const TITLE_BAR_RESERVED_REMS: f32 = 18.;
+/// Title-bar width that is not for tabs: the macOS window buttons, the "+",
+/// some empty bar left to drag the window by and the Preferences gear at the
+/// right end (canvas 7.13).
+const TITLE_BAR_RESERVED_REMS: f32 = 20.;
+/// The empty title bar always left before the Preferences gear, to drag the
+/// window by: 96px at the 15px base (canvas 7.13).
+const TITLE_BAR_DRAG_REMS: f32 = 6.4;
 
 /// Query-tab row width that is not for tabs: the "+" after them and the
-/// inspector and Preferences buttons at the end.
-const QUERY_TAB_BAR_RESERVED_REMS: f32 = 6.;
+/// Table details toggle at the end.
+const QUERY_TAB_BAR_RESERVED_REMS: f32 = 4.;
 /// A query tab's width besides its label: mark, padding, close button.
 const QUERY_TAB_CHROME_REMS: f32 = 4.25;
 /// The tab in front also shows its menu chevron.
@@ -1459,6 +1463,21 @@ impl Workspace {
             .child(mark)
             .child(controls)
             .child(self.render_connection_tabs(window, cx))
+            // Empty bar to drag the window by, never less than 96px: the
+            // strip shrinks (and scrolls its tabs) before this does.
+            .child(div().flex_1().min_w(rems(TITLE_BAR_DRAG_REMS)).h_full())
+            // Preferences, pinned at the right end of the strip (canvas
+            // 7.13), as on the first-run title bar.
+            .child(
+                Button::new("preferences")
+                    .ghost()
+                    .small()
+                    .flex_none()
+                    .icon(AppIcon::Preferences)
+                    .accessibility_label("Preferences")
+                    .tooltip_with_action("Preferences…", &OpenPreferences, None)
+                    .on_click(self.listener_for(ShellCommand::Preferences, cx)),
+            )
             .into_any_element()
     }
 
@@ -1524,6 +1543,12 @@ impl Workspace {
             .filter(|(ix, t)| *ix != active_ix && t.all().any(|q| self.unseen.contains(&q.entity_id())))
             .map(|(_, t)| t.id)
             .collect();
+        // Our overflow menu lists the names (the kit's lists `Tab::label`).
+        let entries: Vec<jnana_ui::TabMenuEntry> = infos
+            .iter()
+            .enumerate()
+            .map(|(ix, info)| jnana_ui::TabMenuEntry { name: info.name.clone(), selected: ix == active_ix, disabled: false })
+            .collect();
         let tabs: Vec<Tab> = infos
             .into_iter()
             .enumerate()
@@ -1541,7 +1566,9 @@ impl Workspace {
                 let group: SharedString = format!("connection-tab-{id}").into();
                 Tab::new()
                     .group(group.clone())
-                    .label(info.name.clone())
+                    // 12px, as a child: the kit's own label is always text_sm.
+                    .aria_label(info.name.clone())
+                    .child(jnana_ui::tab_label(info.name.clone()))
                     // Production and staging carry their role on the tab itself,
                     // in words and colour, set right after the name.
                     .when_some(marked, |tab, env| {
@@ -1635,12 +1662,30 @@ impl Workspace {
             .tooltip("Open connection")
             .dropdown_menu(move |menu, _, cx| connection_menu(menu, &workspace, cx));
 
+        let scroll =
+            window.use_keyed_state("connection-tabs-scroll", cx, |_, _| gpui_kit::ScrollHandle::new()).read(cx).clone();
+        let pick = cx.entity().downgrade();
+        let menu = overflow.then(|| {
+            jnana_ui::tab_overflow_menu(
+                "more",
+                entries,
+                scroll.clone(),
+                Rc::new(move |ix, window, cx| {
+                    _ = pick.update(cx, |this, cx| {
+                        if let Some(id) = this.conns.tabs().get(ix).map(|t| t.id) {
+                            this.select_connection(id, window, cx);
+                        }
+                    });
+                }),
+            )
+        });
+
         // The same tab style as the query tabs below: one tab look for the app.
         let bar = TabBar::new("connection-tabs")
             .flex_initial()
             .min_w_0()
             .max_width(width)
-            .menu(overflow)
+            .track_scroll(&scroll)
             .when(!self.conns.is_empty(), |bar| bar.selected_index(self.conns.active_index()))
             .on_click(cx.listener(|this, ix: &usize, window, cx| {
                 if let Some(id) = this.conns.tabs().get(*ix).map(|t| t.id) {
@@ -1648,7 +1693,8 @@ impl Workspace {
                 }
             }))
             .children(tabs)
-            .suffix(h_flex().px_1().child(add));
+            // Where the kit draws its overflow chevron: right after the tabs.
+            .suffix(h_flex().children(menu).child(h_flex().px_1().child(add)));
 
         div()
             .id("connection-strip")
@@ -1784,8 +1830,8 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The window-level controls at the end of the query-tab row: the
-    /// inspector toggle and Preferences.
+    /// The control at the end of the query-tab row: the Table details toggle
+    /// (Preferences is at the right end of the title bar, canvas 7.13).
     fn render_tab_bar_commands(&self, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
             .flex_none()
@@ -1802,15 +1848,6 @@ impl Workspace {
                     .tooltip_with_action("Table details", &ToggleDetails, None)
                     .on_click(self.listener_for(ShellCommand::ToggleDetails, cx)),
             )
-            .child(
-                Button::new("preferences")
-                    .ghost()
-                    .small()
-                    .icon(AppIcon::Preferences)
-                    .accessibility_label("Preferences")
-                    .tooltip_with_action("Preferences…", &OpenPreferences, None)
-                    .on_click(self.listener_for(ShellCommand::Preferences, cx)),
-            )
             .into_any_element()
     }
 
@@ -1822,7 +1859,7 @@ impl Workspace {
     fn render_query_tabs(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let commands = self.render_tab_bar_commands(cx);
         let Some(conn) = self.conns.active() else {
-            // No connection: nothing to run, but Preferences stays at hand.
+            // No connection: nothing to run; Table details stays at hand.
             return TabBar::new("documents").suffix(commands).into_any_element();
         };
         let titles: Vec<SharedString> = conn.all().map(|q| q.read(cx).title()).collect();
@@ -1866,7 +1903,8 @@ impl Workspace {
                 let pin = self.render_tab_pin(tab.entity_id(), conn.id, cx);
                 Tab::new()
                     .group(group.clone())
-                    .label(label)
+                    // 12px, as a child: the kit's own label is always text_sm.
+                    .child(jnana_ui::tab_label(label))
                     .children(pin)
                     .aria_label(title)
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -1986,8 +2024,8 @@ impl Workspace {
     fn tab_labels(&self, titles: &[SharedString], front: usize, window: &Window, cx: &App) -> Vec<SharedString> {
         let rem = window.rem_size();
         let font_id = window.text_system().resolve_font(&gpui_kit::font(cx.theme().font_family.clone()));
-        // The kit's tab label size (text_sm).
-        let size = rems(0.875).to_pixels(rem);
+        // Our tab label size (12px; the kit's own label would be text_sm).
+        let size = jnana_ui::TAB_LABEL_SIZE.to_pixels(rem);
         let width = |text: &str| {
             text.chars().map(|c| window.text_system().layout_width(font_id, size, c)).fold(px(0.), |a, b| a + b)
         };

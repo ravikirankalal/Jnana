@@ -199,7 +199,8 @@ impl Workspace {
                 let close = tab.clone();
                 Tab::new()
                     .group(group.clone())
-                    .label(title.clone())
+                    // 12px, as a child: the kit's own label is always text_sm.
+                    .child(jnana_ui::tab_label(title.clone()))
                     // "Result history: " and the full SQL, as the tooltip.
                     .aria_label(tip.clone())
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
