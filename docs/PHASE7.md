@@ -94,7 +94,8 @@ Phase 7 runs in parallel with phase 6 (`docs/PHASE6.md`). It turns query history
 2. **Dependencies approved:** `rusqlite` (bundled SQLite) and `zstd`. `rusqlite` must use the `libsqlite3-sys` already in the lock file (0.30), so 0.32.
 3. **Limits:** results up to **100 rows** (and 1 MB); 100,000 runs; 500 MB of results in total. All set in Preferences.
 4. **Identity:** literals are part of the query, so `WHERE id = 5` and `WHERE id = 6` are two queries.
-5. **Phases 6 and 7 build in parallel**, on one branch (`phase6/terminal`). Phase 7's recording in the terminal follows the terminal tab; the history tab kind follows the terminal's tab-kind work in `crates/app`.
+5. **Identical results are stored once.** Deduplication is global: a result is keyed by a strong hash of its columns and rows, and every run whose result has the same content, of any query on any connection, points at the one stored copy, repeated runs or not. The total budget counts each stored result once.
+6. **Phases 6 and 7 build in parallel**, on one branch (`phase6/terminal`). Phase 7's recording in the terminal follows the terminal tab; the history tab kind follows the terminal's tab-kind work in `crates/app`.
 
 ## Open questions for the project owner (answered above)
 
