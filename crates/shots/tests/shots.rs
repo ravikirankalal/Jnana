@@ -351,6 +351,10 @@ mod shots {
                 std::env::set_var("JNANA_CONFIG_DIR", &dir);
                 std::env::set_var("JNANA_NO_KEYCHAIN", "1");
                 std::env::set_var("JNANA_NO_SESSION", "1");
+                // Build the palette's shared SQL highlighter in `init`: it's
+                // otherwise built on the next frame, which never comes headless.
+                // TODO: call `jnana::warm_highlighter(cx)` once it's exported.
+                std::env::set_var("JNANA_WARM_SQL_HIGHLIGHTER", "1");
             }
             let profiles = profiles();
             if !empty {
