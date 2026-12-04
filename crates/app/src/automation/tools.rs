@@ -147,6 +147,7 @@ fn block_json(b: &Block) -> Value {
     json!({
         "id": b.id,
         "prompt": b.prompt,
+        "at": b.at,
         "input": b.input,
         "mark": b.mark,
         "lines": b.lines.iter().map(|l| json!({ "kind": l.kind, "text": l.text, "link": l.link })).collect::<Vec<_>>(),
@@ -174,6 +175,8 @@ fn read_terminal(tab: &Entity<TerminalTab>, since: Option<u64>, cx: &App) -> Val
         "open_error": t.open_error(),
         "held": t.is_held(),
         "prompt": t.native_prompt(cx),
+        // What the prompt shows (variant D): its pills at the tab's width, then ❯.
+        "prompt_pills": t.prompt_pills(cx).iter().map(|p| json!({ "kind": format!("{:?}", p.kind), "text": p.text, "icon": p.icon })).collect::<Vec<_>>(),
         "input": t.input(cx),
         "running": t.is_running(),
         "transaction": txn,

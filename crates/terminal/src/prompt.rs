@@ -1,55 +1,100 @@
-//! What the prompt line says besides the client's own prompt: the
-//! powerlevel10k-style right prompt (the last run's status, user@db, the
-//! transaction, the timing) on the same line as the input. Pure data: the
-//! view picks each tone's colours from the theme.
+//! The terminal's own prompt (canvas 6.14, variant D): joined tinted pills
+//! (the dialect, user@db, the transaction, Production) and then one `❯`,
+//! the same on every engine. The pills give way to the input as the tab
+//! narrows ([`collapse_level`]). Pure data: the view picks each tone's
+//! colours from the theme. Files keep the client's own prompt.
 
 use std::time::Duration;
 
 use jnana_db::Engine;
+use serde::{Deserialize, Serialize};
 
-use crate::block::Mark;
+/// The cursor's mark, U+276F (JetBrains Mono has it).
+pub const CURSOR: &str = "❯";
 
-/// How a segment is coloured.
+/// How a pill is coloured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
-    /// The engine: primary background.
+    /// The dialect: primary.
     Primary,
-    /// user@db: the muted background.
+    /// user@db: muted.
     Muted,
-    /// No open transaction: success tint.
-    Idle,
     /// An open transaction: warning.
     Txn,
-    /// A failed transaction: danger.
+    /// An aborted transaction (Postgres): danger.
     Failed,
-    /// Production: danger tint.
+    /// Production: danger.
+    Production,
+}
+
+/// What a pill shows, for its icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PillKind {
+    Engine,
+    Who,
+    Txn,
     Production,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Segment {
+pub struct Pill {
+    pub kind: PillKind,
+    /// Empty when the pill is down to its icon.
     pub text: String,
     pub tone: Tone,
+    pub icon: bool,
 }
 
 /// The transaction as the prompt shows it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum TxnShown {
     #[default]
     Idle,
-    Open { writes: usize },
+    Open {
+        writes: usize,
+    },
     Failed,
 }
 
-/// "postgres 16", "mariadb 11.4", "oracle 23ai": the engine and the
-/// version's leading numbers.
-pub fn engine_label(engine: Engine, version: &str) -> String {
-    let name = match engine {
-        Engine::Postgres => "postgres",
-        Engine::MySql if version.to_ascii_lowercase().contains("mariadb") => "mariadb",
+impl TxnShown {
+    pub fn is_idle(self) -> bool {
+        self == TxnShown::Idle
+    }
+}
+
+/// Where a prompt stands: what the pills say.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Where {
+    pub engine: Option<Engine>,
+    /// The server's version string ("PostgreSQL 16.4 on …", "11.4.4-MariaDB").
+    pub version: String,
+    pub user: String,
+    pub database: String,
+    /// The schema when it isn't the default one ([`shown_schema`]).
+    pub schema: Option<String>,
+    pub txn: TxnShown,
+    pub production: bool,
+}
+
+/// How far the pills have collapsed: 0 all, 1 no version, 2 the database
+/// alone, 3 icons only. The transaction and Production pills keep their
+/// text, and `❯` always shows.
+pub const MAX_LEVEL: u8 = 3;
+
+/// The dialect's short name ("pg", "maria", "mysql", "ora").
+pub fn dialect(engine: Engine, version: &str) -> &'static str {
+    match engine {
+        Engine::Postgres => "pg",
+        Engine::MySql if version.to_ascii_lowercase().contains("mariadb") => "maria",
         Engine::MySql => "mysql",
-        Engine::Oracle => "oracle",
-    };
+        Engine::Oracle => "ora",
+    }
+}
+
+/// "pg 16", "maria 11.4", "ora 23ai": the dialect and the version's
+/// leading numbers.
+pub fn dialect_label(engine: Engine, version: &str) -> String {
+    let name = dialect(engine, version);
     let short = short_version(engine, version);
     if short.is_empty() { name.to_string() } else { format!("{name} {short}") }
 }
@@ -73,66 +118,70 @@ fn short_version(engine: Engine, version: &str) -> String {
     }
 }
 
-pub fn segments(engine: &str, user: &str, database: &str, txn: TxnShown, production: bool) -> Vec<Segment> {
-    let mut out = vec![
-        Segment { text: engine.to_string(), tone: Tone::Primary },
-        Segment { text: if database.is_empty() { user.to_string() } else { format!("{user}@{database}") }, tone: Tone::Muted },
-        match txn {
-            TxnShown::Idle => Segment { text: "idle".into(), tone: Tone::Idle },
-            TxnShown::Open { writes } => {
-                Segment { text: format!("txn · {writes} {}", if writes == 1 { "write" } else { "writes" }), tone: Tone::Txn }
-            }
-            TxnShown::Failed => Segment { text: "aborted".into(), tone: Tone::Failed },
-        },
-    ];
-    if production {
-        out.push(Segment { text: "Production".into(), tone: Tone::Production });
-    }
-    out
+/// The schema to show after the database: Postgres when it isn't
+/// `public`, Oracle when it isn't the user's own; never on MariaDB/MySQL.
+pub fn shown_schema(engine: Engine, user: &str, schema: &str) -> Option<String> {
+    let schema = schema.trim();
+    let shown = match engine {
+        Engine::Postgres => !schema.is_empty() && schema != "public",
+        Engine::Oracle => !schema.is_empty() && !schema.eq_ignore_ascii_case(user),
+        Engine::MySql => false,
+    };
+    shown.then(|| schema.to_string())
 }
 
-/// The right prompt, left to right: the last run's status ("✓", "✕",
-/// "⊘ cancelled", or "running… Esc cancels" while one runs), user@db, the
-/// transaction ("idle", "txn · 1 write", "aborted") and the last run's
-/// timing. Shown muted at the right of the input line; it hides when the
-/// input reaches it ([`right_prompt_fits`]).
-pub fn right_prompt(user: &str, database: &str, txn: TxnShown, running: bool, last: Option<(Mark, Duration)>) -> Vec<Segment> {
+/// The pills at collapse `level`, left to right.
+pub fn pills(w: &Where, level: u8) -> Vec<Pill> {
     let mut out = Vec::new();
-    match (running, last) {
-        (true, _) => out.push(Segment { text: "running… Esc cancels".into(), tone: Tone::Muted }),
-        (false, Some((mark, _))) => out.push(match mark {
-            Mark::Error => Segment { text: "✕".into(), tone: Tone::Failed },
-            Mark::Refused => Segment { text: "⊘ refused".into(), tone: Tone::Txn },
-            Mark::Cancelled => Segment { text: "⊘ cancelled".into(), tone: Tone::Muted },
-            _ => Segment { text: "✓".into(), tone: Tone::Idle },
-        }),
-        (false, None) => {}
+    if let Some(engine) = w.engine {
+        let text = match level {
+            0 => dialect_label(engine, &w.version),
+            1 | 2 => dialect(engine, &w.version).to_string(),
+            _ => String::new(),
+        };
+        out.push(Pill { kind: PillKind::Engine, text, tone: Tone::Primary, icon: true });
     }
-    let who = if database.is_empty() { user.to_string() } else { format!("{user}@{database}") };
-    if !who.is_empty() {
-        out.push(Segment { text: who, tone: Tone::Muted });
+    let db = match &w.schema {
+        Some(s) if !w.database.is_empty() => format!("{}/{s}", w.database),
+        Some(s) => s.clone(),
+        None => w.database.clone(),
+    };
+    let who = match level {
+        0 | 1 if w.user.is_empty() => db,
+        0 | 1 if db.is_empty() => w.user.clone(),
+        0 | 1 => format!("{}@{db}", w.user),
+        2 => if db.is_empty() { w.user.clone() } else { db },
+        _ => String::new(),
+    };
+    if !who.is_empty() || level >= MAX_LEVEL {
+        // Down to icons, the user's icon stands for who and where.
+        out.push(Pill { kind: PillKind::Who, icon: who.is_empty(), text: who, tone: Tone::Muted });
     }
-    out.push(match txn {
-        TxnShown::Idle => Segment { text: "idle".into(), tone: Tone::Muted },
-        TxnShown::Open { writes } => Segment { text: format!("txn · {writes} {}", if writes == 1 { "write" } else { "writes" }), tone: Tone::Txn },
-        TxnShown::Failed => Segment { text: "aborted".into(), tone: Tone::Failed },
-    });
-    if let (false, Some((_, d))) = (running, last) {
-        out.push(Segment { text: duration(d), tone: Tone::Muted });
+    match w.txn {
+        TxnShown::Idle => {}
+        TxnShown::Open { writes: 0 } => out.push(Pill { kind: PillKind::Txn, text: "txn".into(), tone: Tone::Txn, icon: true }),
+        TxnShown::Open { writes } => out.push(Pill { kind: PillKind::Txn, text: format!("txn {writes}"), tone: Tone::Txn, icon: true }),
+        TxnShown::Failed => out.push(Pill { kind: PillKind::Txn, text: "aborted".into(), tone: Tone::Failed, icon: true }),
+    }
+    if w.production {
+        out.push(Pill { kind: PillKind::Production, text: "prod".into(), tone: Tone::Production, icon: false });
     }
     out
 }
 
-/// The gap between right-prompt segments, in characters.
-pub const RIGHT_GAP: usize = 2;
+/// The pills' width in characters: each pill's text, its icon (two) and
+/// its padding (two with text, one without).
+pub fn width(pills: &[Pill]) -> usize {
+    pills.iter().map(|p| p.text.chars().count() + if p.icon { 2 } else { 0 } + if p.text.is_empty() { 1 } else { 2 }).sum()
+}
 
-/// Whether the right prompt still fits beside an input line of `used`
-/// characters (prompt included) in `columns`: it hides once the input
-/// reaches it, as powerlevel10k's does. `columns` 0 (not measured yet):
-/// it shows.
-pub fn right_prompt_fits(segments: &[Segment], used: usize, columns: usize) -> bool {
-    let width: usize = segments.iter().map(|s| s.text.chars().count()).sum::<usize>() + RIGHT_GAP * segments.len().saturating_sub(1);
-    columns == 0 || used + RIGHT_GAP + width <= columns
+/// The first level at which the pills take at most a third of `columns`
+/// (the input line's width in characters; 0, not measured yet: all).
+pub fn collapse_level(w: &Where, columns: usize) -> u8 {
+    if columns == 0 {
+        return 0;
+    }
+    (0..MAX_LEVEL).find(|&level| width(&pills(w, level)) * 3 <= columns).unwrap_or(MAX_LEVEL)
 }
 
 /// "6 ms", "1.2 s", "2 min 5 s".
@@ -147,31 +196,88 @@ pub fn duration(d: Duration) -> String {
     }
 }
 
+/// "In transaction · 3 writes · open 1 min 48 s" for the status header.
+pub fn txn_header(writes: usize, open: Duration) -> String {
+    let open = if open.as_secs() < 60 { format!("{} s", open.as_secs()) } else { format!("{} min {} s", open.as_secs() / 60, open.as_secs() % 60) };
+    format!("In transaction · {writes} {} · open {open}", if writes == 1 { "write" } else { "writes" })
+}
+
+/// "running 12.4 s" while a statement runs.
+pub fn running(elapsed: Duration) -> String {
+    format!("running {:.1} s", elapsed.as_secs_f64())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn labels() {
-        assert_eq!(engine_label(Engine::Postgres, "PostgreSQL 16.15 on x86_64"), "postgres 16");
-        assert_eq!(engine_label(Engine::MySql, "11.4.4-MariaDB"), "mariadb 11.4");
-        assert_eq!(engine_label(Engine::Oracle, "Oracle Database 23ai Free"), "oracle 23ai");
-        assert_eq!(duration(Duration::from_millis(6)), "6 ms");
-        let s = segments("postgres 16", "nfs_ops", "nfs", TxnShown::Open { writes: 1 }, true);
-        assert_eq!(s.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["postgres 16", "nfs_ops@nfs", "txn · 1 write", "Production"]);
+    fn at(engine: Engine, version: &str, user: &str, db: &str) -> Where {
+        Where { engine: Some(engine), version: version.into(), user: user.into(), database: db.into(), ..Default::default() }
+    }
+
+    fn texts(p: &[Pill]) -> Vec<String> {
+        p.iter().map(|p| p.text.clone()).collect()
     }
 
     #[test]
-    fn the_right_prompt_has_status_who_txn_and_timing_and_hides_when_reached() {
-        let texts = |s: &[Segment]| s.iter().map(|s| s.text.clone()).collect::<Vec<_>>();
-        let done = right_prompt("NFS", "NFSPODIMPL", TxnShown::Idle, false, Some((Mark::Ok, Duration::from_millis(6))));
-        assert_eq!(texts(&done), ["✓", "NFS@NFSPODIMPL", "idle", "6 ms"]);
-        let running = right_prompt("nfs_ops", "nfs", TxnShown::Open { writes: 2 }, true, Some((Mark::Ok, Duration::from_millis(6))));
-        assert_eq!(texts(&running), ["running… Esc cancels", "nfs_ops@nfs", "txn · 2 writes"]);
-        assert_eq!(texts(&right_prompt("u", "", TxnShown::Failed, false, None)), ["u", "aborted"]);
-        // "✓  NFS@NFSPODIMPL  idle  6 ms" is 29 characters wide.
-        assert!(right_prompt_fits(&done, 5, 36));
-        assert!(!right_prompt_fits(&done, 6, 36), "the input reached it");
-        assert!(right_prompt_fits(&done, 500, 0), "not measured yet");
+    fn dialects() {
+        assert_eq!(dialect_label(Engine::Postgres, "PostgreSQL 16.15 on x86_64"), "pg 16");
+        assert_eq!(dialect_label(Engine::MySql, "11.4.4-MariaDB"), "maria 11.4");
+        assert_eq!(dialect_label(Engine::MySql, "8.0.36"), "mysql 8.0");
+        assert_eq!(dialect_label(Engine::Oracle, "Oracle Database 23ai Free"), "ora 23ai");
+        assert_eq!(duration(Duration::from_millis(6)), "6 ms");
+    }
+
+    #[test]
+    fn pills_say_dialect_who_txn_and_production() {
+        let mut w = at(Engine::Postgres, "PostgreSQL 16.4", "postgres", "shop");
+        assert_eq!(texts(&pills(&w, 0)), ["pg 16", "postgres@shop"]);
+        w.txn = TxnShown::Open { writes: 0 };
+        assert_eq!(texts(&pills(&w, 0)), ["pg 16", "postgres@shop", "txn"]);
+        w.txn = TxnShown::Open { writes: 3 };
+        w.production = true;
+        assert_eq!(texts(&pills(&w, 0)), ["pg 16", "postgres@shop", "txn 3", "prod"]);
+        w.txn = TxnShown::Failed;
+        assert_eq!(pills(&w, 0)[2].tone, Tone::Failed);
+        let o = at(Engine::Oracle, "Oracle Database 23ai Free", "JNANA", "FREEPDB1");
+        assert_eq!(texts(&pills(&o, 0)), ["ora 23ai", "JNANA@FREEPDB1"]);
+    }
+
+    #[test]
+    fn a_schema_shows_only_when_it_is_not_the_default() {
+        assert_eq!(shown_schema(Engine::Postgres, "shop_app", "sales").as_deref(), Some("sales"));
+        assert_eq!(shown_schema(Engine::Postgres, "shop_app", "public"), None);
+        assert_eq!(shown_schema(Engine::Oracle, "JNANA", "jnana"), None);
+        assert_eq!(shown_schema(Engine::Oracle, "JNANA", "HR").as_deref(), Some("HR"));
+        assert_eq!(shown_schema(Engine::MySql, "jnana", "shop"), None);
+        let mut w = at(Engine::Postgres, "PostgreSQL 16.4", "shop_app", "shop");
+        w.schema = Some("sales".into());
+        assert_eq!(texts(&pills(&w, 0))[1], "shop_app@shop/sales");
+        assert_eq!(texts(&pills(&w, 2))[1], "shop/sales");
+    }
+
+    #[test]
+    fn pills_collapse_version_then_user_then_to_icons_and_txn_never() {
+        let mut w = at(Engine::Postgres, "PostgreSQL 16.4", "postgres", "shop");
+        w.txn = TxnShown::Open { writes: 2 };
+        w.production = true;
+        assert_eq!(texts(&pills(&w, 1)), ["pg", "postgres@shop", "txn 2", "prod"]);
+        assert_eq!(texts(&pills(&w, 2)), ["pg", "shop", "txn 2", "prod"]);
+        let icons = pills(&w, 3);
+        assert_eq!(texts(&icons), ["", "", "txn 2", "prod"]);
+        assert!(icons[0].icon && icons[1].icon);
+        // "pg 16" (2+5+2) + "postgres@shop" (13+2) + "txn 2" (2+5+2) + "prod" (4+2) = 39.
+        assert_eq!(width(&pills(&w, 0)), 39);
+        assert_eq!(collapse_level(&w, 117), 0);
+        assert_eq!(collapse_level(&w, 116), 1);
+        assert_eq!(collapse_level(&w, 10), MAX_LEVEL);
+        assert_eq!(collapse_level(&w, 0), 0, "not measured yet");
+    }
+
+    #[test]
+    fn header_and_running_text() {
+        assert_eq!(txn_header(3, Duration::from_secs(108)), "In transaction · 3 writes · open 1 min 48 s");
+        assert_eq!(txn_header(1, Duration::from_secs(40)), "In transaction · 1 write · open 40 s");
+        assert_eq!(running(Duration::from_millis(12_400)), "running 12.4 s");
     }
 }

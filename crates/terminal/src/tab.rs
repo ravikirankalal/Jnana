@@ -14,7 +14,8 @@
 mod settings_ui;
 mod view;
 
-use std::collections::VecDeque;
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -31,9 +32,9 @@ use jnana_db::console::{self, Completeness, Console, ConsoleDefaults, EndTxn, Fi
 use jnana_db::{ConfirmToken, Engine, Gated, Outcome, RunHandle, StatementResult, UserSession};
 use uuid::Uuid;
 
-use crate::block::{self, Block, CopyFormat, CopyPart, Line, LineKind, Mark, Table};
+use crate::block::{self, Block, BlockAt, CopyFormat, CopyPart, Line, LineKind, Mark, Table};
 use crate::history::Recall;
-use crate::prompt::TxnShown;
+use crate::prompt::{self, TxnShown};
 use crate::search::{HistorySearch, SearchEvent};
 use crate::{files, record, store};
 
@@ -68,6 +69,8 @@ pub struct TxnSummary {
     pub first_write: Option<String>,
     /// The server session holding it.
     pub pid: Option<String>,
+    /// When it opened (the status header's "open 1 min 48 s").
+    pub opened_at: Instant,
 }
 
 /// What a simulated run answers (headless tests): `None` never finishes,
@@ -79,6 +82,10 @@ pub type Simulated = Rc<dyn Fn(&str) -> Option<Gated<StatementResult>>>;
 const MAX_DEPTH: u8 = 16;
 /// How often a run waiting for the terminal's connection looks again.
 const OPEN_POLL: Duration = Duration::from_millis(50);
+/// How often the running time repaints.
+const RUN_TICK: Duration = Duration::from_millis(100);
+/// How often the open transaction's age repaints.
+const TXN_TICK: Duration = Duration::from_secs(1);
 
 /// One step of an input, with the file it came from.
 #[derive(Debug, Clone)]
@@ -186,6 +193,12 @@ pub struct TerminalTab {
     /// The block whose statement opened the transaction: the commit gate
     /// sits under it (board 6.2).
     txn_block: Option<u64>,
+    /// Repaints the running time and the transaction's age while either
+    /// shows.
+    ticking: bool,
+    /// Past blocks' statements in SQL colours, by block id, for the
+    /// highlight theme they were made with (its address).
+    sql_styles: RefCell<(usize, HashMap<u64, Rc<view::SqlStyles>>)>,
     #[cfg(feature = "test-support")]
     simulated: Option<Simulated>,
     _subscriptions: Vec<Subscription>,
@@ -213,8 +226,9 @@ impl TerminalTab {
             EditorState::new(window, cx)
                 .language("sql")
                 .line_number(false)
-                // Off, so each line keeps its prompt beside it.
-                .soft_wrap(false)
+                // A long line wraps inside the input column, under itself
+                // (board D6); the prompt column marks each line's start.
+                .soft_wrap(true)
                 .folding(false)
                 .placeholder(placeholder(engine))
         });
@@ -269,6 +283,8 @@ impl TerminalTab {
             sheet: None,
             settings_queue: VecDeque::new(),
             txn_block: None,
+            ticking: false,
+            sql_styles: RefCell::default(),
             #[cfg(feature = "test-support")]
             simulated: None,
             _subscriptions: subscriptions,
@@ -537,11 +553,15 @@ impl TerminalTab {
     }
 
     /// The server details of the terminal's session (version, database,
-    /// user), else the connection's first session's.
+    /// schema, user), else the connection's first session's. The session's
+    /// own first: it is current after `USE` or `SET search_path`.
     pub fn server_info(&self, cx: &App) -> Option<jnana_db::ServerInfo> {
         let registry = ConnectionRegistry::global(cx).read(cx);
+        if let Some(s) = self.session() {
+            return Some(s.server_info());
+        }
         if let Some(key) = self.session_key() {
-            return registry.server_info(key).cloned().or_else(|| self.session().map(|s| s.server_info()));
+            return registry.server_info(key).cloned();
         }
         registry.primary(self.connection).and_then(|k| registry.server_info(k).cloned())
     }
@@ -549,11 +569,11 @@ impl TerminalTab {
     /// The open transaction on the terminal's session.
     pub fn txn(&self, cx: &App) -> Option<TxnSummary> {
         let key = self.session_key()?;
-        let (writes, rows, first_write) = {
+        let (writes, rows, first_write, opened_at) = {
             let txn = ConnectionRegistry::global(cx).read(cx).txn(key)?;
-            (txn.writes.len(), txn.rows_changed, txn.writes.get(0))
+            (txn.writes.len(), txn.rows_changed, txn.writes.get(0), txn.opened_at)
         };
-        Some(TxnSummary { writes, rows, first_write, pid: self.pid(cx) })
+        Some(TxnSummary { writes, rows, first_write, pid: self.pid(cx), opened_at })
     }
 
     pub fn txn_shown(&self, cx: &App) -> TxnShown {
@@ -584,25 +604,48 @@ impl TerminalTab {
         PromptState { database, user, in_txn: self.txn(cx).is_some(), superuser: false }
     }
 
-    /// The engine client's prompt now ("nfs=*>").
-    pub fn native_prompt(&self, cx: &App) -> String {
-        self.console.prompt(&self.prompt_state(cx))
+    /// Who and where the prompt stands now, for its pills (variant D): the
+    /// session's user, database and (when not the default) schema.
+    pub fn block_at(&self, cx: &App) -> BlockAt {
+        let state = self.prompt_state(cx);
+        let schema = self.server_info(cx).map(|i| i.current_schema).unwrap_or_default();
+        BlockAt {
+            schema: prompt::shown_schema(self.engine, &state.user, &schema),
+            user: state.user,
+            database: state.database.unwrap_or_default(),
+            txn: self.txn_shown(cx),
+        }
     }
 
-    /// The prompt of each line of the input: the first line's, then the
-    /// client's continuation prompts ("nfs->", "    ->", "  2").
-    pub fn line_prompts(&self, cx: &App) -> Vec<String> {
-        let input = self.input(cx);
-        let state = self.prompt_state(cx);
-        let mut out = vec![self.console.prompt(&state)];
-        let mut upto = 0;
-        for line in input.split_inclusive('\n') {
-            upto += line.len();
-            if line.ends_with('\n') {
-                out.push(self.console.continuation_prompt(&state, &input[..upto]));
-            }
+    /// What the live prompt's pills say.
+    pub fn prompt_where(&self, cx: &App) -> prompt::Where {
+        let at = self.block_at(cx);
+        self.where_at(&at, cx)
+    }
+
+    /// The pills of a prompt at `at`, on this terminal's server.
+    pub(crate) fn where_at(&self, at: &BlockAt, cx: &App) -> prompt::Where {
+        prompt::Where {
+            engine: Some(self.engine),
+            version: self.server_info(cx).map(|i| i.version).unwrap_or_default(),
+            user: at.user.clone(),
+            database: at.database.clone(),
+            schema: at.schema.clone(),
+            txn: at.txn,
+            production: self.is_production(cx),
         }
-        out
+    }
+
+    /// The live prompt's pills at the tab's width (automation, QA).
+    pub fn prompt_pills(&self, cx: &App) -> Vec<prompt::Pill> {
+        let w = self.prompt_where(cx);
+        prompt::pills(&w, prompt::collapse_level(&w, self.columns))
+    }
+
+    /// The engine client's prompt now ("nfs=*>"): what files (tee, SPOOL)
+    /// get; the terminal draws its own ([`Self::prompt_where`]).
+    pub fn native_prompt(&self, cx: &App) -> String {
+        self.console.prompt(&self.prompt_state(cx))
     }
 
     /// The width of the block area in characters, for psql `\x auto`.
@@ -938,9 +981,41 @@ impl TerminalTab {
             _task: task,
             _awake: awake,
         });
+        self.ensure_ticking(cx);
         self.scroll.scroll_to_bottom();
         cx.emit(TerminalEvent::RunningChanged);
         cx.notify();
+    }
+
+    /// Repaints while a statement runs ("running 12.4 s", every tenth of a
+    /// second) or a transaction is open (its age in the header, every
+    /// second); stops by itself when neither shows.
+    fn ensure_ticking(&mut self, cx: &mut Context<Self>) {
+        if self.ticking || (self.running.is_none() && self.txn(cx).is_none()) {
+            return;
+        }
+        self.ticking = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let every = this.read_with(cx, |t, _| if t.running.is_some() { RUN_TICK } else { TXN_TICK }).unwrap_or(TXN_TICK);
+                cx.background_executor().timer(every).await;
+                let go_on = this
+                    .update(cx, |t, cx| {
+                        let go_on = t.running.is_some() || t.txn(cx).is_some();
+                        if go_on {
+                            cx.notify();
+                        } else {
+                            t.ticking = false;
+                        }
+                        go_on
+                    })
+                    .unwrap_or(false);
+                if !go_on {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn launch(&mut self, input: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -954,6 +1029,7 @@ impl TerminalTab {
         self.next_block += 1;
         let mut block = Block::new(id, self.native_prompt(cx), input.clone());
         block.from_settings = from_settings;
+        block.at = Some(self.block_at(cx));
         self.blocks.push(block);
         self.selected = None;
         let steps: VecDeque<Queued> = self.console.parse(&input).into_iter().map(Queued::typed).collect();

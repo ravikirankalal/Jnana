@@ -7,6 +7,7 @@
 pub mod block;
 mod complete;
 pub mod files;
+mod highlight;
 pub mod history;
 pub mod prompt;
 pub mod record;

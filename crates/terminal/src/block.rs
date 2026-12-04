@@ -8,6 +8,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::prompt::TxnShown;
+
 /// How a block ended, shown in its gutter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mark {
@@ -185,6 +187,36 @@ pub struct Block {
     /// right ("Terminal settings · 14:07:01") and its gutter mark is primary.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_settings: bool,
+    /// Who and where it ran, and the transaction around it: its dim
+    /// prompt pills and the gutter's transaction rail. `None` in blocks
+    /// saved before them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<BlockAt>,
+}
+
+/// Where a block ran (its prompt) and the transaction at its prompt. The
+/// transaction after it is the next block's (or the terminal's now).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BlockAt {
+    pub user: String,
+    pub database: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+    #[serde(default)]
+    pub txn: TxnShown,
+}
+
+/// The gutter's transaction rail of each block: the transaction at its
+/// prompt (the rail above its first line's middle) and after it (below):
+/// the next block's, the terminal's `now` for the last one. A rail runs
+/// from the statement that opened a transaction to the one that ended it.
+pub fn rails(blocks: &[Block], now: TxnShown) -> Vec<(TxnShown, TxnShown)> {
+    let at = |b: &Block| b.at.as_ref().map_or(TxnShown::Idle, |a| a.txn);
+    blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (at(b), blocks.get(i + 1).map_or(now, at)))
+        .collect()
 }
 
 /// A part of an output line drawn fainter than the rest.
@@ -247,6 +279,7 @@ impl Block {
             finished: None,
             shown: PAGE_LINES,
             from_settings: false,
+            at: None,
         }
     }
 
@@ -373,6 +406,31 @@ mod tests {
         b.show_more();
         b.show_more();
         assert_eq!(b.visible().1, 0);
+    }
+
+    #[test]
+    fn the_rail_runs_from_the_opening_statement_to_the_end() {
+        let open = TxnShown::Open { writes: 1 };
+        let mk = |id: u64, txn: TxnShown| {
+            let mut b = Block::new(id, String::new(), String::new());
+            b.at = Some(BlockAt { txn, ..Default::default() });
+            b
+        };
+        // BEGIN, UPDATE, a failing statement, ROLLBACK, SELECT.
+        let blocks = vec![mk(1, TxnShown::Idle), mk(2, open), mk(3, open), mk(4, TxnShown::Failed), mk(5, TxnShown::Idle)];
+        assert_eq!(
+            rails(&blocks, TxnShown::Idle),
+            [
+                (TxnShown::Idle, open),
+                (open, open),
+                (open, TxnShown::Failed),
+                (TxnShown::Failed, TxnShown::Idle),
+                (TxnShown::Idle, TxnShown::Idle)
+            ]
+        );
+        // The last block takes the terminal's transaction now; old blocks have none.
+        let old = Block::new(6, String::new(), String::new());
+        assert_eq!(rails(&[old], open), [(TxnShown::Idle, open)]);
     }
 
     #[test]

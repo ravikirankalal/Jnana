@@ -1,0 +1,131 @@
+//! A past block's statement in the editor's SQL colours (canvas 6.14,
+//! variant D), with the clients' variables (`:var`, `&var`) laid over them,
+//! cut into the statement's lines. Generic over the style, so it is tested
+//! without a theme.
+
+use std::ops::Range;
+
+/// The variables in `sql`: psql's `:name`, `:'name'`, `:"name"`, SQL*Plus's
+/// `&name` and `&&name`, and bind variables (`:name`, `:1`). Not inside
+/// quotes or `--` comments, and not `::` casts or `:=`.
+pub fn variables(sql: &str) -> Vec<Range<usize>> {
+    let b = sql.as_bytes();
+    let name = |i: usize| b.get(i).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_');
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            q @ (b'\'' | b'"') => {
+                i += 1;
+                while i < b.len() && b[i] != q {
+                    i += 1;
+                }
+                i += 1;
+            }
+            b'-' if b.get(i + 1) == Some(&b'-') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b':' if b.get(i + 1) == Some(&b':') => i += 2,
+            b':' if matches!(b.get(i + 1), Some(b'\'' | b'"')) => {
+                // psql's :'name' / :"name": the quotes are part of it.
+                let q = b[i + 1];
+                let mut j = i + 2;
+                while name(j) {
+                    j += 1;
+                }
+                if j > i + 2 && b.get(j) == Some(&q) {
+                    out.push(i..j + 1);
+                    i = j + 1;
+                } else {
+                    i += 1;
+                }
+            }
+            c @ (b':' | b'&') => {
+                let start = i;
+                let mut j = i + 1;
+                if c == b'&' && b.get(j) == Some(&b'&') {
+                    j += 1;
+                }
+                let from = j;
+                while name(j) {
+                    j += 1;
+                }
+                if j > from {
+                    out.push(start..j);
+                }
+                i = j.max(i + 1);
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
+/// `base` (sorted, not overlapping) with `extra` laid over it in `style`:
+/// the result is sorted and not overlapping, as `StyledText` wants.
+pub fn overlay<T: Clone>(base: &[(Range<usize>, T)], extra: &[Range<usize>], style: T) -> Vec<(Range<usize>, T)> {
+    let mut out: Vec<(Range<usize>, T)> = Vec::new();
+    for (r, s) in base {
+        let mut pieces = vec![r.clone()];
+        for e in extra {
+            pieces = pieces
+                .into_iter()
+                .flat_map(|p| {
+                    if e.end <= p.start || e.start >= p.end {
+                        vec![p]
+                    } else {
+                        [p.start..e.start.max(p.start), e.end.min(p.end)..p.end].into_iter().filter(|x| !x.is_empty()).collect()
+                    }
+                })
+                .collect();
+        }
+        out.extend(pieces.into_iter().map(|p| (p, s.clone())));
+    }
+    out.extend(extra.iter().map(|e| (e.clone(), style.clone())));
+    out.sort_by_key(|(r, _)| r.start);
+    out
+}
+
+/// The styles of the line at byte range `line`, relative to its start.
+pub fn slice<T: Clone>(ranges: &[(Range<usize>, T)], line: Range<usize>) -> Vec<(Range<usize>, T)> {
+    ranges
+        .iter()
+        .filter_map(|(r, s)| {
+            let (start, end) = (r.start.max(line.start), r.end.min(line.end));
+            (start < end).then(|| (start - line.start..end - line.start, s.clone()))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts<'a>(sql: &'a str) -> Vec<&'a str> {
+        variables(sql).into_iter().map(|r| &sql[r]).collect()
+    }
+
+    #[test]
+    fn variables_are_found_outside_quotes_and_casts() {
+        assert_eq!(texts("select * from t where id = :id and x = &&cid"), [":id", "&&cid"]);
+        assert_eq!(texts("select :'name', :\"tbl\", :1"), [":'name'", ":\"tbl\"", ":1"]);
+        assert_eq!(texts("select '1'::int, ':nope', a && b -- :not"), Vec::<&str>::new());
+        assert_eq!(texts("x := 1; select &cid from dual"), ["&cid"]);
+    }
+
+    #[test]
+    fn overlay_splits_the_base_and_stays_sorted() {
+        let base = vec![(0..6, 'k'), (7..20, 's')];
+        let out = overlay(&base, &[10..13], 'v');
+        assert_eq!(out, vec![(0..6, 'k'), (7..10, 's'), (10..13, 'v'), (13..20, 's')]);
+    }
+
+    #[test]
+    fn slice_cuts_and_shifts_to_the_line() {
+        let ranges = vec![(0..6, 'k'), (5..12, 's')];
+        assert_eq!(slice(&ranges, 4..10), vec![(0..2, 'k'), (1..6, 's')]);
+        assert_eq!(slice(&ranges, 12..20), vec![]);
+    }
+}
