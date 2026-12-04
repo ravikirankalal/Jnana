@@ -1468,23 +1468,42 @@ impl ConnectionDialog {
     pub(crate) fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Kind::Edit { original, .. } = &self.kind else { return };
         let id = original.id;
-        let title: SharedString = format!("Delete “{}”?", original.display_name()).into();
-        let open = matches!(self.kind, Kind::Edit { open: true, .. });
-        let description: SharedString = if open {
-            "Its session closes and its query tabs close with it. Saved scripts stay on disk.".into()
-        } else {
-            "Its saved password is removed too. Saved scripts stay on disk.".into()
-        };
-        window.open_alert_dialog(cx, move |dialog, _, _| {
+        let name = original.display_name();
+        let title: SharedString = format!("Delete connection {name}?").into();
+        let keep_label: SharedString = format!("Keep its scratch file, {name} scratch").into();
+        // Kept unless the user unticks it.
+        let keep = std::rc::Rc::new(std::cell::Cell::new(true));
+        window.open_alert_dialog(cx, move |dialog, _, cx| {
+            let muted = cx.theme().muted_foreground;
+            let (toggle, read) = (keep.clone(), keep.clone());
+            let body = gpui_kit::component::v_flex()
+                .gap_3()
+                .child("Jnana forgets its settings and saved password. The database itself isn’t touched.")
+                .child(
+                    gpui_kit::component::v_flex()
+                        .gap_1()
+                        .child(
+                            gpui_kit::component::checkbox::Checkbox::new("delete-keep-scratch")
+                                .label(keep_label.clone())
+                                .checked(keep.get())
+                                .on_change(move |v: &bool, window, _| {
+                                    toggle.set(*v);
+                                    window.refresh();
+                                }),
+                        )
+                        // Under the label, past the box.
+                        .child(gpui_kit::div().pl(gpui_kit::rems(1.375)).text_xs().text_color(muted).child("You’ll still find it with / in the palette.")),
+                );
             dialog
                 .confirm()
                 .title(title.clone())
-                .description(description.clone())
-                .ok_text("Delete")
+                .description(body)
+                .ok_text("Delete connection")
                 .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                 .cancel_text("Cancel")
                 .on_ok(move |_, window, cx| {
-                    ProfileStore::global(cx).update(cx, |s, cx| s.delete(id, cx));
+                    let keep_scratch = read.get();
+                    ProfileStore::global(cx).update(cx, |s, cx| s.delete_by_user(id, keep_scratch, cx));
                     // The alert closes itself; the Edit dialog under it goes too.
                     window.defer(cx, |window, cx| window.close_dialog(cx));
                     true

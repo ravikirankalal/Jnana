@@ -10,6 +10,8 @@ mod connection;
 mod files;
 mod pool_ui;
 mod restore_ui;
+mod scratch_ui;
+pub(crate) use scratch_ui::append_sql;
 
 use gpui_kit::base::TestSupportExt as _;
 use std::cell::Cell;
@@ -105,6 +107,9 @@ pub enum ShellCommand {
     ShowScriptsView,
     /// Reloads the sidebar view in front (⌘R, F5).
     RefreshSidebar,
+    /// Asks for folders of .sql files to add to the connection in front, in
+    /// the Scripts view.
+    AddFolder,
     /// Opens .sql files into tabs (⌘O).
     OpenScriptFile,
     /// Saves the front tab (⌘S), or under a new name (⌘⇧S).
@@ -322,15 +327,27 @@ impl Workspace {
             }),
             // Table-tab marks and the schema menu read the catalog.
             cx.subscribe(&SchemaCatalog::global(cx), |_, _, _: &jnana_connections::CatalogEvent, cx| cx.notify()),
-            cx.subscribe_in(&ProfileStore::global(cx), window, |this, profiles, _: &ProfileEvent, window, cx| {
+            cx.subscribe_in(&ProfileStore::global(cx), window, |this, profiles, event: &ProfileEvent, window, cx| {
+                // Delete connection: its scratch file is kept (renamed after
+                // it) or removed, as the user said.
+                if let ProfileEvent::Deleted { id, keep_scratch } = *event {
+                    let name = profiles.read(cx).deleted_name(id).unwrap_or_default().to_string();
+                    let what = if keep_scratch { crate::scratch::OnDelete::Keep } else { crate::scratch::OnDelete::Remove };
+                    if let Err(e) = crate::scratch::on_delete(id, &name, what, cx) {
+                        log::warn!("couldn’t {} the scratch file of {name}: {e}", if keep_scratch { "keep" } else { "remove" });
+                    }
+                    return;
+                }
                 this.check_applied(cx);
                 let known: HashSet<Uuid> = profiles.read(cx).profiles().iter().map(|p| p.id).collect();
                 let removed = this.conns.retain(|id| known.contains(&id));
+                // A renamed connection's scratch tab follows its name.
+                this.sync_scratch_titles(cx);
                 // A deleted profile's settings (and credentials) go too.
                 this.applied.retain(|id, _| known.contains(id));
                 if !removed.is_empty() {
                     for tab in removed {
-                        this.drop_queries(&tab.queries, cx);
+                        this.drop_queries(&tab.strip(), cx);
                     }
                     this.sync_active(window, cx);
                 }
@@ -412,12 +429,12 @@ impl Workspace {
             .last_ran
             .get(&key)
             .and_then(|tab| tab.upgrade())
-            .filter(|tab| conn.queries.contains(tab));
+            .filter(|tab| conn.contains(tab));
         let front_attached = || {
             conn.front_query()
                 .filter(|t| attached.contains(&t.entity_id()))
                 .cloned()
-                .or_else(|| conn.queries.iter().find(|t| attached.contains(&t.entity_id())).cloned())
+                .or_else(|| conn.all().find(|t| attached.contains(&t.entity_id())).cloned())
         };
         let Some(tab) = last.or_else(front_attached).or_else(|| conn.front_query().cloned()) else { return };
         tab.update(cx, |tab, cx| tab.apply_session_notice(notice, cx));
@@ -444,12 +461,13 @@ impl Workspace {
 
     /// Every query tab of every open connection.
     pub fn all_query_tabs(&self) -> Vec<Entity<QueryTab>> {
-        self.conns.tabs().iter().flat_map(|c| c.queries.iter().cloned()).collect()
+        self.conns.tabs().iter().flat_map(|c| c.all().cloned()).collect()
     }
 
-    /// The query tabs of the connection in front, in tab order.
+    /// The query tabs of the connection in front, in tab order (its scratch
+    /// tab first).
     pub fn query_tabs(&self) -> Vec<Entity<QueryTab>> {
-        self.conns.active().map(|c| c.queries.clone()).unwrap_or_default()
+        self.conns.active().map(|c| c.strip()).unwrap_or_default()
     }
 
     /// Whether the inspector pane is shown (⌘I).
@@ -486,18 +504,19 @@ impl Workspace {
     // Connection tabs
     // ----------------------------------------------------------------------
 
-    /// Brings the connection's tab forward, opening it (with one empty query
-    /// tab) and connecting when it is not open yet.
+    /// Brings the connection's tab forward, opening it (on its scratch tab)
+    /// and connecting when it is not open yet.
     pub fn open_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if ConnectionRegistry::global(cx).read(cx).profile(id).is_none() {
             return;
         }
-        if self.conns.open(id) {
+        if self.conns.open(id) && self.ensure_scratch_tab(id, false, window, cx).is_none() {
+            // No scratch file could be made: an empty query tab instead.
             self.add_query_tab(id, String::new(), false, window, cx);
         }
-        // Brought forward by the user: it connects, restored tabs included.
-        self.release_held(id, cx);
-        ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(id, cx));
+        // Brought forward by the user: it connects, restored tabs included
+        // (a waiting Production connection still waits for its click).
+        self.bring_forward(id, cx);
         self.focus_front(window, cx);
         self.persist_session(cx);
         cx.notify();
@@ -505,8 +524,7 @@ impl Workspace {
 
     fn select_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if self.conns.activate(id) {
-            self.release_held(id, cx);
-            ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(id, cx));
+            self.bring_forward(id, cx);
             self.persist_session(cx);
             self.sync_open_tables(cx);
             self.focus_front(window, cx);
@@ -519,7 +537,7 @@ impl Workspace {
     pub fn request_close_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.conns.get(id) else { return };
         let running: Vec<SharedString> =
-            tab.queries.iter().filter(|q| q.read(cx).is_running()).map(|q| q.read(cx).title()).collect();
+            tab.all().filter(|q| q.read(cx).is_running()).map(|q| q.read(cx).title()).collect();
         // A transaction open: Commit, Roll back or Cancel first.
         if connection::has_open_transaction(id, cx) {
             let this = cx.entity().downgrade();
@@ -558,7 +576,7 @@ impl Workspace {
     /// Closes the connection's tab and query tabs and ends its session.
     fn close_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.conns.close(id) else { return };
-        self.drop_queries(&tab.queries, cx);
+        self.drop_queries(&tab.strip(), cx);
         self.held.remove(&id);
         self.applied.remove(&id);
         self.apply_pending.remove(&id);
@@ -573,11 +591,10 @@ impl Workspace {
 
     /// Points the global active connection at the tab in front (or at none).
     fn sync_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let next = self.conns.active_id();
-        ConnectionRegistry::global(cx).update(cx, |c, cx| match next {
-            Some(id) => c.set_active(id, cx),
-            None => c.clear_active(cx),
-        });
+        match self.conns.active_id() {
+            Some(id) => self.point_at(id, cx),
+            None => ConnectionRegistry::global(cx).update(cx, |c, cx| c.clear_active(cx)),
+        }
         self.focus_front(window, cx);
     }
 
@@ -613,7 +630,7 @@ impl Workspace {
         }
         let target = TableTarget::new(schema, name);
         let existing = self.conns.get(connection).and_then(|c| {
-            c.queries.iter().find(|q| q.read(cx).table_target() == Some(&target)).cloned()
+            c.all().find(|q| q.read(cx).table_target() == Some(&target)).cloned()
         });
         if let Some(tab) = existing {
             self.conns.show_query(&tab);
@@ -641,7 +658,7 @@ impl Workspace {
     /// The table tab last in front on `connection`, while it is still open there.
     fn last_table_tab_of(&self, connection: Uuid) -> Option<Entity<QueryTab>> {
         let id = *self.last_table_tab.get(&connection)?;
-        self.conns.get(connection)?.queries.iter().find(|q| q.entity_id() == id).cloned()
+        self.conns.get(connection)?.all().find(|q| q.entity_id() == id).cloned()
     }
 
     /// Points the inspector and the sidebar at the table of the tab in
@@ -698,13 +715,13 @@ impl Workspace {
         let open: Vec<std::path::PathBuf> = self
             .conns
             .active()
-            .map(|c| c.queries.iter().filter_map(|q| scripts::tab_file(q, cx)).collect())
+            .map(|c| c.all().filter_map(|q| scripts::tab_file(q, cx)).collect())
             .unwrap_or_default();
         let dirty: Vec<std::path::PathBuf> = self
             .conns
             .active()
             .map(|c| {
-                c.queries.iter().filter(|q| scripts::is_unsaved(q, cx)).filter_map(|q| scripts::tab_file(q, cx)).collect()
+                c.all().filter(|q| scripts::is_unsaved(q, cx)).filter_map(|q| scripts::tab_file(q, cx)).collect()
             })
             .unwrap_or_default();
         self.scripts_view.update(cx, |view, cx| {
@@ -753,7 +770,13 @@ impl Workspace {
         if !self.conns.add_query(connection, tab.clone()) {
             return;
         }
-        let subscription = cx.subscribe_in(&tab, window, |this, tab, event: &QueryTabEvent, window, cx| {
+        self.wire_tab(&tab, window, cx);
+    }
+
+    /// Follows a tab just put in the strip (a query tab or a scratch tab)
+    /// and brings what shows it up to date.
+    fn wire_tab(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        let subscription = cx.subscribe_in(tab, window, |this, tab, event: &QueryTabEvent, window, cx| {
             let tab = tab.clone();
             if let QueryTabEvent::CursorMoved { line, col } = event
                 && this.active_tab() == Some(&tab)
@@ -809,7 +832,7 @@ impl Workspace {
         let names: Vec<String> = self
             .conns
             .active()
-            .map(|conn| conn.queries.iter().filter_map(|q| q.read(cx).table(cx)).collect())
+            .map(|conn| conn.all().filter_map(|q| q.read(cx).table(cx)).collect())
             .unwrap_or_default();
         self.explorer.update(cx, |explorer, cx| explorer.set_open_tables(names, cx));
     }
@@ -905,9 +928,15 @@ impl Workspace {
             ShellCommand::ToggleSidebar => self.set_sidebar_visible(!self.show_sidebar, cx),
             ShellCommand::ShowDatabaseView => self.show_sidebar_view(SidebarView::Database, cx),
             ShellCommand::ShowScriptsView => self.show_sidebar_view(SidebarView::Scripts, cx),
+            ShellCommand::AddFolder => {
+                self.show_sidebar_view(SidebarView::Scripts, cx);
+                self.scripts_view.update(cx, |view, cx| view.add_folder(window, cx));
+            }
             ShellCommand::RefreshSidebar => self.refresh_sidebar(cx),
             ShellCommand::OpenScriptFile => self.open_script_dialog(window, cx),
             ShellCommand::SaveScript => self.save_front(false, window, cx),
+            // A scratch tab stays on its scratch file.
+            ShellCommand::SaveScriptAs if self.active_tab().is_some_and(|t| self.is_scratch_tab(t)) => {}
             ShellCommand::SaveScriptAs => self.save_front(true, window, cx),
             ShellCommand::SaveAll => self.save_all(window, cx),
             ShellCommand::ToggleDetails => self.toggle_inspector(cx),
@@ -973,7 +1002,7 @@ impl Workspace {
     /// connection in front, wrapping around at the ends.
     fn step_query_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(conn) = self.conns.active() else { return };
-        if let Some(ix) = crate::conn_tabs::wrap_step(conn.front, conn.queries.len(), forward) {
+        if let Some(ix) = crate::conn_tabs::wrap_step(conn.front, conn.len(), forward) {
             self.select_query_tab(ix, window, cx);
         }
     }
@@ -1019,7 +1048,7 @@ impl Workspace {
             let Some(tab) = self.find_query(id) else { continue };
             if self.conns.show_query(&tab) {
                 if let Some(conn) = self.conns.active_id() {
-                    ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(conn, cx));
+                    self.point_at(conn, cx);
                 }
                 self.sync_open_tables(cx);
                 self.focus_front(window, cx);
@@ -1030,7 +1059,7 @@ impl Workspace {
     }
 
     fn find_query(&self, id: EntityId) -> Option<Entity<QueryTab>> {
-        self.conns.tabs().iter().flat_map(|t| t.queries.iter()).find(|q| q.entity_id() == id).cloned()
+        self.conns.tabs().iter().flat_map(|t| t.all()).find(|q| q.entity_id() == id).cloned()
     }
 
     /// Asks for the query tab's new name (F2). A script is named after its
@@ -1038,6 +1067,10 @@ impl Workspace {
     /// or a tab without a file gets the name as its title, and an empty name
     /// goes back to the title its SQL gives it.
     pub fn rename_tab(&mut self, tab: Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        // A scratch tab is named after its connection.
+        if self.is_scratch_tab(&tab) {
+            return;
+        }
         if scripts::tab_file(&tab, cx).is_some() && !tab.read(cx).is_table_tab() {
             self.ask_script_name(tab, files::ScriptName::Rename, window, cx);
             return;
@@ -1113,6 +1146,10 @@ impl Workspace {
     /// As the last tab of a session with an open transaction it asks first
     /// (`GuardReason::LeaveSession`); Cancel keeps it there.
     pub fn move_tab(&mut self, tab: &Entity<QueryTab>, to: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        // A scratch tab belongs to its connection.
+        if self.is_scratch_tab(tab) {
+            return;
+        }
         if tab.read(cx).connection(cx) != Some(to)
             && let Some(key) = files::leaving_ends_transaction(tab, cx)
         {
@@ -1194,7 +1231,7 @@ impl Workspace {
                 .conns
                 .tabs()
                 .iter()
-                .map(|c| crate::palette::OpenConnection { id: c.id, tabs: c.queries.clone(), front: c.front })
+                .map(|c| crate::palette::OpenConnection { id: c.id, tabs: c.strip(), front: c.front })
                 .collect(),
             active: self.conns.active_id(),
             visited: self.nav.visited().to_vec(),
@@ -1377,7 +1414,7 @@ impl Workspace {
             .tabs()
             .iter()
             .enumerate()
-            .filter(|(ix, t)| *ix != active_ix && t.queries.iter().any(|q| self.unseen.contains(&q.entity_id())))
+            .filter(|(ix, t)| *ix != active_ix && t.all().any(|q| self.unseen.contains(&q.entity_id())))
             .map(|(_, t)| t.id)
             .collect();
         let tabs: Vec<Tab> = infos
@@ -1675,18 +1712,19 @@ impl Workspace {
             // No connection: nothing to run, but Preferences stays at hand.
             return TabBar::new("documents").suffix(commands).into_any_element();
         };
-        let titles: Vec<SharedString> = conn.queries.iter().map(|q| q.read(cx).title()).collect();
+        let titles: Vec<SharedString> = conn.all().map(|q| q.read(cx).title()).collect();
         let labels = self.tab_labels(&titles, conn.front, window, cx);
         let tabs: Vec<Tab> = conn
-            .queries
-            .iter()
+            .all()
             .enumerate()
             .map(|(ix, tab)| {
                 let title = titles[ix].clone();
                 let label = labels[ix].clone();
                 let table = tab.read(cx).table_target().cloned();
                 let file = tab.read(cx).file_path().map(jnana_scripts::display_path);
+                let scratch = conn.is_scratch(tab);
                 let tip: SharedString = match (&table, file) {
+                    _ if scratch => format!("{title}\nScratch file, kept between sessions").into(),
                     (Some(t), _) => format!("{title}\n{} · table tab", t.schema()).into(),
                     (None, Some(path)) => format!("{title}\n{path}").into(),
                     (None, None) => format!("{title}\nQuery tab").into(),
@@ -1726,7 +1764,9 @@ impl Workspace {
                         if running {
                             this.child(gpui_kit::component::spinner::Spinner::new().xsmall())
                         } else {
-                            let icon = if let Some(kind) = table_kind {
+                            let icon = if scratch {
+                                AppIcon::Scratch
+                            } else if let Some(kind) = table_kind {
                                 AppIcon::for_object(kind)
                             } else if table.is_some() {
                                 AppIcon::Table
@@ -1756,21 +1796,24 @@ impl Workspace {
                                         }),
                                 )
                             })
-                            .child(tab_close(
-                                group,
-                                front,
-                                Button::new(("close-tab", tab.entity_id().as_u64()))
-                                    .accessibility_label("Close tab")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.request_close_query_tab(&close, window, cx)
-                                    })),
-                            )),
+                            // A scratch tab closes only with its connection.
+                            .when(!scratch, |row| {
+                                row.child(tab_close(
+                                    group,
+                                    front,
+                                    Button::new(("close-tab", tab.entity_id().as_u64()))
+                                        .accessibility_label("Close tab")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.request_close_query_tab(&close, window, cx)
+                                        })),
+                                ))
+                            }),
                     )
             })
             .collect();
         TabBar::new(ElementId::Name(format!("documents-{}", conn.id).into()))
             .track_scroll(&self.query_tabs_scroll)
-            .when(!conn.queries.is_empty(), |bar| bar.selected_index(conn.front))
+            .when(!conn.is_empty(), |bar| bar.selected_index(conn.front))
             .on_click(cx.listener(|this, ix: &usize, window, cx| this.select_query_tab(*ix, window, cx)))
             .children(tabs)
             // Right after the last tab, where a new one appears.
@@ -2665,7 +2708,11 @@ fn query_tab_menu(
 ) -> PopupMenu {
     let (Some(ws), Some(tab)) = (workspace.upgrade(), tab.upgrade()) else { return menu };
     let here = ws.read(cx).conns.locate(&tab).map(|(id, _)| id);
-    let siblings = here.and_then(|id| ws.read(cx).conns.get(id)).map(|t| t.queries.len()).unwrap_or(0);
+    // Tabs "Close other tabs" would close: never the scratch tab.
+    let closable_others =
+        here.and_then(|id| ws.read(cx).conns.get(id)).is_some_and(|t| t.queries.iter().any(|q| *q != tab));
+    // A scratch tab keeps its name and connection, and closes only with it.
+    let scratch = ws.read(cx).is_scratch_tab(&tab);
     let others: Vec<(Uuid, String)> = {
         let connections = ConnectionRegistry::global(cx).read(cx);
         ws.read(cx)
@@ -2682,9 +2729,9 @@ fn query_tab_menu(
         })
     };
     let menu = menu
-        .item(command("Rename…", ShellCommand::RenameTab).action(Box::new(RenameTab)))
+        .item(command("Rename…", ShellCommand::RenameTab).action(Box::new(RenameTab)).disabled(scratch))
         .item(command("Duplicate", ShellCommand::DuplicateTab));
-    let menu = if others.is_empty() {
+    let menu = if others.is_empty() || scratch {
         menu.item(PopupMenuItem::new("Move to connection").disabled(true))
     } else {
         let workspace = workspace.clone();
@@ -2703,8 +2750,8 @@ fn query_tab_menu(
     };
     menu.item(command("Copy SQL", ShellCommand::CopySql))
         .separator()
-        .item(command("Close other tabs", ShellCommand::CloseOtherTabs).disabled(siblings < 2))
-        .item(command("Close tab", ShellCommand::CloseTab).action(Box::new(CloseTab)))
+        .item(command("Close other tabs", ShellCommand::CloseOtherTabs).disabled(!closable_others))
+        .item(command("Close tab", ShellCommand::CloseTab).action(Box::new(CloseTab)).disabled(scratch))
 }
 
 /// "PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)" → "PostgreSQL 16.15";

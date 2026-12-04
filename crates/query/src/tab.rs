@@ -3,7 +3,7 @@
 
 use gpui_kit::base::TestSupportExt as _;
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -928,7 +928,7 @@ impl QueryTab {
                         let tab = cx.entity().downgrade();
                         this.ask_confirmation(confirmation, window, cx, move |token, window, cx| {
                             _ = tab.update(cx, |tab, cx| {
-                                let req = RunRequest { token: Some(token), expect_epoch, expect_txn };
+                                let req = RunRequest { token: Some(token), expect_epoch, expect_txn, ..RunRequest::default() };
                                 tab.explain_with(analyze, req, window, cx);
                             });
                         });
@@ -1639,7 +1639,8 @@ impl QueryTab {
                         if this.running.is_some() {
                             return;
                         }
-                        let req = RunRequest { token: Some(token), expect_epoch: r.expect_epoch, expect_txn: r.expect_txn };
+                        let source_file = this.file_path().map(Path::to_path_buf);
+                        let req = RunRequest { token: Some(token), expect_epoch: r.expect_epoch, expect_txn: r.expect_txn, source_file };
                         this.launch(r.script, r.total, r.kind, r.base, r.session, r.row_limit, req, window, cx);
                     });
                 });

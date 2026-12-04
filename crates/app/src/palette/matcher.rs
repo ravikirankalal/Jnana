@@ -1,6 +1,8 @@
 //! Fuzzy matching for the palette: every character of the query, in order,
-//! somewhere in the text (case-insensitive), scored so that runs of
-//! consecutive characters, word starts and an early start rank first. The
+//! in the text (case-insensitive), in runs or at word starts (a letter or
+//! two may be missing inside a word), scored so that runs of consecutive
+//! characters, word starts and an early start rank first. One swapped pair
+//! of neighbouring letters is forgiven, ranked below real matches. The
 //! matched characters are returned so the row can colour exactly those.
 //!
 //! Plain functions over `&str`, free of UI, so the ranking rules are tested
@@ -22,6 +24,12 @@ const FIRST_CHAR: i32 = 20;
 const GAP: i32 = 2;
 const GAP_MAX: i32 = 20;
 const EXACT: i32 = 60;
+/// Letters that may be missing between two matched ones inside a word.
+const SKIP_MAX: usize = 2;
+/// Shortest query that forgives one swapped pair of letters.
+const TRANSPOSE_MIN: usize = 3;
+/// What a swapped pair costs: below a real match of the same letters.
+const TRANSPOSED: i32 = 40;
 
 /// Longest text scored with the full pass; longer texts (SQL) only take a
 /// case-insensitive substring match.
@@ -47,6 +55,12 @@ fn fold(c: char) -> char {
 
 /// Fuzzy-matches `query` (already trimmed) against `text`; `None` when some
 /// query character is missing. An empty query matches everything with 0.
+///
+/// Letters may be skipped inside a word (a missing letter or two), but a
+/// jump to another word must land on that word's start, so `cust` does not
+/// find "Back to previous tab" by its scattered letters. When nothing
+/// matches, one swapped pair of neighbouring letters is forgiven
+/// (`prodcuts` finds "products"), scored below any real match.
 pub fn fuzzy(query: &str, text: &str) -> Option<Match> {
     let q: Vec<char> = query.chars().map(fold).collect();
     if q.is_empty() {
@@ -57,9 +71,44 @@ pub fn fuzzy(query: &str, text: &str) -> Option<Match> {
         return substring(query, text);
     }
     let folded: Vec<char> = chars.iter().copied().map(fold).collect();
+    if let Some(m) = place(&q, &chars, &folded) {
+        return Some(m);
+    }
+    if q.len() < TRANSPOSE_MIN {
+        return None;
+    }
+    let mut best: Option<Match> = None;
+    let mut swapped = q.clone();
+    for i in 0..q.len() - 1 {
+        if q[i] == q[i + 1] {
+            continue;
+        }
+        swapped.swap(i, i + 1);
+        if let Some(m) = place(&swapped, &chars, &folded)
+            && best.as_ref().is_none_or(|b| m.score > b.score)
+        {
+            best = Some(m);
+        }
+        swapped.swap(i, i + 1);
+    }
+    best.map(|mut m| {
+        m.score -= TRANSPOSED;
+        m
+    })
+}
+
+/// Whether the next query letter may sit at `j` after the previous one at
+/// `k` with letters skipped between: at a word start, or later in the same
+/// word with at most [`SKIP_MAX`] letters missing.
+fn gap_allowed(chars: &[char], k: usize, j: usize) -> bool {
+    word_start(chars, j) || (j - k - 1 <= SKIP_MAX && !(k + 1..j).any(|t| word_start(chars, t) || is_separator(chars[t])))
+}
+
+/// The best placement of `q` in the text (see [`fuzzy`]), or `None`.
+fn place(q: &[char], chars: &[char], folded: &[char]) -> Option<Match> {
     // Quick reject: is it a subsequence at all?
     let mut qi = 0;
-    for &c in &folded {
+    for &c in folded {
         if qi < q.len() && c == q[qi] {
             qi += 1;
         }
@@ -81,7 +130,7 @@ pub fn fuzzy(query: &str, text: &str) -> Option<Match> {
             if j == 0 {
                 s += FIRST_CHAR;
             }
-            if word_start(&chars, j) {
+            if word_start(chars, j) {
                 s += WORD_START;
             }
             best[0][j] = s;
@@ -92,7 +141,7 @@ pub fn fuzzy(query: &str, text: &str) -> Option<Match> {
             if folded[j] != q[i] {
                 continue;
             }
-            let bonus = HIT + if word_start(&chars, j) { WORD_START } else { 0 };
+            let bonus = HIT + if word_start(chars, j) { WORD_START } else { 0 };
             let mut top = NONE;
             let mut arg = usize::MAX;
             for k in (i - 1)..j {
@@ -101,8 +150,10 @@ pub fn fuzzy(query: &str, text: &str) -> Option<Match> {
                 }
                 let s = if k + 1 == j {
                     best[i - 1][k] + CONSECUTIVE
-                } else {
+                } else if gap_allowed(chars, k, j) {
                     best[i - 1][k] - ((j - k - 1) as i32 * GAP).min(GAP_MAX)
+                } else {
+                    continue;
                 };
                 if s > top {
                     top = s;
@@ -213,6 +264,31 @@ mod tests {
         assert!(score("ord", "reorder_stock()") > score("ord", "rexoxrxd"), "a run beats scattered letters");
         assert!(score("orders", "orders") > score("orders", "orders_by_day"), "an exact match is first");
         assert!(score("oi", "order_items") > score("oi", "notification"), "word starts count");
+    }
+
+    #[test]
+    fn a_missing_letter_inside_a_word_still_matches() {
+        assert!(fuzzy("custmers", "customers").is_some());
+        assert!(fuzzy("ORDR", "orders").is_some());
+        assert_eq!(hits("rbc", "revenue_by_country"), vec![0, 8, 11], "word starts");
+    }
+
+    #[test]
+    fn scattered_letters_across_words_do_not_match() {
+        assert!(fuzzy("cust", "Back to previous tab").is_none(), "u, s, t sit mid-word in other words");
+        assert!(fuzzy("emp", "customers_sample.sql").is_none());
+        assert!(fuzzy("ordr", "Toggle word wrap").is_none());
+        assert!(fuzzy("cus", "customers").is_some());
+    }
+
+    #[test]
+    fn one_swapped_pair_is_forgiven_below_real_matches() {
+        let m = fuzzy("prodcuts", "products").expect("a transposition is forgiven");
+        assert_eq!(m.hits.len(), 8);
+        let real = fuzzy("products", "products").unwrap().score;
+        assert!(m.score < real);
+        assert!(fuzzy("od", "do").is_none(), "too short to forgive");
+        assert!(fuzzy("xyz", "products").is_none());
     }
 
     #[test]

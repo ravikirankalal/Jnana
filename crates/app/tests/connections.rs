@@ -103,6 +103,9 @@ fn confirming_session(ui: &Ui, cx: &mut TestAppContext) -> (Uuid, gpui_kit::Enti
         });
     });
     push(cx, CONFIRM_ID, vec![SessionEvent::State(snap(0, None))]);
+    // A query tab: the scratch tab in front never closes on its own (⌘W
+    // does nothing there), and these tests close the tab.
+    ui.press(cx, "secondary-t");
     (CONFIRM_ID, ui.front(cx))
 }
 

@@ -54,7 +54,37 @@ pub struct Preview {
     pub columns_note: Option<SharedString>,
 }
 
-/// "4: primary key, foreign key, 2 checks".
+/// Longest file location the preview's fact line shows whole.
+const LOCATION_MAX: usize = 44;
+
+/// A file's location for the preview's one line: the whole path when it
+/// fits, else its end, whole folders dropped from the start (`…/orders/
+/// orders_by_day.sql`), so the file name is never the part cut off.
+pub fn file_location(shown: &str) -> String {
+    if shown.chars().count() <= LOCATION_MAX {
+        return shown.to_string();
+    }
+    let sep = std::path::MAIN_SEPARATOR;
+    let parts: Vec<&str> = shown.split(sep).collect();
+    let mut out = parts.last().copied().unwrap_or(shown).to_string();
+    for part in parts[..parts.len().saturating_sub(1)].iter().rev() {
+        let longer = format!("{part}{sep}{out}");
+        if longer.chars().count() + 2 > LOCATION_MAX {
+            break;
+        }
+        out = longer;
+    }
+    format!("…{sep}{out}")
+}
+
+/// The constraints the inspector lists and counts: every one, the
+/// primary key first ("2: primary key, unique").
+pub fn listed_kinds(constraints: &[(ConstraintKind, Vec<String>)]) -> Vec<ConstraintKind> {
+    let kinds = constraints.iter().map(|(k, _)| *k);
+    kinds.clone().filter(|k| *k == ConstraintKind::PrimaryKey).chain(kinds.filter(|k| *k != ConstraintKind::PrimaryKey)).collect()
+}
+
+/// "3: foreign key, 2 checks".
 pub fn constraint_summary(kinds: &[ConstraintKind]) -> String {
     if kinds.is_empty() {
         return "none".into();
@@ -129,6 +159,10 @@ pub struct PreviewContext<'a> {
     pub text: Option<&'a str>,
     /// Query tabs: the file the tab shows.
     pub tab_file: Option<String>,
+    /// Recent queries from a file that is still there: the line the
+    /// statement starts on, `Some(None)` when it was edited away, `None`
+    /// while the file is read.
+    pub statement_line: Option<Option<usize>>,
     pub now: i64,
     pub local_now: chrono::DateTime<chrono::Local>,
 }
@@ -176,7 +210,7 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
             out.facts.push(fact(
                 "Constraints",
                 info.and_then(|i| i.constraints.as_ref())
-                    .map(|c| constraint_summary(&c.iter().map(|(k, _)| *k).collect::<Vec<_>>()))
+                    .map(|c| constraint_summary(&listed_kinds(c)))
                     .unwrap_or_else(|| pending().into()),
             ));
             if item.open {
@@ -190,10 +224,29 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
                 });
             }
         }
-        (Kind::Query, Target::Query { sql, at, elapsed, summary, ok, .. }) => {
+        (Kind::Query, Target::Query { sql, at, elapsed, summary, ok, file, .. }) => {
             out.title = "Recent query".into();
-            out.place = format!("ran {}", super::sources::ran_at(*at, cx.local_now)).into();
+            out.place = match file {
+                Some(f) if f.exists => format!("from {}", item.file_note).into(),
+                Some(_) => "its file was moved or deleted".into(),
+                None => format!("ran {}", super::sources::ran_at(*at, cx.local_now)).into(),
+            };
             out.sql = sql_lines(sql);
+            if let Some(f) = file {
+                out.facts.push(fact("File", item.file_note.clone()));
+                if f.exists {
+                    let statement = match cx.statement_line {
+                        Some(Some(line)) => format!("Still in the file, line {line}"),
+                        Some(None) => "Changed in the file since it ran".to_string(),
+                        None => "…".to_string(),
+                    };
+                    out.facts.push(fact("Statement", statement));
+                }
+            }
+            if item.target.live_file().is_none() {
+                let target = super::actions::orphan_target(item);
+                out.facts.push(fact("Opens in", format!("{target}, added at the end")));
+            }
             let day = match super::sources::day_of(*at, cx.local_now) {
                 0 => "Today".to_string(),
                 1 => "Yesterday".to_string(),
@@ -207,12 +260,22 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
                 out.facts.push(fact("Error", summary.lines().next().unwrap_or_default().to_string()));
             }
         }
+        (Kind::Scratch, Target::File { .. }) => {
+            out.place = "scratch file".into();
+            if let Some(text) = cx.text {
+                out.sql = sql_lines(text);
+            }
+            out.facts.push(fact("Stored", "Jnana’s data folder, kept between sessions"));
+            if !item.meta.is_empty() {
+                out.facts.push(fact("Edited", item.meta.clone()));
+            }
+        }
         (Kind::File, Target::File { path, .. }) => {
             out.place = item.detail.clone();
             if let Some(text) = cx.text {
                 out.sql = sql_lines(text);
             }
-            out.facts.push(fact("File", crate::scripts::display_path(path)));
+            out.facts.push(fact("File", file_location(&crate::scripts::display_path(path))));
             if !item.meta.is_empty() {
                 out.facts.push(fact("Modified", item.meta.clone()));
             }
@@ -226,7 +289,7 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
                 out.sql = sql_lines(text);
             }
             if let Some(file) = &cx.tab_file {
-                out.facts.push(fact("File", file.clone()));
+                out.facts.push(fact("File", file_location(file)));
             }
             if item.current {
                 out.facts.push(fact("Tab", "Open now"));
@@ -277,6 +340,14 @@ mod tests {
         assert_eq!(constraint_summary(&[K::PrimaryKey, K::ForeignKey, K::Check, K::Check]), "4: primary key, foreign key, 2 checks");
         assert_eq!(constraint_summary(&[K::Unique]), "1: unique");
         assert_eq!(constraint_summary(&[]), "none");
+        if cfg!(unix) {
+            let long = "/tmp/claude-0/-home-user-Jnana/fa6c49f0/scratchpad/pal-scripts/orders/orders_by_day.sql";
+            assert_eq!(file_location(long), "…/pal-scripts/orders/orders_by_day.sql", "the file name stays");
+            assert_eq!(file_location("~/Documents/Jnana/a.sql"), "~/Documents/Jnana/a.sql");
+        }
+        // Counted as the inspector counts them, the primary key first.
+        let products = vec![(K::Unique, vec!["sku".to_string()]), (K::PrimaryKey, vec!["id".to_string()])];
+        assert_eq!(constraint_summary(&listed_kinds(&products)), "2: primary key, unique");
     }
 
     #[test]

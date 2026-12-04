@@ -43,7 +43,7 @@ impl Workspace {
     /// names them.
     fn pool_tab_infos(&self, id: Uuid, cx: &App) -> Vec<TabInfo> {
         let Some(conn) = self.conns.get(id) else { return Vec::new() };
-        conn.queries.iter().map(|q| TabInfo { id: q.entity_id(), title: q.read(cx).title() }).collect()
+        conn.all().map(|q| TabInfo { id: q.entity_id(), title: q.read(cx).title() }).collect()
     }
 
     /// The status bar's Connections segment of `id`, with its popover above

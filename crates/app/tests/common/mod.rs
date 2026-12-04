@@ -99,6 +99,9 @@ pub fn boot_with(cx: &mut TestAppContext, reset: bool) -> Ui {
                 s.set_save_new_mode(jnana_scripts::SaveNewMode::JnanaFolder, cx);
                 s.set_root(Some(root), cx);
             });
+            // Scratch files too: every test opens the same connection, and
+            // its scratch file would carry one test's text into the next.
+            jnana::scratch::set_dir(config_dir().join(format!("scratch-{}", uuid::Uuid::new_v4())), cx);
         }
     });
     let (window, workspace) = cx.update(|cx| {

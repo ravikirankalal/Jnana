@@ -58,11 +58,16 @@ impl Workspace {
         if ConnectionRegistry::global(cx).read(cx).profile(connection).is_none() {
             return;
         }
+        // A scratch file has one tab, its connection's scratch tab.
+        if let Some(owner) = crate::scratch::connection_of(path, cx) {
+            self.show_scratch(owner, window, cx);
+            return;
+        }
         let existing = self.conns.get(connection).and_then(|c| {
-            c.queries.iter().find(|q| scripts::tab_file(q, cx).as_deref() == Some(path)).cloned()
+            c.all().find(|q| scripts::tab_file(q, cx).as_deref() == Some(path)).cloned()
         });
         self.conns.open(connection);
-        ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
+        self.point_at(connection, cx);
         if let Some(tab) = existing {
             self.conns.show_query(&tab);
             self.sync_open_tables(cx);
@@ -293,7 +298,7 @@ impl Workspace {
     /// first (Cancel skips that tab). Other connections are left alone.
     pub(super) fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(conn) = self.conns.active() else { return };
-        let mut tabs = conn.queries.clone();
+        let mut tabs = conn.strip();
         // The front tab first.
         if conn.front < tabs.len() {
             let front = tabs.remove(conn.front);
@@ -347,7 +352,7 @@ impl Workspace {
     pub(super) fn flush_before_leaving(&mut self, window: &mut Window, cx: &mut Context<Self>, then: Then) {
         // Which connections and tabs are open, for the next launch.
         self.persist_session(cx);
-        let tabs: Vec<Entity<QueryTab>> = self.conns.tabs().iter().flat_map(|c| c.queries.iter().cloned()).collect();
+        let tabs: Vec<Entity<QueryTab>> = self.conns.tabs().iter().flat_map(|c| c.all().cloned()).collect();
         let outcome = flush(&tabs, cx);
         if outcome.failed > 0 {
             log::warn!("couldn’t save {} file(s) before leaving: {}", outcome.failed, outcome.error);
@@ -370,7 +375,7 @@ impl Workspace {
         let tab = tabs.remove(0);
         if self.conns.show_query(&tab) {
             if let Some(id) = self.conns.active_id() {
-                ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(id, cx));
+                self.point_at(id, cx);
             }
             self.focus_front(window, cx);
             cx.notify();
@@ -395,6 +400,10 @@ impl Workspace {
 
     /// Closes a query tab; in Ask mode a never-saved tab asks first.
     pub(super) fn request_close_query_tab(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        // A scratch tab closes only with its connection: ⌘W does nothing.
+        if self.is_scratch_tab(tab) {
+            return;
+        }
         // A transaction would close with the tab: Commit, Roll back or Cancel first.
         if let Some(key) = closing_ends_transaction(tab, cx) {
             let this = cx.entity().downgrade();
@@ -497,7 +506,7 @@ impl Workspace {
             && self.conns.show_query(&tab)
         {
             if let Some(conn) = self.conns.active_id() {
-                ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(conn, cx));
+                self.point_at(conn, cx);
             }
             self.sync_open_tables(cx);
             self.focus_front(window, cx);

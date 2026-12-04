@@ -6,6 +6,10 @@
 //! one when it was last), as browsers and editors do; closing a tab behind
 //! leaves the front one where it is. The same rule holds for connection tabs
 //! and for the query tabs inside one.
+//!
+//! Each connection has at most one scratch tab, held apart from its other
+//! query tabs so a second can't exist: first in the strip, never closed on
+//! its own (only with its connection), never moved.
 
 use uuid::Uuid;
 
@@ -13,18 +17,66 @@ use uuid::Uuid;
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConnTab<Q> {
     pub id: Uuid,
+    /// The connection's scratch tab, first in its strip.
+    pub scratch: Option<Q>,
+    /// The other query tabs (query, file and table tabs), after it.
     pub queries: Vec<Q>,
-    /// Index of the query tab in front, remembered while another connection is.
+    /// Index of the query tab in front, in strip order (the scratch tab
+    /// first), remembered while another connection is.
     pub front: usize,
 }
 
 impl<Q: PartialEq> ConnTab<Q> {
     fn new(id: Uuid) -> Self {
-        Self { id, queries: Vec::new(), front: 0 }
+        Self { id, scratch: None, queries: Vec::new(), front: 0 }
+    }
+
+    /// Every query tab in strip order: the scratch tab, then the others.
+    pub fn all(&self) -> impl Iterator<Item = &Q> {
+        self.scratch.iter().chain(self.queries.iter())
+    }
+
+    /// How many tabs the strip shows.
+    pub fn len(&self) -> usize {
+        self.queries.len() + usize::from(self.scratch.is_some())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The tab at `ix` in strip order.
+    pub fn at(&self, ix: usize) -> Option<&Q> {
+        self.all().nth(ix)
+    }
+
+    /// Where `query` is in strip order.
+    pub fn index_of(&self, query: &Q) -> Option<usize> {
+        self.all().position(|q| q == query)
+    }
+
+    pub fn contains(&self, query: &Q) -> bool {
+        self.index_of(query).is_some()
+    }
+
+    pub fn is_scratch(&self, query: &Q) -> bool {
+        self.scratch.as_ref() == Some(query)
+    }
+
+    /// Where the closable tabs start in strip order.
+    fn offset(&self) -> usize {
+        usize::from(self.scratch.is_some())
     }
 
     pub fn front_query(&self) -> Option<&Q> {
-        self.queries.get(self.front)
+        self.at(self.front)
+    }
+}
+
+impl<Q: PartialEq + Clone> ConnTab<Q> {
+    /// Every query tab in strip order, owned.
+    pub fn strip(&self) -> Vec<Q> {
+        self.all().cloned().collect()
     }
 }
 
@@ -133,14 +185,32 @@ impl<Q: PartialEq> ConnTabs<Q> {
     pub fn add_query(&mut self, id: Uuid, query: Q) -> bool {
         let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return false };
         tab.queries.push(query);
-        tab.front = tab.queries.len() - 1;
+        tab.front = tab.len() - 1;
         true
+    }
+
+    /// Gives connection `id` (which must be open) its scratch tab, first in
+    /// its strip and in front. False when it has no tab or already has a
+    /// scratch tab: there is never a second.
+    pub fn set_scratch(&mut self, id: Uuid, query: Q) -> bool {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else { return false };
+        if tab.scratch.is_some() {
+            return false;
+        }
+        tab.scratch = Some(query);
+        tab.front = 0;
+        true
+    }
+
+    /// Connection `id`'s scratch tab, if it is open and has one.
+    pub fn scratch(&self, id: Uuid) -> Option<&Q> {
+        self.get(id).and_then(|t| t.scratch.as_ref())
     }
 
     /// Puts query tab `ix` of the connection in front in front.
     pub fn select_query(&mut self, ix: usize) -> bool {
         match self.tabs.get_mut(self.active) {
-            Some(tab) if ix < tab.queries.len() => {
+            Some(tab) if ix < tab.len() => {
                 tab.front = ix;
                 true
             }
@@ -148,18 +218,24 @@ impl<Q: PartialEq> ConnTabs<Q> {
         }
     }
 
-    /// Removes a query tab from whichever connection holds it.
+    /// Removes a query tab from whichever connection holds it. A scratch
+    /// tab is never removed: it closes only with its connection.
     pub fn remove_query(&mut self, query: &Q) -> Option<Q> {
         let tab = self.tabs.iter_mut().find(|t| t.queries.contains(query))?;
         let ix = tab.queries.iter().position(|q| q == query)?;
         let removed = tab.queries.remove(ix);
-        tab.front = front_after_remove(tab.front, ix, tab.queries.len());
+        tab.front = front_after_remove(tab.front, ix + tab.offset(), tab.len());
         Some(removed)
     }
 
-    /// The connection holding `query`, and its index there.
+    /// The connection holding `query`, and its index there in strip order.
     pub fn locate(&self, query: &Q) -> Option<(Uuid, usize)> {
-        self.tabs.iter().find_map(|t| t.queries.iter().position(|q| q == query).map(|ix| (t.id, ix)))
+        self.tabs.iter().find_map(|t| t.index_of(query).map(|ix| (t.id, ix)))
+    }
+
+    /// Whether `query` is a connection's scratch tab.
+    pub fn is_scratch(&self, query: &Q) -> bool {
+        self.tabs.iter().any(|t| t.is_scratch(query))
     }
 
     /// Brings `query` to the front, with its connection. False when no
@@ -181,14 +257,14 @@ impl<Q: PartialEq> ConnTabs<Q> {
         self.add_query(to, moved)
     }
 
-    /// Removes every query tab of `query`'s connection but `query`, and
-    /// returns them.
+    /// Removes every query tab of `query`'s connection but `query` and the
+    /// scratch tab, and returns them.
     pub fn remove_others(&mut self, query: &Q) -> Vec<Q> {
-        let Some(tab) = self.tabs.iter_mut().find(|t| t.queries.contains(query)) else { return Vec::new() };
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.contains(query)) else { return Vec::new() };
         let all = std::mem::take(&mut tab.queries);
         let (keep, removed): (Vec<Q>, Vec<Q>) = all.into_iter().partition(|q| q == query);
         tab.queries = keep;
-        tab.front = 0;
+        tab.front = tab.index_of(query).unwrap_or(0);
         removed
     }
 
@@ -388,6 +464,36 @@ mod tests {
         assert_eq!(tabs.remove_others(&3), vec![1, 2, 4]);
         assert_eq!(tabs.front_query(), Some(&3));
         assert!(tabs.remove_others(&9).is_empty());
+    }
+
+    #[test]
+    fn a_connection_has_one_scratch_tab_first_that_never_closes_alone() {
+        let id = ids(1)[0];
+        let mut tabs = ConnTabs::default();
+        tabs.open(id);
+        tabs.add_query(id, 1);
+        assert!(tabs.set_scratch(id, 0));
+        assert!(!tabs.set_scratch(id, 9), "never a second");
+        assert!(!tabs.set_scratch(Uuid::new_v4(), 9));
+        tabs.add_query(id, 2);
+        let conn = tabs.get(id).unwrap();
+        assert_eq!(conn.strip(), vec![0, 1, 2], "scratch first");
+        assert_eq!(conn.front_query(), Some(&2));
+        assert_eq!(tabs.scratch(id), Some(&0));
+        assert!(tabs.is_scratch(&0) && !tabs.is_scratch(&1));
+        assert_eq!(tabs.locate(&1), Some((id, 1)));
+        // Not closed, moved or closed as one of the others.
+        assert_eq!(tabs.remove_query(&0), None);
+        assert!(!tabs.move_query(&0, Uuid::new_v4()));
+        assert_eq!(tabs.remove_others(&2), vec![1]);
+        assert_eq!(tabs.get(id).unwrap().strip(), vec![0, 2]);
+        assert_eq!(tabs.front_query(), Some(&2));
+        // Closing the last other tab brings the scratch tab forward.
+        tabs.remove_query(&2);
+        assert_eq!(tabs.front_query(), Some(&0));
+        assert!(tabs.select_query(0) && !tabs.select_query(1));
+        // It goes with its connection.
+        assert_eq!(tabs.close(id).unwrap().scratch, Some(0));
     }
 
     #[test]

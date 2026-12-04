@@ -237,11 +237,14 @@ pub struct RunRequest {
     /// The transaction the caller saw open with `expect_epoch`, named in
     /// the refusal.
     pub expect_txn: Option<TxnId>,
+    /// The script file the run comes from (its tab's file), kept with each
+    /// statement in History so it can be opened there again.
+    pub source_file: Option<std::path::PathBuf>,
 }
 
 impl RunRequest {
     pub fn with_token(token: Option<ConfirmToken>) -> Self {
-        Self { token, expect_epoch: None, expect_txn: None }
+        Self { token, ..Self::default() }
     }
 }
 

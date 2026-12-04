@@ -9,6 +9,8 @@ mod common;
 
 use common::*;
 use gpui_kit::TestAppContext;
+#[allow(unused_imports)]
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 
 fn open(ui: &Ui, cx: &mut TestAppContext) {
     ui.press(cx, "secondary-k");
@@ -157,5 +159,91 @@ fn picked_actions_come_first_next_time(cx: &mut TestAppContext) {
         let used = visible_label(w, "Toggle output panel").bounds();
         let first_action = visible_label(w, "Run statement").bounds();
         assert!(used.top() < first_action.top(), "Recently used is listed first");
+    });
+}
+
+/// `nfs-prod`, a Production profile on a port nothing listens on.
+fn add_prod(cx: &mut TestAppContext) -> uuid::Uuid {
+    let id = uuid::Uuid::from_u128(0x6e66_732d_7072_6f64_0000_0000_0000_0042);
+    cx.update(|cx| {
+        let mut p = jnana_db::ConnectionProfile::new(jnana_db::Engine::Postgres);
+        p.id = id;
+        p.name = "nfs-prod".into();
+        p.host = "127.0.0.1".into();
+        p.port = 1;
+        p.database = "shop".into();
+        p.environment = Some(jnana_db::Environment::Production);
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+    id
+}
+
+#[gpui_kit::test]
+fn switching_to_a_waiting_production_connection_only_brings_it_forward(cx: &mut TestAppContext) {
+    use jnana::restore::{SavedConnection, SavedSession};
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let prod = add_prod(cx);
+    // Relaunched with shop (test) in front and Production behind it, held.
+    let session = SavedSession {
+        connections: vec![
+            SavedConnection { id: profile().id, tabs: Vec::new() },
+            SavedConnection { id: prod, tabs: Vec::new() },
+        ],
+        front: Some(profile().id),
+    };
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.restore_session(session, window, cx)));
+    open(&ui, cx);
+    ui.type_text(cx, "@nfs-prod");
+    ui.press(cx, "enter");
+    ui.settle_connection(cx);
+    // A connect attempt would fail (nothing listens) and say “Couldn’t connect”.
+    let state = ui.look(cx, |w, _| {
+        w.find(gpui_kit::ElementId::Name(format!("connection-state-{prod}").into())).label().unwrap_or_default().to_string()
+    });
+    assert_eq!(state, "Not connected", "the palette's switch does not connect a waiting Production connection");
+    assert!(ui.workspace.read_with(cx, |ws, cx| ws.shows_restore_card(cx)), "it comes forward and still asks");
+    assert!(ui.front(cx).read_with(cx, |t, _| t.is_held()), "its tab stays held");
+}
+
+#[gpui_kit::test]
+fn backspace_over_a_selection_deletes_the_text_and_keeps_the_chip(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    open(&ui, cx);
+    ui.type_text(cx, "#EMP");
+    ui.press(cx, "secondary-a");
+    ui.press(cx, "backspace");
+    ui.look(cx, |w, _| {
+        assert!(has_visible_label(w, "Scope: Tables"), "the selection goes, the chip stays");
+        assert!(!has_visible_label(w, "EMP"));
+    });
+}
+
+/// #60: arrowing past the end of a long file list keeps the last row
+/// selected and in view, with its preview (not row 2 and a blank pane).
+#[gpui_kit::test]
+fn arrowing_past_the_end_of_many_files_keeps_the_last_one_selected_and_previewed(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let folder = ui.workspace.read_with(cx, |_, cx| jnana::scripts::jnana_folder(profile().id, cx));
+    std::fs::create_dir_all(&folder).unwrap();
+    // Newest first: f000 is the newest, f130 the oldest, so f130 is last.
+    let base = std::time::SystemTime::now() - std::time::Duration::from_secs(3_600);
+    for i in 0..131u64 {
+        let path = folder.join(format!("f{i:03}.sql"));
+        std::fs::write(&path, format!("-- file {i:03}\nSELECT {i};")).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(base - std::time::Duration::from_secs(i)).unwrap();
+    }
+    open(&ui, cx);
+    ui.type_text(cx, "/");
+    ui.look(cx, |w, _| assert!(has_visible_label(w, "f000.sql"), "the files are listed"));
+    for _ in 0..140 {
+        ui.press(cx, "down");
+    }
+    ui.look(cx, |w, _| {
+        assert!(has_visible_label(w, "f130.sql"), "the last row is scrolled into view");
+        assert!(has_visible_label(w, "Preview: f130.sql"), "and it is the one previewed");
+        assert!(!has_visible_label(w, "Preview: f001.sql"));
     });
 }

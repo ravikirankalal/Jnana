@@ -29,6 +29,10 @@ pub struct HistoryEntry {
     /// Short outcome, e.g. "200 rows", "3 affected" or the error message.
     pub summary: String,
     pub ok: bool,
+    /// The script file the statement ran from, when its tab had one.
+    /// Absent in entries written before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<PathBuf>,
 }
 
 mod millis {
@@ -189,7 +193,20 @@ mod tests {
             elapsed: Duration::from_micros(12_400),
             summary: "1 row".into(),
             ok: true,
+            file: None,
         }
+    }
+
+    #[test]
+    fn the_source_file_is_kept_and_old_entries_still_load() {
+        let old = r#"{"at":"2026-11-30T19:40:13.850665748Z","connection":"d4f4cd21-ba42-40bb-b503-b0d862925102","sql":"SELECT 1","elapsed":2.25,"summary":"1 row","ok":true}"#;
+        let e: HistoryEntry = serde_json::from_str(old).expect("an entry without a file loads");
+        assert_eq!(e.file, None);
+        assert!(!serde_json::to_string(&e).unwrap().contains("file"), "no file, no key");
+        let mut with = entry(uuid::Uuid::new_v4(), "SELECT 2");
+        with.file = Some(PathBuf::from("/scripts/shop/daily.sql"));
+        let back: HistoryEntry = serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+        assert_eq!(back.file, with.file);
     }
 
     fn lines(dir: &Path) -> usize {

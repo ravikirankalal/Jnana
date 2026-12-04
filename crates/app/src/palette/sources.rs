@@ -20,7 +20,7 @@ use jnana_ui::AppIcon;
 use uuid::Uuid;
 
 use super::commands::PaletteCommand;
-use super::index::{Item, Kind, Target};
+use super::index::{Item, Kind, QueryFile, Target};
 use super::memory::Memory;
 
 /// Recent queries listed at most (the newest, one per statement).
@@ -138,6 +138,36 @@ pub fn query_sub(entry: &HistoryEntry) -> String {
     } else {
         format!("failed: {}", entry.summary.lines().next().unwrap_or_default())
     }
+}
+
+/// A recent query's file as its row names it: its folder and name
+/// ("reports/monthly.sql"), or only the name when it is gone.
+pub fn file_note(file: &QueryFile) -> String {
+    let name = file.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    if !file.exists {
+        return format!("{name} — moved or deleted");
+    }
+    match file.path.parent().and_then(|p| p.file_name()) {
+        Some(folder) => format!("{}/{name}", folder.to_string_lossy()),
+        None => name,
+    }
+}
+
+/// Where `sql` sits in a script's `text`: the statement as it ran, or the
+/// same statement without its closing semicolon. `None` once it was
+/// edited away.
+pub fn find_statement(text: &str, sql: &str) -> Option<std::ops::Range<usize>> {
+    let sql = sql.trim();
+    if sql.is_empty() {
+        return None;
+    }
+    let bare = sql.trim_end_matches(';').trim_end();
+    [sql, bare].into_iter().filter(|s| !s.is_empty()).find_map(|s| text.find(s).map(|at| at..at + s.len()))
+}
+
+/// The 1-based line where `at` falls in `text`.
+pub fn line_of(text: &str, at: usize) -> usize {
+    text[..at.min(text.len())].matches('\n').count() + 1
 }
 
 /// Everything but the files, which [`walk`] finds in the background.
@@ -303,8 +333,10 @@ pub fn gather(open: &OpenTabs, commands: &[PaletteCommand], memory: &Memory, now
         }
         let key = format!("query:{}:{}", entry.connection, line.chars().take(160).collect::<String>());
         let conn_name: SharedString = names.get(&entry.connection).cloned().unwrap_or_else(|| "—".into()).into();
+        let file = entry.file.as_ref().map(|path| QueryFile { path: path.clone(), exists: path.is_file() });
         items.push(Item {
             sub: query_sub(&entry).into(),
+            file_note: file.as_ref().map(file_note).unwrap_or_default().into(),
             bad: !entry.ok,
             meta: ran_at(entry.at, local_now).into(),
             connection: Some(entry.connection),
@@ -321,11 +353,46 @@ pub fn gather(open: &OpenTabs, commands: &[PaletteCommand], memory: &Memory, now
                 elapsed: entry.elapsed,
                 summary: entry.summary.clone().into(),
                 ok: entry.ok,
+                file,
             },
             ..base(Kind::Query, key, line)
         });
     }
+
+    // Scratch files (the folder holds a handful: read here, not walked).
+    items.extend(scratch_items(open, &names, memory, now, cx));
     items
+}
+
+/// Each scratch file: its connection's ("shop scratch"), or one kept from a
+/// deleted connection, which opens on the connection in front.
+fn scratch_items(open: &OpenTabs, names: &HashMap<Uuid, String>, memory: &Memory, now: i64, cx: &App) -> Vec<Item> {
+    let mut files = crate::scratch::list(cx);
+    files.sort_by(|a, b| b.modified.cmp(&a.modified).then(a.path.cmp(&b.path)));
+    files
+        .into_iter()
+        .enumerate()
+        .filter_map(|(rank, f)| {
+            let (label, connection, conn_name) = match f.connection {
+                Some(id) => {
+                    let name = names.get(&id)?.clone();
+                    (crate::scratch::title(&name), id, name)
+                }
+                None => (f.kept_title(), open.active?, String::new()),
+            };
+            let key = format!("scratch:{}", f.path.display());
+            Some(Item {
+                meta: f.modified.map(|m| ago(now - m)).unwrap_or_default().into(),
+                connection: f.connection,
+                conn_name: conn_name.into(),
+                icon: AppIcon::Scratch,
+                used: memory.get(&key).map(|u| u.last),
+                rank: rank as u32,
+                target: Target::File { path: f.path, connection },
+                ..base(Kind::Scratch, key, label)
+            })
+        })
+        .collect()
 }
 
 /// Every saved connection's display name.
@@ -343,6 +410,7 @@ fn base(kind: Kind, key: String, label: impl Into<SharedString>) -> Item {
         detail: SharedString::default(),
         sub: SharedString::default(),
         bad: false,
+        file_note: SharedString::default(),
         meta: SharedString::default(),
         connection: None,
         conn_name: SharedString::default(),
@@ -480,6 +548,27 @@ mod tests {
         assert_eq!(ran_at(chrono::Local.with_ymd_and_hms(2026, 11, 30, 9, 0, 0).unwrap(), now), "Monday");
         assert_eq!(ran_at(chrono::Local.with_ymd_and_hms(2026, 3, 3, 9, 0, 0).unwrap(), now), "Mar 3");
         assert_eq!(day_of(chrono::Local.with_ymd_and_hms(2026, 12, 3, 23, 0, 0).unwrap(), now), 1);
+    }
+
+    #[test]
+    fn a_query_s_file_is_named_by_its_folder_or_as_gone() {
+        let path = std::path::Path::new("scripts").join("reports").join("monthly.sql");
+        assert_eq!(file_note(&QueryFile { path: path.clone(), exists: true }), "reports/monthly.sql");
+        assert_eq!(file_note(&QueryFile { path, exists: false }), "monthly.sql — moved or deleted");
+    }
+
+    #[test]
+    fn a_statement_is_found_where_it_still_is_in_its_file() {
+        let text = "-- monthly\nSELECT 1;\n\nSELECT date_trunc('month', settled_at)\nFROM settlement_batch;\n";
+        let sql = "SELECT date_trunc('month', settled_at)\nFROM settlement_batch;";
+        let range = find_statement(text, sql).unwrap();
+        assert_eq!(&text[range.clone()], sql);
+        assert_eq!(line_of(text, range.start), 4);
+        // Run without its semicolon, or with one the file doesn't have.
+        assert_eq!(find_statement(text, "SELECT 1").map(|r| line_of(text, r.start)), Some(2));
+        assert_eq!(find_statement("SELECT 2\n", "SELECT 2;").map(|r| r.start), Some(0));
+        assert_eq!(find_statement(text, "SELECT 3;"), None, "edited away");
+        assert_eq!(find_statement(text, "  "), None);
     }
 
     #[test]

@@ -11,6 +11,7 @@ use jnana_ui::actions::{
     RunStatement, RunTableQuery, SaveAll, SaveScript, SaveScriptAs, ShowDatabaseView, ShowHistory, ShowScriptsView,
     ToggleActivity, ToggleDetails, ToggleEditMode, ToggleOutput, ToggleRawResults, ToggleSidebar,
 };
+use jnana_db::ThemeMode;
 use jnana_ui::{AppIcon, OutputDock};
 
 use crate::workspace::ShellCommand;
@@ -24,6 +25,8 @@ pub enum Route {
     Dispatch,
     /// Dispatch the action to the active query tab.
     Tab,
+    /// Set the appearance preference to this theme.
+    Theme(ThemeMode),
 }
 
 /// One palette command: id, label, icon, how it runs, and the action whose
@@ -56,19 +59,26 @@ fn pane(id: &'static str, label: impl Into<SharedString>, icon: AppIcon, route: 
 
 /// Every command, then every pane command. `connection` names the connection
 /// in front, whose tabs Save all saves; `dock` is where the output panel is,
-/// so the dock command names the other side.
-pub fn all(connection: Option<&str>, dock: OutputDock) -> Vec<PaletteCommand> {
-    let mut out = commands(connection);
+/// so the dock command names the other side; `dark` is the theme showing,
+/// so the theme command names the other one.
+pub fn all(connection: Option<&str>, dock: OutputDock, dark: bool) -> Vec<PaletteCommand> {
+    let mut out = commands(connection, dark);
     out.extend(pane_commands(dock));
     out
 }
 
 /// The commands (the Actions group).
-pub fn commands(connection: Option<&str>) -> Vec<PaletteCommand> {
+pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
     use ShellCommand as C;
     let save_all: SharedString = match connection {
         Some(name) => format!("Save all in {name}").into(),
         None => "Save all".into(),
+    };
+    // Names the theme it switches to, so ">theme" finds the one that applies.
+    let (theme_label, theme_icon, theme) = if dark {
+        ("Switch to light theme", AppIcon::Sun, ThemeMode::Light)
+    } else {
+        ("Switch to dark theme", AppIcon::Moon, ThemeMode::Dark)
     };
     vec![
         command("run-statement", "Run statement", AppIcon::Run, Route::Shell(C::RunStatement), Some(Box::new(RunStatement))),
@@ -93,6 +103,7 @@ pub fn commands(connection: Option<&str>) -> Vec<PaletteCommand> {
         },
         command("new-tab", "New query tab", AppIcon::Add, Route::Shell(C::NewTab), Some(Box::new(NewTab))),
         command("open-script", "Open script…", AppIcon::Query, Route::Shell(C::OpenScriptFile), Some(Box::new(OpenScriptFile))),
+        command("add-folder", "Add folder…", AppIcon::Schema, Route::Shell(C::AddFolder), None),
         command("save-script", "Save script", AppIcon::Query, Route::Shell(C::SaveScript), Some(Box::new(SaveScript))),
         command("save-script-as", "Save script as…", AppIcon::Query, Route::Shell(C::SaveScriptAs), Some(Box::new(SaveScriptAs))),
         command("save-all", save_all, AppIcon::Query, Route::Shell(C::SaveAll), Some(Box::new(SaveAll))),
@@ -109,6 +120,7 @@ pub fn commands(connection: Option<&str>) -> Vec<PaletteCommand> {
         command("close-connection", "Close connection…", AppIcon::Close, Route::Shell(C::CloseConnection), None),
         command("history", "Query history…", AppIcon::History, Route::Dispatch, Some(Box::new(ShowHistory))),
         command("preferences", "Preferences…", AppIcon::Preferences, Route::Shell(C::Preferences), Some(Box::new(OpenPreferences))),
+        command("switch-theme", theme_label, theme_icon, Route::Theme(theme), None),
     ]
 }
 
@@ -139,7 +151,7 @@ mod tests {
 
     #[test]
     fn ids_are_unique_and_every_pane_command_has_a_shortcut_and_a_route() {
-        let all = all(Some("nfs-prod"), OutputDock::Bottom);
+        let all = all(Some("nfs-prod"), OutputDock::Bottom, true);
         let mut ids: Vec<&str> = all.iter().map(|c| c.id).collect();
         ids.sort();
         ids.dedup();
@@ -153,9 +165,12 @@ mod tests {
 
     #[test]
     fn labels_name_the_connection_and_the_dock_side() {
-        let labels: Vec<String> = commands(Some("nfs-prod")).iter().map(|c| c.label.to_string()).collect();
+        let labels: Vec<String> = commands(Some("nfs-prod"), true).iter().map(|c| c.label.to_string()).collect();
         assert!(labels.iter().any(|l| l == "Save all in nfs-prod"), "Save all names the connection it saves");
         assert!(labels.iter().any(|l| l == "New connection…"));
+        assert!(labels.iter().any(|l| l == "Switch to light theme"), "in the dark theme");
+        let light: Vec<String> = commands(None, false).iter().map(|c| c.label.to_string()).collect();
+        assert!(light.iter().any(|l| l == "Switch to dark theme") && !light.iter().any(|l| l == "Switch to light theme"));
         assert_eq!(pane_commands(OutputDock::Bottom)[2].label, "Dock output panel right");
         assert_eq!(pane_commands(OutputDock::Right)[2].label, "Dock output panel at the bottom");
     }
