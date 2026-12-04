@@ -8,7 +8,7 @@
 
 | Finding | Status | Addressed in (HLD) |
 |---|---|---|
-| R1 | Retired | D3, section 7 |
+| R1 | Retired (later redone: phase 5a replaced per-tab sessions and groups with a connection pool) | D3, section 7 |
 | R2 | Retired | D2, sections 6 and 8 |
 | R3 | Retired | D8, section 10 |
 | R4 | Retired | D2, section 7 |
