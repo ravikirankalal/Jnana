@@ -91,6 +91,8 @@ fn confirming_session(ui: &Ui, cx: &mut TestAppContext) -> (Uuid, gpui_kit::Enti
         p.port = 1;
         p.database = "shop".into();
         p.confirm_commits = true;
+        // One session: the strip names the connection, not a session (C1).
+        p.max_sessions = 1;
         jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
     });
     // The registry follows the store once its event is delivered.
