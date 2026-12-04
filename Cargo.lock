@@ -4483,6 +4483,7 @@ version = "0.1.0-alpha.8"
 dependencies = [
  "anyhow",
  "chrono",
+ "futures",
  "gpui-kit",
  "jnana-activity",
  "jnana-connections",
@@ -4494,6 +4495,7 @@ dependencies = [
  "jnana-terminal",
  "jnana-ui",
  "log",
+ "serde_json",
  "uuid",
 ]
 

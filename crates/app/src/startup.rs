@@ -55,6 +55,11 @@ impl Startup {
         Self { workspace: None, splash }
     }
 
+    /// The workspace, once built (the automation driver, debug builds).
+    pub fn workspace(&self) -> Option<Entity<Workspace>> {
+        self.workspace.clone()
+    }
+
     fn build(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace = Some(cx.new(|cx| Workspace::new(window, cx)));
         match self.splash {

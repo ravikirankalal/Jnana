@@ -653,6 +653,24 @@ impl TerminalTab {
         self.launch(text.trim_end().to_string(), window, cx);
     }
 
+    /// Puts `text` in the prompt as if typed, cursor at its end, and focuses
+    /// the prompt (the automation driver, debug builds).
+    pub fn type_input(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_input(text, window, cx);
+        self.focus_prompt(window, cx);
+    }
+
+    /// What ↵ does at the prompt: runs a complete input, else starts a new
+    /// line (the automation driver, debug builds).
+    pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input(cx);
+        if self.console.completeness(&text) == Completeness::NeedMore {
+            self.editor.update(cx, |e, cx| e.insert("\n", window, cx));
+            return;
+        }
+        self.submit(&text, window, cx);
+    }
+
     fn on_history_up(&mut self, _: &crate::HistoryUp, window: &mut Window, cx: &mut Context<Self>) {
         let at_first_line = self.editor.read(cx).cursor_position().line == 0;
         if self.completion_open(cx) || !(self.input(cx).trim().is_empty() || self.recall.is_stepping() && at_first_line) {

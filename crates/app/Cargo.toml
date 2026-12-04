@@ -25,6 +25,10 @@ anyhow.workspace = true
 uuid.workspace = true
 chrono.workspace = true
 log.workspace = true
+# The automation driver (debug builds): its JSON line protocol and the
+# channel from the socket threads to the UI thread.
+serde_json.workspace = true
+futures.workspace = true
 
 [dev-dependencies]
 # Headless UI integration tests (tests/*.rs): the same gpui-kit as above with

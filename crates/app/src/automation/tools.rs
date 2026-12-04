@@ -1,0 +1,421 @@
+//! The driver's tools (docs/AUTOMATION.md, first slice, cut to what the
+//! live terminal test needs): app_state, add_connection, connect,
+//! new_terminal, terminal_type, terminal_send, terminal_read, press. Each
+//! runs on the UI thread through the app's own entry points.
+
+use std::time::{Duration, Instant};
+
+use gpui_kit::{App, AppContext as _, AsyncApp, Entity, Keystroke, OperatingSystem, Window};
+use jnana_connections::{ConnStatus, ConnectionRegistry, ProfileStore};
+use jnana_db::{ConnectionProfile, Engine, Environment};
+use jnana_terminal::{Block, TerminalTab};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::Target;
+use crate::Workspace;
+
+/// How long `connect` and `new_terminal` wait.
+const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+/// `terminal_send`'s default wait for the run to end.
+const SEND_TIMEOUT_MS: u64 = 30_000;
+/// How long `terminal_send` shows the text before submitting it.
+const SHOW_TEXT: Duration = Duration::from_millis(400);
+const POLL: Duration = Duration::from_millis(50);
+
+type Res = Result<Value, String>;
+
+pub(super) async fn run(tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    match tool {
+        "app_state" => app_state(t, cx),
+        "add_connection" => add_connection(args, cx),
+        "connect" => connect(args, t, cx).await,
+        "new_terminal" => new_terminal(args, t, cx).await,
+        "terminal_type" => terminal_type(args, t, cx),
+        "terminal_send" => terminal_send(args, t, cx).await,
+        "terminal_read" => terminal_read(args, t, cx),
+        "press" => press(args, t, cx),
+        other => Err(format!("unknown tool {other}")),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn workspace(t: &Target, cx: &mut AsyncApp) -> Result<Entity<Workspace>, String> {
+    cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(|| "the window is still opening; try again".to_string())
+}
+
+/// Runs `f` with the window (actions that focus or edit need it).
+fn in_window<R>(t: &Target, cx: &mut AsyncApp, f: impl FnOnce(&mut Window, &mut App) -> R) -> Result<R, String> {
+    cx.update_window(t.window, |_, window, cx| f(window, cx)).map_err(|e| format!("the window is gone: {e}"))
+}
+
+async fn sleep(cx: &mut AsyncApp, d: Duration) {
+    cx.background_executor().timer(d).await;
+}
+
+fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn required<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+    str_arg(args, key).ok_or_else(|| format!("\"{key}\" is required"))
+}
+
+fn engine_word(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Postgres => "postgres",
+        Engine::MySql => "mysql",
+        Engine::Oracle => "oracle",
+    }
+}
+
+fn parse_engine(s: &str) -> Result<Engine, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "postgres" | "postgresql" | "pg" => Ok(Engine::Postgres),
+        "mysql" | "mariadb" => Ok(Engine::MySql),
+        "oracle" => Ok(Engine::Oracle),
+        other => Err(format!("engine {other}: use postgres, mysql or oracle")),
+    }
+}
+
+fn parse_environment(s: &str) -> Result<Environment, String> {
+    Environment::ALL
+        .into_iter()
+        .find(|e| e.label().eq_ignore_ascii_case(s))
+        .ok_or_else(|| format!("environment {s}: use production, staging, development or local"))
+}
+
+fn status_word(status: &ConnStatus) -> (String, Option<String>) {
+    match status {
+        ConnStatus::Idle => ("idle".into(), None),
+        ConnStatus::Connecting => ("connecting".into(), None),
+        ConnStatus::Connected => ("connected".into(), None),
+        ConnStatus::Failed(e) => ("failed".into(), Some(e.clone())),
+    }
+}
+
+/// A connection by id, else by name (any case).
+fn resolve_connection(arg: &str, cx: &App) -> Result<Uuid, String> {
+    let registry = ConnectionRegistry::global(cx).read(cx);
+    if let Ok(id) = Uuid::parse_str(arg)
+        && registry.profile(id).is_some()
+    {
+        return Ok(id);
+    }
+    registry
+        .profiles()
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case(arg))
+        .map(|p| p.id)
+        .ok_or_else(|| format!("no connection {arg}"))
+}
+
+/// The terminal named by `terminal` (its tab id from app_state, its uuid or
+/// its title), else the one in front.
+fn resolve_terminal(args: &Value, ws: &Entity<Workspace>, cx: &App) -> Result<Entity<TerminalTab>, String> {
+    let ws = ws.read(cx);
+    match args.get("terminal") {
+        None | Some(Value::Null) => ws.front_terminal().ok_or_else(|| "no terminal in front; pass \"terminal\"".to_string()),
+        Some(Value::Number(n)) => {
+            let n = n.as_u64().unwrap_or(u64::MAX);
+            ws.terminal_tabs().into_iter().find(|t| t.entity_id().as_u64() == n).ok_or_else(|| format!("no terminal {n}"))
+        }
+        Some(Value::String(s)) => {
+            let s = s.trim();
+            if let Ok(n) = s.parse::<u64>()
+                && let Some(t) = ws.terminal_tabs().into_iter().find(|t| t.entity_id().as_u64() == n)
+            {
+                return Ok(t);
+            }
+            ws.terminal_tabs()
+                .into_iter()
+                .find(|t| {
+                    let t = t.read(cx);
+                    t.id().to_string() == s || t.title().as_ref() == s
+                })
+                .ok_or_else(|| format!("no terminal {s}"))
+        }
+        Some(other) => Err(format!("\"terminal\" must be an id or a title, not {other}")),
+    }
+}
+
+fn block_json(b: &Block) -> Value {
+    let (_, hidden) = b.visible();
+    json!({
+        "id": b.id,
+        "prompt": b.prompt,
+        "input": b.input,
+        "mark": b.mark,
+        "lines": b.lines.iter().map(|l| json!({ "kind": l.kind, "text": l.text, "link": l.link })).collect::<Vec<_>>(),
+        "statements": b.statements,
+        "elapsed_ms": b.elapsed.as_millis() as u64,
+        "finished": b.finished.map(|f| f.to_rfc3339()),
+        "from_settings": b.from_settings,
+        "hidden": hidden,
+    })
+}
+
+/// What `terminal_read` returns: the blocks after `since` (all with none),
+/// the live prompt and input, whether it runs, the transaction, the
+/// settings changed count, the server pid.
+fn read_terminal(tab: &Entity<TerminalTab>, since: Option<u64>, cx: &App) -> Value {
+    let t = tab.read(cx);
+    let txn = t.txn(cx).map(|x| json!({ "writes": x.writes, "rows": x.rows, "first_write": x.first_write, "pid": x.pid }));
+    json!({
+        "terminal": tab.entity_id().as_u64(),
+        "uuid": t.id().to_string(),
+        "title": t.title().to_string(),
+        "connection": t.connection().to_string(),
+        "engine": engine_word(t.engine()),
+        "connected": t.session().is_some(),
+        "open_error": t.open_error(),
+        "held": t.is_held(),
+        "prompt": t.native_prompt(cx),
+        "input": t.input(cx),
+        "running": t.is_running(),
+        "transaction": txn,
+        "settings_changed": t.changed_settings(),
+        "pid": t.pid(cx),
+        "blocks": t.blocks().iter().filter(|b| since.is_none_or(|s| b.id > s)).map(block_json).collect::<Vec<_>>(),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Tools
+// ---------------------------------------------------------------------------
+
+fn app_state(t: &Target, cx: &mut AsyncApp) -> Res {
+    let ws = workspace(t, cx)?;
+    Ok(cx.update(|cx| {
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        let w = ws.read(cx);
+        let front_terminal = w.front_terminal().map(|t| t.entity_id().as_u64());
+        let front_query = w.front_query().map(|q| q.entity_id().as_u64());
+        let front_id = front_terminal.or(front_query);
+        let connections: Vec<Value> = registry
+            .profiles()
+            .iter()
+            .map(|p| {
+                let (status, error) = status_word(&registry.status(p.id));
+                json!({
+                    "id": p.id.to_string(),
+                    "name": p.name,
+                    "engine": engine_word(p.engine),
+                    "environment": p.environment.map(|e| e.label()),
+                    "status": status,
+                    "error": error,
+                })
+            })
+            .collect();
+        let queries = w.all_query_tabs();
+        let open: Vec<Value> = w
+            .open_connections()
+            .into_iter()
+            .map(|id| {
+                let mut tabs: Vec<Value> = queries
+                    .iter()
+                    .filter(|q| q.read(cx).connection(cx) == Some(id))
+                    .map(|q| {
+                        let n = q.entity_id().as_u64();
+                        json!({ "id": n, "kind": "query", "title": q.read(cx).title().to_string(), "front": front_id == Some(n) })
+                    })
+                    .collect();
+                tabs.extend(w.terminals_of(id).into_iter().map(|tab| {
+                    let n = tab.entity_id().as_u64();
+                    json!({ "id": n, "kind": "terminal", "title": tab.read(cx).title().to_string(), "front": front_id == Some(n) })
+                }));
+                json!({ "connection": id.to_string(), "tabs": tabs })
+            })
+            .collect();
+        json!({
+            "connections": connections,
+            "active": w.front_connection().map(|id| id.to_string()),
+            "open": open,
+        })
+    }))
+}
+
+fn add_connection(args: &Value, cx: &mut AsyncApp) -> Res {
+    let name = required(args, "name")?.to_string();
+    let engine = parse_engine(required(args, "engine")?)?;
+    let mut profile = ConnectionProfile::new(engine);
+    profile.name = name;
+    profile.host = str_arg(args, "host").unwrap_or("localhost").to_string();
+    if let Some(port) = args.get("port") {
+        profile.port = port
+            .as_u64()
+            .or_else(|| port.as_str().and_then(|s| s.trim().parse().ok()))
+            .and_then(|p| u16::try_from(p).ok())
+            .ok_or_else(|| format!("port {port} is not a port number"))?;
+    }
+    profile.database = str_arg(args, "database").or_else(|| str_arg(args, "service")).unwrap_or_default().to_string();
+    profile.user = str_arg(args, "user").unwrap_or_default().to_string();
+    // Saved as the connection dialog saves it: to the keychain.
+    profile.password = args.get("password").and_then(Value::as_str).unwrap_or_default().to_string();
+    if let Some(env) = str_arg(args, "environment") {
+        profile.environment = Some(parse_environment(env)?);
+    }
+    let id = profile.id;
+    let error = cx.update(|cx| {
+        let store = ProfileStore::global(cx);
+        store.update(cx, |s, cx| s.save(profile, cx));
+        store.read(cx).store_error().map(|e| e.to_string())
+    });
+    match error {
+        Some(e) => Err(e),
+        None => Ok(json!({ "id": id.to_string() })),
+    }
+}
+
+async fn connect(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let ws = workspace(t, cx)?;
+    let arg = required(args, "connection")?.to_string();
+    let id = cx.update(|cx| resolve_connection(&arg, cx))?;
+    in_window(t, cx, |window, cx| ws.update(cx, |w, cx| w.open_connection(id, window, cx)))?;
+    let started = Instant::now();
+    let mut nudged = false;
+    loop {
+        let status = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).status(id));
+        match &status {
+            ConnStatus::Connected | ConnStatus::Failed(_) => {
+                let (status, error) = status_word(&status);
+                return Ok(json!({ "connection": id.to_string(), "status": status, "error": error }));
+            }
+            // A Production connection opens held: this call asked to connect.
+            ConnStatus::Idle if !nudged && started.elapsed() > Duration::from_millis(200) => {
+                nudged = true;
+                cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |r, cx| r.connect(id, cx)));
+            }
+            _ => {}
+        }
+        if started.elapsed() > OPEN_TIMEOUT {
+            let (status, _) = status_word(&status);
+            return Ok(json!({ "connection": id.to_string(), "status": status, "timed_out": true }));
+        }
+        sleep(cx, Duration::from_millis(100)).await;
+    }
+}
+
+async fn new_terminal(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let ws = workspace(t, cx)?;
+    let connection = match str_arg(args, "connection") {
+        Some(arg) => {
+            let arg = arg.to_string();
+            cx.update(|cx| resolve_connection(&arg, cx))?
+        }
+        None => cx.update(|cx| ws.read(cx).front_connection()).ok_or("no connection in front; pass \"connection\"")?,
+    };
+    let before: Vec<u64> = cx.update(|cx| ws.read(cx).terminals_of(connection).iter().map(|t| t.entity_id().as_u64()).collect());
+    in_window(t, cx, |window, cx| ws.update(cx, |w, cx| w.open_terminal(Some(connection), window, cx)))?;
+    let tab = cx
+        .update(|cx| ws.read(cx).terminals_of(connection).into_iter().find(|t| !before.contains(&t.entity_id().as_u64())))
+        .ok_or("no terminal opened (is the connection saved?)")?;
+    let started = Instant::now();
+    let timed_out = loop {
+        let done = cx.update(|cx| {
+            let t = tab.read(cx);
+            t.session().is_some() || t.open_error().is_some() || t.is_held()
+        });
+        if done {
+            break false;
+        }
+        if started.elapsed() > OPEN_TIMEOUT {
+            break true;
+        }
+        sleep(cx, Duration::from_millis(100)).await;
+    };
+    Ok(cx.update(|cx| {
+        let t = tab.read(cx);
+        json!({
+            "terminal": tab.entity_id().as_u64(),
+            "uuid": t.id().to_string(),
+            "title": t.title().to_string(),
+            "prompt": t.native_prompt(cx),
+            "connected": t.session().is_some(),
+            "pid": t.pid(cx),
+            "error": t.open_error(),
+            "held": t.is_held(),
+            "timed_out": timed_out,
+        })
+    }))
+}
+
+fn terminal_type(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let ws = workspace(t, cx)?;
+    let text = args.get("text").and_then(Value::as_str).ok_or("\"text\" is required")?.to_string();
+    let tab = cx.update(|cx| resolve_terminal(args, &ws, cx))?;
+    in_window(t, cx, |window, cx| tab.update(cx, |tab, cx| tab.type_input(&text, window, cx)))?;
+    Ok(cx.update(|cx| json!({ "input": tab.read(cx).input(cx) })))
+}
+
+async fn terminal_send(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let ws = workspace(t, cx)?;
+    let text = args.get("text").and_then(Value::as_str).ok_or("\"text\" is required")?.to_string();
+    let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(SEND_TIMEOUT_MS));
+    let tab = cx.update(|cx| resolve_terminal(args, &ws, cx))?;
+    let (running, last) = cx.update(|cx| {
+        let t = tab.read(cx);
+        (t.is_running(), t.blocks().last().map_or(0, |b| b.id))
+    });
+    if running {
+        return Err("the terminal is still running a block; press escape or wait".into());
+    }
+    // Shown in the prompt for a moment so whoever watches can read it.
+    in_window(t, cx, |window, cx| tab.update(cx, |tab, cx| tab.type_input(&text, window, cx)))?;
+    sleep(cx, SHOW_TEXT).await;
+    in_window(t, cx, |window, cx| tab.update(cx, |tab, cx| tab.enter(window, cx)))?;
+    let started = Instant::now();
+    let timed_out = loop {
+        if !cx.update(|cx| tab.read(cx).is_running()) {
+            break false;
+        }
+        if started.elapsed() > wait {
+            break true;
+        }
+        sleep(cx, POLL).await;
+    };
+    let mut out = cx.update(|cx| read_terminal(&tab, Some(last), cx));
+    out["timed_out"] = json!(timed_out);
+    Ok(out)
+}
+
+fn terminal_read(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let ws = workspace(t, cx)?;
+    let since = args.get("since_block").and_then(Value::as_u64);
+    let tab = cx.update(|cx| resolve_terminal(args, &ws, cx))?;
+    Ok(cx.update(|cx| read_terminal(&tab, since, cx)))
+}
+
+/// The keys of `press`: one or more keystrokes, separated by spaces
+/// ("ctrl-c", "escape", "cmd-k", "secondary-k", "up up enter").
+pub(super) fn parse_keys(keys: &str) -> Result<Vec<Keystroke>, String> {
+    let os = if cfg!(target_os = "macos") { OperatingSystem::Mac } else { OperatingSystem::Linux };
+    let keys: Vec<&str> = keys.split_whitespace().collect();
+    if keys.is_empty() {
+        return Err("\"keys\" is empty".into());
+    }
+    keys.into_iter().map(|k| Keystroke::parse_with_os(k, os).map_err(|e| format!("key {k}: {e}"))).collect()
+}
+
+fn press(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let keys = parse_keys(required(args, "keys")?)?;
+    let handled = in_window(t, cx, |window, cx| keys.into_iter().map(|k| window.dispatch_keystroke(k, cx)).collect::<Vec<bool>>())?;
+    Ok(json!({ "handled": handled }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arguments_parse() {
+        assert_eq!(parse_engine("MariaDB"), Ok(Engine::MySql));
+        assert!(parse_engine("sqlite").is_err());
+        assert_eq!(parse_environment("production"), Ok(Environment::Production));
+        assert_eq!(parse_keys("ctrl-c escape").map(|k| k.len()), Ok(2));
+        assert!(parse_keys("  ").is_err());
+    }
+}
