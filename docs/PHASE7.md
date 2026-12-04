@@ -46,7 +46,7 @@ Phase 7 runs in parallel with phase 6 (`docs/PHASE6.md`). It turns query history
 - **Results are content-addressed.** A result's hash covers its columns and rows. A run whose result is unchanged points at the existing result instead of storing a copy, so a query run 500 times with the same answer stores one result. Results are compressed (zstd).
 - **Limits** (all set in Preferences):
   - Up to 100,000 runs, with the oldest pruned first.
-  - Results up to 1,000 rows and 1 MB.
+  - Results up to 100 rows and 1 MB.
   - A total result budget of 500 MB, also pruned oldest first.
   - A result is deleted when no run points at it.
 - **Writes happen off the UI thread, batched.** Lists and searches use indexes, never load everything into memory.
@@ -88,7 +88,15 @@ Phase 7 runs in parallel with phase 6 (`docs/PHASE6.md`). It turns query history
 5. **Integration:** palette, Recent and Preferences limits.
 6. **QA,** including a scale test with 100,000 runs.
 
-## Open questions for the project owner
+## Decisions (project owner, 4 Dec 2026)
+
+1. **Results are kept for every connection**, Production included. The per-connection switch stays, on by default everywhere. Results are not encrypted at rest; `history.db` is mode 0600 like the other files that may hold secrets.
+2. **Dependencies approved:** `rusqlite` (bundled SQLite) and `zstd`. `rusqlite` must use the `libsqlite3-sys` already in the lock file (0.30), so 0.32.
+3. **Limits:** results up to **100 rows** (and 1 MB); 100,000 runs; 500 MB of results in total. All set in Preferences.
+4. **Identity:** literals are part of the query, so `WHERE id = 5` and `WHERE id = 6` are two queries.
+5. **Phases 6 and 7 build in parallel**, on one branch (`phase6/terminal`). Phase 7's recording in the terminal follows the terminal tab; the history tab kind follows the terminal's tab-kind work in `crates/app`.
+
+## Open questions for the project owner (answered above)
 
 1. **Results contain real data.** Keeping them writes database rows to disk on this machine.
    - Proposed:
@@ -105,7 +113,7 @@ Phase 7 runs in parallel with phase 6 (`docs/PHASE6.md`). It turns query history
 
 | Step | State |
 |---|---|
-| 1 Plan and mockups | Plan drafted 4 Dec |
+| 1 Plan and mockups | Plan drafted 4 Dec; decisions taken 4 Dec; history tab canvas in progress |
 | 2 Store | — |
 | 3 Recording | — |
 | 4 History tab | — |

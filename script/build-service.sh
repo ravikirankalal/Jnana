@@ -19,6 +19,13 @@
 # .build/queue/test-<crate> (one crate, per ticket). Live DB tests: touch .build/queue/live
 set -u
 cd "$(dirname "$0")/.."
+# Portable across Linux (GNU) and macOS (BSD) tools.
+if stat -c %Y . >/dev/null 2>&1; then mtime() { stat -c %Y "$@"; }; else mtime() { stat -f %m "$@"; }; fi
+now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+if ! command -v timeout >/dev/null 2>&1; then
+  # macOS has no `timeout`: run without a limit (accepts and drops the GNU options).
+  timeout() { while [ "${1#-}" != "$1" ]; do shift; done; shift; "$@"; }
+fi
 B=.build
 mkdir -p "$B/queue" "$B/out" "$B/done"
 DEBOUNCE=${DEBOUNCE:-45}
@@ -33,7 +40,7 @@ while true; do
   while [ -z "$(ls -A "$B/queue" 2>/dev/null)" ]; do sleep 3; done
   # Debounce: wait until no new request for $DEBOUNCE seconds.
   while true; do
-    newest=$(stat -c %Y "$B"/queue/* 2>/dev/null | sort -n | tail -1)
+    newest=$(mtime "$B"/queue/* 2>/dev/null | sort -n | tail -1)
     [ $(( $(date +%s) - ${newest:-0} )) -ge "$DEBOUNCE" ] && break
     sleep 3
   done
@@ -50,7 +57,7 @@ while true; do
   owners=$(ls "$B/queue" | tr '\n' ' ')
   rm -f "$B"/queue/*
   start=$(date +%s)
-  echo "running $(date -Is) for: $owners" > "$B/status"
+  echo "running $(now_iso) for: $owners" > "$B/status"
 
   if echo "$owners" | grep -qw full; then
     cmd=(cargo build --workspace --message-format=short)
@@ -59,6 +66,11 @@ while true; do
   fi
   "${cmd[@]}" > "$B/last.log" 2>&1
   rc=$?
+  # A local macOS binary is signed with the dev identity (script/sign-dev.sh,
+  # not committed) so the keychain keeps trusting rebuilt binaries.
+  if [ $rc -eq 0 ] && echo "$owners" | grep -qw full && [ -x script/sign-dev.sh ]; then
+    script/sign-dev.sh >> "$B/last.log" 2>&1 || true
+  fi
 
   # Test requests run after the check, in the same (already warm) cache, and
   # independently of the check's result (another crate's error must not block
@@ -91,7 +103,7 @@ while true; do
   errors=$(grep -cE '^(crates/.*: )?error' "$B/last.log" || true)
   warnings=$(grep -cE ': warning' "$B/last.log" || true)
   state=$([ $rc -eq 0 ] && echo ok || echo fail)
-  echo "$state $(date -Is) $(( $(date +%s) - start ))s errors=$errors warnings=$warnings cmd='${cmd[*]}'$extra owners: $owners" > "$B/status"
+  echo "$state $(now_iso) $(($(date +%s) - start ))s errors=$errors warnings=$warnings cmd='${cmd[*]}'$extra owners: $owners" > "$B/status"
   for o in $owners; do cp "$B/status" "$B/done/$o"; done
   echo "$(cat "$B/status")"
   last_build=$(date +%s)
