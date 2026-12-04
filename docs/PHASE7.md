@@ -112,6 +112,16 @@ Phase 7 runs in parallel with phase 6 (`docs/PHASE6.md`). It turns query history
        - a terminal block's menu;
        - a Recent queries row in ⌘K, as a row action.
      - **It has no keyboard shortcut.**
+9. **Recent queries in the editor's colours (project owner, 5 Dec; canvas row 7.11, "build as recommended").**
+   - The rows and the preview pane highlight SQL with the editor's highlighter and theme.
+   - The SQL is highlighted as written, then collapsed onto the row's one line, so a leading `--` comment ends with its line.
+   - On the selected row, comments turn `muted_foreground` (still italic). Other tokens keep their colour.
+   - Search matches keep their token colour and get weight 600 and a 1px underline in that colour.
+   - A match past about 60 characters starts the shown line a few words before it, after a muted "… ".
+10. **Table names in Plum (project owner, 5 Dec; canvas row 7.12).** The owner: "the table color and sql keyword colors are too close".
+    - `syntax.type` (table names) is `#814893` in light and `#D29EE2` in dark.
+    - Data types (`type.builtin`) take the keyword colour at normal weight, so table names are the only plum in a statement.
+    - Olive and Rose were not chosen.
 
 ## Open questions for the project owner (answered above)
 
