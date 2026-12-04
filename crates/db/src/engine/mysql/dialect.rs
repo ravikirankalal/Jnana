@@ -21,6 +21,7 @@ pub(crate) static LEX: LexRules = LexRules {
     colon_params: false,
     executable_comments: true,
     compound_blocks: true,
+    nested_comments: false,
 };
 
 const CLASS: ClassRules = ClassRules { select_into_writes: true, begin_is_block: false };
@@ -169,9 +170,11 @@ impl Dialect for MyDialect {
         "SELECT DATABASE()"
     }
 
-    /// Ordinary names need no backticks.
+    /// Ordinary names need no backticks; reserved words (`order`, `key`,
+    /// `group`, any case) do.
     fn completion_ident(&self, name: &str) -> String {
-        if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') { name.to_string() } else { self.quote_ident(name) }
+        let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !crate::sql::is_keyword(name);
+        if plain { name.to_string() } else { self.quote_ident(name) }
     }
 
     /// Timeout (MariaDB's variable or MySQL's) and the profile's SQL mode.
