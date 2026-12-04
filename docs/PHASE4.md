@@ -80,6 +80,8 @@ Phase 4 implements the architecture review in `docs/HLD-REVIEW.md` (findings R1�
 
 - QA round 1 (4 Dec, fixes 08892d8, 43cb9f8, 7173f5d on phase4/batch-C): MySQL executable comments `/*! … */` now reach the gate (a safety gap since batch B); Oracle `ALTER SESSION` no longer counts as committing DDL; table tabs fall back to `Engine::DEFAULT` when the profile is missing (a batch C regression); the remaining failures were stale tests or test support. Open after phase 4: opening the connection dialog at a section (Edit → Safety) doesn't scroll that section into view, because the kit Dialog has no scroll handle.
 
+- QA rounds 2–4 (4 Dec; f926eb6, 3b90769, 8a42e1c, b6e464e; merged into phase4/qa at e715deb). Unit tests: db 219, connections 49, query 115, activity 2, app 124, all passing. Live: 23 of 23 pass against PostgreSQL 16, MariaDB 10.11 and Oracle 23 Free. Product fixes: the Activity one-line view keeps quoted text; a simulated test session never connects; the status bar shows the real commit mode; one shared approved Sessions hint; Review wraps long lines; Activity keeps bound values visible; the lane's early-stop cancel logs with the connection tracer; EXPLAIN ANALYZE of a read passes the re-check; MySQL stored programs split as one statement. Stale tests: explain is logged as Origin::User (batch A 2.1); a read-only write is a gate refusal. Not covered: the local Oracle user has no ALTER SYSTEM (granting it was declined here), so the Oracle control-session cancel and session-kill paths were skipped. Run them with `GRANT ALTER SYSTEM TO jnana`.
+
 - `cargo test --workspace --all-targets` passes; live tests pass against local PostgreSQL, MariaDB and Oracle; visual regression passes; the app is checked at 2x against the approved mockups.
 
 ## Steps
