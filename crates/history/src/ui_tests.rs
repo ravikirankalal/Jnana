@@ -181,7 +181,10 @@ fn a_cleared_history_empties_the_tab_and_keeps_the_filters_and_text(cx: &mut Tes
     cx.update(|_, cx| jnana_ui::HistoryCleared::notify(Some(Uuid::new_v4()), cx));
     cx.run_until_parked();
     assert!(tab.read_with(cx, |t, _| t.is_comparing()));
-    // This connection's clear, as Preferences sends it once committed.
+    // This connection's clear, as Preferences sends it once committed. The
+    // store's writer would wake the tab's store watch from its own thread,
+    // which the test scheduler rejects: HistoryCleared alone drives this.
+    tab.update(cx, |t, _| t.stop_watching());
     history.clear_connection(connection).expect("clear");
     cx.update(|_, cx| jnana_ui::HistoryCleared::notify(Some(connection), cx));
     cx.run_until_parked();

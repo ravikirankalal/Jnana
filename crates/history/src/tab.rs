@@ -403,6 +403,15 @@ impl HistoryTab {
         }));
     }
 
+    /// Stops following the store's changes. The store's writer thread wakes
+    /// the watch from its own thread, which GPUI's deterministic test
+    /// scheduler rejects, so a test that writes after the tab opened turns
+    /// it off first.
+    #[cfg(test)]
+    pub(crate) fn stop_watching(&mut self) {
+        self._watch = None;
+    }
+
     /// The store was cleared (Preferences › Clear history, for this
     /// connection or for all): forgets every run, result and change line
     /// read so far, closes Compare and reads again with the filters kept.
