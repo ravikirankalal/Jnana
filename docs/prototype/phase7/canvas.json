@@ -1,0 +1,28 @@
+{
+  "v": 3,
+  "createdOnFiles": {"v": 1, "at": "2026-12-04T17:30:00Z"},
+  "title": "Jnana phase 7: history tab",
+  "launch": {"view": "canvas"},
+  "pages": [],
+  "boards": {
+    "Main.dc.html": {"x": 0, "y": 0, "w": 1440, "h": 900, "title": "7.1 History tab, dark (interactive): pick runs, filter by source, time and outcome, expand groups, Compare with…, the \"3 rows changed\" Compare links", "is_interactive": true},
+    "Light.dc.html": {"x": 1520, "y": 0, "w": 1440, "h": 900, "title": "7.1 History tab, light: unchanged results grouped, \"Same result as 37 runs, 2 Dec – 4 Dec\""},
+    "EntryPoints.dc.html": {"x": 3040, "y": 0, "w": 1440, "h": 900, "title": "7.2 Show history: query tab, terminal block, ⌘K ! → Actions, the palette's Recent view"},
+    "CompareCell.dc.html": {"x": 0, "y": 1020, "w": 1440, "h": 900, "title": "7.3a Compare a cell result, dark: A and B values, the change, and the value over every kept run", "is_interactive": true},
+    "CompareRow.dc.html": {"x": 1520, "y": 1020, "w": 1440, "h": 900, "title": "7.3b Compare a row result, light: one line per column, A and B side by side, unchanged fields folded", "is_interactive": true},
+    "Error.dc.html": {"x": 3040, "y": 1020, "w": 1440, "h": 900, "title": "7.4 A run with an error, light: the server's message verbatim, no rows"},
+    "CompareTable.dc.html": {"x": 4560, "y": 1020, "w": 1440, "h": 900, "title": "7.3c Compare a table result, dark: the diff in the grid, rows aligned by primary key, column changes in the header; Only changes and Side by side", "is_interactive": true},
+    "CompareMessage.dc.html": {"x": 6080, "y": 1020, "w": 1440, "h": 900, "title": "7.3d Compare a message result (UPDATE, DDL, CALL), light: the two run records in one card, error text verbatim", "is_interactive": true},
+    "Write.dc.html": {"x": 0, "y": 2040, "w": 1440, "h": 900, "title": "7.5 A write (or DDL) query, dark: run records only, never rows"},
+    "TooLarge.dc.html": {"x": 1520, "y": 2040, "w": 1440, "h": 900, "title": "7.6 Result too large to keep, light: over 100 rows or 1 MB"},
+    "ResultsOff.dc.html": {"x": 3040, "y": 2040, "w": 1440, "h": 900, "title": "7.7 Keep results turned off by the user for shop-prod (Production; on by default for every connection), dark: run records only since 1 Dec, 10:14"},
+    "Empty.dc.html": {"x": 0, "y": 3060, "w": 1440, "h": 900, "title": "7.8 Empty history, light: the statement has never run on this connection"},
+    "Prefs.dc.html": {"x": 1520, "y": 3060, "w": 1000, "h": 760, "title": "7.9 Preferences › History, light: limits and Keep results per connection"},
+    "PrefsDark.dc.html": {"x": 2600, "y": 3060, "w": 1000, "h": 760, "title": "7.9 Preferences › History, dark"}
+  },
+  "order": ["Main.dc.html", "Light.dc.html", "EntryPoints.dc.html", "CompareCell.dc.html", "CompareRow.dc.html", "Error.dc.html", "CompareTable.dc.html", "CompareMessage.dc.html", "Write.dc.html", "TooLarge.dc.html", "ResultsOff.dc.html", "Empty.dc.html", "Prefs.dc.html", "PrefsDark.dc.html"],
+  "notes": {
+    "intro": {"x": 4560, "y": 0, "w": 440, "size": "m", "fill": "blue", "text": "Jnana phase 7 — the history tab (issue #71).\n\nA read-only tab kind in the connection's tab strip, beside query and terminal tabs. One query (normalised SQL) on one connection: its text, a timeline of runs from every source, and the selected run's result in a read-only grid.\n\nRuns whose result did not change are grouped (stored once). Compare two runs from a change line (\"count changed 1,502 → 1,616\", \"3 rows changed, 1 added\") or Compare with… then pick a run. The comparison follows the result's shape: cell (7.3a), row (7.3b), table (7.3c), message (7.3d). No line-by-line diff anywhere.\n\nNothing here edits, re-runs or deletes. Open in new query tab copies the SQL out; Copy and Export work on the shown result.\n\n7.1 and the 7.3 boards are interactive.\n\nTokens: the approved prototype's renderVals() values (light and dark)."}
+  },
+  "designSystems": []
+}

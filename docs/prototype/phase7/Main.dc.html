@@ -1,0 +1,1023 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jnana history tab</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+
+  <!-- Title bar: window controls, sidebar, back/forward, connection tabs -->
+  <div style="{{s.titleBar}}">
+    <div style="display: flex; gap: 8px; padding: 0 12px 0 16px; align-items: center">
+      <span aria-hidden="true" style="{{s.light}}"></span><span aria-hidden="true" style="{{s.light}}"></span><span aria-hidden="true" style="{{s.light}}"></span>
+    </div>
+    <div style="display: flex; align-items: center; gap: 2px; padding-right: 8px">
+      <button type="button" aria-label="Toggle sidebar" style="{{s.icon}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M9 3v18"></path></svg></button>
+      <button type="button" aria-label="Back" style="{{s.icon}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg></button>
+      <button type="button" aria-label="Forward" disabled style="{{s.iconOff}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></button>
+    </div>
+    <button type="button" style="{{s.connSel}}">
+      <span aria-label="Connected" style="{{s.okDot}}"></span><span>{{d.conn}}</span><sc-if value="{{d.prod}}" hint-placeholder-val="{{ false }}"><span style="{{s.prod}}">Production</span></sc-if>
+      <span aria-label="Close connection" style="{{s.x}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></span>
+    </button>
+    <button type="button" style="{{s.conn}}"><span aria-label="Disconnected" style="{{s.ringDot}}"></span><span>{{d.other}}</span></button>
+    <button type="button" aria-label="Open connection" style="{{s.plus}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button>
+  </div>
+
+  <div style="display: flex; flex: 1; min-height: 0">
+
+    <!-- View rail -->
+    <div role="tablist" aria-label="Sidebar views" aria-orientation="vertical" style="{{s.rail}}">
+      <button type="button" role="tab" aria-label="Database" aria-selected="true" style="{{s.railOn}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.5"></ellipse><path d="M4.5 5.5v13c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5v-13M4.5 12c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5"></path></svg></button>
+      <button type="button" role="tab" aria-label="Scripts" aria-selected="false" style="{{s.railOff}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"></path><path d="M14 3v5h5M9 13h6M9 17h4"></path></svg></button>
+    </div>
+
+    <!-- Sidebar: Database view (hidden with ⌘B where the comparison needs the width) -->
+    <sc-if value="{{showSide}}" hint-placeholder-val="{{ true }}">
+    <div style="{{s.sidebar}}">
+      <div style="{{s.viewHead}}"><div style="display: flex; align-items: baseline; gap: 6px"><span style="font-weight: 500">Database</span><span style="{{s.meta}}">{{d.conn}}</span></div></div>
+      <div style="{{s.filterRow}}"><label style="{{s.filterBox}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 6h18M7 12h10M10 18h4"></path></svg><input aria-label="Filter tables" placeholder="Filter, or ? to search" style="{{s.filterInput}}"></label></div>
+      <div style="display: flex; flex-direction: column; padding: 6px">
+        <sc-for list="{{tree}}" as="n" hint-placeholder-count="6">
+          <div style="{{n.style}}"><span style="display: flex; align-items: center; gap: 6px; min-width: 0"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="{{s.mutedC}}"><path d="{{n.icon}}"></path></svg><span style="{{s.ellipsis}}">{{n.name}}</span></span><span style="{{s.metaWeak}}">{{n.meta}}</span></div>
+        </sc-for>
+      </div>
+    </div>
+    </sc-if>
+
+    <!-- Main area -->
+    <div style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+
+      <!-- Tab strip: scratch, file, terminal, and the history tab in front -->
+      <div style="{{s.queryBar}}">
+        <div role="tablist" aria-label="Tabs on this connection" style="display: flex; align-items: stretch; min-width: 0">
+          <sc-for list="{{tabs}}" as="tb" hint-placeholder-count="4">
+            <button type="button" role="tab" aria-selected="{{tb.selected}}" title="{{tb.title}}" style="{{tb.style}}">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="{{tb.iconStyle}}"><path d="{{tb.icon}}"></path></svg>
+              <span style="{{s.ellipsis}}">{{tb.label}}</span>
+              <span aria-label="Close tab" style="{{tb.xStyle}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></span>
+            </button>
+          </sc-for>
+          <button type="button" aria-label="New query tab" style="{{s.plus}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button>
+        </div>
+        <div style="{{s.roNote}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.lock}}"></path></svg>Read-only history</div>
+      </div>
+
+      <!-- Location row and the tab's actions -->
+      <div style="{{s.pathBar}}">
+        <div style="display: flex; align-items: center; gap: 6px; min-width: 0"><span>{{d.conn}}</span><span>/</span><span style="{{s.fg}}">{{d.db}}</span><span style="{{s.vsep}}"></span><span>History of one query on this connection</span></div>
+        <div style="display: flex; align-items: center; gap: 4px">
+          <button type="button" style="{{s.outlineSm}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.open}}"></path></svg>Open in new query tab</button>
+          <button type="button" style="{{s.ghostSm}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.copy}}"></path></svg>Copy SQL</button>
+        </div>
+      </div>
+
+      <!-- The query text, read-only -->
+      <div style="{{s.sqlBlock}}">
+        <sc-for list="{{lines}}" as="ln" hint-placeholder-count="3">
+          <div style="display: flex; gap: 12px"><span style="{{s.lineNo}}">{{ln.n}}</span><span style="white-space: pre"><sc-for list="{{ln.toks}}" as="tk" hint-placeholder-count="4"><span style="{{tk.style}}">{{tk.text}}</span></sc-for></span></div>
+        </sc-for>
+        <div style="{{s.sqlMeta}}">{{d.meta}}</div>
+      </div>
+
+      <!-- Empty history -->
+      <sc-if value="{{isEmpty}}" hint-placeholder-val="{{ false }}">
+        <div style="{{s.emptyWrap}}">
+          <div style="{{s.emptyIcon}}"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.hist}}"></path></svg></div>
+          <div style="font-size: 15px; font-weight: 600">No runs on {{d.conn}} yet</div>
+          <div style="{{s.emptyBody}}">Run this statement from a file, the scratch file, a query tab, a terminal or the palette, and each run appears here with its result.</div>
+          <div style="display: flex; gap: 8px; margin-top: 4px"><button type="button" style="{{s.primarySm}}">Open in new query tab</button></div>
+          <div style="{{s.emptyKeys}}">Run statement <span style="{{s.kbd}}">⌘↵</span> in the new tab, then come back with Show history <span style="{{s.kbd}}">⌘Y</span></div>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{hasRuns}}" hint-placeholder-val="{{ true }}">
+      <div style="display: flex; flex: 1; min-height: 0">
+
+        <!-- Timeline -->
+        <div style="{{s.timeline}}">
+          <div style="{{s.fbar}}">
+            <div style="display: flex; gap: 6px; align-items: center">
+              <sc-for list="{{chips}}" as="ch" hint-placeholder-count="3">
+                <button type="button" aria-haspopup="menu" aria-expanded="{{ch.open}}" onClick="{{ch.toggle}}" style="{{ch.style}}"><span style="{{s.mutedSpan}}">{{ch.name}}</span><span>{{ch.value}}</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button>
+              </sc-for>
+            </div>
+            <span style="{{s.meta}}">{{countText}}</span>
+          </div>
+
+          <sc-if value="{{picking}}" hint-placeholder-val="{{ false }}">
+            <div style="{{s.noticeBar}}"><span>Pick a run to compare with <b style="font-weight: 600">{{pickFrom}}</b></span><button type="button" onClick="{{cancelPick}}" style="{{s.ghostSm}}">Cancel <span style="{{s.hint}}">Esc</span></button></div>
+          </sc-if>
+
+          <div role="listbox" aria-label="Runs" style="display: flex; flex-direction: column; overflow: hidden; flex: 1; min-height: 0; padding: 4px 0">
+            <sc-for list="{{items}}" as="it" hint-placeholder-count="10">
+              <sc-if value="{{it.isDay}}" hint-placeholder-val="{{ false }}"><div style="{{s.dayHead}}">{{it.label}}</div></sc-if>
+              <sc-if value="{{it.isGroup}}" hint-placeholder-val="{{ false }}">
+                <button type="button" aria-expanded="{{it.open}}" onClick="{{it.toggle}}" style="{{s.groupRow}}">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="{{s.mutedC}}"><path d="{{it.chev}}"></path></svg>
+                  <span style="display: flex; flex-direction: column; gap: 1px; min-width: 0; text-align: left"><span style="font-weight: 500">{{it.label}}</span><span style="{{s.meta}}">{{it.sub}}</span></span>
+                </button>
+              </sc-if>
+              <sc-if value="{{it.isRun}}" hint-placeholder-val="{{ true }}">
+                <button type="button" role="option" aria-selected="{{it.selected}}" onClick="{{it.pick}}" style="{{it.style}}">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="{{it.okLabel}}" role="img" style="{{it.okStyle}}"><path d="{{it.okIcon}}"></path></svg>
+                  <span style="{{s.dayCell}}">{{it.day}}</span><span style="{{s.timeCell}}">{{it.time}}</span>
+                  <span style="display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="{{s.mutedC}}"><path d="{{it.srcIcon}}"></path></svg><span style="{{s.ellipsis}}">{{it.label}}</span></span>
+                  <span style="{{it.rowsStyle}}">{{it.rowsText}}</span><span style="{{s.msCell}}">{{it.ms}}</span>
+                  <sc-if value="{{it.badge}}" hint-placeholder-val="{{ false }}"><span style="{{s.badge}}">{{it.badge}}</span></sc-if>
+                </button>
+              </sc-if>
+              <sc-if value="{{it.isMore}}" hint-placeholder-val="{{ false }}"><button type="button" style="{{s.moreRow}}">{{it.label}}</button></sc-if>
+              <sc-if value="{{it.isChange}}" hint-placeholder-val="{{ false }}">
+                <div style="{{s.changeRow}}"><span style="{{s.changeLine}}"></span><span style="flex: none">{{it.label}}</span><button type="button" onClick="{{it.compare}}" style="{{s.linkBtn}}">Compare</button><span style="{{s.changeLine}}"></span></div>
+              </sc-if>
+              <sc-if value="{{it.isMarker}}" hint-placeholder-val="{{ false }}">
+                <div style="{{s.markerRow}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="{{I.info}}"></path></svg>{{it.label}}</div>
+              </sc-if>
+            </sc-for>
+            <sc-if value="{{filterEmpty}}" hint-placeholder-val="{{ false }}">
+              <div style="{{s.filterEmpty}}"><span style="font-weight: 500">No runs match these filters</span><span style="{{s.meta}}">{{d.total}} runs are hidden by Source, Time or Outcome.</span><button type="button" onClick="{{clearFilters}}" style="{{s.outlineSm}}">Clear filters</button></div>
+            </sc-if>
+          </div>
+
+          <!-- Filter menus -->
+          <sc-if value="{{menuSource}}" hint-placeholder-val="{{ false }}">
+            <div role="menu" aria-label="Source" style="{{s.menuSource}}">
+              <sc-for list="{{srcMenu}}" as="m" hint-placeholder-count="5">
+                <label style="{{s.menuRow}}"><input type="checkbox" checked="{{m.on}}" onChange="{{m.toggle}}" style="{{s.ck}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="{{s.mutedC}}"><path d="{{m.icon}}"></path></svg><span style="flex: 1">{{m.label}}</span><span style="{{s.meta}}">{{m.count}}</span></label>
+              </sc-for>
+              <div style="{{s.menuFoot}}">Where each run started. A file run also names the file.</div>
+            </div>
+          </sc-if>
+          <sc-if value="{{menuTime}}" hint-placeholder-val="{{ false }}">
+            <div role="menu" aria-label="Time" style="{{s.menuTime}}">
+              <sc-for list="{{timeMenu}}" as="m" hint-placeholder-count="4">
+                <button type="button" role="menuitemradio" aria-checked="{{m.on}}" onClick="{{m.pick}}" style="{{s.menuBtn}}"><span style="{{m.tickStyle}}">✓</span><span style="flex: 1">{{m.label}}</span><span style="{{s.meta}}">{{m.count}}</span></button>
+              </sc-for>
+            </div>
+          </sc-if>
+          <sc-if value="{{menuOutcome}}" hint-placeholder-val="{{ false }}">
+            <div role="menu" aria-label="Outcome" style="{{s.menuOutcome}}">
+              <sc-for list="{{outMenu}}" as="m" hint-placeholder-count="3">
+                <button type="button" role="menuitemradio" aria-checked="{{m.on}}" onClick="{{m.pick}}" style="{{s.menuBtn}}"><span style="{{m.tickStyle}}">✓</span><span style="flex: 1">{{m.label}}</span><span style="{{s.meta}}">{{m.count}}</span></button>
+              </sc-for>
+            </div>
+          </sc-if>
+        </div>
+
+        <!-- The selected run, or two runs compared -->
+        <div style="{{s.resultPane}}">
+
+          <sc-if value="{{pane.single}}" hint-placeholder-val="{{ true }}">
+            <div style="{{s.outBar}}">
+              <div style="display: flex; align-items: center; gap: 6px; min-width: 0">
+                <span style="font-weight: 600">{{pane.when}}</span><span style="{{s.mutedSpan}}">from</span>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="{{s.mutedC}}"><path d="{{pane.srcIcon}}"></path></svg><span style="{{s.ellipsis}}">{{pane.where}}</span>
+              </div>
+              <div style="display: flex; align-items: center; gap: 4px">
+                <span style="{{s.receiptMono}}">{{pane.rowsText}}</span><span style="{{s.vsep}}"></span><span style="{{s.receiptMono}}">{{pane.ms}}</span><span style="{{s.vsep}}"></span>
+                <sc-for list="{{pane.actions}}" as="a" hint-placeholder-count="3">
+                  <button type="button" onClick="{{a.click}}" style="{{s.ghostSm}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{a.icon}}"></path></svg>{{a.label}}<sc-if value="{{a.key}}" hint-placeholder-val="{{ false }}"><span style="{{s.hint}}">{{a.key}}</span></sc-if></button>
+                </sc-for>
+              </div>
+            </div>
+          </sc-if>
+
+          <sc-if value="{{pane.grid}}" hint-placeholder-val="{{ true }}">
+            <div style="{{s.groupNote}}">
+              <span style="display: flex; align-items: center; gap: 6px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="{{s.greenC}}"><path d="{{I.layers}}"></path></svg>{{pane.note}}</span>
+              <sc-if value="{{pane.prevCompare}}" hint-placeholder-val="{{ false }}"><button type="button" onClick="{{pane.prevCompare}}" style="{{s.linkBtn}}">Compare with the previous result</button></sc-if>
+            </div>
+          </sc-if>
+
+          <!-- Compare: the header names the shape of the result -->
+          <sc-if value="{{pane.compare}}" hint-placeholder-val="{{ false }}">
+            <div style="{{s.outBar}}">
+              <div style="display: flex; align-items: center; gap: 8px; min-width: 0">
+                <span style="font-weight: 600">Compare</span><span style="{{s.shapeTag}}">{{cmp.shape}}</span>
+                <span style="{{s.badge}}">A</span><span style="{{s.ellipsis}}">{{cmp.a}}</span>
+                <span style="{{s.badge}}">B</span><span style="{{s.ellipsis}}">{{cmp.b}}</span>
+              </div>
+              <div style="display: flex; align-items: center; gap: 4px">
+                <button type="button" style="{{s.ghostSm}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.copy}}"></path></svg>Copy</button>
+                <button type="button" onClick="{{closeCompare}}" style="{{s.ghostSm}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg>Close compare<span style="{{s.hint}}">Esc</span></button>
+              </div>
+            </div>
+          </sc-if>
+
+          <!-- Table result: summary, filter and layout -->
+          <sc-if value="{{pane.cmpTable}}" hint-placeholder-val="{{ false }}">
+            <div style="{{s.summaryBar}}">
+              <div style="display: flex; align-items: center; gap: 14px; min-width: 0">
+                <sc-for list="{{cmp.parts}}" as="p" hint-placeholder-count="4"><span style="display: flex; align-items: center; gap: 6px"><span style="{{p.swatch}}"></span><span style="{{p.style}}">{{p.text}}</span></span></sc-for>
+                <span style="{{s.vsep}}"></span><span style="{{s.mutedSpan}}">{{cmp.matched}}</span>
+              </div>
+              <div style="display: flex; align-items: center; gap: 10px">
+                <label style="display: flex; align-items: center; gap: 6px"><input type="checkbox" checked="{{cmp.only}}" onChange="{{cmp.toggleOnly}}" style="{{s.ck}}">Only changes</label>
+                <button type="button" aria-pressed="{{cmp.splitOn}}" onClick="{{cmp.toggleSplit}}" style="{{cmp.splitStyle}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 4h18v16H3z M12 4v16"></path></svg>Side by side</button>
+              </div>
+            </div>
+          </sc-if>
+
+          <!-- One grid: the kept result, or the table diff in place -->
+          <sc-if value="{{pane.hasGrid}}" hint-placeholder-val="{{ true }}">
+            <div style="flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column">
+              <div style="{{s.gridHead}}">
+                <span style="{{grid.numStyle}}">{{grid.numHead}}</span>
+                <sc-for list="{{grid.cols}}" as="c" hint-placeholder-count="2">
+                  <span style="{{c.style}}"><span style="{{c.nameStyle}}">{{c.name}}</span><span style="{{c.typeStyle}}">{{c.type}}</span></span>
+                </sc-for>
+              </div>
+              <sc-for list="{{grid.rows}}" as="r" hint-placeholder-count="5">
+                <div style="{{r.style}}">
+                  <span style="{{r.numStyle}}">{{r.n}}</span>
+                  <sc-for list="{{r.cells}}" as="c" hint-placeholder-count="2">
+                    <span title="{{c.title}}" style="{{c.style}}">{{c.text}}<sc-if value="{{c.was}}" hint-placeholder-val="{{ false }}"><span style="{{s.was}}">was {{c.was}}</span></sc-if></span>
+                  </sc-for>
+                </div>
+              </sc-for>
+            </div>
+            <div style="{{s.pageBar}}"><span>{{grid.foot}}</span><span>{{grid.footRight}}</span></div>
+          </sc-if>
+
+          <!-- Table result side by side: A and B scroll together, rows aligned by key -->
+          <sc-if value="{{pane.split}}" hint-placeholder-val="{{ false }}">
+            <div style="display: flex; flex: 1; min-height: 0">
+              <sc-for list="{{split}}" as="g" hint-placeholder-count="2">
+                <div style="{{g.style}}">
+                  <div style="{{s.splitHead}}"><span style="{{s.badge}}">{{g.badge}}</span><span>{{g.title}}</span></div>
+                  <div style="{{s.gridHead}}">
+                    <span style="{{s.cNum}}">#</span>
+                    <sc-for list="{{g.cols}}" as="c" hint-placeholder-count="2"><span style="{{c.style}}"><span style="{{c.nameStyle}}">{{c.name}}</span><span style="{{c.typeStyle}}">{{c.type}}</span></span></sc-for>
+                  </div>
+                  <sc-for list="{{g.rows}}" as="r" hint-placeholder-count="5">
+                    <div style="{{r.style}}"><span style="{{s.cNum}}">{{r.n}}</span><sc-for list="{{r.cells}}" as="c" hint-placeholder-count="2"><span style="{{c.style}}">{{c.text}}</span></sc-for></div>
+                  </sc-for>
+                </div>
+              </sc-for>
+            </div>
+            <div style="{{s.pageBar}}"><span>{{cmp.matched}} · empty slots mark a row only the other run has · scrolling moves both</span><span>read-only</span></div>
+          </sc-if>
+
+          <!-- Cell result: the value, the change, and the value over time -->
+          <sc-if value="{{pane.cmpCell}}" hint-placeholder-val="{{ false }}">
+            <div style="display: flex; flex-direction: column; gap: 16px; padding: 20px 20px 0">
+              <div style="display: flex; align-items: stretch; gap: 12px">
+                <div style="{{s.valBox}}"><span style="{{s.valHead}}"><span style="{{s.badge}}">A</span>{{cell.aWhen}}</span><span style="{{s.bigVal}}">{{cell.a}}</span></div>
+                <div style="{{s.valBox}}"><span style="{{s.valHead}}"><span style="{{s.badge}}">B</span>{{cell.bWhen}}</span><span style="{{s.bigVal}}">{{cell.b}}</span></div>
+                <div style="{{s.deltaBox}}"><span style="{{s.valHead}}">Change</span><span style="{{s.bigDelta}}">{{cell.delta}}</span><span style="{{s.meta}}">{{cell.pct}}</span></div>
+              </div>
+              <div style="{{s.metaLine}}">{{cell.typeNote}}</div>
+              <div style="{{s.trendCard}}">
+                <div style="display: flex; justify-content: space-between; align-items: baseline"><span style="font-weight: 500">{{cell.trendTitle}}</span><span style="{{s.meta}}">One dot per run · hover a dot for its run</span></div>
+                <div style="position: relative; width: 600px; height: 150px">
+                  <svg width="600" height="150" viewBox="0 0 600 150" aria-hidden="true" style="position: absolute; left: 0; top: 0"><polyline points="{{cell.line}}" fill="none" stroke="{{cell.lineColor}}" stroke-width="1.5" stroke-linejoin="round"></polyline></svg>
+                  <sc-for list="{{cell.dots}}" as="p" hint-placeholder-count="19"><span title="{{p.title}}" style="{{p.style}}"></span></sc-for>
+                  <sc-for list="{{cell.marks}}" as="p" hint-placeholder-count="4"><span style="{{p.style}}">{{p.label}}</span></sc-for>
+                </div>
+                <div style="display: flex; justify-content: space-between; width: 600px; font-size: 11px"><span style="{{s.mutedSpan}}">{{cell.from}}</span><span style="{{s.mutedSpan}}">{{cell.to}}</span></div>
+              </div>
+            </div>
+          </sc-if>
+
+          <!-- Row result: one line per column, A and B side by side -->
+          <sc-if value="{{pane.cmpRow}}" hint-placeholder-val="{{ false }}">
+            <div style="{{s.summaryBar}}">
+              <div style="display: flex; align-items: center; gap: 14px">
+                <sc-for list="{{rec.parts}}" as="p" hint-placeholder-count="4"><span style="display: flex; align-items: center; gap: 6px"><span style="{{p.swatch}}"></span><span style="{{p.style}}">{{p.text}}</span></span></sc-for>
+              </div>
+              <label style="display: flex; align-items: center; gap: 6px"><input type="checkbox" checked="{{rec.showSame}}" onChange="{{rec.toggleSame}}" style="{{s.ck}}">Show unchanged fields</label>
+            </div>
+            <div style="display: flex; flex-direction: column; overflow: hidden; flex: 1; min-height: 0">
+              <div style="{{s.recHead}}"><span style="{{s.rcName}}">Column</span><span style="{{s.rcVal}}"><span style="{{s.badge}}">A</span>{{rec.aWhen}}</span><span style="{{s.rcVal}}"><span style="{{s.badge}}">B</span>{{rec.bWhen}}</span><span style="{{s.rcChg}}">Change</span></div>
+              <sc-for list="{{rec.rows}}" as="f" hint-placeholder-count="8">
+                <sc-if value="{{f.isFold}}" hint-placeholder-val="{{ false }}"><button type="button" onClick="{{f.toggle}}" style="{{s.foldRow}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="{{f.chev}}"></path></svg>{{f.label}}</button></sc-if>
+                <sc-if value="{{f.isField}}" hint-placeholder-val="{{ true }}">
+                  <div style="{{f.style}}"><span style="{{s.rcName}}"><span style="{{f.nameStyle}}">{{f.name}}</span><span style="{{s.typeLine}}">{{f.type}}</span></span><span style="{{f.aStyle}}">{{f.a}}</span><span style="{{f.bStyle}}">{{f.b}}</span><span style="{{f.chgStyle}}">{{f.chg}}</span></div>
+                </sc-if>
+              </sc-for>
+            </div>
+          </sc-if>
+
+          <!-- Message result: the two run records side by side -->
+          <sc-if value="{{pane.cmpMsg}}" hint-placeholder-val="{{ false }}">
+            <div style="display: flex; flex-direction: column; gap: 12px; padding: 20px">
+              <div style="{{s.msgCard}}">
+                <div style="{{s.msgHead}}"><span style="{{s.mcK}}"></span><span style="{{s.mcV}}"><span style="{{s.badge}}">A</span>{{msg.aWhen}}</span><span style="{{s.mcV}}"><span style="{{s.badge}}">B</span>{{msg.bWhen}}</span></div>
+                <sc-for list="{{msg.rows}}" as="f" hint-placeholder-count="6">
+                  <div style="{{s.msgRow}}"><span style="{{s.mcK}}">{{f.k}}</span><span style="{{f.aStyle}}">{{f.a}}</span><span style="{{f.bStyle}}">{{f.b}}<sc-if value="{{f.chg}}" hint-placeholder-val="{{ false }}"><span style="{{s.chgInline}}">{{f.chg}}</span></sc-if></span></div>
+                </sc-for>
+              </div>
+              <div style="{{s.metaLine}}">Writes, DDL and calls keep only their run record, so two runs are compared by what the server reported.</div>
+            </div>
+          </sc-if>
+
+          <!-- Error -->
+          <sc-if value="{{pane.error}}" hint-placeholder-val="{{ false }}">
+            <div style="display: flex; flex-direction: column; gap: 14px; padding: 16px 16px 0">
+              <div style="{{s.errBox}}">
+                <div style="display: flex; align-items: center; gap: 8px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="{{s.redC}}"><path d="{{I.err}}"></path></svg><span style="font-weight: 600">{{pane.errMsg}}</span><span style="{{s.codeTag}}">{{pane.errCode}}</span></div>
+                <div style="{{s.errPre}}">{{pane.errText}}</div>
+              </div>
+              <div style="{{s.metaLine}}">Errors keep the run record and the server’s message verbatim. No rows are kept.</div>
+            </div>
+          </sc-if>
+
+          <!-- Run record only: write, too large, results off -->
+          <sc-if value="{{pane.record}}" hint-placeholder-val="{{ false }}">
+            <div style="display: flex; flex-direction: column; gap: 12px; padding: 28px 24px 0; max-width: 640px">
+              <div style="display: flex; align-items: center; gap: 10px"><span style="{{s.recIcon}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{pane.recIcon}}"></path></svg></span><span style="font-size: 15px; font-weight: 600">{{pane.recTitle}}</span></div>
+              <div style="{{s.recBody}}">{{pane.recBody}}</div>
+              <sc-if value="{{pane.recButtons}}" hint-placeholder-val="{{ false }}">
+                <div style="display: flex; gap: 8px"><sc-for list="{{pane.recButtons}}" as="b" hint-placeholder-count="2"><button type="button" style="{{b.style}}">{{b.label}}</button></sc-for></div>
+              </sc-if>
+            </div>
+          </sc-if>
+
+          <sc-if value="{{pane.facts}}" hint-placeholder-val="{{ false }}">
+            <div style="{{s.facts}}">
+              <sc-for list="{{pane.facts}}" as="f" hint-placeholder-count="5">
+                <div style="{{s.factRow}}"><span style="{{s.factKey}}">{{f.k}}</span><span style="{{f.style}}">{{f.v}}</span></div>
+              </sc-for>
+            </div>
+          </sc-if>
+        </div>
+      </div>
+      </sc-if>
+    </div>
+  </div>
+
+  <!-- Status bar -->
+  <div style="{{s.status}}">
+    <div style="display: flex; align-items: center"><span style="{{s.seg}}">{{d.engine}}</span><span style="{{s.seg}}">{{d.db}}</span><span style="{{s.seg}}">postgres</span><span style="{{s.segLast}}">History tab: no session, nothing runs</span></div>
+    <div style="display: flex; align-items: center"><span style="{{s.seg}}">{{d.total}} runs</span><span style="{{s.segLast}}">history.db 231 MB of 500 MB</span></div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"scene":{"editor":"enum","options":["main","compareCell","compareRow","compareTable","compareMessage","error","write","large","off","empty"],"default":"main"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.theme ?? 'dark') === 'dark';
+    const scene = this.props.scene ?? 'main';
+    const t = dark ? {
+      bg: '#17191E', chrome: '#1B1E24', muted: '#262A32', hover: '#22262D', border: '#2C3039', popover: '#1E2128',
+      fg: '#E4E2DC', mutedFg: '#9AA0AB', lineNo: '#5C6370', primary: '#7D9BF0', onPrimary: '#10131A', sel: 'rgba(125,155,240,0.16)',
+      green: '#6CC3A9', red: '#F07C72', ochre: '#E0AE5C', kw: '#8EA8F5', str: '#6CC3A9', num: '#E0AE5C', shadow: 'rgba(0,0,0,0.45)',
+      editTint: 'rgba(224,174,92,0.16)', addTint: 'rgba(108,195,169,0.13)', delTint: 'rgba(240,124,114,0.13)', errTint: 'rgba(240,124,114,0.12)'
+    } : {
+      bg: '#F7F7F4', chrome: '#EFEFEA', muted: '#E5E5DF', hover: '#E9E9E3', border: '#DADAD2', popover: '#FBFBF9',
+      fg: '#1E222B', mutedFg: '#5B616C', lineNo: '#9A9EA6', primary: '#2D56C8', onPrimary: '#FFFFFF', sel: 'rgba(45,86,200,0.12)',
+      green: '#2E8070', red: '#B3362F', ochre: '#8F5A0D', kw: '#2D56C8', str: '#2E7A6B', num: '#8F5A0D', shadow: 'rgba(30,34,43,0.16)',
+      editTint: 'rgba(143,90,13,0.12)', addTint: 'rgba(46,128,112,0.12)', delTint: 'rgba(179,54,47,0.10)', errTint: 'rgba(179,54,47,0.08)'
+    };
+    const sans = 'Inter, sans-serif';
+    const mono = "'JetBrains Mono', monospace";
+    const ring = 'M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0';
+    const I = {
+      ok: ring + ' M8.5 12l2.5 2.5 4.5-5', err: ring + ' M15 9l-6 6 M9 9l6 6', info: ring + ' M12 16v-4 M12 8h.01',
+      file: 'M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z M14 3v5h5 M9 13h6 M9 17h4',
+      scratch: 'M13.4 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7.4 M2 6h4 M2 10h4 M2 14h4 M2 18h4 M18.4 2.6a2.1 2.1 0 1 1 3 3L16 11l-4 1 1-4z',
+      term: 'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M7 11l2-2-2-2 M11 13h4',
+      palette: 'M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3',
+      tab: 'M2 6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z M2 9h20 M7 13l2 2-2 2 M12 17h4',
+      hist: 'M3 12a9 9 0 1 0 2.6-6.4L3 8 M3 3v5h5 M12 7v5l3 2',
+      lock: 'M5 11h14v10H5z M8 11V7a4 4 0 0 1 8 0v4',
+      copy: 'M9 9h11v11H9z M5 15H4V4h11v1', dl: 'M12 3v12 M7 10l5 5 5-5 M5 21h14',
+      cmp: 'M8 3 4 7l4 4 M4 7h16 M16 21l4-4-4-4 M20 17H4',
+      open: 'M15 3h6v6 M21 3l-9 9 M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5',
+      layers: 'M12 3 3 8l9 5 9-5z M3 13l9 5 9-5', pen: 'M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z',
+      big: 'M3 3h18v18H3z M3 9h18 M3 15h18 M9 3v18', off: ring + ' M5.6 5.6l12.8 12.8',
+      table: 'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M3 9h18 M3 15h18 M12 3v18',
+      folder: 'M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+      view: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6z'
+    };
+    const SRC = { file: ['File', I.file], scratch: ['Scratch', I.scratch], tab: ['Query tab', I.tab], terminal: ['Terminal', I.term], palette: ['Palette', I.palette] };
+    const fmt = (n) => Number(n).toLocaleString('en-US');
+    const signed = (n, unit) => (n > 0 ? '+' : n < 0 ? '−' : '±') + fmt(Math.abs(Math.round(n * 100) / 100)) + (unit || '');
+
+    // Results kept in history (content-addressed; grids show raw values like the app's grid)
+    const C = (name, type, w, r) => ({ name, type, w, r: !!r });
+    const st = [C('status', 'text', 200), C('count', 'int8', 130, true)];
+    const LR = [];
+    for (let i = 0; i < 16; i++) {
+      const id = 199871 - i * 113;
+      LR.push([String(id), String(1000 + (id * 7919) % 48000), 'pending', (1000 + (id * 31) % 4000 + 0.49).toFixed(2), '2026-11-26 ' + String(10 - Math.floor(i / 6)).padStart(2, '0') + ':' + String((59 - i * 3) % 60).padStart(2, '0') + ':' + String((i * 17) % 60).padStart(2, '0') + '+00']);
+    }
+    const custA = [['id', 'int8', '4182'], ['email', 'text', 'mira.sen@example.com'], ['name', 'text', 'Mira Sen'], ['tier', 'text', 'silver'], ['country', 'text', 'IN'], ['lifetime_value', 'numeric(12,2)', '2310.40'], ['orders_count', 'int4', '18'], ['phone', 'text', '+91 98450 11872'], ['created_at', 'timestamptz', '2024-03-11 09:14:02+00'], ['last_order_at', 'timestamptz', '2026-11-29 18:02:51+00']];
+    const custB = [['id', 'int8', '4182'], ['email', 'text', 'mira.sen@example.com'], ['name', 'text', 'Mira Sen'], ['tier', 'text', 'gold'], ['country', 'text', 'IN'], ['lifetime_value', 'numeric(12,2)', '2894.15'], ['orders_count', 'int4', '21'], ['created_at', 'timestamptz', '2024-03-11 09:14:02+00'], ['last_order_at', 'timestamptz', '2026-12-03 20:41:07+00'], ['marketing_opt_in', 'bool', 'true']];
+    const rec = (f) => ({ cols: f.map((x) => C(x[0], x[1], 130, /int|numeric/.test(x[1]))), rows: [f.map((x) => x[2])], size: '0.5 KB' });
+    const val = (v) => ({ cols: [C('count', 'int8', 120, true)], rows: [[String(v)]], size: '64 B' });
+    const RES = {
+      R1: { cols: st, rows: [['cancelled', '61'], ['delivered', '139870'], ['paid', '18950'], ['pending', '5902'], ['shipped', '31488']], size: '231 B' },
+      R2: { cols: st, rows: [['delivered', '140512'], ['paid', '18733'], ['pending', '5790'], ['shipped', '31977']], size: '198 B' },
+      R3: { cols: st, rows: [['delivered', '141208'], ['paid', '18402'], ['pending', '5611'], ['refunded', '2802'], ['shipped', '31977']], size: '212 B' },
+      PA: { cols: [C('id', 'int4', 60, 1), C('sku', 'text', 96), C('name', 'text', 160), C('stock', 'int4', 70, 1), C('price', 'numeric(10,2)', 112, 1), C('weight_g', 'int4', 90, 1)],
+        rows: [['14', 'ABX-014', 'Ceramic pour-over', '4', '18.50', '420'], ['27', 'KTL-027', 'Gooseneck kettle', '7', '64.00', '1100'], ['31', 'GRN-031', 'Burr grinder', '2', '129.00', '2300'], ['58', 'FLT-058', 'Paper filters (100)', '9', '6.25', '180'], ['63', 'MUG-063', 'Enamel mug', '5', '12.00', '310']], size: '402 B', key: 'id (primary key of products)' },
+      PB: { cols: [C('id', 'int4', 60, 1), C('sku', 'text', 96), C('name', 'text', 160), C('stock', 'int4', 70, 1), C('price', 'numeric(12,2)', 112, 1), C('discontinued', 'bool', 104)],
+        rows: [['14', 'ABX-014', 'Ceramic pour-over', '3', '18.50', 'false'], ['27', 'KTL-027', 'Gooseneck kettle', '7', '64.00', 'false'], ['58', 'FLT-058', 'Paper filters (100)', '9', '6.75', 'false'], ['63', 'MUG-063', 'Enamel mug', '5', '12.00', 'true'], ['72', 'SCL-072', 'Pocket scale', '6', '24.00', 'false']], size: '388 B', key: 'id (primary key of products)' },
+      L: { cols: [C('id', 'int8', 84, 1), C('customer_id', 'int8', 110, 1), C('status', 'text', 96), C('total', 'numeric(12,2)', 120, 1), C('placed_at', 'timestamptz', 210)], rows: LR, count: 96, size: '9.1 KB' },
+      KA: rec(custA), KB: rec(custB),
+      V1190: val(1190), V1204: val(1204), V1388: val(1388), V1502: val(1502), V1616: val(1616)
+    };
+
+    // Runs: id, sortable time, age in days, day, time, source, label, timeline text, elapsed
+    const run = (id, ts, age, day, time, src, label, rowsText, ms, more) => Object.assign({ id, ts, age, day, time, src, label, rowsText, ms, kind: 'ok', where: label }, more || {});
+    const pgErr = { msg: 'relation "orders" does not exist', code: '42P01', text: 'ERROR:  relation "orders" does not exist\nLINE 1: select status, count(*) from orders group by status;\n                                     ^', facts: [['SQLSTATE', '42P01'], ['Position', '30']] };
+    const lockErr = { msg: 'canceling statement due to lock timeout', code: '55P03', text: 'ERROR:  canceling statement due to lock timeout\nCONTEXT:  while updating tuple (2817,14) in relation "orders"', facts: [['SQLSTATE', '55P03']] };
+    const q1sql = ['select status, count(*)', '  from orders', ' group by status'];
+    const base = { conn: 'shop', other: 'legacy-crm', db: 'shop', engine: 'PostgreSQL 16.4' };
+    const DS = {
+      q1: Object.assign({}, base, {
+        sql: q1sql, tab: 'select status, count(*)…', total: 48,
+        meta: '48 runs since 27 Nov · last run today 14:32 · 3 different results kept, 641 B',
+        counts: { file: 19, scratch: 11, tab: 7, terminal: 8, palette: 3, today: 9, week: 48, ok: 46, error: 2 },
+        runs: [
+          run('r1', 1204143207, 0, 'Today', '14:32:07', 'file', 'orders_report.sql', '5 rows', '18 ms', { res: 'R3', g: 'g1', where: 'orders_report.sql, line 12' }),
+          run('r2', 1204140551, 0, 'Today', '14:05:51', 'terminal', 'Terminal 1', '5 rows', '21 ms', { res: 'R3', g: 'g1', where: 'Terminal 1, block 31' }),
+          run('r3', 1204114012, 0, 'Today', '11:40:12', 'palette', 'Palette', '5 rows', '17 ms', { res: 'R3', g: 'g1', where: 'the palette (Run in current tab)' }),
+          run('r4', 1203180244, 1, 'Yesterday', '18:02:44', 'tab', 'Query 3', '5 rows', '19 ms', { res: 'R3', g: 'g1' }),
+          run('r6', 1202091230, 2, '2 Dec', '09:12:30', 'scratch', 'Scratch', '5 rows', '24 ms', { res: 'R3', g: 'g1', where: 'shop scratch, line 40' }),
+          run('r5', 1202084719, 2, '2 Dec', '08:47:19', 'terminal', 'Terminal 1', '42P01', '3 ms', { kind: 'error', err: pgErr, where: 'Terminal 1, block 9' }),
+          run('r7', 1201164002, 3, '1 Dec', '16:40:02', 'scratch', 'Scratch', '4 rows', '20 ms', { res: 'R2', g: 'g2', where: 'shop scratch, line 40' }),
+          run('r8', 1130102215, 4, '30 Nov', '10:22:15', 'file', 'orders_report.sql', '4 rows', '22 ms', { res: 'R2', g: 'g2' }),
+          run('r9', 1128090510, 6, '28 Nov', '09:05:10', 'tab', 'Query 1', '4 rows', '25 ms', { res: 'R2', g: 'g2' }),
+          run('r10', 1127101544, 7, '27 Nov', '10:15:44', 'file', 'orders_report.sql', '5 rows', '31 ms', { res: 'R1', where: 'orders_report.sql, line 12' })
+        ],
+        groups: {
+          g1: { label: 'Same result as 37 runs, 2 Dec – 4 Dec', sub: '5 rows · kept once, 212 B', runs: ['r1', 'r2', 'r3', 'r4', 32, 'r6'], open: true, prev: 'r7' },
+          g2: { label: 'Same result as 9 runs, 28 Nov – 1 Dec', sub: '4 rows · kept once, 198 B', runs: ['r7', 'r8', 6, 'r9'], open: false, prev: 'r10' }
+        },
+        items: [['g', 'g1'], ['c', 'r7', 'r6', '3 rows changed, 1 added'], ['r', 'r5'], ['g', 'g2'], ['c', 'r10', 'r9', '4 rows changed, 1 removed'], ['r', 'r10']]
+      }),
+      cell: Object.assign({}, base, {
+        sql: ['select count(*)', '  from customers', ' where tier = \'gold\''], tab: 'select count(*) from cu…', total: 19,
+        meta: '19 runs since 24 Nov · last run today 14:20 · 6 different values kept',
+        counts: { file: 7, scratch: 3, tab: 3, terminal: 4, palette: 2, today: 6, week: 16, ok: 19, error: 0 },
+        runs: [
+          run('c1', 1204142011, 0, 'Today', '14:20:11', 'file', 'tiers.sql', '1,616', '9 ms', { res: 'V1616', g: 'cg1', where: 'tiers.sql, line 3' }),
+          run('c2', 1204110240, 0, 'Today', '11:02:40', 'palette', 'Palette', '1,616', '8 ms', { res: 'V1616', g: 'cg1' }),
+          run('c3', 1204081502, 0, 'Today', '08:15:02', 'terminal', 'Terminal 1', '1,616', '11 ms', { res: 'V1616', g: 'cg1' }),
+          run('c4', 1203173009, 1, 'Yesterday', '17:30:09', 'tab', 'Query 2', '1,502', '9 ms', { res: 'V1502', g: 'cg2' }),
+          run('c5', 1203090144, 1, 'Yesterday', '09:01:44', 'file', 'tiers.sql', '1,502', '10 ms', { res: 'V1502', g: 'cg2' }),
+          run('c6', 1202101200, 2, '2 Dec', '10:12:00', 'scratch', 'Scratch', '1,388', '12 ms', { res: 'V1388' }),
+          run('c7', 1201160031, 3, '1 Dec', '16:00:31', 'file', 'tiers.sql', '1,204', '9 ms', { res: 'V1204', g: 'cg3', where: 'tiers.sql, line 3' }),
+          run('c8', 1128094000, 6, '28 Nov', '09:40:00', 'terminal', 'Terminal 1', '1,204', '10 ms', { res: 'V1204', g: 'cg3' }),
+          run('c9', 1127101500, 7, '27 Nov', '10:15:00', 'scratch', 'Scratch', '1,190', '11 ms', { res: 'V1190' })
+        ],
+        groups: {
+          cg1: { label: 'Same result as 6 runs, 4 Dec', sub: 'count = 1616', runs: ['c1', 'c2', 3, 'c3'], open: true, prev: 'c4' },
+          cg2: { label: 'Same result as 4 runs, 3 Dec', sub: 'count = 1502', runs: ['c4', 2, 'c5'], open: false, prev: 'c6' },
+          cg3: { label: 'Same result as 5 runs, 28 Nov – 1 Dec', sub: 'count = 1204', runs: ['c7', 3, 'c8'], open: true, prev: 'c9' }
+        },
+        items: [['g', 'cg1'], ['c', 'c4', 'c3', 'count changed 1,502 → 1,616'], ['g', 'cg2'], ['c', 'c6', 'c5', 'count changed 1,388 → 1,502'], ['r', 'c6'], ['c', 'c7', 'c6', 'count changed 1,204 → 1,388'], ['g', 'cg3'], ['c', 'c9', 'c8', 'count changed 1,190 → 1,204'], ['r', 'c9']],
+        trend: [[1150, null, '24 Nov 10:02'], [1172, null, '26 Nov 09:51'], [1190, 'c9', '27 Nov 10:15'], [1204, 'c8', '28 Nov 09:40'], [1204, null, '29 Nov 11:12'], [1204, null, '30 Nov 10:20'], [1204, null, '1 Dec 09:05'], [1204, 'c7', '1 Dec 16:00'], [1388, 'c6', '2 Dec 10:12'], [1502, 'c5', '3 Dec 09:01'], [1502, null, '3 Dec 11:40'], [1502, null, '3 Dec 14:22'], [1502, 'c4', '3 Dec 17:30'], [1616, 'c3', '4 Dec 08:15'], [1616, null, '4 Dec 09:30'], [1616, null, '4 Dec 10:02'], [1616, null, '4 Dec 10:44'], [1616, 'c2', '4 Dec 11:02'], [1616, 'c1', '4 Dec 14:20']]
+      }),
+      row: Object.assign({}, base, {
+        sql: ['select *', '  from customers', ' where id = 4182'], tab: 'select * from customers…', total: 10,
+        meta: '10 runs since 25 Nov · last run today 13:12 · 2 different results kept, 1.0 KB',
+        counts: { file: 3, scratch: 0, tab: 4, terminal: 2, palette: 1, today: 1, week: 9, ok: 10, error: 0 },
+        runs: [
+          run('k1', 1204131240, 0, 'Today', '13:12:40', 'palette', 'Palette', '1 row', '6 ms', { res: 'KB', g: 'kg1', where: 'the palette (Run in current tab)' }),
+          run('k2', 1203164403, 1, 'Yesterday', '16:44:03', 'terminal', 'Terminal 1', '1 row', '7 ms', { res: 'KB', g: 'kg1' }),
+          run('k3', 1203100551, 1, 'Yesterday', '10:05:51', 'file', 'support_lookup.sql', '1 row', '6 ms', { res: 'KB', g: 'kg1' }),
+          run('ka', 1202153012, 2, '2 Dec', '15:30:12', 'tab', 'Query 4', '1 row', '8 ms', { res: 'KA', g: 'kg2' }),
+          run('kz', 1125114820, 9, '25 Nov', '11:48:20', 'tab', 'Query 1', '1 row', '9 ms', { res: 'KA', g: 'kg2' })
+        ],
+        groups: {
+          kg1: { label: 'Same result as 3 runs, 3 Dec – 4 Dec', sub: '1 row, 10 columns · kept once', runs: ['k1', 'k2', 'k3'], open: true, prev: 'ka' },
+          kg2: { label: 'Same result as 7 runs, 25 Nov – 2 Dec', sub: '1 row, 10 columns · kept once', runs: ['ka', 5, 'kz'], open: true }
+        },
+        items: [['g', 'kg1'], ['c', 'ka', 'k3', '4 fields changed; 1 column added, 1 removed'], ['g', 'kg2']]
+      }),
+      products: Object.assign({}, base, {
+        sql: ['select *', '  from products', ' where stock < 10', ' order by id'], tab: 'select * from products…', total: 15,
+        meta: '15 runs since 24 Nov · last run today 10:02 · 2 different results kept, 790 B',
+        counts: { file: 6, scratch: 4, tab: 3, terminal: 2, palette: 0, today: 1, week: 9, ok: 15, error: 0 },
+        runs: [
+          run('p1', 1204100217, 0, 'Today', '10:02:17', 'scratch', 'Scratch', '5 rows', '14 ms', { res: 'PB', g: 'pg1', where: 'shop scratch, line 52' }),
+          run('p2', 1203174033, 1, 'Yesterday', '17:40:33', 'terminal', 'Terminal 1', '5 rows', '12 ms', { res: 'PB', g: 'pg1' }),
+          run('p3', 1203091502, 1, 'Yesterday', '09:15:02', 'file', 'inventory.sql', '5 rows', '15 ms', { res: 'PB', g: 'pg1' }),
+          run('pa', 1201112005, 3, '1 Dec', '11:20:05', 'tab', 'Query 3', '5 rows', '13 ms', { res: 'PA', g: 'pg2' }),
+          run('pz', 1124100140, 10, '24 Nov', '10:01:40', 'file', 'inventory.sql', '5 rows', '16 ms', { res: 'PA', g: 'pg2' })
+        ],
+        groups: {
+          pg1: { label: 'Same result as 3 runs, 3 Dec – 4 Dec', sub: '5 rows, 6 columns · kept once, 388 B', runs: ['p1', 'p2', 'p3'], open: true, prev: 'pa' },
+          pg2: { label: 'Same result as 12 runs, 24 Nov – 1 Dec', sub: '5 rows, 6 columns · kept once, 402 B', runs: ['pa', 10, 'pz'], open: true }
+        },
+        items: [['g', 'pg1'], ['c', 'pa', 'p3', '2 rows changed, 1 added, 1 removed; 3 column changes'], ['g', 'pg2']]
+      }),
+      write: Object.assign({}, base, {
+        sql: ['update orders', '   set status = \'shipped\'', ' where status = \'paid\'', '   and placed_at < now() - interval \'3 days\''], tab: 'update orders set sta…', total: 6,
+        meta: '6 runs since 2 Dec · a write: each run keeps its record, never rows',
+        counts: { file: 4, scratch: 0, tab: 1, terminal: 1, palette: 0, today: 2, week: 6, ok: 5, error: 1 },
+        runs: [
+          run('w1', 1204151042, 0, 'Today', '15:10:42', 'terminal', 'Terminal 1', 'UPDATE 0', '41 ms', { kind: 'write', where: 'Terminal 1, block 44' }),
+          run('w2', 1204090312, 0, 'Today', '09:03:12', 'file', 'orders_fulfil.sql', 'UPDATE 412', '188 ms', { kind: 'write', where: 'orders_fulfil.sql, line 4' }),
+          run('w3', 1203090155, 1, 'Yesterday', '09:01:55', 'file', 'orders_fulfil.sql', 'UPDATE 397', '176 ms', { kind: 'write', where: 'orders_fulfil.sql, line 4' }),
+          run('w4', 1203085930, 1, 'Yesterday', '08:59:30', 'file', 'orders_fulfil.sql', '55P03', '5,002 ms', { kind: 'error', err: lockErr, where: 'orders_fulfil.sql, line 4' }),
+          run('w5', 1202090041, 2, '2 Dec', '09:00:41', 'file', 'orders_fulfil.sql', 'UPDATE 405', '181 ms', { kind: 'write', where: 'orders_fulfil.sql, line 4' }),
+          run('w6', 1202085811, 2, '2 Dec', '08:58:11', 'tab', 'Query 2', 'UPDATE 0', '39 ms', { kind: 'write' })
+        ],
+        groups: {},
+        items: [['d', 'Today'], ['r', 'w1'], ['r', 'w2'], ['d', 'Yesterday'], ['r', 'w3'], ['r', 'w4'], ['d', '2 Dec'], ['r', 'w5'], ['r', 'w6']]
+      }),
+      large: Object.assign({}, base, {
+        sql: ['select *', '  from orders', ' where status = \'pending\' and total > 1000', ' order by placed_at desc'], tab: 'select * from orders w…', total: 4,
+        meta: '4 runs since 26 Nov · 1 result kept; 3 were too large to keep',
+        counts: { file: 0, scratch: 2, tab: 1, terminal: 1, palette: 0, today: 2, week: 3, ok: 4, error: 0 },
+        runs: [
+          run('l1', 1204135820, 0, 'Today', '13:58:20', 'tab', 'Query 3', '1,284 rows · not kept', '96 ms', { kind: 'large', n: '1,284' }),
+          run('l2', 1204103102, 0, 'Today', '10:31:02', 'terminal', 'Terminal 1', '1,279 rows · not kept', '88 ms', { kind: 'large', n: '1,279' }),
+          run('l3', 1202174410, 2, '2 Dec', '17:44:10', 'scratch', 'Scratch', '418 rows · not kept', '41 ms', { kind: 'large', n: '418' }),
+          run('l4', 1126110233, 8, '26 Nov', '11:02:33', 'scratch', 'Scratch', '96 rows', '19 ms', { res: 'L', where: 'shop scratch, line 18' })
+        ],
+        groups: {},
+        items: [['d', 'Today'], ['r', 'l1'], ['r', 'l2'], ['d', '2 Dec'], ['r', 'l3'], ['d', '26 Nov'], ['r', 'l4']]
+      }),
+      off: Object.assign({}, base, {
+        conn: 'shop-prod', other: 'shop', sql: q1sql, tab: 'select status, count(*)…', total: 7, prod: true,
+        meta: '7 runs since 28 Nov · you turned Keep results off for shop-prod on 1 Dec, 10:14',
+        counts: { file: 3, scratch: 0, tab: 1, terminal: 2, palette: 1, today: 2, week: 7, ok: 7, error: 0 },
+        runs: [
+          run('o1', 1204144003, 0, 'Today', '14:40:03', 'file', 'orders_report.sql', '5 rows · not kept', '22 ms', { kind: 'off', where: 'orders_report.sql, line 12' }),
+          run('o2', 1204121240, 0, 'Today', '12:12:40', 'terminal', 'Terminal 2', '5 rows · not kept', '26 ms', { kind: 'off' }),
+          run('o3', 1203170511, 1, 'Yesterday', '17:05:11', 'palette', 'Palette', '5 rows · not kept', '24 ms', { kind: 'off' }),
+          run('o4', 1201094410, 3, '1 Dec', '09:44:10', 'file', 'orders_report.sql', '4 rows', '23 ms', { res: 'R2', g: 'og' }),
+          run('o5', 1128151208, 6, '28 Nov', '15:12:08', 'tab', 'Query 1', '4 rows', '27 ms', { res: 'R2', g: 'og' })
+        ],
+        groups: { og: { label: 'Same result as 4 runs, 28 Nov – 1 Dec', sub: '4 rows · kept before Keep results was turned off', runs: ['o4', 2, 'o5'], open: false } },
+        items: [['d', 'Today'], ['r', 'o1'], ['r', 'o2'], ['d', 'Yesterday'], ['r', 'o3'], ['m', 'Keep results turned off for shop-prod · 1 Dec, 10:14'], ['g', 'og']]
+      }),
+      empty: Object.assign({}, base, {
+        sql: ['select c.email, count(*) as orders', '  from customers c', '  join orders o on o.customer_id = c.id', ' group by c.email', 'having count(*) > 20'], tab: 'select c.email, count(*…', total: 0,
+        meta: 'Not run on shop yet · opened from Query 3, line 7', counts: {}, runs: [], groups: {}, items: []
+      })
+    };
+    const dsKey = { main: 'q1', error: 'q1', compareCell: 'cell', compareRow: 'row', compareTable: 'products', compareMessage: 'write', write: 'write', large: 'large', off: 'off', empty: 'empty' }[scene] || 'q1';
+    const d = DS[dsKey];
+    const init = { main: ['r1', null], error: ['r5', null], compareCell: ['c7', 'c1'], compareRow: ['ka', 'k1'], compareTable: ['pa', 'p1'], compareMessage: ['w4', 'w2'], write: ['w2', null], large: ['l1', null], off: ['o1', null], empty: [null, null] }[scene] || ['r1', null];
+    const S = this.state;
+    const selId = S.sel !== undefined ? S.sel : init[0];
+    const bId = S.b !== undefined ? S.b : init[1];
+    const picking = !!S.picking;
+    const menu = S.menu || null;
+    const srcOff = S.srcOff || {};
+    const outcome = S.outcome || 'all';
+    const time = S.time || 'all';
+    const openMap = S.open || {};
+    const only = !!S.only;
+    const splitOn = !!S.split;
+    const showFields = !!S.showFields;
+    const set = (o) => this.setState(o);
+    const byId = {};
+    d.runs.forEach((r) => { byId[r.id] = r; });
+
+    // Styles
+    const btn = 'display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; border-radius: 6px; border: none; font: inherit; font-size: 13px; cursor: default; background: transparent; ';
+    const iconBase = btn + 'width: 26px; padding: 0; justify-content: center; ';
+    const tabS = (sel, h) => 'display: flex; align-items: center; gap: 6px; box-sizing: border-box; height: ' + h + 'px; padding: 0 6px 0 12px; border: none; margin: 0; font: inherit; font-size: 13px; cursor: default; color: ' + (sel ? t.fg : t.mutedFg) + '; background: ' + (sel ? t.bg : 'transparent') + '; border-left: 1px solid ' + (sel ? t.border : 'transparent') + '; border-right: 1px solid ' + (sel ? t.border : 'transparent') + ';';
+    const pop = 'background: ' + t.popover + '; border: 1px solid ' + t.border + '; box-shadow: 0 6px 18px ' + t.shadow + ';';
+    const menuBase = 'position: absolute; top: 34px; z-index: 8; box-sizing: border-box; display: flex; flex-direction: column; padding: 4px; border-radius: 8px; font-size: 13px; ' + pop;
+    const swatch = (bg, line) => 'width: 10px; height: 10px; flex: none; box-sizing: border-box; border-radius: 3px; background: ' + bg + '; border: 1px solid ' + line + ';';
+    const s = {
+      root: 'position: relative; width: 1440px; height: 900px; display: flex; flex-direction: column; overflow: hidden; font-family: ' + sans + '; font-size: 13px; color: ' + t.fg + '; background: ' + t.bg + ';',
+      titleBar: 'display: flex; align-items: stretch; height: 38px; flex: none; box-sizing: border-box; background: ' + t.chrome + '; border-bottom: ' + (d.prod ? '2px solid ' + t.red : '1px solid ' + t.border) + ';',
+      light: 'width: 12px; height: 12px; border-radius: 50%; background: ' + t.border + ';',
+      connSel: tabS(true, d.prod ? 36 : 37), conn: tabS(false, 36),
+      okDot: 'width: 7px; height: 7px; border-radius: 50%; flex: none; background: ' + t.green + ';',
+      ringDot: 'width: 7px; height: 7px; box-sizing: border-box; border-radius: 50%; flex: none; border: 1.5px solid ' + t.mutedFg + ';',
+      prod: 'font-size: 11px; color: ' + t.red + ';',
+      x: 'display: flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 4px; color: ' + t.mutedFg + ';',
+      plus: iconBase + 'align-self: center; margin-left: 4px; color: ' + t.mutedFg + ';',
+      icon: iconBase + 'color: ' + t.mutedFg + ';', iconOff: iconBase + 'color: ' + t.lineNo + ';',
+      rail: 'width: 40px; flex: none; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: 4px; padding-top: 6px; background: ' + t.chrome + '; border-right: 1px solid ' + t.border + ';',
+      railOn: iconBase + 'width: 28px; height: 28px; color: ' + t.fg + '; background: ' + t.muted + ';', railOff: iconBase + 'width: 28px; height: 28px; color: ' + t.mutedFg + ';',
+      sidebar: 'width: 248px; flex: none; display: flex; flex-direction: column; background: ' + t.chrome + '; border-right: 1px solid ' + t.border + ';',
+      viewHead: 'height: 32px; flex: none; box-sizing: border-box; display: flex; align-items: center; padding: 0 4px 0 12px; border-bottom: 1px solid ' + t.border + ';',
+      filterRow: 'height: 32px; flex: none; box-sizing: border-box; display: flex; align-items: center; padding: 0 8px; border-bottom: 1px solid ' + t.border + ';',
+      filterBox: 'flex: 1; height: 24px; box-sizing: border-box; display: flex; align-items: center; gap: 6px; padding: 0 8px; border-radius: 6px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; color: ' + t.mutedFg + ';',
+      filterInput: 'flex: 1; min-width: 0; border: none; outline: none; background: transparent; font: inherit; font-size: 13px; color: ' + t.fg + ';',
+      meta: 'font-size: 11px; color: ' + t.mutedFg + ';', metaWeak: 'flex: none; font-size: 11px; color: ' + t.mutedFg + ';',
+      mutedC: 'color: ' + t.mutedFg + '; flex: none;', redC: 'color: ' + t.red + '; flex: none;', greenC: 'color: ' + t.green + '; flex: none;',
+      fg: 'color: ' + t.fg + ';', mutedSpan: 'color: ' + t.mutedFg + ';',
+      ellipsis: 'min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;',
+      queryBar: 'display: flex; align-items: stretch; justify-content: space-between; height: 32px; flex: none; box-sizing: border-box; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      roNote: 'display: flex; align-items: center; gap: 6px; padding-right: 12px; font-size: 12px; color: ' + t.mutedFg + ';',
+      pathBar: 'display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 32px; flex: none; box-sizing: border-box; padding: 0 6px 0 12px; color: ' + t.mutedFg + '; border-bottom: 1px solid ' + t.border + ';',
+      vsep: 'width: 1px; height: 14px; margin: 0 6px; flex: none; background: ' + t.border + ';',
+      ghostSm: btn + 'height: 24px; font-size: 12px; color: ' + t.fg + ';',
+      outlineSm: btn + 'height: 24px; font-size: 12px; color: ' + t.fg + '; border: 1px solid ' + t.border + '; background: ' + t.bg + ';',
+      primarySm: btn + 'height: 28px; padding: 0 12px; font-size: 13px; font-weight: 500; color: ' + t.onPrimary + '; background: ' + t.primary + ';',
+      linkBtn: btn + 'height: 20px; padding: 0 2px; font-size: 12px; color: ' + t.primary + ';',
+      hint: 'font-size: 11px; color: ' + t.mutedFg + '; margin-left: 2px;',
+      kbd: 'display: inline-block; padding: 0 5px; border-radius: 4px; font-family: ' + mono + '; font-size: 11px; line-height: 16px; color: ' + t.fg + '; background: ' + t.bg + '; border: 1px solid ' + t.border + ';',
+      sqlBlock: 'flex: none; box-sizing: border-box; padding: 8px 16px; font-family: ' + mono + '; font-size: 13px; line-height: 20px; background: ' + t.bg + '; border-bottom: 1px solid ' + t.border + '; user-select: text;',
+      lineNo: 'color: ' + t.lineNo + '; width: 16px; flex: none; text-align: right;',
+      sqlMeta: 'margin-top: 6px; padding-left: 28px; font-family: ' + sans + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      timeline: 'position: relative; width: 480px; flex: none; display: flex; flex-direction: column; border-right: 1px solid ' + t.border + '; background: ' + t.bg + ';',
+      fbar: 'display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 34px; flex: none; box-sizing: border-box; padding: 0 12px 0 8px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      noticeBar: 'display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 34px; flex: none; box-sizing: border-box; padding: 0 6px 0 12px; font-size: 12px; background: ' + t.sel + '; border-bottom: 1px solid ' + t.border + ';',
+      dayHead: 'display: flex; align-items: flex-end; height: 26px; flex: none; box-sizing: border-box; padding: 0 12px 4px; font-size: 11px; font-weight: 500; color: ' + t.mutedFg + ';',
+      groupRow: 'display: flex; align-items: center; gap: 8px; width: 100%; height: 42px; flex: none; box-sizing: border-box; padding: 0 12px; border: none; background: transparent; font: inherit; font-size: 13px; color: ' + t.fg + '; cursor: default;',
+      dayCell: 'width: 64px; flex: none; text-align: left; font-size: 12px; color: ' + t.mutedFg + ';',
+      timeCell: 'width: 62px; flex: none; text-align: left; font-family: ' + mono + '; font-size: 12px;',
+      msCell: 'width: 56px; flex: none; text-align: right; font-family: ' + mono + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      badge: 'display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex: none; border-radius: 4px; font-size: 10px; font-weight: 600; color: ' + t.onPrimary + '; background: ' + t.primary + ';',
+      shapeTag: 'flex: none; height: 18px; display: flex; align-items: center; padding: 0 6px; border-radius: 4px; font-size: 11px; color: ' + t.mutedFg + '; background: ' + t.muted + ';',
+      moreRow: 'display: flex; align-items: center; height: 26px; flex: none; box-sizing: border-box; padding: 0 0 0 54px; border: none; background: transparent; font: inherit; font-size: 12px; color: ' + t.primary + '; cursor: default; text-align: left;',
+      changeRow: 'display: flex; align-items: center; gap: 8px; height: 30px; flex: none; box-sizing: border-box; padding: 0 12px; font-size: 12px; color: ' + t.ochre + ';',
+      changeLine: 'flex: 1; height: 1px; min-width: 12px; background: ' + t.border + ';',
+      markerRow: 'display: flex; align-items: center; gap: 6px; height: 30px; flex: none; box-sizing: border-box; padding: 0 12px; margin: 4px 0; font-size: 12px; color: ' + t.mutedFg + '; background: ' + t.chrome + ';',
+      filterEmpty: 'display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 24px 16px; font-size: 13px;',
+      menuSource: menuBase + 'left: 8px; width: 260px;', menuTime: menuBase + 'left: 128px; width: 200px;', menuOutcome: menuBase + 'left: 236px; width: 180px;',
+      menuRow: 'display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: 5px; cursor: default;',
+      menuBtn: btn + 'height: 28px; width: 100%; color: ' + t.fg + '; text-align: left;',
+      menuFoot: 'padding: 6px 8px 4px; margin-top: 4px; font-size: 11px; line-height: 15px; color: ' + t.mutedFg + '; border-top: 1px solid ' + t.border + ';',
+      ck: 'width: 14px; height: 14px; margin: 0; accent-color: ' + t.primary + ';',
+      resultPane: 'flex: 1; min-width: 0; display: flex; flex-direction: column; background: ' + t.bg + ';',
+      outBar: 'display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 34px; flex: none; box-sizing: border-box; padding: 0 6px 0 14px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      receiptMono: 'font-family: ' + mono + '; font-size: 12px; color: ' + t.mutedFg + ';',
+      groupNote: 'display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 32px; flex: none; box-sizing: border-box; padding: 0 12px 0 14px; font-size: 12px; color: ' + t.mutedFg + '; border-bottom: 1px solid ' + t.border + ';',
+      summaryBar: 'display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 34px; flex: none; box-sizing: border-box; padding: 0 12px 0 14px; font-size: 12px; border-bottom: 1px solid ' + t.border + ';',
+      gridHead: 'display: flex; align-items: stretch; height: 38px; flex: none; border-bottom: 1px solid ' + t.border + ';',
+      cNum: 'width: 44px; flex: none; display: flex; align-items: center; justify-content: flex-end; padding-right: 12px; box-sizing: border-box; font-family: ' + mono + '; font-size: 11px; color: ' + t.mutedFg + ';',
+      typeLine: 'font-family: ' + mono + '; font-size: 11px; font-weight: 400; color: ' + t.mutedFg + ';',
+      was: 'margin-left: 6px; font-family: ' + sans + '; font-size: 11px; color: ' + t.mutedFg + ';',
+      pageBar: 'display: flex; align-items: center; justify-content: space-between; height: 28px; flex: none; box-sizing: border-box; padding: 0 12px; font-size: 12px; color: ' + t.mutedFg + '; background: ' + t.chrome + '; border-top: 1px solid ' + t.border + ';',
+      splitHead: 'display: flex; align-items: center; gap: 6px; height: 28px; flex: none; padding: 0 12px; font-size: 12px; color: ' + t.mutedFg + '; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      valBox: 'display: flex; flex-direction: column; gap: 6px; width: 180px; padding: 12px 14px; border-radius: 8px; border: 1px solid ' + t.border + '; background: ' + t.chrome + ';',
+      deltaBox: 'display: flex; flex-direction: column; gap: 4px; width: 180px; padding: 12px 14px; border-radius: 8px; border: 1px solid ' + t.border + '; background: ' + t.editTint + ';',
+      valHead: 'display: flex; align-items: center; gap: 6px; font-size: 12px; color: ' + t.mutedFg + ';',
+      bigVal: 'font-family: ' + mono + '; font-size: 26px; font-weight: 500; line-height: 32px;',
+      bigDelta: 'font-family: ' + mono + '; font-size: 26px; font-weight: 500; line-height: 32px; color: ' + t.fg + ';',
+      trendCard: 'display: flex; flex-direction: column; gap: 10px; width: 600px; padding: 14px 16px; border-radius: 8px; border: 1px solid ' + t.border + ';',
+      recHead: 'display: flex; align-items: center; height: 30px; flex: none; padding: 0 14px; font-size: 12px; color: ' + t.mutedFg + '; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      rcName: 'width: 190px; flex: none; display: flex; flex-direction: column; gap: 1px;',
+      rcVal: 'width: 230px; flex: none; display: flex; align-items: center; gap: 6px; padding-right: 12px; box-sizing: border-box;',
+      rcChg: 'flex: 1; min-width: 0;',
+      foldRow: 'display: flex; align-items: center; gap: 6px; height: 32px; flex: none; padding: 0 14px; border: none; border-bottom: 1px solid ' + t.border + '; background: transparent; font: inherit; font-size: 12px; text-align: left; cursor: default; color: ' + t.primary + ';',
+      msgCard: 'display: flex; flex-direction: column; max-width: 820px; border-radius: 8px; overflow: hidden; border: 1px solid ' + t.border + ';',
+      msgHead: 'display: flex; align-items: center; height: 34px; padding: 0 14px; font-size: 12px; color: ' + t.mutedFg + '; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      msgRow: 'display: flex; align-items: flex-start; min-height: 34px; padding: 8px 14px; box-sizing: border-box; border-bottom: 1px solid ' + t.border + ';',
+      mcK: 'width: 130px; flex: none; font-size: 12px; color: ' + t.mutedFg + '; padding-top: 1px;',
+      mcV: 'flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding-right: 14px;',
+      chgInline: 'margin-left: 8px; font-family: ' + sans + '; font-size: 11px; font-weight: 500; color: ' + t.ochre + ';',
+      errBox: 'display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 8px; background: ' + t.errTint + '; border: 1px solid ' + t.border + ';',
+      errPre: 'white-space: pre; font-family: ' + mono + '; font-size: 12.5px; line-height: 19px; user-select: text;',
+      codeTag: 'font-family: ' + mono + '; font-size: 11px; padding: 0 6px; border-radius: 4px; color: ' + t.mutedFg + '; background: ' + t.muted + ';',
+      metaLine: 'font-size: 12px; color: ' + t.mutedFg + ';',
+      recIcon: 'display: flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; color: ' + t.mutedFg + '; background: ' + t.muted + ';',
+      recBody: 'font-size: 13px; line-height: 20px; color: ' + t.mutedFg + ';',
+      facts: 'display: flex; flex-direction: column; margin: 20px 24px 0; max-width: 600px; border-top: 1px solid ' + t.border + ';',
+      factRow: 'display: flex; align-items: center; min-height: 30px; border-bottom: 1px solid ' + t.border + '; font-size: 13px;',
+      factKey: 'width: 150px; flex: none; color: ' + t.mutedFg + '; font-size: 12px;',
+      emptyWrap: 'flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding-bottom: 80px; text-align: center;',
+      emptyIcon: 'display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; border-radius: 10px; color: ' + t.mutedFg + '; background: ' + t.muted + ';',
+      emptyBody: 'max-width: 440px; font-size: 13px; line-height: 20px; color: ' + t.mutedFg + ';',
+      emptyKeys: 'margin-top: 6px; font-size: 12px; color: ' + t.mutedFg + ';',
+      status: 'display: flex; align-items: center; justify-content: space-between; height: 26px; flex: none; box-sizing: border-box; padding: 0 4px; font-size: 11px; color: ' + t.mutedFg + '; background: ' + t.chrome + '; border-top: 1px solid ' + t.border + ';',
+      seg: 'padding: 0 10px; border-right: 1px solid ' + t.border + ';', segLast: 'padding: 0 10px;'
+    };
+
+    // SQL lines
+    const KW = /^(select|from|where|and|or|in|as|on|join|order|by|desc|limit|group|having|update|set|interval)$/i;
+    const lines = d.sql.map((line, i) => ({ n: i + 1, toks: (line.match(/('[^']*'|\d+(?:\.\d+)?|[A-Za-z_][A-Za-z0-9_]*|\s+|[^\sA-Za-z0-9_'])/g) || []).map((p) => ({
+      text: p,
+      style: p.startsWith("'") ? 'color: ' + t.str + ';' : /^\d/.test(p) ? 'color: ' + t.num + ';' : KW.test(p) ? 'color: ' + t.kw + '; font-weight: 500;' : /^[^\sA-Za-z0-9_]+$/.test(p) ? 'color: ' + t.mutedFg + ';' : 'color: ' + t.fg + ';'
+    })) }));
+
+    const tabs = [['Scratch', I.scratch, 'shop scratch'], ['orders_report.sql', I.file, 'orders_report.sql'], ['Terminal 1', I.term, 'Terminal 1'], [d.tab, I.hist, 'History: ' + d.sql.map((l) => l.trim()).join(' ')]].map((x, i) => {
+      const sel = i === 3;
+      return { label: x[0], icon: x[1], title: x[2], selected: sel ? 'true' : 'false', style: tabS(sel, 31) + (sel ? ' max-width: 250px;' : ''), iconStyle: 'flex: none; color: ' + (sel ? t.primary : t.mutedFg) + ';', xStyle: s.x + (sel ? '' : ' visibility: hidden;') };
+    });
+    const tree = [['public', I.folder, '5 objects', 0], ['customers', I.table, '≈ 50k', 1], ['order_items', I.table, '0', 1], ['orders', I.table, '≈ 200k', 1], ['products', I.table, '≈ 2.0k', 1], ['revenue_by_country', I.view, 'view', 1]]
+      .map((x) => ({ name: x[0], icon: x[1], meta: x[2], style: 'display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 26px; padding: 0 8px 0 ' + (8 + x[3] * 16) + 'px; border-radius: 6px;' }));
+
+    // Filters
+    const visible = (r) => !srcOff[r.src] && (outcome === 'all' || (outcome === 'error') === (r.kind === 'error')) && (time === 'all' || (time === 'today' ? r.age === 0 : r.age <= 7));
+    const filtered = Object.keys(srcOff).some((k) => srcOff[k]) || outcome !== 'all' || time !== 'all';
+    const c = d.counts;
+    const nOn = Object.keys(SRC).filter((k) => !srcOff[k]).length;
+    const chipStyle = (on, active) => 'display: flex; align-items: center; gap: 4px; height: 24px; padding: 0 6px 0 8px; border-radius: 6px; border: none; font: inherit; font-size: 12px; cursor: default; color: ' + t.fg + '; background: ' + (active ? t.sel : on ? t.muted : 'transparent') + ';';
+    const chips = [
+      ['source', 'Source', nOn === 5 ? 'All' : nOn + ' of 5', nOn !== 5],
+      ['time', 'Time', { all: 'All time', today: 'Today', '7d': 'Last 7 days' }[time], time !== 'all'],
+      ['outcome', 'Outcome', { all: 'All', ok: 'Ok', error: 'Error' }[outcome], outcome !== 'all']
+    ].map((x) => ({ name: x[1] + ':', value: x[2], open: menu === x[0] ? 'true' : 'false', style: chipStyle(menu === x[0], x[3]), toggle: () => set({ menu: menu === x[0] ? null : x[0] }) }));
+    const srcMenu = Object.keys(SRC).map((k) => ({ label: SRC[k][0], icon: SRC[k][1], count: String(c[k] ?? 0), on: !srcOff[k], toggle: () => set({ srcOff: Object.assign({}, srcOff, { [k]: !srcOff[k] }) }) }));
+    const tick = (on) => 'width: 14px; flex: none; font-size: 12px; color: ' + t.primary + '; visibility: ' + (on ? 'visible' : 'hidden') + ';';
+    const timeMenu = [['all', 'All time', d.total], ['today', 'Today', c.today], ['7d', 'Last 7 days', c.week], ['pick', 'Between dates…', '']].map((x) => ({ label: x[1], count: String(x[2] ?? ''), on: time === x[0] ? 'true' : 'false', tickStyle: tick(time === x[0]), pick: () => x[0] === 'pick' ? null : set({ time: x[0], menu: null }) }));
+    const outMenu = [['all', 'All', d.total], ['ok', 'Ok', c.ok], ['error', 'Error', c.error]].map((x) => ({ label: x[1], count: String(x[2] ?? ''), on: outcome === x[0] ? 'true' : 'false', tickStyle: tick(outcome === x[0]), pick: () => set({ outcome: x[0], menu: null }) }));
+
+    // Compare: A is always the older run
+    const startCompare = (x, y) => set({ sel: x, b: y, picking: false });
+    let A = null, B = null;
+    const selRun = selId ? byId[selId] : null;
+    const bRun = bId ? byId[bId] : null;
+    if (selRun && bRun) { A = selRun.ts < bRun.ts ? selRun : bRun; B = selRun.ts < bRun.ts ? bRun : selRun; }
+
+    // Timeline rows
+    const items = [];
+    const pushRun = (r, inGroup) => {
+      const on = r.id === selId || r.id === bId;
+      const badge = A && B ? (r.id === A.id ? 'A' : r.id === B.id ? 'B' : '') : '';
+      const err = r.kind === 'error';
+      items.push({
+        isRun: true, day: r.day, time: r.time, label: r.label, srcIcon: SRC[r.src][1], rowsText: r.rowsText, ms: r.ms, badge, selected: on ? 'true' : 'false',
+        okIcon: err ? I.err : I.ok, okLabel: err ? 'Error' : 'Ok', okStyle: 'flex: none; color: ' + (err ? t.red : t.green) + ';',
+        rowsStyle: 'flex: none; font-size: 12px; color: ' + (err ? t.red : r.kind === 'large' || r.kind === 'off' ? t.mutedFg : t.fg) + ';' + (err || /^[\d,]+$/.test(r.rowsText) || r.kind === 'write' ? ' font-family: ' + mono + ';' : ''),
+        style: 'display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; flex: none; box-sizing: border-box; padding: 0 12px 0 ' + (inGroup ? 32 : 12) + 'px; border: none; font: inherit; font-size: 13px; text-align: left; cursor: default; color: ' + t.fg + '; background: ' + (on ? t.sel : 'transparent') + ';',
+        pick: () => {
+          if (picking) { if (r.id !== selId) set({ b: r.id, picking: false }); return; }
+          set({ sel: r.id, b: null });
+        }
+      });
+    };
+    let pendingDay = null;
+    d.items.forEach((it) => {
+      if (it[0] === 'd') { pendingDay = it[1]; return; }
+      if (it[0] === 'r') { const r = byId[it[1]]; if (visible(r)) { if (pendingDay) { items.push({ isDay: true, label: pendingDay }); pendingDay = null; } pushRun(r, false); } return; }
+      if (it[0] === 'm') { if (!filtered) items.push({ isMarker: true, label: it[1] }); return; }
+      if (it[0] === 'c') { if (!filtered) items.push({ isChange: true, label: it[3], compare: () => startCompare(it[1], it[2]) }); return; }
+      if (it[0] === 'g') {
+        const g = d.groups[it[1]];
+        const vis = g.runs.filter((x) => typeof x === 'string' && visible(byId[x]));
+        if (filtered && !vis.length) return;
+        const open = openMap[it[1]] !== undefined ? openMap[it[1]] : (g.open || g.runs.some((x) => x === selId || x === bId));
+        items.push({ isGroup: true, label: g.label, sub: g.sub, open: open ? 'true' : 'false', chev: open ? 'm6 9 6 6 6-6' : 'm9 18 6-6-6-6', toggle: () => set({ open: Object.assign({}, openMap, { [it[1]]: !open }) }) });
+        if (open) g.runs.forEach((x) => {
+          if (typeof x === 'number') { if (!filtered) items.push({ isMore: true, label: 'Show ' + x + ' more runs' }); }
+          else if (visible(byId[x])) pushRun(byId[x], true);
+        });
+      }
+    });
+    const runCount = items.filter((x) => x.isRun).length;
+
+    // Grid helpers
+    const cellBase = (w, r) => 'width: ' + w + 'px; flex: none; box-sizing: border-box; padding: 0 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: ' + (r ? 'right' : 'left') + ';';
+    const rowBase = 'display: flex; align-items: center; height: 30px; flex: none; font-family: ' + mono + '; font-size: 12px;';
+    const headCell = (w, r, extra) => cellBase(w, r) + ' display: flex; flex-direction: column; justify-content: center; align-items: ' + (r ? 'flex-end' : 'flex-start') + '; gap: 1px;' + (extra || '');
+    const nameStyle = 'font-size: 12px; font-weight: 600;';
+    const typeStyle = (color) => s.typeLine + (color ? ' color: ' + color + ';' : '');
+    const plainGrid = (res) => ({
+      numHead: '#', numStyle: s.cNum,
+      cols: res.cols.map((col) => ({ name: col.name, type: col.type, style: headCell(col.w, col.r), nameStyle, typeStyle: s.typeLine })),
+      rows: res.rows.map((row, i) => ({ n: String(i + 1), style: rowBase, numStyle: s.cNum, cells: row.map((v, j) => ({ text: v, title: '', style: cellBase(res.cols[j].w, res.cols[j].r) })) })),
+      foot: (res.count || res.rows.length) + ' rows · kept result, read-only', footRight: res.size + ' compressed'
+    });
+    const shapeOf = (res) => res.rows.length === 1 ? (res.cols.length === 1 ? 'cell' : 'row') : 'table';
+    const whenOf = (r) => r.day + ' ' + r.time.slice(0, 5) + ' · ' + r.label;
+
+    // Table result: the diff lives in the grid itself
+    const tableDiff = (ra, rb) => {
+      const an = ra.cols.map((x) => x.name), bn = rb.cols.map((x) => x.name);
+      const cols = rb.cols.map((col) => { const ia = an.indexOf(col.name); return { col, st: ia < 0 ? 'added' : ra.cols[ia].type !== col.type ? 'type' : 'same', oldType: ia < 0 ? '' : ra.cols[ia].type }; });
+      ra.cols.forEach((col, i) => { if (bn.indexOf(col.name) < 0) cols.splice(Math.min(i, cols.length), 0, { col, st: 'removed', oldType: col.type }); });
+      const key = rb.cols[0].name;
+      const mapOf = (res) => { const m = {}; res.rows.forEach((row) => { const o = {}; res.cols.forEach((col, j) => { o[col.name] = row[j]; }); m[row[0]] = o; }); return m; };
+      const ma = mapOf(ra), mb = mapOf(rb);
+      const keys = Object.keys(Object.assign({}, ma, mb)).sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
+      const common = cols.filter((x) => x.st === 'same' || x.st === 'type').map((x) => x.col.name);
+      cols.forEach((x) => { x.wide = common.indexOf(x.col.name) >= 0 && keys.some((k) => ma[k] && mb[k] && ma[k][x.col.name] !== mb[k][x.col.name]); x.w = x.col.w + (x.wide ? 64 : 0); });
+      const stOf = (k) => !ma[k] ? 'added' : !mb[k] ? 'removed' : common.some((n) => ma[k][n] !== mb[k][n]) ? 'changed' : 'same';
+      const n = { added: 0, removed: 0, changed: 0, same: 0 };
+      keys.forEach((k) => { n[stOf(k)]++; });
+      const rowTint = { added: t.addTint, removed: t.delTint, changed: 'transparent', same: 'transparent' };
+      const tagColor = { added: t.green, removed: t.red, changed: t.ochre, same: t.mutedFg };
+      const shown = keys.filter((k) => !(only && stOf(k) === 'same'));
+      const colTag = (x) => x.st === 'added' ? ['added · ' + x.col.type, t.green, t.addTint] : x.st === 'removed' ? ['removed · ' + x.col.type, t.red, t.delTint] : x.st === 'type' ? ['retyped ' + x.oldType + ' → ' + x.col.type, t.ochre, t.editTint] : [x.col.type, '', ''];
+      const grid = {
+        numHead: 'Row', numStyle: s.cNum + ' width: 78px; font-family: ' + sans + ';',
+        cols: cols.map((x) => { const tg = colTag(x); return { name: x.col.name, type: tg[0], style: headCell(x.w, x.col.r, tg[2] ? ' background: ' + tg[2] + ';' : ''), nameStyle, typeStyle: typeStyle(tg[1]) }; }),
+        rows: shown.map((k) => {
+          const stR = stOf(k), a = ma[k], b = mb[k];
+          return {
+            n: stR === 'same' ? '' : stR, style: rowBase + ' background: ' + rowTint[stR] + ';',
+            numStyle: s.cNum + ' width: 78px; font-family: ' + sans + '; font-size: 11px; font-weight: 500; color: ' + tagColor[stR] + ';',
+            cells: cols.map((x) => {
+              const nm = x.col.name, base = cellBase(x.w, x.col.r);
+              if (x.st === 'added') return { text: b ? b[nm] : '', title: 'Only in B', style: base + ' background: ' + t.addTint + ';' };
+              if (x.st === 'removed') return { text: a ? a[nm] : '', title: 'Only in A', style: base + ' color: ' + t.mutedFg + '; background: ' + t.delTint + ';' };
+              if (a && b && a[nm] !== b[nm]) return { text: b[nm], was: a[nm], title: 'A: ' + a[nm] + '   B: ' + b[nm], style: base + ' background: ' + t.editTint + ';' };
+              return { text: (b || a)[nm], title: '', style: base + (stR === 'removed' ? ' color: ' + t.mutedFg + ';' : '') };
+            })
+          };
+        }),
+        foot: 'Shown in B’s column order · changed cells: B’s value, “was” A’s', footRight: 'read-only'
+      };
+      const side = (which) => {
+        const res = which === 'A' ? ra : rb, m = which === 'A' ? ma : mb;
+        const sc = res.cols.map((col) => { const x = cols.find((y) => y.col.name === col.name); return { col, st: x.st, w: Math.max(60, Math.round(col.w * 0.62)) }; });
+        return {
+          badge: which, title: which === 'A' ? whenOf(A) : whenOf(B),
+          style: 'flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden;' + (which === 'A' ? ' border-right: 1px solid ' + t.border + ';' : ''),
+          cols: sc.map((x) => ({ name: x.col.name, type: x.col.type, style: headCell(x.w, x.col.r, (which === 'B' && x.st === 'added') ? ' background: ' + t.addTint + ';' : (which === 'A' && x.st === 'removed') ? ' background: ' + t.delTint + ';' : x.st === 'type' ? ' background: ' + t.editTint + ';' : ''), nameStyle, typeStyle: s.typeLine })),
+          rows: shown.map((k, i) => {
+            const stR = stOf(k), o = m[k], other = which === 'A' ? mb[k] : ma[k];
+            const tint = !o ? 'transparent' : stR === 'added' || stR === 'removed' ? rowTint[stR] : 'transparent';
+            return { n: o ? String(i + 1) : '', style: rowBase + ' background: ' + tint + ';', cells: sc.map((x) => ({ text: o ? o[x.col.name] : '', style: cellBase(x.w, x.col.r) + (o && other && x.st !== 'added' && x.st !== 'removed' && o[x.col.name] !== other[x.col.name] ? ' background: ' + t.editTint + ';' : '') })) };
+          })
+        };
+      };
+      const word = (k, w) => n[k] + ' ' + w;
+      return {
+        grid, split: [side('A'), side('B')],
+        parts: [
+          { text: word('added', 'added'), style: 'color: ' + t.fg + ';', swatch: swatch(t.addTint, t.green) },
+          { text: word('removed', 'removed'), style: 'color: ' + t.fg + ';', swatch: swatch(t.delTint, t.red) },
+          { text: word('changed', 'changed'), style: 'color: ' + t.fg + ';', swatch: swatch(t.editTint, t.ochre) },
+          { text: word('same', 'unchanged'), style: 'color: ' + t.mutedFg + ';', swatch: swatch('transparent', t.border) }
+        ],
+        matched: 'Rows aligned by ' + (rb.key || key + ' (first column)')
+      };
+    };
+
+    // Row result: one line per column
+    const rowCompare = (ra, rb) => {
+      const fa = {}, fb = {};
+      ra.cols.forEach((col, j) => { fa[col.name] = { type: col.type, v: ra.rows[0][j] }; });
+      rb.cols.forEach((col, j) => { fb[col.name] = { type: col.type, v: rb.rows[0][j] }; });
+      const names = rb.cols.map((x) => x.name);
+      ra.cols.forEach((col, i) => { if (!fb[col.name]) names.splice(Math.min(i, names.length), 0, col.name); });
+      const n = { changed: 0, added: 0, removed: 0, same: 0 };
+      const fields = names.map((nm) => {
+        const a = fa[nm], b = fb[nm];
+        const stF = !a ? 'added' : !b ? 'removed' : a.v !== b.v || a.type !== b.type ? 'changed' : 'same';
+        n[stF]++;
+        let chg = '';
+        if (stF === 'added') chg = 'column added';
+        else if (stF === 'removed') chg = 'column removed';
+        else if (stF === 'changed') {
+          const na = Number(a.v), nb = Number(b.v);
+          chg = !isNaN(na) && !isNaN(nb) && a.v !== '' ? signed(nb - na) : /timestamp/.test(b.type) ? 'later' : 'changed';
+          if (a.type !== b.type) chg += ' · retyped ' + a.type + ' → ' + b.type;
+        }
+        const bg = { added: t.addTint, removed: t.delTint, changed: t.editTint, same: 'transparent' }[stF];
+        const vcell = 'width: 230px; flex: none; padding-right: 12px; box-sizing: border-box; font-family: ' + mono + '; font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;';
+        return {
+          isField: true, stF, name: nm, type: (b || a).type, nameStyle: 'font-weight: 500;' + (stF === 'removed' ? ' color: ' + t.mutedFg + ';' : ''),
+          a: a ? a.v : 'not in A', b: b ? b.v : 'not in B',
+          aStyle: vcell + (stF === 'changed' || !a ? ' color: ' + t.mutedFg + ';' : '') + (!a ? ' font-family: ' + sans + '; font-style: italic;' : ''),
+          bStyle: vcell + (stF === 'changed' ? ' font-weight: 500;' : '') + (!b ? ' color: ' + t.mutedFg + '; font-family: ' + sans + '; font-style: italic;' : ''),
+          chg, chgStyle: 'flex: 1; min-width: 0; font-size: 12px; font-weight: 500; color: ' + ({ added: t.green, removed: t.red, changed: t.ochre, same: t.mutedFg }[stF]) + ';',
+          style: 'display: flex; align-items: center; min-height: 40px; flex: none; padding: 0 14px; border-bottom: 1px solid ' + t.border + '; background: ' + bg + ';'
+        };
+      });
+      const sameNames = fields.filter((f) => f.stF === 'same').map((f) => f.name);
+      const rows = fields.filter((f) => showFields || f.stF !== 'same');
+      if (sameNames.length) rows.push({ isFold: true, chev: showFields ? 'm6 9 6 6 6-6' : 'm9 18 6-6-6-6', label: showFields ? 'Hide ' + sameNames.length + ' unchanged fields' : sameNames.length + ' unchanged fields: ' + sameNames.join(', '), toggle: () => set({ showFields: !showFields }) });
+      return {
+        rows, showSame: showFields, toggleSame: () => set({ showFields: !showFields }),
+        aWhen: whenOf(A), bWhen: whenOf(B),
+        parts: [
+          { text: n.changed + ' fields changed', style: 'color: ' + t.fg + ';', swatch: swatch(t.editTint, t.ochre) },
+          { text: n.added + ' column added', style: 'color: ' + t.fg + ';', swatch: swatch(t.addTint, t.green) },
+          { text: n.removed + ' column removed', style: 'color: ' + t.fg + ';', swatch: swatch(t.delTint, t.red) },
+          { text: n.same + ' unchanged', style: 'color: ' + t.mutedFg + ';', swatch: swatch('transparent', t.border) }
+        ]
+      };
+    };
+
+    // Cell result: the value, the change, and the value over time
+    const cellCompare = (ra, rb) => {
+      const va = ra.rows[0][0], vb = rb.rows[0][0];
+      const na = Number(va), nb = Number(vb), numeric = !isNaN(na) && !isNaN(nb);
+      const ta = ra.cols[0].type, tb = rb.cols[0].type;
+      const tr = d.trend || [];
+      const vals = tr.map((p) => p[0]);
+      const min = Math.min.apply(null, vals), max = Math.max.apply(null, vals);
+      const W = 600, H = 150, px = 14, py = 24;
+      const pts = tr.map((p, i) => ({ x: px + i * (W - 2 * px) / Math.max(1, tr.length - 1), y: H - py - (p[0] - min) / Math.max(1, max - min) * (H - 2 * py) }));
+      const dots = tr.map((p, i) => {
+        const isA = p[1] === A.id, isB = p[1] === B.id, big = isA || isB, r = big ? 6 : 3.5;
+        return { title: p[2] + ' · ' + fmt(p[0]), style: 'position: absolute; left: ' + (pts[i].x - r) + 'px; top: ' + (pts[i].y - r) + 'px; width: ' + 2 * r + 'px; height: ' + 2 * r + 'px; box-sizing: border-box; border-radius: 50%; background: ' + (big ? t.primary : t.bg) + '; border: 1.5px solid ' + (big ? t.bg : t.primary) + ';' };
+      });
+      const marks = [];
+      tr.forEach((p, i) => { if (p[1] === A.id || p[1] === B.id) marks.push({ label: p[1] === A.id ? 'A' : 'B', style: s.badge + ' position: absolute; left: ' + (pts[i].x - 8) + 'px; top: ' + (pts[i].y - 28) + 'px;' }); });
+      marks.push({ label: fmt(max), style: 'position: absolute; left: 0; top: 0; font-size: 11px; color: ' + t.mutedFg + ';' });
+      marks.push({ label: fmt(min), style: 'position: absolute; left: 0; bottom: 0; font-size: 11px; color: ' + t.mutedFg + ';' });
+      return {
+        a: numeric ? fmt(na) : va, b: numeric ? fmt(nb) : vb, aWhen: whenOf(A), bWhen: whenOf(B),
+        delta: numeric ? signed(nb - na) : (va === vb ? 'same' : 'changed'),
+        pct: numeric && na ? signed((nb - na) / na * 100) + '%' : '',
+        typeNote: ra.cols[0].name + ' · ' + (ta === tb ? tb + ' in both runs' : 'retyped ' + ta + ' → ' + tb),
+        trendTitle: ra.cols[0].name + ' across ' + tr.length + ' kept runs',
+        line: pts.map((p) => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' '), lineColor: t.mutedFg, dots, marks,
+        from: tr.length ? tr[0][2] : '', to: tr.length ? tr[tr.length - 1][2] : ''
+      };
+    };
+
+    // Message result: the two run records
+    const msgCompare = () => {
+      const info = (r) => {
+        const err = r.kind === 'error';
+        const affected = err ? null : r.kind === 'write' ? Number(r.rowsText.split(' ').pop()) : r.n ? Number(String(r.n).replace(/,/g, '')) : r.res ? (RES[r.res].count || RES[r.res].rows.length) : null;
+        return { err, message: err ? r.err.text : r.rowsText.replace(' · not kept', ''), affected, ms: Number(r.ms.replace(/[^\d]/g, '')), state: err ? r.err.code : '—' };
+      };
+      const ia = info(A), ib = info(B);
+      const v = (extra) => 'flex: 1; min-width: 0; padding-right: 14px; font-size: 13px;' + (extra || '');
+      const monoV = (err) => v(' font-family: ' + mono + '; font-size: 12px; white-space: pre-wrap; line-height: 18px;' + (err ? ' color: ' + t.red + ';' : ''));
+      const okV = (err) => v(' font-weight: 500; color: ' + (err ? t.red : t.green) + ';');
+      return {
+        aWhen: whenOf(A), bWhen: whenOf(B),
+        rows: [
+          { k: 'Outcome', a: ia.err ? '✕ Error' : '✓ Ok', b: ib.err ? '✕ Error' : '✓ Ok', aStyle: okV(ia.err), bStyle: okV(ib.err), chg: ia.err !== ib.err ? (ib.err ? 'now fails' : 'now succeeds') : '' },
+          { k: 'Message', a: ia.message, b: ib.message, aStyle: monoV(ia.err), bStyle: monoV(ib.err), chg: '' },
+          { k: 'Rows affected', a: ia.affected === null ? 'none, the statement failed' : fmt(ia.affected), b: ib.affected === null ? 'none, the statement failed' : fmt(ib.affected), aStyle: v(' font-family: ' + mono + '; font-size: 12px;'), bStyle: v(' font-family: ' + mono + '; font-size: 12px;'), chg: ia.affected !== null && ib.affected !== null ? signed(ib.affected - ia.affected) : '' },
+          { k: 'Elapsed', a: fmt(ia.ms) + ' ms', b: fmt(ib.ms) + ' ms', aStyle: v(' font-family: ' + mono + '; font-size: 12px;'), bStyle: v(' font-family: ' + mono + '; font-size: 12px;'), chg: signed(ib.ms - ia.ms, ' ms') },
+          { k: 'SQLSTATE', a: ia.state, b: ib.state, aStyle: v(' font-family: ' + mono + '; font-size: 12px;'), bStyle: v(' font-family: ' + mono + '; font-size: 12px;'), chg: '' },
+          { k: 'From', a: A.where, b: B.where, aStyle: v(), bStyle: v(), chg: A.where === B.where ? '' : 'different source' },
+          { k: 'Ran', a: A.day + ' ' + A.time, b: B.day + ' ' + B.time, aStyle: v(), bStyle: v(), chg: '' }
+        ]
+      };
+    };
+
+    // The pane for the selection
+    const pane = { single: false, grid: false, hasGrid: false, split: false, compare: false, cmpTable: false, cmpCell: false, cmpRow: false, cmpMsg: false, error: false, record: false, facts: null, recButtons: null, actions: [] };
+    let grid = { cols: [], rows: [], numHead: '', numStyle: s.cNum, foot: '', footRight: '' };
+    let split = [];
+    let cmp = { a: '', b: '', shape: '', parts: [], matched: '', only, toggleOnly: () => set({ only: !only }), splitOn: splitOn ? 'true' : 'false', toggleSplit: () => set({ split: !splitOn }), splitStyle: s.ghostSm + (splitOn ? ' background: ' + t.sel + ';' : '') };
+    let cell = {}, recv = { rows: [], parts: [] }, msg = { rows: [] };
+    const factStyle = 'font-size: 13px;', monoFact = 'font-family: ' + mono + '; font-size: 12px;';
+    const baseFacts = (r) => [
+      { k: 'Ran', v: r.day + ', ' + r.time, style: factStyle },
+      { k: 'From', v: r.where, style: factStyle },
+      { k: 'Connection', v: d.conn + (d.prod ? ' (Production)' : ' (Development)') + ' · ' + d.engine, style: factStyle },
+      { k: 'Elapsed', v: r.ms, style: monoFact }
+    ];
+    const compareWith = { label: 'Compare with…', icon: I.cmp, key: '', click: () => set({ picking: true, menu: null }) };
+    if (A && B) {
+      pane.compare = true;
+      cmp.a = whenOf(A); cmp.b = whenOf(B);
+      if (A.res && B.res) {
+        const ra = RES[A.res], rb = RES[B.res];
+        const sa = shapeOf(ra), sb = shapeOf(rb);
+        const shape = sa === sb ? sb : 'table';
+        if (shape === 'cell') { pane.cmpCell = true; cmp.shape = 'Cell result'; cell = cellCompare(ra, rb); }
+        else if (shape === 'row') { pane.cmpRow = true; cmp.shape = 'Row result'; recv = rowCompare(ra, rb); }
+        else {
+          pane.cmpTable = true; cmp.shape = 'Table result';
+          const df = tableDiff(ra, rb);
+          Object.assign(cmp, { parts: df.parts, matched: df.matched });
+          if (splitOn) { pane.split = true; split = df.split; } else { pane.hasGrid = true; grid = df.grid; }
+        }
+      } else { pane.cmpMsg = true; cmp.shape = 'Message result'; msg = msgCompare(); }
+    } else if (selRun) {
+      const r = selRun;
+      Object.assign(pane, { single: true, when: r.day + ' ' + r.time, where: r.where, srcIcon: SRC[r.src][1], rowsText: r.kind === 'error' ? 'failed' : r.rowsText.replace(' · not kept', ''), ms: r.ms });
+      if (r.kind === 'error') {
+        pane.error = true;
+        pane.errMsg = r.err.msg; pane.errCode = r.err.code; pane.errText = r.err.text;
+        pane.actions = [compareWith, { label: 'Copy error', icon: I.copy, key: '' }];
+        pane.facts = baseFacts(r).concat(r.err.facts.map((f) => ({ k: f[0], v: f[1], style: monoFact })));
+      } else if (r.kind === 'write') {
+        pane.record = true; pane.recIcon = I.pen; pane.recTitle = 'Run record only';
+        pane.recBody = 'This statement writes, so its history keeps when and where it ran, how long it took and what the server reported. Rows are never kept for writes, DDL or session statements such as SET.';
+        pane.actions = [compareWith];
+        pane.facts = baseFacts(r).concat([{ k: 'Server reported', v: r.rowsText, style: monoFact }, { k: 'Kind', v: 'Write, as classified by the safety check', style: factStyle }]);
+      } else if (r.kind === 'large') {
+        pane.record = true; pane.recIcon = I.big; pane.recTitle = 'Result too large to keep';
+        pane.recBody = r.n + ' rows is over the 100-row limit, so this run keeps its record only. Results are kept up to 100 rows and 1 MB; Preferences › History sets both.';
+        pane.recButtons = [{ label: 'Open in new query tab', style: s.outlineSm + ' height: 28px; padding: 0 12px; font-size: 13px;' }, { label: 'Change limits…', style: s.ghostSm + ' height: 28px; font-size: 13px;' }];
+        pane.actions = [compareWith];
+        pane.facts = baseFacts(r).concat([{ k: 'Rows', v: r.n, style: monoFact }]);
+      } else if (r.kind === 'off') {
+        pane.record = true; pane.recIcon = I.off; pane.recTitle = 'Results aren’t kept for ' + d.conn;
+        pane.recBody = 'You turned off Keep results for this connection on 1 Dec, 10:14. It is on by default for every connection, Production included. Runs still keep their record: when, where, how long and how many rows. Results kept before then stay until they are pruned.';
+        pane.recButtons = [{ label: 'Open Preferences › History', style: s.outlineSm + ' height: 28px; padding: 0 12px; font-size: 13px;' }];
+        pane.actions = [compareWith];
+        pane.facts = baseFacts(r).concat([{ k: 'Rows', v: '5', style: monoFact }]);
+      } else if (r.res) {
+        pane.grid = true; pane.hasGrid = true;
+        const res = RES[r.res];
+        grid = plainGrid(res);
+        const g = r.g ? d.groups[r.g] : null;
+        pane.note = g ? g.label + ' · stored once' : r.id === 'r10' ? 'First result of this query · kept, ' + res.size : 'Kept result · ' + (res.count || res.rows.length) + ' rows, ' + res.size;
+        pane.prevCompare = g && g.prev ? () => startCompare(g.prev, r.id) : null;
+        pane.actions = [compareWith, { label: 'Copy', icon: I.copy, key: '⇧⌘C' }, { label: 'Export…', icon: I.dl, key: '' }];
+      }
+    }
+
+    return {
+      s, d, I, lines, tabs, tree, chips, srcMenu, timeMenu, outMenu, items, pane, grid, split, cmp, cell, rec: recv, msg,
+      isEmpty: d.runs.length === 0, hasRuns: d.runs.length > 0, showSide: !/^compare/.test(scene),
+      countText: filtered ? runCount + ' shown of ' + d.total + ' runs' : d.total + ' runs',
+      filterEmpty: filtered && runCount === 0,
+      clearFilters: () => set({ srcOff: {}, outcome: 'all', time: 'all', menu: null }),
+      menuSource: menu === 'source', menuTime: menu === 'time', menuOutcome: menu === 'outcome',
+      picking, pickFrom: selRun ? selRun.day + ' ' + selRun.time : '',
+      cancelPick: () => set({ picking: false }),
+      closeCompare: () => set({ b: null, sel: B ? B.id : selId })
+    };
+  }
+}
+</script>
+</body>
+</html>
