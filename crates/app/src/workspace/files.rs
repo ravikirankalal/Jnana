@@ -62,7 +62,7 @@ impl Workspace {
             c.queries.iter().find(|q| scripts::tab_file(q, cx).as_deref() == Some(path)).cloned()
         });
         self.conns.open(connection);
-        ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
+        self.point_at(connection, cx);
         if let Some(tab) = existing {
             self.conns.show_query(&tab);
             self.sync_open_tables(cx);
@@ -370,7 +370,7 @@ impl Workspace {
         let tab = tabs.remove(0);
         if self.conns.show_query(&tab) {
             if let Some(id) = self.conns.active_id() {
-                ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(id, cx));
+                self.point_at(id, cx);
             }
             self.focus_front(window, cx);
             cx.notify();
@@ -497,7 +497,7 @@ impl Workspace {
             && self.conns.show_query(&tab)
         {
             if let Some(conn) = self.conns.active_id() {
-                ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(conn, cx));
+                self.point_at(conn, cx);
             }
             self.sync_open_tables(cx);
             self.focus_front(window, cx);

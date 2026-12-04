@@ -30,7 +30,7 @@ pub(crate) fn restore_state_label(state: &ConnState, production: bool) -> &'stat
     }
 }
 
-fn is_production(id: Uuid, cx: &App) -> bool {
+pub(super) fn is_production(id: Uuid, cx: &App) -> bool {
     ConnectionRegistry::global(cx).read(cx).profile(id).and_then(|p| p.environment) == Some(jnana_db::Environment::Production)
 }
 

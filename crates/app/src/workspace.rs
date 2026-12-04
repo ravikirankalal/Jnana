@@ -495,9 +495,9 @@ impl Workspace {
         if self.conns.open(id) {
             self.add_query_tab(id, String::new(), false, window, cx);
         }
-        // Brought forward by the user: it connects, restored tabs included.
-        self.release_held(id, cx);
-        ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(id, cx));
+        // Brought forward by the user: it connects, restored tabs included
+        // (a waiting Production connection still waits for its click).
+        self.bring_forward(id, cx);
         self.focus_front(window, cx);
         self.persist_session(cx);
         cx.notify();
@@ -505,8 +505,7 @@ impl Workspace {
 
     fn select_connection(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if self.conns.activate(id) {
-            self.release_held(id, cx);
-            ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(id, cx));
+            self.bring_forward(id, cx);
             self.persist_session(cx);
             self.sync_open_tables(cx);
             self.focus_front(window, cx);
@@ -573,11 +572,10 @@ impl Workspace {
 
     /// Points the global active connection at the tab in front (or at none).
     fn sync_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let next = self.conns.active_id();
-        ConnectionRegistry::global(cx).update(cx, |c, cx| match next {
-            Some(id) => c.set_active(id, cx),
-            None => c.clear_active(cx),
-        });
+        match self.conns.active_id() {
+            Some(id) => self.point_at(id, cx),
+            None => ConnectionRegistry::global(cx).update(cx, |c, cx| c.clear_active(cx)),
+        }
         self.focus_front(window, cx);
     }
 
@@ -1019,7 +1017,7 @@ impl Workspace {
             let Some(tab) = self.find_query(id) else { continue };
             if self.conns.show_query(&tab) {
                 if let Some(conn) = self.conns.active_id() {
-                    ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(conn, cx));
+                    self.point_at(conn, cx);
                 }
                 self.sync_open_tables(cx);
                 self.focus_front(window, cx);

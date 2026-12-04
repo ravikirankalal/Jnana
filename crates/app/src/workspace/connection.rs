@@ -103,6 +103,37 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Whether `id` is a Production connection restored at launch that has
+    /// not been connected yet: it waits for its Connect button, whatever
+    /// brings it forward (a tab click, the palette, Back, a shortcut).
+    fn waits_for_click(&self, id: Uuid, cx: &App) -> bool {
+        self.held.contains(&id)
+            && super::restore_ui::is_production(id, cx)
+            && self.connection_state(id, cx) != jnana_ui::status::ConnState::Connected
+    }
+
+    /// Points the window at `id`. `set_active` connects; a connection that
+    /// waits for its click drops that attempt at once.
+    pub(super) fn point_at(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let waits = self.waits_for_click(id, cx);
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.set_active(id, cx);
+            if waits {
+                c.disconnect(id, cx);
+            }
+        });
+    }
+
+    /// Makes `id` the connection in front, as the user asked: it connects
+    /// and its held tabs run again, unless it waits for its click.
+    pub(super) fn bring_forward(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let waits = self.waits_for_click(id, cx);
+        self.point_at(id, cx);
+        if !waits {
+            self.release_held(id, cx);
+        }
+    }
+
     /// Lets `id`'s held tabs (restored at launch) run again.
     pub(super) fn release_held(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.held.remove(&id);

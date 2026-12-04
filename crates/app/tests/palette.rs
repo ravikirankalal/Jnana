@@ -9,6 +9,8 @@ mod common;
 
 use common::*;
 use gpui_kit::TestAppContext;
+#[allow(unused_imports)]
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 
 fn open(ui: &Ui, cx: &mut TestAppContext) {
     ui.press(cx, "secondary-k");
@@ -157,5 +159,63 @@ fn picked_actions_come_first_next_time(cx: &mut TestAppContext) {
         let used = visible_label(w, "Toggle output panel").bounds();
         let first_action = visible_label(w, "Run statement").bounds();
         assert!(used.top() < first_action.top(), "Recently used is listed first");
+    });
+}
+
+/// `nfs-prod`, a Production profile on a port nothing listens on.
+fn add_prod(cx: &mut TestAppContext) -> uuid::Uuid {
+    let id = uuid::Uuid::from_u128(0x6e66_732d_7072_6f64_0000_0000_0000_0042);
+    cx.update(|cx| {
+        let mut p = jnana_db::ConnectionProfile::new(jnana_db::Engine::Postgres);
+        p.id = id;
+        p.name = "nfs-prod".into();
+        p.host = "127.0.0.1".into();
+        p.port = 1;
+        p.database = "shop".into();
+        p.environment = Some(jnana_db::Environment::Production);
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+    id
+}
+
+#[gpui_kit::test]
+fn switching_to_a_waiting_production_connection_only_brings_it_forward(cx: &mut TestAppContext) {
+    use jnana::restore::{SavedConnection, SavedSession};
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let prod = add_prod(cx);
+    // Relaunched with shop (test) in front and Production behind it, held.
+    let session = SavedSession {
+        connections: vec![
+            SavedConnection { id: profile().id, tabs: Vec::new() },
+            SavedConnection { id: prod, tabs: Vec::new() },
+        ],
+        front: Some(profile().id),
+    };
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.restore_session(session, window, cx)));
+    open(&ui, cx);
+    ui.type_text(cx, "@nfs-prod");
+    ui.press(cx, "enter");
+    ui.settle_connection(cx);
+    // A connect attempt would fail (nothing listens) and say “Couldn’t connect”.
+    let state = ui.look(cx, |w, _| {
+        w.find(gpui_kit::ElementId::Name(format!("connection-state-{prod}").into())).label().unwrap_or_default().to_string()
+    });
+    assert_eq!(state, "Not connected", "the palette's switch does not connect a waiting Production connection");
+    assert!(ui.workspace.read_with(cx, |ws, cx| ws.shows_restore_card(cx)), "it comes forward and still asks");
+    assert!(ui.front(cx).read_with(cx, |t, _| t.is_held()), "its tab stays held");
+}
+
+#[gpui_kit::test]
+fn backspace_over_a_selection_deletes_the_text_and_keeps_the_chip(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    open(&ui, cx);
+    ui.type_text(cx, "#EMP");
+    ui.press(cx, "secondary-a");
+    ui.press(cx, "backspace");
+    ui.look(cx, |w, _| {
+        assert!(has_visible_label(w, "Scope: Tables"), "the selection goes, the chip stays");
+        assert!(!has_visible_label(w, "EMP"));
     });
 }
