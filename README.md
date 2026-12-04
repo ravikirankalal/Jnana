@@ -1,46 +1,118 @@
+<div align="center">
+
 # Jnana
 
-**Jnana** (ज्ञान, "knowledge") is a lightweight, GPU-accelerated desktop SQL
-client for **PostgreSQL**, **MySQL / MariaDB** and **Oracle**, written in Rust
-on [GPUI Kit](https://gpui-kit.com) — the component library on top of Zed's
-GPUI framework.
+**A fast, native SQL client that shows you everything it does.**
 
-> **Status: early development.** The database layer exists and is being tested
-> against live servers; the desktop UI is being built now. Expect breaking
-> changes. See the [prototype](docs/prototype/) for where the UI is heading.
+PostgreSQL · MySQL / MariaDB · Oracle — one small binary, no client libraries, no JVM, no Electron.
 
-## Why another SQL client
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/showcase/hero-dark.png">
+  <img alt="Jnana: schema tree, a SQL query and its results" src="docs/screenshots/showcase/hero-light.png" width="100%">
+</picture>
 
-Most database clients are built on legacy UI toolkits: slow to start,
-sluggish with large results, and opaque about what they send to your server.
-Jnana aims for the opposite:
+</div>
 
-- **Fast.** Native GPU rendering, a virtualised results grid, and DB work that
-  never blocks the UI thread. Pure-Rust drivers: one binary, no client
-  libraries to install — **Oracle included** (no Instant Client).
-- **Transparent.** An Activity log records *every* statement sent to the
-  server, including the ones Jnana issues itself (schema browsing, session
-  probes, cancel requests), with timing and outcome. Result headers show the
-  server's type names, NULL looks different from an empty string, row-limit
-  cut-offs are stated plainly, and server errors are shown verbatim
-  (SQLSTATE / ORA code, detail, hint).
-- **Modern and keyboard-first.** Command palette, document tabs, resizable
-  panes, light and dark themes that follow the system.
+Jnana (ज्ञान, "knowledge") is a desktop SQL client written in Rust and drawn on the GPU. It starts quickly, streams results as they arrive, and treats your production database with care: it tells you what it sent, what it is about to send, and what happened when a connection dropped.
 
-## Features
+> **Pre-release.** Jnana is in active development and not yet packaged. [Build it from source](docs/DEVELOPING.md) to try it.
 
-| | PostgreSQL | MySQL / MariaDB | Oracle |
-|---|:-:|:-:|:-:|
-| Run statement at cursor / whole script | ✓ | ✓ | ✓ (incl. PL/SQL blocks ending in `/`) |
-| Server-side cancel | `pg_cancel_backend` | `KILL QUERY` | `ALTER SYSTEM CANCEL SQL`¹ |
-| Row limit that tells the server to stop | ✓ | ✓ | ✓ |
-| Schema browser with row estimates | ✓ | ✓ | ✓ |
-| TLS | ✓ | ✓ | ✓ |
+## Why Jnana
 
-¹ Needs the `ALTER SYSTEM` privilege; a privilege-free method is planned.
+**Native and fast.** The whole interface is GPU-rendered with [GPUI](https://www.gpui.rs), the framework behind the Zed editor. The results grid is virtualised: the first rows paint immediately while the rest stream in. Database work never blocks the window.
 
-Planned next: streaming results (first rows paint before the fetch finishes),
-SQL completion from the live schema, export to CSV / JSON / INSERTs.
+**Nothing hidden.** Every statement Jnana sends is in the Activity log, including the ones it runs for itself to browse the schema or set up a session. Server errors appear verbatim with their SQLSTATE or ORA code. When a row limit cuts a result short, it says so.
+
+**Careful with production.** Tag a connection as Production and writes wait for an explicit Commit, with an auto-rollback timer as a backstop. Edits made in the grid are shown as the exact SQL, with bound values, before anything runs.
+
+**Three engines, nothing to install.** Pure-Rust drivers for PostgreSQL, MySQL, MariaDB and Oracle. Oracle works without Instant Client.
+
+## Highlights
+
+### Edit data, then review the exact SQL
+
+Change cells, add or delete rows, then press Review. Jnana shows the statements it will run, in one transaction, with every value as a bind variable (`$1`, `?` or `:1`, as the engine expects). Apply runs exactly what you reviewed; if anything fails, the transaction rolls back and nothing changes. Copy it as literal SQL to paste elsewhere.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/showcase/review-edits-dark.png">
+  <img alt="Review dialog showing two UPDATEs with their bound values" src="docs/screenshots/showcase/review-edits-light.png" width="100%">
+</picture>
+
+### See every statement, including Jnana's own
+
+The Activity log (⌘J) records the last 5,000 statements sent to the server with their timing and outcome, tagged as yours or Jnana's (schema browsing, session setup, cancels). Nothing reaches your database without appearing here.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/showcase/activity-dark.png">
+  <img alt="Activity log listing your statements and Jnana's own catalog queries, with timings" src="docs/screenshots/showcase/activity-light.png" width="100%">
+</picture>
+
+### Guardrails for production
+
+- **Environment tags.** Production, Staging, Development or Local, visible on every tab.
+- **Confirm commits.** Writes stay in an open transaction until you Commit or Roll back; a countdown rolls back automatically after 5 minutes (configurable).
+- **Read-only connections.** Enforced by the server on PostgreSQL and MySQL as well as by Jnana's own check.
+- **A second look before risky statements.** `UPDATE` or `DELETE` without `WHERE`, DDL that commits implicitly, and `EXPLAIN ANALYZE` of a write outside a transaction.
+- **Honest recovery.** If the connection drops, Jnana reconnects on next use and tells you plainly: "Your last statement did not run", or "Outcome unknown" when it can't know. It never retries a statement by itself.
+- **No surprise connects.** Restored tabs never connect to Production until you ask.
+
+### A session per tab
+
+On connections with Confirm commits, each query tab gets its own session and transaction, up to a limit you set, so a transaction in one tab never leaks into another. Group tabs to share a session when you want them to.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/showcase/sessions-per-tab-dark.png">
+  <img alt="Three query tabs on a Production connection, each with its own session, and the session list" src="docs/screenshots/showcase/sessions-per-tab-light.png" width="100%">
+</picture>
+
+### Query plans you can read
+
+Explain as a tree with estimated against actual rows, cost and time, or as the server's raw output. PostgreSQL `EXPLAIN (ANALYZE, BUFFERS)`, MySQL `EXPLAIN ANALYZE`, MariaDB `ANALYZE FORMAT=JSON` and Oracle `PLAN_TABLE`.
+
+<img alt="Query plan tree with estimated and actual rows, cost and time" src="docs/screenshots/showcase/explain-analyze-light.png" width="100%">
+
+### One client for all three
+
+<table>
+<tr>
+<td width="33%"><img alt="PostgreSQL" src="docs/screenshots/showcase/hero-light.png"></td>
+<td width="33%"><img alt="MariaDB" src="docs/screenshots/showcase/mariadb-result-light.png"></td>
+<td width="33%"><img alt="Oracle" src="docs/screenshots/showcase/oracle-result-light.png"></td>
+</tr>
+<tr><td align="center">PostgreSQL</td><td align="center">MySQL / MariaDB</td><td align="center">Oracle, no Instant Client</td></tr>
+</table>
+
+### Built for the keyboard
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/showcase/palette-dark.png">
+  <img align="right" alt="Command palette searching tables and commands" src="docs/screenshots/showcase/palette-light.png" width="45%">
+</picture>
+
+- **Command palette** (⌘K) for tables, scripts, commands and connections.
+- **Completion** from the live schema, including columns through aliases.
+- **Statement gutter**: run any statement by number (⌘1–⌘9) or from the cursor (⌘↵).
+- **Scripts are real `.sql` files**, autosaved per connection.
+- **History** (⌘Y) of everything you ran, searchable.
+- **Find in results** (⌘F), pinned columns, copy as CSV, TSV, JSON, Markdown or `INSERT`s, export to file.
+- **Inspector** (⌘I) with columns, indexes, constraints and DDL.
+
+<br clear="right">
+
+### Connect from anything
+
+Paste a URL, a JDBC string, a `psql` or `mysql` command line, a `.env` line or an Oracle descriptor, and Jnana fills in the form. It finds local databases (including Docker containers), reads `tnsnames.ora`, tunnels over SSH with jump hosts, and supports TLS with certificate verification and client certificates. Passwords live in the system keychain.
+
+## How it compares
+
+| | **Jnana** | DBeaver Community | DataGrip | TablePlus | pgAdmin |
+|---|---|---|---|---|---|
+| Built with | Rust, GPU-rendered | Java (Eclipse) | Java (IntelliJ) | Native (Swift / C#) | Python, web UI |
+| License | Apache-2.0 | Apache-2.0 | Proprietary | Proprietary | PostgreSQL |
+| Price | Free | Free | Free for non-commercial use, otherwise paid | Free tier limited to 2 tabs, otherwise paid | Free |
+| PostgreSQL, MySQL and Oracle | ✓ | ✓ | ✓ | ✓ | PostgreSQL only |
+
+DBeaver and DataGrip support many more databases and have far larger feature sets; Jnana focuses on three engines and on being quick, transparent and safe with them.
 
 ## Keyboard shortcuts
 
@@ -49,80 +121,27 @@ SQL completion from the live schema, export to CSV / JSON / INSERTs.
 | Action | Shortcut |
 |---|---|
 | Command palette | `⌘K` |
-| Preferences | `⌘;` or `⌘,` |
-| Run statement at cursor | `⌘↵` |
-| Run script | `⌘⇧↵` |
+| Run statement at cursor / whole script | `⌘↵` / `⌘⇧↵` |
 | Cancel running statement | `Esc` |
 | New query tab / close tab | `⌘T` / `⌘W` |
 | New connection | `⌘N` |
-| Toggle sidebar / activity | `⌘B` / `⌘J` |
+| Toggle sidebar / Activity | `⌘B` / `⌘J` |
+| History / Inspector | `⌘Y` / `⌘I` |
+| Format SQL | `⌘⇧F` |
+| Preferences | `⌘,` |
 
-## Building
+## Get started
 
-Requirements: Rust (the toolchain is pinned in `rust-toolchain.toml`; rustup
-installs it automatically) and the platform libraries GPUI needs.
-
-**Linux (Ubuntu 24.04)**
-
-```sh
-sudo apt install -y gcc g++ clang pkg-config libfontconfig-dev libwayland-dev \
-  libxkbcommon-x11-dev libx11-xcb-dev libssl-dev libzstd-dev libvulkan1
-```
-
-**macOS**: Xcode Command Line Tools (`xcode-select --install`).
-**Windows**: Visual Studio 2022 Build Tools with "Desktop development with C++".
-
-Then:
+Jnana runs on macOS, Linux and Windows. Until release builds are published, build it with Rust:
 
 ```sh
-cargo run --release            # build and start Jnana
+git clone https://github.com/ravikirankalal/Jnana
+cd Jnana
+cargo run --release
 ```
 
-The first build compiles GPUI and takes several minutes.
-
-## Development
-
-```sh
-cargo check -p jnana-db        # iterate on one crate
-cargo test  -p jnana-db        # unit tests
-JNANA_LIVE_TESTS=1 cargo test -p jnana-db --test live   # against live servers
-JNANA_LOG=debug RUST_BACKTRACE=1 target/debug/jnana     # run with logs on stderr
-```
-
-`JNANA_LOG` takes `off`, `error`, `warn` (the default), `info`, `debug` or
-`trace`. Failed statements and connects are logged as warnings; `debug` adds
-every statement with its timing.
-
-Sample datasets for local servers are in [`dev/`](dev/)
-(`seed_postgres.sql`, `seed_mysql.sql`, `seed_oracle.sql`). Oracle Free runs
-well in Docker: `docker run -d -p 1521:1521 -e ORACLE_PASSWORD=… gvenzl/oracle-free:23-slim-faststart`.
-
-### Layout
-
-```
-crates/
-  db/           engines, sessions, cancel, introspection, activity log (no UI)
-  ui/           theme, actions and key bindings, tokio bridge
-  connections/  connection manager, New connection dialog
-  explorer/     sidebar: connections and schema tree
-  query/        query tab: SQL editor, results grid, messages
-  activity/     activity log view
-  app/          the `jnana` binary: window shell, palette, preferences
-docs/
-  DESIGN.md     design plan: task, transparency principles, tokens, layout
-  OWNERSHIP.md  crate ownership and the contracts between crates
-  prototype/    source of the approved UI prototype
-  reference/    offline GPUI and GPUI Kit documentation for the pinned versions
-```
-
-## Built with
-
-- [GPUI Kit](https://github.com/longbridge/gpui-kit) 0.11 (GPUI snapshot `gpui-pre` 0.3.14)
-- [sqlx](https://github.com/launchbadge/sqlx) 0.9 for PostgreSQL and MySQL
-- [oracle-rs](https://github.com/stiang/oracle-rs) 0.1.7, a pure-Rust Oracle
-  driver, vendored with fixes in `crates/db/vendor/oracle-rs`
+[docs/DEVELOPING.md](docs/DEVELOPING.md) lists the platform libraries to install first, and covers tests, local databases and the code layout.
 
 ## License
 
-Apache-2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE). Vendored and reference material keeps its own license
-(see the `LICENSE*` files in each folder).
+Apache-2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE).
