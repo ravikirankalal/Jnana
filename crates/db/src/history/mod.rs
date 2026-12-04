@@ -347,19 +347,21 @@ pub struct RunRecord {
 }
 
 /// What a run produced, as recorded.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub enum Capture {
     /// A complete read result (kept if within the limits).
     Result(CapturedResult),
     TooLarge,
     Incomplete,
+    #[default]
     NotRead,
     Off,
 }
 
 /// A run to record ([`History::record_run`]; the db layer records user
-/// statements itself).
-#[derive(Debug, Clone)]
+/// statements itself). `Default` lets callers build one with
+/// `..Default::default()`, so fields added later do not break them.
+#[derive(Debug, Clone, Default)]
 pub struct NewRun {
     pub connection: uuid::Uuid,
     /// The rules to normalise `sql` by (`None`: guessed from the text).
