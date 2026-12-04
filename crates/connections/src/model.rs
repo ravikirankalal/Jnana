@@ -84,6 +84,40 @@ pub enum ConnectionsEvent {
     SessionNotice(SessionKey, SessionNotice),
 }
 
+/// Where a reader's metadata comes from: the connection's metadata lane, or
+/// in headless tests a lane without a server ([`Connections::simulate_metadata`]).
+#[derive(Clone)]
+pub enum MetaSource {
+    Live(Arc<Connection>),
+    #[cfg(any(test, feature = "test-support"))]
+    Fake(Arc<jnana_db::FakeMeta>),
+}
+
+impl MetaSource {
+    pub fn table_details_part(
+        &self,
+        schema: &str,
+        name: &str,
+        kind: jnana_db::ObjectKind,
+        part: jnana_db::DetailsPart,
+        r: jnana_db::MetaRequest,
+    ) -> jnana_db::MetaTicket<Arc<jnana_db::PartialDetails>> {
+        match self {
+            MetaSource::Live(c) => c.table_details_part(schema, name, kind, part, r),
+            #[cfg(any(test, feature = "test-support"))]
+            MetaSource::Fake(f) => f.table_details_part(schema, name, kind, part, r),
+        }
+    }
+
+    pub fn list_columns(&self, schema: &str, table: &str, r: jnana_db::MetaRequest) -> jnana_db::MetaTicket<Arc<Vec<jnana_db::ColumnInfo>>> {
+        match self {
+            MetaSource::Live(c) => c.list_columns(schema, table, r),
+            #[cfg(any(test, feature = "test-support"))]
+            MetaSource::Fake(f) => f.list_columns(schema, table, r),
+        }
+    }
+}
+
 /// One open session of a connection, for the session list and pickers.
 #[derive(Debug, Clone)]
 pub struct SessionView {
@@ -121,6 +155,9 @@ pub struct Connections {
     attachments: Vec<(EntityId, SessionKey)>,
     /// Sessions being opened for tabs, per connection.
     opening: HashMap<Uuid, usize>,
+    /// Simulated connections' metadata lanes (headless tests).
+    #[cfg(any(test, feature = "test-support"))]
+    fake_meta: HashMap<Uuid, Arc<jnana_db::FakeMeta>>,
     /// Connections made active without connecting ("Save without
     /// connecting"): the next `set_active` leaves them idle.
     hold: std::collections::HashSet<Uuid>,
@@ -160,6 +197,8 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Enti
         session_schemas: HashMap::new(),
         attachments: Vec::new(),
         opening: HashMap::new(),
+        #[cfg(any(test, feature = "test-support"))]
+        fake_meta: HashMap::new(),
         hold: Default::default(),
         pending_schema: HashMap::new(),
     });
@@ -256,6 +295,25 @@ impl Connections {
         );
         cx.emit(ConnectionsEvent::StatusChanged(id));
         cx.notify();
+    }
+
+    /// For headless tests: simulated connection `id` gets a metadata lane
+    /// without a server, whose reads answer only when released.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn simulate_metadata(&mut self, id: Uuid) -> Arc<jnana_db::FakeMeta> {
+        self.fake_meta.entry(id).or_insert_with(|| Arc::new(jnana_db::FakeMeta::new())).clone()
+    }
+
+    /// Where `id`'s metadata reads go: its metadata lane while connected.
+    pub fn metadata(&self, id: Uuid) -> Option<MetaSource> {
+        if let Some(c) = self.connection(id) {
+            return Some(MetaSource::Live(c));
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(f) = self.fake_meta.get(&id) {
+            return Some(MetaSource::Fake(f.clone()));
+        }
+        None
     }
 
     /// For headless tests: what a connection's S1 would deliver, as one batch.

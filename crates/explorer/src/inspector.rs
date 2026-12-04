@@ -420,7 +420,7 @@ impl Inspector {
         let (id, schema, name) = object.clone();
         let connections = self.connections.read(cx);
         let snapshot = connections.schema(id);
-        let Some(conn) = connections.connection(id) else {
+        let Some(conn) = connections.metadata(id) else {
             self.blocked = Some("Not connected".into());
             cx.notify();
             return;
@@ -1058,6 +1058,16 @@ impl Inspector {
         self.entries.insert(object.clone(), entry);
         self.object = Some(object);
         cx.notify();
+    }
+
+    /// Whether the shown object's `part` has been read.
+    pub fn has_read(&self, part: DetailsPart) -> bool {
+        self.has(part)
+    }
+
+    /// Whether the shown object's `part` is being read.
+    pub fn is_reading(&self, part: DetailsPart) -> bool {
+        self.entry().is_some_and(|e| e.loading[part.index()].is_some())
     }
 }
 

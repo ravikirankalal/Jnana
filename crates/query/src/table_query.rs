@@ -519,7 +519,7 @@ impl ResultsControls {
         }
         let (Some(table), Some(id)) = (self.table.clone(), self.connection) else { return };
         let connections = Connections::global(cx);
-        let Some(connection) = connections.read(cx).connection(id) else { return };
+        let Some(connection) = connections.read(cx).metadata(id) else { return };
         let snapshot_kind = connections
             .read(cx)
             .schema(id)

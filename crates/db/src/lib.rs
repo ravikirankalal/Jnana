@@ -53,6 +53,8 @@ pub use tls::CertInfo;
 pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, StreamEvent, StreamOutcome, StreamSummary};
 pub use control::{CancelError, CancelPath, CancelUnavailable, Capabilities};
 pub use meta::{MetaError, MetaPriority, MetaRequest, MetaSlot, MetaTicket};
+#[cfg(any(test, feature = "test-support"))]
+pub use meta::FakeMeta;
 pub use run::{RunCancel, RunDone, RunDropped, RunHandle};
 #[cfg(any(test, feature = "test-support"))]
 pub use run::RunProbe;
@@ -1216,6 +1218,8 @@ impl Connection {
                         meta::MetaBackend::Postgres(m) => m.list_objects(&t).await,
                         meta::MetaBackend::MySql(m) => m.list_objects(&t).await,
                         meta::MetaBackend::Oracle(m) => m.list_objects(&t).await,
+                        #[cfg(any(test, feature = "test-support"))]
+                        meta::MetaBackend::Fake => Ok(Vec::new()),
                     }?;
                     Ok(meta::MetaOutput::Objects(Arc::new(v)))
                 })
@@ -1240,6 +1244,8 @@ impl Connection {
                         meta::MetaBackend::Postgres(m) => m.list_columns(&s, &n, &t).await,
                         meta::MetaBackend::MySql(m) => m.list_columns(&s, &n, &t).await,
                         meta::MetaBackend::Oracle(m) => m.list_columns(&s, &n, &t).await,
+                        #[cfg(any(test, feature = "test-support"))]
+                        meta::MetaBackend::Fake => Ok(Vec::new()),
                     }?;
                     Ok(meta::MetaOutput::Columns(Arc::new(v)))
                 })
@@ -1280,6 +1286,8 @@ impl Connection {
                             let details = m.table_details(&s, &n, &t).await?;
                             PartialDetails { details, parts: DetailsPart::ALL.to_vec() }
                         }
+                        #[cfg(any(test, feature = "test-support"))]
+                        meta::MetaBackend::Fake => PartialDetails { details: TableDetails::empty(&s, &n, kind), parts: vec![part] },
                         meta::MetaBackend::Oracle(m) => {
                             let mut details = TableDetails::empty(&s, &n, kind);
                             match part {

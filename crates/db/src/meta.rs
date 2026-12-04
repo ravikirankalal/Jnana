@@ -243,7 +243,7 @@ impl MetaQueue {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn queued(&self) -> usize {
         self.jobs.iter().filter(|j| !j.running).count()
     }
@@ -258,6 +258,9 @@ pub(crate) enum MetaBackend {
     Postgres(postgres::PgMeta),
     MySql(mysql::MyMeta),
     Oracle(oracle::OraMeta),
+    /// No session: [`FakeMeta`]'s jobs never touch it.
+    #[cfg(any(test, feature = "test-support"))]
+    Fake,
 }
 
 impl MetaBackend {
@@ -266,6 +269,8 @@ impl MetaBackend {
             MetaBackend::Postgres(m) => m.ping().await,
             MetaBackend::MySql(m) => m.ping().await,
             MetaBackend::Oracle(m) => m.ping().await,
+            #[cfg(any(test, feature = "test-support"))]
+            MetaBackend::Fake => true,
         }
     }
 
@@ -274,6 +279,8 @@ impl MetaBackend {
             MetaBackend::Postgres(m) => m.close().await,
             MetaBackend::MySql(_) => {}
             MetaBackend::Oracle(m) => m.close().await,
+            #[cfg(any(test, feature = "test-support"))]
+            MetaBackend::Fake => {}
         }
     }
 }
@@ -301,6 +308,8 @@ GROUP BY s.SCHEMA_NAME ORDER BY 1",
             .await?
         }
         MetaBackend::Oracle(_) => vec![vec![Some(current.to_string()), None]],
+        #[cfg(any(test, feature = "test-support"))]
+        MetaBackend::Fake => Vec::new(),
     };
     Ok(rows
         .into_iter()
@@ -352,6 +361,8 @@ GROUP BY 1 ORDER BY 1";
                 .map(|r| (0..3).map(|i| r.try_get_unchecked::<Option<&str>, _>(i).ok().flatten().map(str::to_string)).collect())
                 .collect()
         }
+        #[cfg(any(test, feature = "test-support"))]
+        MetaBackend::Fake => Vec::new(),
         MetaBackend::MySql(m) => {
             let sql = format!(
                 "SELECT {lit}, CAST(COALESCE(SUM(TABLE_TYPE = 'BASE TABLE'), 0) AS CHAR), CAST(COALESCE(SUM(TABLE_TYPE = 'VIEW'), 0) AS CHAR)
@@ -540,6 +551,12 @@ impl MetaScheduler {
         MetaTicket { rx: Some(rx), waiter: Some((waiter, Arc::downgrade(&self.shared))), map, ready: None }
     }
 
+    /// Jobs waiting to run (not the running one).
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn queued(&self) -> usize {
+        self.shared.state.lock().queue.queued()
+    }
+
     /// Whether the metadata session is open (the keep-alive pings only then).
     pub(crate) fn is_open(&self) -> bool {
         self.shared.backend.lock().is_some()
@@ -645,6 +662,99 @@ async fn run_worker(shared: Weak<Shared>) {
                 wake.0.wake.notified().await;
             }
         }
+    }
+}
+
+/// A metadata lane without a server, for headless UI tests: the real
+/// queue and worker, with jobs that start (and are recorded) but answer
+/// only after [`FakeMeta::release`]. So a test sees what the readers ask
+/// for and how the queue holds it: at most one running job per lane.
+#[cfg(any(test, feature = "test-support"))]
+pub struct FakeMeta {
+    scheduler: MetaScheduler,
+    started: Arc<Mutex<Vec<String>>>,
+    release: tokio::sync::watch::Sender<bool>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Default for FakeMeta {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl FakeMeta {
+    pub fn new() -> Self {
+        let opener: Opener = Arc::new(|| Box::pin(async { Ok(MetaBackend::Fake) }));
+        let tracer = Tracer::new(crate::ActivityLog::default(), "fake".into(), None);
+        let (release, _) = tokio::sync::watch::channel(false);
+        Self { scheduler: MetaScheduler::new(opener, tracer), started: Arc::default(), release }
+    }
+
+    fn gated<T>(&self, key: MetaKey, label: String, req: MetaRequest, out: MetaOutput, map: fn(MetaOutput) -> Option<T>) -> MetaTicket<T> {
+        let started = self.started.clone();
+        let rx = self.release.subscribe();
+        let work: JobFn = Arc::new(move |_| {
+            let (started, label, out, mut rx) = (started.clone(), label.clone(), out.clone(), rx.clone());
+            Box::pin(async move {
+                started.lock().push(label);
+                let _ = rx.wait_for(|released| *released).await;
+                Ok(out)
+            })
+        });
+        self.scheduler.submit(key, req, work, map)
+    }
+
+    /// Like `Connection::table_details_part`: answers the asked part, empty.
+    pub fn table_details_part(
+        &self,
+        schema: &str,
+        name: &str,
+        kind: ObjectKind,
+        part: DetailsPart,
+        r: MetaRequest,
+    ) -> MetaTicket<Arc<PartialDetails>> {
+        let details = crate::TableDetails::empty(schema, name, kind);
+        let out = MetaOutput::Part(Arc::new(PartialDetails { details, parts: vec![part] }));
+        let key = MetaKey::Part(schema.into(), name.into(), kind, part);
+        self.gated(key, format!("{schema}.{name}"), r, out, |o| match o {
+            MetaOutput::Part(p) => Some(p),
+            _ => None,
+        })
+    }
+
+    /// Like `Connection::list_columns`: one primary-key column `id`.
+    pub fn list_columns(&self, schema: &str, table: &str, r: MetaRequest) -> MetaTicket<Arc<Vec<ColumnInfo>>> {
+        let id = ColumnInfo {
+            name: "id".into(),
+            data_type: "integer".into(),
+            nullable: false,
+            primary_key: true,
+            foreign_key: false,
+            default: None,
+        };
+        let out = MetaOutput::Columns(Arc::new(vec![id]));
+        let key = MetaKey::Columns(schema.into(), table.into());
+        self.gated(key, format!("{schema}.{table}"), r, out, |o| match o {
+            MetaOutput::Columns(c) => Some(c),
+            _ => None,
+        })
+    }
+
+    /// What the jobs that started read ("schema.name"), in order.
+    pub fn started(&self) -> Vec<String> {
+        self.started.lock().clone()
+    }
+
+    /// Jobs waiting behind the running one.
+    pub fn queued(&self) -> usize {
+        self.scheduler.queued()
+    }
+
+    /// Lets every job, running or to come, answer.
+    pub fn release(&self) {
+        let _ = self.release.send(true);
     }
 }
 

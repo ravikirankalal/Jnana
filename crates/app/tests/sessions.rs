@@ -197,3 +197,155 @@ fn sessions_opened_and_closed_follow_the_connection_s_events(cx: &mut TestAppCon
     });
     assert_eq!(cx.update(|cx| Connections::global(cx).read(cx).sessions(id).len()), 1);
 }
+
+// ---------------------------------------------------------------------------
+// Metadata readers, the strip and the guards per session
+// ---------------------------------------------------------------------------
+
+/// Waits for work answered on the database runtime to reach the window.
+fn settle_until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[gpui_kit::test]
+fn clicking_through_ten_tables_reads_at_most_one_running_and_one_queued(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = simulated(&ui, cx, 1);
+    let fake = cx.update(|cx| Connections::global(cx).update(cx, |c, _| c.simulate_metadata(id)));
+    let inspector = ui.workspace.read_with(cx, |ws, _| ws.inspector().clone());
+    for n in 0..10 {
+        let name = format!("t{n}");
+        inspector.update(cx, |i, cx| i.show(id, "public".into(), name.into(), cx));
+    }
+    cx.run_until_parked();
+    // The first read runs; the inspector's slot keeps only the latest wish.
+    assert_eq!(fake.started(), vec!["public.t0".to_string()]);
+    assert_eq!(fake.queued(), 1);
+    fake.release();
+    settle_until(cx, |cx| inspector.read_with(cx, |i, _| i.has_read(jnana_db::DetailsPart::Columns)));
+    assert_eq!(fake.started(), vec!["public.t0".to_string(), "public.t9".to_string()], "the tables passed were never read");
+    inspector.read_with(cx, |i, _| {
+        assert_eq!(i.object().map(|o| o.2.to_string()).as_deref(), Some("t9"));
+        assert!(i.has_read(jnana_db::DetailsPart::Columns), "the last table's part is shown");
+    });
+}
+
+const UPDATE: &str = "UPDATE orders SET status = 'paid' WHERE id = 7";
+
+/// Session `key` holds transaction `txn` with one write of 42 rows made by
+/// `tab`, as its events and the finished run would say.
+fn open_txn(ui: &Ui, cx: &mut TestAppContext, key: SessionKey, txn: u64, tab: &Entity<QueryTab>) {
+    let now = std::time::Instant::now();
+    let info = jnana_db::TxnInfo {
+        id: jnana_db::TxnId::for_test(txn),
+        epoch: Epoch::FIRST,
+        opened_by: jnana_db::TxnOrigin::Confirming,
+        opened_at: now,
+        last_activity: now,
+        deadline: Some(now + std::time::Duration::from_secs(300)),
+        writes: jnana_db::Writes::for_test(vec![UPDATE.into()]),
+        rows_changed: 42,
+    };
+    let state = SessionSnapshot { txn: Some(info), ..snap(txn, Link::Connected) };
+    let events = vec![SessionEvent::TxnOpened(jnana_db::TxnId::for_test(txn)), SessionEvent::State(state)];
+    ui.act(cx, move |_, cx| Connections::global(cx).update(cx, |c, cx| c.push_events_of(key, events, cx)));
+    let tab_id = tab.entity_id();
+    cx.update(|cx| {
+        jnana_query::txn::Transactions::ensure(cx).update(cx, |t, cx| {
+            let run = jnana_query::txn::RunWrites { statements: vec![UPDATE.into()], marks: vec![0], tab: Some(tab_id), returned_rows: 0 };
+            t.record(key, run, cx)
+        })
+    });
+    cx.run_until_parked();
+}
+
+fn pending(cx: &mut TestAppContext, key: SessionKey) -> bool {
+    cx.update(|cx| jnana_query::txn::Transactions::global(cx).read(cx).pending(key).is_some())
+}
+
+fn front(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<QueryTab>) {
+    while ui.front(cx).entity_id() != tab.entity_id() {
+        ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(ShellCommand::PrevQueryTab, window, cx)));
+    }
+}
+
+#[gpui_kit::test]
+fn commit_in_s2_s_strip_leaves_s3_s_pending_commit(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = simulated(&ui, cx, 4);
+    let a = new_tab(&ui, cx);
+    let b = new_tab(&ui, cx);
+    let c = new_tab(&ui, cx);
+    attach(&ui, cx, &a, id);
+    let k2 = attach(&ui, cx, &b, id);
+    let k3 = attach(&ui, cx, &c, id);
+    open_txn(&ui, cx, k2, 2, &b);
+    open_txn(&ui, cx, k3, 3, &c);
+    front(&ui, cx, &b);
+    ui.look(cx, |window, _| {
+        let strip = window.find("commit-strip").label().unwrap_or_default().to_string();
+        assert!(strip.ends_with("in session 2 of shop (test)."), "{strip}");
+    });
+    ui.click(cx, "commit-strip-commit");
+    assert!(!pending(cx, k2), "S2's commit is answered");
+    assert!(pending(cx, k3), "S3 still waits for its own Commit");
+}
+
+#[gpui_kit::test]
+fn closing_a_solo_tab_with_a_transaction_asks_and_one_tab_of_a_group_does_not(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = simulated(&ui, cx, 4);
+    let a = new_tab(&ui, cx);
+    attach(&ui, cx, &a, id);
+    // A group on S2 with a transaction: closing one of its tabs leaves the
+    // other with it, so nothing to ask.
+    let b = new_tab(&ui, cx);
+    let c = new_tab(&ui, cx);
+    let k2 = attach(&ui, cx, &b, id);
+    let me = c.entity_id();
+    ui.act(cx, move |_, cx| Connections::global(cx).update(cx, |conns, cx| conns.join(me, k2, cx)));
+    open_txn(&ui, cx, k2, 2, &b);
+    let before = ui.tabs(cx).len();
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(ShellCommand::CloseTab, window, cx)));
+    assert_eq!(ui.tabs(cx).len(), before - 1, "one tab of a group closes at once");
+    ui.look(cx, |window, _| assert!(window.try_find("tx-guard-body").is_none()));
+
+    // A solo tab on S3 with a transaction: closing it asks.
+    let d = new_tab(&ui, cx);
+    let k3 = attach(&ui, cx, &d, id);
+    open_txn(&ui, cx, k3, 3, &d);
+    let before = ui.tabs(cx).len();
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(ShellCommand::CloseTab, window, cx)));
+    assert_eq!(ui.tabs(cx).len(), before, "it waits for the answer");
+    ui.look(cx, |window, _| {
+        let body = window.find("tx-guard-body").label().unwrap_or_default().to_string();
+        assert!(body.starts_with("Transaction open in session 3 of shop (test)."), "{body}");
+        assert!(body.contains("before closing this tab"), "{body}");
+    });
+}
+
+#[gpui_kit::test]
+fn moving_the_last_tab_of_a_session_with_a_transaction_asks_first(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = simulated(&ui, cx, 4);
+    let a = new_tab(&ui, cx);
+    attach(&ui, cx, &a, id);
+    let b = new_tab(&ui, cx);
+    let k2 = attach(&ui, cx, &b, id);
+    open_txn(&ui, cx, k2, 2, &b);
+    let elsewhere = Uuid::new_v4();
+    let tab = b.clone();
+    let workspace = ui.workspace.clone();
+    ui.act(cx, move |window, cx| workspace.update(cx, |ws, cx| ws.move_tab(&tab, elsewhere, window, cx)));
+    assert_eq!(b.read_with(cx, |t, cx| t.connection(cx)), Some(id), "Cancel keeps it there until answered");
+    ui.look(cx, |window, _| {
+        let body = window.find("tx-guard-body").label().unwrap_or_default().to_string();
+        assert!(body.contains("Commit or roll back before this tab leaves session 2. Cancel keeps it there."), "{body}");
+    });
+}
