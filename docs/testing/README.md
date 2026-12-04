@@ -126,7 +126,7 @@ the click point.
 - `zz-activity-bound`: the Activity row for a bound UPDATE. Sorts last and
   restores `orders.total` of row 1 in an EXIT trap.
 - `lost`: kills the `jnana_regress` backends (`pg_terminate_backend`), then runs
-  a statement to show the lost-session strip and "Outcome unknown".
+  a statement to show the lost-session strip and "Outcome unknown". Its profile is fixed to `localhost:5432`, so it supports only that endpoint; with `PGHOST` or `PGPORT` overridden, the kill and the app reach different servers.
 - Not covered: "cancel unavailable" only appears on Postgres if the control
   lane fails to open, which cannot be forced deterministically.
 
