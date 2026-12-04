@@ -291,8 +291,16 @@ impl HistoryPane {
             let result = task.await;
             _ = this.update(cx, |this, cx| {
                 this.clearing = false;
-                if let Err(e) = result {
-                    log::warn!("couldn’t clear history: {e:#}");
+                match result {
+                    // Open result history tabs reload (they observe it).
+                    Ok(()) => jnana_ui::HistoryCleared::notify(
+                        match scope {
+                            ClearScope::All => None,
+                            ClearScope::Connection(id) => Some(id),
+                        },
+                        cx,
+                    ),
+                    Err(e) => log::warn!("couldn’t clear history: {e:#}"),
                 }
                 this.refresh_usage(cx);
                 cx.notify();

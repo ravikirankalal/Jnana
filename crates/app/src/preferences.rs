@@ -67,9 +67,7 @@ pub fn open_about(window: &mut Window, cx: &mut App) {
 }
 
 /// Preferences opened at Terminal, on the engine of the connection in
-/// front: the palette's `actions::open_terminal_preferences`
-/// (explorer-owner) calls it.
-#[allow(dead_code, reason = "called by the palette once explorer-owner wires it")]
+/// front (the palette's Terminal defaults command).
 pub fn open_terminal_preferences(window: &mut Window, cx: &mut App) {
     open_at(Section::Terminal, window, cx);
 }
