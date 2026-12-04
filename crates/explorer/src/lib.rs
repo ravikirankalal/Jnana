@@ -398,9 +398,14 @@ impl Explorer {
                 }
                 cx.notify();
             }
-            RegistryEvent::ActiveChanged(_) => {
+            RegistryEvent::ActiveChanged(id) => {
                 self.ensure_loaded(cx);
                 self.rebuild(cx);
+                // Objects loaded while it was in the background dropped the
+                // columns of its open tables: read them again.
+                if let Some(id) = *id {
+                    self.reload_expanded_columns(id, cx);
+                }
             }
             // The session's schema leads the tree and opens.
             RegistryEvent::SessionSchemaChanged(id) => {

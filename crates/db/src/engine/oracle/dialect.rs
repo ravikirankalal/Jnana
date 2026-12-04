@@ -206,10 +206,27 @@ fn temporal_format(type_name: &str, v: &str) -> Option<(&'static str, &'static s
         ("TO_DATE", "YYYY-MM-DD HH24:MI:SS")
     } else if v.trim().len() == 10 {
         ("TO_TIMESTAMP", "YYYY-MM-DD")
-    } else if v.trim().contains('.') {
-        ("TO_TIMESTAMP", "YYYY-MM-DD HH24:MI:SS.FF")
     } else {
-        ("TO_TIMESTAMP", "YYYY-MM-DD HH24:MI:SS")
+        // A zoned value (`… +02:00`, `… Europe/Paris`) keeps its zone, as the
+        // literal `TIMESTAMP '…'` does.
+        let v = v.trim();
+        let (time, zone) = v.get(19..).map_or(("", ""), |rest| match rest.find([' ', '+', '-']) {
+            Some(i) => (&rest[..i], rest[i..].trim()),
+            None => (rest, ""),
+        });
+        let fraction = time.starts_with('.');
+        let offset = zone.len() == 6
+            && zone.starts_with(['+', '-'])
+            && zone.as_bytes()[3] == b':'
+            && zone.chars().enumerate().all(|(i, c)| i == 0 || i == 3 || c.is_ascii_digit());
+        match (fraction, zone.is_empty(), offset) {
+            (true, true, _) => ("TO_TIMESTAMP", "YYYY-MM-DD HH24:MI:SS.FF"),
+            (false, true, _) => ("TO_TIMESTAMP", "YYYY-MM-DD HH24:MI:SS"),
+            (true, false, true) => ("TO_TIMESTAMP_TZ", "YYYY-MM-DD HH24:MI:SS.FF TZH:TZM"),
+            (false, false, true) => ("TO_TIMESTAMP_TZ", "YYYY-MM-DD HH24:MI:SS TZH:TZM"),
+            (true, false, false) => ("TO_TIMESTAMP_TZ", "YYYY-MM-DD HH24:MI:SS.FF TZR"),
+            (false, false, false) => ("TO_TIMESTAMP_TZ", "YYYY-MM-DD HH24:MI:SS TZR"),
+        }
     })
 }
 
@@ -218,13 +235,40 @@ fn temporal_format(type_name: &str, v: &str) -> Option<(&'static str, &'static s
 pub(crate) fn bound_text(b: &Bind, v: &str) -> String {
     if b.kind == ValueKind::Temporal {
         let v = v.trim().replacen('T', " ", 1);
-        if b.type_name.to_ascii_uppercase().starts_with("DATE") && v.len() > 19 {
-            return v[..19].to_string();
+        if b.type_name.to_ascii_uppercase().starts_with("DATE")
+            && let Some(seconds) = v.get(..19)
+            && v.len() > 19
+        {
+            // A non-ASCII cut point keeps the whole text: Oracle rejects it.
+            return seconds.to_string();
         }
         return v;
     }
     match b.kind {
         ValueKind::Number | ValueKind::Binary => v.trim().to_string(),
         _ => v.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoned_timestamps_keep_their_zone() {
+        let b = |v: &str| Bind::new("TS", "TIMESTAMP(6) WITH TIME ZONE", Some(v.into()));
+        let ph = |v: &str| OraDialect.placeholder(1, &b(v));
+        assert_eq!(ph("2026-11-30 09:26:56.66 +02:00"), "TO_TIMESTAMP_TZ(:1, 'YYYY-MM-DD HH24:MI:SS.FF TZH:TZM')");
+        assert_eq!(ph("2026-11-30 09:26:56 -05:00"), "TO_TIMESTAMP_TZ(:1, 'YYYY-MM-DD HH24:MI:SS TZH:TZM')");
+        assert_eq!(ph("2026-11-30 09:26:56 Europe/Paris"), "TO_TIMESTAMP_TZ(:1, 'YYYY-MM-DD HH24:MI:SS TZR')");
+        assert_eq!(ph("2026-11-30 09:26:56.5"), "TO_TIMESTAMP(:1, 'YYYY-MM-DD HH24:MI:SS.FF')");
+    }
+
+    #[test]
+    fn a_date_cut_never_splits_a_character() {
+        let b = Bind::new("D", "DATE", Some("2026-01-01 00:00:0é".into()));
+        assert_eq!(bound_text(&b, "2026-01-01 00:00:0é"), "2026-01-01 00:00:0é");
+        let b = Bind::new("D", "DATE", Some("2026-01-01 00:00:00.123".into()));
+        assert_eq!(bound_text(&b, "2026-01-01 00:00:00.123"), "2026-01-01 00:00:00");
     }
 }

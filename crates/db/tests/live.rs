@@ -1907,7 +1907,8 @@ async fn bound_round_trips(engine: Engine, target: jnana_db::sql::TableRef, crea
     step("apply null", apply_one(&conn, &target, update("1", 1, None))).await.expect("null");
     assert_eq!(rows(&one(&conn, &select, 1).await).cell(0, 0), None);
     // Over-long: the server's error, rolled back.
-    let err = step("too long", apply_one(&conn, &target, update("1", 1, Some("123456")))).await.expect_err("too long");
+    let too_long = "x".repeat(41);
+    let err = step("too long", apply_one(&conn, &target, update("1", 1, Some(&too_long)))).await.expect_err("too long");
     eprintln!("{engine:?} over-long: {err:#}");
     assert!(!conn.in_transaction());
     // The log: placeholders in `sql`, the values beside them.
@@ -1927,7 +1928,7 @@ fn live_bound_edits() {
         bound_round_trips(
             Engine::Postgres,
             TableRef::new("public", "jnana_bind_test"),
-            "CREATE TABLE jnana_bind_test (id int PRIMARY KEY, note varchar(5))",
+            "CREATE TABLE jnana_bind_test (id int PRIMARY KEY, note varchar(40))",
             "DROP TABLE IF EXISTS jnana_bind_test",
         )
         .await;
@@ -1947,7 +1948,7 @@ fn live_bound_edits() {
         bound_round_trips(
             Engine::MySql,
             TableRef::new("shop", "jnana_bind_test"),
-            "CREATE TABLE jnana_bind_test (id int PRIMARY KEY, note varchar(5))",
+            "CREATE TABLE jnana_bind_test (id int PRIMARY KEY, note varchar(40))",
             "DROP TABLE IF EXISTS jnana_bind_test",
         )
         .await;
@@ -1971,7 +1972,7 @@ fn live_bound_edits() {
         bound_round_trips(
             Engine::Oracle,
             TableRef::new("JNANA", "JNANA_BIND_TEST"),
-            "CREATE TABLE jnana_bind_test (id NUMBER PRIMARY KEY, note VARCHAR2(5))",
+            "CREATE TABLE jnana_bind_test (id NUMBER PRIMARY KEY, note VARCHAR2(40))",
             "DROP TABLE jnana_bind_test",
         )
         .await;

@@ -74,6 +74,13 @@ impl ActivityView {
         view
     }
 
+    /// Entries the log holds that this view shows (the Activity tab's
+    /// badge): from the log's counts, so a pane not drawn yet counts too.
+    pub fn logged_count(cx: &App) -> usize {
+        let (user, all) = StatementLog::global(cx).read(cx).counts();
+        if AppPrefs::global(cx).is_show_internal() { all } else { user }
+    }
+
     /// Number of entries shown.
     pub fn count(&self, cx: &App) -> usize {
         self.table.read(cx).delegate().entries.len()
@@ -106,9 +113,11 @@ impl ActivityView {
         self.refilter(cx);
     }
 
+    /// The log was cleared: drop what the view holds. The cursor stays: a
+    /// statement logged right after the clear has a later sequence number,
+    /// so the next read still finds it.
     fn clear(&mut self, cx: &mut Context<Self>) {
         self.all.clear();
-        self.cursor = StatementLog::global(cx).read(cx).read(u64::MAX, 0).last_seq;
         self.refilter(cx);
     }
 
@@ -243,10 +252,11 @@ fn one_line(sql: &str, max_chars: usize) -> String {
 /// statement its first line then `  -- $1 = …` (copy C3), with the byte range
 /// of the values part (drawn muted).
 fn statement_cell(e: &ActivityEntry) -> (String, Option<std::ops::Range<usize>>) {
-    if e.binds.as_ref().is_some_and(|b| !b.binds.is_empty()) {
-        let line = e.statement_line();
+    if let (Some(b), Some(engine)) = (e.binds.as_ref().filter(|b| !b.binds.is_empty()), e.engine) {
+        // The values from the bound statement itself, never found by
+        // searching the SQL (a quoted name may hold "  -- ").
         let first = one_line(e.sql.lines().next().unwrap_or(""), STATEMENT_CHARS);
-        let values = line.find("  -- ").map(|i| line[i..].to_string()).unwrap_or_default();
+        let values = format!("  -- {}", b.values_line(engine, jnana_db::LiteralStyle::default()));
         let text = format!("{first}{values}");
         let start = first.len();
         let end = text.len();
@@ -428,6 +438,14 @@ mod tests {
         let (text, values) = statement_cell(&e);
         assert_eq!(text, "UPDATE public.orders SET status = $1 WHERE id = $2  -- $1 = 'cancelled', $2 = 10");
         assert_eq!(&text[values.unwrap()], "  -- $1 = 'cancelled', $2 = 10");
+        // A quoted name holding "  -- " is not taken for the values.
+        let mut odd = e.clone();
+        let sql = "UPDATE public.\"order  -- archive\" SET status = $1 WHERE id = $2".to_string();
+        odd.sql = sql.clone();
+        odd.binds = Some(Arc::new(BoundStatement { sql: sql.clone(), binds: e.binds.as_ref().unwrap().binds.clone() }));
+        let (text, values) = statement_cell(&odd);
+        assert_eq!(text, format!("{sql}  -- $1 = 'cancelled', $2 = 10"));
+        assert_eq!(values.unwrap().start, sql.len());
         assert_eq!(e.literal_sql().as_deref(), Some("UPDATE public.orders SET status = 'cancelled' WHERE id = 10"));
     }
 

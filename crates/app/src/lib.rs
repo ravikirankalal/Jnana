@@ -38,6 +38,6 @@ pub fn init(cx: &mut App) {
 fn activity_pane(window: &mut gpui_kit::Window, cx: &mut App) -> jnana_ui::panes::ActivityPane {
     use gpui_kit::AppContext as _;
     let view = cx.new(|cx| jnana_activity::ActivityView::new(window, cx));
-    let counted = view.clone();
-    jnana_ui::panes::ActivityPane { view: view.into(), count: std::rc::Rc::new(move |cx| counted.read(cx).count(cx)) }
+    // The badge counts what the log holds, drawn or not.
+    jnana_ui::panes::ActivityPane { view: view.into(), count: std::rc::Rc::new(jnana_activity::ActivityView::logged_count) }
 }

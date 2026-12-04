@@ -274,6 +274,15 @@ impl ConnectionRegistry {
         &self.profiles
     }
 
+    /// Takes the store's profiles now, before acting on one: a profile saved
+    /// in the same update (the dialog's Save and connect) is announced to the
+    /// registry only after that update ends.
+    fn sync_profiles(&mut self, cx: &App) {
+        if let Some(store) = cx.try_global::<crate::profiles::GlobalProfilesRef>().map(|g| g.0.clone()) {
+            self.profiles = store.read(cx).profiles().to_vec();
+        }
+    }
+
     /// The store's profiles changed: follow them, disconnecting a deleted
     /// one and moving the active connection off it.
     fn on_profiles(&mut self, store: Entity<ProfileStore>, _: &ProfileEvent, cx: &mut Context<Self>) {
@@ -318,6 +327,7 @@ impl ConnectionRegistry {
     /// (1 without a profile).
     #[cfg(any(test, feature = "test-support"))]
     pub fn simulate_session(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.sync_profiles(cx);
         self.bridges.remove(&id);
         self.projection.remove(id);
         self.sessions.insert(id, Session::Simulated);
@@ -517,6 +527,7 @@ impl ConnectionRegistry {
 
     /// Makes `id` the active connection, connecting it when it has no session.
     pub fn set_active(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.sync_profiles(cx);
         if self.profile(id).is_none() {
             return;
         }
@@ -533,6 +544,7 @@ impl ConnectionRegistry {
     /// Makes `id` the active connection without connecting it: its tab opens
     /// idle and connects when the user asks ("Save without connecting").
     pub fn activate_idle(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.sync_profiles(cx);
         if self.profile(id).is_none() {
             return;
         }
@@ -563,6 +575,7 @@ impl ConnectionRegistry {
 
     /// Opens a session for the profile on the database runtime.
     pub fn connect(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        self.sync_profiles(cx);
         let Some(profile) = self.profile(id).cloned() else { return };
         if matches!(self.sessions.get(&id), Some(Session::Connecting)) {
             return;

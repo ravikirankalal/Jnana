@@ -303,7 +303,11 @@ impl Workspace {
                 match event {
                     // Made active elsewhere (the connection dialog's Save and
                     // connect): bring its tab forward, opening one if needed.
-                    RegistryEvent::ActiveChanged(Some(id)) if this.conns.active_id() != Some(*id) => {
+                    // Only while it is still the active one: a stale event
+                    // (another was made active since) must not switch back.
+                    RegistryEvent::ActiveChanged(Some(id))
+                        if this.conns.active_id() != Some(*id) && ConnectionRegistry::global(cx).read(cx).active() == Some(*id) =>
+                    {
                         this.open_connection(*id, window, cx);
                     }
                     RegistryEvent::StatusChanged(_) => {
@@ -315,10 +319,14 @@ impl Workspace {
                 }
                 cx.notify();
             }),
+            // Table-tab marks and the schema menu read the catalog.
+            cx.subscribe(&SchemaCatalog::global(cx), |_, _, _: &jnana_connections::CatalogEvent, cx| cx.notify()),
             cx.subscribe_in(&ProfileStore::global(cx), window, |this, profiles, _: &ProfileEvent, window, cx| {
                 this.check_applied(cx);
                 let known: HashSet<Uuid> = profiles.read(cx).profiles().iter().map(|p| p.id).collect();
                 let removed = this.conns.retain(|id| known.contains(&id));
+                // A deleted profile's settings (and credentials) go too.
+                this.applied.retain(|id, _| known.contains(id));
                 if !removed.is_empty() {
                     for tab in removed {
                         this.drop_queries(&tab.queries, cx);

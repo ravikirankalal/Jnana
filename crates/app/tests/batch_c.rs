@@ -126,6 +126,12 @@ fn activity_reads_only_what_it_has_not_seen_and_only_when_shown(cx: &mut TestApp
     ui.act(cx, move |_, cx| tab.update(cx, |t, cx| t.set_output_kind(jnana_query::OutputKind::Activity, cx)));
     ui.look(cx, |w, _| assert!(shown(w, "activity")));
     cx.run_until_parked();
+    // The badge counts the log whether or not a pane was drawn.
+    assert_eq!(cx.update(|cx| (pane.count)(cx)), 3);
+    // The standalone pane is still not drawn: more appends read nothing.
+    log(cx, 1);
+    assert_eq!(reads(cx), first, "never drawn: never read");
+    assert_eq!(cx.update(|cx| (pane.count)(cx)), 4);
     // Clear resets every view.
     cx.update(|cx| StatementLog::global(cx).update(cx, |l, cx| l.clear(cx)));
     cx.run_until_parked();

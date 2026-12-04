@@ -560,9 +560,10 @@ impl ActivityLog {
                 log.user += 1;
             }
             log.entries.push_back(entry);
+            // Published under the lock, so the watch never goes back.
+            self.seq.send_replace(log.last_seq);
             log.last_seq
         };
-        self.seq.send_replace(seq);
         seq
     }
 
@@ -610,13 +611,11 @@ impl ActivityLog {
 
     /// Drops every entry; the sequence keeps growing.
     pub fn clear(&self) {
-        let last = {
-            let mut log = self.inner.lock();
-            log.entries.clear();
-            log.user = 0;
-            log.last_seq
-        };
+        let mut log = self.inner.lock();
+        log.entries.clear();
+        log.user = 0;
         // Watchers see a change even though the sequence did not move.
+        let last = log.last_seq;
         self.seq.send_modify(|s| *s = last);
     }
 }

@@ -20,8 +20,8 @@ pub struct ProfileStore {
     store_error: Option<SharedString>,
 }
 
-struct GlobalProfiles(Entity<ProfileStore>);
-impl Global for GlobalProfiles {}
+pub(crate) struct GlobalProfilesRef(pub(crate) Entity<ProfileStore>);
+impl Global for GlobalProfilesRef {}
 
 impl EventEmitter<ProfileEvent> for ProfileStore {}
 
@@ -34,13 +34,13 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>) -> Entity<ProfileStore
         None => (Vec::new(), None),
     };
     let entity = cx.new(|_| ProfileStore { profiles, store, store_error });
-    cx.set_global(GlobalProfiles(entity.clone()));
+    cx.set_global(GlobalProfilesRef(entity.clone()));
     entity
 }
 
 impl ProfileStore {
     pub fn global(cx: &App) -> Entity<Self> {
-        cx.global::<GlobalProfiles>().0.clone()
+        cx.global::<GlobalProfilesRef>().0.clone()
     }
 
     pub fn profiles(&self) -> &[ConnectionProfile] {

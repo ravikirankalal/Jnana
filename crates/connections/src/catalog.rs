@@ -171,7 +171,9 @@ impl CatalogCore {
             }
             CatalogInput::Ddl { id, active } => {
                 let Some(e) = self.entries.get_mut(&id) else { return out };
-                let reload = matches!(e.state, CatalogState::Ready | CatalogState::Loading) && active;
+                // Every DDL of the active connection restarts the debounce:
+                // one reload, 300 ms after the last one.
+                let reload = matches!(e.state, CatalogState::Ready | CatalogState::Loading | CatalogState::Stale) && active;
                 e.state = CatalogState::Stale;
                 // A load under way read the schema before the DDL.
                 self.loads.remove(&id);
@@ -422,6 +424,17 @@ mod tests {
             }
             cx.run_until_parked();
             cx.update(|cx| assert_eq!(catalog.read(cx).get(front).unwrap().state, CatalogState::Stale));
+            // A later DDL restarts the wait: nothing at 300 ms after the first.
+            cx.executor().advance_clock(DDL_RELOAD_DELAY / 2);
+            cx.update(|cx| {
+                registry.update(cx, |r, cx| {
+                    r.push_session_events(front, vec![SessionEvent::DdlExecuted { statement: "DROP TABLE t0".into() }], cx)
+                })
+            });
+            cx.run_until_parked();
+            cx.executor().advance_clock(DDL_RELOAD_DELAY / 2);
+            cx.run_until_parked();
+            assert_eq!(loads(cx, 0), before.0, "still waiting after the later DDL");
             cx.executor().advance_clock(DDL_RELOAD_DELAY);
             cx.run_until_parked();
             assert_eq!(loads(cx, 0), before.0 + 1, "one reload for three DDL statements");
@@ -465,7 +478,7 @@ mod tests {
         // Three DDL statements in a row: each restarts the debounce; one reload.
         for _ in 0..3 {
             let out = core.apply(CatalogInput::Ddl { id: front, active: true });
-            assert!(out.contains(&CatalogOutput::ScheduleReload { id: front }) || core.get(front).unwrap().state == CatalogState::Stale);
+            assert!(out.contains(&CatalogOutput::ScheduleReload { id: front }), "every DDL restarts the timer");
         }
         assert_eq!(core.get(front).unwrap().state, CatalogState::Stale);
         assert!(core.get(front).unwrap().snapshot.is_some(), "the old snapshot stays shown");

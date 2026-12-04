@@ -36,6 +36,10 @@ impl Workspace {
     /// The tag of `tab` on the front connection.
     pub(super) fn tag_for(&self, tab: EntityId, cx: &App) -> Option<(u8, bool, String)> {
         let id = self.conns.active_id()?;
+        // One session per connection: no tags, so no titles to gather.
+        if jnana_connections::ConnectionRegistry::global(cx).read(cx).session_limit(id) <= 1 {
+            return None;
+        }
         sessions_ui::tag_for(tab, &self.tab_infos(id, cx), cx)
     }
 
