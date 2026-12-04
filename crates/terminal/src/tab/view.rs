@@ -143,7 +143,7 @@ impl TerminalTab {
             TxnShown::Idle => ("No open transaction".to_string(), theme.muted_foreground),
             TxnShown::Open { writes } => {
                 let rows = self.txn(cx).map_or(0, |t| t.rows);
-                (format!("In transaction · {writes} {}, {rows} rows", if writes == 1 { "write" } else { "writes" }), theme.warning)
+                (format!("In transaction · {writes} {}, {}", if writes == 1 { "write" } else { "writes" }, rows_word(rows)), theme.warning)
             }
             TxnShown::Failed => ("Transaction failed · roll back to continue".to_string(), theme.danger),
         };
@@ -471,7 +471,7 @@ impl TerminalTab {
         let verb = |t: &super::TxnSummary| t.first_write.as_deref().map(jnana_db::sql::first_keyword).filter(|v| !v.is_empty()).unwrap_or_else(|| "The transaction".into());
         if self.txn_shown(cx) == TxnShown::Failed {
             let txn = self.txn(cx);
-            let what = txn.as_ref().map(|t| format!("its {} of {} rows", verb(t), t.rows)).unwrap_or_else(|| "it".into());
+            let what = txn.as_ref().map(|t| format!("its {} of {}", verb(t), rows_word(t.rows))).unwrap_or_else(|| "it".into());
             return Some((
                 under,
                 bar(true, format!("The transaction failed, so {what} can’t be committed."), "Roll back to continue, or type ROLLBACK;".into())
@@ -484,7 +484,7 @@ impl TerminalTab {
         let marked = if self.is_production(cx) { format!("{name} (Production)") } else { name };
         Some((
             under,
-            bar(false, format!("{} changed {} rows in {marked}.", verb(&txn), txn.rows), "Nothing is committed until you choose Commit, or type COMMIT; or ROLLBACK;".into())
+            bar(false, format!("{} changed {} in {marked}.", verb(&txn), rows_word(txn.rows)), "Nothing is committed until you choose Commit, or type COMMIT; or ROLLBACK;".into())
                 .child(Button::new("terminal-rollback").label("Roll back").small().outline().on_click(cx.listener(|this, _, window, cx| this.end_transaction(false, window, cx))))
                 .child(Button::new("terminal-commit").label("Commit").small().warning().on_click(cx.listener(|this, _, window, cx| this.end_transaction(true, window, cx))))
                 .into_any_element(),
@@ -569,6 +569,11 @@ impl TerminalTab {
 /// editor's line-number colour, fainter than muted text.
 fn rule_color(theme: &gpui_kit::component::Theme) -> Hsla {
     theme.highlight_theme.style.editor_line_number.unwrap_or(theme.muted_foreground)
+}
+
+/// "1 row", "2 rows".
+fn rows_word(n: u64) -> String {
+    format!("{n} {}", if n == 1 { "row" } else { "rows" })
 }
 
 /// What each engine calls a session's server id.
@@ -751,3 +756,15 @@ impl Render for TerminalTab {
 /// The scroll handle's item of the first block: the client's opening lines
 /// come before it.
 pub(super) const FIRST_BLOCK_ITEM: usize = 1;
+
+#[cfg(test)]
+mod tests {
+    use super::rows_word;
+
+    #[test]
+    fn one_row_is_singular() {
+        assert_eq!(rows_word(1), "1 row");
+        assert_eq!(rows_word(0), "0 rows");
+        assert_eq!(rows_word(2), "2 rows");
+    }
+}
