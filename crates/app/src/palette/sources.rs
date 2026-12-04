@@ -110,7 +110,7 @@ pub fn day_of(at: chrono::DateTime<chrono::Local>, now: chrono::DateTime<chrono:
 pub fn table_meta(kind: ObjectKind, rows: Option<i64>) -> String {
     match (kind, rows) {
         (ObjectKind::Table, Some(0)) => "empty".into(),
-        (ObjectKind::Table, Some(n)) if n > 0 => format!("≈ {}", fmt::estimate(n)),
+        (ObjectKind::Table, Some(n)) if n > 0 => fmt::estimate(n),
         (ObjectKind::Table, _) => String::new(),
         (kind, _) => kind.label().into(),
     }

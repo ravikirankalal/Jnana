@@ -23,10 +23,15 @@ fn a_typed_prefix_becomes_a_chip_and_backspace_removes_it(cx: &mut TestAppContex
     ui.look(cx, |w, _| {
         assert!(has_visible_label(w, "Scope: Actions"), "the prefix is a chip");
         assert!(has_visible_label(w, "Run statement"));
-        assert!(has_visible_label(w, "Toggle sidebar"), "pane commands too");
         assert!(!shown(w, "palette-show-all-@"), "only actions, not the Recent view");
         assert!(!shown(w, "palette-preview"), "no preview for actions");
     });
+    // Pane commands are listed after the actions; typing narrows to them.
+    ui.type_text(cx, "sidebar");
+    ui.look(cx, |w, _| assert!(has_visible_label(w, "Toggle sidebar"), "pane commands too"));
+    ui.press(cx, "secondary-a");
+    ui.press(cx, "backspace");
+    ui.look(cx, |w, _| assert!(has_visible_label(w, "Scope: Actions"), "deleting the text keeps the chip"));
     ui.press(cx, "backspace");
     ui.look(cx, |w, _| assert!(!has_visible_label(w, "Scope: Actions"), "⌫ on an empty box drops the chip"));
     ui.look(cx, |w, _| assert!(shown(w, "command"), "and the palette stays open"));

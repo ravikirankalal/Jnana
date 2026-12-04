@@ -157,7 +157,7 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
             let size = size.or(info.and_then(|i| i.size_bytes));
             let mut count = match rows {
                 Some(0) => "empty".to_string(),
-                Some(n) if n > 0 => format!("≈ {}", fmt::estimate(n)),
+                Some(n) if n > 0 => fmt::estimate(n),
                 _ => "—".to_string(),
             };
             if let Some(size) = size.filter(|s| *s >= 0) {
