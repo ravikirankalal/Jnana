@@ -115,8 +115,8 @@ Phase 7 runs in parallel with phase 6 (`docs/PHASE6.md`). It turns query history
 | Step | State |
 |---|---|
 | 1 Plan and mockups | Plan drafted 4 Dec; decisions taken 4 Dec; history tab canvas in progress |
-| 2 Store | — |
-| 3 Recording | — |
+| 2 Store | db-owner, #72: API drafted and approved 4 Dec (RunSource on RunRequest, HistoryLimits, QueryKey, runs/results/streak/diff); implementing |
+| 3 Recording | Automatic in the db layer (#72); callers pass their source: query crate #73 (query-owner), terminal (#70, terminal-owner) |
 | 4 History tab | — |
 | 5 Integration | — |
 | 6 QA | — |
