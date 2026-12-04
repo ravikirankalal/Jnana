@@ -56,19 +56,52 @@ fn state_color(state: RowState, cx: &App) -> Hsla {
     }
 }
 
-fn header(name: &str, tag: String, color: Option<Hsla>, cx: &App) -> gpui_kit::AnyElement {
+/// Numbers sit right, in their cells and headers, as in the result grid.
+fn right_aligned(col: &DiffColumn) -> bool {
+    jnana_db::ValueKind::from_type_name(&col.type_name).right_aligned()
+}
+
+/// A one-line label cell ("Row", "changed", a row number), centred on the
+/// row like the values beside it.
+fn label_cell(text: impl Into<SharedString>, right: bool) -> Div {
+    h_flex().w_full().h_full().items_center().when(right, |c| c.justify_end()).text_xs().child(text.into())
+}
+
+/// A one-line header ("Row", "#") on the names' line of the two-line
+/// headers beside it, not centred under both lines.
+fn label_header(text: &'static str, right: bool, cx: &App) -> gpui_kit::AnyElement {
+    v_flex()
+        .w_full()
+        .when(right, |c| c.items_end())
+        .gap(rems(0.0667))
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(div().child(text))
+        // An empty second line, the height of the type line.
+        .child(div().child("\u{a0}"))
+        .into_any_element()
+}
+
+fn header(name: &str, tag: String, color: Option<Hsla>, right: bool, cx: &App) -> gpui_kit::AnyElement {
     let theme = cx.theme();
     v_flex()
         .w_full()
+        .when(right, |c| c.items_end())
         .gap(rems(0.0667))
         .child(div().truncate().text_xs().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(SharedString::from(name.to_string())))
         .child(div().truncate().text_xs().text_color(color.unwrap_or(theme.muted_foreground)).child(SharedString::from(tag)))
         .into_any_element()
 }
 
-fn value_cell(value: Option<&str>, muted: bool, cx: &App) -> Div {
+fn value_cell(value: Option<&str>, muted: bool, right: bool, cx: &App) -> Div {
     let theme = cx.theme();
-    let cell = h_flex().min_w_0().overflow_hidden().items_center().font_family(theme.mono_font_family.clone()).text_xs();
+    let cell = h_flex()
+        .min_w_0()
+        .overflow_hidden()
+        .items_center()
+        .when(right, |c| c.justify_end())
+        .font_family(theme.mono_font_family.clone())
+        .text_xs();
     match value {
         None => cell.italic().text_color(theme.muted_foreground).child("NULL"),
         Some(v) => cell.when(muted, |c| c.text_color(theme.muted_foreground)).child(div().truncate().child(SharedString::from(v.to_string()))),
@@ -159,7 +192,7 @@ impl TableDelegate for DiffGrid {
 
     fn render_th(&mut self, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
         if col_ix == 0 {
-            return div().text_xs().text_color(cx.theme().muted_foreground).child("Row").into_any_element();
+            return label_header("Row", false, cx);
         }
         let col = &self.diff.columns[col_ix - 1];
         let theme = cx.theme();
@@ -169,7 +202,7 @@ impl TableDelegate for DiffGrid {
             ColumnState::Removed => Some(theme.danger),
             ColumnState::Retyped { .. } => Some(theme.warning),
         };
-        header(&col.name, col.tag(), color, cx)
+        header(&col.name, col.tag(), color, right_aligned(col), cx)
     }
 
     fn render_tr(&mut self, row_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> Stateful<Div> {
@@ -180,11 +213,9 @@ impl TableDelegate for DiffGrid {
     fn render_td(&mut self, row_ix: usize, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
         let Some(row) = self.shown.get(row_ix).map(|&i| &self.diff.rows[i]) else { return div().into_any_element() };
         if col_ix == 0 {
-            return div()
-                .text_xs()
+            return label_cell(row.state.tag(), false)
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
                 .text_color(state_color(row.state, cx))
-                .child(row.state.tag())
                 .into_any_element();
         }
         let theme = cx.theme().clone();
@@ -198,7 +229,7 @@ impl TableDelegate for DiffGrid {
             (_, Some(_)) => Some(theme.warning.opacity(0.16)),
             _ => None,
         };
-        let cell = value_cell(value, removed, cx);
+        let cell = value_cell(value, removed, right_aligned(col), cx);
         let cell = match &was {
             Some(old) => cell.gap(rems(0.4)).child(
                 div()
@@ -304,7 +335,7 @@ impl TableDelegate for SideGrid {
 
     fn render_th(&mut self, col_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
         if col_ix == 0 {
-            return div().w_full().text_right().text_xs().text_color(cx.theme().muted_foreground).child("#").into_any_element();
+            return label_header("#", true, cx);
         }
         let col = &self.diff.columns[self.columns[col_ix - 1]];
         let theme = cx.theme();
@@ -319,7 +350,7 @@ impl TableDelegate for SideGrid {
             (ColumnState::Added | ColumnState::Removed, _) => col.tag(),
             _ => col.type_name.clone(),
         };
-        header(&col.name, tag, color, cx)
+        header(&col.name, tag, color, right_aligned(col), cx)
     }
 
     fn render_tr(&mut self, row_ix: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> Stateful<Div> {
@@ -333,13 +364,7 @@ impl TableDelegate for SideGrid {
         // An empty slot: this run has no such row.
         let Some(r) = self.row_of(row_ix) else { return div().into_any_element() };
         if col_ix == 0 {
-            return div()
-                .w_full()
-                .text_right()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(SharedString::from((r + 1).to_string()))
-                .into_any_element();
+            return label_cell((r + 1).to_string(), true).text_color(cx.theme().muted_foreground).into_any_element();
         }
         let row = &self.diff.rows[self.shown[row_ix]];
         let col = &self.diff.columns[self.columns[col_ix - 1]];
@@ -350,7 +375,7 @@ impl TableDelegate for SideGrid {
         let value = c.and_then(|c| rs.cell(r, c));
         let changed = matches!(self.diff.cell(&self.a, &self.b, row, col), (_, Some(_)));
         let pad = gpui_kit::component::Size::Small.table_cell_padding();
-        let cell = value_cell(value, false, cx);
+        let cell = value_cell(value, false, right_aligned(col), cx);
         if changed {
             cell.absolute().inset_0().pl(pad.left).pr(pad.right).bg(cx.theme().warning.opacity(0.16)).into_any_element()
         } else {
