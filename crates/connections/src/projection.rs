@@ -300,10 +300,13 @@ mod tests {
         let mut p = Projection::default();
         let id = Uuid::new_v4();
         let caps = Capabilities { cancel: CancelPath::ControlSession, session_limit: 4 };
-        let c = p.apply(id, vec![ConnectionEvent::Capabilities(caps.clone()), opened(S1), st(S1, snap(0, Link::Connected))], true);
-        assert!(c.status && c.sessions && c.txn.is_empty() && !c.activity && c.typed.is_empty());
-        assert_eq!(p.get(SessionKey::first(id)).map(|s| s.link), Some(Link::Connected));
+        let setup = p.apply(id, vec![ConnectionEvent::Capabilities(caps.clone()), opened(S1)], true);
+        assert!(setup.sessions);
         assert_eq!(p.connection(id).and_then(|c| c.capabilities.clone()), Some(caps));
+        // The first state alone changes the status.
+        let c = p.apply(id, vec![st(S1, snap(0, Link::Connected))], true);
+        assert!(c.status && c.txn.is_empty() && !c.activity && c.typed.is_empty());
+        assert_eq!(p.get(SessionKey::first(id)).map(|s| s.link), Some(Link::Connected));
     }
 
     #[test]

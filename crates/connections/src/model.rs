@@ -1011,7 +1011,8 @@ impl Connections {
         if open >= limit as usize {
             return Err(LeaveError::AtLimit { limit });
         }
-        self.attachments.retain(|(t, _)| *t != tab);
+        // The tab stays in its group until the new session is open: a failed
+        // open leaves it where it was.
         self.open_for(tab, key.connection, cx).detach();
         Ok(())
     }

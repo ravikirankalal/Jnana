@@ -388,12 +388,13 @@ impl Workspace {
     /// its front-most attached tab, else the connection's front tab.
     fn route_session_notice(&mut self, key: SessionKey, notice: &SessionNotice, cx: &mut Context<Self>) {
         let Some(conn) = self.conns.get(key.connection) else { return };
+        let attached = Connections::global(cx).read(cx).tabs_of(key);
+        // The tab that last ran on the session, while it is still on it.
         let last = self
             .last_ran
             .get(&key)
             .and_then(|tab| tab.upgrade())
-            .filter(|tab| conn.queries.contains(tab));
-        let attached = Connections::global(cx).read(cx).tabs_of(key);
+            .filter(|tab| conn.queries.contains(tab) && attached.contains(&tab.entity_id()));
         let front_attached = || {
             conn.front_query()
                 .filter(|t| attached.contains(&t.entity_id()))
@@ -2337,7 +2338,8 @@ impl Workspace {
                     .filter(|k| k.connection == id)
                     .unwrap_or(SessionKey::first(id));
                 let info = &connections.server_info(key).cloned().unwrap_or_else(|| conn.info.clone());
-                let state = crate::session::state_of(connections, id);
+                // The front tab's session's link, not the connection's worst.
+                let state = crate::session::derive(&connections.status(id), connections.snapshot(key).map(|s| s.link));
                 let lost = state == ConnState::Lost;
                 let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
                 let words = (state != ConnState::Connected).then(|| state.status_text(&name, self.sessions.since(id, now)));
