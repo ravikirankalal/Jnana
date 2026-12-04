@@ -28,7 +28,6 @@ use gpui_kit::{
 
 use super::{TerminalEvent, TerminalTab};
 use crate::settings::{self, Control, Row, SettingValue};
-use crate::settings_standin as api;
 
 /// The sheet's width: 680px at Jnana's 15px rem.
 const SHEET_REMS: f32 = 45.3333;
@@ -47,13 +46,13 @@ pub(crate) struct SettingsSheet {
 impl TerminalTab {
     /// The settings as the sheet lists them, from the console now.
     pub fn settings_rows(&self) -> Vec<Row> {
-        settings::rows(api::setting_list(&self.console), self.engine, |key| api::remove_command(&self.console, key))
+        settings::rows(self.console.setting_list(), self.engine, |key| self.console.remove_command(key))
     }
 
     /// How many settings differ from the defaults (the status header's
     /// "2 changed").
     pub fn changed_settings(&self) -> usize {
-        api::changed_count(&self.console)
+        self.console.changed_count()
     }
 
     pub fn settings_open(&self) -> bool {
@@ -111,7 +110,7 @@ impl TerminalTab {
     /// What Reset runs now: the changed settings back to their defaults,
     /// COLUMN formats cleared, and the variables too when `also_vars`.
     pub fn reset_commands(&self, also_vars: bool) -> Vec<String> {
-        api::reset_commands(&self.console, also_vars)
+        self.console.reset_commands(also_vars)
     }
 
     fn do_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -125,7 +124,7 @@ impl TerminalTab {
 
     /// Sets `key` to `value` by running its command in the transcript.
     pub fn set_setting(&mut self, key: &str, value: &SettingValue, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(command) = api::command_for(&self.console, key, value) {
+        if let Some(command) = self.console.command_for(key, value) {
             self.run_setting(command, window, cx);
         }
     }
@@ -150,7 +149,7 @@ impl TerminalTab {
         if text.trim() == now.as_str() {
             return;
         }
-        let like = api::setting_list(&self.console).into_iter().find(|s| s.key == key).map(|s| s.value);
+        let like = self.console.setting_list().into_iter().find(|s| s.key == key).map(|s| s.value);
         if let Some(value) = like.and_then(|like| settings::parse_value(&text, &like)) {
             self.set_setting(key, &value, window, cx);
         } else {

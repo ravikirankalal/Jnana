@@ -12,8 +12,6 @@ pub mod prompt;
 pub mod record;
 mod search;
 pub mod settings;
-// TEMPORARY (#76): db-owner's console settings API until it lands.
-mod settings_standin;
 pub mod store;
 mod tab;
 

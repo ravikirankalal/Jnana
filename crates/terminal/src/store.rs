@@ -1,10 +1,12 @@
-//! A terminal's blocks and inputs, kept across restarts (decision 8): one
+//! A terminal's blocks, inputs and settings, kept across restarts
+//! (decision 8; the settings since #76, decision 14): one
 //! JSON file per terminal in Jnana's data folder, named by the terminal's id
 //! (which the app's saved session keeps with the tab).
 
 use std::path::PathBuf;
 
 use gpui_kit::{App, Global};
+use jnana_db::console::ConsoleState;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -26,6 +28,10 @@ pub struct Saved {
     /// Where relative paths resolve when no file is running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<PathBuf>,
+    /// The terminal's settings (#76): restored as they were, so a terminal
+    /// keeps its LINESIZE, COLUMN formats and variables across restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console: Option<ConsoleState>,
 }
 
 pub(crate) fn init(cx: &mut App) {
@@ -53,11 +59,12 @@ pub fn load(id: Uuid, cx: &App) -> Saved {
     std::fs::read(path(id, cx)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-/// Writes the finished blocks (a running one is left out).
-pub fn save(id: Uuid, blocks: &[Block], recall: &Recall, cwd: Option<&PathBuf>, cx: &App) {
+/// Writes the finished blocks (a running one is left out) and the
+/// console's settings.
+pub fn save(id: Uuid, blocks: &[Block], recall: &Recall, cwd: Option<&PathBuf>, console: Option<ConsoleState>, cx: &App) {
     let finished: Vec<Block> = blocks.iter().filter(|b| !b.is_running()).cloned().collect();
     let skip = finished.len().saturating_sub(KEEP_BLOCKS);
-    let saved = Saved { blocks: finished.into_iter().skip(skip).collect(), recall: recall.clone(), cwd: cwd.cloned() };
+    let saved = Saved { blocks: finished.into_iter().skip(skip).collect(), recall: recall.clone(), cwd: cwd.cloned(), console };
     let path = path(id, cx);
     let write = || -> std::io::Result<()> {
         if let Some(dir) = path.parent() {
@@ -75,4 +82,28 @@ pub fn save(id: Uuid, blocks: &[Block], recall: &Recall, cwd: Option<&PathBuf>, 
 /// Forgets a closed terminal's file.
 pub fn forget(id: Uuid, cx: &App) {
     let _ = std::fs::remove_file(path(id, cx));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jnana_db::Engine;
+    use jnana_db::console::{Console, ConsoleDefaults, SettingValue};
+
+    #[test]
+    fn the_console_settings_come_back() {
+        let mut console = Console::new_with(Engine::Oracle, &ConsoleDefaults::jnana(Engine::Oracle));
+        let command = console.command_for("linesize", &SettingValue::Int(200)).expect("SET LINESIZE");
+        assert!(command.to_ascii_uppercase().contains("LINESIZE 200"), "{command}");
+        let state = console.snapshot();
+        let saved = Saved { console: Some(state.clone()), ..Saved::default() };
+        let back: Saved = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert_eq!(back.console, Some(state));
+        // A file from before #76 has no settings: the terminal starts from
+        // the Preferences defaults.
+        let old: Saved = serde_json::from_str(r#"{"blocks":[]}"#).unwrap();
+        assert!(old.console.is_none());
+        console.restore(back.console.unwrap());
+        assert_eq!(console.changed_count(), 0);
+    }
 }

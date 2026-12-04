@@ -9,7 +9,7 @@
 
 use jnana_db::Engine;
 
-pub use crate::settings_standin::{SettingGroup, SettingInfo, SettingValue};
+pub use jnana_db::console::{SettingGroup, SettingInfo, SettingValue};
 
 /// How a row's value is changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +71,9 @@ pub struct Row {
     pub default: SettingValue,
     /// What the ✕ of an entry runs ("UNDEFINE network").
     pub remove: Option<String>,
+    /// Counts in "N changed" (the console's [`SettingInfo::is_changed`]):
+    /// a SPOOL, `\o` or tee file shows "Set here" but never counts.
+    pub counts: bool,
 }
 
 impl Row {
@@ -140,7 +143,8 @@ pub fn rows(list: Vec<SettingInfo>, engine: Engine, remove: impl Fn(&str) -> Opt
                 }
             };
             let remove = if entry { remove(&s.key) } else { None };
-            Row { key: s.key, group: s.group, label: s.label, command: s.command, control, tag, default: s.default, remove }
+            let counts = s.is_changed();
+            Row { key: s.key, group: s.group, label: s.label, command: s.command, control, tag, default: s.default, remove, counts }
         })
         .collect()
 }
@@ -194,9 +198,10 @@ pub fn matches(row: &Row, filter: &str) -> bool {
 }
 
 /// How many settings differ from the defaults: changed values, COLUMN
-/// formats and defined variables (not Jnana's read-only values).
+/// formats and defined variables (not Jnana's read-only values, not output
+/// to a file).
 pub fn changed(rows: &[Row]) -> usize {
-    rows.iter().filter(|r| r.tag.is_change()).count()
+    rows.iter().filter(|r| r.counts).count()
 }
 
 /// The status header's "2 changed" (empty at the defaults) and the sheet's
@@ -230,6 +235,7 @@ mod tests {
             info("autocommit", SettingValue::Text("Off".into()), SettingValue::Text("Off".into()), Some("Jnana's")),
             info("column:REMARKS", SettingValue::Text("A40".into()), SettingValue::Text("A40".into()), None),
             info("define:network", SettingValue::Text("NFS".into()), SettingValue::Text("NFS".into()), None),
+            info("spool:/tmp/out.txt", SettingValue::Text("/tmp/out.txt".into()), SettingValue::Text(String::new()), None),
         ];
         let rows = rows(list, Engine::Oracle, |k| Some(format!("remove {k}")));
         assert_eq!(rows[0].control, Control::Text("80".into()));
@@ -239,7 +245,8 @@ mod tests {
         assert_eq!(rows[2].tag, Tag::ReadOnly("Jnana's".into()));
         assert_eq!((rows[3].tag.text(), rows[3].remove.as_deref()), ("Set here".into(), Some("remove column:REMARKS")));
         assert!(rows[4].is_variable() && rows[4].tag.text() == "Defined here");
-        assert_eq!(changed(&rows), 3, "linesize, the COLUMN format and the variable");
+        assert_eq!((rows[5].tag.text(), rows[5].remove.as_deref(), rows[5].counts), ("Set here".into(), Some("remove spool:/tmp/out.txt"), false));
+        assert_eq!(changed(&rows), 3, "linesize, the COLUMN format and the variable; never the spool file");
         assert_eq!(changed_words(3), ("3 changed".into(), "3 changed in this terminal".into()));
         assert_eq!(changed_words(0).1, "All defaults");
     }

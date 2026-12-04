@@ -27,7 +27,7 @@ use gpui_kit::{
     Point, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
 };
 use jnana_connections::{ConnStatus, ConnectionRegistry, RegistryEvent, SessionKey};
-use jnana_db::console::{self, Completeness, Console, EndTxn, FileOp, Meta, OnError, PromptState, Step, TerminalSession};
+use jnana_db::console::{self, Completeness, Console, ConsoleDefaults, EndTxn, FileOp, Meta, OnError, PromptState, Step, TerminalSession};
 use jnana_db::{ConfirmToken, Engine, Gated, Outcome, RunHandle, StatementResult, UserSession};
 use uuid::Uuid;
 
@@ -217,6 +217,12 @@ impl TerminalTab {
             e.lsp_mut().completion_provider = Some(Rc::new(crate::complete::TerminalCompletions::new(weak)));
         });
         let saved = store::load(id, cx);
+        // A new terminal starts from Preferences › Terminal for its engine;
+        // a restored one comes back with the settings it had (#76).
+        let mut console = Console::new_with(engine, jnana_ui::AppPrefs::global(cx).prefs().terminal.for_engine(engine));
+        if let Some(state) = saved.console.clone() {
+            console.restore(state);
+        }
         let next_block = saved.blocks.iter().map(|b| b.id).max().unwrap_or(0) + 1;
         let cwd = saved.cwd.clone().or_else(|| std::env::var_os("HOME").map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
         let subscriptions = vec![
@@ -232,7 +238,7 @@ impl TerminalTab {
         let mut this = Self {
             id,
             connection,
-            console: Console::new(engine),
+            console,
             engine,
             blocks: saved.blocks,
             next_block,
@@ -409,16 +415,19 @@ impl TerminalTab {
             return;
         };
         let who = jnana_connections::borrower(cx.entity_id());
-        // The session's setup (Oracle's NLS formats) follows this
-        // terminal's console defaults.
-        let defaults = self.console.defaults().clone();
+        let defaults = self.session_defaults();
+        let target = registry.read(cx).profile(self.connection).map(|p| format!("{}:{}/{}", p.host, p.port, p.database)).unwrap_or_default();
         let open = jnana_ui::on_tokio(cx, async move { conn.open_terminal(who, &defaults).await });
         let task = cx.spawn(async move |this, cx| {
             let opened = open.await;
             _ = this.update(cx, |this, cx| {
                 match opened {
                     Ok(session) => {
-                        this.console.set_server_version(&session.server_info().version);
+                        let info = session.server_info();
+                        this.console.set_server_version(&info.version);
+                        // Oracle's _USER and _CONNECT_IDENTIFIER ("Set by
+                        // Jnana" in the settings).
+                        this.console.set_session_names(&info.current_user, &target);
                         this.link = Link::Open { session, seen: false };
                     }
                     Err(e) => this.link = Link::Failed(e.to_string()),
@@ -429,6 +438,21 @@ impl TerminalTab {
         });
         self.link = Link::Opening(task);
         cx.notify();
+    }
+
+    /// What the terminal's session is set up with when it opens: the
+    /// defaults it started with, and its NLS formats as they are now (a
+    /// restored terminal keeps a typed ALTER SESSION SET NLS_…).
+    fn session_defaults(&self) -> ConsoleDefaults {
+        let mut defaults = self.console.defaults().clone();
+        let settings = self.console.settings();
+        if !settings.nls_date_format.is_empty() {
+            defaults.nls_date_format = settings.nls_date_format.clone();
+        }
+        if !settings.nls_timestamp_format.is_empty() {
+            defaults.nls_timestamp_format = settings.nls_timestamp_format.clone();
+        }
+        defaults
     }
 
     /// Closes the terminal's connection (rolling back an open transaction):
@@ -1000,7 +1024,7 @@ impl TerminalTab {
     }
 
     fn save(&self, cx: &App) {
-        store::save(self.id, &self.blocks, &self.recall, Some(&self.cwd), cx);
+        store::save(self.id, &self.blocks, &self.recall, Some(&self.cwd), Some(self.console.snapshot()), cx);
     }
 
     /// Forgets the saved blocks (the tab was closed, not the app).
