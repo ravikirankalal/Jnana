@@ -320,7 +320,9 @@ fn search_by_words_and_short_words() {
     h.flush();
     assert_eq!(h.search_queries("ORDERS", None, 10).unwrap().len(), 2);
     assert_eq!(h.search_queries("count customers", None, 10).unwrap().len(), 1);
-    assert_eq!(h.search_queries("orders id", Some(c), 10).unwrap().len(), 1, "short words too");
+    // ("id" would also match 'paid': words are substrings.)
+    assert_eq!(h.search_queries("orders 7", Some(c), 10).unwrap().len(), 1, "short words too");
+    assert_eq!(h.search_queries("orders id", Some(c), 10).unwrap().len(), 2);
     assert_eq!(h.search_queries("nothing", None, 10).unwrap().len(), 0);
     assert_eq!(h.search_queries("paid\"", None, 10).unwrap().len(), 0, "quotes are escaped");
     assert_eq!(h.search_queries("  ", None, 10).unwrap().len(), 3, "no words: recent");

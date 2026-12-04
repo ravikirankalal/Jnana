@@ -2889,13 +2889,19 @@ impl Connection {
                 1 // Assume BREAK
             };
 
-            if marker_type == 1 {
+            // jnana patch: every marker during a call is the server breaking
+            // it (a cancelled call: ALTER SYSTEM CANCEL SQL). Only a BREAK
+            // used to be handled; any other marker fell through and was
+            // parsed as an empty DML response, so the cancelled call reported
+            // success (0 rows affected) instead of ORA-01013. A RESET already
+            // received skips straight to the error packet.
+            let mut got_reset = marker_type == 2;
+            if !got_reset {
                 // BREAK marker - send RESET and wait for response
                 self.send_marker(&mut inner, 2).await?;
 
                 // Wait for RESET marker back or DATA packet with error
                 // The server may send: RESET marker, or BREAK marker followed by DATA, or just close
-                let mut got_reset = false;
                 let mut max_attempts = 5;
                 loop {
                     match inner.receive().await {
@@ -2942,49 +2948,58 @@ impl Connection {
                         }
                     }
                 }
+            }
 
-                // After RESET, try to receive DATA packet with error response
-                // Note: Some Oracle servers "quit immediately" after reset without sending
-                // an error packet. In that case, we'll get EOF which is handled below.
-                if got_reset {
-                    loop {
-                        match inner.receive().await {
-                            Ok(pkt) => {
-                                if pkt.len() < PACKET_HEADER_SIZE + 1 {
-                                    // Too short, connection may be closing
-                                    break;
-                                }
-                                let pkt_type = pkt[4];
-                                if pkt_type == PacketType::Marker as u8 {
-                                    // More markers, keep reading
-                                    continue;
-                                } else if pkt_type == PacketType::Data as u8 {
-                                    // Got DATA packet, use this as the response
-                                    response = pkt;
-                                    break;
-                                } else {
-                                    // Unknown packet type, return error
-                                    return Err(Error::Protocol(format!(
-                                        "Unexpected packet type {} after reset",
-                                        pkt_type
-                                    )));
-                                }
+            // After RESET, try to receive DATA packet with error response
+            // Note: Some Oracle servers "quit immediately" after reset without sending
+            // an error packet. In that case, we'll get EOF which is handled below.
+            if got_reset {
+                loop {
+                    match inner.receive().await {
+                        Ok(pkt) => {
+                            if pkt.len() < PACKET_HEADER_SIZE + 1 {
+                                // Too short, connection may be closing
+                                break;
                             }
-                            Err(_e) => {
-                                // EOF after reset is normal - server may close connection
-                                // without sending error details. Return a descriptive error.
-                                inner.state = ConnectionState::Closed;
-                                return Err(Error::OracleError {
-                                    code: 0,
-                                    message: "Server rejected the operation and closed the connection. \
-                                              This may happen when binding a temporary LOB to an INSERT statement. \
-                                              Try using a different approach (e.g., DBMS_LOB procedures).".to_string(),
-                                });
+                            let pkt_type = pkt[4];
+                            if pkt_type == PacketType::Marker as u8 {
+                                // More markers, keep reading
+                                continue;
+                            } else if pkt_type == PacketType::Data as u8 {
+                                // Got DATA packet, use this as the response
+                                response = pkt;
+                                break;
+                            } else {
+                                // Unknown packet type, return error
+                                return Err(Error::Protocol(format!(
+                                    "Unexpected packet type {} after reset",
+                                    pkt_type
+                                )));
                             }
+                        }
+                        Err(_e) => {
+                            // EOF after reset is normal - server may close connection
+                            // without sending error details. Return a descriptive error.
+                            inner.state = ConnectionState::Closed;
+                            return Err(Error::OracleError {
+                                code: 0,
+                                message: "Server rejected the operation and closed the connection. \
+                                          This may happen when binding a temporary LOB to an INSERT statement. \
+                                          Try using a different approach (e.g., DBMS_LOB procedures).".to_string(),
+                            });
                         }
                     }
                 }
             }
+        }
+
+        // jnana patch: a call the server broke never succeeds. If no DATA
+        // packet followed the break, say so instead of parsing the marker
+        // as an empty (successful) response.
+        if response.len() > 4 && response[4] == PacketType::Marker as u8 {
+            return Err(Error::Protocol(
+                "Oracle broke off the call without an error message (it was cancelled or failed)".to_string(),
+            ));
         }
 
         // Parse the response to extract rows affected (or error)
@@ -4083,6 +4098,9 @@ impl Connection {
         let mut rows_affected: u64 = 0;
         let mut cursor_id: u16 = 0;
         let mut end_of_response = false;
+        // jnana patch: every call ends with the Error (4) message, its
+        // end-of-call status; a response without one is not a success.
+        let mut call_status = false;
 
         // Process messages until end_of_response or out of data
         // Note: If supports_end_of_response is true, we must continue until msg type 29
@@ -4093,6 +4111,7 @@ impl Connection {
                 // Error (4) - may contain error or success info
                 x if x == MessageType::Error as u8 => {
                     let (error_code, error_msg, cid, row_count) = self.parse_error_info_with_rowcount(&mut buf)?;
+                    call_status = true;
                     cursor_id = cid;
                     rows_affected = row_count;
                     if error_code != 0 && error_code != 1403 {
@@ -4114,6 +4133,7 @@ impl Connection {
                 x if x == MessageType::Status as u8 => {
                     let _call_status = buf.read_ub4()?;
                     let _end_to_end_seq = buf.read_ub2()?;
+                    call_status = true;
                 }
 
                 // BitVector (21)
@@ -4140,6 +4160,12 @@ impl Connection {
                     // Unknown message type - continue processing
                 }
             }
+        }
+
+        if !call_status {
+            return Err(Error::Protocol(
+                "Oracle's response ended without the call's status (it was cancelled or failed)".to_string(),
+            ));
         }
 
         Ok(QueryResult {

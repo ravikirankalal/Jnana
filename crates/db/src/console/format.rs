@@ -616,25 +616,25 @@ impl Formatter {
 /// psql's `-[ RECORD n ]----+----` line for widths `hw` (names) and `dw`
 /// (values).
 fn record_line(n: usize, hw: usize, dw: usize) -> String {
+    // psql's print_aligned_vertical_line with border 1: the label counts
+    // with its leading rule, and what it overhangs is taken from the rules
+    // that follow (checked against psql 16).
     let label = format!("[ RECORD {n} ]");
     let mut s = format!("-{label}");
-    let mut r = label.len() as i64;
     let (hw, dw) = (hw as i64, dw as i64);
-    while r < hw {
+    let mut r = label.len() as i64 + 1;
+    for _ in r..hw {
         s.push('-');
-        r += 1;
     }
-    let mut r = label.len() as i64 - hw;
+    r -= hw;
     for ch in ['-', '+', '-'] {
         if r <= 0 {
             s.push(ch);
         }
         r -= 1;
     }
-    let mut i = r;
-    while i < dw {
+    for _ in r.max(0)..dw {
         s.push('-');
-        i += 1;
     }
     s
 }
@@ -977,7 +977,8 @@ pub(crate) mod tests {
         );
         let t = rs(&[("Schema", "name"), ("Name", "name")], &[&[Some("nfs"), Some("nfs_cbk_raise_log")]]);
         let out = f.pg_rows(&Table::of(&t), Some("List of relations"), false);
-        assert_eq!(out.lines().next(), Some("   List of relations"));
+        // Centred over the table's 28 columns, as psql 16 prints it.
+        assert_eq!(out.lines().next(), Some("     List of relations"));
     }
 
     #[test]
@@ -989,8 +990,10 @@ pub(crate) mod tests {
             Some("2026-12-04 06:12:44+05:30"),
         ]]);
         let out = f.format(&result("SELECT …", Outcome::Rows(r), 0), true);
-        assert_eq!(out, "-[ RECORD 1 ]---------------------------\nid         | 3104\nbatch_date | 2026-12-03\nsettled_at | 2026-12-04 06:12:44+05:30");
+        // Exactly psql 16's lines for the same rows.
+        assert_eq!(out, "-[ RECORD 1 ]-------------------------\nid       | 3104\nbatch_date | 2026-12-03\nsettled_at | 2026-12-04 06:12:44+05:30");
         assert_eq!(record_line(1, 20, 3), "-[ RECORD 1 ]--------+----");
+        assert_eq!(record_line(1, 6, 3), "-[ RECORD 1 ]", "the label overhangs both columns");
     }
 
     #[test]

@@ -1509,7 +1509,28 @@ async fn kill_session(engine: Engine, killer: &Connection, id: &str) {
         Engine::Oracle => format!("ALTER SYSTEM KILL SESSION '{id}' IMMEDIATE"),
     };
     let r = one(killer, &sql, 10).await;
-    assert!(!matches!(r.outcome, Outcome::Error(_)), "the kill failed: {r:?}");
+    assert_killed(engine, killer, id, &r).await;
+}
+
+/// Checks a kill statement's result. Oracle answers ORA-00031 "session
+/// marked for kill" when the session can't end at once (it is in a call or
+/// a network wait): the kill is pending, not refused, so this waits (within
+/// [`STEP`]) until the session is gone from v$session.
+async fn assert_killed(engine: Engine, killer: &Connection, id: &str, r: &StatementResult) {
+    match &r.outcome {
+        Outcome::Error(e) if engine == Engine::Oracle && e.contains("ORA-00031") => {
+            let (sid, serial) = id.split_once(',').expect("an Oracle session id is sid,serial");
+            let sql = format!("SELECT count(*) FROM v$session WHERE sid = {sid} AND serial# = {serial}");
+            step("the session marked for kill ends", async {
+                while count(killer, &sql).await != "0" {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await;
+        }
+        Outcome::Error(_) => panic!("the kill failed: {r:?}"),
+        _ => {}
+    }
 }
 
 /// Waits (within [`STEP`]) until `done` holds: the pool settles on the
@@ -1981,7 +2002,7 @@ async fn sessions_per_tab(engine: Engine) {
             Engine::Oracle => format!("ALTER SYSTEM KILL SESSION '{id}' IMMEDIATE"),
         };
         let killed = one(&admin, &kill_sql, 10).await;
-        assert!(!matches!(killed.outcome, Outcome::Error(_)), "{}: the kill failed: {killed:?}", engine.label());
+        assert_killed(engine, &admin, &id, &killed).await;
         assert!(!step("S2 alive?", s2.check_alive()).await, "{}: S2 survived the kill", engine.label());
         assert_eq!(s2.snapshot().link, Link::Lost);
         assert_eq!(s3.snapshot().epoch, Epoch::FIRST);

@@ -199,3 +199,13 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     was taken for payload), so the next message was misread and the call
     could wait for a packet that never comes. It is now skipped with
     `skip_raw_bytes_chunked`, as python-oracledb does.
+24. **A broken-off call never succeeds** (`execute_dml_with_params`,
+    `parse_dml_response`). Cancelling a PL/SQL call with `ALTER SYSTEM
+    CANCEL SQL` (live QA on 23ai: `BEGIN DBMS_SESSION.SLEEP(6); END;`)
+    came back as success with 0 rows affected. Only a BREAK marker started
+    the reset handshake; any other marker fell through and was parsed as an
+    empty DML response, which counted as success. Now every marker during
+    a call runs the handshake (a RESET already received goes straight to the
+    error packet); a marker still unanswered by a DATA packet is an error;
+    and a DML response without the call's status (Error 4 or Status 9
+    message) is an error rather than "0 rows affected".
