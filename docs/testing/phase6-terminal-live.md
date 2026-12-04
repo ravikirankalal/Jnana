@@ -164,4 +164,16 @@ The connections were created as environment Local, not Development. The project 
   - F12 (Oracle): the dialect reads `ora 23.0.0.0.0`, not `ora 23ai`. Sent to terminal-owner.
   - F13 (MariaDB, safety): a typed `SET autocommit = 0` isn't tracked, so a following write opens a server transaction with no commit gate and no `txn` pill. Sent to db-owner.
 
+**Re-test (5 Dec, build 6f62d8e: variant D chunks 2–3, autocommit):**
+- **Pass:**
+  - F11: MariaDB reads `jnana@shop`.
+  - F12: Oracle reads `ora 23ai`, and the version shows while idle (collapse 0 at 178 columns).
+  - F13: after a typed `SET autocommit = 0`, an insert opens a tracked transaction. `SET autocommit = 1` then says "Turning autocommit on committed the open transaction."
+  - The MariaDB 1064 error gets the statement line and a caret.
+  - psql `\set AUTOCOMMIT off` is refused, since it was never emulated.
+  - Colour results is on by default.
+- **Fail:**
+  - F14 (all engines): the error mark in the gutter is blank. `IconName::X` points at `icons/x.svg`, which GPUI Kit's assets don't include. Sent to terminal-owner.
+- **For the owner's eyes:** the type colours, the header hairline, and the message labels.
+
 **Not covered by the driver** (manual): C10 completion menu, C11 ⌘↑/⌘C, C12 Open in grid, C15/C16 settings sheet and Reset, C21 `\e`, C22 Show result history, C23 ⌘Y, C24 restart, C25 close with an open transaction, and M7 (the vertical output settings).
