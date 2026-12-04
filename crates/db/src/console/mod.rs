@@ -23,7 +23,9 @@ mod format;
 mod my;
 mod ora;
 mod pg;
+mod run;
 mod scan;
+mod terminal;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -32,6 +34,8 @@ use std::time::Duration;
 use crate::{Engine, Outcome, StatementResult};
 
 pub use data::{DataFormat, DataKind, Header, parse_records, write_records};
+pub use run::{Copied, copy_in, copy_out, describe, server_output};
+pub use terminal::TerminalSession;
 pub use format::{ColumnFormat, Expanded, Formatter, PgFormat, Settings, SqlFormat};
 
 // ---------------------------------------------------------------------------

@@ -1,0 +1,260 @@
+//! Live tests of the terminal console (phase 6) on the local databases
+//! (`dev/start-dbs.sh`). Run with `JNANA_LIVE_TESTS=1`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use jnana_db::console::{self, Console, FileOp, Meta, PromptState, Step, TerminalSession};
+use jnana_db::{ActivityLog, Borrower, Connection, ConnectionProfile, Engine, Gated, RunRequest, StatementResult};
+
+fn enabled() -> bool {
+    let on = std::env::var("JNANA_LIVE_TESTS").is_ok_and(|v| v == "1");
+    if !on {
+        eprintln!("skipped: set JNANA_LIVE_TESTS=1 to run live database tests");
+    }
+    on
+}
+
+fn oracle_up() -> bool {
+    let up = std::net::TcpStream::connect_timeout(&"127.0.0.1:1521".parse().unwrap(), Duration::from_secs(1)).is_ok();
+    if !up {
+        eprintln!("skipped: Oracle is not running on localhost:1521 (docker start oracle)");
+    }
+    up
+}
+
+fn profile(engine: Engine) -> ConnectionProfile {
+    let mut p = ConnectionProfile::new(engine);
+    p.name = format!("live console {}", engine.label());
+    match engine {
+        Engine::Postgres => {
+            p.user = "postgres".into();
+            p.database = "shop".into();
+        }
+        Engine::MySql => {
+            p.host = "127.0.0.1".into();
+            p.user = "jnana".into();
+            p.database = "shop".into();
+        }
+        Engine::Oracle => {
+            p.user = "jnana".into();
+            p.database = "FREEPDB1".into();
+        }
+    }
+    p.password = "jnana".into();
+    p
+}
+
+const STEP: Duration = Duration::from_secs(30);
+
+async fn step<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(STEP, f).await.unwrap_or_else(|_| panic!("{what}: no answer within {STEP:?}"))
+}
+
+/// One statement through the gate, confirming once when asked.
+async fn sql(t: &TerminalSession, text: &str) -> StatementResult {
+    let (h, d) = t.start_console(text, 10_000, RunRequest::default());
+    let g = step(text, d).await.expect("run");
+    drop(h);
+    match g {
+        Gated::Ran(r) => r,
+        Gated::NeedsConfirmation(c) => {
+            let (h, d) = t.start_console(text, 10_000, RunRequest::with_token(Some(c.token)));
+            let g = step(text, d).await.expect("run");
+            drop(h);
+            g.ran().expect("confirmed")
+        }
+        Gated::Refused(r) => panic!("{text}: refused {r:?}"),
+    }
+}
+
+/// What a terminal shows for `input`: each step run as the terminal tab
+/// runs it. `data`: the text of a file a data load reads.
+async fn exec(t: &TerminalSession, c: &mut Console, input: &str, data: Option<&str>) -> String {
+    let mut out = Vec::new();
+    for s in c.parse(input) {
+        match s {
+            Step::Sql { text, expanded, .. } => {
+                let r = sql(t, &text).await;
+                c.observe(&r, t.snapshot().txn.is_some());
+                for m in c.follow_up(&text) {
+                    if m == Meta::ServerOutput {
+                        let lines = step("dbms_output", console::server_output(t)).await.expect("dbms_output");
+                        if let Some(o) = c.server_output(lines) {
+                            out.push(o);
+                        }
+                    } else {
+                        let o = step("follow-up", console::describe(t, &m, &c.formatter())).await.expect("follow-up");
+                        if !o.is_empty() {
+                            out.push(o);
+                        }
+                    }
+                }
+                out.push(c.format(&r, expanded));
+            }
+            Step::Meta(m) => out.push(step("describe", console::describe(t, &m, &c.formatter())).await.expect("describe")),
+            Step::File(FileOp::ReadData { table, columns, format, .. }) => {
+                let n = step("copy in", console::copy_in(t, &table, &columns, &format, data.expect("data"), RunRequest::default()))
+                    .await
+                    .expect("copy in")
+                    .ran()
+                    .expect("ran");
+                out.push(c.copied(n, Duration::ZERO));
+            }
+            Step::File(FileOp::WriteData { query, format, .. }) => {
+                let r = step("copy out", console::copy_out(t, &query, &format, RunRequest::default())).await.expect("copy out").ran().expect("ran");
+                out.push(r.text);
+            }
+            Step::Output(o) | Step::Error(o) => out.push(o),
+            other => out.push(format!("{other:?}")),
+        }
+    }
+    out.join("\n")
+}
+
+async fn open(engine: Engine) -> (Arc<Connection>, TerminalSession, Console) {
+    let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+    let t = step("open terminal", conn.open_terminal(Borrower(9001))).await.expect("open terminal");
+    assert!(t.id.is_terminal());
+    let pool = conn.pool();
+    assert_eq!(pool.terminals.len(), 1);
+    assert_eq!(pool.terminals[0].holder, Borrower(9001));
+    assert!(pool.conn(t.id).is_none(), "a terminal is not a query connection");
+    let mut c = Console::new(engine);
+    c.set_server_version(&t.server_info().version);
+    (conn, t, c)
+}
+
+/// The terminal's connection closes when the tab drops it.
+async fn closes_on_drop(conn: &Connection, t: TerminalSession) {
+    drop(t);
+    for _ in 0..100 {
+        if conn.pool().terminals.is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the terminal connection stayed open");
+}
+
+fn has(out: &str, part: &str) {
+    assert!(out.contains(part), "expected {part:?} in:\n{out}");
+}
+
+async fn postgres() {
+    let (conn, t, mut c) = open(Engine::Postgres).await;
+    exec(&t, &mut c, "DROP TABLE IF EXISTS jnana_console_t;", None).await;
+    let out = exec(&t, &mut c, "CREATE TABLE jnana_console_t (id int PRIMARY KEY, name text NOT NULL, amount numeric(10,2));", None).await;
+    has(&out, "CREATE TABLE");
+    let out = exec(&t, &mut c, "\\copy jnana_console_t from 'in.csv' csv", Some("1,a,1.50\n2,\"b, c\",\n")).await;
+    assert_eq!(out, "COPY 2");
+    let out = exec(&t, &mut c, "SELECT * FROM jnana_console_t ORDER BY id;", None).await;
+    has(&out, " id | name | amount");
+    has(&out, "  1 | a    |   1.50");
+    has(&out, "(2 rows)");
+    let out = exec(&t, &mut c, "SELECT id, name FROM jnana_console_t WHERE id = 2 \\gx", None).await;
+    has(&out, "-[ RECORD 1 ]");
+    has(&out, "name | b, c");
+    let out = exec(&t, &mut c, "\\d jnana_console_t", None).await;
+    has(&out, "Table \"public.jnana_console_t\"");
+    has(&out, "PRIMARY KEY, btree (id)");
+    has(&out, " name   | text          |           | not null |");
+    let out = exec(&t, &mut c, "\\dt jnana_console*", None).await;
+    has(&out, "List of relations");
+    has(&out, "jnana_console_t | table");
+    let out = exec(&t, &mut c, "\\copy (SELECT id FROM jnana_console_t ORDER BY id) to 'out.csv' csv header", None).await;
+    assert_eq!(out, "id\n1\n2\n");
+    let out = exec(&t, &mut c, "SELECT * FROM jnana_nope;", None).await;
+    has(&out, "ERROR:  relation \"jnana_nope\" does not exist\nLINE 1: SELECT * FROM jnana_nope;\n                      ^");
+    // A failed statement in a transaction: =!> until ROLLBACK.
+    exec(&t, &mut c, "BEGIN;", None).await;
+    exec(&t, &mut c, "SELECT 1/0;", None).await;
+    let state = PromptState { database: Some("shop".into()), user: "postgres".into(), in_txn: t.snapshot().txn.is_some(), superuser: false };
+    assert_eq!(c.prompt(&state), "shop=!>");
+    let out = exec(&t, &mut c, "SELECT 1;", None).await;
+    has(&out, "current transaction is aborted");
+    exec(&t, &mut c, "ROLLBACK;", None).await;
+    assert!(!c.txn_failed());
+    exec(&t, &mut c, "DROP TABLE jnana_console_t;", None).await;
+    closes_on_drop(&conn, t).await;
+    conn.close().await;
+}
+
+async fn mysql() {
+    let (conn, t, mut c) = open(Engine::MySql).await;
+    assert_eq!(exec(&t, &mut c, "use shop;", None).await, "Database changed");
+    exec(&t, &mut c, "DROP TABLE IF EXISTS jnana_console_t;", None).await;
+    exec(&t, &mut c, "CREATE TABLE jnana_console_t (id int PRIMARY KEY, name varchar(20), amount decimal(10,2));", None).await;
+    let out = exec(
+        &t,
+        &mut c,
+        "LOAD DATA LOCAL INFILE 'in.csv' INTO TABLE jnana_console_t FIELDS TERMINATED BY ',' ENCLOSED BY '\"' IGNORE 1 LINES (id, name, amount);",
+        Some("id,name,amount\n1,a,1.50\n2,\"b, c\",\\N\n"),
+    )
+    .await;
+    has(&out, "Query OK, 2 rows affected");
+    let out = exec(&t, &mut c, "SELECT * FROM jnana_console_t WHERE id = 2\\G", None).await;
+    has(&out, "*************************** 1. row ***************************");
+    has(&out, "  name: b, c");
+    has(&out, "amount: NULL");
+    has(&out, "1 row in set");
+    let out = exec(&t, &mut c, "SELECT id, amount FROM jnana_console_t ORDER BY id;", None).await;
+    has(&out, "| id | amount |");
+    has(&out, "|  1 |   1.50 |");
+    has(&out, "2 rows in set");
+    let out = exec(&t, &mut c, "status", None).await;
+    has(&out, "Connection id:");
+    has(&out, "Current database:       shop");
+    exec(&t, &mut c, "warnings", None).await;
+    let out = exec(&t, &mut c, "SELECT CAST('x' AS SIGNED);", None).await;
+    has(&out, "Warning (Code 1292)");
+    exec(&t, &mut c, "DROP TABLE jnana_console_t;", None).await;
+    closes_on_drop(&conn, t).await;
+    conn.close().await;
+}
+
+async fn oracle() {
+    let (conn, t, mut c) = open(Engine::Oracle).await;
+    exec(&t, &mut c, "SET SERVEROUTPUT ON", None).await;
+    let out = exec(&t, &mut c, "BEGIN\n  DBMS_OUTPUT.PUT_LINE('Open exceptions: ' || 42);\nEND;\n/", None).await;
+    assert_eq!(out, "Open exceptions: 42\n\nPL/SQL procedure successfully completed.");
+    exec(&t, &mut c, "VARIABLE n NUMBER", None).await;
+    exec(&t, &mut c, "EXEC :n := 7", None).await;
+    assert_eq!(exec(&t, &mut c, "PRINT n", None).await, "         N\n----------\n         7");
+    exec(&t, &mut c, "BEGIN EXECUTE IMMEDIATE 'DROP TABLE jnana_console_t'; EXCEPTION WHEN OTHERS THEN NULL; END;\n/", None).await;
+    let out = exec(&t, &mut c, "CREATE TABLE jnana_console_t (id NUMBER(10) PRIMARY KEY, name VARCHAR2(20) NOT NULL);", None).await;
+    has(&out, "Table created.");
+    let out = exec(&t, &mut c, "DESC jnana_console_t", None).await;
+    has(&out, " Name");
+    has(&out, " ID                  NOT NULL NUMBER(10)");
+    has(&out, " NAME                NOT NULL VARCHAR2(20)");
+    let out = exec(&t, &mut c, "LOAD jnana_console_t in.csv", Some("ID,NAME\n1,a\n2,b\n")).await;
+    has(&out, "#INFO Number of rows processed: 2");
+    let out = exec(&t, &mut c, "SELECT id, name FROM jnana_console_t ORDER BY id;", None).await;
+    has(&out, "        ID NAME");
+    has(&out, "---------- ----");
+    has(&out, "2 rows selected.");
+    assert_eq!(exec(&t, &mut c, "SHOW USER", None).await, "USER is \"JNANA\"");
+    exec(&t, &mut c, "CREATE OR REPLACE PROCEDURE jnana_console_bad AS BEGIN nope; END;\n/", None).await;
+    let out = exec(&t, &mut c, "SHOW ERRORS", None).await;
+    has(&out, "Errors for PROCEDURE JNANA_CONSOLE_BAD:");
+    has(&out, "PLS-");
+    exec(&t, &mut c, "DROP PROCEDURE jnana_console_bad;", None).await;
+    exec(&t, &mut c, "DROP TABLE jnana_console_t;", None).await;
+    closes_on_drop(&conn, t).await;
+    conn.close().await;
+}
+
+#[test]
+fn live_console() {
+    if !enabled() {
+        return;
+    }
+    jnana_db::runtime().block_on(async {
+        postgres().await;
+        mysql().await;
+        if oracle_up() {
+            oracle().await;
+        }
+    });
+}

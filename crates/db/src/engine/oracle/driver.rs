@@ -370,6 +370,45 @@ FROM dual";
         Ok(Exec::Rows)
     }
 
+    /// Reads every line DBMS_OUTPUT holds (in batches of up to 30 kB per
+    /// round trip), then enables it again for the next statement.
+    pub(crate) async fn drain_output(&self) -> Result<Vec<String>> {
+        const BLOCK: &str = "DECLARE l VARCHAR2(32767); s INTEGER; b VARCHAR2(32767); n PLS_INTEGER := 0; \
+            d PLS_INTEGER := 0; sp VARCHAR2(32767); \
+            BEGIN LOOP DBMS_OUTPUT.GET_LINE(l, s); IF s <> 0 THEN d := 1; EXIT; END IF; \
+            IF NVL(LENGTHB(b), 0) + NVL(LENGTHB(l), 0) + 1 > 30000 THEN sp := l; EXIT; END IF; \
+            b := b || l || CHR(10); n := n + 1; END LOOP; \
+            DBMS_OUTPUT.ENABLE(NULL); :1 := b; :2 := n; :3 := d; :4 := sp; END;";
+        let text = |v: Option<&Value>| match v {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(other) => Some(other.to_string()),
+        };
+        let mut lines = Vec::new();
+        for _ in 0..10_000 {
+            let params = [
+                oracle_rs::BindParam::output(OracleType::Varchar, 32767),
+                oracle_rs::BindParam::output(OracleType::Number, 22),
+                oracle_rs::BindParam::output(OracleType::Number, 22),
+                oracle_rs::BindParam::output(OracleType::Varchar, 32767),
+            ];
+            let r = {
+                let _running = Running::start(&self.running);
+                self.session.execute_plsql(BLOCK, &params).await
+            }
+            .map_err(|e| anyhow!(describe_error(&e)))?;
+            let batch = text(r.out_values.first()).unwrap_or_default();
+            let n: usize = text(r.out_values.get(1)).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+            let done = text(r.out_values.get(2)).is_some_and(|v| v.trim() == "1");
+            lines.extend(batch.split('\n').take(n).map(str::to_string));
+            if done {
+                break;
+            }
+            lines.push(text(r.out_values.get(3)).unwrap_or_default());
+        }
+        Ok(lines)
+    }
+
     /// Whether the session still answers. The metadata session gets its own
     /// keep-alive through the scheduler (`MetaKey::Ping`).
     pub async fn ping(&self) -> bool {

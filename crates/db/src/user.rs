@@ -276,7 +276,7 @@ impl UserSession {
     /// Runs `work` as an owned run: waits for the run lock (a dropped
     /// handle while waiting never starts it), then runs it to its end. The
     /// task is never aborted.
-    fn start_owned<T, F>(self: &Arc<Self>, work: impl FnOnce(Arc<Self>) -> F + Send + 'static) -> (RunHandle, RunDone<T>)
+    pub(crate) fn start_owned<T, F>(self: &Arc<Self>, work: impl FnOnce(Arc<Self>) -> F + Send + 'static) -> (RunHandle, RunDone<T>)
     where
         T: Send + 'static,
         F: std::future::Future<Output = T> + Send + 'static,
@@ -355,6 +355,30 @@ impl UserSession {
         let script = script.to_string();
         let file = req.source_file.clone();
         self.start_owned(move |s| async move { SOURCE_FILE.scope(file, s.script_as(gate::Source::Typed, &script, row_limit, req)).await })
+    }
+
+    /// Runs one statement exactly as given, through the gate: a terminal's
+    /// step (its text is not split again, so a MySQL body written with
+    /// another `delimiter` or a PL/SQL block stays whole). In History.
+    pub fn start_console(self: &Arc<Self>, stmt: &str, row_limit: usize, req: RunRequest) -> (RunHandle, RunDone<Gated<StatementResult>>) {
+        let stmt = stmt.to_string();
+        let file = req.source_file.clone();
+        self.start_owned(move |s| async move { SOURCE_FILE.scope(file, s.console_as(&stmt, row_limit, req)).await })
+    }
+
+    async fn console_as(&self, stmt: &str, row_limit: usize, req: RunRequest) -> Gated<StatementResult> {
+        let statements = vec![stmt.to_string()];
+        let approved = match self.gated_run(gate::Source::Typed, &statements, req).await {
+            Ok(epoch) => epoch,
+            Err(stop) => return stop.into_gated(),
+        };
+        let r = APPROVED.scope(approved, self.run_one(stmt, row_limit, Origin::User, gate::Source::Typed)).await;
+        Gated::Ran(r)
+    }
+
+    /// Logs a statement Jnana ran on this session outside a run's path.
+    pub(crate) fn trace(&self, origin: Origin, sql: &str, started: Instant, status: Result<String, String>) {
+        self.tracer.record(origin, sql, started, status);
     }
 
     /// [`UserSession::start_script`] kept out of History (paging a table query).
