@@ -1449,10 +1449,12 @@ impl Connection {
         self.shared.fanout.publish(ConnectionEvent::SessionClosed { session: id });
     }
 
-    /// Reconnects every lost session (the status bar's Reconnect).
+    /// Reconnects every lost session, terminals' included (the status bar's
+    /// Reconnect: an explicit user action).
     pub async fn reconnect_lost(&self) -> Result<(), ConnectError> {
         let mut first_err = None;
-        for s in self.sessions() {
+        let all: Vec<Arc<UserSession>> = self.sessions().into_iter().chain(self.terminals.read().iter().cloned()).collect();
+        for s in all {
             if matches!(s.snapshot().link, Link::Lost) {
                 if let Err(e) = s.reconnect_staged(|_, _| {}).await {
                     first_err.get_or_insert(e);
