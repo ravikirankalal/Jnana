@@ -33,7 +33,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, WeakEntity, Window, WindowId, div, prelude::FluentBuilder as _, relative, rems,
 };
-use jnana_connections::{ConnStatus, Connections, ConnectionsEvent, SchemaSnapshot};
+use jnana_connections::{CatalogEvent, ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog, SchemaSnapshot};
 use jnana_db::{DetailsPart, MetaError, MetaRequest, MetaSlot, ObjectKind, PartialDetails, TableDetails, fmt};
 use jnana_ui::AppIcon;
 use uuid::Uuid;
@@ -190,7 +190,7 @@ impl InspectorTab {
 }
 
 pub struct Inspector {
-    connections: Entity<Connections>,
+    connections: Entity<ConnectionRegistry>,
     object: Option<InspectedObject>,
     /// From the cached schema until the details arrive.
     kind: ObjectKind,
@@ -227,9 +227,23 @@ impl EventEmitter<InspectorEvent> for Inspector {}
 
 impl Inspector {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let connections = Connections::global(cx);
+        let connections = ConnectionRegistry::global(cx);
         let ddl = cx.new(|cx| EditorState::new(window, cx).language("sql").line_number(false).soft_wrap(true));
-        let subscriptions = vec![cx.subscribe(&connections, Self::on_connections_event)];
+        let subscriptions = vec![
+            cx.subscribe(&connections, Self::on_connections_event),
+            cx.subscribe(&SchemaCatalog::global(cx), |this, _, event: &CatalogEvent, cx| {
+                let CatalogEvent::Changed { connection, .. } = *event;
+                this.on_schema_changed(connection, cx);
+            }),
+            cx.subscribe(&ProfileStore::global(cx), |this, profiles, _: &ProfileEvent, cx| {
+                let Some((id, _, _)) = this.object.clone() else { return };
+                if profiles.read(cx).profile(id).is_none() {
+                    this.object = None;
+                    this.forget_connection(id, cx);
+                    cx.notify();
+                }
+            }),
+        ];
         Self {
             connections,
             object: None,
@@ -346,14 +360,10 @@ impl Inspector {
         cx.emit(InspectorEvent::InsertText(text));
     }
 
-    fn on_connections_event(&mut self, _: Entity<Connections>, event: &ConnectionsEvent, cx: &mut Context<Self>) {
-        if let ConnectionsEvent::SchemaChanged(changed) = event {
-            self.on_schema_changed(*changed, cx);
-            return;
-        }
+    fn on_connections_event(&mut self, _: Entity<ConnectionRegistry>, event: &RegistryEvent, cx: &mut Context<Self>) {
         let Some((id, _, _)) = self.object.clone() else { return };
         match event {
-            ConnectionsEvent::StatusChanged(changed) if *changed == id => {
+            RegistryEvent::StatusChanged(changed) if *changed == id => {
                 match self.connections.read(cx).status(id) {
                     ConnStatus::Connected if self.blocked.is_some() => {
                         self.stale = true;
@@ -369,16 +379,11 @@ impl Inspector {
                     }
                 }
             }
-            ConnectionsEvent::ProfilesChanged if self.connections.read(cx).profile(id).is_none() => {
-                self.object = None;
-                self.forget_connection(id, cx);
-                cx.notify();
-            }
             _ => {}
         }
     }
 
-    /// The explorer stored or dropped the tables of connection `id`. A
+    /// The catalog of connection `id` changed (stored, invalidated or dropped). A
     /// snapshot replacing another means DDL ran or the explorer's Refresh
     /// was clicked: the details kept for `id` go, and the open tab's part
     /// is read again. The first snapshot (the tables listed after
@@ -386,7 +391,7 @@ impl Inspector {
     /// unless the object turns out to be of another kind than assumed (a
     /// view taken for a table).
     fn on_schema_changed(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        let Some(snapshot) = self.connections.read(cx).schema(id) else {
+        let Some(snapshot) = SchemaCatalog::global(cx).read(cx).snapshot(id) else {
             // Disconnected: start afresh when it is back.
             self.schemas_seen.remove(&id);
             self.forget_connection(id, cx);
@@ -418,8 +423,8 @@ impl Inspector {
         self.stale = false;
         let Some(object) = self.object.clone() else { return };
         let (id, schema, name) = object.clone();
+        let snapshot = SchemaCatalog::global(cx).read(cx).snapshot(id);
         let connections = self.connections.read(cx);
-        let snapshot = connections.schema(id);
         let Some(conn) = connections.metadata(id) else {
             self.blocked = Some("Not connected".into());
             cx.notify();

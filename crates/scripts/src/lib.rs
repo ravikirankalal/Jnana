@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription};
-use jnana_connections::{Connections, ConnectionsEvent};
+use jnana_connections::{ProfileEvent, ProfileStore};
 use uuid::Uuid;
 
 pub use autosave::{AutosaveEvent, Autosaver, SaveState, read_script, write_script};
@@ -108,10 +108,10 @@ impl Scripts {
             }
             None => (settings::Settings::default(), None),
         };
-        let connections = Connections::global(cx);
-        let subscriptions = vec![cx.subscribe(&connections, |this, connections, event, cx| {
-            if matches!(event, ConnectionsEvent::ProfilesChanged) {
-                let names = Self::read_names(&connections, cx);
+        let profiles = ProfileStore::global(cx);
+        let subscriptions = vec![cx.subscribe(&profiles, |this, profiles, event, cx| {
+            if matches!(event, ProfileEvent::Changed) {
+                let names = Self::read_names(&profiles, cx);
                 let changed: Vec<Uuid> = names
                     .iter()
                     .filter(|(id, name)| this.names.get(*id) != Some(*name))
@@ -123,12 +123,12 @@ impl Scripts {
                 }
             }
         })];
-        let names = Self::read_names(&connections, cx);
+        let names = Self::read_names(&profiles, cx);
         Self { settings, dir, names, save_error, _subscriptions: subscriptions }
     }
 
-    fn read_names(connections: &Entity<Connections>, cx: &App) -> HashMap<Uuid, String> {
-        connections.read(cx).profiles().iter().map(|p| (p.id, p.display_name())).collect()
+    fn read_names(profiles: &Entity<ProfileStore>, cx: &App) -> HashMap<Uuid, String> {
+        profiles.read(cx).profiles().iter().map(|p| (p.id, p.display_name())).collect()
     }
 
     pub fn global(cx: &App) -> Entity<Scripts> {
@@ -200,7 +200,7 @@ impl Scripts {
     /// `<root>/<connection name>/`.
     pub fn jnana_folder(&self, conn: Uuid, cx: &App) -> PathBuf {
         // The live name, in case the rename has not reached us yet.
-        let name = Connections::global(cx)
+        let name = ProfileStore::global(cx)
             .read(cx)
             .profile(conn)
             .map(|p| p.display_name())
@@ -215,7 +215,7 @@ impl Scripts {
 
     /// The header of a table tab's script on this connection.
     pub fn table_header(&self, conn: Uuid, db: &str, schema: &str, table: &str, cx: &App) -> ScriptHeader {
-        let name = Connections::global(cx)
+        let name = ProfileStore::global(cx)
             .read(cx)
             .profile(conn)
             .map(|p| p.display_name())

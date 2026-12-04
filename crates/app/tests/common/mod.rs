@@ -242,7 +242,7 @@ impl Ui {
         for _ in 0..400 {
             cx.run_until_parked();
             let connecting = cx.update(|cx| {
-                jnana_connections::Connections::global(cx).read(cx).status(profile().id)
+                jnana_connections::ConnectionRegistry::global(cx).read(cx).status(profile().id)
                     == jnana_connections::ConnStatus::Connecting
             });
             if !connecting {

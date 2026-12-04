@@ -32,7 +32,7 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     WeakEntity, Window, div, prelude::FluentBuilder as _, px, rems,
 };
-use jnana_connections::Connections;
+use jnana_connections::ConnectionRegistry;
 use jnana_db::sql::{Filter, FilterKind, FilterOp, LIMIT_CHOICES, TableQuery, TableRef};
 use jnana_db::{Column, Engine, Gated, MetaError, MetaRequest, MetaSlot, ObjectKind, Outcome, RunRequest, ValueKind};
 use jnana_ui::AppIcon;
@@ -520,11 +520,11 @@ impl ResultsControls {
             return;
         }
         let (Some(table), Some(id)) = (self.table.clone(), self.connection) else { return };
-        let connections = Connections::global(cx);
+        let connections = ConnectionRegistry::global(cx);
         let Some(connection) = connections.read(cx).metadata(id) else { return };
-        let snapshot_kind = connections
+        let snapshot_kind = jnana_connections::SchemaCatalog::global(cx)
             .read(cx)
-            .schema(id)
+            .snapshot(id)
             .and_then(|s| s.find(&table.target.schema, &table.target.name).map(|o| o.kind));
         self.meta = TableMeta::Loading;
         self.meta_superseded = false;
@@ -553,7 +553,7 @@ impl ResultsControls {
     /// The tab's server session (attached, else S1 of its connection).
     fn user_session(&self, cx: &App) -> Option<std::sync::Arc<jnana_db::UserSession>> {
         let key = self.tab.upgrade()?.read(cx).session_key_or_first(cx)?;
-        Connections::global(cx).read(cx).user_session(key)
+        ConnectionRegistry::global(cx).read(cx).user_session(key)
     }
 
     /// The key columns' data columns in the grid on show, when every key
@@ -801,7 +801,7 @@ impl ResultsControls {
         let style = self.user_session(cx).map(|s| s.literal_style()).unwrap_or_default();
         let connection_name = self
             .connection
-            .and_then(|id| Connections::global(cx).read(cx).profile(id).cloned())
+            .and_then(|id| ConnectionRegistry::global(cx).read(cx).profile(id).cloned())
             .map(|p| match p.environment {
                 Some(env) => format!("{} ({})", p.display_name(), env.label()),
                 None => p.display_name(),
@@ -961,7 +961,7 @@ impl ResultsControls {
                     (false, _) => PAGE_ROWS,
                     (true, Some(total)) => (total as usize).saturating_sub(if from_table { fetched } else { 0 }).max(1),
                     // The count failed: fetch up to the app's row limit.
-                    (true, None) => Connections::global(cx).read(cx).row_limit(cx),
+                    (true, None) => ConnectionRegistry::global(cx).read(cx).row_limit(cx),
                 };
                 let rows = if !from_table && !all { PAGE_ROWS } else { rows };
                 match total {
@@ -1941,6 +1941,6 @@ mod tests {
 /// Why rows can't be edited on connection `id`: "nfs-prod is read-only, so
 /// rows can’t be edited." `None` when the connection allows writes.
 pub(crate) fn read_only_reason(id: Uuid, cx: &App) -> Option<String> {
-    let profile = Connections::global(cx).read(cx).profile(id)?;
+    let profile = ConnectionRegistry::global(cx).read(cx).profile(id)?;
     profile.read_only.then(|| format!("{} is read-only, so rows can’t be edited.", profile.display_name()))
 }

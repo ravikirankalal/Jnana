@@ -34,7 +34,7 @@ use gpui_kit::{
     ParentElement as _, StatefulInteractiveElement as _,
     SharedString, Styled as _, Subscription, Task, Window, div, rems,
 };
-use jnana_connections::{Connections, ConnectionsEvent, SessionKey, TxnEnding};
+use jnana_connections::{ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SessionKey, TxnEnding};
 use jnana_db::{ConnectionProfile, Engine, RollbackCause, TxnError, TxnId, TxnInfo};
 
 /// Whether runs on `profile` wait for Commit: Production always does, and
@@ -413,6 +413,7 @@ pub struct Transactions {
     /// Commits and rollbacks in flight.
     busy: HashMap<SessionKey, Task<()>>,
     _connections: Subscription,
+    _profiles: Subscription,
 }
 
 impl EventEmitter<TxEvent> for Transactions {}
@@ -424,13 +425,21 @@ pub fn init(cx: &mut App) {
     if cx.has_global::<GlobalTransactions>() {
         return;
     }
-    let connections = Connections::global(cx);
+    let connections = ConnectionRegistry::global(cx);
     let entity = cx.new(|cx| Transactions {
         book: Book::default(),
         ticker: None,
         busy: HashMap::new(),
-        _connections: cx.subscribe(&connections, |this: &mut Transactions, connections, event: &ConnectionsEvent, cx| {
+        _connections: cx.subscribe(&connections, |this: &mut Transactions, connections, event: &RegistryEvent, cx| {
             this.on_connections_event(&connections, event, cx)
+        }),
+        // "Confirm commits" may have changed.
+        _profiles: cx.subscribe(&ProfileStore::global(cx), |this: &mut Transactions, _, _: &ProfileEvent, cx| {
+            let connections = ConnectionRegistry::global(cx);
+            let ids: Vec<SessionKey> = this.book.open.keys().copied().collect();
+            for id in ids {
+                this.refresh_from(&connections, id, cx);
+            }
         }),
     });
     cx.set_global(GlobalTransactions(entity));
@@ -470,10 +479,10 @@ impl Transactions {
 
     /// Follows Connections' projection of each session: the only way
     /// transaction state enters the UI.
-    fn on_connections_event(&mut self, connections: &Entity<Connections>, event: &ConnectionsEvent, cx: &mut Context<Self>) {
+    fn on_connections_event(&mut self, connections: &Entity<ConnectionRegistry>, event: &RegistryEvent, cx: &mut Context<Self>) {
         match event {
-            ConnectionsEvent::TxnChanged(id) => self.refresh_from(connections, *id, cx),
-            ConnectionsEvent::TxnEnded(id, ending) => {
+            RegistryEvent::TxnChanged(id) => self.refresh_from(connections, *id, cx),
+            RegistryEvent::TxnEnded(id, ending) => {
                 let how = match ending {
                     TxnEnding::Committed(_) => Ended::Committed,
                     TxnEnding::RolledBack { cause, .. } => Ended::RolledBack(*cause),
@@ -481,22 +490,16 @@ impl Transactions {
                 let notes = self.book.end(*id, ending.txn(), how);
                 self.publish(*id, notes, cx);
             }
-            // "Confirm commits" may have changed.
-            ConnectionsEvent::ProfilesChanged => {
-                let ids: Vec<SessionKey> = self.book.open.keys().copied().collect();
-                for id in ids {
-                    self.refresh_from(connections, id, cx);
-                }
-            }
             _ => {}
         }
     }
 
     /// Reads `connection`'s open transaction from Connections' projection.
-    fn refresh_from(&mut self, connections: &Entity<Connections>, connection: SessionKey, cx: &mut Context<Self>) {
+    fn refresh_from(&mut self, connections: &Entity<ConnectionRegistry>, connection: SessionKey, cx: &mut Context<Self>) {
         let (txn, confirms) = {
             let c = connections.read(cx);
-            (c.txn(connection).cloned(), c.profile(connection.connection).is_some_and(confirms_commits))
+            let confirms = ProfileStore::global(cx).read(cx).profile(connection.connection).is_some_and(confirms_commits);
+            (c.txn(connection).cloned(), confirms)
         };
         let notes = self.book.set(connection, txn.as_ref(), confirms);
         self.publish(connection, notes, cx);
@@ -580,7 +583,7 @@ impl Transactions {
         }
         let tab = self.book.open(connection).filter(|p| p.id() == txn).and_then(|p| p.tab());
         let writes = self.book.open(connection).filter(|p| p.id() == txn).map(|p| (p.statements(), p.rows()));
-        let Some(conn) = Connections::global(cx).read(cx).user_session(connection) else {
+        let Some(conn) = ConnectionRegistry::global(cx).read(cx).user_session(connection) else {
             // The session is gone, and its transaction with it: nothing was
             // committed, whichever was asked.
             if self.book.forget(connection) {
@@ -611,7 +614,7 @@ impl Transactions {
                     Err(TxnError::Gone) => {
                         this.book.end_failed(connection, txn);
                         cx.emit(TxEvent::Gone(connection));
-                        this.refresh_from(&Connections::global(cx), connection, cx);
+                        this.refresh_from(&ConnectionRegistry::global(cx), connection, cx);
                     }
                     Err(TxnError::Failed(message)) => {
                         this.book.end_failed(connection, txn);
@@ -620,7 +623,7 @@ impl Transactions {
                     Err(TxnError::Lost { txn, .. }) => {
                         this.book.end_failed(connection, txn);
                         cx.emit(TxEvent::Lost { connection, txn, commit, writes, tab });
-                        this.refresh_from(&Connections::global(cx), connection, cx);
+                        this.refresh_from(&ConnectionRegistry::global(cx), connection, cx);
                     }
                 }
                 cx.emit(TxEvent::Changed(connection));
@@ -715,7 +718,7 @@ pub fn guard(
     then: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
     let (name, limit) = {
-        let c = Connections::global(cx).read(cx);
+        let c = ConnectionRegistry::global(cx).read(cx);
         (c.profile(connection.connection).map(|p| p.display_name()).unwrap_or_default(), c.session_limit(connection.connection))
     };
     let title: SharedString = guard_title(&name, connection.session.number(), limit).into();

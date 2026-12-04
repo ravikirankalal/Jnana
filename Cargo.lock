@@ -4460,6 +4460,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "gpui-kit",
+ "jnana-activity",
  "jnana-connections",
  "jnana-db",
  "jnana-explorer",
@@ -4541,7 +4542,6 @@ dependencies = [
  "anyhow",
  "chrono",
  "gpui-kit",
- "jnana-activity",
  "jnana-connections",
  "jnana-db",
  "jnana-scripts",
@@ -4582,6 +4582,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]

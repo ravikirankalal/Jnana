@@ -16,7 +16,6 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
     InteractiveElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, rems,
 };
-use jnana_connections::Connections;
 use jnana_db::{ThemeMode, fmt, store::PasswordStorage};
 use gpui_kit::AsKeystroke as _;
 use jnana_ui::{AppPrefs, actions::shortcut_reference};
@@ -338,7 +337,6 @@ impl PreferencesView {
 
     fn render_about(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let connections = Connections::global(cx).read(cx);
         let store = AppPrefs::global(cx).store().cloned();
         let commit = env!("JNANA_GIT_COMMIT");
         let version = if commit.is_empty() {
@@ -346,12 +344,12 @@ impl PreferencesView {
         } else {
             format!("Jnana {} ({commit})", env!("CARGO_PKG_VERSION"))
         };
-        let passwords = match connections.password_storage() {
+        let passwords = match jnana_connections::ProfileStore::global(cx).read(cx).password_storage() {
             Some(PasswordStorage::Keychain) => format!("In {}", PasswordStorage::Keychain.label()),
             Some(PasswordStorage::File) => "In the connections file, readable only by your user".to_string(),
             None => "Not saved: the settings folder is unavailable".to_string(),
         };
-        let history = match (&store, connections.history()) {
+        let history = match (&store, jnana_connections::StatementLog::global(cx).read(cx).history()) {
             (Some(store), Some(history)) => format!(
                 "{} · {} statements",
                 store.history_path().display(),

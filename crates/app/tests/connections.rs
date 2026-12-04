@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::TestAppContext;
-use jnana_connections::{Connections, SessionKey};
+use jnana_connections::{ConnectionRegistry, SessionKey};
 use jnana_db::{
     ConnectionProfile, Engine, Environment, Link, RollbackCause, SessionEvent, SessionSnapshot, TxnId, TxnInfo,
     TxnOrigin, Writes,
@@ -39,7 +39,7 @@ fn add_prod(cx: &mut TestAppContext) -> Uuid {
         p.database = "shop".into();
         p.environment = Some(Environment::Production);
         p.read_only = true;
-        Connections::global(cx).update(cx, |c, cx| c.save_profile(p, cx));
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
     });
     PROD_ID
 }
@@ -75,7 +75,7 @@ fn snap(rev: u64, txn: Option<TxnInfo>) -> SessionSnapshot {
 }
 
 fn push(cx: &mut TestAppContext, id: Uuid, events: Vec<SessionEvent>) {
-    cx.update(|cx| Connections::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
     cx.run_until_parked();
 }
 
@@ -91,8 +91,11 @@ fn confirming_session(ui: &Ui, cx: &mut TestAppContext) -> (Uuid, gpui_kit::Enti
         p.port = 1;
         p.database = "shop".into();
         p.confirm_commits = true;
-        Connections::global(cx).update(cx, |c, cx| {
-            c.save_profile(p, cx);
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+    // The registry follows the store once its event is delivered.
+    ui.act(cx, |_, cx| {
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
             c.activate_idle(CONFIRM_ID, cx);
             c.simulate_session(CONFIRM_ID, cx);
         });

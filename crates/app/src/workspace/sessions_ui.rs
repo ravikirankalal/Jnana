@@ -12,7 +12,7 @@ use gpui_kit::{
     AnyElement, App, Context, ElementId, EntityId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, rems,
 };
-use jnana_connections::{Connections, LeaveError, SessionKey, SessionView};
+use jnana_connections::{ConnectionRegistry, LeaveError, SessionKey, SessionView};
 use jnana_db::Link;
 use uuid::Uuid;
 
@@ -128,7 +128,7 @@ impl Workspace {
 
     /// The tags' titles of every attached tab of the front connection.
     pub(super) fn tag_for(&self, tab: EntityId, cx: &App) -> Option<(u8, bool, String)> {
-        let connections = Connections::global(cx).read(cx);
+        let connections = ConnectionRegistry::global(cx).read(cx);
         let key = connections.session_of(tab)?;
         if connections.session_limit(key.connection) <= 1 {
             return None;
@@ -157,7 +157,7 @@ impl Workspace {
             RowState::Running(_) => theme.primary,
             RowState::Lost => theme.danger,
         };
-        let engine = Connections::global(cx).read(cx).profile(view.key.connection).map(|p| p.engine);
+        let engine = ConnectionRegistry::global(cx).read(cx).profile(view.key.connection).map(|p| p.engine);
         let grouped = view.tabs.len() > 1;
         h_flex()
             .id(id)
@@ -230,7 +230,7 @@ impl Workspace {
 
     fn render_session_list(&self, id: Uuid, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let connections = Connections::global(cx).read(cx);
+        let connections = ConnectionRegistry::global(cx).read(cx);
         let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
         let limit = connections.session_limit(id);
         let views = connections.sessions(id);
@@ -315,7 +315,7 @@ impl Workspace {
     /// whose session would be left with its transaction can't move.
     fn render_share_picker(&self, key: SessionKey, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let connections = Connections::global(cx).read(cx);
+        let connections = ConnectionRegistry::global(cx).read(cx);
         let n = key.session.number();
         let Some(conn) = self.conns.get(key.connection) else { return div().into_any_element() };
         let views = connections.sessions(key.connection);
@@ -379,7 +379,7 @@ impl Workspace {
     /// front, which waits for the pick.
     fn render_join_picker(&self, id: Uuid, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let connections = Connections::global(cx).read(cx);
+        let connections = ConnectionRegistry::global(cx).read(cx);
         let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
         let limit = connections.session_limit(id);
         let views = connections.sessions(id);

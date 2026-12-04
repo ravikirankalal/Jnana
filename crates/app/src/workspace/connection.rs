@@ -10,7 +10,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _,
     Window, div, rems,
 };
-use jnana_connections::{Connections, SessionKey};
+use jnana_connections::{ConnectionRegistry, SessionKey};
 use jnana_query::txn::{self, GuardReason, Transactions};
 use jnana_ui::AppIcon;
 use uuid::Uuid;
@@ -31,7 +31,7 @@ pub(crate) fn sessions_with_transaction(id: Uuid, cx: &App) -> Vec<SessionKey> {
             t.open_sessions(id).into_iter().filter(|k| t.pending(*k).is_some()).collect()
         })
         .unwrap_or_default();
-    let connections = Connections::global(cx).read(cx);
+    let connections = ConnectionRegistry::global(cx).read(cx);
     for view in connections.sessions(id) {
         let live = view.state.as_ref().is_some_and(|s| s.txn.is_some() && s.link != jnana_db::Link::Lost);
         if live && !keys.contains(&view.key) {
@@ -54,7 +54,7 @@ impl Workspace {
     pub fn request_reconnect(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         // Only lost sessions are replaced (their transactions went with
         // them): a live transaction elsewhere is not in the way.
-        let replaces_all = self.apply_pending.contains(&id) || Connections::global(cx).read(cx).connection(id).is_none();
+        let replaces_all = self.apply_pending.contains(&id) || ConnectionRegistry::global(cx).read(cx).connection(id).is_none();
         if !replaces_all || !has_open_transaction(id, cx) {
             self.reconnect_now(id, cx);
             return;
@@ -70,7 +70,7 @@ impl Workspace {
     pub fn request_disconnect(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let go = move |cx: &mut App| {
             Transactions::ensure(cx).update(cx, |t, cx| t.forget_connection(id, cx));
-            Connections::global(cx).update(cx, |c, cx| c.disconnect(id, cx));
+            ConnectionRegistry::global(cx).update(cx, |c, cx| c.disconnect(id, cx));
         };
         if !has_open_transaction(id, cx) {
             go(cx);
@@ -88,7 +88,7 @@ impl Workspace {
     /// so its restored tabs stop waiting.
     pub(super) fn reconnect_now(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.release_held(id, cx);
-        let connections = Connections::global(cx);
+        let connections = ConnectionRegistry::global(cx);
         let replaces_all = self.apply_pending.contains(&id) || connections.read(cx).connection(id).is_none();
         if replaces_all {
             Transactions::ensure(cx).update(cx, |t, cx| t.forget_connection(id, cx));
@@ -121,7 +121,7 @@ impl Workspace {
     /// open connections whose saved settings changed since ("Reconnect to
     /// apply").
     pub(super) fn check_applied(&mut self, cx: &mut Context<Self>) {
-        let connections = Connections::global(cx).read(cx);
+        let connections = ConnectionRegistry::global(cx).read(cx);
         let mut changed = false;
         for id in self.open_connections() {
             let Some(profile) = connections.profile(id) else { continue };
@@ -160,7 +160,7 @@ impl Workspace {
         if !self.apply_pending.contains(&id) || self.apply_dismissed.contains(&id) {
             return None;
         }
-        let name = Connections::global(cx).read(cx).profile(id)?.display_name();
+        let name = ConnectionRegistry::global(cx).read(cx).profile(id)?.display_name();
         let text: SharedString = apply_text(&name).into();
         let theme = cx.theme().clone();
         Some(

@@ -4,12 +4,14 @@ use std::time::Duration;
 
 use gpui_kit::{App, AppContext as _, Context, Entity, EntityId, EventEmitter, Global, SharedString, Task};
 use jnana_db::{
-    ActivityLog, Capabilities, Connection, ConnectionEvent, ConnectionProfile, History, Link, SchemaSnapshot, ServerInfo,
-    SessionId, SessionSnapshot, Store, TxnInfo, UserSession,
+    Capabilities, Connection, ConnectionEvent, ConnectionProfile, Link, ServerInfo, SessionId, SessionSnapshot, Store, TxnInfo,
+    UserSession,
 };
 use jnana_ui::{AppPrefs, on_tokio};
 use uuid::Uuid;
 
+use crate::log::StatementLog;
+use crate::profiles::{ProfileEvent, ProfileStore};
 use crate::projection::{Projection, SessionKey, SessionNotice, TxnEnding, Typed};
 use crate::sessions::{AttachError, LeaveError, Plan, SessionSlot, TabRole, plan_attach};
 
@@ -17,9 +19,9 @@ use crate::sessions::{AttachError, LeaveError, Plan, SessionSlot, TabRole, plan_
 /// least busy.
 const TAKEN: usize = usize::MAX / 2;
 
-/// How long `ActivityChanged` waits to gather the log entries that follow:
-/// at most one announcement per frame, however fast a script runs.
-const ACTIVITY_FRAME: Duration = Duration::from_millis(16);
+/// How long the session-schema check waits to gather the log entries that
+/// follow: at most one check per frame, however fast a script runs.
+const SCHEMA_CHECK_FRAME: Duration = Duration::from_millis(16);
 
 /// Where a profile's session stands, as shown to the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,20 +50,19 @@ enum Session {
     Connecting,
     Connected(Arc<Connection>),
     Failed(String),
-    /// A session without a server, driven by [`Connections::simulate_session`].
+    /// A session without a server, driven by [`ConnectionRegistry::simulate_session`].
     #[cfg(any(test, feature = "test-support"))]
     Simulated,
 }
 
-/// What [`Connections`] announces. Session events arrive in batches (see
-/// the event bridge on [`Connections`]); for each batch the projection is
+/// What [`ConnectionRegistry`] announces. Session events arrive in batches
+/// (see the event bridge on [`ConnectionRegistry`]); for each batch the projection is
 /// updated first, then `StatusChanged`, then `TxnChanged`, then the typed
 /// events (`TxnEnded`, `DdlExecuted`, `SessionNotice`) in the order the
 /// session published them. So a handler always reads the state that
 /// follows the event.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConnectionsEvent {
-    ProfilesChanged,
+pub enum RegistryEvent {
     /// The connection's status changed: connecting, connected, failed or
     /// closed, any session's `link`, `running` or `latency`, a session opened
     /// or closed, or the capabilities changed.
@@ -69,14 +70,10 @@ pub enum ConnectionsEvent {
     /// A session opened or closed, or a tab's attachment (a group) changed.
     SessionsChanged(Uuid),
     ActiveChanged(Option<Uuid>),
-    /// New entries may be in the activity log. At most one per frame.
-    ActivityChanged,
-    /// The cached schema of a connection was replaced.
-    SchemaChanged(Uuid),
     /// The session's current schema (or database) changed.
     SessionSchemaChanged(Uuid),
     /// A session's transaction opened, changed (a write, a new deadline)
-    /// or ended: read [`Connections::txn`].
+    /// or ended: read [`ConnectionRegistry::txn`].
     TxnChanged(SessionKey),
     /// How a transaction ended (after its `TxnChanged`).
     TxnEnded(SessionKey, TxnEnding),
@@ -89,7 +86,7 @@ pub enum ConnectionsEvent {
 }
 
 /// Where a reader's metadata comes from: the connection's metadata lane, or
-/// in headless tests a lane without a server ([`Connections::simulate_metadata`]).
+/// in headless tests a lane without a server ([`ConnectionRegistry::simulate_metadata`]).
 #[derive(Clone)]
 pub enum MetaSource {
     Live(Arc<Connection>),
@@ -98,6 +95,14 @@ pub enum MetaSource {
 }
 
 impl MetaSource {
+    pub fn list_objects(&self, r: jnana_db::MetaRequest) -> jnana_db::MetaTicket<Arc<Vec<jnana_db::DbObject>>> {
+        match self {
+            MetaSource::Live(c) => c.list_objects(r),
+            #[cfg(any(test, feature = "test-support"))]
+            MetaSource::Fake(f) => f.list_objects(r),
+        }
+    }
+
     pub fn table_details_part(
         &self,
         schema: &str,
@@ -133,24 +138,24 @@ pub struct SessionView {
     pub tabs: Vec<EntityId>,
 }
 
-/// The application's connections. One entity, stored as a global.
-pub struct Connections {
+/// The live connections: lifecycle, the projection of every session's
+/// events, tabs' attachments and the active connection (phase 4 step 7.1:
+/// `Connections` minus profiles, schemas and the log). One entity, stored as
+/// a global.
+pub struct ConnectionRegistry {
+    /// The [`ProfileStore`]'s profiles, mirrored on every `ProfileEvent` for
+    /// the registry's own decisions (connect, limits, the active one).
     profiles: Vec<ConnectionProfile>,
     sessions: HashMap<Uuid, Session>,
-    schemas: HashMap<Uuid, Arc<SchemaSnapshot>>,
     /// Each connected session's state, only from its events.
     projection: Projection,
     /// One event bridge per session: reads `Connection::events()` until the
     /// stream ends. Numbered so an ending bridge removes only itself.
     bridges: HashMap<Uuid, (u64, Task<()>)>,
     last_bridge: u64,
-    /// The pending `ActivityChanged`, sent at the end of the frame.
-    activity_flush: Option<Task<()>>,
+    /// The pending session-schema check, run at the end of the frame.
+    schema_check: Option<Task<()>>,
     active: Option<Uuid>,
-    log: ActivityLog,
-    store: Option<Store>,
-    history: Option<Arc<History>>,
-    store_error: Option<SharedString>,
     tasks: HashMap<Uuid, Task<()>>,
     /// Each session's current schema as last announced, so a change found
     /// after a statement is announced once (`SessionSchemaChanged`).
@@ -174,55 +179,53 @@ pub struct Connections {
     /// Schemas to switch to once the connection opens (the dialog's
     /// "Choose a database" step).
     pending_schema: HashMap<Uuid, SharedString>,
+    _profiles: gpui_kit::Subscription,
 }
 
-struct GlobalConnections(Entity<Connections>);
-impl Global for GlobalConnections {}
+struct GlobalRegistry(Entity<ConnectionRegistry>);
+impl Global for GlobalRegistry {}
 
-impl EventEmitter<ConnectionsEvent> for Connections {}
+impl EventEmitter<RegistryEvent> for ConnectionRegistry {}
 
-/// Creates the global [`Connections`] with `store` (none: nothing is read or
-/// written). `restore` opens the first saved connection, as at launch.
-pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Entity<Connections> {
-    let (profiles, store_error) = match store.as_ref().map(|s| s.load_profiles()) {
-        Some(Ok(p)) => (p, None),
-        Some(Err(e)) => (Vec::new(), Some(format!("Couldn’t read saved connections: {e:#}").into())),
-        None => (Vec::new(), None),
-    };
+/// Creates the four globals ([`ProfileStore`], [`ConnectionRegistry`],
+/// [`SchemaCatalog`], [`StatementLog`]) with `store` (none: nothing is read
+/// or written). `restore` opens the first saved connection, as at launch.
+pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Entity<ConnectionRegistry> {
     let history = store.as_ref().and_then(|s| s.open_history().ok());
-    let entity = cx.new(|_| Connections {
-        history,
-        active: profiles.first().map(|p| p.id),
-        profiles,
-        sessions: HashMap::new(),
-        schemas: HashMap::new(),
-        projection: Projection::default(),
-        bridges: HashMap::new(),
-        last_bridge: 0,
-        activity_flush: None,
-        log: ActivityLog::default(),
-        store,
-        store_error,
-        tasks: HashMap::new(),
-        session_schemas: HashMap::new(),
-        attachments: Vec::new(),
-        opening: HashMap::new(),
-        pending: HashMap::new(),
-        last_pending: 0,
-        closing: std::collections::HashSet::new(),
-        #[cfg(any(test, feature = "test-support"))]
-        fake_meta: HashMap::new(),
-        hold: Default::default(),
-        pending_schema: HashMap::new(),
+    let profiles = crate::profiles::install(cx, store);
+    crate::log::install(cx, history);
+    let entity = cx.new(|cx: &mut Context<ConnectionRegistry>| {
+        let mirrored = profiles.read(cx).profiles().to_vec();
+        ConnectionRegistry {
+            active: mirrored.first().map(|p| p.id),
+            profiles: mirrored,
+            sessions: HashMap::new(),
+            projection: Projection::default(),
+            bridges: HashMap::new(),
+            last_bridge: 0,
+            schema_check: None,
+            tasks: HashMap::new(),
+            session_schemas: HashMap::new(),
+            attachments: Vec::new(),
+            opening: HashMap::new(),
+            pending: HashMap::new(),
+            last_pending: 0,
+            closing: std::collections::HashSet::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            fake_meta: HashMap::new(),
+            hold: Default::default(),
+            pending_schema: HashMap::new(),
+            _profiles: cx.subscribe(&profiles, ConnectionRegistry::on_profiles),
+        }
     });
-    cx.set_global(GlobalConnections(entity.clone()));
+    cx.set_global(GlobalRegistry(entity.clone()));
+    crate::catalog::install(cx, &entity);
     // Pick up where the user left off: open the first saved connection.
     entity.update(cx, |this, cx| {
         if let Some(id) = this.active.filter(|_| restore) {
             this.connect(id, cx);
         }
     });
-
     entity
 }
 
@@ -232,18 +235,17 @@ pub(crate) fn init_for_test(cx: &mut App) {
     install(cx, None, false);
 }
 
-/// Loads saved profiles and installs the global. With `JNANA_DEV_CONNECT` set to a
-/// URL such as `postgres://user:pass@host:5432/db`, also opens that connection
-/// (not saved) so a development build reaches a live session at once.
+/// Loads saved profiles and installs the globals. With `JNANA_DEV_CONNECT`
+/// set to a URL such as `postgres://user:pass@host:5432/db`, also opens that
+/// connection (not saved) so a development build reaches a live session at once.
 pub fn init(cx: &mut App) {
     let entity = install(cx, Store::open_default().ok(), true);
     if let Ok(url) = std::env::var("JNANA_DEV_CONNECT")
         && let Some(profile) = parse_dev_url(&url)
     {
+        let id = profile.id;
+        ProfileStore::global(cx).update(cx, |s, cx| s.insert_unsaved(profile, cx));
         entity.update(cx, |this, cx| {
-            let id = profile.id;
-            this.profiles.retain(|p| p.target() != profile.target() || p.user != profile.user);
-            this.profiles.insert(0, profile);
             this.active = Some(id);
             this.connect(id, cx);
         });
@@ -256,17 +258,37 @@ fn parse_dev_url(url: &str) -> Option<ConnectionProfile> {
     Some(p)
 }
 
-impl Connections {
-    pub fn global(cx: &App) -> Entity<Connections> {
-        cx.global::<GlobalConnections>().0.clone()
+impl ConnectionRegistry {
+    pub fn global(cx: &App) -> Entity<ConnectionRegistry> {
+        cx.global::<GlobalRegistry>().0.clone()
     }
 
+    /// A profile, as the [`ProfileStore`] last announced it (the registry's
+    /// mirror; changes go through the store).
+    pub fn profile(&self, id: Uuid) -> Option<&ConnectionProfile> {
+        self.profiles.iter().find(|p| p.id == id)
+    }
+
+    /// The saved profiles, as last announced (the registry's mirror).
     pub fn profiles(&self) -> &[ConnectionProfile] {
         &self.profiles
     }
 
-    pub fn profile(&self, id: Uuid) -> Option<&ConnectionProfile> {
-        self.profiles.iter().find(|p| p.id == id)
+    /// The store's profiles changed: follow them, disconnecting a deleted
+    /// one and moving the active connection off it.
+    fn on_profiles(&mut self, store: Entity<ProfileStore>, _: &ProfileEvent, cx: &mut Context<Self>) {
+        self.profiles = store.read(cx).profiles().to_vec();
+        let gone: Vec<Uuid> = self.sessions.keys().copied().filter(|id| self.profile(*id).is_none()).collect();
+        for id in gone {
+            self.disconnect(id, cx);
+        }
+        if let Some(active) = self.active
+            && self.profile(active).is_none()
+        {
+            self.active = self.profiles.first().map(|p| p.id);
+            cx.emit(RegistryEvent::ActiveChanged(self.active));
+        }
+        cx.notify();
     }
 
     /// The connection's status, from the session's projection once it is
@@ -307,7 +329,7 @@ impl Connections {
             vec![ConnectionEvent::Capabilities(caps), ConnectionEvent::SessionOpened { session: SessionId::FIRST, info: ServerInfo::default() }],
             true,
         );
-        cx.emit(ConnectionsEvent::StatusChanged(id));
+        cx.emit(RegistryEvent::StatusChanged(id));
         cx.notify();
     }
 
@@ -425,7 +447,7 @@ impl Connections {
 
     /// Switches session `key` to `schema` with [`Self::schema_switch_sql`]
     /// (logged in the activity log, like errors); emits
-    /// `SessionSchemaChanged` and `ActivityChanged` when done.
+    /// `SessionSchemaChanged` when done.
     pub fn set_current_schema(&mut self, key: SessionKey, schema: SharedString, cx: &mut Context<Self>) {
         let Some(user) = self.user_session(key) else { return };
         let fut = on_tokio(cx, async move { user.set_current_schema(&schema).await });
@@ -436,33 +458,10 @@ impl Connections {
                 // menu shows what really happened.
                 let current = this.user_session(key).and_then(|u| u.current_schema());
                 this.session_schemas.insert(key, current);
-                cx.emit(ConnectionsEvent::SessionSchemaChanged(key.connection));
-                this.queue_activity(cx);
+                cx.emit(RegistryEvent::SessionSchemaChanged(key.connection));
             });
         })
         .detach();
-    }
-
-    /// The schemas of the cached snapshot with their object counts, in the
-    /// snapshot's order, for the location row's schema menu. The session's
-    /// current schema is listed (with 0) even when it holds no tables. Empty
-    /// until the explorer has loaded the schema.
-    pub fn schema_names(&self, id: Uuid) -> Vec<(SharedString, usize)> {
-        let mut out: Vec<(SharedString, usize)> = Vec::new();
-        if let Some(snapshot) = self.schema(id) {
-            for o in &snapshot.objects {
-                match out.last_mut() {
-                    Some((name, n)) if name.as_ref() == o.schema => *n += 1,
-                    _ => out.push((o.schema.clone().into(), 1)),
-                }
-            }
-        }
-        if let Some(current) = self.current_schema(SessionKey::first(id))
-            && !out.iter().any(|(name, _)| *name == current)
-        {
-            out.push((current, 0));
-        }
-        out
     }
 
     /// Announces sessions whose current schema changed since last announced.
@@ -484,7 +483,7 @@ impl Connections {
             self.session_schemas.insert(key, current);
             if !announced.contains(&key.connection) {
                 announced.push(key.connection);
-                cx.emit(ConnectionsEvent::SessionSchemaChanged(key.connection));
+                cx.emit(RegistryEvent::SessionSchemaChanged(key.connection));
             }
         }
     }
@@ -509,36 +508,6 @@ impl Connections {
         self.active.and_then(|id| self.connection(id))
     }
 
-    /// The cached schema of a connection, if someone has loaded it. Shared by the
-    /// explorer, the ⌘K palette and editor completions.
-    pub fn schema(&self, id: Uuid) -> Option<Arc<SchemaSnapshot>> {
-        self.schemas.get(&id).cloned()
-    }
-
-    pub fn set_schema(&mut self, id: Uuid, snapshot: Arc<SchemaSnapshot>, cx: &mut Context<Self>) {
-        self.schemas.insert(id, snapshot);
-        cx.emit(ConnectionsEvent::SchemaChanged(id));
-        cx.notify();
-    }
-
-    pub fn activity(&self) -> &ActivityLog {
-        &self.log
-    }
-
-    /// Where saved passwords go: the system keychain, or the settings file.
-    pub fn password_storage(&self) -> Option<jnana_db::store::PasswordStorage> {
-        self.store.as_ref().map(|s| s.password_storage())
-    }
-
-    /// The query history shared by every connection, when the store is available.
-    pub fn history(&self) -> Option<Arc<History>> {
-        self.history.clone()
-    }
-
-    pub fn store_error(&self) -> Option<&SharedString> {
-        self.store_error.as_ref()
-    }
-
     /// Makes `id` the active connection, connecting it when it has no session.
     pub fn set_active(&mut self, id: Uuid, cx: &mut Context<Self>) {
         if self.profile(id).is_none() {
@@ -549,7 +518,7 @@ impl Connections {
         }
         if self.active != Some(id) {
             self.active = Some(id);
-            cx.emit(ConnectionsEvent::ActiveChanged(Some(id)));
+            cx.emit(RegistryEvent::ActiveChanged(Some(id)));
         }
         cx.notify();
     }
@@ -563,43 +532,9 @@ impl Connections {
         self.hold.insert(id);
         if self.active != Some(id) {
             self.active = Some(id);
-            cx.emit(ConnectionsEvent::ActiveChanged(Some(id)));
+            cx.emit(RegistryEvent::ActiveChanged(Some(id)));
         }
         cx.notify();
-    }
-
-    /// Hosts used recently, most recent first, with the saved connections on
-    /// each (the Host field's suggestions).
-    pub fn recent_hosts(&self) -> Vec<jnana_db::RecentHost> {
-        let mut hosts: Vec<jnana_db::RecentHost> = self
-            .store
-            .as_ref()
-            .and_then(|s| s.load_recent_hosts().ok())
-            .map(|r| r.hosts().to_vec())
-            .unwrap_or_default();
-        // Saved connections whose host isn't listed yet come after.
-        for p in &self.profiles {
-            if p.host.is_empty() {
-                continue;
-            }
-            let host = if p.port == p.engine.default_port() { p.host.clone() } else { format!("{}:{}", p.host, p.port) };
-            match hosts.iter_mut().find(|h| h.host == host) {
-                Some(h) => {
-                    if !h.connections.contains(&p.display_name()) {
-                        h.connections.push(p.display_name());
-                    }
-                }
-                None => hosts.push(jnana_db::RecentHost { host, connections: vec![p.display_name()] }),
-            }
-        }
-        hosts
-    }
-
-    /// Records that `profile` was saved or connected, for [`Self::recent_hosts`].
-    pub fn note_recent_host(&self, profile: &ConnectionProfile) {
-        if let Some(store) = &self.store {
-            let _ = store.note_recent_host(profile);
-        }
     }
 
     /// Switches the session to `schema` as soon as `id` is connected (now, if it is).
@@ -614,40 +549,8 @@ impl Connections {
     /// Leaves no connection active, as when the last connection tab closes.
     pub fn clear_active(&mut self, cx: &mut Context<Self>) {
         if self.active.take().is_some() {
-            cx.emit(ConnectionsEvent::ActiveChanged(None));
+            cx.emit(RegistryEvent::ActiveChanged(None));
             cx.notify();
-        }
-    }
-
-    /// Adds or replaces a profile and saves the list.
-    pub fn save_profile(&mut self, profile: ConnectionProfile, cx: &mut Context<Self>) {
-        match self.profiles.iter_mut().find(|p| p.id == profile.id) {
-            Some(slot) => *slot = profile,
-            None => self.profiles.push(profile),
-        }
-        self.persist();
-        cx.emit(ConnectionsEvent::ProfilesChanged);
-        cx.notify();
-    }
-
-    pub fn delete_profile(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        self.disconnect(id, cx);
-        self.profiles.retain(|p| p.id != id);
-        if self.active == Some(id) {
-            self.active = self.profiles.first().map(|p| p.id);
-            cx.emit(ConnectionsEvent::ActiveChanged(self.active));
-        }
-        self.persist();
-        cx.emit(ConnectionsEvent::ProfilesChanged);
-        cx.notify();
-    }
-
-    fn persist(&mut self) {
-        if let Some(store) = &self.store {
-            self.store_error = store
-                .save_profiles(&self.profiles)
-                .err()
-                .map(|e| format!("Couldn’t save connections: {e:#}").into());
         }
     }
 
@@ -658,8 +561,10 @@ impl Connections {
             return;
         }
         self.sessions.insert(id, Session::Connecting);
-        let log = self.log.clone();
-        let history = self.history.clone();
+        let (log, history) = {
+            let l = StatementLog::global(cx).read(cx);
+            (l.activity().clone(), l.history())
+        };
         let task = cx.spawn(async move |this, cx| {
             let opened = on_tokio(cx, async move {
                 let conn = Connection::open(profile, log).await?;
@@ -684,14 +589,14 @@ impl Connections {
                 {
                     this.set_current_schema(SessionKey::first(id), schema, cx);
                 }
-                cx.emit(ConnectionsEvent::StatusChanged(id));
-                // Opening logged its statements before the bridge listened.
-                this.queue_activity(cx);
+                cx.emit(RegistryEvent::StatusChanged(id));
+                // Opening read the session's schema before the bridge listened.
+                this.queue_schema_check(cx);
                 cx.notify();
             });
         });
         self.tasks.insert(id, task);
-        cx.emit(ConnectionsEvent::StatusChanged(id));
+        cx.emit(RegistryEvent::StatusChanged(id));
         cx.notify();
     }
 
@@ -699,9 +604,6 @@ impl Connections {
         self.tasks.remove(&id);
         self.session_schemas.retain(|k, _| k.connection != id);
         let had_session = self.sessions.contains_key(&id);
-        if self.schemas.remove(&id).is_some() {
-            cx.emit(ConnectionsEvent::SchemaChanged(id));
-        }
         let with_txn = self.projection.remove(id);
         let had_tabs = self.attachments.iter().any(|(_, k)| k.connection == id);
         self.attachments.retain(|(_, k)| k.connection != id);
@@ -711,20 +613,20 @@ impl Connections {
             // word (`TxnRolledBack { SessionLost }`) still goes out.
             cx.spawn(async move |this, cx| {
                 on_tokio(cx, async move { conn.close().await }).await;
-                _ = this.update(cx, |this, cx| this.queue_activity(cx));
+                _ = this.update(cx, |this, cx| this.queue_schema_check(cx));
             })
             .detach();
         } else {
             self.bridges.remove(&id);
         }
         if had_session {
-            cx.emit(ConnectionsEvent::StatusChanged(id));
+            cx.emit(RegistryEvent::StatusChanged(id));
         }
         if had_session || had_tabs {
-            cx.emit(ConnectionsEvent::SessionsChanged(id));
+            cx.emit(RegistryEvent::SessionsChanged(id));
         }
         for session in with_txn {
-            cx.emit(ConnectionsEvent::TxnChanged(SessionKey::new(id, session)));
+            cx.emit(RegistryEvent::TxnChanged(SessionKey::new(id, session)));
         }
         cx.notify();
     }
@@ -767,7 +669,7 @@ impl Connections {
     }
 
     /// Applies a batch of `id`'s events to the projection and announces
-    /// what changed (see [`ConnectionsEvent`] for the order). A connection
+    /// what changed (see [`RegistryEvent`] for the order). A connection
     /// that is no longer `id`'s (closing, replaced) only has its typed
     /// events announced.
     pub(crate) fn apply_events(&mut self, id: Uuid, events: Vec<ConnectionEvent>, cx: &mut Context<Self>) {
@@ -783,24 +685,25 @@ impl Connections {
             self.attachments.retain(|(_, k)| k.connection != id || open.contains(&k.session));
         }
         if changes.status {
-            cx.emit(ConnectionsEvent::StatusChanged(id));
+            cx.emit(RegistryEvent::StatusChanged(id));
         }
         if changes.sessions {
-            cx.emit(ConnectionsEvent::SessionsChanged(id));
+            cx.emit(RegistryEvent::SessionsChanged(id));
         }
         for session in changes.txn {
-            cx.emit(ConnectionsEvent::TxnChanged(SessionKey::new(id, session)));
+            cx.emit(RegistryEvent::TxnChanged(SessionKey::new(id, session)));
         }
         for (session, typed) in changes.typed {
             let key = SessionKey::new(id, session);
             cx.emit(match typed {
-                Typed::TxnEnded(ending) => ConnectionsEvent::TxnEnded(key, ending),
-                Typed::Ddl => ConnectionsEvent::DdlExecuted(id),
-                Typed::Notice(notice) => ConnectionsEvent::SessionNotice(key, notice),
+                Typed::TxnEnded(ending) => RegistryEvent::TxnEnded(key, ending),
+                Typed::Ddl => RegistryEvent::DdlExecuted(id),
+                Typed::Notice(notice) => RegistryEvent::SessionNotice(key, notice),
             });
         }
         if changes.activity {
-            self.queue_activity(cx);
+            // A statement may have changed a session's current schema.
+            self.queue_schema_check(cx);
         }
         cx.notify();
     }
@@ -814,20 +717,17 @@ impl Connections {
         }
     }
 
-    /// Announces `ActivityChanged` at the end of the frame, once for
-    /// everything logged until then; also checks each session's current
-    /// schema, which a statement may have changed.
-    fn queue_activity(&mut self, cx: &mut Context<Self>) {
-        if self.activity_flush.is_some() {
+    /// Checks each session's current schema at the end of the frame, once
+    /// for every statement logged until then (a statement may have changed it).
+    fn queue_schema_check(&mut self, cx: &mut Context<Self>) {
+        if self.schema_check.is_some() {
             return;
         }
-        self.activity_flush = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(ACTIVITY_FRAME).await;
+        self.schema_check = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SCHEMA_CHECK_FRAME).await;
             _ = this.update(cx, |this, cx| {
-                this.activity_flush = None;
+                this.schema_check = None;
                 this.check_session_schemas(cx);
-                cx.emit(ConnectionsEvent::ActivityChanged);
-                cx.notify();
             });
         }));
     }
@@ -870,13 +770,13 @@ impl Connections {
                     let with_txn = this.projection.remove(id);
                     this.attachments.retain(|(_, k)| k.connection != id);
                     this.sessions.insert(id, Session::Failed(e));
-                    cx.emit(ConnectionsEvent::StatusChanged(id));
-                    cx.emit(ConnectionsEvent::SessionsChanged(id));
+                    cx.emit(RegistryEvent::StatusChanged(id));
+                    cx.emit(RegistryEvent::SessionsChanged(id));
                     for session in with_txn {
-                        cx.emit(ConnectionsEvent::TxnChanged(SessionKey::new(id, session)));
+                        cx.emit(RegistryEvent::TxnChanged(SessionKey::new(id, session)));
                     }
                 }
-                this.queue_activity(cx);
+                this.queue_schema_check(cx);
                 cx.notify();
             });
         })
@@ -943,7 +843,7 @@ impl Connections {
         self.pending.remove(&tab);
         self.attachments.retain(|(t, _)| *t != tab);
         self.attachments.push((tab, key));
-        cx.emit(ConnectionsEvent::SessionsChanged(key.connection));
+        cx.emit(RegistryEvent::SessionsChanged(key.connection));
         cx.notify();
         key
     }
@@ -1067,7 +967,7 @@ impl Connections {
         self.pending.remove(&tab);
         let Some(key) = self.session_of(tab) else { return };
         self.attachments.retain(|(t, _)| *t != tab);
-        cx.emit(ConnectionsEvent::SessionsChanged(key.connection));
+        cx.emit(RegistryEvent::SessionsChanged(key.connection));
         self.close_if_unused(key, cx);
         cx.notify();
     }
@@ -1087,7 +987,7 @@ impl Connections {
             on_tokio(cx, async move { conn.close_session(key.session).await }).await;
             _ = this.update(cx, |this, cx| {
                 this.closing.remove(&key);
-                this.queue_activity(cx);
+                this.queue_schema_check(cx);
             });
         })
         .detach();
@@ -1100,7 +1000,7 @@ impl Connections {
         profile: ConnectionProfile,
         cx: &App,
     ) -> impl std::future::Future<Output = Result<(std::time::Duration, String), String>> + 'static {
-        let log = self.log.clone();
+        let log = StatementLog::global(cx).read(cx).activity().clone();
         on_tokio(cx, async move {
             let started = std::time::Instant::now();
             let conn = Connection::open(profile, log).await.map_err(|e| format!("{e:#}"))?;
@@ -1128,20 +1028,20 @@ mod tests {
 
     /// A simulated session's events, the announcements they make and the
     /// status read back.
-    fn setup(cx: &mut TestAppContext) -> (Entity<Connections>, Uuid, Rc<RefCell<Vec<ConnectionsEvent>>>) {
+    fn setup(cx: &mut TestAppContext) -> (Entity<ConnectionRegistry>, Uuid, Rc<RefCell<Vec<RegistryEvent>>>) {
         let entity = cx.update(|cx| install(cx, None, false));
         let id = Uuid::new_v4();
-        let seen: Rc<RefCell<Vec<ConnectionsEvent>>> = Rc::default();
+        let seen: Rc<RefCell<Vec<RegistryEvent>>> = Rc::default();
         let log = seen.clone();
         cx.update(|cx| {
-            cx.subscribe(&entity, move |_, e: &ConnectionsEvent, _| log.borrow_mut().push(e.clone())).detach();
+            cx.subscribe(&entity, move |_, e: &RegistryEvent, _| log.borrow_mut().push(e.clone())).detach();
             entity.update(cx, |c, cx| c.simulate_session(id, cx));
         });
         seen.borrow_mut().clear();
         (entity, id, seen)
     }
 
-    fn push(cx: &mut TestAppContext, entity: &Entity<Connections>, id: Uuid, events: Vec<SessionEvent>) {
+    fn push(cx: &mut TestAppContext, entity: &Entity<ConnectionRegistry>, id: Uuid, events: Vec<SessionEvent>) {
         cx.update(|cx| entity.update(cx, |c, cx| c.push_session_events(id, events, cx)));
     }
 
@@ -1149,7 +1049,7 @@ mod tests {
     fn status_and_loss_read_the_projection(cx: &mut TestAppContext) {
         let (entity, id, seen) = setup(cx);
         push(cx, &entity, id, vec![SessionEvent::State(snap(0, Link::Connected))]);
-        assert_eq!(*seen.borrow(), vec![ConnectionsEvent::StatusChanged(id)]);
+        assert_eq!(*seen.borrow(), vec![RegistryEvent::StatusChanged(id)]);
         cx.update(|cx| {
             let c = entity.read(cx);
             assert_eq!(c.status(id), ConnStatus::Connected);
@@ -1157,7 +1057,7 @@ mod tests {
         });
         seen.borrow_mut().clear();
         push(cx, &entity, id, vec![SessionEvent::State(snap(1, Link::Lost))]);
-        assert_eq!(*seen.borrow(), vec![ConnectionsEvent::StatusChanged(id)]);
+        assert_eq!(*seen.borrow(), vec![RegistryEvent::StatusChanged(id)]);
         cx.update(|cx| assert!(entity.read(cx).is_lost(id)));
         push(cx, &entity, id, vec![SessionEvent::State(snap(2, Link::Reconnecting))]);
         cx.update(|cx| assert_eq!(entity.read(cx).status(id), ConnStatus::Connecting));
@@ -1186,31 +1086,14 @@ mod tests {
         assert_eq!(
             *seen.borrow(),
             vec![
-                ConnectionsEvent::StatusChanged(id),
-                ConnectionsEvent::SessionNotice(
+                RegistryEvent::StatusChanged(id),
+                RegistryEvent::SessionNotice(
                     SessionKey::first(id),
                     SessionNotice::Reconnected { epoch: jnana_db::Epoch::for_test(2), not_restored: vec![] }
                 ),
-                ConnectionsEvent::DdlExecuted(id),
+                RegistryEvent::DdlExecuted(id),
             ]
         );
     }
 
-    #[gpui_kit::test]
-    fn activity_is_announced_once_per_frame(cx: &mut TestAppContext) {
-        let (entity, id, seen) = setup(cx);
-        for seq in 0..5 {
-            push(cx, &entity, id, vec![SessionEvent::LogAppended { seq }]);
-        }
-        cx.run_until_parked();
-        assert!(seen.borrow().is_empty(), "{:?}", seen.borrow());
-        cx.executor().advance_clock(ACTIVITY_FRAME);
-        cx.run_until_parked();
-        assert_eq!(*seen.borrow(), vec![ConnectionsEvent::ActivityChanged]);
-        // A later entry: another one.
-        push(cx, &entity, id, vec![SessionEvent::LogAppended { seq: 9 }]);
-        cx.executor().advance_clock(ACTIVITY_FRAME);
-        cx.run_until_parked();
-        assert_eq!(seen.borrow().len(), 2);
-    }
 }

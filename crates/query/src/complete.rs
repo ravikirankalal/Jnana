@@ -9,7 +9,7 @@ use std::rc::Rc;
 use anyhow::Result;
 use gpui_kit::component::input::{CompletionProvider, Rope, RopeExt as _};
 use gpui_kit::{App, Task, WeakEntity, Window};
-use jnana_connections::Connections;
+use jnana_connections::ConnectionRegistry;
 use jnana_db::sql::{TokenKind, completion_keywords, statement_at};
 use jnana_db::{ColumnInfo, Engine, MetaRequest, MetaSlot};
 use lsp_types::{CompletionContext, CompletionTriggerKind, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit, TextEdit};
@@ -158,11 +158,11 @@ impl CompletionProvider for SqlCompletions {
         if context.trigger_kind != CompletionTriggerKind::INVOKED && site.qualifier.is_none() && site.prefix.chars().count() < 2 {
             return empty();
         }
-        let connections = Connections::global(cx);
+        let connections = ConnectionRegistry::global(cx);
         let connection_id = tab.read(cx).connection(cx);
         let state = connections.read(cx);
         let engine = connection_id.and_then(|id| state.profile(id)).map(|p| p.engine);
-        let schema = connection_id.and_then(|id| state.schema(id));
+        let schema = connection_id.and_then(|id| jnana_connections::SchemaCatalog::global(cx).read(cx).snapshot(id));
         let connection = connection_id.and_then(|id| state.connection(id));
 
         let stmt = match engine {

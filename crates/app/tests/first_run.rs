@@ -7,14 +7,13 @@ mod common;
 
 use common::*;
 use gpui_kit::TestAppContext;
-use jnana_connections::Connections;
 
 #[gpui_kit::test]
 fn without_saved_connections_the_start_screen_is_the_window(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.settle_connection(cx);
     ui.look(cx, |window, _| assert!(shown(window, "sidebar-rail"), "a saved connection: the workspace"));
-    cx.update(|cx| Connections::global(cx).update(cx, |c, cx| c.delete_profile(profile().id, cx)));
+    cx.update(|cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.delete(profile().id, cx)));
     cx.run_until_parked();
     ui.look(cx, |window, _| {
         assert!(shown(window, "first-run"));

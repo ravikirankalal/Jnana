@@ -15,7 +15,7 @@ use gpui_kit::{
 use jnana_db::{ConnectionProfile, Engine, Environment, ReconnectMode, SshTunnel, TlsMode};
 
 use super::{Attempt, ConnectionDialog, Kind, Mode, Origin, Row, Section, Step, open_for_test};
-use crate::Connections;
+use crate::{ConnectionRegistry, ProfileStore};
 use crate::core_api::{ConnectError, ConnectErrorKind, Stage};
 
 struct Blank;
@@ -91,7 +91,7 @@ fn saved(cx: &mut TestAppContext, name: &str) -> ConnectionProfile {
     p.tls_mode = TlsMode::VerifyFull;
     p.ssh = Some(SshTunnel::new("bastion.nfs.internal", "deploy"));
     let saved = p.clone();
-    cx.update(|cx| Connections::global(cx).update(cx, |c, cx| c.save_profile(saved, cx)));
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(saved, cx)));
     p
 }
 
@@ -224,7 +224,7 @@ fn edit_opens_on_the_ssh_section_and_lists_changes(cx: &mut TestAppContext) {
     look(cx, window, |window, _| assert!(window.try_find("changes").is_some()));
     // Save writes it.
     act(cx, window, |window, cx| window.click("save", cx));
-    let host = cx.update(|cx| Connections::global(cx).read(cx).profile(profile.id).and_then(|p| p.ssh.clone()).map(|s| s.host));
+    let host = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).profile(profile.id).and_then(|p| p.ssh.clone()).map(|s| s.host));
     assert_eq!(host.as_deref(), Some("bastion-2.nfs.internal"));
 }
 
@@ -295,7 +295,7 @@ fn unreachable_keeps_the_details_and_offers_save_without_connecting(cx: &mut Tes
     });
     act(cx, window, |window, cx| window.click("save-without-connecting", cx));
     let (name, status) = cx.update(|cx| {
-        let c = Connections::global(cx).read(cx);
+        let c = ConnectionRegistry::global(cx).read(cx);
         let p = c.profile(profile.id).cloned().expect("saved");
         (p.name, c.status(profile.id))
     });
@@ -311,7 +311,7 @@ fn saved_read_only(cx: &mut TestAppContext, name: &str, engine: Engine) -> Conne
     p.user = "NFS_OPS".into();
     p.read_only = true;
     let saved = p.clone();
-    cx.update(|cx| Connections::global(cx).update(cx, |c, cx| c.save_profile(saved, cx)));
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(saved, cx)));
     p
 }
 

@@ -205,7 +205,7 @@ pub(crate) fn folder_item(
     nodes.insert(fid.clone(), Node::Favorites { meta: meta.into() });
     let children: Vec<TreeItem> = if expanded {
         let found = resolve(&favorites, objects);
-        let settled = view.loading.is_none();
+        let settled = !view.loading;
         hits.iter()
             .map(|&i| match presence(found[i], settled) {
                 Presence::Found(ix) => object_item(view, &objects[ix], ix, true, nodes),
@@ -380,7 +380,7 @@ mod tests {
         assert!(matches!(nodes.get(&col.id), Some(Node::Column { primary_key: true, .. })));
 
         // While loading nothing is flagged.
-        view.loading = Some(gpui_kit::Task::ready(()));
+        view.loading = true;
         let mut nodes = HashMap::new();
         folder_item(&favs, &view, &objects, &Query::default(), &mut nodes).unwrap();
         assert!(matches!(nodes.get(&fav_ids[1]), Some(Node::Absent { missing: false, .. })));

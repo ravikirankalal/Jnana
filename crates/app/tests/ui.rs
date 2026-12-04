@@ -851,7 +851,7 @@ fn bracket_shortcuts_step_through_connection_tabs_and_wrap(cx: &mut TestAppConte
     other.port = 1;
     let second = other.id;
     ui.act(cx, |_, cx| {
-        jnana_connections::Connections::global(cx).update(cx, |c, cx| c.save_profile(other, cx));
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(other, cx));
     });
     let ws = ui.workspace.clone();
     ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_connection(second, window, cx)));
@@ -863,7 +863,7 @@ fn bracket_shortcuts_step_through_connection_tabs_and_wrap(cx: &mut TestAppConte
     assert_eq!(front(cx), Some(second), "wraps from the first to the last");
     // Leave the shared settings as they were for the other tests.
     ui.act(cx, |_, cx| {
-        jnana_connections::Connections::global(cx).update(cx, |c, cx| c.delete_profile(second, cx));
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.delete(second, cx));
     });
 }
 
@@ -948,7 +948,7 @@ fn save_all_saves_only_the_front_connections_tabs(cx: &mut TestAppContext) {
     other.host = "127.0.0.1".into();
     other.port = 1;
     let second = other.id;
-    ui.act(cx, |_, cx| jnana_connections::Connections::global(cx).update(cx, |c, cx| c.save_profile(other, cx)));
+    ui.act(cx, |_, cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(other, cx)));
 
     let open = |ui: &Ui, cx: &mut TestAppContext, conn, path: &std::path::Path| {
         let (ws, path) = (ui.workspace.clone(), path.to_path_buf());
@@ -972,7 +972,7 @@ fn save_all_saves_only_the_front_connections_tabs(cx: &mut TestAppContext) {
     cx.run_until_parked();
     ui.look(cx, |w, _| assert!(!shown(w, "save-status")));
 
-    ui.act(cx, |_, cx| jnana_connections::Connections::global(cx).update(cx, |c, cx| c.delete_profile(second, cx)));
+    ui.act(cx, |_, cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.delete(second, cx)));
 }
 
 #[gpui_kit::test]

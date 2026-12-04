@@ -1,5 +1,6 @@
 //! Query tabs: the SQL editor, running and cancelling statements, the results
-//! grid and the Messages list. The Activity output is [`jnana_activity`].
+//! grid and the Messages list. The Activity output is the pane the shell
+//! registers (`jnana_ui::panes`).
 
 mod complete;
 mod edit;

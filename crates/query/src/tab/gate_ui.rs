@@ -22,7 +22,7 @@ use std::rc::Rc;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::{App, Context, SharedString, Window};
-use jnana_connections::Connections;
+use jnana_connections::ConnectionRegistry;
 use jnana_db::{ConfirmToken, Confirmation, Reason, Refusal, RefuseReason, RunRequest};
 
 use super::{OutputKind, QueryTab};
@@ -72,7 +72,7 @@ impl QueryTab {
     /// on a newer session is refused ([`RefuseReason::SessionReplaced`]).
     pub(super) fn run_request(&self, cx: &App) -> RunRequest {
         let Some(key) = self.session_key_or_first(cx) else { return RunRequest::default() };
-        match Connections::global(cx).read(cx).txn(key) {
+        match ConnectionRegistry::global(cx).read(cx).txn(key) {
             Some(t) => RunRequest { token: None, expect_epoch: Some(t.epoch), expect_txn: Some(t.id) },
             None => RunRequest::default(),
         }
@@ -100,7 +100,7 @@ impl QueryTab {
             Some(Reason::ImplicitCommit { verb, engine }) => {
                 let label = self
                     .connection(cx)
-                    .and_then(|id| Connections::global(cx).read(cx).profile(id).map(txn::connection_label))
+                    .and_then(|id| ConnectionRegistry::global(cx).read(cx).profile(id).map(txn::connection_label))
                     .unwrap_or_default();
                 let fire = fire.clone();
                 txn::confirm_implicit_commit(verb, *engine, &label, window, cx, move |window, cx| fire(window, cx));

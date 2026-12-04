@@ -213,7 +213,7 @@ impl ScriptsView {
             }),
         ];
         let watcher = FolderWatcher::new(cx, |this: &mut Self, changed, cx| this.on_disk_change(changed, cx));
-        let connection = jnana_connections::Connections::global(cx).read(cx).active();
+        let connection = jnana_connections::ConnectionRegistry::global(cx).read(cx).active();
         let mut this = Self {
             scripts,
             connection,

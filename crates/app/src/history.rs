@@ -16,7 +16,7 @@ use gpui_kit::{
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     WeakEntity, Window, div, prelude::FluentBuilder as _, rems,
 };
-use jnana_connections::Connections;
+use jnana_connections::ConnectionRegistry;
 use jnana_db::{HistoryEntry, fmt};
 use jnana_ui::AppIcon;
 
@@ -64,10 +64,10 @@ impl HistoryView {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        let connections = Connections::global(cx).read(cx);
+        let connections = ConnectionRegistry::global(cx).read(cx);
         let active = if self.all_connections { None } else { connections.active() };
         let query = self.search.read(cx).value().trim().to_string();
-        self.entries = match connections.history() {
+        self.entries = match jnana_connections::StatementLog::global(cx).read(cx).history() {
             None => Vec::new(),
             Some(history) if query.is_empty() => history.recent(active, LIMIT),
             Some(history) => history
@@ -99,7 +99,7 @@ impl HistoryView {
 
     fn render_row(&self, ix: usize, entry: &HistoryEntry, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let connections = Connections::global(cx).read(cx);
+        let connections = ConnectionRegistry::global(cx).read(cx);
         let connection: SharedString =
             connections.profile(entry.connection).map(|p| p.display_name()).unwrap_or_else(|| "—".into()).into();
         let today = chrono::Local::now().date_naive() == entry.at.date_naive();
@@ -164,7 +164,7 @@ fn first_line(s: &str) -> String {
 impl Render for HistoryView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
-        let has_history = Connections::global(cx).read(cx).history().is_some();
+        let has_history = jnana_connections::StatementLog::global(cx).read(cx).history().is_some();
         let rows: Vec<_> = self.entries.iter().enumerate().map(|(ix, e)| self.render_row(ix, e, cx)).collect();
         let empty = rows.is_empty();
         v_flex()

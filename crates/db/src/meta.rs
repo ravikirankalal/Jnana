@@ -721,6 +721,7 @@ pub struct FakeMeta {
     scheduler: MetaScheduler,
     started: Arc<Mutex<Vec<String>>>,
     release: tokio::sync::watch::Sender<bool>,
+    objects: Mutex<Vec<DbObject>>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -736,7 +737,21 @@ impl FakeMeta {
         let opener: Opener = Arc::new(|| Box::pin(async { Ok(MetaBackend::Fake) }));
         let tracer = Tracer::new(crate::ActivityLog::default(), "fake".into(), None);
         let (release, _) = tokio::sync::watch::channel(false);
-        Self { scheduler: MetaScheduler::new(opener, tracer), started: Arc::default(), release }
+        Self { scheduler: MetaScheduler::new(opener, tracer), started: Arc::default(), release, objects: Mutex::default() }
+    }
+
+    /// What [`FakeMeta::list_objects`] answers from now on.
+    pub fn set_objects(&self, objects: Vec<DbObject>) {
+        *self.objects.lock() = objects;
+    }
+
+    /// Like `Connection::list_objects`: the objects set with [`FakeMeta::set_objects`].
+    pub fn list_objects(&self, r: MetaRequest) -> MetaTicket<Arc<Vec<DbObject>>> {
+        let out = MetaOutput::Objects(Arc::new(self.objects.lock().clone()));
+        self.gated(MetaKey::Objects, "objects".into(), r, out, |o| match o {
+            MetaOutput::Objects(v) => Some(v),
+            _ => None,
+        })
     }
 
     fn gated<T>(&self, key: MetaKey, label: String, req: MetaRequest, out: MetaOutput, map: fn(MetaOutput) -> Option<T>) -> MetaTicket<T> {

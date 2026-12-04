@@ -37,7 +37,7 @@ use jnana_db::{
 use jnana_ui::on_tokio;
 use uuid::Uuid;
 
-use crate::Connections;
+use crate::{ConnectionRegistry, ProfileStore, StatementLog};
 use crate::core_api::{self, ConnectError, Fix, Found, HopResult, Listed, Stage, StageState, TnsAlias};
 
 /// A checklist row's state; `Done` and `Failed` carry the short detail.
@@ -351,7 +351,7 @@ pub struct ConnectionDialog {
 
 impl ConnectionDialog {
     pub(crate) fn new(mode: Mode, entry: Entry, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let connections = Connections::global(cx);
+        let connections = ConnectionRegistry::global(cx);
         let input = |placeholder: &str, window: &mut Window, cx: &mut Context<Self>| {
             let placeholder = placeholder.to_string();
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
@@ -391,7 +391,7 @@ impl ConnectionDialog {
         let row_limit = connections.read(cx).row_limit(cx);
         inputs.row_limit.update(cx, |s, cx| s.set_placeholder(logic::thousands(row_limit), window, cx));
 
-        let hosts = connections.read(cx).recent_hosts();
+        let hosts = ProfileStore::global(cx).read(cx).recent_hosts();
         let host_input = inputs.host.clone();
         let recent = cx.new(|cx| ListState::new(RecentHostsDelegate::new(hosts, host_input), window, cx));
         let tns_aliases = core_api::aliases();
@@ -1049,8 +1049,8 @@ impl ConnectionDialog {
             Step::Form => match &self.kind {
                 Kind::Duplicate { from_edit: Some(id), .. } => {
                     let id = *id;
-                    if let Some(profile) = Connections::global(cx).read(cx).profile(id).cloned() {
-                        let open = Connections::global(cx).read(cx).status(id) != crate::ConnStatus::Idle;
+                    if let Some(profile) = ConnectionRegistry::global(cx).read(cx).profile(id).cloned() {
+                        let open = ConnectionRegistry::global(cx).read(cx).status(id) != crate::ConnStatus::Idle;
                         self.kind = Kind::Edit { original: profile.clone(), open };
                         self.fill(&profile, window, cx);
                         self.pending_focus = Some(Focus::Name);
@@ -1103,7 +1103,7 @@ impl ConnectionDialog {
         self.field_error = None;
         self.pending_focus = Some(Focus::Cancel);
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<(Stage, StageState)>();
-        let log = Connections::global(cx).read(cx).activity().clone();
+        let log = StatementLog::global(cx).read(cx).activity().clone();
         let started = std::time::Instant::now();
         let fut = on_tokio(
             cx,
@@ -1381,9 +1381,11 @@ impl ConnectionDialog {
         // connection opens its own, under its final name.
         self.drop_held();
         let id = profile.id;
-        Connections::global(cx).update(cx, |c, cx| {
-            c.save_profile(profile.clone(), cx);
-            c.note_recent_host(&profile);
+        ProfileStore::global(cx).update(cx, |s, cx| {
+            s.save(profile.clone(), cx);
+            s.note_recent_host(&profile);
+        });
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
             if connect {
                 c.set_active(id, cx);
             } else {
@@ -1434,9 +1436,11 @@ impl ConnectionDialog {
         };
         let open = matches!(self.kind, Kind::Edit { open: true, .. });
         let id = profile.id;
-        Connections::global(cx).update(cx, |c, cx| {
-            c.save_profile(profile.clone(), cx);
-            c.note_recent_host(&profile);
+        ProfileStore::global(cx).update(cx, |s, cx| {
+            s.save(profile.clone(), cx);
+            s.note_recent_host(&profile);
+        });
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
             if open {
                 c.disconnect(id, cx);
                 c.connect(id, cx);
@@ -1464,7 +1468,7 @@ impl ConnectionDialog {
                 .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
                 .cancel_text("Cancel")
                 .on_ok(move |_, window, cx| {
-                    Connections::global(cx).update(cx, |c, cx| c.delete_profile(id, cx));
+                    ProfileStore::global(cx).update(cx, |s, cx| s.delete(id, cx));
                     // The alert closes itself; the Edit dialog under it goes too.
                     window.defer(cx, |window, cx| window.close_dialog(cx));
                     true

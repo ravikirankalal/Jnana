@@ -28,5 +28,16 @@ pub fn init(cx: &mut App) {
     jnana_explorer::init(cx);
     palette::init(cx);
     scripts::init(cx);
+    // Query tabs embed the Activity pane through the shell (they don't
+    // depend on the Activity crate).
+    jnana_ui::panes::register_activity(activity_pane, cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
+}
+
+/// A new Activity pane for a query tab.
+fn activity_pane(window: &mut gpui_kit::Window, cx: &mut App) -> jnana_ui::panes::ActivityPane {
+    use gpui_kit::AppContext as _;
+    let view = cx.new(|cx| jnana_activity::ActivityView::new(window, cx));
+    let counted = view.clone();
+    jnana_ui::panes::ActivityPane { view: view.into(), count: std::rc::Rc::new(move |cx| counted.read(cx).count(cx)) }
 }

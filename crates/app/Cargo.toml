@@ -18,6 +18,7 @@ jnana-connections = { path = "../connections" }
 jnana-explorer = { path = "../explorer" }
 jnana-query = { path = "../query" }
 jnana-scripts = { path = "../scripts" }
+jnana-activity = { path = "../activity" }
 anyhow.workspace = true
 uuid.workspace = true
 chrono.workspace = true
@@ -26,7 +27,7 @@ log.workspace = true
 [dev-dependencies]
 # Headless UI integration tests (tests/*.rs): the same gpui-kit as above with
 # its test platform, the query tab's no-database run fixture, and sessions
-# without a server (Connections::simulate_session, TxnId::for_test).
+# without a server (ConnectionRegistry::simulate_session, TxnId::for_test).
 gpui-kit = { workspace = true, features = ["test-support"] }
 jnana-query = { path = "../query", features = ["test-support"] }
 jnana-explorer = { path = "../explorer", features = ["test-support"] }

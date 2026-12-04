@@ -78,7 +78,7 @@ fn switching_through_table_tabs_checks_only_the_front_one_without_a_wait(cx: &mu
     ui.settle_connection(cx);
     // The metadata lane without a server: reads start, and answer when released.
     let id = profile().id;
-    let fake = cx.update(|cx| jnana_connections::Connections::global(cx).update(cx, |c, _| c.simulate_metadata(id)));
+    let fake = cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, _| c.simulate_metadata(id)));
     let check = |cx: &mut TestAppContext, tab: &gpui_kit::Entity<jnana_query::QueryTab>| {
         tab.read_with(cx, |t, cx| t.results_controls().read(cx).edit_check_state())
     };

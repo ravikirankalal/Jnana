@@ -3,6 +3,8 @@
 //! bridge from GPUI tasks to the database runtime, and small domain components.
 
 pub mod actions;
+pub mod intent;
+pub mod panes;
 mod assets;
 mod components;
 mod icons;

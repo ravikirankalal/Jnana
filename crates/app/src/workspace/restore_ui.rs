@@ -11,7 +11,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, rems,
 };
-use jnana_connections::Connections;
+use jnana_connections::ConnectionRegistry;
 use jnana_query::{QueryTab, TableTarget};
 use jnana_ui::status::{ConnState, StatusMark};
 use jnana_ui::AppIcon;
@@ -31,7 +31,7 @@ pub(crate) fn restore_state_label(state: &ConnState, production: bool) -> &'stat
 }
 
 fn is_production(id: Uuid, cx: &App) -> bool {
-    Connections::global(cx).read(cx).profile(id).and_then(|p| p.environment) == Some(jnana_db::Environment::Production)
+    ConnectionRegistry::global(cx).read(cx).profile(id).and_then(|p| p.environment) == Some(jnana_db::Environment::Production)
 }
 
 impl Workspace {
@@ -40,7 +40,7 @@ impl Workspace {
     /// saved connection as before. Either way a Production connection is
     /// never connected without a click.
     pub(super) fn restore_on_launch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let connections = Connections::global(cx);
+        let connections = ConnectionRegistry::global(cx);
         // `Connections` opens its first profile as it loads; the window
         // decides instead. Dropping that attempt before it ran costs nothing.
         let started = connections.read(cx).active();
@@ -71,7 +71,7 @@ impl Workspace {
     /// Opens `session`'s connections and tabs, held: nothing connects. The
     /// connection in front connects at once unless it is Production.
     pub fn restore_session(&mut self, session: SavedSession, window: &mut Window, cx: &mut Context<Self>) {
-        let known: Vec<Uuid> = Connections::global(cx).read(cx).profiles().iter().map(|p| p.id).collect();
+        let known: Vec<Uuid> = ConnectionRegistry::global(cx).read(cx).profiles().iter().map(|p| p.id).collect();
         for saved in session.connections.iter().filter(|c| known.contains(&c.id)) {
             let id = saved.id;
             if !self.conns.open(id) {
@@ -117,7 +117,7 @@ impl Workspace {
         // Point the window at it without opening a session (set_active
         // connects; the attempt is dropped at once when this must wait).
         let production = is_production(front, cx);
-        Connections::global(cx).update(cx, |c, cx| {
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
             c.set_active(front, cx);
             if production {
                 c.disconnect(front, cx);
@@ -183,7 +183,7 @@ impl Workspace {
         }
         let front = self.conns.active_id()?;
         let theme = cx.theme().clone();
-        let connections = Connections::global(cx).read(cx);
+        let connections = ConnectionRegistry::global(cx).read(cx);
         let name = connections.profile(front)?.display_name();
         let rows: Vec<AnyElement> = self
             .restored

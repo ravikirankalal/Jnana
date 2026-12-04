@@ -30,8 +30,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, anchored,
     deferred, div, prelude::FluentBuilder as _, px, relative, rems,
 };
-use jnana_activity::ActivityView;
-use jnana_connections::{AttachError, ConnStatus, Connections, ConnectionsEvent, SessionKey, TabRole};
+use jnana_connections::{AttachError, ConnStatus, ConnectionRegistry, RegistryEvent, SessionKey, TabRole};
 use jnana_db::{
     CancelPath, CancelUnavailable, Engine, Epoch, ErrorKind, Gated, Plan, ResultSet, RunHandle, RunRequest, StreamEvent, StreamOutcome,
     TxnId, UserSession, fmt,
@@ -318,7 +317,8 @@ pub struct QueryTab {
     outputs: Vec<StatementOutput>,
     selected_output: usize,
     messages: Vec<Message>,
-    activity: Entity<ActivityView>,
+    /// The Activity pane the shell registered (none in a bare test app).
+    activity: Option<jnana_ui::panes::ActivityPane>,
     running: Option<Running>,
     /// A run asked for before the connection was open; starts once it is.
     pending: Option<RunKind>,
@@ -429,8 +429,8 @@ impl QueryTab {
                 editor.create_gutter_decorations_collection(Vec::new(), cx),
             )
         });
-        let activity = cx.new(|cx| ActivityView::new(window, cx));
-        let connections = Connections::global(cx);
+        let activity = jnana_ui::panes::activity(window, cx);
+        let connections = ConnectionRegistry::global(cx);
         let transactions = crate::txn::Transactions::ensure(cx);
         let subscriptions = vec![
             cx.subscribe(&transactions, |this, _, event: &crate::txn::TxEvent, cx| this.on_tx_event(event, cx)),
@@ -454,11 +454,16 @@ impl QueryTab {
                 this.sync_cursor_statement(cx);
             }),
             cx.subscribe_in(&connections, window, Self::on_connections_event),
+            // The Activity tab's count reads the log: redrawn when it grows.
+            cx.subscribe(&jnana_connections::StatementLog::global(cx), |this, _, _: &jnana_connections::LogEvent, cx| {
+                if this.activity.is_some() {
+                    cx.notify();
+                }
+            }),
             // The editor keeps its completion list open across a blur (it
             // emits no Blur while a menu is open), so close it here: a dialog
             // or the palette taking focus must not have the list float above it.
             cx.on_focus_out(&editor.focus_handle(cx), window, |this, _, _, cx| this.dismiss_completions(cx)),
-            cx.observe(&activity, |_, _, cx| cx.notify()),
             // The editor's font size is a preference; redraw when it changes.
             cx.observe_global::<AppPrefs>(|_, cx| cx.notify()),
         ];
@@ -656,7 +661,7 @@ impl QueryTab {
 
     /// The connection this tab runs on: its own, else the active one.
     pub fn connection(&self, cx: &App) -> Option<Uuid> {
-        self.connection.or_else(|| Connections::global(cx).read(cx).active())
+        self.connection.or_else(|| ConnectionRegistry::global(cx).read(cx).active())
     }
 
     /// Binds the tab to a connection (`None` follows the active connection).
@@ -671,7 +676,7 @@ impl QueryTab {
             }
             self.explain_run = None;
             self.join_pick = None;
-            Connections::global(cx).update(cx, |c, cx| c.detach(self.me, cx));
+            ConnectionRegistry::global(cx).update(cx, |c, cx| c.detach(self.me, cx));
         }
         self.connection = connection;
         self.refresh_text_marks(cx);
@@ -838,7 +843,7 @@ impl QueryTab {
             self.show_problem("Choose a connection first", Some("Pick one in the sidebar, or add one with “New connection…”.".into()), cx);
             return;
         };
-        let connections = Connections::global(cx);
+        let connections = ConnectionRegistry::global(cx);
         if connections.read(cx).connection(id).is_none() {
             self.show_problem("Not connected", Some("Connect, then explain again.".into()), cx);
             if !matches!(connections.read(cx).status(id), ConnStatus::Connecting) {
@@ -920,7 +925,7 @@ impl QueryTab {
     /// The session this tab is attached to on its connection, if any.
     pub fn session_key(&self, cx: &App) -> Option<SessionKey> {
         let id = self.connection(cx)?;
-        Connections::global(cx).read(cx).session_of(self.me).filter(|k| k.connection == id)
+        ConnectionRegistry::global(cx).read(cx).session_of(self.me).filter(|k| k.connection == id)
     }
 
     /// The tab's session, else S1 of its connection (what the tab shows
@@ -952,7 +957,7 @@ impl QueryTab {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Option<Arc<UserSession>> {
-        let connections = Connections::global(cx);
+        let connections = ConnectionRegistry::global(cx);
         if let Some(key) = self.session_key(cx) {
             return match connections.read(cx).user_session(key) {
                 Some(s) => Some(s),
@@ -977,7 +982,7 @@ impl QueryTab {
                 // nothing that waited runs, and the old attachment goes.
                 if this.connection(cx) != Some(id) {
                     if attached.is_ok() {
-                        Connections::global(cx).update(cx, |c, cx| c.detach(me, cx));
+                        ConnectionRegistry::global(cx).update(cx, |c, cx| c.detach(me, cx));
                     }
                     return;
                 }
@@ -1020,14 +1025,14 @@ impl QueryTab {
     pub fn move_to_session(&mut self, key: SessionKey, cx: &mut Context<Self>) {
         self.leave_run(cx);
         let me = self.me;
-        Connections::global(cx).update(cx, |c, cx| c.join(me, key, cx));
+        ConnectionRegistry::global(cx).update(cx, |c, cx| c.join(me, key, cx));
     }
 
     /// Leave the group: onto a fresh session; its run on the group's
     /// session is dropped (cancelled, then it drains).
     pub fn leave_group(&mut self, cx: &mut Context<Self>) -> Result<(), jnana_connections::LeaveError> {
         let me = self.me;
-        Connections::global(cx).update(cx, |c, cx| c.leave_group(me, cx))?;
+        ConnectionRegistry::global(cx).update(cx, |c, cx| c.leave_group(me, cx))?;
         self.leave_run(cx);
         Ok(())
     }
@@ -1037,7 +1042,7 @@ impl QueryTab {
     /// tab's session changes).
     pub fn set_schema(&mut self, schema: SharedString, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.connection(cx) else { return };
-        if Connections::global(cx).read(cx).connection(id).is_none() {
+        if ConnectionRegistry::global(cx).read(cx).connection(id).is_none() {
             return;
         }
         let again = schema.clone();
@@ -1045,7 +1050,7 @@ impl QueryTab {
             return;
         }
         let Some(key) = self.session_key(cx) else { return };
-        Connections::global(cx).update(cx, |c, cx| c.set_current_schema(key, schema, cx));
+        ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_current_schema(key, schema, cx));
     }
 
     /// The join picker's choice: the tab joins `key`, then does what waited.
@@ -1053,7 +1058,7 @@ impl QueryTab {
         let Some(mut pick) = self.join_pick.take() else { return };
         self.leave_run(cx);
         let me = self.me;
-        Connections::global(cx).update(cx, |c, cx| c.join(me, key, cx));
+        ConnectionRegistry::global(cx).update(cx, |c, cx| c.join(me, key, cx));
         cx.emit(QueryTabEvent::SessionPickChanged);
         if let Some(then) = pick.then.take() {
             then(self, window, cx);
@@ -1073,7 +1078,7 @@ impl QueryTab {
     /// published capabilities); `None` when it can.
     pub fn cancel_unavailable(&self, cx: &App) -> Option<CancelUnavailable> {
         let id = self.connection(cx)?;
-        match &Connections::global(cx).read(cx).capabilities(id)?.cancel {
+        match &ConnectionRegistry::global(cx).read(cx).capabilities(id)?.cancel {
             CancelPath::Unavailable(CancelUnavailable::LaneFailed { .. }) => None,
             CancelPath::Unavailable(u) => Some(u.clone()),
             _ => None,
@@ -1089,7 +1094,7 @@ impl QueryTab {
         }
         let Some(id) = self.connection(cx) else { return };
         self.awaiting_reconnect = Some(session_ui::AwaitReconnect { run_again });
-        Connections::global(cx).update(cx, |c, cx| c.reconnect(id, cx));
+        ConnectionRegistry::global(cx).update(cx, |c, cx| c.reconnect(id, cx));
         cx.notify();
     }
 
@@ -1245,17 +1250,17 @@ impl QueryTab {
         }
     }
 
-    fn on_connections_event(&mut self, _: &Entity<Connections>, event: &ConnectionsEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(event, ConnectionsEvent::ActiveChanged(_)) {
+    fn on_connections_event(&mut self, _: &Entity<ConnectionRegistry>, event: &RegistryEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(event, RegistryEvent::ActiveChanged(_)) {
             self.refresh_text_marks(cx);
         }
-        let ConnectionsEvent::StatusChanged(id) = event else { return };
+        let RegistryEvent::StatusChanged(id) = event else { return };
         self.on_session_status(*id, window, cx);
         let Some(kind) = self.pending else { return };
         if self.connection(cx) != Some(*id) {
             return;
         }
-        match Connections::global(cx).read(cx).status(*id) {
+        match ConnectionRegistry::global(cx).read(cx).status(*id) {
             ConnStatus::Connected => {
                 self.pending = None;
                 self.start(kind, window, cx);
@@ -1277,7 +1282,7 @@ impl QueryTab {
     /// The engine the tab's SQL is written for: its connection's; `None`
     /// without one (no dialect-specific behaviour).
     fn engine(&self, cx: &App) -> Option<Engine> {
-        self.connection(cx).and_then(|id| Connections::global(cx).read(cx).profile(id).map(|p| p.engine))
+        self.connection(cx).and_then(|id| ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.engine))
     }
 
     /// The text changed by an edit (typing, paste, Format SQL, an insert):
@@ -1371,7 +1376,7 @@ impl QueryTab {
             self.show_problem("Choose a connection first", Some("Pick one in the sidebar, or add one with “New connection…”.".into()), cx);
             return;
         };
-        let connections = Connections::global(cx);
+        let connections = ConnectionRegistry::global(cx);
         if connections.read(cx).connection(id).is_none() {
             match connections.read(cx).status(id) {
                 ConnStatus::Connecting => self.pending = Some(kind),
@@ -2101,7 +2106,7 @@ impl QueryTab {
         let theme = cx.theme().clone();
         // A quiet count right after the label, part of the tab's text.
         let count = |text: String| div().ml_1p5().text_xs().text_color(theme.muted_foreground).child(text);
-        let activity_count = self.activity.read(cx).count(cx);
+        let activity_count = self.activity.as_ref().map_or(0, |a| (a.count)(cx));
         let selected = match self.output_kind {
             OutputKind::Results => 0,
             OutputKind::Messages => 1,
@@ -3118,7 +3123,10 @@ impl Render for QueryTab {
                 }
             },
             OutputKind::Messages => self.render_messages(cx).into_any_element(),
-            OutputKind::Activity => self.activity.clone().into_any_element(),
+            OutputKind::Activity => match &self.activity {
+                Some(a) => a.view.clone().into_any_element(),
+                None => gpui_kit::div().into_any_element(),
+            },
             OutputKind::Plan => match &self.plan {
                 Some(plan) if plan.show_raw => div()
                     .id("plan-raw")

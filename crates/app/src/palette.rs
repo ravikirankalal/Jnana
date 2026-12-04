@@ -20,7 +20,7 @@ use gpui_kit::{
     Action, App, AppContext as _, InteractiveElement as _, ParentElement as _, SharedString,
     Styled as _, WeakEntity, Window, actions, div, prelude::FluentBuilder as _, rems,
 };
-use jnana_connections::Connections;
+use jnana_connections::ConnectionRegistry;
 use jnana_ui::status::{ConnState, StatusMark};
 use jnana_db::{DbObject, Engine, ObjectKind, fmt};
 use gpui_kit::component::input::Search;
@@ -262,10 +262,13 @@ fn open_table(workspace: &WeakEntity<Workspace>, connection: Uuid, obj: &DbObjec
 /// workspace passes them in because it calls this while it is being updated.
 pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &mut Window, cx: &mut App) {
     let state = cx.new(|cx| CommandState::new(window, cx));
-    let connections = Connections::global(cx).read(cx);
+    let connections = ConnectionRegistry::global(cx).read(cx);
     let active = connections.active();
     // Copied once per opening, shared by every render of the dialog.
-    let objects = active.and_then(|id| connections.schema(id)).map(|s| s.objects.clone()).unwrap_or_default();
+    let objects = active
+        .and_then(|id| jnana_connections::SchemaCatalog::global(cx).read(cx).snapshot(id))
+        .map(|s| s.objects.clone())
+        .unwrap_or_default();
     let saved: Rc<Vec<ConnectionEntry>> = Rc::new(
         connections
             .profiles()
@@ -295,7 +298,7 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
             .collect(),
     );
     let active_name: Option<String> =
-        active.and_then(|id| Connections::global(cx).read(cx).profile(id).map(|p| p.display_name()));
+        active.and_then(|id| ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()));
     let tables: Rc<Vec<DbObject>> = Rc::new(objects);
     let keys: Rc<Vec<String>> = Rc::new(table_keys(&tables));
     let command_list = move || commands(active_name.as_deref());
