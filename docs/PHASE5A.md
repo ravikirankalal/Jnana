@@ -42,12 +42,34 @@ Phase 5b (the ⌘K palette, `docs/PHASE5B.md`) runs in parallel.
    - Remove the share/join pickers and tab groups. Saved groups migrate to nothing.
 5. **QA phase.** Unit, headless, live (pool limits, pinning, queueing and reaping on all three engines) and visual regression at 2x against the approved mockups.
 
+## Build notes (4 Dec 2026)
+
+New files:
+- `crates/db/src/pool.rs`;
+- `crates/connections/src/pool_ui.rs`;
+- `crates/query/src/tab/waiting.rs`;
+- `crates/app/src/workspace/pool_ui.rs`.
+
+Both `sessions_ui.rs` files were removed. `EditSection::Connections` is new in `crates/app/src/dialogs.rs`.
+
+Deviations from the plan:
+- A connection pinned by session state is **closed, not reused**, when its tab lets it go, so its state can't leak into another tab.
+- There is no separate "streaming" pin: a connection stays busy for the whole life of a run, which has the same effect.
+- Activity doesn't show the mockup's "done · pinned to <tab>" text.
+- The Advanced summary shows "Up to N connections" only when N isn't the default.
+- "Choose a database" at connect switches the schema on the first connection and doesn't pin it.
+- The waiting hint says "Statement 1" for runs that aren't from a file.
+- The pid is blank on a connection's first lines, before its id is known.
+- If the connection that lost a tab's settings is busy, Replay settings refuses with "Every connection is busy".
+- The idle reaper checks every 15 s.
+- The explorer reads the current schema from the first open connection.
+
 ## Tracker
 
 | Step | State |
 |---|---|
 | 1 Mockups | Approved 4 Dec (https://claude.ai/artifact/F2wzuQdYzenTyK1weijfS9) |
-| 2 Pool | In progress (branch phase5a/pool) |
-| 3 Tabs | Not started |
-| 4 Shell | Not started |
+| 2 Pool | Built (2b6553c), check clean |
+| 3 Tabs | Built (2f6d1a9, 3b1960c) |
+| 4 Shell | Built (ea19bfa, 9551db4) |
 | 5 QA | Not started |
