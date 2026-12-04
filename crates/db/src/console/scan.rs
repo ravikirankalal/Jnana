@@ -50,6 +50,8 @@ pub(crate) struct Scan {
     /// Text after the last complete unit (a statement still being typed).
     pub rest: String,
     pub open: Open,
+    /// psql: the statements (as split) a `:var` was substituted into.
+    pub substituted: Vec<String>,
 }
 
 /// `sql` upper-cased with runs of whitespace as one space, trimmed (for

@@ -7,7 +7,9 @@
 pub mod block;
 mod complete;
 pub mod files;
+mod highlight;
 pub mod history;
+mod messages;
 pub mod prompt;
 pub mod record;
 mod search;
@@ -36,6 +38,9 @@ actions!(
         Submit,
         /// ⇧↵: always a new line.
         NewLine,
+        /// ⇥ at the prompt: take the highlighted completion, else complete
+        /// the word (one candidate) or its common prefix and show the menu.
+        Complete,
         /// Esc / ⌃C: cancel the run, else clear the input.
         Interrupt,
         /// ↑ / ↓ on an empty prompt: this tab's inputs.
@@ -83,6 +88,8 @@ pub fn init(cx: &mut App) {
     bindings.extend([
         key_binding("enter", Box::new(Submit), Some(PROMPT), cx),
         key_binding("shift-enter", Box::new(NewLine), Some(PROMPT), cx),
+        // Over the editor's own Tab (indent): Tab completes, as in psql.
+        key_binding("tab", Box::new(Complete), Some(PROMPT), cx),
         key_binding("up", Box::new(HistoryUp), Some(PROMPT), cx),
         key_binding("down", Box::new(HistoryDown), Some(PROMPT), cx),
     ]);

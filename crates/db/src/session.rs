@@ -2237,6 +2237,23 @@ mod tests {
         let t = h.txn();
         assert_eq!(e, [SessionEvent::TxnOpened(t.id)]);
         assert_eq!(t.opened_by, TxnOrigin::Implicit);
+        // `SET autocommit = 1` with the transaction open committed it: the
+        // session reports it with the Commits step (see `UserSession::send`).
+        h.run += 1;
+        let run = RunId(h.run);
+        h.apply(Input::StatementStarted { run });
+        h.apply(Input::StatementFinished {
+            run,
+            statement: "SET autocommit = 1".into(),
+            class: StatementClass::Session,
+            step: TxnStep::Commits,
+            origin: Origin::User,
+            purpose: Purpose::Statement,
+            ok: true,
+            rows_changed: 0,
+            server_rolled_back: false,
+        });
+        assert!(h.core.snapshot().txn.is_none(), "committed by SET autocommit = 1");
     }
 
     #[test]

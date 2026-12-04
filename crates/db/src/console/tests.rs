@@ -158,6 +158,76 @@ fn psql_refuses_programs_and_pipes() {
 }
 
 #[test]
+fn prompt_commands_say_the_terminal_draws_its_own() {
+    let own = |steps: Vec<Step>, name: &str| match &steps[..] {
+        [Step::Unsupported { command }] => {
+            assert_eq!(command, name);
+            assert_eq!(unsupported_message(command), "Jnana's terminal uses its own prompt");
+        }
+        other => panic!("{name}: {other:?}"),
+    };
+    let mut c = pg();
+    own(c.parse("\\set PROMPT1 '%n@%/%R%# '"), "\\set PROMPT1");
+    own(c.parse("\\set PROMPT2 '> '"), "\\set PROMPT2");
+    own(c.parse("\\set PROMPT3 '>> '"), "\\set PROMPT3");
+    assert!(!c.vars.contains_key("PROMPT1"));
+    // Any other variable is still set.
+    assert!(c.parse("\\set cid 2").is_empty());
+    assert_eq!(c.vars.get("cid").map(String::as_str), Some("2"));
+    let mut c = Console::new(Engine::Oracle);
+    own(c.parse("SET SQLPROMPT 'SQL> '"), "SET SQLPROMPT");
+    own(c.parse("set sqlp x"), "SET SQLPROMPT");
+    let mut c = my();
+    own(c.parse("prompt \\u@\\h> "), "prompt");
+    own(c.parse("\\R mysql> "), "prompt");
+    // Other unsupported commands keep the general message.
+    assert_eq!(unsupported_message("rehash"), "rehash isn't supported in Jnana's terminal yet");
+}
+
+#[test]
+fn describe_of_a_missing_object_keeps_the_clients_wording() {
+    // F16: these come back as errors (the block's error mark), worded as
+    // each client prints them. mysql's DESCRIBE fails with the server's
+    // own "ERROR 1146 (42S02): Table 'shop.nosuch' doesn't exist".
+    assert_eq!(super::run::ora_not_found("orders"), "ERROR:\nORA-04043: object ORDERS does not exist");
+    assert_eq!(super::run::pg_not_found("nosuch"), "Did not find any relation named \"nosuch\".");
+}
+
+#[test]
+fn psql_autocommit_off_is_not_emulated() {
+    let mut c = pg();
+    for off in ["\\set AUTOCOMMIT off", "\\set AUTOCOMMIT 0", "\\set AUTOCOMMIT false"] {
+        match &c.parse(off)[..] {
+            [Step::Unsupported { command }] => {
+                assert_eq!(command, "\\set AUTOCOMMIT off");
+                assert_eq!(unsupported_message(command), super::AUTOCOMMIT_OFF);
+            }
+            other => panic!("{off}: {other:?}"),
+        }
+    }
+    // On is what the terminal does anyway.
+    assert!(c.parse("\\set AUTOCOMMIT on").is_empty());
+}
+
+#[test]
+fn psql_prints_notices_before_the_result() {
+    let mut c = pg();
+    // Every statement reads its notices (from memory, no round trip).
+    assert_eq!(c.follow_up("SELECT 1"), vec![Meta::ServerOutput]);
+    let notices = [
+        crate::Notice { severity: "NOTICE", message: "hello from a notice".into(), detail: None, hint: None },
+        crate::Notice { severity: "WARNING", message: "and a warning".into(), detail: Some("two\nlines".into()), hint: Some("the hint".into()) },
+    ];
+    let lines = super::run::notice_lines(&notices);
+    assert_eq!(lines, ["NOTICE:  hello from a notice", "WARNING:  and a warning", "DETAIL:  two", "lines", "HINT:  the hint"]);
+    // Shown whatever SERVEROUTPUT-like settings say; nothing when none.
+    assert_eq!(c.server_output(lines).as_deref(), Some("NOTICE:  hello from a notice\nWARNING:  and a warning\nDETAIL:  two\nlines\nHINT:  the hint"));
+    assert_eq!(c.server_output(Vec::new()), None);
+    // MySQL reads none.
+    assert!(!my().follow_up("SELECT 1").contains(&Meta::ServerOutput));
+}
+
+#[test]
 fn psql_file_commands() {
     let mut c = pg();
     assert_eq!(c.parse("\\o out.txt"), vec![Step::File(FileOp::WriteOutput { path: Some("out.txt".into()), append: false })]);
@@ -210,8 +280,26 @@ fn mysql_commands_and_statements() {
     assert_eq!(c.parse("status"), vec![Step::Meta(Meta::Status)]);
     assert_eq!(c.parse("warnings"), vec![Step::Output("Show warnings enabled.".into())]);
     assert_eq!(c.follow_up("SELECT 1"), vec![Meta::Warnings]);
+    // What may return more than one result reads the rest first.
+    assert_eq!(c.follow_up("CALL p()"), vec![Meta::MoreResults, Meta::Warnings]);
+    assert_eq!(c.follow_up("select 1; select 2"), vec![Meta::MoreResults, Meta::Warnings]);
     assert!(c.parse("delimiter //").is_empty());
     assert_eq!(c.parse("CREATE PROCEDURE p() BEGIN SELECT 1; END //"), vec![sql("CREATE PROCEDURE p() BEGIN SELECT 1; END")]);
+    // Several statements before another delimiter: one step, as the client
+    // sends them; the session runs them in turn up to the first error.
+    assert_eq!(c.parse("select 1 as a; select 2 as b //"), vec![sql("select 1 as a; select 2 as b")]);
+    assert_eq!(super::my::statements("select 1 as a; select bad; select 2 as b"), ["select 1 as a", "select bad", "select 2 as b"]);
+    assert_eq!(super::my::statements("select 1"), ["select 1"]);
+    for whole in [
+        "CREATE PROCEDURE p() BEGIN SELECT 1; END",
+        "BEGIN NOT ATOMIC SELECT 1; SELECT 2; END",
+        "IF 1 THEN SELECT 1; END IF",
+        "l1: LOOP SELECT 1; LEAVE l1; END LOOP",
+    ] {
+        assert_eq!(super::my::statements(whole), [whole]);
+    }
+    assert_eq!(c.parse("BEGIN NOT ATOMIC SELECT 1; SELECT 2; END //"), vec![sql("BEGIN NOT ATOMIC SELECT 1; SELECT 2; END")]);
+    assert_eq!(c.parse("IF 1 THEN SELECT 1; END IF //"), vec![sql("IF 1 THEN SELECT 1; END IF")]);
     assert!(matches!(&c.parse("system ls")[..], [Step::Refused { .. }]));
     assert!(matches!(&c.parse("\\! ls")[..], [Step::Refused { .. }]));
     assert!(matches!(&c.parse("pager less")[..], [Step::Refused { .. }]));
@@ -325,10 +413,121 @@ fn sqlplus_whenever_sqlerror() {
         error_kind: None,
         note: None,
         kind: crate::engine::StatementKind::Read,
+        warnings: 0,
     };
     assert_eq!(c.observe(&failed, false), OnError::Stop { then: Some(EndTxn::Rollback) });
     c.parse("WHENEVER SQLERROR CONTINUE");
     assert_eq!(c.observe(&failed, false), OnError::Continue);
+    // Decision 15: EXIT never commits, even EXIT COMMIT; the ROLLBACK the
+    // terminal sends then says the input stopped.
+    for clause in ["EXIT", "EXIT COMMIT", "EXIT SQL.SQLCODE COMMIT"] {
+        c.parse(&format!("WHENEVER SQLERROR {clause}"));
+        assert_eq!(c.observe(&failed, false), OnError::Stop { then: Some(EndTxn::Rollback) }, "{clause}");
+        let rollback = ok("ROLLBACK");
+        c.observe(&rollback, false);
+        assert_eq!(c.format(&rollback, false), EXIT_ROLLED_BACK);
+        // Only that one: a later ROLLBACK reads as usual.
+        c.observe(&rollback, false);
+        assert_eq!(c.format(&rollback, false), "\nRollback complete.");
+    }
+}
+
+fn ok(sql: &str) -> StatementResult {
+    StatementResult {
+        sql: sql.into(),
+        outcome: Outcome::Affected(1),
+        elapsed: Duration::ZERO,
+        error_kind: None,
+        note: None,
+        kind: crate::engine::StatementKind::Write,
+        warnings: 0,
+    }
+}
+
+#[test]
+fn substitution_says_what_ran() {
+    // psql: `:var`s.
+    let mut c = pg();
+    c.parse("\\set cid 2");
+    assert_eq!(c.parse("UPDATE t SET n = 1 WHERE id = :cid;"), vec![sql("UPDATE t SET n = 1 WHERE id = 2")]);
+    let r = ok("UPDATE t SET n = 1 WHERE id = 2");
+    c.observe(&r, false);
+    assert_eq!(c.format(&r, false), "Ran as: UPDATE t SET n = 1 WHERE id = 2\nUPDATE 1");
+    // Typed without a variable: no line.
+    c.parse("UPDATE t SET n = 1 WHERE id = 2;");
+    c.observe(&r, false);
+    assert_eq!(c.format(&r, false), "UPDATE 1");
+
+    // SQL*Plus with VERIFY OFF (Jnana's default): "Ran as" instead of old/new.
+    let mut c = ora();
+    c.parse("SET VERIFY OFF");
+    c.parse("DEFINE cid = 2");
+    assert_eq!(c.parse("UPDATE t SET n = 1 WHERE id = &cid;"), vec![sql("UPDATE t SET n = 1 WHERE id = 2")]);
+    let r = ok("UPDATE t SET n = 1 WHERE id = 2");
+    c.observe(&r, false);
+    assert!(c.format(&r, false).starts_with("Ran as: UPDATE t SET n = 1 WHERE id = 2\n"), "{}", c.format(&r, false));
+}
+
+#[test]
+fn a_bind_variable_block_keeps_what_was_typed() {
+    let mut c = ora();
+    c.parse("VARIABLE n NUMBER");
+    let steps = c.parse("exec :n := 41 + 1");
+    let [Step::Sql { text, .. }] = &steps[..] else { panic!("{steps:?}") };
+    assert!(text.starts_with("DECLARE"), "{text}");
+    assert_eq!(c.typed_for(text), Some("exec :n := 41 + 1"));
+    assert_eq!(c.typed_for("SELECT 1 FROM dual"), None);
+    // Once its result is in, it is forgotten.
+    c.observe(&ok(text), false);
+    assert_eq!(c.typed_for(text), None);
+}
+
+#[test]
+fn a_unit_created_with_compilation_errors_says_so() {
+    let sql = "CREATE OR REPLACE PROCEDURE jnana_bad AS BEGIN nope; END;";
+    let warning = format::compiled_with_errors(sql).expect("a unit");
+    assert_eq!(warning, "Warning: Procedure created with compilation errors.");
+    assert_eq!(format::compiled_with_errors("CREATE PACKAGE BODY p AS END;").as_deref(), Some("Warning: Package body created with compilation errors."));
+    assert_eq!(format::compiled_with_errors("CREATE TABLE t (id NUMBER)"), None);
+    // The note replaces "Procedure created." (the terminal shows the note).
+    let c = ora();
+    let mut r = ok(sql);
+    r.outcome = Outcome::Affected(0);
+    assert_eq!(c.format(&r, false), "\nProcedure created.");
+    r.note = Some(warning);
+    assert_eq!(c.format(&r, false), "");
+}
+
+#[test]
+fn sqlplus_prints_timestamps_in_the_session_formats() {
+    let mut c = Console::new_with(Engine::Oracle, &ConsoleDefaults::jnana(Engine::Oracle));
+    let rs = crate::ResultSet {
+        columns: vec![
+            crate::Column::new("CREATED_AT", "TIMESTAMP"),
+            crate::Column::new("NOW", "TIMESTAMP WITH TIME ZONE"),
+            crate::Column::new("D", "DATE"),
+        ],
+        cells: vec![Some("2026-12-04 15:43:23.368983".into()), Some("2026-12-04 18:31:49.407978".into()), Some("2026-12-04 09:00:00".into())],
+        truncated: false,
+    };
+    let r = StatementResult { outcome: Outcome::Rows(rs), ..ok("SELECT created_at, systimestamp now, sysdate d FROM t") };
+    let out = c.format(&r, false);
+    assert!(out.contains("2026-12-04 15:43:23.368") && !out.contains("368983"), "{out}");
+    assert!(out.contains("2026-12-04 18:31:49.407 +00:00"), "{out}");
+    assert!(out.contains("2026-12-04 09:00:00"), "{out}");
+    // A typed ALTER SESSION changes what follows.
+    c.observe(&ok("ALTER SESSION SET NLS_TIMESTAMP_FORMAT = 'DD-MON-RR HH.MI.SSXFF AM'"), false);
+    c.observe(&ok("alter session set nls_timestamp_tz_format = 'HH24:MI TZR'"), false);
+    let out = c.format(&r, false);
+    assert!(out.contains("04-DEC-26 03.43.23.368983 PM"), "{out}");
+    assert!(out.contains("18:31 +00:00"), "{out}");
+}
+
+#[test]
+fn only_psql_writes_output_files_without_the_prompt() {
+    assert!(!pg().spool_echoes());
+    assert!(my().spool_echoes());
+    assert!(ora().spool_echoes());
 }
 
 #[test]
@@ -341,6 +540,7 @@ fn psql_marks_a_failed_transaction() {
         error_kind: None,
         note: None,
         kind: crate::engine::StatementKind::Write,
+        warnings: 0,
     };
     c.observe(&r("UPDATE t SET x = 1", false), true);
     assert!(c.txn_failed());

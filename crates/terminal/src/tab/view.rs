@@ -1,27 +1,43 @@
-//! Drawing a terminal tab (Terminal canvas, boards 6.1–6.8): the status
-//! header with its Settings button, then one scrolling transcript as psql
-//! shows it in a terminal (the client's opening lines with the keys, each
-//! block's prompt line and output with the commit gate under the block that
-//! opened the transaction, then the live prompt as the next line, with its
-//! right prompt), and the settings sheet beside it when open.
+//! Drawing a terminal tab (Terminal canvas, boards 6.1–6.8; the prompt and
+//! blocks of variant D, canvas 6.14): the status header with its Settings
+//! button, then one scrolling transcript (the client's opening lines with
+//! the keys, each block's prompt line and output with the commit gate under
+//! the block that opened the transaction, then the live prompt as the next
+//! line), and the settings sheet beside it when open.
+//!
+//! The prompt (D): joined tinted pills (dialect, user@db, the transaction,
+//! Production) and one `❯`, then the input in its own column, soft-wrapped
+//! under itself; status and timing at the line's right end. Past blocks show
+//! the same prompt dim and compact, the statement in SQL colours, and the
+//! transaction's rail in the gutter.
 
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Editor;
+use gpui_kit::component::highlighter::SyntaxHighlighter;
+use gpui_kit::component::input::{Editor, Rope};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, Context, DismissEvent, Focusable as _, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, WeakEntity, Window, anchored, deferred, div,
-    point, prelude::FluentBuilder as _, rems,
+    AnyElement, App, Context, DismissEvent, Focusable as _, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, WeakEntity, Window,
+    anchored, deferred, div, point, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::{ConnStatus, ConnectionRegistry};
 use jnana_db::Engine;
-use jnana_db::console::PromptState;
 use jnana_ui::AppIcon;
 
 use super::{TerminalEvent, TerminalTab};
-use crate::block::{Block, CopyFormat, CopyPart, Faint, LineKind, Mark, faint_ranges};
-use crate::prompt::{self, Tone, TxnShown};
+use crate::block::{self, Block, CopyFormat, CopyPart, Faint, LabelTone, Line, LineKind, Look, Mark, SpanKind, faint_ranges};
+use crate::highlight;
+use crate::prompt::{self, Pill, PillKind, Tone, TxnShown};
+
+/// A statement's colours: byte ranges and their styles.
+pub(super) type SqlStyles = Vec<(Range<usize>, HighlightStyle)>;
 
 /// "Show result history", last in a block's menu (phase 7 decision 8, no
 /// key; the app answers [`TerminalEvent::ShowHistory`]).
@@ -43,40 +59,183 @@ fn gutter_cell(line_h: Pixels) -> gpui_kit::Div {
     div().w(rems(0.875)).h(line_h).flex_none().flex().items_center().justify_center()
 }
 
-/// A client prompt followed by one space, as a terminal shows it before
-/// the input ("SQL> ", "nfs=> ").
-fn with_space(prompt: &str) -> String {
-    if prompt.is_empty() || prompt.ends_with(char::is_whitespace) { prompt.to_string() } else { format!("{prompt} ") }
-}
-
-/// A prompt in the transcript, muted, with psql's transaction marker
-/// ("nfs=*>", "nfs=!>") in its colour.
-fn prompt_text(prompt: &str, engine: Engine, theme: &gpui_kit::component::Theme) -> gpui_kit::Div {
-    let p = with_space(prompt);
-    let marked = if engine == Engine::Postgres { p.trim_end().rfind(['*', '!']).filter(|i| *i + 2 >= p.trim_end().len()) } else { None };
-    let row = h_flex().flex_none().text_color(theme.muted_foreground);
-    match marked {
-        Some(i) => row
-            .child(p[..i].to_string())
-            .child(div().text_color(if &p[i..i + 1] == "*" { theme.warning } else { theme.danger }).child(p[i..i + 1].to_string()))
-            .child(p[i + 1..].to_string()),
-        None => row.child(p),
+/// A pill's icon (Lucide): the engine a database, who a user, the
+/// transaction a commit; Production has none.
+fn pill_icon(kind: PillKind) -> Option<IconName> {
+    match kind {
+        PillKind::Engine => Some(IconName::Database),
+        PillKind::Who => Some(IconName::User),
+        PillKind::Txn => Some(IconName::GitCommitHorizontal),
+        PillKind::Production => None,
     }
 }
 
-/// The prompts of a past block's input lines: its own prompt on the first,
-/// the client's continuation prompts (from the text before each line) on
-/// the others.
-fn block_prompts(console: &jnana_db::console::Console, state: &PromptState, first: &str, input: &str) -> Vec<String> {
-    let mut out = vec![first.to_string()];
-    let mut upto = 0;
-    for line in input.split_inclusive('\n') {
-        upto += line.len();
-        if line.ends_with('\n') {
-            out.push(console.continuation_prompt(state, &input[..upto]));
+/// The live prompt's pills: joined, each tinted in its tone, rounded only
+/// at the ends.
+fn live_pills(pills: &[Pill], cx: &App) -> gpui_kit::Div {
+    let theme = cx.theme();
+    let last = pills.len().saturating_sub(1);
+    h_flex().flex_none().gap_px().children(pills.iter().enumerate().map(|(i, p)| {
+        let (fg, bg) = match p.tone {
+            Tone::Primary => (theme.primary, theme.selection),
+            Tone::Muted => (theme.foreground, theme.muted),
+            Tone::Txn => (theme.warning, jnana_ui::tokens::warning_tint(cx)),
+            Tone::Failed | Tone::Production => (theme.danger, jnana_ui::tokens::danger_tint(cx)),
+        };
+        h_flex()
+            .flex_none()
+            .h(rems(1.125))
+            .gap(rems(0.3125))
+            .px(if p.text.is_empty() { rems(0.25) } else { rems(0.375) })
+            .bg(bg)
+            .text_color(fg)
+            .text_size(rems(0.75))
+            .when(i == 0, |d| d.rounded_l(theme.radius))
+            .when(i == last, |d| d.rounded_r(theme.radius))
+            .when(p.kind == PillKind::Production, |d| d.font_weight(FontWeight::SEMIBOLD))
+            .when_some(pill_icon(p.kind).filter(|_| p.icon), |d, icon| d.child(Icon::new(icon).xsmall().text_color(fg)))
+            .when(!p.text.is_empty(), |d| d.child(p.text.clone()))
+    }))
+}
+
+/// A past block's pills: the same, dimmer and unfilled; the engine as its
+/// icon alone, who muted, the transaction and Production in their tones.
+fn past_pills(pills: &[Pill], ch: Pixels, theme: &Theme) -> gpui_kit::Div {
+    h_flex().flex_none().children(pills.iter().map(|p| {
+        let color = match p.tone {
+            Tone::Primary => rule_color(theme),
+            Tone::Muted => theme.muted_foreground,
+            Tone::Txn => theme.warning,
+            Tone::Failed | Tone::Production => theme.danger,
+        };
+        let icon = pill_icon(p.kind).filter(|_| p.kind == PillKind::Engine || p.text.is_empty());
+        h_flex()
+            .flex_none()
+            .gap_1()
+            .mr(ch)
+            .text_size(rems(0.75))
+            .text_color(color)
+            .when(p.kind == PillKind::Production, |d| d.font_weight(FontWeight::SEMIBOLD))
+            .when_some(icon, |d, icon| d.child(Icon::new(icon).xsmall().text_color(color)))
+            .when(p.kind != PillKind::Engine && !p.text.is_empty(), |d| d.child(p.text.clone()))
+    }))
+}
+
+/// `❯` and a space: the live prompt's in primary (danger when the
+/// transaction is aborted), semibold; continuation lines' faint.
+fn cursor_mark(color: Hsla, strong: bool) -> gpui_kit::Div {
+    div().flex_none().whitespace_nowrap().text_color(color).when(strong, |d| d.font_weight(FontWeight::SEMIBOLD)).child(format!("{} ", prompt::CURSOR))
+}
+
+/// The prompt column of an input: the first row's pills and `❯`, then one
+/// row per further display row, with a faint `❯` under the first where a
+/// line starts (`starts`) and nothing where a long line wrapped. The rows
+/// align right, so the pills' width stays blank under them.
+fn prompt_column(first: gpui_kit::Div, starts: &[bool], line_h: Pixels, theme: &Theme) -> gpui_kit::Div {
+    // The column is as wide as its first row (rows sized to their content,
+    // aligned right): no percentage widths, so the pills are never cut.
+    v_flex().flex_none().items_end().child(h_flex().flex_none().h(line_h).items_center().child(first)).children(starts.iter().skip(1).map(|&start| {
+        h_flex().flex_none().h(line_h).items_center().when(start, |d| d.child(cursor_mark(rule_color(theme), false)))
+    }))
+}
+
+/// One item at a prompt line's right end: an optional icon, then text.
+fn right_item(icon: Option<AnyElement>, text: String, color: Hsla) -> AnyElement {
+    h_flex().flex_none().gap_1().whitespace_nowrap().text_color(color).children(icon).child(text).into_any_element()
+}
+
+/// A finished run's status: ✓ (success) or × (danger) and its time.
+fn status_item(mark: Mark, time: String, theme: &Theme) -> AnyElement {
+    let icon = match mark {
+        Mark::Ok => Some(Icon::new(IconName::Check).xsmall().text_color(theme.success).into_any_element()),
+        // The kit embeds Lucide's x as close.svg.
+        Mark::Error => Some(Icon::new(IconName::Close).xsmall().text_color(theme.danger).into_any_element()),
+        _ => None,
+    };
+    right_item(icon, time, theme.muted_foreground)
+}
+
+/// "running 12.4 s" with its spinner, and how to stop it.
+fn running_items(elapsed: std::time::Duration, theme: &Theme) -> Vec<AnyElement> {
+    let spinner = Spinner::new().xsmall().color(theme.primary).into_any_element();
+    vec![
+        right_item(Some(spinner), prompt::running(elapsed), theme.primary),
+        right_item(None, format!("{} / Esc cancels", key("⌃C", "Ctrl+C")), theme.muted_foreground),
+    ]
+}
+
+/// The transaction rail in a row's gutter: the transaction before the row
+/// (above its first line's middle `mid`) and after it (below), ochre while
+/// open, red once aborted. Laid over the row, under the gutter's mark.
+fn rail(before: TxnShown, after: TxnShown, mid: Pixels, theme: &Theme) -> Vec<AnyElement> {
+    let color = |t: TxnShown| if t == TxnShown::Failed { theme.danger } else { theme.warning };
+    // Centred in the gutter cell, which starts after the row's padding.
+    let bar = || div().absolute().left(rems(1.375)).w(rems(0.125)).rounded_full();
+    let mut out = Vec::new();
+    if !before.is_idle() {
+        out.push(bar().top_0().h(mid).bg(color(before)).into_any_element());
+    }
+    if !after.is_idle() {
+        out.push(bar().top(mid).bottom_0().bg(color(after)).into_any_element());
+    }
+    out
+}
+
+/// A syntax colour of the editor's theme, else `fallback`.
+fn syntax(theme: &Theme, name: &str, fallback: Hsla) -> Hsla {
+    theme.highlight_theme.style(name).and_then(|s| s.color).unwrap_or(fallback)
+}
+
+/// How a part of a result line is drawn: headings semibold, rules faint,
+/// NULLs muted; with Colour results, values by type (numbers in the
+/// number tone, booleans in the keyword tone, dates in the string tone,
+/// UUIDs muted; text plain). JSON is split up by [`result_highlights`].
+fn span_style(kind: SpanKind, colour: bool, theme: &Theme) -> Option<HighlightStyle> {
+    let color = |c: Hsla| Some(HighlightStyle { color: Some(c), ..Default::default() });
+    match kind {
+        SpanKind::Header => Some(HighlightStyle { color: Some(theme.foreground), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() }),
+        SpanKind::Rule => color(rule_color(theme)),
+        SpanKind::Null => color(theme.muted_foreground),
+        _ if !colour => None,
+        SpanKind::Number => color(syntax(theme, "number", theme.warning)),
+        SpanKind::Bool => color(syntax(theme, "keyword", theme.primary)),
+        SpanKind::Temporal => color(syntax(theme, "string", theme.success)),
+        SpanKind::Uuid => color(theme.muted_foreground),
+        SpanKind::Text | SpanKind::Json | SpanKind::Binary | SpanKind::Other => None,
+    }
+}
+
+/// A result line's highlights from its spans (sorted, inside `len`).
+fn result_highlights(text: &str, spans: &[block::Span], colour: bool, theme: &Theme) -> Vec<(Range<usize>, HighlightStyle)> {
+    let color = |c: Hsla| HighlightStyle { color: Some(c), ..Default::default() };
+    let mut out = Vec::new();
+    for s in spans.iter().filter(|s| s.range.end <= text.len() && text.is_char_boundary(s.range.start) && text.is_char_boundary(s.range.end)) {
+        if s.kind == SpanKind::Json && colour {
+            out.extend(highlight::json_parts(&text[s.range.clone()]).into_iter().map(|(r, part)| {
+                let style = match part {
+                    highlight::JsonPart::Key => color(theme.muted_foreground),
+                    highlight::JsonPart::Punct => color(rule_color(theme)),
+                    highlight::JsonPart::Number => color(syntax(theme, "number", theme.warning)),
+                    highlight::JsonPart::Bool => color(syntax(theme, "keyword", theme.primary)),
+                };
+                (r.start + s.range.start..r.end + s.range.start, style)
+            }));
+        } else if let Some(style) = span_style(s.kind, colour, theme) {
+            out.push((s.range.clone(), style));
         }
     }
     out
+}
+
+/// A statement in the editor's SQL colours, with `:var` / `&var` in the
+/// warning tone.
+fn statement_styles(sql: &str, theme: &Theme) -> SqlStyles {
+    let rope = Rope::from(sql);
+    let mut highlighter = SyntaxHighlighter::new("sql");
+    highlighter.update(None, &rope, None);
+    let base = highlighter.styles(&(0..sql.len()), &*theme.highlight_theme);
+    let var = HighlightStyle { color: Some(theme.warning), ..Default::default() };
+    highlight::overlay(&base, &highlight::variables(sql), var)
 }
 
 /// "⌘L" on macOS, "Ctrl+L" elsewhere.
@@ -109,7 +268,6 @@ impl TerminalTab {
         let theme = cx.theme();
         let registry = ConnectionRegistry::global(cx).read(cx);
         let profile = registry.profile(self.connection);
-        let info = self.server_info(cx);
         let (dot, status): (Hsla, &str) = if self.held {
             (theme.muted_foreground, "Waiting for Connect")
         } else if self.session().is_some() {
@@ -121,31 +279,25 @@ impl TerminalTab {
         } else {
             (theme.muted_foreground, "Not connected")
         };
+        // D: the version, database and user are in the prompt's pills; the
+        // header keeps the host and the session (hidden when narrow).
         let mut items: Vec<String> = Vec::new();
-        if let Some(i) = info.as_ref().filter(|i| !i.version.is_empty()) {
-            items.push(short_version_line(self.engine, &i.version));
-        }
-        if let Some(p) = profile {
-            items.push(format!("{}:{}", p.host, p.port));
-        }
-        let database = info.as_ref().map(|i| i.current_database.clone()).filter(|d| !d.is_empty()).or_else(|| profile.map(|p| p.database.clone()));
-        if let Some(db) = database.filter(|d| !d.is_empty()) {
-            items.push(format!("{} {db}", if self.engine == Engine::Oracle { "schema" } else { "database" }));
-        }
-        let user = info.as_ref().map(|i| i.current_user.clone()).filter(|u| !u.is_empty()).or_else(|| profile.map(|p| p.user.clone()));
-        if let Some(u) = user.filter(|u| !u.is_empty()) {
-            items.push(format!("user {u}"));
-        }
-        if let Some(pid) = self.pid(cx) {
-            items.push(format!("{} {pid}, own connection", pid_word(self.engine)));
-        }
-        let (txn_text, txn_color) = match self.txn_shown(cx) {
-            TxnShown::Idle => ("No open transaction".to_string(), theme.muted_foreground),
-            TxnShown::Open { writes } => {
-                let rows = self.txn(cx).map_or(0, |t| t.rows);
-                (format!("In transaction · {writes} {}, {rows} rows", if writes == 1 { "write" } else { "writes" }), theme.warning)
+        if self.columns == 0 || self.columns >= NARROW_COLUMNS {
+            if let Some(p) = profile {
+                items.push(format!("{}:{}", p.host, p.port));
             }
-            TxnShown::Failed => ("Transaction failed · roll back to continue".to_string(), theme.danger),
+            if let Some(pid) = self.pid(cx) {
+                items.push(format!("{} {pid}, own connection", pid_word(self.engine)));
+            }
+        }
+        // The transaction, only while one is open.
+        let txn = match self.txn_shown(cx) {
+            TxnShown::Idle => None,
+            TxnShown::Open { writes } => {
+                let open = self.txn(cx).map(|t| t.opened_at.elapsed()).unwrap_or_default();
+                Some((prompt::txn_header(writes, open), theme.warning))
+            }
+            TxnShown::Failed => Some(("Transaction aborted".to_string(), theme.danger)),
         };
         let production = self.is_production(cx);
         h_flex()
@@ -164,53 +316,135 @@ impl TerminalTab {
             .when(self.held, |d| {
                 d.child(Button::new("terminal-connect").label("Connect").small().primary().on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))))
             })
-            .child(div().whitespace_nowrap().text_color(txn_color).child(txn_text))
+            .when_some(txn, |d, (text, color)| d.child(div().whitespace_nowrap().text_color(color).child(text)))
             .when(production, |d| {
                 d.child(div().px_1p5().rounded(theme.radius).bg(jnana_ui::tokens::danger_tint(cx)).text_color(theme.danger).child("Production"))
             })
             .child(self.render_settings_button(cx))
     }
 
-    /// A past block, as psql in a terminal shows it: the prompt line with the
-    /// statement as typed (continuation prompts on its further lines), then
-    /// the client's output exactly as formatted. Nothing wraps: a block
-    /// wider than the view scrolls sideways on its own. The gutter mark sits
-    /// left of it, the timing right of it.
-    fn render_block(&self, ix: usize, block: &Block, state: &PromptState, line_h: Pixels, gate: Option<AnyElement>, cx: &Context<Self>) -> AnyElement {
+    /// A statement's colours, made once per text and theme.
+    fn sql_styles(&self, sql: &str, theme: &Theme) -> Rc<SqlStyles> {
+        let key = Arc::as_ptr(&theme.highlight_theme) as *const () as usize;
+        let mut cache = self.sql_styles.borrow_mut();
+        if cache.0 != key {
+            *cache = (key, Default::default());
+        }
+        if let Some(s) = cache.1.get(sql) {
+            return s.clone();
+        }
+        let styles = Rc::new(statement_styles(sql, theme));
+        cache.1.insert(sql.to_string(), styles.clone());
+        styles
+    }
+
+    /// A line drawn by its look (variant D), or `None` for the plain way.
+    fn render_look(&self, l: &Line, text: &str, line_h: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let ch = theme.mono_font_size * CHAR_WIDTH;
+        let style = |color: Hsla| HighlightStyle { color: Some(color), ..Default::default() };
+        let strong = |color: Hsla| HighlightStyle { color: Some(color), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
+        let row = || div().flex_none().whitespace_nowrap();
+        Some(match l.look {
+            Look::Plain => return None,
+            // A 1px hairline right under the headings, as wide as the table;
+            // the rule row itself takes no height.
+            Look::HeaderRule => row().w(ch * l.text.chars().count() as f32).h_0().border_b_1().border_color(rule_color(theme)).into_any_element(),
+            // Half height, the client's characters kept.
+            Look::Border => row().h(line_h / 2.).line_height(line_h / 2.).text_color(rule_color(theme)).child(text.to_string()).into_any_element(),
+            Look::Label { len, tone } => {
+                let color = match tone {
+                    LabelTone::Notice => theme.primary,
+                    LabelTone::Warning => theme.warning,
+                    LabelTone::Error => theme.danger,
+                    LabelTone::Detail => theme.muted_foreground,
+                };
+                let len = len.min(text.len());
+                row().text_color(theme.foreground).child(StyledText::new(text.to_string()).with_highlights(vec![(0..len, strong(color))])).into_any_element()
+            }
+            Look::ServerOutput => row().border_l_2().border_color(rule_color(theme)).pl(rems(0.625)).text_color(theme.foreground).child(text.to_string()).into_any_element(),
+            Look::RanAs => {
+                let label = if text.starts_with("Ran as: ") { "Ran as: ".len() } else { 0 };
+                let italic = HighlightStyle { font_style: Some(FontStyle::Italic), ..Default::default() };
+                row().text_color(theme.muted_foreground).child(StyledText::new(text.to_string()).with_highlights(vec![(label..text.len(), italic)])).into_any_element()
+            }
+            Look::ErrorStatement { prefix } => {
+                let prefix = prefix.min(text.len());
+                let styles = self.sql_styles(&text[prefix..], theme);
+                let mut highlights = vec![(0..prefix, style(theme.danger))];
+                highlights.extend(styles.iter().map(|(r, s)| (r.start + prefix..r.end + prefix, *s)));
+                highlights.retain(|(r, _)| !r.is_empty());
+                row().text_color(theme.foreground).child(StyledText::new(text.to_string()).with_highlights(highlights)).into_any_element()
+            }
+            Look::Caret => row().text_color(theme.danger).font_weight(FontWeight::SEMIBOLD).child(text.to_string()).into_any_element(),
+        })
+    }
+
+    /// A past block: its prompt, dim and compact (the pills at `level`,
+    /// `❯`), with the statement in SQL colours (a faint `❯` before each
+    /// further line), then the client's output exactly as formatted. Nothing
+    /// wraps: a block wider than the view scrolls sideways on its own,
+    /// across the block's full width. The gutter holds its mark and the
+    /// transaction's rail (`rail`: before and after it); status, time and
+    /// clock sit over its first line, at the right.
+    #[allow(clippy::too_many_arguments)]
+    fn render_block(
+        &self,
+        ix: usize,
+        block: &Block,
+        (before, after): (TxnShown, TxnShown),
+        level: u8,
+        line_h: Pixels,
+        gate: Option<AnyElement>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let selected = self.selected == Some(ix);
-        // A block the settings sheet ran is marked in the primary colour.
-        let dot = if block.from_settings { theme.primary } else { rule_color(theme) };
+        let bg = if selected { theme.selection } else { theme.background };
+        // The mark, ringed in the row's background so it sits over the rail.
         let gutter: AnyElement = match block.mark {
-            Mark::Ok => div().size_1p5().rounded_full().bg(dot).into_any_element(),
-            Mark::Error => div().text_color(theme.danger).child("×").into_any_element(),
-            Mark::Refused => div().text_color(theme.warning).child("⊘").into_any_element(),
-            Mark::Cancelled => div().text_color(theme.muted_foreground).child("⊘").into_any_element(),
-            Mark::Running => div().text_color(theme.muted_foreground).child("…").into_any_element(),
+            // A small dot in the success tone; primary for the settings
+            // sheet's blocks.
+            Mark::Ok => div()
+                .size(rems(0.625))
+                .rounded_full()
+                .border_2()
+                .border_color(bg)
+                .bg(if block.from_settings { theme.primary } else { theme.success })
+                .into_any_element(),
+            Mark::Error => div().rounded_full().bg(bg).child(Icon::new(IconName::Close).xsmall().text_color(theme.danger)).into_any_element(),
+            Mark::Refused => div().bg(bg).text_color(theme.warning).child("⊘").into_any_element(),
+            Mark::Cancelled => div().bg(bg).text_color(theme.muted_foreground).child("⊘").into_any_element(),
+            Mark::Running => div().rounded_full().bg(bg).child(Spinner::new().xsmall().color(theme.primary)).into_any_element(),
         };
-        let timing = match (block.mark, block.finished) {
-            (Mark::Running, _) => "running…".to_string(),
-            (_, Some(at)) if block.from_settings => format!("Terminal settings · {}", at.format("%H:%M:%S")),
-            (_, Some(at)) => format!("{} · {}", prompt::duration(block.elapsed), at.format("%H:%M:%S")),
-            _ => String::new(),
+        let clock = |at: chrono::DateTime<chrono::Local>| at.format("%H:%M:%S").to_string();
+        let right: Vec<AnyElement> = match (block.mark, block.finished) {
+            (Mark::Running, _) => self.running.as_ref().filter(|r| r.block == block.id).map(|r| running_items(r.started.elapsed(), theme)).unwrap_or_default(),
+            (_, Some(at)) if block.from_settings => vec![right_item(None, format!("Terminal settings · {}", clock(at)), theme.primary)],
+            (mark, Some(at)) => vec![status_item(mark, prompt::duration(block.elapsed), theme), right_item(None, clock(at), rule_color(theme))],
+            _ => Vec::new(),
         };
-        let timing_color = if block.from_settings { theme.primary } else { theme.muted_foreground };
-        // The statement as typed: the block's prompt on its first line, the
-        // client's continuation prompts on the others.
-        let prompts = block_prompts(&self.console, state, &block.prompt, &block.input);
-        let input_rows: Vec<AnyElement> = block
-            .input
-            .split('\n')
-            .zip(prompts)
-            .map(|(text, p)| {
-                h_flex()
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .child(prompt_text(&p, self.engine, theme))
-                    .child(div().text_color(theme.foreground).child(text.to_string()))
-                    .into_any_element()
-            })
-            .collect();
+        // The prompt it ran at, at today's collapse level.
+        let at = block.at.clone().unwrap_or_default();
+        let pills = prompt::pills(&self.where_at(&at, cx), level);
+        let ch = theme.mono_font_size * CHAR_WIDTH;
+        let cursor = if at.txn == TxnShown::Failed { theme.danger } else { theme.muted_foreground };
+        let lines: Vec<&str> = block.input.split('\n').collect();
+        let starts = vec![true; lines.len()];
+        let styles = self.sql_styles(&block.input, theme);
+        let mut offset = 0;
+        let statement = v_flex().flex_none().children(lines.iter().map(|text| {
+            let range = offset..offset + text.len();
+            offset = range.end + 1;
+            let highlights = highlight::slice(&styles, range);
+            let text = if text.is_empty() { " ".to_string() } else { text.to_string() };
+            div().h(line_h).whitespace_nowrap().text_color(theme.foreground).child(StyledText::new(text).with_highlights(highlights))
+        }));
+        let input_rows = h_flex()
+            .flex_none()
+            .items_start()
+            .child(prompt_column(h_flex().child(past_pills(&pills, ch, theme)).child(cursor_mark(cursor, true)), &starts, line_h, theme))
+            .child(statement);
         let (visible, hidden) = block.visible();
         let tab = cx.weak_entity();
         let faint = |f: Faint| HighlightStyle { color: Some(if f == Faint::Null { theme.muted_foreground } else { rule_color(theme) }), ..Default::default() };
@@ -220,6 +454,8 @@ impl TerminalTab {
                 LineKind::Muted => theme.muted_foreground,
                 LineKind::Error => theme.danger,
                 LineKind::Refused => theme.warning,
+                // A labelled note: the label has the tone, the text reads plain.
+                LineKind::Note if matches!(l.look, Look::Label { .. }) => theme.foreground,
                 LineKind::Note => theme.warning,
             };
             let text = if l.text.is_empty() { " ".to_string() } else { l.text.clone() };
@@ -228,6 +464,11 @@ impl TerminalTab {
                 .whitespace_nowrap()
                 .text_color(color)
                 .when(l.kind == LineKind::Statement, |d| d.font_weight(gpui_kit::FontWeight::SEMIBOLD));
+            if l.link.is_none()
+                && let Some(drawn) = self.render_look(l, &text, line_h, cx)
+            {
+                return drawn;
+            }
             match &l.link {
                 Some(path) => {
                     let (path, tab) = (path.clone(), tab.clone());
@@ -244,7 +485,14 @@ impl TerminalTab {
                     )
                     .into_any_element()
                 }
-                // Client output: NULLs and the table's rules drawn faint.
+                // A result line: headings semibold, rules faint, NULLs muted
+                // (the console's spans).
+                None if !l.spans.is_empty() => {
+                    let ranges = result_highlights(&text, &l.spans, self.colour_results, theme);
+                    line.child(StyledText::new(text).with_highlights(ranges)).into_any_element()
+                }
+                // Other client output (catalog commands, older blocks): NULLs
+                // and the table's rules drawn faint.
                 None if l.kind == LineKind::Out => {
                     let ranges: Vec<_> = faint_ranges(&text).into_iter().map(|(r, f)| (r, faint(f))).collect();
                     if ranges.is_empty() {
@@ -310,6 +558,7 @@ impl TerminalTab {
             .px_4()
             .when(selected, |d| d.bg(theme.selection))
             .on_click(cx.listener(move |this, _, _, cx| this.select_block(Some(ix), cx)))
+            .children(rail(before, after, line_h / 2., theme))
             .child(gutter_cell(line_h).child(gutter))
             .child(
                 v_flex()
@@ -326,7 +575,7 @@ impl TerminalTab {
                             .items_start()
                             .overflow_x_scroll()
                             .restrict_scroll_to_axis()
-                            .children(input_rows)
+                            .child(input_rows)
                             .children(lines)
                             .when(hidden > 0, |d| {
                                 d.child(
@@ -349,7 +598,23 @@ impl TerminalTab {
                     // transaction (board 6.2); it doesn't scroll sideways.
                     .children(gate),
             )
-            .child(div().flex_none().h(line_h).flex().items_center().text_xs().text_color(timing_color).child(timing))
+            // Status, time and clock at the right of the prompt line, laid
+            // over the block instead of beside it so the output below uses
+            // the block's full width. Its background keeps it readable over
+            // a long first line; the selected block's bar goes over it.
+            .when(!right.is_empty(), |d| {
+                d.child(
+                    div().absolute().top_0().right_4().bg(theme.background).child(
+                        h_flex()
+                            .h(line_h)
+                            .pl_3()
+                            .gap(rems(0.75))
+                            .when(selected, |d| d.bg(theme.selection))
+                            .text_xs()
+                            .children(right),
+                    ),
+                )
+            })
             .children(bar)
             .context_menu(move |menu, window, cx| copy_menu(menu, menu_tab.clone(), ix, format, has_table, has_sql, window, cx))
             .into_any_element()
@@ -445,7 +710,7 @@ impl TerminalTab {
         let verb = |t: &super::TxnSummary| t.first_write.as_deref().map(jnana_db::sql::first_keyword).filter(|v| !v.is_empty()).unwrap_or_else(|| "The transaction".into());
         if self.txn_shown(cx) == TxnShown::Failed {
             let txn = self.txn(cx);
-            let what = txn.as_ref().map(|t| format!("its {} of {} rows", verb(t), t.rows)).unwrap_or_else(|| "it".into());
+            let what = txn.as_ref().map(|t| format!("its {} of {}", verb(t), rows_word(t.rows))).unwrap_or_else(|| "it".into());
             return Some((
                 under,
                 bar(true, format!("The transaction failed, so {what} can’t be committed."), "Roll back to continue, or type ROLLBACK;".into())
@@ -458,63 +723,59 @@ impl TerminalTab {
         let marked = if self.is_production(cx) { format!("{name} (Production)") } else { name };
         Some((
             under,
-            bar(false, format!("{} changed {} rows in {marked}.", verb(&txn), txn.rows), "Nothing is committed until you choose Commit, or type COMMIT; or ROLLBACK;".into())
+            bar(false, format!("{} changed {} in {marked}.", verb(&txn), rows_word(txn.rows)), "Nothing is committed until you choose Commit, or type COMMIT; or ROLLBACK;".into())
                 .child(Button::new("terminal-rollback").label("Roll back").small().outline().on_click(cx.listener(|this, _, window, cx| this.end_transaction(false, window, cx))))
                 .child(Button::new("terminal-commit").label("Commit").small().warning().on_click(cx.listener(|this, _, window, cx| this.end_transaction(true, window, cx))))
                 .into_any_element(),
         ))
     }
 
-    /// The live prompt: the next line of the transcript after the last
-    /// output, as in psql in a terminal. The client's prompt ("SQL> ",
-    /// "nfs=*> ") and the input share one line, font and baseline, with the
-    /// cursor right after the prompt; further input lines continue in place
-    /// beside the continuation prompts. The right prompt (status, user@db,
-    /// transaction, timing) sits muted at the right of the first line and
-    /// hides once the input reaches it.
-    fn render_prompt_line(&self, line_h: Pixels, cx: &Context<Self>) -> AnyElement {
+    /// Which of the input's display rows start a line (the others are a
+    /// long line wrapped): one entry per row the editor shows.
+    fn input_row_starts(&self, cx: &App) -> Vec<bool> {
+        let lines = self.input(cx).split('\n').count().max(1);
+        let editor = self.editor.read(cx);
+        let map = editor.display_map();
+        let rows = map.display_row_count();
+        // Before the first layout the wrap isn't known: one row per line.
+        if rows < lines {
+            return vec![true; lines];
+        }
+        (0..rows).map(|r| r == 0 || map.display_row_to_buffer_line(r) != map.display_row_to_buffer_line(r - 1)).collect()
+    }
+
+    /// The live prompt (variant D): the next line of the transcript after
+    /// the last output. Joined tinted pills at collapse `level` and `❯`
+    /// (primary, danger once the transaction is aborted), then the input in
+    /// its own column: a long line wraps under itself, and each further line
+    /// gets a faint `❯` under the first, the pills' width kept blank. The
+    /// last run's status and time sit at the right end of the first line;
+    /// the input column ends where they begin.
+    fn render_prompt_line(&self, level: u8, line_h: Pixels, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let registry = ConnectionRegistry::global(cx).read(cx);
-        let profile = registry.profile(self.connection);
-        let info = self.server_info(cx);
-        let user = info.as_ref().map(|i| i.current_user.clone()).filter(|u| !u.is_empty()).or_else(|| profile.map(|p| p.user.clone())).unwrap_or_default();
-        let database = info.as_ref().map(|i| i.current_database.clone()).filter(|d| !d.is_empty()).or_else(|| profile.map(|p| p.database.clone())).unwrap_or_default();
-        let right = prompt::right_prompt(&user, &database, self.txn_shown(cx), self.running.is_some(), self.last_run.map(|(m, d, _)| (m, d)));
-        let prompts: Vec<String> = self.line_prompts(cx).iter().map(|p| with_space(p)).collect();
-        let input = self.input(cx);
-        let rows = prompts.len().clamp(1, 12);
-        let first_used = prompts.first().map_or(0, |p| p.chars().count()) + input.split('\n').next().map_or(0, |l| l.chars().count());
-        let shows_right = prompt::right_prompt_fits(&right, first_used, self.columns);
-        let tone = |t: Tone| match t {
-            Tone::Txn => theme.warning,
-            Tone::Failed | Tone::Production => theme.danger,
-            Tone::Idle => theme.success,
-            Tone::Primary => theme.primary,
-            Tone::Muted => theme.muted_foreground,
-        };
-        let right_prompt = shows_right.then(|| {
-            h_flex()
-                .absolute()
-                .top_0()
-                .right_4()
-                .h(line_h)
-                .gap(rems(0.75))
-                .whitespace_nowrap()
-                .children(right.into_iter().map(|s| div().text_color(tone(s.tone)).child(s.text)))
-        });
+        let w = self.prompt_where(cx);
+        let pills = prompt::pills(&w, level);
+        let cursor = if w.txn == TxnShown::Failed { theme.danger } else { theme.primary };
+        let starts = self.input_row_starts(cx);
+        let rows = starts.len().max(1);
+        // While a statement runs, its block shows the time and how to stop it.
+        let right: Option<AnyElement> =
+            self.running.is_none().then_some(self.last_run).flatten().map(|(mark, elapsed, _)| status_item(mark, prompt::duration(elapsed), theme));
+        let first = h_flex().child(live_pills(&pills, cx).mr(rems(0.5))).child(cursor_mark(cursor, true));
         h_flex()
             .id("terminal-prompt-line")
             .relative()
             .items_start()
             .gap_2()
             .px_4()
+            .children(rail(w.txn, TxnShown::Idle, line_h / 2., theme))
             .child(gutter_cell(line_h))
             .child(
                 h_flex()
                     .flex_1()
                     .min_w_0()
                     .items_start()
-                    .child(v_flex().flex_none().children(prompts.iter().map(|p| prompt_text(p, self.engine, theme).whitespace_nowrap())))
+                    .child(prompt_column(first, &starts, line_h, theme))
                     .child(
                         div().key_context(crate::CONTEXT).flex_1().min_w_0().h(line_h * rows as f32).child(
                             Editor::new(&self.editor)
@@ -531,18 +792,25 @@ impl TerminalTab {
                                 .line_height(line_h)
                                 .aria_label("Terminal prompt"),
                         ),
-                    ),
+                    )
+                    .when_some(right, |d, right| d.child(h_flex().flex_none().h(line_h).pl_3().text_xs().child(right))),
             )
-            .children(right_prompt)
             .into_any_element()
     }
-
 }
+
+/// Below this many columns the header drops the host and session.
+const NARROW_COLUMNS: usize = 90;
 
 /// The colour of a table's rules and an ordinary block's gutter dot: the
 /// editor's line-number colour, fainter than muted text.
 fn rule_color(theme: &gpui_kit::component::Theme) -> Hsla {
     theme.highlight_theme.style.editor_line_number.unwrap_or(theme.muted_foreground)
+}
+
+/// "1 row", "2 rows".
+fn rows_word(n: u64) -> String {
+    format!("{n} {}", if n == 1 { "row" } else { "rows" })
 }
 
 /// What each engine calls a session's server id.
@@ -647,22 +915,26 @@ impl Render for TerminalTab {
         // blocks, then the live prompt as the next line. Each is a direct
         // child, so the scroll handle's items are the blocks by index after
         // the opening lines ([`FIRST_BLOCK_ITEM`]).
-        let state = self.prompt_state(cx);
+        self.ensure_ticking(cx);
+        // The pills take at most a third of the line; past blocks follow
+        // the live prompt's collapse level.
+        let level = prompt::collapse_level(&self.prompt_where(cx), self.columns);
+        let rails = block::rails(&self.blocks, self.txn_shown(cx));
         let (gate_block, mut gate) = match self.render_gate(cx) {
             Some((block, gate)) => (block, Some(gate)),
             None => (None, None),
         };
         let mut transcript: Vec<AnyElement> = Vec::with_capacity(self.blocks.len() + 3);
         transcript.push(self.render_empty(cx).into_any_element());
-        for (ix, b) in self.blocks.iter().enumerate() {
+        for ((ix, b), rail) in self.blocks.iter().enumerate().zip(rails) {
             let here = if gate_block == Some(b.id) { gate.take() } else { None };
-            transcript.push(self.render_block(ix, b, &state, line_h, here, cx));
+            transcript.push(self.render_block(ix, b, rail, level, line_h, here, cx));
         }
         if let Some(gate) = gate {
             // Its block was cleared (⌘L): the gate stays, above the prompt.
             transcript.push(h_flex().gap_2().px_4().child(div().w(rems(0.875)).flex_none()).child(div().flex_1().min_w_0().child(gate)).into_any_element());
         }
-        transcript.push(self.render_prompt_line(line_h, cx));
+        transcript.push(self.render_prompt_line(level, line_h, cx));
         let copy_menu = self.copy_menu.as_ref().map(|(menu, at, _)| deferred(anchored().position(*at).child(menu.clone())).with_priority(1));
         let search = self.search.as_ref().map(|(s, _)| s.clone());
         v_flex()
@@ -670,6 +942,7 @@ impl Render for TerminalTab {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_submit))
             .on_action(cx.listener(Self::on_new_line))
+            .on_action(cx.listener(Self::on_complete))
             .on_action(cx.listener(Self::on_interrupt))
             .on_action(cx.listener(Self::on_history_up))
             .on_action(cx.listener(Self::on_history_down))
@@ -724,3 +997,15 @@ impl Render for TerminalTab {
 /// The scroll handle's item of the first block: the client's opening lines
 /// come before it.
 pub(super) const FIRST_BLOCK_ITEM: usize = 1;
+
+#[cfg(test)]
+mod tests {
+    use super::rows_word;
+
+    #[test]
+    fn one_row_is_singular() {
+        assert_eq!(rows_word(1), "1 row");
+        assert_eq!(rows_word(0), "0 rows");
+        assert_eq!(rows_word(2), "2 rows");
+    }
+}

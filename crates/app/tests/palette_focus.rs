@@ -19,6 +19,16 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use jnana_db::HistoryEntry;
 use jnana_query::QueryTab;
 
+/// One test at a time. Each test's app opens its own History on this
+/// process's history.db and numbers runs from the largest id it saw at
+/// opening; two opened together hand out the same ids, and the later run
+/// is refused (its query stays, without the run and so without its file).
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Writes one run of `sql` on the test connection to History, from `file`
 /// when given, and waits until it is stored.
 fn remember(ui: &Ui, cx: &mut TestAppContext, sql: &str, file: Option<PathBuf>) {
@@ -66,6 +76,7 @@ fn editor_state(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<QueryTab>) -> (bo
 
 #[gpui_kit::test]
 fn a_recent_query_from_a_file_lands_in_its_editor_with_the_keyboard(cx: &mut TestAppContext) {
+    let _serial = serial();
     let ui = boot(cx);
     let folder = ui.workspace.read_with(cx, |_, cx| jnana::scripts::jnana_folder(profile().id, cx));
     std::fs::create_dir_all(&folder).unwrap();
@@ -73,11 +84,24 @@ fn a_recent_query_from_a_file_lands_in_its_editor_with_the_keyboard(cx: &mut Tes
     let sql = "SELECT 4242 AS focus_from_file;";
     std::fs::write(&path, format!("-- report\nSELECT 1;\n\n{sql}\n")).unwrap();
     remember(&ui, cx, sql, Some(path.clone()));
+    // History has the run with its file (what the palette reads).
+    let history = ui
+        .workspace
+        .read_with(cx, |_, cx| jnana_connections::StatementLog::global(cx).read(cx).history())
+        .expect("History is open in the test process");
+    let found = history.search_queries("focus_from_file", None, 10).expect("search");
+    assert_eq!(found.len(), 1, "one query: {found:?}");
+    let runs = history.runs(found[0].key, &Default::default(), None, 8).expect("runs").runs;
+    let sources: Vec<_> = runs.iter().map(|r| r.source.clone()).collect();
+    assert!(sources.contains(&jnana_db::history::RunSource::File(path.clone())), "the run's file is kept: {sources:?}");
+    assert!(path.is_file(), "the file is there: {}", path.display());
 
     find_query(&ui, cx, "focus_from_file");
+    ui.look(cx, |w, _| assert!(has_visible_label(w, sql), "the query is listed"));
     // The row goes back to its file (History kept the run's file, and the
     // file is there).
     ui.press(cx, "secondary-k");
+    ui.look(cx, |w, _| assert!(has_visible_label(w, "Open and run"), "⌘K shows the row's actions"));
     ui.look(cx, |w, _| assert!(has_visible_label(w, "Open in focus_report.sql"), "the pick opens its file"));
     ui.press(cx, "escape");
     ui.look(cx, |w, _| assert!(shown(w, "command"), "Esc closed only the actions"));
@@ -100,6 +124,7 @@ fn a_recent_query_from_a_file_lands_in_its_editor_with_the_keyboard(cx: &mut Tes
 
 #[gpui_kit::test]
 fn a_recent_query_without_a_file_lands_in_the_scratch_editor_with_the_keyboard(cx: &mut TestAppContext) {
+    let _serial = serial();
     let ui = boot(cx);
     let sql = "SELECT 4243 AS focus_from_scratch";
     remember(&ui, cx, sql, None);
@@ -117,6 +142,7 @@ fn a_recent_query_without_a_file_lands_in_the_scratch_editor_with_the_keyboard(c
 
 #[gpui_kit::test]
 fn a_query_tab_chosen_in_the_palette_has_the_keyboard(cx: &mut TestAppContext) {
+    let _serial = serial();
     let ui = boot(cx);
     let first = ui.front(cx);
     ui.press(cx, "secondary-t");

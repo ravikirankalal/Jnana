@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::data::{DataFormat, Header, write_records};
+use super::lines::{CellKind, FormattedLine, LineRole, join, normalize, some_line, text_lines};
 use super::scan;
 use crate::{Engine, Outcome, ResultSet, StatementResult, ValueKind};
 
@@ -80,6 +81,10 @@ pub struct Settings {
     /// terminal sent (empty: the server's).
     pub nls_date_format: String,
     pub nls_timestamp_format: String,
+    /// `NLS_TIMESTAMP_TZ_FORMAT` (TIMESTAMP WITH TIME ZONE); a terminal
+    /// opened with Jnana's formats sets it to the timestamp format plus
+    /// `TZH:TZM`.
+    pub nls_timestamp_tz_format: String,
     // mysql client startup options
     /// `--vertical`: every result as `\G` prints it.
     pub vertical: bool,
@@ -133,6 +138,7 @@ impl Settings {
             heading: true,
             nls_date_format: String::new(),
             nls_timestamp_format: String::new(),
+            nls_timestamp_tz_format: String::new(),
             vertical: false,
             auto_vertical: false,
             binary_as_hex: true,
@@ -162,11 +168,13 @@ pub struct Formatter {
     pub(crate) settings: Settings,
 }
 
-/// A table to print: headers, rows (`None`: NULL), right-aligned columns.
+/// A table to print: headers, rows (`None`: NULL), right-aligned columns,
+/// each column's kind of value.
 pub(crate) struct Table<'a> {
     pub headers: Vec<String>,
     pub rows: Vec<Vec<Option<&'a str>>>,
     pub right: Vec<bool>,
+    pub kinds: Vec<ValueKind>,
 }
 
 impl<'a> Table<'a> {
@@ -175,6 +183,15 @@ impl<'a> Table<'a> {
             headers: rs.columns.iter().map(|c| c.name.clone()).collect(),
             rows: (0..rs.row_count()).map(|r| rs.row(r).iter().map(|c| c.as_deref()).collect()).collect(),
             right: rs.columns.iter().map(|c| c.kind.right_aligned()).collect(),
+            kinds: rs.columns.iter().map(|c| c.kind).collect(),
+        }
+    }
+
+    /// What cell `v` of column `j` is.
+    fn kind(&self, j: usize, v: Option<&str>) -> CellKind {
+        match v {
+            None => CellKind::Null,
+            Some(_) => CellKind::Value(self.kinds.get(j).copied().unwrap_or(ValueKind::Other)),
         }
     }
 }
@@ -183,19 +200,30 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+/// The mysql client's warning count in a footer (", 1 warning",
+/// ", 3 warnings"); empty when none.
+fn my_warnings(n: u32) -> String {
+    if n == 0 { String::new() } else { format!(", {}", plural(n as usize, "warning", "warnings")) }
+}
+
 impl Formatter {
     pub fn engine(&self) -> Engine {
         self.engine
     }
 
-    /// See [`super::Console::format`].
+    /// See [`super::Console::format`]: the [`Formatter::format_lines`]
+    /// joined.
     pub fn format(&self, r: &StatementResult, expanded: bool) -> String {
-        let out = match self.engine {
+        join(&self.format_lines(r, expanded))
+    }
+
+    /// See [`super::Console::format_lines`].
+    pub fn format_lines(&self, r: &StatementResult, expanded: bool) -> Vec<FormattedLine> {
+        normalize(match self.engine {
             Engine::Postgres => self.pg(r, expanded),
             Engine::MySql => self.my(r, expanded),
             Engine::Oracle => self.ora(r),
-        };
-        scan::trim_lines(&out)
+        })
     }
 
     /// See [`super::Console::copied`].
@@ -217,27 +245,30 @@ impl Formatter {
 
     // -- PostgreSQL ---------------------------------------------------------
 
-    fn pg(&self, r: &StatementResult, force_expanded: bool) -> String {
+    fn pg(&self, r: &StatementResult, force_expanded: bool) -> Vec<FormattedLine> {
         let mut out = match &r.outcome {
             Outcome::Rows(rs) => {
-                let mut s = self.pg_rows(&Table::of(rs), self.settings.title.as_deref(), force_expanded);
+                let mut s = some_line(self.pg_rows_lines(&Table::of(rs), self.settings.title.as_deref(), force_expanded));
                 if let Some(n) = Self::truncated_note(rs) {
-                    s.push('\n');
-                    s.push_str(&n);
+                    s.extend(text_lines(&n, LineRole::Other));
                 }
                 s
             }
-            Outcome::Affected(n) => pg_tag(&r.sql, *n),
-            Outcome::Error(e) | Outcome::Unknown(e) => pg_error(e, &r.sql),
+            Outcome::Affected(n) => text_lines(&pg_tag(&r.sql, *n), LineRole::Other),
+            Outcome::Error(e) | Outcome::Unknown(e) => text_lines(&pg_error(e, &r.sql), LineRole::Other),
         };
         if self.settings.timing {
-            out.push_str(&format!("\nTime: {}", pg_time(r.elapsed)));
+            out.push(FormattedLine::plain(LineRole::Footer, format!("Time: {}", pg_time(r.elapsed))));
         }
         out
     }
 
     /// A result as psql prints it with the current `\pset`.
     pub(crate) fn pg_rows(&self, t: &Table, title: Option<&str>, force_expanded: bool) -> String {
+        join(&self.pg_rows_lines(t, title, force_expanded))
+    }
+
+    fn pg_rows_lines(&self, t: &Table, title: Option<&str>, force_expanded: bool) -> Vec<FormattedLine> {
         let s = &self.settings;
         match s.format {
             PgFormat::Csv => return self.pg_csv(t),
@@ -269,18 +300,21 @@ impl Formatter {
         w
     }
 
-    fn pg_aligned(&self, t: &Table, title: Option<&str>) -> String {
+    fn pg_aligned(&self, t: &Table, title: Option<&str>) -> Vec<FormattedLine> {
         let s = &self.settings;
         let border = s.border.min(2);
         let w = self.widths(t);
         let n = w.len();
-        let mut out: Vec<String> = Vec::new();
+        let mut out: Vec<FormattedLine> = Vec::new();
         let total = pg_total_width(&w, border);
         if let Some(title) = title
             && !s.tuples_only
         {
             let tw = scan::width(title);
-            out.push(if tw >= total { title.to_string() } else { format!("{}{title}", " ".repeat((total - tw) / 2)) });
+            out.push(FormattedLine::plain(
+                LineRole::Other,
+                if tw >= total { title.to_string() } else { format!("{}{title}", " ".repeat((total - tw) / 2)) },
+            ));
         }
         let unicode = s.linestyle == LineStyle::Unicode;
         let (hr, vr, nl) = if unicode { ("─", '│', '↵') } else { ("-", '|', '+') };
@@ -299,146 +333,179 @@ impl Formatter {
                 _ => format!("{l}{}{r}", parts.join(m)),
             }
         };
+        // A segment of a line: its text, the spaces before it in its
+        // column, what it is, and whether the value goes on below.
+        struct Seg<'t> {
+            text: &'t str,
+            left: usize,
+            kind: Option<CellKind>,
+            more: bool,
+        }
         // One line of a row: segments with their continuation marks.
-        let line = |cells: &[(String, bool)]| -> String {
-            let mut l = String::new();
-            for (j, (text, more)) in cells.iter().enumerate() {
-                let mark = if *more { nl } else { ' ' };
+        let line = |role: LineRole, cells: &[Seg]| -> FormattedLine {
+            let mut l = FormattedLine::new(role);
+            let mut vr_buf = [0u8; 4];
+            let vr: &str = vr.encode_utf8(&mut vr_buf);
+            let mut nl_buf = [0u8; 4];
+            let nl: &str = nl.encode_utf8(&mut nl_buf);
+            let mark = |l: &mut FormattedLine, more: bool| if more { l.span(nl, CellKind::Rule) } else { l.push(" ") };
+            for (j, c) in cells.iter().enumerate() {
                 match border {
                     0 => {
-                        l.push_str(text);
-                        if j + 1 < n || *more {
-                            l.push(mark);
+                        l.padded(c.text, c.left, w[j], c.kind);
+                        if j + 1 < n || c.more {
+                            mark(&mut l, c.more);
                         }
                     }
                     1 => {
                         if j > 0 {
-                            l.push(vr);
+                            l.span(vr, CellKind::Rule);
                         }
-                        l.push(' ');
-                        l.push_str(text);
-                        l.push(mark);
+                        l.push(" ");
+                        l.padded(c.text, c.left, w[j], c.kind);
+                        mark(&mut l, c.more);
                     }
                     _ => {
-                        l.push(vr);
-                        l.push(' ');
-                        l.push_str(text);
-                        l.push(mark);
+                        l.span(vr, CellKind::Rule);
+                        l.push(" ");
+                        l.padded(c.text, c.left, w[j], c.kind);
+                        mark(&mut l, c.more);
                     }
                 }
             }
             if border == 2 {
-                l.push(vr);
+                l.span(vr, CellKind::Rule);
             }
             l
         };
         if border == 2 {
-            out.push(rule(0));
+            out.push(FormattedLine::rule(LineRole::Border, &rule(0)));
         }
         if !s.tuples_only {
-            let head: Vec<(String, bool)> = t
+            let head: Vec<Seg> = t
                 .headers
                 .iter()
                 .enumerate()
-                .map(|(j, h)| {
-                    let left = (w[j].saturating_sub(scan::width(h))) / 2;
-                    (scan::pad_right(&format!("{}{h}", " ".repeat(left)), w[j]), false)
-                })
+                .map(|(j, h)| Seg { text: h, left: (w[j].saturating_sub(scan::width(h))) / 2, kind: Some(CellKind::Header), more: false })
                 .collect();
-            out.push(line(&head));
-            out.push(rule(1));
+            out.push(line(LineRole::Header, &head));
+            out.push(FormattedLine::rule(LineRole::HeaderRule, &rule(1)));
         }
         for row in &t.rows {
             let lines: Vec<Vec<&str>> = row.iter().map(|v| self.cell(*v).split('\n').collect()).collect();
             let height = lines.iter().map(Vec::len).max().unwrap_or(1);
             for k in 0..height {
-                let cells: Vec<(String, bool)> = lines
+                let cells: Vec<Seg> = lines
                     .iter()
                     .enumerate()
                     .map(|(j, ls)| {
                         let text = ls.get(k).copied().unwrap_or("");
-                        let padded = if t.right[j] { scan::pad_left(text, w[j]) } else { scan::pad_right(text, w[j]) };
-                        (padded, k + 1 < ls.len())
+                        let left = if t.right[j] { w[j].saturating_sub(scan::width(text)) } else { 0 };
+                        Seg { text, left, kind: Some(t.kind(j, row[j])), more: k + 1 < ls.len() }
                     })
                     .collect();
-                out.push(line(&cells));
+                out.push(line(LineRole::Row, &cells));
             }
         }
         if border == 2 {
-            out.push(rule(2));
+            out.push(FormattedLine::rule(LineRole::Border, &rule(2)));
         }
         if s.footer && !s.tuples_only {
-            out.push(format!("({})", plural(t.rows.len(), "row", "rows")));
+            out.push(FormattedLine::plain(LineRole::Footer, format!("({})", plural(t.rows.len(), "row", "rows"))));
         }
-        out.join("\n")
+        out
     }
 
-    fn pg_expanded(&self, t: &Table, title: Option<&str>) -> String {
+    fn pg_expanded(&self, t: &Table, title: Option<&str>) -> Vec<FormattedLine> {
         let s = &self.settings;
         if t.rows.is_empty() {
-            return if s.footer && !s.tuples_only { "(0 rows)".into() } else { String::new() };
+            return if s.footer && !s.tuples_only { vec![FormattedLine::plain(LineRole::Footer, "(0 rows)")] } else { Vec::new() };
         }
         let hw = t.headers.iter().map(|h| scan::width(h)).max().unwrap_or(0);
         let dw = t.rows.iter().flat_map(|r| r.iter().flat_map(|v| self.cell(*v).split('\n').map(scan::width))).max().unwrap_or(0);
-        let mut out: Vec<String> = Vec::new();
+        let mut out: Vec<FormattedLine> = Vec::new();
         if let Some(title) = title
             && !s.tuples_only
         {
-            out.push(title.to_string());
+            out.push(FormattedLine::plain(LineRole::Other, title));
         }
         for (i, row) in t.rows.iter().enumerate() {
             if s.border == 0 {
-                out.push(format!("* Record {}", i + 1));
+                out.push(FormattedLine::rule(LineRole::HeaderRule, &format!("* Record {}", i + 1)));
             } else if !s.tuples_only {
                 let line = record_line(i + 1, hw, dw);
-                out.push(if s.linestyle == LineStyle::Unicode {
+                let line = if s.linestyle == LineStyle::Unicode {
                     // psql: the first record's rule is the top one (┬), later ones the middle (┼).
                     line.replace('-', "─").replace('+', if i == 0 { "┬" } else { "┼" })
                 } else {
                     line
-                });
+                };
+                out.push(FormattedLine::rule(LineRole::HeaderRule, &line));
             }
             let (vr, nl) = if s.linestyle == LineStyle::Unicode { ("│", "↵") } else { ("|", "+") };
             for (j, v) in row.iter().enumerate() {
                 let lines: Vec<&str> = self.cell(*v).split('\n').collect();
-                for (k, l) in lines.iter().enumerate() {
-                    let name = if k == 0 { scan::pad_right(&t.headers[j], hw) } else { " ".repeat(hw) };
-                    let more = if k + 1 < lines.len() { nl } else { "" };
-                    if s.border == 0 {
-                        out.push(format!("{name} {l}{more}"));
-                    } else {
-                        out.push(format!("{name} {vr} {l}{more}"));
+                for (k, text) in lines.iter().enumerate() {
+                    let mut l = FormattedLine::new(LineRole::Row);
+                    l.padded(if k == 0 { t.headers[j].as_str() } else { "" }, 0, hw, Some(CellKind::Header));
+                    l.push(" ");
+                    if s.border != 0 {
+                        l.span(vr, CellKind::Rule);
+                        l.push(" ");
                     }
+                    l.span(text, t.kind(j, *v));
+                    if k + 1 < lines.len() {
+                        l.span(nl, CellKind::Rule);
+                    }
+                    out.push(l);
                 }
             }
         }
-        out.join("\n")
+        out
     }
 
-    fn pg_unaligned(&self, t: &Table, title: Option<&str>) -> String {
+    fn pg_unaligned(&self, t: &Table, title: Option<&str>) -> Vec<FormattedLine> {
         let s = &self.settings;
         let mut out = Vec::new();
         if let Some(title) = title
             && !s.tuples_only
         {
-            out.push(title.to_string());
+            out.push(FormattedLine::plain(LineRole::Other, title));
         }
+        let joined = |role: LineRole, cells: Vec<(&str, CellKind)>| {
+            let mut l = FormattedLine::new(role);
+            for (j, (text, kind)) in cells.into_iter().enumerate() {
+                if j > 0 {
+                    l.span(&s.fieldsep, CellKind::Rule);
+                }
+                l.span(text, kind);
+            }
+            l
+        };
         if !s.tuples_only {
-            out.push(t.headers.join(&s.fieldsep));
+            out.push(joined(LineRole::Header, t.headers.iter().map(|h| (h.as_str(), CellKind::Header)).collect()));
         }
         for row in &t.rows {
-            out.push(row.iter().map(|v| self.cell(*v)).collect::<Vec<_>>().join(&s.fieldsep));
+            out.push(joined(LineRole::Row, row.iter().enumerate().map(|(j, v)| (self.cell(*v), t.kind(j, *v))).collect()));
         }
         if s.footer && !s.tuples_only {
-            out.push(format!("({})", plural(t.rows.len(), "row", "rows")));
+            out.push(FormattedLine::plain(LineRole::Footer, format!("({})", plural(t.rows.len(), "row", "rows"))));
         }
-        out.join("\n")
+        out
     }
 
-    fn pg_csv(&self, t: &Table) -> String {
+    /// CSV: the header line, then rows without spans.
+    fn pg_csv(&self, t: &Table) -> Vec<FormattedLine> {
         let f = DataFormat { header: if self.settings.tuples_only { Header::None } else { Header::Skip }, ..DataFormat::csv() };
         let rows: Vec<Vec<Option<String>>> = t.rows.iter().map(|r| r.iter().map(|v| v.map(str::to_string)).collect()).collect();
-        write_records(&t.headers, &rows, &f).trim_end_matches('\n').to_string()
+        let text = write_records(&t.headers, &rows, &f).trim_end_matches('\n').to_string();
+        let mut out = text_lines(&text, LineRole::Row);
+        if !self.settings.tuples_only
+            && let Some(first) = out.first_mut()
+        {
+            first.role = LineRole::Header;
+        }
+        out
     }
 
     // -- MySQL --------------------------------------------------------------
@@ -447,43 +514,52 @@ impl Formatter {
         if self.mariadb { format!("({:.3} sec)", d.as_secs_f64()) } else { format!("({:.2} sec)", d.as_secs_f64()) }
     }
 
-    fn my(&self, r: &StatementResult, expanded: bool) -> String {
+    fn my(&self, r: &StatementResult, expanded: bool) -> Vec<FormattedLine> {
         match &r.outcome {
             Outcome::Rows(rs) => {
                 let t = Table::of(rs);
                 let n = t.rows.len();
                 let mut out = if n == 0 {
-                    format!("Empty set {}", self.my_time(r.elapsed))
+                    vec![FormattedLine::plain(LineRole::Footer, format!("Empty set{} {}", my_warnings(r.warnings), self.my_time(r.elapsed)))]
                 } else {
                     let s = &self.settings;
-                    let body = if expanded || s.vertical {
+                    let mut body = if expanded || s.vertical {
                         self.my_vertical(&t)
                     } else {
-                        let table = self.my_table(&t);
-                        let too_wide = s.auto_vertical && s.width.is_some_and(|w| table.lines().any(|l| scan::width(l) > w));
+                        let table = self.my_table_lines(&t);
+                        let too_wide = s.auto_vertical
+                            && s.width.is_some_and(|w| table.iter().any(|l| l.text.split('\n').any(|l| scan::width(l) > w)));
                         if too_wide { self.my_vertical(&t) } else { table }
                     };
-                    format!("{body}\n{} in set {}", plural(n, "row", "rows"), self.my_time(r.elapsed))
+                    body.push(FormattedLine::plain(
+                        LineRole::Footer,
+                        format!("{} in set{} {}", plural(n, "row", "rows"), my_warnings(r.warnings), self.my_time(r.elapsed)),
+                    ));
+                    body
                 };
                 if let Some(note) = Self::truncated_note(rs) {
-                    out.push('\n');
-                    out.push_str(&note);
+                    out.extend(text_lines(&note, LineRole::Other));
                 }
                 out
             }
-            Outcome::Affected(n) => {
-                if scan::squash_upper(&r.sql).starts_with("USE ") {
-                    "Database changed".into()
-                } else {
-                    format!("Query OK, {} affected {}", plural(*n as usize, "row", "rows"), self.my_time(r.elapsed))
-                }
-            }
-            Outcome::Error(e) | Outcome::Unknown(e) => e.clone(),
+            Outcome::Affected(n) => vec![if scan::squash_upper(&r.sql).starts_with("USE ") {
+                FormattedLine::plain(LineRole::Other, "Database changed")
+            } else {
+                FormattedLine::plain(
+                    LineRole::Footer,
+                    format!("Query OK, {} affected{} {}", plural(*n as usize, "row", "rows"), my_warnings(r.warnings), self.my_time(r.elapsed)),
+                )
+            }],
+            Outcome::Error(e) | Outcome::Unknown(e) => text_lines(e, LineRole::Other),
         }
     }
 
     pub(crate) fn my_table(&self, t: &Table) -> String {
-        let cell = |v: Option<&str>| v.unwrap_or("NULL").to_string();
+        join(&self.my_table_lines(t))
+    }
+
+    fn my_table_lines(&self, t: &Table) -> Vec<FormattedLine> {
+        let cell = |v: Option<&'_ str>| -> String { v.unwrap_or("NULL").to_string() };
         let mut w: Vec<usize> = t.headers.iter().map(|h| scan::width(h)).collect();
         for row in &t.rows {
             for (j, v) in row.iter().enumerate() {
@@ -491,91 +567,159 @@ impl Formatter {
             }
         }
         let rule = format!("+{}+", w.iter().map(|x| "-".repeat(x + 2)).collect::<Vec<_>>().join("+"));
-        let mut out = vec![rule.clone()];
-        out.push(format!("| {} |", t.headers.iter().enumerate().map(|(j, h)| scan::pad_right(h, w[j])).collect::<Vec<_>>().join(" | ")));
-        out.push(rule.clone());
+        // `| a | b |`
+        let line = |role: LineRole, cells: Vec<(String, bool, CellKind)>| {
+            let mut l = FormattedLine::new(role);
+            for (j, (text, right, kind)) in cells.iter().enumerate() {
+                l.span("|", CellKind::Rule);
+                l.push(" ");
+                l.cell(text, w[j], *right, Some(*kind));
+                l.push(" ");
+            }
+            l.span("|", CellKind::Rule);
+            l
+        };
+        let mut out = vec![FormattedLine::rule(LineRole::Border, &rule)];
+        out.push(line(LineRole::Header, t.headers.iter().map(|h| (h.clone(), false, CellKind::Header)).collect()));
+        out.push(FormattedLine::rule(LineRole::Border, &rule));
         for row in &t.rows {
-            let cells: Vec<String> = row
-                .iter()
-                .enumerate()
-                .map(|(j, v)| if t.right[j] { scan::pad_left(&cell(*v), w[j]) } else { scan::pad_right(&cell(*v), w[j]) })
-                .collect();
-            out.push(format!("| {} |", cells.join(" | ")));
+            out.push(line(LineRole::Row, row.iter().enumerate().map(|(j, v)| (cell(*v), t.right[j], t.kind(j, *v))).collect()));
         }
-        out.push(rule);
-        out.join("\n")
+        out.push(FormattedLine::rule(LineRole::Border, &rule));
+        out
     }
 
-    fn my_vertical(&self, t: &Table) -> String {
+    fn my_vertical(&self, t: &Table) -> Vec<FormattedLine> {
         let hw = t.headers.iter().map(|h| scan::width(h)).max().unwrap_or(0);
         let mut out = Vec::new();
         for (i, row) in t.rows.iter().enumerate() {
-            out.push(format!("*************************** {}. row ***************************", i + 1));
+            out.push(FormattedLine::rule(
+                LineRole::HeaderRule,
+                &format!("*************************** {}. row ***************************", i + 1),
+            ));
             for (j, v) in row.iter().enumerate() {
-                out.push(format!("{}: {}", scan::pad_left(&t.headers[j], hw), v.unwrap_or("NULL")));
+                let mut l = FormattedLine::new(LineRole::Row);
+                l.cell(&t.headers[j], hw, true, Some(CellKind::Header));
+                l.span(":", CellKind::Rule);
+                l.push(" ");
+                l.span(v.unwrap_or("NULL"), t.kind(j, *v));
+                out.push(l);
             }
-        }
-        out.join("\n")
-    }
-
-    // -- SQL*Plus -----------------------------------------------------------
-
-    fn ora(&self, r: &StatementResult) -> String {
-        let s = &self.settings;
-        let mut out = match &r.outcome {
-            Outcome::Rows(rs) => {
-                let t = Table::of(rs);
-                let n = t.rows.len();
-                let mut body = if s.sqlformat == SqlFormat::Csv { self.ora_csv(&t, rs) } else { self.ora_columns(&t) };
-                match s.feedback {
-                    _ if n == 0 => {
-                        if s.feedback.is_some() {
-                            body = "no rows selected".into();
-                        }
-                    }
-                    Some(min) if n >= min => body.push_str(&format!("\n\n{} selected.", plural(n, "row", "rows"))),
-                    _ => {}
-                }
-                if let Some(note) = Self::truncated_note(rs) {
-                    body.push('\n');
-                    body.push_str(&note);
-                }
-                body
-            }
-            Outcome::Affected(n) => match s.feedback {
-                Some(_) => format!("\n{}", ora_feedback(&r.sql, *n)),
-                None => String::new(),
-            },
-            Outcome::Error(e) | Outcome::Unknown(e) => ora_error(e, &r.sql),
-        };
-        if s.timing {
-            out.push_str(&format!("\nElapsed: {}", ora_time(r.elapsed)));
         }
         out
     }
 
-    fn ora_csv(&self, t: &Table, rs: &ResultSet) -> String {
-        let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
-        let mut out = vec![t.headers.iter().map(|h| quote(h)).collect::<Vec<_>>().join(",")];
-        for row in &t.rows {
-            out.push(
-                row.iter()
-                    .enumerate()
-                    .map(|(j, v)| match v {
-                        None => String::new(),
-                        Some(v) if rs.columns[j].kind == ValueKind::Number => v.to_string(),
-                        Some(v) => quote(v),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(","),
-            );
+    // -- SQL*Plus -----------------------------------------------------------
+
+    /// Dates and timestamps in the session's NLS formats, as SQL*Plus
+    /// prints them (`None`: no column to change).
+    fn ora_datetimes(&self, rs: &ResultSet) -> Option<ResultSet> {
+        let s = &self.settings;
+        let models: Vec<Option<&str>> = rs
+            .columns
+            .iter()
+            .map(|c| {
+                let model = match c.type_name.as_str() {
+                    "DATE" => &s.nls_date_format,
+                    "TIMESTAMP" | "TIMESTAMP WITH LOCAL TIME ZONE" => &s.nls_timestamp_format,
+                    "TIMESTAMP WITH TIME ZONE" => &s.nls_timestamp_tz_format,
+                    _ => return None,
+                };
+                (!model.trim().is_empty()).then_some(model.as_str())
+            })
+            .collect();
+        if models.iter().all(Option::is_none) {
+            return None;
         }
-        out.join("\n")
+        let n = rs.columns.len();
+        let cells = rs
+            .cells
+            .iter()
+            .enumerate()
+            .map(|(k, v)| match (v, models[k % n]) {
+                (Some(v), Some(model)) => Some(super::nls::format(v, model).map_or_else(|| v.clone(), Into::into)),
+                _ => v.clone(),
+            })
+            .collect();
+        Some(ResultSet { columns: rs.columns.clone(), cells, truncated: rs.truncated })
+    }
+
+    fn ora(&self, r: &StatementResult) -> Vec<FormattedLine> {
+        let s = &self.settings;
+        let mut out = match &r.outcome {
+            Outcome::Rows(rs) => {
+                let shown = self.ora_datetimes(rs);
+                let rs = shown.as_ref().unwrap_or(rs);
+                let t = Table::of(rs);
+                let n = t.rows.len();
+                let mut body = some_line(if s.sqlformat == SqlFormat::Csv { self.ora_csv(&t, rs) } else { self.ora_columns_lines(&t) });
+                match s.feedback {
+                    _ if n == 0 => {
+                        if s.feedback.is_some() {
+                            body = vec![FormattedLine::plain(LineRole::Footer, "no rows selected")];
+                        }
+                    }
+                    Some(min) if n >= min => {
+                        body.push(FormattedLine::plain(LineRole::Other, ""));
+                        body.push(FormattedLine::plain(LineRole::Footer, format!("{} selected.", plural(n, "row", "rows"))));
+                    }
+                    _ => {}
+                }
+                if let Some(note) = Self::truncated_note(rs) {
+                    body.extend(text_lines(&note, LineRole::Other));
+                }
+                body
+            }
+            // Created with compilation errors: the result's note says so
+            // ("Warning: Procedure created with compilation errors."), in
+            // place of "Procedure created.", as SQL*Plus prints it.
+            Outcome::Affected(_) if r.note.as_deref().is_some_and(|n| n.contains(COMPILED_WITH_ERRORS)) => {
+                vec![FormattedLine::plain(LineRole::Other, "")]
+            }
+            Outcome::Affected(n) => match s.feedback {
+                Some(_) => text_lines(&format!("\n{}", ora_feedback(&r.sql, *n)), LineRole::Other),
+                None => vec![FormattedLine::plain(LineRole::Other, "")],
+            },
+            Outcome::Error(e) | Outcome::Unknown(e) => text_lines(&ora_error(e, &r.sql), LineRole::Other),
+        };
+        if s.timing {
+            out.push(FormattedLine::plain(LineRole::Footer, format!("Elapsed: {}", ora_time(r.elapsed))));
+        }
+        out
+    }
+
+    /// SQLcl `SET SQLFORMAT csv`: quoted text, bare numbers.
+    fn ora_csv(&self, t: &Table, rs: &ResultSet) -> Vec<FormattedLine> {
+        let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+        let mut head = FormattedLine::new(LineRole::Header);
+        for (j, h) in t.headers.iter().enumerate() {
+            if j > 0 {
+                head.span(",", CellKind::Rule);
+            }
+            head.span(&quote(h), CellKind::Header);
+        }
+        let mut out = vec![head];
+        for row in &t.rows {
+            let mut l = FormattedLine::new(LineRole::Row);
+            for (j, v) in row.iter().enumerate() {
+                if j > 0 {
+                    l.span(",", CellKind::Rule);
+                }
+                let kind = t.kind(j, *v);
+                match *v {
+                    None => {}
+                    Some(v) if rs.columns[j].kind == ValueKind::Number => l.span(v, kind),
+                    Some(v) => l.span(&quote(v), kind),
+                }
+            }
+            out.push(l);
+        }
+        out
     }
 
     /// SQL*Plus columns: widths by type and COLUMN FORMAT, headings
     /// underlined, rows wrapped at LINESIZE, headings again every PAGESIZE.
-    pub(crate) fn ora_columns(&self, t: &Table) -> String {
+    fn ora_columns_lines(&self, t: &Table) -> Vec<FormattedLine> {
         let s = &self.settings;
         struct Col {
             heading: String,
@@ -623,72 +767,76 @@ impl Formatter {
             }
             groups.last_mut().expect("a group").push(j);
         }
-        let render = |j: usize, v: Option<&str>| -> Vec<String> {
+        // A cell's lines: the text shown on each (unpadded) and what it is.
+        let render = |j: usize, v: Option<&str>| -> Vec<(String, CellKind)> {
             let c = &cols[j];
+            let kind = t.kind(j, v);
             match v {
-                None => vec![if c.right { scan::pad_left(&c.null, c.width) } else { scan::pad_right(&c.null, c.width) }],
+                None => vec![(c.null.clone(), kind)],
                 Some(v) if c.right => {
                     let text = match &c.number_format {
                         Some(f) => number_with_model(v, f, c.width),
                         None => fit_number(v, c.width),
                     };
-                    vec![scan::pad_left(&text, c.width)]
+                    vec![(text, kind)]
                 }
                 Some(v) => {
                     // Wrapped at the column width.
                     let chars: Vec<char> = v.chars().collect();
                     if chars.is_empty() {
-                        return vec![" ".repeat(c.width)];
+                        return vec![(String::new(), kind)];
                     }
-                    chars.chunks(c.width.max(1)).map(|ch| scan::pad_right(&ch.iter().collect::<String>(), c.width)).collect()
+                    chars.chunks(c.width.max(1)).map(|ch| (ch.iter().collect::<String>(), kind)).collect()
                 }
             }
         };
-        let heading = |g: &[usize]| -> Vec<String> {
-            let h = g
-                .iter()
-                .map(|&j| {
-                    let c = &cols[j];
-                    let text: String = if !c.right && scan::width(&c.heading) > c.width { c.heading.chars().take(c.width).collect() } else { c.heading.clone() };
-                    if c.right { scan::pad_left(&text, c.width) } else { scan::pad_right(&text, c.width) }
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
+        let heading = |g: &[usize]| -> Vec<FormattedLine> {
+            let mut h = FormattedLine::new(LineRole::Header);
+            for (x, &j) in g.iter().enumerate() {
+                let c = &cols[j];
+                if x > 0 {
+                    h.push(" ");
+                }
+                let text: String = if !c.right && scan::width(&c.heading) > c.width { c.heading.chars().take(c.width).collect() } else { c.heading.clone() };
+                h.cell(&text, c.width, c.right, Some(CellKind::Header));
+            }
             let u = g.iter().map(|&j| "-".repeat(cols[j].width)).collect::<Vec<_>>().join(" ");
-            vec![h, u]
+            vec![h, FormattedLine::rule(LineRole::Border, &u)]
         };
         let per_page = if s.pagesize == 0 { usize::MAX } else { (s.pagesize.saturating_sub(2 * groups.len() + 1) / groups.len()).max(1) };
-        let mut out: Vec<String> = Vec::new();
+        let mut out: Vec<FormattedLine> = Vec::new();
         for (p, page) in t.rows.chunks(per_page.min(t.rows.len().max(1))).enumerate() {
             if p > 0 {
-                out.push(String::new());
+                out.push(FormattedLine::plain(LineRole::Other, ""));
             }
             if s.pagesize > 0 && s.heading {
-                // Headings for the first line group, rows follow per group.
-                for (gi, g) in groups.iter().enumerate() {
-                    if gi > 0 && groups.len() > 1 {
-                        // Later groups' headings come under the first's.
-                    }
+                // Each line group's headings, then the rows group by group.
+                for g in &groups {
                     out.extend(heading(g));
                 }
             }
             for row in page {
                 for g in &groups {
-                    let cells: Vec<Vec<String>> = g.iter().map(|&j| render(j, row[j])).collect();
+                    let cells: Vec<Vec<(String, CellKind)>> = g.iter().map(|&j| render(j, row[j])).collect();
                     let height = cells.iter().map(Vec::len).max().unwrap_or(1);
                     for k in 0..height {
-                        out.push(
-                            g.iter()
-                                .enumerate()
-                                .map(|(x, &j)| cells[x].get(k).cloned().unwrap_or_else(|| " ".repeat(cols[j].width)))
-                                .collect::<Vec<_>>()
-                                .join(" "),
-                        );
+                        let mut l = FormattedLine::new(LineRole::Row);
+                        for (x, &j) in g.iter().enumerate() {
+                            if x > 0 {
+                                l.push(" ");
+                            }
+                            let c = &cols[j];
+                            match cells[x].get(k) {
+                                Some((text, kind)) => l.cell(text, c.width, c.right, Some(*kind)),
+                                None => l.cell("", c.width, false, None),
+                            }
+                        }
+                        out.push(l);
                     }
                 }
             }
         }
-        out.join("\n")
+        out
     }
 }
 
@@ -932,6 +1080,20 @@ fn ora_feedback(sql: &str, n: u64) -> String {
     }
 }
 
+/// The end of the note on a PL/SQL unit created with compilation errors.
+pub(crate) const COMPILED_WITH_ERRORS: &str = "created with compilation errors.";
+
+/// "Warning: Procedure created with compilation errors." for the unit
+/// `sql` creates (`None`: it creates none).
+pub(crate) fn compiled_with_errors(sql: &str) -> Option<String> {
+    let (kind, _) = super::ora::created_unit(sql)?;
+    let mut k = kind.to_ascii_lowercase();
+    if let Some(f) = k.get(..1) {
+        k = f.to_ascii_uppercase() + &k[1..];
+    }
+    Some(format!("Warning: {k} {COMPILED_WITH_ERRORS}"))
+}
+
 /// SQL*Plus's error text.
 fn ora_error(e: &str, sql: &str) -> String {
     if e.contains("ORA-24344")
@@ -1033,6 +1195,7 @@ pub(crate) mod tests {
             error_kind: None,
             note: None,
             kind: crate::engine::StatementKind::Read,
+            warnings: 0,
         }
     }
 
@@ -1114,6 +1277,16 @@ pub(crate) mod tests {
         assert_eq!(f.format(&result("use shop", Outcome::Affected(0), 0), false), "Database changed");
         assert_eq!(f.format(&result("DELETE FROM t", Outcome::Affected(1), 3000), false), "Query OK, 1 row affected (0.003 sec)");
         assert_eq!(f.format(&result("SHOW WARNINGS", Outcome::Rows(rs(&[("Level", "VARCHAR")], &[])), 0), false), "Empty set (0.000 sec)");
+        // F15: the warning count, as the mysql client puts it.
+        let footer = |sql: &str, outcome: Outcome, n: u32| {
+            let out = f.format(&StatementResult { warnings: n, ..result(sql, outcome, 2000) }, false);
+            out.lines().last().unwrap_or_default().to_string()
+        };
+        let one = rs(&[("cast('abc' as signed)", "BIGINT")], &[&[Some("0")]]);
+        assert_eq!(footer("select cast('abc' as signed)", Outcome::Rows(one), 1), "1 row in set, 1 warning (0.002 sec)");
+        assert_eq!(footer("INSERT INTO t VALUES ('x')", Outcome::Affected(1), 1), "Query OK, 1 row affected, 1 warning (0.002 sec)");
+        assert_eq!(footer("UPDATE t SET a = 'x'", Outcome::Affected(3), 3), "Query OK, 3 rows affected, 3 warnings (0.002 sec)");
+        assert_eq!(footer("SELECT 1 FROM dual WHERE 0", Outcome::Rows(rs(&[("1", "INT")], &[])), 2), "Empty set, 2 warnings (0.002 sec)");
     }
 
     #[test]
@@ -1144,6 +1317,151 @@ pub(crate) mod tests {
         let r = rs(&[("A", "VARCHAR2"), ("B", "VARCHAR2")], &[&[Some("aaaaaaaaaaaa"), Some("bbbbbbbbbbbb")]]);
         let out = f.format(&result("SELECT", Outcome::Rows(r), 0), false);
         assert_eq!(out, "A\n------------\nB\n------------\naaaaaaaaaaaa\nbbbbbbbbbbbb\n\n1 row selected.");
+    }
+
+    // -- format_lines -------------------------------------------------------
+
+    use super::super::lines::{CellKind as K, FormattedLine, LineRole as R};
+
+    /// The lines of `r`, checked: they join to `format`, spans are sorted,
+    /// apart, inside the text, and never start or end on padding.
+    fn lines_of(f: &Formatter, r: &StatementResult, expanded: bool) -> Vec<FormattedLine> {
+        let lines = f.format_lines(r, expanded);
+        assert_eq!(super::super::lines::join(&lines), f.format(r, expanded));
+        for l in &lines {
+            assert!(!l.text.contains('\n'), "one line each: {l:?}");
+            let mut at = 0;
+            for s in &l.spans {
+                assert!(at <= s.range.start && s.range.start < s.range.end && s.range.end <= l.text.len(), "{l:?}");
+                let part = &l.text[s.range.clone()];
+                assert_eq!(part, part.trim_matches(' '), "a span covers padding: {l:?}");
+                at = s.range.end;
+            }
+        }
+        lines
+    }
+
+    /// Each span's text and kind.
+    fn parts(l: &FormattedLine) -> Vec<(&str, K)> {
+        l.spans.iter().map(|s| (&l.text[s.range.clone()], s.kind)).collect()
+    }
+
+    fn roles(lines: &[FormattedLine]) -> Vec<R> {
+        lines.iter().map(|l| l.role).collect()
+    }
+
+    #[test]
+    fn psql_aligned_lines() {
+        let mut f = fmt(Engine::Postgres);
+        f.settings.null = "(null)".into();
+        f.settings.timing = true;
+        let r = rs(&[("name", "text"), ("total", "numeric"), ("paid", "bool")], &[
+            &[Some("RuPay"), Some("12.50"), Some("t")],
+            &[Some("Visa"), None, Some("f")],
+        ]);
+        let lines = lines_of(&f, &result("SELECT …", Outcome::Rows(r), 1000), false);
+        assert_eq!(roles(&lines), [R::Header, R::HeaderRule, R::Row, R::Row, R::Footer, R::Footer]);
+        assert_eq!(parts(&lines[0]), [("name", K::Header), ("|", K::Rule), ("total", K::Header), ("|", K::Rule), ("paid", K::Header)]);
+        assert_eq!(parts(&lines[1]), [("-------+--------+------", K::Rule)]);
+        assert_eq!(parts(&lines[2]), [
+            ("RuPay", K::Value(ValueKind::Text)),
+            ("|", K::Rule),
+            ("12.50", K::Value(ValueKind::Number)),
+            ("|", K::Rule),
+            ("t", K::Value(ValueKind::Bool)),
+        ]);
+        assert_eq!(parts(&lines[3])[2], ("(null)", K::Null));
+        assert_eq!(lines[4].text, "(2 rows)");
+        assert!(lines[5].text.starts_with("Time: "));
+    }
+
+    #[test]
+    fn psql_wrapped_values_border_2_and_unicode_lines() {
+        let mut f = fmt(Engine::Postgres);
+        f.settings.border = 2;
+        f.settings.linestyle = LineStyle::Unicode;
+        let r = rs(&[("note", "text")], &[&[Some("one\ntwo")]]);
+        let lines = lines_of(&f, &result("SELECT", Outcome::Rows(r), 0), false);
+        assert_eq!(roles(&lines), [R::Border, R::Header, R::HeaderRule, R::Row, R::Row, R::Border, R::Footer]);
+        // Each line of the value has its span; the continuation mark is a rule.
+        assert_eq!(parts(&lines[3]), [("│", K::Rule), ("one", K::Value(ValueKind::Text)), ("↵", K::Rule), ("│", K::Rule)]);
+        assert_eq!(parts(&lines[4]), [("│", K::Rule), ("two", K::Value(ValueKind::Text)), ("│", K::Rule)]);
+    }
+
+    #[test]
+    fn psql_expanded_lines() {
+        let f = fmt(Engine::Postgres);
+        let r = rs(&[("id", "int4"), ("batch_date", "date")], &[&[Some("3104"), None]]);
+        let lines = lines_of(&f, &result("SELECT", Outcome::Rows(r), 0), true);
+        assert_eq!(roles(&lines), [R::HeaderRule, R::Row, R::Row]);
+        assert_eq!(parts(&lines[0]), [("-[", K::Rule), ("RECORD", K::Rule), ("1", K::Rule), ("]----", K::Rule)]);
+        assert_eq!(parts(&lines[1]), [("id", K::Header), ("|", K::Rule), ("3104", K::Value(ValueKind::Number))]);
+        // NULL shows as nothing by default: no span.
+        assert_eq!(parts(&lines[2]), [("batch_date", K::Header), ("|", K::Rule)]);
+    }
+
+    #[test]
+    fn psql_unaligned_and_csv_lines() {
+        let mut f = fmt(Engine::Postgres);
+        f.settings.format = PgFormat::Unaligned;
+        let r = || rs(&[("a", "int4"), ("b", "text")], &[&[Some("1"), Some("x, y")]]);
+        let lines = lines_of(&f, &result("SELECT", Outcome::Rows(r()), 0), false);
+        assert_eq!(roles(&lines), [R::Header, R::Row, R::Footer]);
+        assert_eq!(parts(&lines[1]), [("1", K::Value(ValueKind::Number)), ("|", K::Rule), ("x, y", K::Value(ValueKind::Text))]);
+        f.settings.format = PgFormat::Csv;
+        let lines = lines_of(&f, &result("SELECT", Outcome::Rows(r()), 0), false);
+        assert_eq!(roles(&lines), [R::Header, R::Row]);
+        assert_eq!(lines[1].text, "1,\"x, y\"");
+        assert!(lines[1].spans.is_empty());
+    }
+
+    #[test]
+    fn mysql_table_and_vertical_lines() {
+        let f = fmt(Engine::MySql);
+        // MariaDB reports tinyint(1) as BOOLEAN.
+        let r = || rs(&[("id", "INT"), ("active", "BOOLEAN"), ("note", "VARCHAR")], &[&[Some("1042"), Some("1"), None]]);
+        let lines = lines_of(&f, &result("SELECT", Outcome::Rows(r()), 1000), false);
+        assert_eq!(roles(&lines), [R::Border, R::Header, R::Border, R::Row, R::Border, R::Footer]);
+        assert_eq!(parts(&lines[0]), [("+------+--------+------+", K::Rule)]);
+        assert_eq!(parts(&lines[3]), [
+            ("|", K::Rule),
+            ("1042", K::Value(ValueKind::Number)),
+            ("|", K::Rule),
+            ("1", K::Value(ValueKind::Bool)),
+            ("|", K::Rule),
+            ("NULL", K::Null),
+            ("|", K::Rule),
+        ]);
+        let lines = lines_of(&f, &result("SELECT", Outcome::Rows(r()), 1000), true);
+        assert_eq!(roles(&lines), [R::HeaderRule, R::Row, R::Row, R::Row, R::Footer]);
+        assert_eq!(parts(&lines[1]), [("id", K::Header), (":", K::Rule), ("1042", K::Value(ValueKind::Number))]);
+        assert_eq!(parts(&lines[3]), [("note", K::Header), (":", K::Rule), ("NULL", K::Null)]);
+        let ok = lines_of(&f, &result("DELETE FROM t", Outcome::Affected(1), 0), false);
+        assert_eq!(roles(&ok), [R::Footer]);
+    }
+
+    #[test]
+    fn sqlplus_columns_and_csv_lines() {
+        let mut f = fmt(Engine::Oracle);
+        f.settings.null = "-".into();
+        let r = || rs(&[("MONTH", "VARCHAR2"), ("AMOUNT", "NUMBER"), ("AT", "VARCHAR2")], &[&[Some("2026-12"), Some("153865232"), None]]);
+        let lines = lines_of(&f, &result("SELECT", Outcome::Rows(r()), 0), false);
+        assert_eq!(roles(&lines), [R::Header, R::Border, R::Row, R::Other, R::Footer]);
+        assert_eq!(parts(&lines[0]), [("MONTH", K::Header), ("AMOUNT", K::Header), ("AT", K::Header)]);
+        assert_eq!(parts(&lines[1]), [("-------", K::Rule), ("----------", K::Rule), ("--", K::Rule)]);
+        assert_eq!(parts(&lines[2]), [("2026-12", K::Value(ValueKind::Text)), ("153865232", K::Value(ValueKind::Number)), ("-", K::Null)]);
+        assert_eq!(lines[4].text, "1 row selected.");
+        f.settings.sqlformat = SqlFormat::Csv;
+        let lines = lines_of(&f, &result("SELECT", Outcome::Rows(r()), 0), false);
+        assert_eq!(parts(&lines[0])[0], ("\"MONTH\"", K::Header));
+        assert_eq!(parts(&lines[1]), [
+            ("\"2026-12\"", K::Value(ValueKind::Text)),
+            (",", K::Rule),
+            ("153865232", K::Value(ValueKind::Number)),
+            (",", K::Rule),
+        ]);
+        let done = lines_of(&f, &result("update t set a = 1", Outcome::Affected(2), 0), false);
+        assert_eq!(done.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["", "2 rows updated."]);
     }
 
     #[test]

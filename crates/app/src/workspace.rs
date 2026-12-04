@@ -300,6 +300,8 @@ impl Workspace {
         let scripts_view = cx.new(|cx| ScriptsView::new(window, cx));
         let connections = ConnectionRegistry::global(cx);
         let subscriptions = vec![
+            // The active tab's line is muted while the window is not active.
+            cx.observe_window_activation(window, |_, _, cx| cx.notify()),
             cx.subscribe_in(&scripts_view, window, |this, _, event: &ScriptsViewEvent, _, cx| match event {
                 // Tabs on any connection showing the renamed file follow it.
                 ScriptsViewEvent::Renamed { from, to } => {
@@ -476,6 +478,18 @@ impl Workspace {
     /// The connection whose tab is in front, if any.
     pub fn front_connection(&self) -> Option<Uuid> {
         self.conns.active_id()
+    }
+
+    /// The front connection's environment, if it has one.
+    pub fn front_environment(&self, cx: &App) -> Option<jnana_db::Environment> {
+        let id = self.conns.active_id()?;
+        ConnectionRegistry::global(cx).read(cx).profile(id).and_then(|p| p.environment)
+    }
+
+    /// The active tab's line colour now, one for the connection strip and the
+    /// documents bar (canvas 6.16 v14).
+    pub fn active_tab_line_color(&self, window: &Window, cx: &App) -> gpui_kit::Hsla {
+        jnana_ui::active_tab_line_color(self.front_environment(cx), window, cx)
     }
 
     /// Every query tab of every open connection.
@@ -908,11 +922,14 @@ impl Workspace {
         // reopens its connection when that was closed (decision 8).
         if let Some(terminal) = self.front_terminal() {
             self.cursor = (1, 1);
+            // Back and forward visit terminals too.
+            self.nav.visit(terminal.entity_id());
             terminal.update(cx, |t, cx| t.focus_prompt(window, cx));
             self.sync_table_context(cx);
             return;
         }
         if let Some(history) = self.front_history() {
+            self.nav.visit(history.entity_id());
             self.focus_history(&history, window, cx);
             self.sync_table_context(cx);
             return;
@@ -1041,12 +1058,40 @@ impl Workspace {
         }
     }
 
-    /// Brings the query tab before (or after) the front one forward, on the
-    /// connection in front, wrapping around at the ends.
+    /// Brings the tab before (or after) the front one forward, on the
+    /// connection in front, in strip order (query tabs, then terminals,
+    /// then result history tabs), wrapping around at the ends. A terminal
+    /// or history tab in front steps from its own place.
     fn step_query_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        enum Stop {
+            Query(usize),
+            Terminal(Entity<jnana_terminal::TerminalTab>),
+            History(Entity<jnana_history::HistoryTab>),
+        }
         let Some(conn) = self.conns.active() else { return };
-        if let Some(ix) = crate::conn_tabs::wrap_step(conn.front, conn.len(), forward) {
-            self.select_query_tab(ix, window, cx);
+        let (id, front, queries) = (conn.id, conn.front, conn.len());
+        let mut stops: Vec<Stop> = (0..queries).map(Stop::Query).collect();
+        stops.extend(self.terminals_of(id).into_iter().map(Stop::Terminal));
+        stops.extend(self.histories_of(id).into_iter().map(Stop::History));
+        let here = match self.conns.front_other() {
+            Some(other) => stops.iter().position(|s| match s {
+                Stop::Terminal(t) => t.entity_id().as_u64() == other,
+                Stop::History(h) => h.entity_id().as_u64() == other,
+                Stop::Query(_) => false,
+            }),
+            None => Some(front),
+        };
+        let Some(next) = crate::conn_tabs::wrap_step(here.unwrap_or(front), stops.len(), forward) else { return };
+        match &stops[next] {
+            Stop::Query(ix) => self.select_query_tab(*ix, window, cx),
+            Stop::Terminal(t) => {
+                let t = t.clone();
+                self.select_terminal(&t, window, cx);
+            }
+            Stop::History(h) => {
+                let h = h.clone();
+                self.select_history(&h, window, cx);
+            }
         }
     }
 
@@ -1088,6 +1133,10 @@ impl Workspace {
         loop {
             let next = if forward { self.nav.forward() } else { self.nav.back() };
             let Some(id) = next else { return };
+            // A terminal or result history tab visited comes back as well.
+            if self.show_terminal(id, window, cx) || self.show_history_tab(id, window, cx) {
+                return;
+            }
             let Some(tab) = self.find_query(id) else { continue };
             if self.conns.show_query(&tab) {
                 if let Some(conn) = self.conns.active_id() {
@@ -1463,6 +1512,9 @@ impl Workspace {
 
         let theme = cx.theme().clone();
         let active_ix = self.conns.active_index();
+        // The active connection's line (canvas 6.16 v14): the same colour as
+        // the documents bar's, from the front connection's environment.
+        let line = self.active_tab_line_color(window, cx);
         // Connections behind with a run that finished out of sight.
         let unseen: HashSet<Uuid> = self
             .conns
@@ -1518,7 +1570,7 @@ impl Workspace {
                             .mr(rems(-0.375))
                             .child(StatusMark::new(info.state.clone())),
                     )
-                    .suffix(
+                    .suffix(jnana_ui::tab_suffix(
                         h_flex()
                             .items_center()
                             .when(down, |this| {
@@ -1543,7 +1595,8 @@ impl Workspace {
                                         this.request_close_connection(id, window, cx)
                                     })),
                             )),
-                    )
+                        (active_ix == ix).then_some(line),
+                    ))
                     // A press hides the tooltip until the pointer leaves the
                     // tab: it neither lingers after a click nor covers the
                     // context menu.
@@ -1603,7 +1656,12 @@ impl Workspace {
             .flex_initial()
             .min_w_0()
             .h_full()
-            .items_center()
+            // The tabs stand on the title bar's bottom hairline (canvas 6.16):
+            // bottom-aligned and lowered over its 1px row, so the selected
+            // tab's line lies on that hairline flush, with no half-pixel seam.
+            .items_end()
+            .relative()
+            .top(px(1.))
             // A right-click outside any tab (on the "+") opens no menu.
             .capture_any_mouse_down(move |event, _, _| {
                 if event.button == MouseButton::Right {
@@ -1769,6 +1827,9 @@ impl Workspace {
         };
         let titles: Vec<SharedString> = conn.all().map(|q| q.read(cx).title()).collect();
         let labels = self.tab_labels(&titles, conn.front, window, cx);
+        // The selected tab's line (canvas 6.15 A), in the front connection's
+        // environment colour (6.16 v14), muted in an inactive window.
+        let line = self.active_tab_line_color(window, cx);
         let tabs: Vec<Tab> = conn
             .all()
             .enumerate()
@@ -1833,7 +1894,7 @@ impl Workspace {
                             this.child(Icon::new(icon).xsmall().text_color(cx.theme().muted_foreground))
                         }
                     }))
-                    .suffix(
+                    .suffix(jnana_ui::tab_suffix(
                         h_flex()
                             .items_center()
                             // The tab in front has a menu of its own: rename,
@@ -1863,7 +1924,8 @@ impl Workspace {
                                         })),
                                 ))
                             }),
-                    )
+                        front.then_some(line),
+                    ))
             })
             .collect();
         // Terminal tabs after the query tabs (decision 1), history tabs after
@@ -1882,8 +1944,8 @@ impl Workspace {
             None => (!conn.is_empty()).then_some(conn.front),
         };
         let n_terminals = terminals.len();
-        let terminal_tabs = self.render_terminal_tabs(conn_id, cx);
-        let history_tabs = self.render_history_tabs(conn_id, cx);
+        let terminal_tabs = self.render_terminal_tabs(conn_id, line, cx);
+        let history_tabs = self.render_history_tabs(conn_id, line, cx);
         TabBar::new(ElementId::Name(format!("documents-{}", conn_id).into()))
             .track_scroll(&self.query_tabs_scroll)
             .when_some(selected, |bar, ix| bar.selected_index(ix))
@@ -2924,10 +2986,6 @@ impl Render for Workspace {
                 .child(div().id("first-run").test_support().flex_1().min_h_0().child(start));
         }
         let title_bar = self.render_title_bar(window, cx);
-        let front_is_production = self.conns.active_id().is_some_and(|id| {
-            ConnectionRegistry::global(cx).read(cx).profile(id).and_then(|p| p.environment)
-                == Some(jnana_db::Environment::Production)
-        });
         let documents = self.render_documents(window, cx);
         let status_bar = self.render_status_bar(cx);
         let rail = self.render_rail(cx);
@@ -3049,14 +3107,9 @@ impl Render for Workspace {
                 }));
             }))
             .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, window, cx| this.on_drop_paths(paths, window, cx)))
+            // The title bar keeps its plain hairline in every environment; the
+            // environment shows in the active tabs' lines (canvas 6.16 v14).
             .child(TitleBar::new().child(title_bar))
-            // A production database in front draws one line across the whole
-            // window, the only place the tab bar spends strong colour.
-            // 2px: a physical rule, not layout spacing.
-            .when(front_is_production, |this| {
-                // Drawn over the title bar's own hairline, not under it.
-                this.child(div().w_full().h(px(2.)).mt(px(-1.)).flex_none().bg(cx.theme().danger))
-            })
             .child(
                 h_flex().flex_1().min_h_0().child(rail).child(div().flex_1().min_w_0().h_full().child(
                     h_resizable("workspace-split")

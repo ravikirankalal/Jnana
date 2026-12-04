@@ -48,6 +48,13 @@ fn is_true(v: &str) -> bool {
 /// raw lines (prefer [`server_output`], whose lines go to
 /// [`super::Console::server_output`]).
 pub async fn describe(session: &Arc<UserSession>, meta: &Meta, f: &Formatter) -> Result<String> {
+    // psql's describe commands print NULL as an empty cell: `\pset null`
+    // is for query results only.
+    let mut plain = f.clone();
+    if session.engine() == Engine::Postgres {
+        plain.settings.null.clear();
+    }
+    let f = &plain;
     let out = match (meta, session.engine()) {
         (Meta::Describe { name, verbose }, Engine::Postgres) => pg_describe(session, name, *verbose, f).await?,
         (Meta::Describe { name, .. }, Engine::Oracle) => ora_describe(session, name).await?,
@@ -57,6 +64,10 @@ pub async fn describe(session: &Arc<UserSession>, meta: &Meta, f: &Formatter) ->
         }
         (Meta::List { kind, pattern, verbose }, _) => pg_list(session, *kind, pattern.as_deref(), *verbose, f).await?,
         (Meta::Status, _) => my_status(session).await?,
+        // As the mysql client: SHOW WARNINGS only when the statement's
+        // packets counted some. The server's list outlives statements that
+        // use no tables, so reading it every time repeats old ones.
+        (Meta::Warnings, _) if session.last_warnings() == 0 => String::new(),
         (Meta::Warnings, _) => {
             let rs = rows(session, "SHOW WARNINGS").await?;
             (0..rs.row_count()).map(|r| format!("{} (Code {}): {}", cell(&rs, r, 0), cell(&rs, r, 1), cell(&rs, r, 2))).collect::<Vec<_>>().join("\n")
@@ -67,16 +78,25 @@ pub async fn describe(session: &Arc<UserSession>, meta: &Meta, f: &Formatter) ->
         }
         (Meta::ShowErrors { object }, _) => ora_errors(session, object.as_ref()).await?,
         (Meta::ServerOutput, _) => server_output(session).await?.join("\n"),
+        // Each after a blank line, as the mysql client prints them.
+        (Meta::MoreResults, _) => {
+            session.take_more_results().iter().map(|r| format!("\n{}", f.format(r, false))).collect::<Vec<_>>().join("\n")
+        }
     };
     Ok(scan::trim_lines(&out))
 }
 
-/// What Oracle's DBMS_OUTPUT holds now (empty on the other engines); read
-/// after each statement [`super::Console::follow_up`] names, and given to
+/// What the server printed for the last statement, shown above its result:
+/// Oracle's DBMS_OUTPUT, PostgreSQL's notices as psql prints them
+/// (`NOTICE:  …`, `DETAIL:  …`, `HINT:  …`, in order, also before an
+/// error); nothing on MySQL. Read after each statement
+/// [`super::Console::follow_up`] names, and given to
 /// [`super::Console::server_output`].
 pub async fn server_output(session: &Arc<UserSession>) -> Result<Vec<String>> {
-    if session.engine() != Engine::Oracle {
-        return Ok(Vec::new());
+    match session.engine() {
+        Engine::Oracle => {}
+        Engine::Postgres => return Ok(notice_lines(&session.take_notices())),
+        Engine::MySql => return Ok(Vec::new()),
     }
     let (handle, done) = session.start_owned(|s| async move {
         let backend = s.backend();
@@ -93,6 +113,20 @@ pub async fn server_output(session: &Arc<UserSession>) -> Result<Vec<String>> {
     let r = done.await;
     drop(handle);
     r.map_err(|e| anyhow!(e.to_string()))?
+}
+
+/// Notices as psql prints them: `SEVERITY:  message`, then its `DETAIL:`
+/// and `HINT:` lines (a multi-line message keeps its lines).
+pub(crate) fn notice_lines(notices: &[crate::Notice]) -> Vec<String> {
+    let mut out = Vec::new();
+    for n in notices {
+        for (label, text) in [(n.severity, Some(n.message.as_str())), ("DETAIL", n.detail.as_deref()), ("HINT", n.hint.as_deref())] {
+            if let Some(text) = text {
+                out.push(format!("{label}:  {text}"));
+            }
+        }
+    }
+    out.into_iter().flat_map(|l| l.lines().map(str::to_string).collect::<Vec<_>>()).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -358,6 +392,7 @@ async fn pg_list(s: &Arc<UserSession>, kind: ListKind, pattern: Option<&str>, ve
                 headers: vec!["Role name".into(), "Attributes".into()],
                 rows: data.iter().map(|r| r.iter().map(|c| c.as_deref()).collect()).collect(),
                 right: vec![false, false],
+                kinds: vec![crate::ValueKind::Text; 2],
             };
             return Ok(f.pg_rows(&t, Some("List of roles"), false));
         }
@@ -389,6 +424,11 @@ async fn pg_list(s: &Arc<UserSession>, kind: ListKind, pattern: Option<&str>, ve
     Ok(f.pg_rows(&Table::of(&rs), Some(title), false))
 }
 
+/// psql's `\d name` when nothing matches.
+pub(crate) fn pg_not_found(name: &str) -> String {
+    format!("Did not find any relation named \"{name}\".")
+}
+
 async fn pg_describe(s: &Arc<UserSession>, name: &str, verbose: bool, f: &Formatter) -> Result<String> {
     let filter = pg_filter(Some(name), "n.nspname", "c.relname", "pg_catalog.pg_table_is_visible(c.oid)", "");
     let found = rows(
@@ -399,7 +439,8 @@ async fn pg_describe(s: &Arc<UserSession>, name: &str, verbose: bool, f: &Format
     )
     .await?;
     if found.row_count() == 0 {
-        return Ok(format!("Did not find any relation named \"{name}\"."));
+        // psql fails the command (ON_ERROR_STOP stops on it): an error.
+        bail!(pg_not_found(name));
     }
     let mut plain = f.clone();
     plain.settings.footer = false;
@@ -520,6 +561,11 @@ fn ora_name(name: &str) -> (String, String) {
     }
 }
 
+/// SQL*Plus's DESCRIBE of an object that doesn't exist.
+pub(crate) fn ora_not_found(name: &str) -> String {
+    format!("ERROR:\nORA-04043: object {} does not exist", name.to_ascii_uppercase())
+}
+
 async fn ora_describe(s: &Arc<UserSession>, name: &str) -> Result<String> {
     let (mut owner, mut obj) = ora_name(name);
     let columns = |owner: &str, obj: &str| {
@@ -548,7 +594,8 @@ async fn ora_describe(s: &Arc<UserSession>, name: &str) -> Result<String> {
         if kind.row_count() > 0 {
             return Ok(format!("DESCRIBE of a {} isn't supported in Jnana's terminal yet", cell(&kind, 0, 0).to_ascii_lowercase()));
         }
-        return Ok(format!("ERROR:\nORA-04043: object {} does not exist", name.to_ascii_uppercase()));
+        // A failure, as SQL*Plus counts it: the block gets the error mark.
+        bail!(ora_not_found(name));
     }
     let mut lines: Vec<(String, String, String)> = Vec::new();
     for r in 0..rs.row_count() {

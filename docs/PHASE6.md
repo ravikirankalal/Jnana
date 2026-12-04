@@ -143,6 +143,40 @@ The canvas records which idea comes from which app.
     - **The Settings button** in the status header shows how many settings have changed (e.g. "2 changed").
     - **Typed SET commands** update the settings view live, and count as changed just like changes made in the view.
     - **Ways in:** the status header's Settings button, and ⌘K "terminal set" (Terminal settings, Reset terminal settings to defaults, Preferences › Terminal, New terminal ⌃`).
+15. **Live test answers (project owner, 5 Dec; docs/testing/phase6-terminal-live.md).**
+    - **Read-only PL/SQL stays a write.** An anonymous block or EXEC that the classifier can't prove read-only (even `dbms_output.put_line`) opens the commit gate, as any unclassifiable statement does.
+    - **`WHENEVER SQLERROR EXIT` stops without committing.** On an error it stops the rest of the script or input and rolls back. It never commits implicitly, and the block says so. `EXIT COMMIT` in the clause is not honoured either; the terminal never commits on its own.
+    - **Postgres notices are shown.** `RAISE NOTICE` / `WARNING` print above the result as psql prints them (`NOTICE:  …`, `DETAIL:`, `HINT:`), also when the statement then fails. This needs a vendored sqlx-postgres 0.9.1 that keeps notices (owner's choice over a log hook).
+    - **Oracle `LOAD` doesn't commit (owner, 5 Dec).** Unlike SQLcl, the loaded rows stay in the open transaction, shown by the `txn` pill and kept behind the commit gate. A commit there would also commit the session's other pending work and get around the gate. psql `\copy` and mysql `LOAD DATA` commit only when no transaction is open, as their clients do.
+16. **Terminal look (project owner, 5 Dec; canvas Dcjn6nPmQErXrEgV82Q7vx, row 6.14 D and 6.13). The owner first picked C, then D.**
+    - **The context sits before the cursor, on the line you type on:**
+      - Joined pills: the engine with its short version (`pg 16`, `maria 11.4`, `ora 23ai`), then `user@db` (plus `/schema` when it isn't the default).
+      - `txn N` (ochre) or `aborted` (red, Postgres only), only while one applies; `prod` (red) on Production.
+      - The pills take at most a third of the columns. Collapse order: user@db becomes db, then the db pill becomes an icon.
+      - The engine pill with its version never collapses on the live line (owner, 5 Dec, after a live check: "it should always show up").
+    - **One cursor on every engine:** `❯` (danger tone when aborted) replaces `shop=>`, `MariaDB [shop]>` and `SQL>` on screen.
+      - Continuation lines get a muted `❯` aligned under it, and long input wraps with a hanging indent.
+      - Files (tee, SPOOL) keep the client-native prompt.
+      - Prompt-setting commands stay unsupported.
+    - **Status and timing** (or the running hint) sit at the right end of the input line, and the input wraps before them.
+    - **Past blocks** keep the same prompt, dim and compact.
+    - **Transaction rail:** in the gutter, ochre while a transaction is open, red from the statement that aborted it.
+    - **Status header:** host and session id, plus "In transaction · N writes · open …" while a transaction is open.
+    - **Highlighting:**
+      - Past statements keep the editor's SQL colours.
+      - Results are coloured by type in the client's own layout. "Colour results" is on by default; off removes only the value tones.
+      - Messages are styled by kind.
+    - **Table rules** are hairlines tight under the header. An ok block's mark is a success-tone dot.
+    - **Built and approved:** the owner checked it live on build da190dd ("Looks good", 5 Dec).
+17. **Active-tab line (project owner, 5 Dec; canvas Dcjn6nPmQErXrEgV82Q7vx, rows 6.15 A and 6.16).** The owner: "make it blue so that we can easily see which tab is active", then "do the same for connection active tab too".
+    - **The line:** the active tab in the documents bar (query, terminal and history tabs) and the active connection tab get a 2px line at their bottom edge. It sits on the strip's 1px bottom hairline and covers it under that tab, so the strip's bottom reads as one line that thickens under the active tab.
+    - **Colour:**
+      - Both lines take the front connection's environment (owner's canvas comment, 5 Dec): `danger` on Production, `warning` on Staging, `primary` on Local. `muted_foreground` while the window isn't active.
+      - Development is blue for now (open point).
+      - The window-wide 2px Production rule is removed: "let us not use full line for production, we will keep it limited to the active tab".
+    - **Unchanged:** the tab style (TabVariant::Tab), the 32px rows, the fill and the close button. The kit's Underline variant (6.15 B) was not chosen.
+    - **Width:** the line spans the tab's full outer box, side hairlines included. On a question about the line looking wider than the tab, the owner kept it.
+    - **Built and approved:** the owner checked it live on build fcc99f3 ("Looks good", 5 Dec).
 
 ## Steps
 

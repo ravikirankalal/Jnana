@@ -114,6 +114,13 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Brings terminal `tab` to the front and focuses its prompt (the
+    /// automation driver's focus_terminal).
+    pub(crate) fn focus_terminal(&mut self, tab: &Entity<TerminalTab>, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_terminal(tab, window, cx);
+        tab.update(cx, |t, cx| t.focus_prompt(window, cx));
+    }
+
     /// Brings the tab with entity id `id` forward when it is a terminal;
     /// whether it was one.
     pub(super) fn show_terminal(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -145,6 +152,7 @@ impl Workspace {
         self.number_terminals(connection, cx);
         self.terminal_subscriptions.remove(&tab.entity_id());
         self.conns.clear_other(tab.entity_id().as_u64());
+        self.nav.remove(tab.entity_id());
         tab.update(cx, |t, cx| t.close(false, cx));
         self.persist_session(cx);
         self.focus_front(window, cx);
@@ -209,7 +217,8 @@ impl Workspace {
     /// The terminal tabs of connection `connection` for its strip, after its
     /// query tabs: the terminal mark (a spinner while running), the
     /// transaction pin, the close button.
-    pub(super) fn render_terminal_tabs(&self, connection: Uuid, cx: &mut Context<Self>) -> Vec<Tab> {
+    /// `line` is the selected tab's line colour (canvas 6.15 A).
+    pub(super) fn render_terminal_tabs(&self, connection: Uuid, line: gpui_kit::Hsla, cx: &mut Context<Self>) -> Vec<Tab> {
         let front = self.conns.front_other();
         let theme = cx.theme().clone();
         self.terminals_of(connection)
@@ -244,13 +253,16 @@ impl Workspace {
                             this.child(Icon::new(AppIcon::Terminal).xsmall().text_color(theme.muted_foreground))
                         }
                     }))
-                    .suffix(h_flex().items_center().child(tab_close(
-                        group,
-                        is_front,
-                        Button::new(("close-terminal", tab.entity_id().as_u64()))
-                            .accessibility_label("Close terminal")
-                            .on_click(cx.listener(move |this, _, window, cx| this.request_close_terminal(&close, window, cx))),
-                    )))
+                    .suffix(jnana_ui::tab_suffix(
+                        h_flex().items_center().child(tab_close(
+                            group,
+                            is_front,
+                            Button::new(("close-terminal", tab.entity_id().as_u64()))
+                                .accessibility_label("Close terminal")
+                                .on_click(cx.listener(move |this, _, window, cx| this.request_close_terminal(&close, window, cx))),
+                        )),
+                        is_front.then_some(line),
+                    ))
             })
             .collect()
     }

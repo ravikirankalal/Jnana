@@ -54,7 +54,7 @@ pub use gate::{ConfirmToken, Confirmation, Gated, Reason, RefuseReason, Refusal,
 pub use session::ManualClock;
 pub use ssh::{HopResult, test_tunnel, test_tunnel_to};
 pub use tls::CertInfo;
-pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, StreamEvent, StreamOutcome, StreamSummary};
+pub use stream::{CHUNK_ROWS, FIRST_CHUNK_ROWS, Notice, StreamEvent, StreamOutcome, StreamSummary};
 pub use control::{CancelError, CancelPath, CancelUnavailable, Capabilities};
 pub use meta::{MetaError, MetaPriority, MetaRequest, MetaSlot, MetaTicket};
 #[cfg(any(test, feature = "test-support"))]
@@ -337,6 +337,9 @@ pub struct StatementResult {
     pub note: Option<String>,
     /// Read, write or DDL, by the session's dialect (for presentation).
     pub kind: engine::StatementKind,
+    /// MySQL: the warnings the server counted for the statement (the
+    /// client's "1 row in set, 1 warning"); 0 elsewhere.
+    pub warnings: u32,
 }
 
 /// The outcome of a COMMIT the link dropped under (the approved "Outcome
@@ -443,7 +446,15 @@ pub struct ColumnInfo {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServerInfo {
     pub version: String,
+    /// The session's database: PostgreSQL `current_database()`, Oracle the
+    /// service, MySQL `DATABASE()` (empty when none; updated after `USE`).
     pub current_database: String,
+    /// The session's current schema: PostgreSQL `current_schema()`, Oracle
+    /// `SYS_CONTEXT('USERENV','CURRENT_SCHEMA')`; empty on MySQL (a
+    /// database is its schema) or when there is none. Read when the session
+    /// opens or reconnects and after a statement that can change it (`SET
+    /// search_path`, `ALTER SESSION SET CURRENT_SCHEMA`, `USE`, …).
+    pub current_schema: String,
     pub current_user: String,
     /// Backend process / session id on the server, shown for transparency and
     /// used to cancel running statements.

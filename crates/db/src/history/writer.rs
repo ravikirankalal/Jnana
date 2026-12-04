@@ -156,6 +156,36 @@ fn migrate(conn: &Connection) -> Result<()> {
 }
 const IMPORTED_KEY: &str = "imported_jsonl";
 
+/// `meta` key of the next run id, shared by every process using the file.
+const NEXT_RUN_KEY: &str = "next_run_id";
+
+/// Takes the next run id from the file's counter, in one write statement
+/// (atomic across processes sharing the file): never one handed out
+/// before, nor one below a run already written (a file from before the
+/// counter, or a writer that numbered runs itself).
+pub(crate) fn take_run_id(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.prepare_cached(
+        "INSERT INTO meta (key, value) VALUES (?1, (SELECT coalesce(max(id), 0) + 2 FROM runs)) \
+         ON CONFLICT (key) DO UPDATE SET \
+            value = max(CAST(value AS INTEGER), (SELECT coalesce(max(id), 0) + 1 FROM runs)) + 1 \
+         RETURNING CAST(value AS INTEGER) - 1",
+    )?
+    .query_row([NEXT_RUN_KEY], |r| r.get(0))
+}
+
+/// A connection that only takes run ids ([`take_run_id`]), for the
+/// threads that record runs.
+pub(crate) fn open_ids(path: &Path) -> Result<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("opening {}", path.display()))?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    Ok(conn)
+}
+
 /// Creates the file (0600) and the schema; the write connection.
 pub(crate) fn open_db(path: &Path) -> Result<Connection> {
     if !path.exists() {
@@ -274,7 +304,9 @@ impl Writer {
         let mut clears = Vec::new();
         let before = self.stats;
         let r: Result<bool> = (|| {
-            let tx = self.conn.transaction()?;
+            // Takes the write lock up front: another process sharing the
+            // file then waits (busy timeout) rather than failing midway.
+            let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let mut cleared = false;
             for msg in batch {
                 match msg {
@@ -496,6 +528,13 @@ pub(crate) fn insert_run(
         }
         _ => (None, false),
     };
+    // An import's run takes the next id from the shared counter, so it can
+    // never take one another thread or process has reserved.
+    let id = match id {
+        Some(id) => id,
+        None => take_run_id(conn)?,
+    };
+    let id = Some(id);
     let change = match (state.result(), captured) {
         (Some(rid), Some(r)) => change_from_previous(conn, query_id, id, rid.0, r, &key).unwrap_or_else(|e| {
             log::debug!("history: the change from the previous result: {e:#}");

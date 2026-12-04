@@ -232,6 +232,10 @@ pub(crate) fn parse(c: &mut Console, input: &str, script: bool) -> Vec<Step> {
     let mut steps = Vec::new();
     for u in s.units {
         match u {
+            // `select 1; select 2 //` with another delimiter is one step, as
+            // the client sends it: the session runs its statements one by one
+            // and stops at the first error ([`statements`]); each result set
+            // prints on its own (`Meta::MoreResults`).
             Unit::Sql { text, end } => steps.push(sql(text, matches!(end, End::Go { expanded: true }))),
             Unit::Command { text, before } => command(c, &text, before, &mut steps),
             Unit::Kept(text) => steps.push(Step::Input(text)),
@@ -242,6 +246,24 @@ pub(crate) fn parse(c: &mut Console, input: &str, script: bool) -> Vec<Step> {
         steps.push(if script { sql(rest.to_string(), false) } else { Step::Input(rest.to_string()) });
     }
     steps
+}
+
+/// The statements in one step's text, which another `delimiter` ended:
+/// split at `;` where `;` ends a statement (the server runs them in turn
+/// and stops at the first error). A stored program (`CREATE PROCEDURE …
+/// BEGIN … END`) and a compound statement (`BEGIN NOT ATOMIC`, `IF`,
+/// `LOOP`, a label…) stay whole: their `;`s are inside the body.
+pub(crate) fn statements(text: &str) -> Vec<String> {
+    if !text.contains(';') {
+        return vec![text.to_string()];
+    }
+    let up = scan::squash_upper(text);
+    let first = up.split(' ').next().unwrap_or("");
+    if matches!(first, "IF" | "CASE" | "LOOP" | "WHILE" | "REPEAT" | "DECLARE" | "FOR") || first.ends_with(':') || up.contains("BEGIN NOT ATOMIC") {
+        return vec![text.to_string()];
+    }
+    let parts = crate::sql::split_statements(text, crate::Engine::MySql);
+    if parts.len() > 1 { parts } else { vec![text.to_string()] }
 }
 
 fn sql(text: String, expanded: bool) -> Step {
@@ -321,6 +343,8 @@ fn command(c: &mut Console, text: &str, before: String, steps: &mut Vec<Step>) {
         }),
         "nopager" => steps.push(Step::Output("PAGER set to stdout".into())),
         "connect" => steps.push(refuse_connect("connect")),
+        // `prompt …`, `\R …`: the terminal draws its own prompt.
+        "prompt" => steps.push(Step::Unsupported { command: "prompt".into() }),
         _ => steps.push(Step::Unsupported { command: if word.starts_with('\\') { word.to_string() } else { name } }),
     }
     if keep_buffer && !before.is_empty() {

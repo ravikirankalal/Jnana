@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use anyhow::Result;
 use futures::TryStreamExt;
-use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlDatabaseError, MySqlSslMode};
+use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlDatabaseError, MySqlRow, MySqlSslMode};
 use sqlx::{AssertSqlSafe, Column as _, ConnectOptions, Either, Executor, Row, SqlSafeStr, Statement as _, TypeInfo, ValueRef};
 use tokio::sync::Mutex;
 
@@ -11,9 +11,9 @@ use crate::bind::Bind;
 use crate::{
     connect::Endpoint,
     control::Canceller,
-    Column, ConnectionProfile, Exec, Origin, ServerInfo, Tracer,
+    Column, ConnectionProfile, Exec, Origin, ResultSet, ServerInfo, Tracer,
     returns_rows,
-    stream::Sink,
+    stream::{More, Sink},
 };
 
 /// One MySQL / MariaDB user session. Schema reads run on the metadata lane
@@ -51,6 +51,19 @@ fn hex(bytes: &[u8]) -> String {
         s.push('…');
     }
     s
+}
+
+/// One cell as text (`None`: NULL); bytes that are not text as hex.
+fn cell(row: &MySqlRow, i: usize) -> Result<Option<Box<str>>> {
+    let raw = row.try_get_raw(i)?;
+    Ok(if raw.is_null() {
+        None
+    } else {
+        match row.try_get_unchecked::<&str, _>(i) {
+            Ok(s) => Some(s.into()),
+            Err(_) => Some(row.try_get_unchecked::<&[u8], _>(i).map(hex).unwrap_or_else(|_| "<undecodable>".into()).into()),
+        }
+    })
 }
 
 impl MySession {
@@ -116,6 +129,8 @@ impl MySession {
         let info = ServerInfo {
             version: if version.to_lowercase().contains("mariadb") { format!("MariaDB {version}") } else { format!("MySQL {version}") },
             current_database: get(1),
+            // A database is its schema: nothing more to show.
+            current_schema: String::new(),
             current_user: get(2),
             session_id: get(3),
         };
@@ -149,14 +164,54 @@ impl MySession {
             }
             sqlx::Executor::fetch_many(&mut *conn, q)
         };
+        // A statement that returns several result sets (a CALL, a body run
+        // as one): the first is the result; what follows it (further result
+        // sets, the closing OK, an error part-way) goes to the sink's
+        // `more`, in order, never under the first one's headings. Every OK
+        // but the last ends a result set (a procedure's statements send no
+        // OK of their own): one with no rows is an empty set.
+        let call = crate::sql::first_keyword(stmt).eq_ignore_ascii_case("CALL");
+        let mut first_ended = false;
+        // The later result set being read: its columns, cells, truncated.
+        let mut later: Option<(Vec<Column>, Vec<Option<Box<str>>>, bool)> = None;
         loop {
             let item = match stream.try_next().await {
                 Ok(Some(item)) => item,
                 Ok(None) => break,
+                Err(e) if first_ended => {
+                    if let Some((columns, cells, truncated)) = later.take() {
+                        sink.push_more(More::Rows(ResultSet { columns, cells, truncated }));
+                    }
+                    sink.push_more(More::Error(describe_error(&e)));
+                    break;
+                }
                 Err(e) => return Ok(Exec::Error(describe_error(&e))),
             };
             match item {
-                Either::Left(done) => affected += done.rows_affected(),
+                Either::Left(done) => {
+                    sink.add_warnings(done.warnings());
+                    if !first_ended {
+                        affected += done.rows_affected();
+                        first_ended = sink.has_columns() || call;
+                    } else if let Some((columns, cells, truncated)) = later.take() {
+                        sink.push_more(More::Rows(ResultSet { columns, cells, truncated }));
+                    } else {
+                        sink.push_more(More::Done(done.rows_affected()));
+                    }
+                }
+                Either::Right(row) if first_ended => {
+                    let (columns, cells, truncated) = later.get_or_insert_with(|| {
+                        (row.columns().iter().map(|c| Column::new(c.name(), c.type_info().name())).collect(), Vec::new(), false)
+                    });
+                    let n = columns.len();
+                    if n > 0 && cells.len() / n >= sink.limit() {
+                        *truncated = true;
+                    } else {
+                        for i in 0..n {
+                            cells.push(cell(&row, i)?);
+                        }
+                    }
+                }
                 Either::Right(row) => {
                     if !sink.has_columns() {
                         let columns: Vec<Column> =
@@ -168,24 +223,18 @@ impl MySession {
                         break;
                     }
                     for i in 0..ncols {
-                        let raw = row.try_get_raw(i)?;
-                        let cell = if raw.is_null() {
-                            None
-                        } else {
-                            match row.try_get_unchecked::<&str, _>(i) {
-                                Ok(s) => Some(s.into()),
-                                Err(_) => Some(
-                                    row.try_get_unchecked::<&[u8], _>(i).map(hex).unwrap_or_else(|_| "<undecodable>".into()).into(),
-                                ),
-                            }
-                        };
-                        sink.push(cell);
+                        sink.push(cell(&row, i)?);
                     }
                     sink.end_row().await;
                 }
             }
         }
         drop(stream);
+        // A CALL whose first SELECT found no rows: that empty set is its
+        // result, when more followed it.
+        if call && !sink.has_columns() && first_ended && !sink.more_is_empty() {
+            sink.set_columns(Vec::new()).await;
+        }
         if sink.has_columns() {
             if sink.stopped_early() {
                 if let Some(cancel) = early_stop {

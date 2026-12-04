@@ -149,6 +149,29 @@ pub fn rows(list: Vec<SettingInfo>, engine: Engine, remove: impl Fn(&str) -> Opt
         .collect()
 }
 
+/// The key of Jnana's own Colour results row (no client command).
+pub const COLOUR_RESULTS: &str = "jnana.colour_results";
+
+/// Jnana's Colour results row, last in the Display group: a switch (its
+/// `default` from Preferences › Terminal, on unless changed there); values
+/// in their type's tone. It runs no command and doesn't count in "N
+/// changed" (that counts the client's settings).
+pub fn colour_row(on: bool, default: bool, engine: Engine) -> Row {
+    let tag = if on == default { Tag::Default } else { Tag::Changed { default: word(&SettingValue::Bool(default), engine) } };
+    let default = SettingValue::Bool(default);
+    Row {
+        key: COLOUR_RESULTS.into(),
+        group: SettingGroup::Display,
+        label: "Colour results".into(),
+        command: "Jnana: numbers, booleans, dates and JSON in their colours".into(),
+        control: Control::Switch(on),
+        tag,
+        default,
+        remove: None,
+        counts: false,
+    }
+}
+
 /// The group's heading.
 pub fn group_label(group: SettingGroup) -> &'static str {
     match group {
@@ -249,6 +272,18 @@ mod tests {
         assert_eq!(changed(&rows), 3, "linesize, the COLUMN format and the variable; never the spool file");
         assert_eq!(changed_words(3), ("3 changed".into(), "3 changed in this terminal".into()));
         assert_eq!(changed_words(0).1, "All defaults");
+    }
+
+    #[test]
+    fn colour_results_is_a_switch_on_by_default_that_never_counts() {
+        let on = colour_row(true, true, Engine::Postgres);
+        assert_eq!((on.group, on.control.clone(), on.tag.clone(), on.counts), (SettingGroup::Display, Control::Switch(true), Tag::Default, false));
+        assert_eq!(colour_row(false, false, Engine::MySql).tag, Tag::Default, "off in Preferences");
+        let off = colour_row(false, true, Engine::Oracle);
+        assert_eq!(off.tag, Tag::Changed { default: "ON".into() });
+        assert!(off.can_reset());
+        assert!(matches(&off, "colour"));
+        assert_eq!(changed(&[on, off]), 0);
     }
 
     #[test]

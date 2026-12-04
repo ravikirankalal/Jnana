@@ -21,7 +21,9 @@
 mod data;
 mod format;
 pub(crate) mod limit;
+mod lines;
 mod my;
+mod nls;
 mod ora;
 mod pg;
 mod run;
@@ -37,11 +39,14 @@ use crate::{Engine, Outcome, StatementResult};
 
 pub use data::{DataFormat, DataKind, Header, parse_records, write_records};
 pub use run::{Copied, copy_in, copy_out, describe, server_output};
-pub use settings::{ConsoleDefaults, ConsoleState, SettingGroup, SettingInfo, SettingValue, TerminalDefaults};
+pub use settings::{ConsoleDefaults, ConsoleState, SettingGroup, SettingInfo, SettingValue, TerminalDefaults, COLOUR_RESULTS_COMMAND};
 pub use terminal::TerminalSession;
+pub(crate) use format::compiled_with_errors;
+pub(crate) use my::statements as mysql_statements;
 pub(crate) use settings::nls_setting;
 pub(crate) use terminal::terminal_setup_on;
 pub use format::{ColumnFormat, Expanded, Formatter, LineStyle, PgFormat, Settings, SqlFormat};
+pub use lines::{CellKind, CellSpan, FormattedLine, LineRole};
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -114,13 +119,19 @@ pub enum Meta {
     Status,
     /// mysql `warnings`: the last statement's warnings (empty when none).
     Warnings,
+    /// mysql: what the step returned after its result, each printed on its
+    /// own ([`crate::UserSession::take_more_results`]): a CALL's further
+    /// result sets and closing `Query OK`, the rest of a delimited group up
+    /// to its first error. Empty when there is none.
+    MoreResults,
     /// SQL*Plus `SHOW USER`.
     ShowUser,
     /// SQL*Plus `SHOW ERRORS [type name]`: the named object, else the last
     /// one this console created.
     ShowErrors { object: Option<(String, String)> },
-    /// Oracle: what DBMS_OUTPUT holds; hand the lines to
-    /// [`Console::server_output`].
+    /// What the server printed for the statement, shown above its result:
+    /// Oracle's DBMS_OUTPUT, PostgreSQL's notices. Read it with
+    /// [`server_output`] and hand the lines to [`Console::server_output`].
     ServerOutput,
 }
 
@@ -177,7 +188,29 @@ pub enum EndTxn {
 
 /// "`<command>` isn't supported in Jnana's terminal yet".
 pub fn unsupported_message(command: &str) -> String {
+    if sets_prompt(command) {
+        return OWN_PROMPT.into();
+    }
+    if command == "\\set AUTOCOMMIT off" {
+        return AUTOCOMMIT_OFF.into();
+    }
     format!("{command} isn't supported in Jnana's terminal yet")
+}
+
+/// [`unsupported_message`] for a prompt-setting command (the terminal adds
+/// the full stop, as for the others).
+pub const OWN_PROMPT: &str = "Jnana's terminal uses its own prompt";
+
+/// [`unsupported_message`] for psql's `\set AUTOCOMMIT off`, which psql
+/// emulates client-side (a `BEGIN` before each statement): Jnana's terminal
+/// does not, so each statement still commits unless a transaction is open.
+pub const AUTOCOMMIT_OFF: &str =
+    "\\set AUTOCOMMIT off isn't supported in Jnana's terminal: each statement commits; start a transaction with BEGIN";
+
+/// psql `\set PROMPT1|2|3`, SQL*Plus `SET SQLPROMPT`, mysql `prompt` / `\R`
+/// (as [`Step::Unsupported`] names them).
+pub fn sets_prompt(command: &str) -> bool {
+    matches!(command, "\\set PROMPT1" | "\\set PROMPT2" | "\\set PROMPT3" | "SET SQLPROMPT" | "prompt")
 }
 
 /// A statement that reads or writes files, or runs a program, on the
@@ -257,6 +290,32 @@ pub struct Console {
     /// What this terminal started with ([`Console::new_with`]): the
     /// settings list's defaults.
     defaults: ConsoleDefaults,
+    /// Statements substitution changed, not run yet: (sent, what the
+    /// "Ran as" line shows).
+    ran_as: Vec<(String, String)>,
+    /// The "Ran as" line for the result [`Console::observe`] took last:
+    /// (its statement, the line's text).
+    shown_ran_as: Option<(String, String)>,
+    /// Statements the console wrapped (bind variables, EXEC): (sent, as
+    /// typed). See [`Console::typed_for`].
+    typed: Vec<(String, String)>,
+    /// Oracle: WHENEVER SQLERROR EXIT stopped the input; the ROLLBACK the
+    /// terminal sends next says so (decision 15).
+    exit_pending: bool,
+    exit_notice: bool,
+}
+
+/// The block's line after WHENEVER SQLERROR EXIT stopped it (decision 15).
+pub const EXIT_ROLLED_BACK: &str = "Stopped: WHENEVER SQLERROR EXIT. Rolled back; nothing was committed.";
+
+/// Pending statements the console remembers at most (`ran_as`, `typed`).
+const REMEMBERED: usize = 64;
+
+fn remember(list: &mut Vec<(String, String)>, sent: &str, other: &str) {
+    if list.len() >= REMEMBERED {
+        list.remove(0);
+    }
+    list.push((sent.to_string(), other.to_string()));
 }
 
 impl Console {
@@ -280,7 +339,38 @@ impl Console {
             warnings: false,
             spool: None,
             defaults: ConsoleDefaults::native(engine),
+            ran_as: Vec::new(),
+            shown_ran_as: None,
+            typed: Vec::new(),
+            exit_pending: false,
+            exit_notice: false,
         }
+    }
+
+    /// `sent` (substitution applied) gets a "Ran as: {shown}" line above
+    /// its result.
+    pub(crate) fn note_ran_as(&mut self, sent: &str, shown: &str) {
+        remember(&mut self.ran_as, sent, shown);
+    }
+
+    /// `sent` is a wrapper the console wrote for `typed`.
+    pub(crate) fn note_typed(&mut self, sent: &str, typed: &str) {
+        remember(&mut self.typed, sent, typed);
+    }
+
+    /// What the user typed for `sent` (a step's text), when the console
+    /// wrapped it (SQL*Plus bind variables, `EXEC`): pass it to
+    /// [`UserSession::start_console_typed`](crate::UserSession::start_console_typed)
+    /// so the transaction and History list the statement as typed.
+    pub fn typed_for(&self, sent: &str) -> Option<&str> {
+        self.typed.iter().rev().find(|(s, _)| s == sent).map(|(_, t)| t.as_str())
+    }
+
+    /// Whether the output file (`\o`, `tee`, `SPOOL`) gets each block's
+    /// prompt and input before its output: mysql's tee and SQL*Plus's
+    /// SPOOL do; psql's `\o` writes query output only.
+    pub fn spool_echoes(&self) -> bool {
+        self.engine != Engine::Postgres
     }
 
     /// Takes the server's version string (MariaDB or MySQL: the prompt and
@@ -460,18 +550,39 @@ impl Console {
     /// on, or bind variables to read back).
     pub fn follow_up(&self, sql: &str) -> Vec<Meta> {
         match self.engine {
-            Engine::MySql if self.warnings => vec![Meta::Warnings],
+            Engine::MySql => {
+                let mut metas = Vec::new();
+                // A CALL (EXECUTE of one) or a group (`a; b //`) may return
+                // more than its first result.
+                let first = scan::squash_upper(sql);
+                let first = first.split(' ').next().unwrap_or("");
+                if matches!(first, "CALL" | "EXECUTE") || sql.contains(';') {
+                    metas.push(Meta::MoreResults);
+                }
+                if self.warnings {
+                    metas.push(Meta::Warnings);
+                }
+                metas
+            }
             Engine::Oracle if self.settings.serveroutput || self.binds_pending || ora::is_plsql(sql) => {
                 vec![Meta::ServerOutput]
             }
-            _ => Vec::new(),
+            // The statement's notices, above its result (or its error), as
+            // psql prints them before the command tag. Read from memory.
+            Engine::Postgres => vec![Meta::ServerOutput],
+            Engine::Oracle => Vec::new(),
         }
     }
 
-    /// Takes what [`server_output`] read: bind variable values are kept;
-    /// the rest is the text to show above the result, when SERVEROUTPUT is
-    /// on and there is any.
+    /// Takes what [`server_output`] read, and returns the text to show
+    /// above the result. Oracle: bind variable values are kept; the rest
+    /// shows when SERVEROUTPUT is on and there is any. PostgreSQL: the
+    /// notices, always.
     pub fn server_output(&mut self, lines: Vec<String>) -> Option<String> {
+        // PostgreSQL's notices always show, as in psql.
+        if self.engine != Engine::Oracle {
+            return (!lines.is_empty()).then(|| lines.join("\n"));
+        }
         let mut shown = Vec::new();
         for l in lines {
             if let Some(rest) = l.strip_prefix(ora::BIND_MARK) {
@@ -497,6 +608,16 @@ impl Console {
     /// when it failed.
     pub fn observe(&mut self, result: &StatementResult, in_txn: bool) -> OnError {
         let failed = matches!(result.outcome, Outcome::Error(_) | Outcome::Unknown(_));
+        // The "Ran as" line of this result, if substitution wrote it.
+        self.shown_ran_as = self
+            .ran_as
+            .iter()
+            .position(|(sent, _)| *sent == result.sql)
+            .map(|i| self.ran_as.remove(i));
+        self.typed.retain(|(sent, _)| *sent != result.sql);
+        // The ROLLBACK after WHENEVER SQLERROR EXIT says the input stopped.
+        let exiting = std::mem::take(&mut self.exit_pending);
+        self.exit_notice = exiting && !failed && scan::squash_upper(&result.sql) == "ROLLBACK";
         if self.engine == Engine::Postgres {
             let up = scan::squash_upper(&result.sql);
             if !in_txn {
@@ -515,6 +636,7 @@ impl Console {
             {
                 match param {
                     "NLS_DATE_FORMAT" => self.settings.nls_date_format = value,
+                    "NLS_TIMESTAMP_TZ_FORMAT" => self.settings.nls_timestamp_tz_format = value,
                     _ => self.settings.nls_timestamp_format = value,
                 }
             }
@@ -523,6 +645,12 @@ impl Console {
         match self.engine {
             Engine::Postgres if self.vars.get("ON_ERROR_STOP").is_some_and(|v| truthy(v)) => OnError::Stop { then: None },
             Engine::MySql if self.settings.abort_source_on_error => OnError::Stop { then: None },
+            // Decision 15: WHENEVER SQLERROR EXIT stops and rolls back, and
+            // never commits, even with EXIT COMMIT; the terminal stays open.
+            Engine::Oracle if matches!(self.on_error, OnError::Stop { .. }) => {
+                self.exit_pending = true;
+                OnError::Stop { then: Some(EndTxn::Rollback) }
+            }
             _ => self.on_error,
         }
     }
@@ -537,8 +665,33 @@ impl Console {
 
     /// `result` as the engine's client prints it. `expanded`: this
     /// statement asked for vertical output (`\gx`, `\G`).
+    /// It is [`Console::format_lines`]' text, joined with `\n`.
     pub fn format(&self, result: &StatementResult, expanded: bool) -> String {
-        self.formatter().format(result, expanded)
+        lines::join(&self.format_lines(result, expanded))
+    }
+
+    /// [`Console::format`] line by line, with what each part of a line is
+    /// (headings, rules, NULLs, values by their column's kind), for the
+    /// terminal's colours.
+    pub fn format_lines(&self, result: &StatementResult, expanded: bool) -> Vec<FormattedLine> {
+        let failed = matches!(result.outcome, Outcome::Error(_) | Outcome::Unknown(_));
+        let out = if self.exit_notice && !failed && scan::squash_upper(&result.sql) == "ROLLBACK" {
+            lines::text_lines(EXIT_ROLLED_BACK, LineRole::Other)
+        } else {
+            self.formatter().format_lines(result, expanded)
+        };
+        // Decision 14: substitution's "Ran as" line instead of VERIFY.
+        match &self.shown_ran_as {
+            Some((sent, shown)) if *sent == result.sql => {
+                let shown = shown.trim().lines().collect::<Vec<_>>().join("\n        ");
+                let mut ran = lines::text_lines(&format!("Ran as: {shown}"), LineRole::Other);
+                if !lines::join(&out).is_empty() {
+                    ran.extend(out);
+                }
+                ran
+            }
+            _ => out,
+        }
     }
 
     /// The line a finished data load prints: psql `COPY 3`, mysql `Query

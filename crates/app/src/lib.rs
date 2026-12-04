@@ -3,6 +3,11 @@
 //! window. Feature logic lives in the capability crates; this crate composes
 //! them into the window shell.
 
+/// The automation driver (docs/AUTOMATION.md): debug builds only, off
+/// unless `JNANA_AUTOMATION=1`. `main.rs` runs its bridge for `--mcp` and
+/// starts its server once the window is open.
+#[cfg(all(debug_assertions, unix))]
+pub mod automation;
 mod conn_tabs;
 pub mod dialogs;
 mod nav;

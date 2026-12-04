@@ -558,6 +558,41 @@ fn keep_results_markers_and_clearing_one_connection() {
 }
 
 #[test]
+fn two_histories_on_one_file_keep_every_run() {
+    // Two processes on one config directory (the app and an automation
+    // instance): run ids come from the file, so neither loses a run.
+    let dir = Dir(temp_dir());
+    let a = History::open(&dir.0, HistoryLimits::default()).unwrap();
+    let b = History::open(&dir.0, HistoryLimits::default()).unwrap();
+    let c = uuid::Uuid::new_v4();
+    let mut ids = Vec::new();
+    for i in 0..20i64 {
+        let h = if i % 2 == 0 { &a } else { &b };
+        ids.push(h.record_run(read(c, &format!("SELECT {i}"), i, count_of(&i.to_string()))));
+    }
+    // A delayed run (numbered now, written later) from each.
+    let late_a = a.reserve_run_id();
+    let late_b = b.reserve_run_id();
+    a.record_run_as(late_b, read(c, "SELECT 'late b'", 30, count_of("b")));
+    b.record_run_as(late_a, read(c, "SELECT 'late a'", 31, count_of("a")));
+    ids.extend([late_a, late_b]);
+    a.flush();
+    b.flush();
+    let mut unique: Vec<i64> = ids.iter().map(|i| i.0).collect();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), ids.len(), "every id handed out once: {ids:?}");
+    for id in &ids {
+        assert!(a.run(*id).unwrap().is_some(), "run {id:?} was written");
+        assert!(b.run(*id).unwrap().is_some(), "and both read it");
+    }
+    // A third opened later numbers after all of them.
+    drop(a);
+    let c3 = History::open(&dir.0, HistoryLimits::default()).unwrap();
+    assert!(c3.record_run(read(c, "SELECT 'after'", 40, count_of("x"))).0 > *unique.last().unwrap());
+}
+
+#[test]
 fn a_schema_1_file_gets_the_new_columns() {
     let dir = Dir(temp_dir());
     fs::create_dir_all(&dir.0).unwrap();

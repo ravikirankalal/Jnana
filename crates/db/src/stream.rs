@@ -72,6 +72,36 @@ pub(crate) struct Sink<'a> {
     receiver_gone: bool,
     /// A copy of the result for History, while within its limits.
     capture: Option<CaptureBuf>,
+    /// MySQL: the warnings the statement raised (its OK/EOF packets' count).
+    warnings: u32,
+    /// What the driver has to say about a statement that ran (Oracle: a
+    /// unit created with compilation errors).
+    note: Option<String>,
+    /// MySQL: what a statement returned after its first result set (a
+    /// CALL's further SELECTs, its final OK, an error part-way).
+    more: Vec<More>,
+    /// PostgreSQL: the notices the statement raised, in order.
+    notices: Vec<Notice>,
+}
+
+/// PostgreSQL: a notice a statement raised (`RAISE NOTICE`, a warning), as
+/// the server sent it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// `NOTICE`, `WARNING`, `INFO`, `LOG`, `DEBUG`.
+    pub severity: &'static str,
+    pub message: String,
+    pub detail: Option<String>,
+    pub hint: Option<String>,
+}
+
+/// A result after a statement's first one ([`Sink::push_more`]).
+#[derive(Debug)]
+pub(crate) enum More {
+    Rows(ResultSet),
+    /// An OK packet: rows affected (the last one ends a CALL).
+    Done(u64),
+    Error(String),
 }
 
 /// The copy [`Sink::start_capture`] keeps.
@@ -144,7 +174,53 @@ impl<'a> Sink<'a> {
             first_rows_after: None,
             receiver_gone: false,
             capture: None,
+            warnings: 0,
+            note: None,
+            more: Vec::new(),
+            notices: Vec::new(),
         }
+    }
+
+    /// The most rows a result may hold (later result sets are cut there too).
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
+    pub fn push_more(&mut self, m: More) {
+        self.more.push(m);
+    }
+
+    pub fn push_notice(&mut self, n: Notice) {
+        self.notices.push(n);
+    }
+
+    pub fn take_notices(&mut self) -> Vec<Notice> {
+        std::mem::take(&mut self.notices)
+    }
+
+    pub fn more_is_empty(&self) -> bool {
+        self.more.is_empty()
+    }
+
+    pub fn take_more(&mut self) -> Vec<More> {
+        std::mem::take(&mut self.more)
+    }
+
+    /// MySQL: adds a packet's warning count.
+    pub fn add_warnings(&mut self, n: u16) {
+        self.warnings = self.warnings.saturating_add(u32::from(n));
+    }
+
+    pub fn warnings(&self) -> u32 {
+        self.warnings
+    }
+
+    pub fn set_note(&mut self, note: String) {
+        self.note = Some(note);
+    }
+
+    pub fn take_note(&mut self) -> Option<String> {
+        self.note.take()
     }
 
     pub fn has_columns(&self) -> bool {

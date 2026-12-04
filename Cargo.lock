@@ -4483,6 +4483,7 @@ version = "0.1.0-alpha.8"
 dependencies = [
  "anyhow",
  "chrono",
+ "futures",
  "gpui-kit",
  "jnana-activity",
  "jnana-connections",
@@ -4494,6 +4495,7 @@ dependencies = [
  "jnana-terminal",
  "jnana-ui",
  "log",
+ "serde_json",
  "uuid",
 ]
 
@@ -8314,8 +8316,6 @@ dependencies = [
 [[package]]
 name = "sqlx-mysql"
 version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "19eeb93b96eb10a3a59dfb436f3daf87d2fc41168ed9e9dc153ec8257dd6a761"
 dependencies = [
  "bitflags 2.13.2",
  "byteorder",
@@ -8343,8 +8343,6 @@ dependencies = [
 [[package]]
 name = "sqlx-postgres"
 version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0e9e02f764a1fe640eeefc8eb33eeddd274204654ec9f2db8ff851a1dee2364"
 dependencies = [
  "atoi",
  "base64",

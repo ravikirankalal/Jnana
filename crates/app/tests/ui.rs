@@ -873,6 +873,57 @@ fn bracket_shortcuts_step_through_connection_tabs_and_wrap(cx: &mut TestAppConte
     });
 }
 
+#[gpui_kit::test]
+fn only_the_selected_tab_has_the_active_line(cx: &mut TestAppContext) {
+    // Canvas 6.15 A: one line, under the selected tab, whatever its kind.
+    let ui = boot(cx);
+    // The documents strip only: the connection strip has its own (6.16).
+    let strip = gpui_kit::ElementId::Name("connection-strip".into());
+    let lines = |ui: &Ui, cx: &mut TestAppContext| {
+        ui.look(cx, |w, _| {
+            w.find_all(jnana_ui::ACTIVE_TAB_LINE_ID)
+                .iter()
+                .filter(|e| e.visible() && !e.path().contains(&strip))
+                .count()
+        })
+    };
+    assert_eq!(lines(&ui, cx), 1, "the query tab in front has it");
+    ui.press(cx, "secondary-t");
+    assert_eq!(lines(&ui, cx), 1, "a new tab takes it");
+    ui.press(cx, "ctrl-`");
+    assert!(ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).is_some());
+    assert_eq!(lines(&ui, cx), 1, "a terminal in front has it, and no query tab");
+}
+
+#[gpui_kit::test]
+fn shift_brackets_and_back_step_through_terminal_tabs_too(cx: &mut TestAppContext) {
+    // The owner's report: ⌘⇧[ / ⌘⇧] skipped terminal tabs and, from a
+    // terminal, started again at the first tab.
+    let ui = boot(cx);
+    let queries = ui.tabs(cx);
+    let (first, last) = (queries[0].clone(), queries.last().unwrap().clone());
+    ui.press(cx, "ctrl-`");
+    let terminal = ui.workspace.read_with(cx, |ws, _| ws.front_terminal()).expect("⌃` brings a terminal in front");
+    let front_terminal = |cx: &mut TestAppContext| ui.workspace.read_with(cx, |ws, _| ws.front_terminal());
+    // The terminal is last in the strip: ⌘⇧] from it wraps to the first tab.
+    ui.press(cx, "secondary-shift-]");
+    assert_eq!(front_terminal(cx), None, "a query tab is in front");
+    assert_eq!(ui.front(cx), first, "from the terminal's place, wrapping");
+    // ⌘⇧[ from the first tab wraps to the terminal.
+    ui.press(cx, "secondary-shift-[");
+    assert_eq!(front_terminal(cx), Some(terminal.clone()), "the terminal is one of the stops");
+    // And on from the terminal, not from a stale query position.
+    ui.press(cx, "secondary-shift-[");
+    assert_eq!(front_terminal(cx), None);
+    assert_eq!(ui.front(cx), last, "the tab before the terminal");
+    // Back returns to the terminal (back/forward visit terminals too).
+    ui.press(cx, if cfg!(target_os = "macos") { "ctrl--" } else { "alt-left" });
+    assert_eq!(front_terminal(cx), Some(terminal), "Back returns to the terminal");
+    // ⌘[ / ⌘] reach the workspace from a terminal's prompt.
+    ui.press(cx, "secondary-]");
+    assert_eq!(ui.workspace.read_with(cx, |ws, _| ws.front_connection()), Some(profile().id), "one connection: stays");
+}
+
 // ---------------------------------------------------------------------------
 // Phase 2: sidebar rail, scripts in the workspace
 // ---------------------------------------------------------------------------

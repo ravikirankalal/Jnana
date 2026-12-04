@@ -11,7 +11,7 @@ mod common;
 use std::rc::Rc;
 
 use common::*;
-use gpui_kit::{Entity, TestAppContext};
+use gpui_kit::{Entity, Keystroke, TestAppContext};
 #[allow(unused_imports)]
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use jnana_terminal::TerminalTab;
@@ -83,4 +83,43 @@ fn esc_stops_a_run_that_never_finishes(cx: &mut TestAppContext) {
     assert_eq!(tab.read_with(cx, |t, _| t.blocks().len()), 1, "one block for the statement");
     ui.act(cx, |_, cx| tab.update(cx, |t, cx| t.cancel(cx)));
     assert!(!tab.read_with(cx, |t, _| t.is_running()), "stopped");
+}
+
+/// Sends one key through the window's own dispatch (as the automation
+/// driver's `press` does) and says whether a binding took it, with the
+/// focused key contexts and the bindings the key resolved to there.
+fn press_and_explain(ui: &Ui, cx: &mut TestAppContext, key: &str) -> (bool, String) {
+    let mut out = (false, String::new());
+    ui.act(cx, |window, cx| {
+        window.render_frame(cx);
+        let keystroke = Keystroke::parse_with_os(key, cx.platform_info().os).expect("a valid key");
+        let contexts = window.context_stack();
+        let (bindings, _) = cx.key_bindings().borrow().bindings_for_input(&[keystroke.clone()], &contexts);
+        let bound: Vec<String> = bindings
+            .iter()
+            .map(|b| format!("{} in {}", b.action().name(), b.predicate().map_or("any".to_string(), |p| p.to_string())))
+            .collect();
+        let handled = window.dispatch_keystroke(keystroke, cx);
+        out = (handled, format!("contexts {contexts:?}, bindings {bound:?}"));
+    });
+    out
+}
+
+#[gpui_kit::test]
+fn esc_and_ctrl_c_stop_a_run_from_the_prompt(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    for key in ["escape", "ctrl-c"] {
+        let tab = open_simulated(&ui, cx);
+        // As the driver's terminal_send: the text in the prompt, then Enter.
+        ui.act(cx, |window, cx| {
+            tab.update(cx, |t, cx| {
+                t.type_input("select pg_sleep(600);", window, cx);
+                t.enter(window, cx);
+            })
+        });
+        assert!(tab.read_with(cx, |t, _| t.is_running()), "{key}: running");
+        let (handled, why) = press_and_explain(&ui, cx, key);
+        assert!(handled, "{key} was not handled: {why}");
+        assert!(!tab.read_with(cx, |t, _| t.is_running()), "{key} stops the run: {why}");
+    }
 }

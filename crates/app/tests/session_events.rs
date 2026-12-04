@@ -151,6 +151,7 @@ fn settings_a_fresh_session_did_not_restore_offer_replay(cx: &mut TestAppContext
         elapsed: std::time::Duration::ZERO,
         error_kind: err.map(|_| jnana_db::ErrorKind::Refused),
         note: None,
+        warnings: 0,
     };
     let results = vec![
         result("SET search_path TO nfs, public", None),

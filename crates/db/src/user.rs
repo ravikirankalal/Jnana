@@ -78,7 +78,25 @@ pub struct UserSession {
     /// A terminal's Oracle NLS formats (parameter, value): set when it
     /// opens, followed by a typed ALTER SESSION, sent again on reconnect.
     terminal_nls: parking_lot::Mutex<Vec<(&'static str, String)>>,
+    /// MySQL: the warnings the last user statement raised (its packets'
+    /// count; the console's `warnings` reads them only when there are some).
+    last_warnings: std::sync::atomic::AtomicU32,
+    /// MySQL: what the last terminal step returned after its result (a
+    /// CALL's further result sets and closing OK, the rest of a delimited
+    /// group up to its first error), in order. Replaced by every step.
+    more_results: parking_lot::Mutex<Vec<StatementResult>>,
+    /// PostgreSQL: the notices the last user statement raised, in order
+    /// (also when it failed). Replaced by every user statement.
+    last_notices: parking_lot::Mutex<Vec<crate::Notice>>,
+    /// MySQL: the session's autocommit as read from the server after a
+    /// statement that set it (`SET autocommit = 0`); `None`: as the profile
+    /// set it up (off on a confirm-commits connection). Cleared when the
+    /// session is replaced.
+    autocommit_on: parking_lot::Mutex<Option<bool>>,
 }
+
+/// The note on a `SET autocommit = 1` that committed the open transaction.
+pub const AUTOCOMMIT_COMMITTED: &str = "Turning autocommit on committed the open transaction.";
 
 const _: () = {
     const fn assert_send_sync<T: Send + Sync>() {}
@@ -146,6 +164,10 @@ impl UserSession {
             closing: AtomicBool::new(false),
             timeout_warned: AtomicBool::new(false),
             terminal_nls: parking_lot::Mutex::new(Vec::new()),
+            last_warnings: std::sync::atomic::AtomicU32::new(0),
+            more_results: parking_lot::Mutex::new(Vec::new()),
+            last_notices: parking_lot::Mutex::new(Vec::new()),
+            autocommit_on: parking_lot::Mutex::new(None),
         });
         let _ = me.set(Arc::downgrade(&user));
         user
@@ -368,19 +390,70 @@ impl UserSession {
     /// step (its text is not split again, so a MySQL body written with
     /// another `delimiter` or a PL/SQL block stays whole). In History.
     pub fn start_console(self: &Arc<Self>, stmt: &str, row_limit: usize, req: RunRequest) -> (RunHandle, RunDone<Gated<StatementResult>>) {
-        let stmt = stmt.to_string();
-        let file = req.run_source();
-        self.start_owned(move |s| async move { RUN_SOURCE.scope(file, s.console_as(&stmt, row_limit, req)).await })
+        self.start_console_typed(stmt, None, row_limit, req)
     }
 
-    async fn console_as(&self, stmt: &str, row_limit: usize, req: RunRequest) -> Gated<StatementResult> {
-        let statements = vec![stmt.to_string()];
+    /// [`UserSession::start_console`] for a statement the console wrote for
+    /// what the user typed (`typed`: [`crate::console::Console::typed_for`],
+    /// e.g. `exec :n := 41 + 1` for its bind-variable block): the
+    /// transaction's writes and History list `typed`; Activity shows `stmt`.
+    pub fn start_console_typed(
+        self: &Arc<Self>,
+        stmt: &str,
+        typed: Option<&str>,
+        row_limit: usize,
+        req: RunRequest,
+    ) -> (RunHandle, RunDone<Gated<StatementResult>>) {
+        let stmt = stmt.to_string();
+        let typed = typed.map(str::to_string);
+        let file = req.run_source();
+        self.start_owned(move |s| async move { RUN_SOURCE.scope(file, s.console_as(&stmt, typed.as_deref(), row_limit, req)).await })
+    }
+
+    async fn console_as(&self, stmt: &str, typed: Option<&str>, row_limit: usize, req: RunRequest) -> Gated<StatementResult> {
+        // MySQL: a group of statements sent with one delimiter (`a; b //`)
+        // runs one by one and stops at its first error, as the server does
+        // with the client's multi-statement text. The gate checks each.
+        let group = match self.engine() {
+            Engine::MySql => crate::console::mysql_statements(stmt),
+            _ => Vec::new(),
+        };
+        let statements = if group.len() > 1 { group } else { vec![stmt.to_string()] };
+        self.more_results.lock().clear();
         let approved = match self.gated_run(gate::Source::Typed, &statements, req).await {
             Ok(epoch) => epoch,
             Err(stop) => return stop.into_gated(),
         };
-        // Oracle's LIMIT rewrite happens in `exec`, as for a query tab.
-        let r = APPROVED.scope(approved, self.run_one(stmt, row_limit, Origin::User, gate::Source::Typed)).await;
+        let run = async {
+            if let [_] = statements.as_slice() {
+                // Oracle's LIMIT rewrite happens in `exec`, as for a query tab.
+                let input = Stmt { text: stmt, bound: None, typed: typed.filter(|t| *t != stmt) };
+                return self.run_stmt_all(input, row_limit, Origin::User, gate::Source::Typed).await;
+            }
+            let mut first: Option<StatementResult> = None;
+            let mut more = Vec::new();
+            for s in &statements {
+                // A dropped run: `exec` sends nothing and says so (an error).
+                let (r, extra) = self.run_stmt_all(Stmt::from(s.as_str()), row_limit, Origin::User, gate::Source::Typed).await;
+                let failed = |r: &StatementResult| matches!(r.outcome, crate::Outcome::Error(_) | crate::Outcome::Unknown(_));
+                let stop = failed(&r) || extra.iter().any(failed);
+                match first {
+                    None => first = Some(r),
+                    Some(_) => more.push(r),
+                }
+                more.extend(extra);
+                if stop {
+                    break;
+                }
+            }
+            // The step's result stands for the group typed (its follow-up
+            // reads the rest); History and Activity list each statement.
+            let mut first = first.expect("a group has statements");
+            first.sql = stmt.to_string();
+            (first, more)
+        };
+        let (r, more) = APPROVED.scope(approved, run).await;
+        *self.more_results.lock() = more;
         // A terminal's NLS format, as typed, is kept for its reconnects.
         if self.id.is_terminal()
             && self.engine() == Engine::Oracle
@@ -390,6 +463,40 @@ impl UserSession {
             self.set_terminal_nls(param, value);
         }
         Gated::Ran(r)
+    }
+
+    /// MySQL: whether autocommit is off on the session, so the next write
+    /// opens a transaction: as the user last set it (`SET autocommit = 0`),
+    /// else as the profile set it up (a confirm-commits connection).
+    pub fn autocommit_off(&self) -> bool {
+        if self.engine() != Engine::MySql {
+            return false;
+        }
+        match *self.autocommit_on.lock() {
+            Some(on) => !on,
+            None => self.engine().capabilities().confirm_commits_turns_autocommit_off && self.profile().confirms_commits(),
+        }
+    }
+
+    /// MySQL: the warnings the last user statement on this session raised.
+    pub(crate) fn last_warnings(&self) -> u32 {
+        self.last_warnings.load(Ordering::Relaxed)
+    }
+
+    /// MySQL: what the last terminal step ([`UserSession::start_console`])
+    /// returned after its result, in order: a CALL's further result sets
+    /// and its closing OK (`Affected`), the rest of a delimited group up to
+    /// and including its first error. Each shows like a result of its own
+    /// (an error one stops the source as any failed step does). Taken once.
+    pub fn take_more_results(&self) -> Vec<StatementResult> {
+        std::mem::take(&mut *self.more_results.lock())
+    }
+
+    /// PostgreSQL: the notices (`RAISE NOTICE`, warnings) the last user
+    /// statement raised, in order, also when it failed. Taken once. The
+    /// terminal gets them as text through [`crate::console::server_output`].
+    pub fn take_notices(&self) -> Vec<crate::Notice> {
+        std::mem::take(&mut *self.last_notices.lock())
     }
 
     /// Sets one of a terminal's NLS formats (sent again on reconnect).
@@ -507,6 +614,15 @@ impl UserSession {
         };
         let current = read.current.clone();
         *self.session_schema.write() = read;
+        // The server details follow: MySQL's database is its schema (`USE`);
+        // elsewhere the current schema.
+        {
+            let mut info = self.info.write();
+            match self.engine() {
+                Engine::MySql => info.current_database = current.clone().unwrap_or_default(),
+                _ => info.current_schema = current.clone().unwrap_or_default(),
+            }
+        }
         Ok(current)
     }
 
@@ -608,8 +724,10 @@ impl UserSession {
         // The new server details (pid / thread / SID) for the projection.
         self.shared.fanout.publish(crate::ConnectionEvent::SessionOpened { session: self.id, info });
         *self.address.write() = address;
-        // A fresh session starts from the server's default schema again.
+        // A fresh session starts from the server's default schema again,
+        // and with the profile's autocommit.
         *self.session_schema.write() = SessionSchema::default();
+        *self.autocommit_on.lock() = None;
         let _ = self.refresh_current_schema().await;
         let _ = tokio::time::timeout(Duration::from_secs(2), old.close()).await;
         Ok(())
@@ -838,6 +956,16 @@ impl UserSession {
             }
         };
         let elapsed = started.elapsed();
+        if origin == Origin::User {
+            self.last_warnings.store(sink.warnings(), Ordering::Relaxed);
+            *self.last_notices.lock() = sink.take_notices();
+        }
+        if let Some(n) = sink.take_note() {
+            note = Some(match note.take() {
+                Some(other) => format!("{n}\n{other}"),
+                None => n,
+            });
+        }
         let status = match &outcome {
             StreamOutcome::Rows { count, truncated } => Ok(format!(
                 "{count} row{}{}",
@@ -951,12 +1079,31 @@ impl UserSession {
         let lost = failed && !backend.ping().await;
         guard.disarm();
         let _ = RUN.try_with(|r| r.statement_ended());
-        let autocommit_off = caps.confirm_commits_turns_autocommit_off && self.profile().confirms_commits();
-        let step = session::TxnStep::with(stmt, engine, autocommit_off);
+        let autocommit_off = self.autocommit_off();
+        let mut step = session::TxnStep::with(stmt, engine, autocommit_off);
+        // MySQL: a SET of the session's autocommit (typed, or Jnana's
+        // restore after one): the server says what it is now. Turning it on
+        // with a transaction open committed that transaction.
+        if engine == Engine::MySql && !failed && crate::engine::mysql::dialect::autocommit_set(stmt).is_some() {
+            match self.session_row("SELECT @@session.autocommit").await {
+                Ok(row) => {
+                    let on = row.first().cloned().flatten().is_some_and(|v| v.trim() != "0");
+                    *self.autocommit_on.lock() = Some(on);
+                    if autocommit_off && on && in_txn.is_some() {
+                        step = session::TxnStep::Commits;
+                        sink.set_note(AUTOCOMMIT_COMMITTED.into());
+                    }
+                }
+                // Unknown: the next statement's own step still applies;
+                // the link check below sets a dead session aside.
+                Err(_) => {}
+            }
+        }
         let statement = match input.bound {
             // Writes and refusals show the values, not bare placeholders.
             Some(b) => b.logged(engine, self.literal_style()),
-            None => stmt.trim().to_string(),
+            // As typed, when the console wrapped it (a bind-variable block).
+            None => input.typed.unwrap_or(stmt).trim().to_string(),
         };
         let applied = self.actor.apply(session::Input::StatementFinished {
             run,
@@ -1058,16 +1205,48 @@ impl UserSession {
     }
 
     async fn run_stmt(&self, input: Stmt<'_>, row_limit: usize, origin: Origin, source: gate::Source) -> StatementResult {
+        self.run_stmt_all(input, row_limit, origin, source).await.0
+    }
+
+    /// [`UserSession::run_stmt`], with what the statement returned after
+    /// its first result (MySQL: a CALL's further result sets, its closing
+    /// OK, an error part-way), in order, each as a result of `stmt`.
+    async fn run_stmt_all(
+        &self,
+        input: Stmt<'_>,
+        row_limit: usize,
+        origin: Origin,
+        source: gate::Source,
+    ) -> (StatementResult, Vec<StatementResult>) {
         let stmt = input.text;
         let mut sink = stream::Sink::collect(row_limit);
         let r = self.exec(input, &mut sink, origin, source, session::Purpose::Statement).await;
+        let warnings = sink.warnings();
+        let more = sink.take_more();
         let outcome = match r.outcome {
             StreamOutcome::Rows { .. } => Outcome::Rows(sink.into_result_set()),
             StreamOutcome::Affected(n) => Outcome::Affected(n),
             StreamOutcome::Error(e) => Outcome::Error(e),
             StreamOutcome::Unknown(e) => Outcome::Unknown(e),
         };
-        StatementResult { sql: stmt.to_string(), outcome, elapsed: r.elapsed, error_kind: r.kind, note: r.note, kind: self.engine().dialect().statement_kind(stmt) }
+        let kind = self.engine().dialect().statement_kind(stmt);
+        let last = more.len().saturating_sub(1);
+        let more = more
+            .into_iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let (outcome, error_kind) = match m {
+                    stream::More::Rows(rs) => (Outcome::Rows(rs), None),
+                    // Every OK but the last ends an empty result set.
+                    stream::More::Done(_) if i < last => (Outcome::Rows(crate::ResultSet::default()), None),
+                    stream::More::Done(n) => (Outcome::Affected(n), None),
+                    stream::More::Error(e) => (Outcome::Error(e), Some(ErrorKind::Server)),
+                };
+                StatementResult { sql: stmt.to_string(), outcome, elapsed: r.elapsed, error_kind, note: None, kind, warnings: 0 }
+            })
+            .collect();
+        let first = StatementResult { sql: stmt.to_string(), outcome, elapsed: r.elapsed, error_kind: r.kind, note: r.note, kind, warnings };
+        (first, more)
     }
 
     /// Runs a script, delivering results as they arrive: for each statement
@@ -1235,6 +1414,7 @@ impl UserSession {
                     elapsed: Duration::ZERO,
                     error_kind: Some(ErrorKind::Refused),
                     note: None,
+                    warnings: 0,
                 }),
                 // Settings never need a question; a bug if they do.
                 Err(GateStop::Confirm(c)) => {
@@ -1246,6 +1426,7 @@ impl UserSession {
                         elapsed: Duration::ZERO,
                         error_kind: Some(ErrorKind::Refused),
                         note: None,
+                        warnings: 0,
                     });
                 }
             }
@@ -1394,13 +1575,14 @@ impl UserSession {
     async fn run_bound(&self, stmt: &crate::bind::BoundStatement) -> StatementResult {
         let mut sink = stream::Sink::collect(0);
         let r = self.exec(Stmt::from(stmt), &mut sink, Origin::User, gate::Source::Generated, session::Purpose::Statement).await;
+        let warnings = sink.warnings();
         let outcome = match r.outcome {
             StreamOutcome::Rows { .. } => Outcome::Rows(sink.into_result_set()),
             StreamOutcome::Affected(n) => Outcome::Affected(n),
             StreamOutcome::Error(e) => Outcome::Error(e),
             StreamOutcome::Unknown(e) => Outcome::Unknown(e),
         };
-        StatementResult { sql: stmt.sql.clone(), outcome, elapsed: r.elapsed, error_kind: r.kind, note: r.note, kind: self.engine().dialect().statement_kind(&stmt.sql) }
+        StatementResult { sql: stmt.sql.clone(), outcome, elapsed: r.elapsed, error_kind: r.kind, note: r.note, kind: self.engine().dialect().statement_kind(&stmt.sql), warnings }
     }
 
     async fn roll_back_edits(&self) {

@@ -31,6 +31,8 @@ pub(crate) fn scan(input: &str, vars: &BTreeMap<String, String>) -> Scan {
     let mut st = St::Normal;
     let mut tag = String::new();
     let mut paren: u32 = 0;
+    // A `:var` went into the statement being read.
+    let mut substituted = false;
     let mut i = 0;
     let at = |i: usize, s: &str| -> bool {
         let mut j = i;
@@ -98,6 +100,9 @@ pub(crate) fn scan(input: &str, vars: &BTreeMap<String, String>) -> Scan {
                 ';' if paren == 0 => {
                     let text = buf.trim().to_string();
                     if !text.is_empty() {
+                        if std::mem::take(&mut substituted) {
+                            out.substituted.push(text.clone());
+                        }
                         out.units.push(Unit::Sql { text, end: End::Semicolon });
                     }
                     buf.clear();
@@ -112,6 +117,9 @@ pub(crate) fn scan(input: &str, vars: &BTreeMap<String, String>) -> Scan {
                     let line: String = chars[i..end].iter().collect();
                     let text = substitute(line.trim_end(), vars);
                     let before = std::mem::take(&mut buf).trim().to_string();
+                    if std::mem::take(&mut substituted) && !before.is_empty() {
+                        out.substituted.push(before.clone());
+                    }
                     paren = 0;
                     out.units.push(Unit::Command { text, before });
                     i = end + 1;
@@ -125,6 +133,7 @@ pub(crate) fn scan(input: &str, vars: &BTreeMap<String, String>) -> Scan {
                 ':' => {
                     if let Some((value, len)) = variable(&chars[i..], vars) {
                         buf.push_str(&value);
+                        substituted = true;
                         i += len;
                         continue;
                     }
@@ -195,6 +204,9 @@ pub(crate) fn scan(input: &str, vars: &BTreeMap<String, String>) -> Scan {
         St::Block(_) => Open::Comment,
         St::Dollar => Open::Dollar,
     };
+    if substituted && !buf.trim().is_empty() {
+        out.substituted.push(buf.trim().to_string());
+    }
     out.rest = buf;
     out
 }
@@ -280,6 +292,14 @@ pub(crate) fn parse(c: &mut Console, input: &str, script: bool) -> Vec<Step> {
     let rest = s.rest.trim();
     if !rest.is_empty() {
         steps.push(if script { sql(c, rest.to_string(), false, None) } else { Step::Input(rest.to_string()) });
+    }
+    // A statement with `:var`s in it: its result says what ran.
+    for st in &steps {
+        if let Step::Sql { text, .. } | Step::Watch { text, .. } = st
+            && s.substituted.contains(text)
+        {
+            c.note_ran_as(text, text);
+        }
     }
     steps
 }
@@ -396,6 +416,19 @@ fn command(c: &mut Console, line: &str, before: String, steps: &mut Vec<Step>) {
                 None => {
                     let list: Vec<String> = c.vars.iter().map(|(k, v)| format!("{k} = '{v}'")).collect();
                     steps.push(Step::Output(list.join("\n")));
+                }
+                // The terminal draws its own prompt: PROMPT1/2/3 are not kept.
+                Some((n, _)) if matches!(n.text.as_str(), "PROMPT1" | "PROMPT2" | "PROMPT3") => {
+                    steps.push(Step::Unsupported { command: format!("\\set {}", n.text) });
+                }
+                // psql's AUTOCOMMIT off (BEGIN before each statement) is not
+                // implemented: say so rather than keep a value that does
+                // nothing. Statements commit as they run; BEGIN opens a
+                // transaction.
+                Some((n, values))
+                    if n.text == "AUTOCOMMIT" && !super::truthy(&values.iter().map(|a| a.text.as_str()).collect::<String>()) =>
+                {
+                    steps.push(Step::Unsupported { command: "\\set AUTOCOMMIT off".into() });
                 }
                 Some((n, values)) => {
                     let v: String = values.iter().map(|a| a.text.as_str()).collect();

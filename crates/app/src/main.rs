@@ -10,6 +10,12 @@ fn main() {
     // The splash shows only when opening takes long, counted from here.
     let launched = std::time::Instant::now();
     logging::init();
+    // Debug builds: `jnana --mcp` is the automation driver's MCP bridge
+    // (docs/AUTOMATION.md); it talks to a running Jnana and opens no window.
+    #[cfg(all(debug_assertions, unix))]
+    if std::env::args().skip(1).any(|a| a == "--mcp") {
+        std::process::exit(jnana::automation::bridge::run());
+    }
     gpui_kit::application()
         .with_assets(jnana_ui::JnanaAssets)
         .run(move |cx: &mut App| {
@@ -24,8 +30,12 @@ fn main() {
                 window_min_size: Some(size(px(880.), px(560.))),
                 ..TitleBar::window_options()
             };
-            gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| jnana::Startup::new(launched, window, cx)))
-                .expect("failed to open the Jnana window");
+            let (_window, _startup) =
+                gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| jnana::Startup::new(launched, window, cx)))
+                    .expect("failed to open the Jnana window");
+            // Debug builds with JNANA_AUTOMATION=1: the automation socket.
+            #[cfg(all(debug_assertions, unix))]
+            jnana::automation::start(_window, _startup, cx);
             cx.activate(true);
         });
 }

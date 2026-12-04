@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use jnana_db::console::{self, Console, ConsoleDefaults, FileOp, Meta, PromptState, Step, TerminalSession};
+use jnana_db::console::{self, Console, ConsoleDefaults, EndTxn, FileOp, Meta, OnError, PromptState, Step, TerminalSession};
 use jnana_db::{ActivityLog, Borrower, Connection, ConnectionProfile, Engine, Gated, Outcome, RunRequest, StatementResult};
 
 fn enabled() -> bool {
@@ -53,13 +53,19 @@ async fn step<T>(what: &str, f: impl std::future::Future<Output = T>) -> T {
 
 /// One statement through the gate, confirming once when asked.
 async fn sql(t: &TerminalSession, text: &str) -> StatementResult {
-    let (h, d) = t.start_console(text, 10_000, RunRequest::default());
+    sql_as(t, text, None).await
+}
+
+/// [`sql`] for a statement the console wrote for `typed` (as the terminal
+/// runs it, with [`Console::typed_for`]).
+async fn sql_as(t: &TerminalSession, text: &str, typed: Option<&str>) -> StatementResult {
+    let (h, d) = t.start_console_typed(text, typed, 10_000, RunRequest::default());
     let g = step(text, d).await.expect("run");
     drop(h);
     match g {
         Gated::Ran(r) => r,
         Gated::NeedsConfirmation(c) => {
-            let (h, d) = t.start_console(text, 10_000, RunRequest::with_token(Some(c.token)));
+            let (h, d) = t.start_console_typed(text, typed, 10_000, RunRequest::with_token(Some(c.token)));
             let g = step(text, d).await.expect("run");
             drop(h);
             g.ran().expect("confirmed")
@@ -75,9 +81,13 @@ async fn exec(t: &TerminalSession, c: &mut Console, input: &str, data: Option<&s
     for s in c.parse(input) {
         match s {
             Step::Sql { text, expanded, .. } => {
-                let r = sql(t, &text).await;
+                let typed = c.typed_for(&text).map(str::to_string);
+                let r = sql_as(t, &text, typed.as_deref()).await;
                 c.observe(&r, t.snapshot().txn.is_some());
-                for m in c.follow_up(&text) {
+                // As the terminal: DBMS_OUTPUT above the result, the other
+                // follow-ups (more result sets, warnings) below it.
+                let mut below = Vec::new();
+                for m in c.follow_up(&r.sql) {
                     if m == Meta::ServerOutput {
                         let lines = step("dbms_output", console::server_output(t)).await.expect("dbms_output");
                         if let Some(o) = c.server_output(lines) {
@@ -86,11 +96,12 @@ async fn exec(t: &TerminalSession, c: &mut Console, input: &str, data: Option<&s
                     } else {
                         let o = step("follow-up", console::describe(t, &m, &c.formatter())).await.expect("follow-up");
                         if !o.is_empty() {
-                            out.push(o);
+                            below.push(o);
                         }
                     }
                 }
                 out.push(c.format(&r, expanded));
+                out.extend(below);
             }
             Step::Meta(m) => out.push(step("describe", console::describe(t, &m, &c.formatter())).await.expect("describe")),
             Step::File(FileOp::ReadData { table, columns, format, .. }) => {
@@ -144,6 +155,12 @@ fn has(out: &str, part: &str) {
 
 async fn postgres() {
     let (conn, t, mut c) = open(Engine::Postgres).await;
+    // The server details follow the current schema.
+    assert_eq!(t.server_info().current_schema, "public");
+    exec(&t, &mut c, "SET search_path TO pg_catalog, public;", None).await;
+    assert_eq!(t.server_info().current_schema, "pg_catalog");
+    exec(&t, &mut c, "SET search_path TO public;", None).await;
+    assert_eq!(t.server_info().current_schema, "public");
     exec(&t, &mut c, "DROP TABLE IF EXISTS jnana_console_t;", None).await;
     let out = exec(&t, &mut c, "CREATE TABLE jnana_console_t (id int PRIMARY KEY, name text NOT NULL, amount numeric(10,2));", None).await;
     has(&out, "CREATE TABLE");
@@ -160,6 +177,17 @@ async fn postgres() {
     has(&out, "Table \"public.jnana_console_t\"");
     has(&out, "PRIMARY KEY, btree (id)");
     has(&out, " name   | text          |           | not null |");
+    // Describe output ignores \pset null: psql prints empty cells there.
+    exec(&t, &mut c, "\\pset null '(null)'", None).await;
+    let out = exec(&t, &mut c, "\\d jnana_console_t", None).await;
+    assert!(!out.contains("(null)"), "{out}");
+    let out = exec(&t, &mut c, "SELECT amount FROM jnana_console_t WHERE id = 2;", None).await;
+    has(&out, "(null)");
+    exec(&t, &mut c, "\\pset null ''", None).await;
+    // A `:var` in the statement: the result says what ran.
+    exec(&t, &mut c, "\\set cid 2", None).await;
+    let out = exec(&t, &mut c, "SELECT name FROM jnana_console_t WHERE id = :cid;", None).await;
+    has(&out, "Ran as: SELECT name FROM jnana_console_t WHERE id = 2");
     let out = exec(&t, &mut c, "\\dt jnana_console*", None).await;
     has(&out, "List of relations");
     has(&out, "jnana_console_t | table");
@@ -167,6 +195,22 @@ async fn postgres() {
     assert_eq!(out, "id\n1\n2\n");
     let out = exec(&t, &mut c, "SELECT * FROM jnana_nope;", None).await;
     has(&out, "ERROR:  relation \"jnana_nope\" does not exist\nLINE 1: SELECT * FROM jnana_nope;\n                      ^");
+    // F10: notices, in order with their severity, before the command tag.
+    let out = exec(&t, &mut c, "do $$ begin raise notice 'hello from a notice'; raise warning 'and a warning'; end $$;", None).await;
+    assert_eq!(out, "NOTICE:  hello from a notice\nWARNING:  and a warning\nDO", "{out}");
+    // Detail and hint as psql prints them; a statement that then fails
+    // still shows what it raised, before its error.
+    let out = exec(
+        &t,
+        &mut c,
+        "do $$ begin raise notice 'before' using detail = 'the detail', hint = 'the hint'; perform 1/0; end $$;",
+        None,
+    )
+    .await;
+    has(&out, "NOTICE:  before\nDETAIL:  the detail\nHINT:  the hint\nERROR:  ");
+    // Nothing is left over for the next statement.
+    let out = exec(&t, &mut c, "SELECT 1 AS one;", None).await;
+    assert!(!out.contains("NOTICE"), "an old notice repeated:\n{out}");
     // A failed statement in a transaction: =!> until ROLLBACK.
     exec(&t, &mut c, "BEGIN;", None).await;
     exec(&t, &mut c, "SELECT 1/0;", None).await;
@@ -184,6 +228,9 @@ async fn postgres() {
 async fn mysql() {
     let (conn, t, mut c) = open(Engine::MySql).await;
     assert_eq!(exec(&t, &mut c, "use shop;", None).await, "Database changed");
+    // `use` updates the server details' database; MariaDB has no schema apart.
+    assert_eq!(t.server_info().current_database, "shop");
+    assert_eq!(t.server_info().current_schema, "");
     exec(&t, &mut c, "DROP TABLE IF EXISTS jnana_console_t;", None).await;
     exec(&t, &mut c, "CREATE TABLE jnana_console_t (id int PRIMARY KEY, name varchar(20), amount decimal(10,2));", None).await;
     let out = exec(
@@ -209,6 +256,41 @@ async fn mysql() {
     exec(&t, &mut c, "warnings", None).await;
     let out = exec(&t, &mut c, "SELECT CAST('x' AS SIGNED);", None).await;
     has(&out, "Warning (Code 1292)");
+    // The server's list outlives statements that use no tables: only a
+    // statement whose packets count warnings shows them (as the client).
+    let out = exec(&t, &mut c, "SELECT 7 AS seven;", None).await;
+    assert!(!out.contains("Warning"), "an old warning repeated:\n{out}");
+    exec(&t, &mut c, "selec 1;", None).await;
+    let out = exec(&t, &mut c, "SELECT NULL AS n, '' AS e, 'x' AS x;", None).await;
+    assert!(!out.contains("1064"), "an old error repeated:\n{out}");
+    // Two statements before another delimiter: two result sets.
+    exec(&t, &mut c, "delimiter //", None).await;
+    let out = exec(&t, &mut c, "select 1 as a; select 2 as b //", None).await;
+    has(&out, "| a |");
+    has(&out, "| b |");
+    assert_eq!(out.matches("1 row in set").count(), 2, "{out}");
+    assert!(out.find("| a |") < out.find("| b |"), "out of order:\n{out}");
+    // A group stops at its first error, as the server does: the error,
+    // with nothing after it.
+    let out = exec(&t, &mut c, "select 1 as a; select bad; select 2 as b //", None).await;
+    has(&out, "| a |");
+    has(&out, "ERROR 1054");
+    assert!(!out.contains("| b |"), "ran past the error:\n{out}");
+    assert!(out.trim_end().lines().last().is_some_and(|l| l.contains("ERROR 1054")), "something after the error:\n{out}");
+    // A procedure that returns two result sets: each with its header and
+    // count, in order, then the CALL's own Query OK.
+    exec(&t, &mut c, "DROP PROCEDURE IF EXISTS jnana_two //", None).await;
+    exec(&t, &mut c, "CREATE PROCEDURE jnana_two() BEGIN SELECT 1 AS a; SELECT 2 AS b, 3 AS c; END //", None).await;
+    let out = exec(&t, &mut c, "CALL jnana_two() //", None).await;
+    let (a, b, ok) = (out.find("| a |"), out.find("| b | c |"), out.find("Query OK, 0 rows affected"));
+    assert!(a.is_some() && b.is_some() && ok.is_some(), "a result set is missing:\n{out}");
+    assert!(a < b && b < ok, "out of order:\n{out}");
+    assert_eq!(out.matches("1 row in set").count(), 2, "{out}");
+    // Nothing is left over for the next statement.
+    let out = exec(&t, &mut c, "SELECT 5 AS five //", None).await;
+    assert!(!out.contains("| b |") && !out.contains("Query OK"), "an old result repeated:\n{out}");
+    exec(&t, &mut c, "DROP PROCEDURE jnana_two //", None).await;
+    exec(&t, &mut c, "delimiter ;", None).await;
     exec(&t, &mut c, "DROP TABLE jnana_console_t;", None).await;
     closes_on_drop(&conn, t).await;
     conn.close().await;
@@ -216,12 +298,21 @@ async fn mysql() {
 
 async fn oracle() {
     let (conn, t, mut c) = open(Engine::Oracle).await;
+    assert_eq!(t.server_info().current_schema, "JNANA");
+    exec(&t, &mut c, "ALTER SESSION SET CURRENT_SCHEMA = SYSTEM;", None).await;
+    assert_eq!(t.server_info().current_schema, "SYSTEM");
+    exec(&t, &mut c, "ALTER SESSION SET CURRENT_SCHEMA = JNANA;", None).await;
+    assert_eq!(t.server_info().current_schema, "JNANA");
     exec(&t, &mut c, "SET SERVEROUTPUT ON", None).await;
     let out = exec(&t, &mut c, "BEGIN\n  DBMS_OUTPUT.PUT_LINE('Open exceptions: ' || 42);\nEND;\n/", None).await;
     assert_eq!(out, "Open exceptions: 42\n\nPL/SQL procedure successfully completed.");
     exec(&t, &mut c, "VARIABLE n NUMBER", None).await;
     exec(&t, &mut c, "EXEC :n := 7", None).await;
     assert_eq!(exec(&t, &mut c, "PRINT n", None).await, "         N\n----------\n         7");
+    // The transaction lists the command as typed, not the bind block.
+    if let Some(txn) = t.snapshot().txn {
+        assert_eq!(txn.writes.to_vec().last().map(String::as_str), Some("EXEC :n := 7"));
+    }
     exec(&t, &mut c, "BEGIN EXECUTE IMMEDIATE 'DROP TABLE jnana_console_t'; EXCEPTION WHEN OTHERS THEN NULL; END;\n/", None).await;
     let out = exec(&t, &mut c, "CREATE TABLE jnana_console_t (id NUMBER(10) PRIMARY KEY, name VARCHAR2(20) NOT NULL);", None).await;
     has(&out, "Table created.");
@@ -231,6 +322,10 @@ async fn oracle() {
     has(&out, " NAME                NOT NULL VARCHAR2(20)");
     let out = exec(&t, &mut c, "LOAD jnana_console_t in.csv", Some("ID,NAME\n1,a\n2,b\n")).await;
     has(&out, "#INFO Number of rows processed: 2");
+    // Jnana's LOAD inserts in the session's transaction (Oracle never
+    // autocommits; SQLcl's own LOAD commits): it stays open until COMMIT.
+    assert!(t.snapshot().txn.is_some(), "the loaded rows wait for COMMIT");
+    exec(&t, &mut c, "COMMIT;", None).await;
     let out = exec(&t, &mut c, "SELECT id, name FROM jnana_console_t ORDER BY id;", None).await;
     has(&out, "        ID NAME");
     has(&out, "---------- ----");
@@ -244,7 +339,23 @@ async fn oracle() {
         other => panic!("LIMIT 1: {other:?}"),
     }
     assert_eq!(exec(&t, &mut c, "SHOW USER", None).await, "USER is \"JNANA\"");
+    // WHENEVER SQLERROR EXIT stops and rolls back, never commits (decision 15).
+    exec(&t, &mut c, "WHENEVER SQLERROR EXIT COMMIT", None).await;
+    let r = sql(&t, "INSERT INTO jnana_console_t (id, name) VALUES (3, 'c')").await;
+    c.observe(&r, t.snapshot().txn.is_some());
+    let bad = sql(&t, "SELECT * FROM jnana_nope").await;
+    assert_eq!(c.observe(&bad, t.snapshot().txn.is_some()), OnError::Stop { then: Some(EndTxn::Rollback) });
+    let rb = sql(&t, "ROLLBACK").await;
+    c.observe(&rb, false);
+    assert_eq!(c.format(&rb, false), console::EXIT_ROLLED_BACK);
+    exec(&t, &mut c, "WHENEVER SQLERROR CONTINUE", None).await;
+    let out = exec(&t, &mut c, "SELECT COUNT(*) AS n FROM jnana_console_t;", None).await;
+    has(&out, "         2");
+    // Created with compilation errors: SQL*Plus's warning, not "created".
     exec(&t, &mut c, "CREATE OR REPLACE PROCEDURE jnana_console_bad AS BEGIN nope; END;\n/", None).await;
+    let r = sql(&t, "CREATE OR REPLACE PROCEDURE jnana_console_bad AS BEGIN nope; END;").await;
+    assert_eq!(r.note.as_deref(), Some("Warning: Procedure created with compilation errors."));
+    assert_eq!(c.format(&r, false), "");
     let out = exec(&t, &mut c, "SHOW ERRORS", None).await;
     has(&out, "Errors for PROCEDURE JNANA_CONSOLE_BAD:");
     has(&out, "PLS-");
@@ -256,6 +367,19 @@ async fn oracle() {
     let mut c2 = Console::new_with(Engine::Oracle, &jnana);
     let out = exec(&t2, &mut c2, "SELECT value FROM nls_session_parameters WHERE parameter = 'NLS_TIMESTAMP_FORMAT';", None).await;
     has(&out, "YYYY-MM-DD HH24:MI:SS.FF3");
+    let out = exec(&t2, &mut c2, "SELECT value FROM nls_session_parameters WHERE parameter = 'NLS_TIMESTAMP_TZ_FORMAT';", None).await;
+    has(&out, "YYYY-MM-DD HH24:MI:SS.FF3 TZH:TZM");
+    // Timestamps print in those formats, as SQL*Plus prints them.
+    let out = exec(
+        &t2,
+        &mut c2,
+        "SELECT TIMESTAMP '2026-12-04 15:43:23.368983' AS ts, TO_TIMESTAMP_TZ('2026-12-04 18:31:49.407978 +05:30', 'YYYY-MM-DD HH24:MI:SS.FF TZH:TZM') AS tz FROM dual;",
+        None,
+    )
+    .await;
+    has(&out, "2026-12-04 15:43:23.368");
+    assert!(!out.contains("368983"), "{out}");
+    has(&out, "2026-12-04 18:31:49.407 +05:30");
     drop(t2);
     closes_on_drop(&conn, t).await;
     conn.close().await;

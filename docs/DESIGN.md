@@ -65,6 +65,19 @@ kit (`text_xs`…`text_lg`); no ad-hoc sizes.
 (`small`) for the result grid, schema tree and activity table. Spacing from the
 kit's rem scale. No raw `px()` except documented hairlines.
 
+Documented terminal hairlines and sizes (phase 6, decision 16):
+- the psql header rule, a 1px bottom border under a result's headings, as wide as the table (the rule row itself takes no height);
+- the mysql `+---+` and SQL*Plus dash rows, drawn at half the line height;
+- the gutter's transaction rail and status dot.
+
+Documented tab-strip sizes (phase 6, decision 17):
+- **The active tab's line** (`jnana_ui::ACTIVE_TAB_LINE`, 2px) on both the documents tab bar and the connection strip:
+  - It lies on the bar's 1px bottom hairline under the selected tab.
+  - Both lines take the front connection's environment: `danger` on Production, `warning` on Staging, `primary` otherwise, and `muted_foreground` in an inactive window.
+  - There is no window-wide Production rule; the title bar keeps its plain 1px hairline.
+- **The connection strip** sits 1px lower, on the title bar's hairline row, so the line meets that hairline flush.
+- **`jnana_ui::TAB_HEIGHT`** (32px) is the kit's fixed `TabVariant::Tab` height.
+
 ## Icons
 
 One family: Lucide, the set GPUI Kit's components already draw. Code names the

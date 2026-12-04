@@ -14,7 +14,8 @@
 mod settings_ui;
 mod view;
 
-use std::collections::VecDeque;
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -23,7 +24,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::input::{EditorState, InputEvent, Position};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::{
-    App, AppContext as _, AsyncWindowContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels,
+    ActivityGuard, App, AppContext as _, AsyncWindowContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels,
     Point, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
 };
 use jnana_connections::{ConnStatus, ConnectionRegistry, RegistryEvent, SessionKey};
@@ -31,11 +32,11 @@ use jnana_db::console::{self, Completeness, Console, ConsoleDefaults, EndTxn, Fi
 use jnana_db::{ConfirmToken, Engine, Gated, Outcome, RunHandle, StatementResult, UserSession};
 use uuid::Uuid;
 
-use crate::block::{self, Block, CopyFormat, CopyPart, Line, LineKind, Mark, Table};
+use crate::block::{self, Block, BlockAt, CopyFormat, CopyPart, Line, LineKind, Look, Mark, Table};
 use crate::history::Recall;
-use crate::prompt::TxnShown;
+use crate::prompt::{self, TxnShown};
 use crate::search::{HistorySearch, SearchEvent};
-use crate::{files, record, store};
+use crate::{files, messages, record, store};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalEvent {
@@ -68,6 +69,8 @@ pub struct TxnSummary {
     pub first_write: Option<String>,
     /// The server session holding it.
     pub pid: Option<String>,
+    /// When it opened (the status header's "open 1 min 48 s").
+    pub opened_at: Instant,
 }
 
 /// What a simulated run answers (headless tests): `None` never finishes,
@@ -79,6 +82,10 @@ pub type Simulated = Rc<dyn Fn(&str) -> Option<Gated<StatementResult>>>;
 const MAX_DEPTH: u8 = 16;
 /// How often a run waiting for the terminal's connection looks again.
 const OPEN_POLL: Duration = Duration::from_millis(50);
+/// How often the running time repaints.
+const RUN_TICK: Duration = Duration::from_millis(100);
+/// How often the open transaction's age repaints.
+const TXN_TICK: Duration = Duration::from_secs(1);
 
 /// One step of an input, with the file it came from.
 #[derive(Debug, Clone)]
@@ -111,7 +118,13 @@ struct Running {
     /// The worst outcome so far: Ok, then Refused, then Error.
     outcome: Mark,
     started: Instant,
+    /// The server's own time for the statements run so far (what Activity
+    /// and the db log measure); `None` until one reached the server.
+    server: Option<Duration>,
     _task: Task<()>,
+    /// macOS: no App Nap while a statement runs, so the result is shown
+    /// the moment it arrives, also with Jnana in the background.
+    _awake: ActivityGuard,
 }
 
 /// A run the gate asked about (an UPDATE without WHERE, DDL that commits
@@ -180,6 +193,18 @@ pub struct TerminalTab {
     /// The block whose statement opened the transaction: the commit gate
     /// sits under it (board 6.2).
     txn_block: Option<u64>,
+    /// Repaints the running time and the transaction's age while either
+    /// shows.
+    ticking: bool,
+    /// Colour results (the settings sheet's Display group): values in
+    /// their type's tone. Jnana's, not the client's; kept per terminal.
+    colour_results: bool,
+    /// Its default: Preferences › Terminal when the terminal opened (as the
+    /// client's settings' defaults are).
+    colour_default: bool,
+    /// Statements in SQL colours (past blocks', those inside errors), by
+    /// their text, for the highlight theme they were made with (its address).
+    sql_styles: RefCell<(usize, HashMap<String, Rc<view::SqlStyles>>)>,
     #[cfg(feature = "test-support")]
     simulated: Option<Simulated>,
     _subscriptions: Vec<Subscription>,
@@ -207,8 +232,9 @@ impl TerminalTab {
             EditorState::new(window, cx)
                 .language("sql")
                 .line_number(false)
-                // Off, so each line keeps its prompt beside it.
-                .soft_wrap(false)
+                // A long line wraps inside the input column, under itself
+                // (board D6); the prompt column marks each line's start.
+                .soft_wrap(true)
                 .folding(false)
                 .placeholder(placeholder(engine))
         });
@@ -220,6 +246,7 @@ impl TerminalTab {
         // A new terminal starts from Preferences › Terminal for its engine;
         // a restored one comes back with the settings it had (#76).
         let mut console = Console::new_with(engine, jnana_ui::AppPrefs::global(cx).prefs().terminal.for_engine(engine));
+        let colour_default = colour_default(engine, cx);
         if let Some(state) = saved.console.clone() {
             console.restore(state);
         }
@@ -263,6 +290,12 @@ impl TerminalTab {
             sheet: None,
             settings_queue: VecDeque::new(),
             txn_block: None,
+            ticking: false,
+            // A restored terminal keeps its own; a new one starts from
+            // Preferences › Terminal.
+            colour_results: saved.display.map_or(colour_default, |d| d.colour_results),
+            colour_default,
+            sql_styles: RefCell::default(),
             #[cfg(feature = "test-support")]
             simulated: None,
             _subscriptions: subscriptions,
@@ -531,11 +564,15 @@ impl TerminalTab {
     }
 
     /// The server details of the terminal's session (version, database,
-    /// user), else the connection's first session's.
+    /// schema, user), else the connection's first session's. The session's
+    /// own first: it is current after `USE` or `SET search_path`.
     pub fn server_info(&self, cx: &App) -> Option<jnana_db::ServerInfo> {
         let registry = ConnectionRegistry::global(cx).read(cx);
+        if let Some(s) = self.session() {
+            return Some(s.server_info());
+        }
         if let Some(key) = self.session_key() {
-            return registry.server_info(key).cloned().or_else(|| self.session().map(|s| s.server_info()));
+            return registry.server_info(key).cloned();
         }
         registry.primary(self.connection).and_then(|k| registry.server_info(k).cloned())
     }
@@ -543,11 +580,11 @@ impl TerminalTab {
     /// The open transaction on the terminal's session.
     pub fn txn(&self, cx: &App) -> Option<TxnSummary> {
         let key = self.session_key()?;
-        let (writes, rows, first_write) = {
+        let (writes, rows, first_write, opened_at) = {
             let txn = ConnectionRegistry::global(cx).read(cx).txn(key)?;
-            (txn.writes.len(), txn.rows_changed, txn.writes.get(0))
+            (txn.writes.len(), txn.rows_changed, txn.writes.get(0), txn.opened_at)
         };
-        Some(TxnSummary { writes, rows, first_write, pid: self.pid(cx) })
+        Some(TxnSummary { writes, rows, first_write, pid: self.pid(cx), opened_at })
     }
 
     pub fn txn_shown(&self, cx: &App) -> TxnShown {
@@ -578,25 +615,52 @@ impl TerminalTab {
         PromptState { database, user, in_txn: self.txn(cx).is_some(), superuser: false }
     }
 
-    /// The engine client's prompt now ("nfs=*>").
-    pub fn native_prompt(&self, cx: &App) -> String {
-        self.console.prompt(&self.prompt_state(cx))
+    /// Who and where the prompt stands now, for its pills (variant D): the
+    /// session's user, database and (when not the default) schema.
+    pub fn block_at(&self, cx: &App) -> BlockAt {
+        let state = self.prompt_state(cx);
+        let schema = self.server_info(cx).map(|i| i.current_schema).unwrap_or_default();
+        let user = prompt::user_name(&state.user).to_string();
+        BlockAt {
+            schema: prompt::shown_schema(self.engine, &user, &schema),
+            user,
+            database: state.database.unwrap_or_default(),
+            txn: self.txn_shown(cx),
+        }
     }
 
-    /// The prompt of each line of the input: the first line's, then the
-    /// client's continuation prompts ("nfs->", "    ->", "  2").
-    pub fn line_prompts(&self, cx: &App) -> Vec<String> {
-        let input = self.input(cx);
-        let state = self.prompt_state(cx);
-        let mut out = vec![self.console.prompt(&state)];
-        let mut upto = 0;
-        for line in input.split_inclusive('\n') {
-            upto += line.len();
-            if line.ends_with('\n') {
-                out.push(self.console.continuation_prompt(&state, &input[..upto]));
-            }
+    /// What the live prompt's pills say.
+    pub fn prompt_where(&self, cx: &App) -> prompt::Where {
+        let at = self.block_at(cx);
+        self.where_at(&at, cx)
+    }
+
+    /// The pills of a prompt at `at`, on this terminal's server.
+    pub(crate) fn where_at(&self, at: &BlockAt, cx: &App) -> prompt::Where {
+        prompt::Where {
+            engine: Some(self.engine),
+            version: self.server_info(cx).map(|i| i.version).unwrap_or_default(),
+            user: at.user.clone(),
+            database: at.database.clone(),
+            schema: at.schema.clone(),
+            txn: at.txn,
+            production: self.is_production(cx),
         }
-        out
+    }
+
+    /// The live prompt's pills as drawn at the tab's width, after collapse,
+    /// with the collapse level and the columns it was measured on
+    /// (automation, QA).
+    pub fn prompt_pills(&self, cx: &App) -> (Vec<prompt::Pill>, u8, usize) {
+        let w = self.prompt_where(cx);
+        let level = prompt::collapse_level(&w, self.columns);
+        (prompt::pills(&w, level), level, self.columns)
+    }
+
+    /// The engine client's prompt now ("nfs=*>"): what files (tee, SPOOL)
+    /// get; the terminal draws its own ([`Self::prompt_where`]).
+    pub fn native_prompt(&self, cx: &App) -> String {
+        self.console.prompt(&self.prompt_state(cx))
     }
 
     /// The width of the block area in characters, for psql `\x auto`.
@@ -642,6 +706,47 @@ impl TerminalTab {
         self.editor.update(cx, |e, cx| e.insert("\n", window, cx));
     }
 
+    /// ⇥: with the menu open, takes the highlighted item (as ↵ does); else
+    /// completes the word at the cursor: one candidate is inserted, several
+    /// fill in their common prefix and open the menu. Never inserts spaces.
+    fn on_complete(&mut self, _: &crate::Complete, window: &mut Window, cx: &mut Context<Self>) {
+        if self.completion_open(cx) {
+            window.dispatch_action(Box::new(gpui_kit::component::input::Enter { secondary: false, shift: false }), cx);
+            return;
+        }
+        self.complete_at_cursor(window, cx);
+    }
+
+    /// Tab's completion at the cursor (see [`Self::on_complete`]).
+    pub fn complete_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (text, cursor) = {
+            let e = self.editor.read(cx);
+            (e.text().to_string(), e.cursor())
+        };
+        let cursor = cursor.min(text.len());
+        let (start, candidates) = crate::complete::candidates(self, &text[..cursor], true, cx);
+        let inserts: Vec<String> = candidates.into_iter().map(|c| c.insert).collect();
+        let (replace, menu) = match crate::complete::tab_action(&text[start..cursor], &inserts) {
+            crate::complete::TabAction::Nothing => return,
+            crate::complete::TabAction::Complete(word) => (Some(word), false),
+            crate::complete::TabAction::Menu(prefix) => (prefix, true),
+        };
+        if let Some(word) = replace {
+            let new_text = format!("{}{word}{}", &text[..start], &text[cursor..]);
+            let at = &new_text[..start + word.len()];
+            let line = at.matches('\n').count() as u32;
+            let character = at.rsplit('\n').next().map_or(0, |l| l.encode_utf16().count()) as u32;
+            self.editor.update(cx, |e, cx| {
+                e.set_value(new_text, window, cx);
+                e.set_cursor_position(Position { line, character }, window, cx);
+            });
+        }
+        if menu {
+            self.editor.update(cx, |e, cx| e.show_completions(window, cx));
+        }
+        cx.notify();
+    }
+
     /// Runs `text` as typed at the prompt (the prompt is cleared).
     pub fn submit(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if text.trim().is_empty() || self.running.is_some() || self.held {
@@ -651,6 +756,24 @@ impl TerminalTab {
         self.recall.push(text);
         self.set_input("", window, cx);
         self.launch(text.trim_end().to_string(), window, cx);
+    }
+
+    /// Puts `text` in the prompt as if typed, cursor at its end, and focuses
+    /// the prompt (the automation driver, debug builds).
+    pub fn type_input(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_input(text, window, cx);
+        self.focus_prompt(window, cx);
+    }
+
+    /// What ↵ does at the prompt: runs a complete input, else starts a new
+    /// line (the automation driver, debug builds).
+    pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input(cx);
+        if self.console.completeness(&text) == Completeness::NeedMore {
+            self.editor.update(cx, |e, cx| e.insert("\n", window, cx));
+            return;
+        }
+        self.submit(&text, window, cx);
     }
 
     fn on_history_up(&mut self, _: &crate::HistoryUp, window: &mut Window, cx: &mut Context<Self>) {
@@ -862,10 +985,52 @@ impl TerminalTab {
     // -----------------------------------------------------------------------
 
     fn start_running(&mut self, block: u64, task: Task<()>, cx: &mut Context<Self>) {
-        self.running = Some(Running { block, handle: None, cancelling: false, outcome: Mark::Ok, started: Instant::now(), _task: task });
+        let awake = cx.background_executor().prevent_app_nap("Running a terminal statement");
+        self.running = Some(Running {
+            block,
+            handle: None,
+            cancelling: false,
+            outcome: Mark::Ok,
+            started: Instant::now(),
+            server: None,
+            _task: task,
+            _awake: awake,
+        });
+        self.ensure_ticking(cx);
         self.scroll.scroll_to_bottom();
         cx.emit(TerminalEvent::RunningChanged);
         cx.notify();
+    }
+
+    /// Repaints while a statement runs ("running 12.4 s", every tenth of a
+    /// second) or a transaction is open (its age in the header, every
+    /// second); stops by itself when neither shows.
+    fn ensure_ticking(&mut self, cx: &mut Context<Self>) {
+        if self.ticking || (self.running.is_none() && self.txn(cx).is_none()) {
+            return;
+        }
+        self.ticking = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let every = this.read_with(cx, |t, _| if t.running.is_some() { RUN_TICK } else { TXN_TICK }).unwrap_or(TXN_TICK);
+                cx.background_executor().timer(every).await;
+                let go_on = this
+                    .update(cx, |t, cx| {
+                        let go_on = t.running.is_some() || t.txn(cx).is_some();
+                        if go_on {
+                            cx.notify();
+                        } else {
+                            t.ticking = false;
+                        }
+                        go_on
+                    })
+                    .unwrap_or(false);
+                if !go_on {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn launch(&mut self, input: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -879,6 +1044,7 @@ impl TerminalTab {
         self.next_block += 1;
         let mut block = Block::new(id, self.native_prompt(cx), input.clone());
         block.from_settings = from_settings;
+        block.at = Some(self.block_at(cx));
         self.blocks.push(block);
         self.selected = None;
         let steps: VecDeque<Queued> = self.console.parse(&input).into_iter().map(Queued::typed).collect();
@@ -940,7 +1106,7 @@ impl TerminalTab {
             }
             _ => {
                 let id = running.block;
-                let elapsed = running.started.elapsed();
+                let elapsed = running.server.unwrap_or_else(|| running.started.elapsed());
                 self.running = None;
                 if let Some(b) = self.block_mut(id) {
                     b.elapsed = elapsed;
@@ -975,8 +1141,10 @@ impl TerminalTab {
         } else {
             running.outcome
         };
+        // The statements' own time; the wall clock only for a block that
+        // never reached the server (client commands).
         if let Some(b) = self.block_mut(id) {
-            b.elapsed = running.started.elapsed();
+            b.elapsed = running.server.unwrap_or_else(|| running.started.elapsed());
         }
         self.end_block(id, mark, cx);
         // The gate sits under the block that opened the transaction.
@@ -998,8 +1166,16 @@ impl TerminalTab {
         }
     }
 
+    /// Adds a statement's server time to block `id`'s run.
+    fn add_server_time(&mut self, id: u64, spent: Duration) {
+        if let Some(r) = self.running.as_mut().filter(|r| r.block == id) {
+            r.server = Some(r.server.unwrap_or_default() + spent);
+        }
+    }
+
     fn end_block(&mut self, id: u64, mark: Mark, cx: &mut Context<Self>) {
         let spool = self.spool.clone();
+        let echoes = self.console.spool_echoes();
         let Some(b) = self.block_mut(id) else { return };
         b.mark = mark;
         if mark == Mark::Cancelled {
@@ -1007,10 +1183,13 @@ impl TerminalTab {
         }
         let now = chrono::Local::now();
         b.finished = Some(now);
-        let (elapsed, text) = (b.elapsed, format!("{} {}\n{}", b.prompt, b.input, b.output_text()));
-        // The output file gets what the block shows, prompt and input first,
-        // the way the clients' spool files read. `\o` itself isn't written.
-        let writes_spool = !b.files().iter().any(|f| Some(f) == spool.as_ref());
+        // The output file gets what the block shows: mysql's tee and
+        // SQL*Plus's SPOOL put the prompt and input first; psql's `\o`
+        // writes the output alone (nothing when there is none). `\o`
+        // itself isn't written.
+        let (elapsed, text) = (b.elapsed, spool_text(&b.prompt, &b.input, &b.output_text(), echoes));
+        let writes_spool = text.is_some() && !b.files().iter().any(|f| Some(f) == spool.as_ref());
+        let text = text.unwrap_or_default();
         if let Some(path) = spool.filter(|_| writes_spool)
             && let Err(e) = files::append_output(&path, &text)
         {
@@ -1024,7 +1203,7 @@ impl TerminalTab {
     }
 
     fn save(&self, cx: &App) {
-        store::save(self.id, &self.blocks, &self.recall, Some(&self.cwd), Some(self.console.snapshot()), cx);
+        store::save(self.id, &self.blocks, &self.recall, Some(&self.cwd), Some(self.console.snapshot()), store::Display { colour_results: self.colour_results }, cx);
     }
 
     /// Forgets the saved blocks (the tab was closed, not the app).
@@ -1061,18 +1240,38 @@ impl TerminalTab {
     fn take_result(&mut self, id: u64, r: &StatementResult, expanded: bool, in_txn: bool, cx: &mut Context<Self>) -> (Vec<Line>, Mark, OnError) {
         let failed = matches!(r.outcome, Outcome::Error(_) | Outcome::Unknown(_));
         let on_error = self.console.observe(r, in_txn);
-        let text = self.console.format(r, expanded);
-        let kind = if failed { LineKind::Error } else { LineKind::Out };
+        let formatted = self.console.format_lines(r, expanded);
         // "Ran as: …" (Oracle's LIMIT rewrite) says what was sent, so it
-        // comes first, muted; the other notes follow the result, one line
-        // each.
+        // comes first, muted italic; the other notes follow the result, one
+        // line each, labelled.
         let notes: Vec<&str> = r.note.as_deref().map(|n| n.lines().collect()).unwrap_or_default();
         let (ran_as, notes): (Vec<&str>, Vec<&str>) = notes.into_iter().partition(|n| n.starts_with("Ran as"));
-        let mut lines: Vec<Line> = ran_as.into_iter().map(|n| Line::new(LineKind::Muted, n)).collect();
-        if !text.is_empty() {
-            lines.extend(text.lines().map(|l| Line::new(kind, l)));
+        let mut lines: Vec<Line> = ran_as.into_iter().map(|n| Line::new(LineKind::Muted, n).with_look(Look::RanAs)).collect();
+        let empty = formatted.iter().all(|l| l.text.is_empty());
+        if !empty {
+            // Substitution's "Ran as: …" (`:var`, `&var`) is muted italic,
+            // as the LIMIT note is; the result follows, each part as the
+            // console says it is.
+            let texts: Vec<&str> = formatted.iter().map(|l| l.text.as_str()).collect();
+            let shown = ran_as_lines(&texts);
+            let mut prev = None;
+            for (i, l) in formatted.into_iter().enumerate() {
+                let role = l.role;
+                lines.push(if i < shown { Line::new(LineKind::Muted, l.text).with_look(Look::RanAs) } else { messages::result_line(l, failed, prev) });
+                prev = Some(role);
+            }
+            if failed {
+                messages::mark_error(&mut lines);
+                // MariaDB / MySQL print no statement or caret: drawn here
+                // from "near '…'", not written to files.
+                if self.engine == Engine::MySql
+                    && let Some(message) = lines.iter().find(|l| l.text.contains(" near '")).map(|l| l.text.clone())
+                {
+                    lines.extend(messages::near_lines(&message, &r.sql));
+                }
+            }
         }
-        lines.extend(notes.into_iter().map(|n| Line::new(LineKind::Note, n)));
+        lines.extend(notes.into_iter().map(messages::note_line));
         if let Some(b) = self.block_mut(id) {
             b.statements.push(r.sql.clone());
             if let Outcome::Rows(rows) = &r.outcome {
@@ -1139,6 +1338,11 @@ enum Attach {
     Simulated,
 }
 
+/// Colour results as Preferences › Terminal sets it for `engine`.
+fn colour_default(engine: Engine, cx: &App) -> bool {
+    jnana_ui::AppPrefs::global(cx).prefs().terminal.for_engine(engine).colour_results
+}
+
 fn placeholder(engine: Engine) -> &'static str {
     match engine {
         Engine::Postgres => "Type SQL, or \\? for commands",
@@ -1149,6 +1353,38 @@ fn placeholder(engine: Engine) -> &'static str {
 
 fn plural(n: usize, one: &'static str, many: &'static str) -> &'static str {
     if n == 1 { one } else { many }
+}
+
+/// A statement's mark and next step once its further parts (mysql's
+/// further result sets, the rest of a delimited group) are in: the worst
+/// mark of all, and the next step of the first part that failed (the
+/// statement's own when it failed itself).
+fn fold_parts<E>(mark: Mark, on_error: E, parts: impl IntoIterator<Item = (Mark, E)>) -> (Mark, E) {
+    let (mut mark, mut on_error) = (mark, on_error);
+    let mut failed = mark == Mark::Error;
+    for (part_mark, part_on_error) in parts {
+        if part_mark == Mark::Error && !failed {
+            failed = true;
+            on_error = part_on_error;
+        }
+        mark = worse(mark, part_mark);
+    }
+    (mark, on_error)
+}
+
+/// The server's time for a statement and the parts it returned
+/// (`take_more_results`), each statement counted once: a CALL's further
+/// result sets repeat its own time, a group's next statements bring theirs.
+fn server_time<'a>(results: impl IntoIterator<Item = (&'a str, Duration)>) -> Duration {
+    let mut last: Option<&str> = None;
+    let mut total = Duration::ZERO;
+    for (sql, elapsed) in results {
+        if last != Some(sql) {
+            total += elapsed;
+            last = Some(sql);
+        }
+    }
+    total
 }
 
 fn worse(a: Mark, b: Mark) -> Mark {
@@ -1283,15 +1519,19 @@ async fn run_sql(
         }
     };
     // Decision 10: server-side files go through as SQL, with a warning on Production.
-    let (engine, production, title, row_limit) = this
-        .read_with(cx, |t, cx| (t.engine, t.is_production(cx), t.title(), ConnectionRegistry::global(cx).read(cx).row_limit(cx)))
+    // `typed`: what the user typed when the console wrapped it (bind
+    // variables, EXEC), so the transaction and History list that.
+    let (engine, production, title, row_limit, typed) = this
+        .read_with(cx, |t, cx| {
+            (t.engine, t.is_production(cx), t.title(), ConnectionRegistry::global(cx).read(cx).row_limit(cx), t.console.typed_for(text).map(str::to_string))
+        })
         .ok()?;
     if production && let Some(w) = console::server_side_file(engine, text) {
         push(this, id, vec![Line::new(LineKind::Note, w)], Mark::Ok, cx)?;
     }
     let gated = match &session {
         Some(session) => {
-            let (handle, done) = session.start_console(text, row_limit, record::request(&title, token, q.file.clone()));
+            let (handle, done) = session.start_console_typed(text, typed.as_deref(), row_limit, record::request(&title, token, q.file.clone()));
             this.update(cx, |t, _| {
                 if let Some(r) = t.running.as_mut().filter(|r| r.block == id) {
                     r.handle = Some(handle);
@@ -1309,7 +1549,9 @@ async fn run_sql(
     let in_txn = session.as_ref().is_some_and(|s| s.snapshot().txn.is_some());
     match gated {
         Gated::Ran(r) => {
-            let (mut lines, mark, on_error) = this.update(cx, |t, cx| t.take_result(id, &r, expanded, in_txn, cx)).ok()?;
+            let (mut lines, mut mark, mut on_error) = this.update(cx, |t, cx| t.take_result(id, &r, expanded, in_txn, cx)).ok()?;
+            // The server's time of the statement and its further parts.
+            let mut timed: Vec<(String, Duration)> = vec![(r.sql.clone(), r.elapsed)];
             // What the console reads after the statement: DBMS_OUTPUT goes
             // above the result, mysql warnings below it.
             if let Some(session) = &session {
@@ -1321,10 +1563,29 @@ async fn run_sql(
                             let read = on_db(this, cx, async move { console::server_output(&s).await }).await?;
                             let shown = this.update(cx, |t, _| read.ok().and_then(|l| t.console.server_output(l))).ok()?;
                             if let Some(text) = shown {
-                                let mut above: Vec<Line> = text.lines().map(Line::out).collect();
+                                let mut above: Vec<Line> = text.lines().map(|l| messages::server_line(engine, l)).collect();
                                 above.append(&mut lines);
                                 lines = above;
                             }
+                        }
+                        // mysql: a CALL's further result sets and closing
+                        // OK, the rest of a delimited group (to its first
+                        // error). Each is a result of its own after a blank
+                        // line, with `\G` too; the worst mark wins and the
+                        // first failing part decides what happens next.
+                        Meta::MoreResults => {
+                            let mut outcomes = Vec::new();
+                            for part in session.take_more_results() {
+                                timed.push((part.sql.clone(), part.elapsed));
+                                let (part_lines, part_mark, part_on_error) =
+                                    this.update(cx, |t, cx| t.take_result(id, &part, expanded, in_txn, cx)).ok()?;
+                                if !lines.is_empty() {
+                                    lines.push(Line::out(""));
+                                }
+                                lines.extend(part_lines);
+                                outcomes.push((part_mark, part_on_error));
+                            }
+                            (mark, on_error) = fold_parts(mark, on_error, outcomes);
                         }
                         other => {
                             let (s, f) = (session.clone(), this.read_with(cx, |t, _| t.console.formatter()).ok()?);
@@ -1337,6 +1598,8 @@ async fn run_sql(
                     }
                 }
             }
+            let spent = server_time(timed.iter().map(|(sql, d)| (sql.as_str(), *d)));
+            this.update(cx, |t, _| t.add_server_time(id, spent)).ok()?;
             // psql `\g file`: the result goes to the file instead.
             if let Some(path) = output.filter(|_| mark == Mark::Ok) {
                 let text = lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
@@ -1358,6 +1621,7 @@ async fn run_sql(
                         let ended = done.await;
                         drop(handle);
                         if let Ok(Gated::Ran(r)) = ended {
+                            this.update(cx, |t, _| t.add_server_time(id, r.elapsed)).ok()?;
                             let (lines, mark, _) = this.update(cx, |t, cx| t.take_result(id, &r, false, false, cx)).ok()?;
                             push(this, id, lines, mark, cx)?;
                         }
@@ -1416,7 +1680,8 @@ async fn run_meta(this: &WeakEntity<TerminalTab>, id: u64, meta: Meta, cx: &mut 
             return Some(Flow::Stop);
         }
     };
-    let text = if meta == Meta::ServerOutput {
+    let server_output = meta == Meta::ServerOutput;
+    let text = if server_output {
         let s = session.clone();
         match on_db(this, cx, async move { console::server_output(&s).await }).await? {
             Ok(lines) => Ok(this.update(cx, |t, _| t.console.server_output(lines)).ok()?.unwrap_or_default()),
@@ -1427,6 +1692,10 @@ async fn run_meta(this: &WeakEntity<TerminalTab>, id: u64, meta: Meta, cx: &mut 
         on_db(this, cx, async move { console::describe(&session, &meta, &f).await }).await?
     };
     match text {
+        Ok(text) if server_output => {
+            let engine = this.read_with(cx, |t, _| t.engine).ok()?;
+            push(this, id, text.lines().map(|l| messages::server_line(engine, l)).collect(), Mark::Ok, cx)?
+        }
         Ok(text) => push(this, id, text.lines().map(Line::out).collect(), Mark::Ok, cx)?,
         Err(e) => push(this, id, format!("{e:#}").lines().map(|l| Line::new(LineKind::Error, l)).collect(), Mark::Error, cx)?,
     }
@@ -1619,6 +1888,27 @@ async fn run_file(
     Some(Flow::Next(Vec::new()))
 }
 
+/// What a finished block appends to the output file: with `echoes` (mysql
+/// tee, SQL*Plus SPOOL) the prompt and input, then the output; without
+/// (psql `\o`) the output alone, and nothing when it printed nothing.
+fn spool_text(prompt: &str, input: &str, output: &str, echoes: bool) -> Option<String> {
+    if echoes {
+        Some(format!("{prompt} {input}\n{output}"))
+    } else {
+        (!output.is_empty()).then(|| output.to_string())
+    }
+}
+
+/// How many of a formatted result's first lines are substitution's "Ran
+/// as: …" (`Console::format`): its first line and the continuation lines
+/// it indents by eight spaces.
+fn ran_as_lines(lines: &[&str]) -> usize {
+    match lines.first() {
+        Some(first) if first.starts_with("Ran as: ") => 1 + lines[1..].iter().take_while(|l| l.starts_with("        ")).count(),
+        _ => 0,
+    }
+}
+
 /// A simulated run's answer (headless tests); never without the feature.
 #[cfg(feature = "test-support")]
 async fn simulated(this: &WeakEntity<TerminalTab>, text: &str, cx: &mut AsyncWindowContext) -> Option<Gated<StatementResult>> {
@@ -1637,6 +1927,45 @@ async fn simulated(_: &WeakEntity<TerminalTab>, _: &str, _: &mut AsyncWindowCont
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn psql_o_writes_the_output_alone_and_the_others_echo() {
+        assert_eq!(spool_text("shop=#", "select 1;", " ?column?", false).as_deref(), Some(" ?column?"));
+        assert_eq!(spool_text("shop=#", "\\set x 1", "", false), None, "psql writes nothing for no output");
+        assert_eq!(spool_text("SQL>", "select 1 from dual;", "1", true).as_deref(), Some("SQL> select 1 from dual;\n1"));
+    }
+
+    #[test]
+    fn ran_as_and_its_continuation_lines_are_counted() {
+        assert_eq!(ran_as_lines(&["Ran as: select 42", " ?column?", "----------"]), 1);
+        assert_eq!(ran_as_lines(&["Ran as: select *", "        from t", "ID"]), 2);
+        assert_eq!(ran_as_lines(&[" ?column?", "Ran as: x"]), 0);
+        assert_eq!(ran_as_lines(&[]), 0);
+    }
+
+    #[test]
+    fn server_time_counts_each_statement_once() {
+        let ms = Duration::from_millis;
+        assert_eq!(server_time([("select 1", ms(3))]), ms(3));
+        // A CALL's further result sets repeat the CALL's own time.
+        assert_eq!(server_time([("CALL p()", ms(5)), ("CALL p()", ms(5)), ("CALL p()", ms(5))]), ms(5));
+        // A group: the step stands for the group, the rest bring their own.
+        assert_eq!(server_time([("select 1; select 2", ms(2)), ("select 2", ms(4))]), ms(6));
+        assert_eq!(server_time(Vec::<(&str, Duration)>::new()), Duration::ZERO);
+    }
+
+    #[test]
+    fn the_first_failing_part_decides_and_the_worst_mark_wins() {
+        // `select 1 as a; select bad //`: the first part ran, the second failed.
+        assert_eq!(fold_parts(Mark::Ok, "go on", [(Mark::Error, "stop")]), (Mark::Error, "stop"));
+        // A CALL's further sets and its Query OK: nothing changes.
+        assert_eq!(fold_parts(Mark::Ok, "go on", [(Mark::Ok, "a"), (Mark::Ok, "b")]), (Mark::Ok, "go on"));
+        // Only the first failure counts.
+        assert_eq!(fold_parts(Mark::Ok, "go on", [(Mark::Error, "first"), (Mark::Error, "second")]), (Mark::Error, "first"));
+        // The statement failed itself: its own next step stays.
+        assert_eq!(fold_parts(Mark::Error, "own", [(Mark::Error, "part")]), (Mark::Error, "own"));
+        assert_eq!(fold_parts(Mark::Ok, "go on", Vec::<(Mark, &str)>::new()), (Mark::Ok, "go on"));
+    }
 
     #[test]
     fn the_worst_mark_wins() {

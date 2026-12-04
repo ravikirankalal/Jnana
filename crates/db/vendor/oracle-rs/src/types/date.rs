@@ -273,6 +273,10 @@ pub fn decode_oracle_timestamp(data: &[u8]) -> Result<OracleTimestamp> {
         (0, 0)
     };
 
+    // jnana patch: a TIMESTAMP WITH TIME ZONE travels as UTC; the value's
+    // own wall time is UTC plus its offset (as python-oracledb decodes it).
+    let (date, _) = shift_minutes(&date, tz_hour as i64 * 60 + tz_minute as i64);
+
     Ok(OracleTimestamp {
         year: date.year,
         month: date.month,
@@ -284,6 +288,50 @@ pub fn decode_oracle_timestamp(data: &[u8]) -> Result<OracleTimestamp> {
         tz_hour_offset: tz_hour,
         tz_minute_offset: tz_minute,
     })
+}
+
+/// jnana patch: `date` moved by `minutes` (calendar-aware); the second
+/// value is the days since 1970-01-01 of the result (for tests).
+fn shift_minutes(date: &OracleDate, minutes: i64) -> (OracleDate, i64) {
+    // Howard Hinnant's days_from_civil / civil_from_days.
+    fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+        let y = if m <= 2 { y - 1 } else { y };
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let mp = (m + 9) % 12;
+        let doy = (153 * mp + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        era * 146097 + doe - 719468
+    }
+    fn civil_from_days(z: i64) -> (i64, i64, i64) {
+        let z = z + 719468;
+        let era = z.div_euclid(146097);
+        let doe = z - era * 146097;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        (if m <= 2 { yoe + era * 400 + 1 } else { yoe + era * 400 }, m, d)
+    }
+    if minutes == 0 {
+        return (*date, days_from_civil(date.year as i64, date.month as i64, date.day as i64));
+    }
+    let days = days_from_civil(date.year as i64, date.month as i64, date.day as i64);
+    let total = days * 1440 + date.hour as i64 * 60 + date.minute as i64 + minutes;
+    let (day, minute_of_day) = (total.div_euclid(1440), total.rem_euclid(1440));
+    let (y, m, d) = civil_from_days(day);
+    (
+        OracleDate {
+            year: y as i32,
+            month: m as u8,
+            day: d as u8,
+            hour: (minute_of_day / 60) as u8,
+            minute: (minute_of_day % 60) as u8,
+            second: date.second,
+        },
+        day,
+    )
 }
 
 /// Encode an Oracle DATE to wire format (7 bytes)
@@ -307,6 +355,12 @@ pub fn encode_oracle_date(date: &OracleDate) -> Vec<u8> {
 /// Returns 7 bytes for DATE, 11 bytes for TIMESTAMP, or 13 bytes for TIMESTAMP WITH TIME ZONE
 pub fn encode_oracle_timestamp(ts: &OracleTimestamp, include_tz: bool) -> Vec<u8> {
     let date = ts.to_date();
+    // jnana patch: the wire carries UTC (see `decode_oracle_timestamp`).
+    let date = if include_tz {
+        shift_minutes(&date, -(ts.tz_hour_offset as i64 * 60 + ts.tz_minute_offset as i64)).0
+    } else {
+        date
+    };
     let mut result = encode_oracle_date(&date);
 
     // Add fractional seconds if non-zero or if we need timezone
@@ -397,6 +451,23 @@ mod tests {
         assert_eq!(ts.tz_hour_offset, 5);
         assert_eq!(ts.tz_minute_offset, 30);
         assert!(ts.has_timezone());
+        // jnana patch: the bytes are UTC (14:30:45); the value's wall time
+        // is 20:00:45 +05:30.
+        assert_eq!((ts.year, ts.month, ts.day, ts.hour, ts.minute, ts.second), (2024, 3, 15, 20, 0, 45));
+        assert_eq!(encode_oracle_timestamp(&ts, true), data, "round trip");
+    }
+
+    #[test]
+    fn test_timezone_offset_crosses_days() {
+        // 2024-12-31 23:00 UTC at +05:30 is 2025-01-01 04:30.
+        let date = OracleDate { year: 2024, month: 12, day: 31, hour: 23, minute: 0, second: 7 };
+        let (d, _) = shift_minutes(&date, 330);
+        assert_eq!((d.year, d.month, d.day, d.hour, d.minute, d.second), (2025, 1, 1, 4, 30, 7));
+        // 2024-03-01 01:00 UTC at -03:00 is 2024-02-29 22:00 (leap year).
+        let date = OracleDate { year: 2024, month: 3, day: 1, hour: 1, minute: 0, second: 0 };
+        let (d, _) = shift_minutes(&date, -180);
+        assert_eq!((d.year, d.month, d.day, d.hour, d.minute), (2024, 2, 29, 22, 0));
+        assert_eq!(shift_minutes(&OracleDate { year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0 }, 0).1, 0);
     }
 
     #[test]
