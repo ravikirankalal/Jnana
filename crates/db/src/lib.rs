@@ -1318,7 +1318,14 @@ impl Connection {
         v
     }
 
+    /// The open session `id`: a query connection, or a terminal's
+    /// (ids never collide: terminals are 101 and up).
     pub fn session(&self, id: SessionId) -> Option<Arc<UserSession>> {
+        self.pool_session(id).or_else(|| self.terminals.read().iter().find(|s| s.id == id).cloned())
+    }
+
+    /// The open query connection `id` (not a terminal's).
+    fn pool_session(&self, id: SessionId) -> Option<Arc<UserSession>> {
         self.sessions.read().iter().find(|s| s.id == id).cloned()
     }
 
@@ -1425,7 +1432,8 @@ impl Connection {
 
     /// [`Connection::close_session`], logging `label` (why the pool closed it).
     pub(crate) async fn close_session_as(&self, id: SessionId, label: &str) {
-        let Some(user) = self.session(id) else { return };
+        // A terminal closes with its tab (`close_terminal`), never here.
+        let Some(user) = self.pool_session(id) else { return };
         user.close(CLOSE_DRAIN, label).await;
         // Only this instance: a session opened meanwhile may reuse the id.
         let removed = {
@@ -1458,7 +1466,11 @@ impl Connection {
     pub fn events(&self) -> ConnectionEvents {
         // Held to the registration: a session opening meanwhile publishes
         // its SessionOpened either before (listed here) or after (received).
+        // Terminals' sessions are listed too (their transactions and links
+        // are projected like the pool's). Lock order: sessions, terminals.
         let sessions = self.sessions.read();
+        let terminals = self.terminals.read();
+        let sessions: Vec<Arc<UserSession>> = sessions.iter().chain(terminals.iter()).cloned().collect();
         // Every session's snapshot, the pool's and the registration happen
         // under their locks, so no event of theirs falls in between (lock
         // order: sessions, then the pool, then the fanout).
