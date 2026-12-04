@@ -183,7 +183,9 @@ impl HistoryTab {
     pub fn key(&self) -> QueryKey;               // one history tab per (connection, key)
     pub fn title(&self) -> SharedString;         // the query's first words, about 24 characters
     pub fn tooltip(&self) -> SharedString;       // the full SQL
+    pub fn set_sql(&mut self, sql: String, cx: &mut Context<Self>);  // shown while the store has no text (never ran)
 }
+// Openers: QueryTabEvent::ShowHistory { connection, key, sql }, TerminalEvent::ShowHistory { connection, engine, sql }.
 pub enum HistoryTabEvent { TitleChanged, OpenInQueryTab { connection: Uuid, sql: String } }
 ```
 
