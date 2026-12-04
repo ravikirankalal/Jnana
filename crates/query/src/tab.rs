@@ -1932,7 +1932,7 @@ impl QueryTab {
             });
             menu = menu.separator();
             if let Some((_, pinned, _)) = &column {
-                menu = menu.menu(if *pinned { "Unpin column" } else { "Pin column" }, Box::new(TogglePinColumn));
+                menu = menu.menu(crate::grid::pin_label(*pinned), Box::new(TogglePinColumn));
             }
             menu.menu("Show raw results", Box::new(ToggleRawResults))
         });

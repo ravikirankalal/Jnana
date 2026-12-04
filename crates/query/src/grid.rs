@@ -810,9 +810,17 @@ impl ResultsGrid {
         (char_w * widest as f32).max(header)
     }
 
-    /// The column menu (header ⌄ and right-click): sort, filter, hide, copy
-    /// name. Pins stay on the pinned header's pin and in the cell menu.
-    fn column_menu(menu: PopupMenu, table: WeakEntity<TableState<Self>>, c: usize, name: String, hidden: usize) -> PopupMenu {
+    /// The column menu (header ⌄ and right-click): sort, filter, hide, pin,
+    /// copy name. Pin goes through [`Self::change_pins`], as the cell menu's
+    /// Pin column does, so the pin is remembered for the result's shape.
+    fn column_menu(
+        menu: PopupMenu,
+        table: WeakEntity<TableState<Self>>,
+        c: usize,
+        name: String,
+        hidden: usize,
+        pinned: bool,
+    ) -> PopupMenu {
         let request = |request: GridRequest| {
             let table = table.clone();
             move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
@@ -848,12 +856,20 @@ impl ResultsGrid {
                 _ = show.update(cx, |t, cx| Self::relayout(t, cx, Self::show_all_columns));
             }));
         }
-        menu
+        let pin = table.clone();
+        menu.item(PopupMenuItem::new(pin_label(pinned)).on_click(move |_, _, cx| {
+            _ = pin.update(cx, |t, cx| Self::change_pins(t, cx, |grid| grid.toggle_pin(c)));
+        }))
             .separator()
             .item(PopupMenuItem::new("Copy name").on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
             }))
     }
+}
+
+/// The pin item of the column and cell menus, by the column's state.
+pub(crate) fn pin_label(pinned: bool) -> &'static str {
+    if pinned { "Unpin column" } else { "Pin column" }
 }
 
 /// What typing into a cell changed: `None` when the text is what the cell
@@ -1023,7 +1039,7 @@ impl TableDelegate for ResultsGrid {
                 .child(Icon::new(if desc { IconName::ArrowDown } else { IconName::ArrowUp }).xsmall())
         });
         // Shown on a pinned column only: click to unpin (Pin column is in the
-        // cell menu).
+        // column and cell menus).
         let pin_tip = "Unpin column";
         let pin_button = pinned.then(|| div()
             .id(("pin-column", c))
@@ -1057,7 +1073,7 @@ impl TableDelegate for ResultsGrid {
                     .icon(IconName::ChevronDown)
                     .accessibility_label(SharedString::from(format!("Column menu for {}", col.name)))
                     .dropdown_menu(move |menu, _, _| {
-                        Self::column_menu(menu, menu_table.clone(), c, menu_name.clone(), hidden)
+                        Self::column_menu(menu, menu_table.clone(), c, menu_name.clone(), hidden, pinned)
                     }),
             );
         let name = h_flex()
@@ -1093,7 +1109,7 @@ impl TableDelegate for ResultsGrid {
             }))
             .when(!show_types, |this| this.tooltip(move |window, cx| Tooltip::new(type_tip.clone()).build(window, cx)))
             .context_menu(move |menu, _, _| {
-                Self::column_menu(menu, table.clone(), c, name_text.clone(), hidden)
+                Self::column_menu(menu, table.clone(), c, name_text.clone(), hidden, pinned)
             })
             .child(h_flex().w_full().min_w_0().gap_1().child(name).child(menu_button))
             .map(|this| {
@@ -1322,6 +1338,12 @@ impl TableDelegate for ResultsGrid {
 mod tests {
     use super::*;
     use jnana_db::sql::{Filter, FilterOp, TableRef};
+
+    #[test]
+    fn the_pin_item_follows_the_column() {
+        assert_eq!(pin_label(false), "Pin column");
+        assert_eq!(pin_label(true), "Unpin column");
+    }
 
     fn grid(rows: &[[Option<&str>; 2]]) -> ResultsGrid {
         let columns = vec![jnana_db::Column::new("id", "int4"), jnana_db::Column::new("note", "text")];
