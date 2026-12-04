@@ -9,7 +9,7 @@ use gpui_kit::component::date_picker::DatePicker;
 use gpui_kit::component::input::Editor;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::table::DataTable;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, list, prelude::FluentBuilder as _, relative, rems,
@@ -41,8 +41,7 @@ pub(crate) fn source_icon(kind: SourceKind) -> Icon {
         SourceKind::Scratch => Icon::new(AppIcon::Scratch),
         SourceKind::QueryTab => Icon::new(AppIcon::Query),
         SourceKind::Terminal => Icon::new(AppIcon::Terminal),
-        // The palette's own icon, as on the query tab's start page.
-        SourceKind::Palette => Icon::new(AppIcon::Search),
+        SourceKind::Palette => Icon::new(AppIcon::Palette),
         SourceKind::Unknown => Icon::new(AppIcon::Info),
     }
 }
@@ -165,14 +164,14 @@ impl HistoryTab {
                         h_flex()
                             .gap_1()
                             .px_1()
-                            .child(Icon::new(gpui_kit::assets::IconName::Lock).xsmall())
+                            .child(Icon::new(AppIcon::Lock).xsmall())
                             .child("Read-only result history"),
                     )
                     .child(
                         Button::new("open-in-query-tab")
                             .outline()
                             .small()
-                            .icon(gpui_kit::assets::IconName::SquareArrowOutUpRight)
+                            .icon(AppIcon::OpenInTab)
                             .label("Open in new query tab")
                             .disabled(!has_sql)
                             .on_click(cx.listener(|this, _, _, cx| this.open_in_query_tab(cx))),
@@ -386,7 +385,7 @@ impl HistoryTab {
                     .gap_1()
                     .child(div().text_color(theme.muted_foreground).child(name))
                     .child(SharedString::from(value))
-                    .child(Icon::new(IconName::ChevronDown).xsmall()),
+                    .child(Icon::new(AppIcon::Expanded).xsmall()),
             )
     }
 
@@ -507,7 +506,7 @@ impl HistoryTab {
                 .hover(|s| s.bg(theme.list_hover))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(id, cx)))
                 .child(
-                    Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
+                    Icon::new(if open { AppIcon::Expanded } else { AppIcon::Collapsed })
                         .xsmall()
                         .mt(rems(0.2))
                         .text_color(theme.muted_foreground),
@@ -909,7 +908,7 @@ impl HistoryTab {
         let limits = self.history.as_ref().map(|h| h.limits());
         let (icon, title, body): (Icon, String, String) = match run.result {
             ResultState::NotRead => (
-                Icon::new(gpui_kit::assets::IconName::Pencil),
+                Icon::new(AppIcon::Write),
                 "Run record only".into(),
                 "This statement writes, so its result history keeps when and where it ran, how long it took and what the server reported. Rows are never kept for writes, DDL or session statements such as SET.".into(),
             ),
@@ -925,7 +924,7 @@ impl HistoryTab {
                 )
             }
             ResultState::Off => (
-                Icon::new(gpui_kit::assets::IconName::EyeOff),
+                Icon::new(AppIcon::ResultsOff),
                 format!("Results aren’t kept for {name}"),
                 "Keep results is off for this connection. It is on by default for every connection, Production included. Runs still keep their record: when, where, how long and how many rows. Results kept before then stay until they are pruned.".into(),
             ),
@@ -1252,7 +1251,7 @@ impl HistoryTab {
                 .text_color(theme.muted_foreground)
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_show_same(cx)))
-                .child(Icon::new(if show_same { IconName::ChevronDown } else { IconName::ChevronRight }).xsmall())
+                .child(Icon::new(if show_same { AppIcon::Expanded } else { AppIcon::Collapsed }).xsmall())
                 .child(SharedString::from(label))
         });
         v_flex()
