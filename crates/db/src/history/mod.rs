@@ -103,7 +103,7 @@ impl Default for HistoryLimits {
 // ---------------------------------------------------------------------------
 
 /// Where a run came from.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub enum RunSource {
     /// A script file's tab.
     File(PathBuf),
@@ -117,6 +117,7 @@ pub enum RunSource {
     Palette,
     /// Not known (history imported from before phase 7, or a caller that
     /// did not say).
+    #[default]
     Unknown,
 }
 
@@ -212,7 +213,7 @@ impl RunSource {
 }
 
 /// A stored run's id (newer runs have larger ids).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct HistoryRunId(pub i64);
 
 /// A stored result's id.
@@ -220,7 +221,7 @@ pub struct HistoryRunId(pub i64);
 pub struct ResultId(pub i64);
 
 /// What happened to a run's result.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ResultState {
     /// Kept (possibly shared with other runs of any query).
     Kept(ResultId),
@@ -231,6 +232,7 @@ pub enum ResultState {
     Incomplete,
     /// Not a read (a write, DDL, a session or transaction statement), or it
     /// failed: only the run is kept.
+    #[default]
     NotRead,
     /// The connection's switch was off.
     Off,
@@ -323,8 +325,9 @@ pub struct QuerySummary {
     pub last_ok: bool,
 }
 
-/// One run.
-#[derive(Debug, Clone, PartialEq)]
+/// One run. `Default` lets callers build one with `..Default::default()`,
+/// so fields added later do not break them.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct RunRecord {
     pub id: HistoryRunId,
     pub query: QueryKey,

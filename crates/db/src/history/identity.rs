@@ -42,7 +42,7 @@ pub(crate) fn normalize_by(src: &str, rules: &LexRules) -> String {
 
 /// The identity of a query on a connection: the first 16 bytes of the
 /// SHA-256 of the connection id and the normalised text.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct QueryKey(pub [u8; 16]);
 
 impl std::fmt::Debug for QueryKey {
