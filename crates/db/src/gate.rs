@@ -240,11 +240,24 @@ pub struct RunRequest {
     /// The script file the run comes from (its tab's file), kept with each
     /// statement in History so it can be opened there again.
     pub source_file: Option<std::path::PathBuf>,
+    /// Where the run comes from (file, scratch, query tab, terminal or
+    /// palette), kept with each statement in History. `None`: a file when
+    /// `source_file` is set, else unknown.
+    pub source: Option<crate::history::RunSource>,
 }
 
 impl RunRequest {
     pub fn with_token(token: Option<ConfirmToken>) -> Self {
         Self { token, ..Self::default() }
+    }
+
+    /// The source History records for this run.
+    pub fn run_source(&self) -> crate::history::RunSource {
+        match (&self.source, &self.source_file) {
+            (Some(s), _) => s.clone(),
+            (None, Some(f)) => crate::history::RunSource::File(f.clone()),
+            (None, None) => crate::history::RunSource::Unknown,
+        }
     }
 }
 

@@ -28,7 +28,10 @@ pub mod session;
 pub mod ssh;
 mod url;
 
-pub use history::{History, HistoryEntry};
+pub use history::{
+    History, HistoryEntry, HistoryLimits, QueryKey, QuerySummary, ResultDiff, ResultId, ResultState, RunFilter,
+    HistoryRunId, RunPage, RunRecord, RunSource, SourceKind, StatusFilter,
+};
 pub use inspect::{ConstraintInfo, ConstraintKind, DetailsPart, IndexInfo, PartialDetails, TableDetails};
 pub use plan::{Plan, PlanNode};
 pub use profile::{
@@ -302,9 +305,9 @@ tokio::task_local! {
     /// The session epoch the gate approved the current run for: a statement
     /// of it is never sent on a later session.
     pub(crate) static APPROVED: Epoch;
-    /// The script file the current run comes from ([`RunRequest::source_file`]),
+    /// Where the current run comes from ([`RunRequest::run_source`]),
     /// written with each statement it records in History.
-    pub(crate) static SOURCE_FILE: Option<std::path::PathBuf>;
+    pub(crate) static RUN_SOURCE: history::RunSource;
 }
 
 /// A statement not sent because its run's handle was dropped.
@@ -979,6 +982,9 @@ pub(crate) struct Shared {
     /// S1 when connected, for `info` of the lanes.
     pub info: ServerInfo,
     history: Mutex<Option<Arc<History>>>,
+    /// History keeps read results ([`ConnectionProfile::keep_results`],
+    /// changed with [`Connection::set_keep_results`]).
+    keep_results: std::sync::atomic::AtomicBool,
     pub transport: parking_lot::RwLock<connect::Transport>,
     /// One reconnect (and transport re-establishment) at a time.
     pub reconnecting: tokio::sync::Mutex<()>,
@@ -1058,25 +1064,61 @@ impl Shared {
         let _ = self.cancel_with(target, tracer).await;
     }
 
-    pub(crate) fn record_history(&self, stmt: &str, elapsed: Duration, status: &Result<String, String>) {
-        let history = self.history.lock().clone();
-        if let Some(history) = history {
-            let (ok, summary) = match status {
-                Ok(s) => (true, s.clone()),
-                Err(e) => (false, e.lines().next().unwrap_or_default().to_string()),
-            };
-            let entry = HistoryEntry {
-                at: chrono::Local::now(),
-                connection: self.profile.id,
-                sql: stmt.trim().to_string(),
-                elapsed,
-                summary,
-                ok,
-                file: SOURCE_FILE.try_with(|f| f.clone()).ok().flatten(),
-            };
-            // History is a convenience; a full disk must not fail the statement.
-            let _ = history.record(entry);
+    /// The limits to capture a read's result by, when History is set and
+    /// this connection keeps results.
+    pub(crate) fn result_capture_limits(&self) -> Option<history::HistoryLimits> {
+        if !self.keep_results.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
         }
+        self.history.lock().as_ref().map(|h| h.limits())
+    }
+
+    /// Records a user statement's run in History (queued; written in the
+    /// background). `captured`: what the sink kept of a read's result.
+    pub(crate) fn record_history(
+        &self,
+        stmt: &str,
+        class: StatementClass,
+        elapsed: Duration,
+        outcome: &StreamOutcome,
+        status: &Result<String, String>,
+        captured: Option<stream::Captured>,
+    ) {
+        let history = self.history.lock().clone();
+        let Some(history) = history else { return };
+        let (ok, summary) = match status {
+            Ok(s) => (true, s.clone()),
+            Err(e) => (false, e.lines().next().unwrap_or_default().to_string()),
+        };
+        let rows = match outcome {
+            StreamOutcome::Rows { count, .. } => Some(*count as u64),
+            StreamOutcome::Affected(n) => Some(*n),
+            StreamOutcome::Error(_) | StreamOutcome::Unknown(_) => None,
+        };
+        let keeps = self.keep_results.load(std::sync::atomic::Ordering::Relaxed);
+        let capture = match (outcome, captured) {
+            (StreamOutcome::Rows { .. }, _) if class == StatementClass::Read && !keeps => history::Capture::Off,
+            (StreamOutcome::Rows { .. }, Some(stream::Captured::Complete(r))) if class == StatementClass::Read => {
+                history::Capture::Result(r)
+            }
+            (StreamOutcome::Rows { .. }, Some(stream::Captured::TooLarge)) => history::Capture::TooLarge,
+            (StreamOutcome::Rows { .. }, Some(stream::Captured::Incomplete)) => history::Capture::Incomplete,
+            _ => history::Capture::NotRead,
+        };
+        // History is a convenience: queued, never failing the statement.
+        history.record_run(history::NewRun {
+            connection: self.profile.id,
+            engine: Some(self.profile.engine),
+            sql: stmt.trim().to_string(),
+            at: chrono::Local::now(),
+            source: RUN_SOURCE.try_with(Clone::clone).unwrap_or(history::RunSource::Unknown),
+            class: Some(class),
+            elapsed,
+            rows,
+            ok,
+            summary,
+            capture,
+        });
     }
 
     /// Re-establishes the transport when it is down (a dead tunnel), under
@@ -1198,6 +1240,7 @@ impl Connection {
         let shared = Arc::new_cyclic(|weak: &std::sync::Weak<Shared>| Shared {
             info: info.clone(),
             history: Mutex::new(None),
+            keep_results: std::sync::atomic::AtomicBool::new(profile.keep_results),
             transport: parking_lot::RwLock::new(transport),
             reconnecting: tokio::sync::Mutex::new(()),
             control: control::ControlLane::new(profile.engine),
@@ -1503,6 +1546,18 @@ impl Connection {
     /// Records every user statement run on this connection in `history`.
     pub fn set_history(&self, history: Option<Arc<History>>) {
         *self.shared.history.lock() = history;
+    }
+
+    /// Whether History keeps this connection's read results (the
+    /// per-connection switch, [`ConnectionProfile::keep_results`]); applies
+    /// from the next statement. Runs are recorded either way.
+    pub fn set_keep_results(&self, on: bool) {
+        self.shared.keep_results.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// See [`Connection::set_keep_results`].
+    pub fn keeps_results(&self) -> bool {
+        self.shared.keep_results.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The server certificate seen while connecting, when TLS was used.

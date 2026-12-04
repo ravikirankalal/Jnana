@@ -64,6 +64,9 @@ pub struct Preferences {
     pub show_column_types: bool,
     /// How the sidebar groups and sorts the schema tree.
     pub sidebar: SidebarPrefs,
+    /// What History keeps (phase 7); apply a change with
+    /// [`crate::History::set_limits`].
+    pub history: crate::history::HistoryLimits,
 }
 
 /// The sidebar's Group and sort menu.
@@ -107,6 +110,7 @@ impl Default for Preferences {
             confirm_unbounded_writes: true,
             show_column_types: false,
             sidebar: SidebarPrefs::default(),
+            history: crate::history::HistoryLimits::default(),
         }
     }
 }
@@ -349,13 +353,16 @@ impl Store {
         self.dir.join(PREFERENCES_FILE)
     }
 
+    /// `history.db` (phase 7; `history.jsonl` before it, imported once).
     pub fn history_path(&self) -> PathBuf {
-        self.dir.join(HISTORY_FILE)
+        self.dir.join(crate::history::HISTORY_DB)
     }
 
-    /// Opens (and compacts) the query history in this store's directory.
+    /// Opens the query history in this store's directory, with the limits
+    /// saved in Preferences (defaults when none are saved).
     pub fn open_history(&self) -> Result<std::sync::Arc<crate::History>> {
-        crate::History::open(&self.dir, crate::history::DEFAULT_CAP).map(std::sync::Arc::new)
+        let limits = self.load_preferences().map(|p| p.history).unwrap_or_default();
+        crate::History::open(&self.dir, limits).map(std::sync::Arc::new)
     }
 
     /// All saved profiles; empty when the file does not exist yet. A file that
@@ -939,6 +946,7 @@ mod tests {
             confirm_unbounded_writes: false,
             show_column_types: true,
             sidebar: SidebarPrefs { group_by: SidebarGroup::ObjectType, sort_by: SidebarSort::Size },
+            history: crate::history::HistoryLimits { max_result_rows: 50, ..Default::default() },
         };
         store.save_preferences(&prefs).unwrap();
         assert_eq!(store.load_preferences().unwrap(), prefs);

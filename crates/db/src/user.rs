@@ -18,7 +18,7 @@ use crate::stream::{self, StreamEvent, StreamOutcome, StreamSummary};
 use crate::{
     APPROVED, AppliedEdits, COMMIT_UNKNOWN, ConnectError, Engine, ErrorKind, Exec, Executed, GateStop, Origin, Outcome,
     ReconnectMode, SESSION_LOST, ServerInfo, SessionBackend, SessionId, SessionSchema, Shared, Stage, StageState,
-    SOURCE_FILE, StatementClass, StatementResult, Tracer, UNRECORDED, gate, in_flight_of, safety, sql,
+    RUN_SOURCE, StatementClass, StatementResult, Tracer, UNRECORDED, gate, in_flight_of, safety, sql,
 };
 use crate::gate::{Confirmation, Gated, Reason, RefuseReason, Refusal, RunRequest};
 use crate::plan::Plan;
@@ -331,8 +331,8 @@ impl UserSession {
         tx: tokio::sync::mpsc::Sender<StreamEvent>,
     ) -> (RunHandle, RunDone<Gated<()>>) {
         let script = script.to_string();
-        let file = req.source_file.clone();
-        self.start_owned(move |s| async move { SOURCE_FILE.scope(file, s.stream_as(gate::Source::Typed, &script, row_limit, req, tx)).await })
+        let file = req.run_source();
+        self.start_owned(move |s| async move { RUN_SOURCE.scope(file, s.stream_as(gate::Source::Typed, &script, row_limit, req, tx)).await })
     }
 
     /// [`UserSession::start_streaming`] for statements Jnana wrote for the
@@ -353,8 +353,8 @@ impl UserSession {
     /// Runs a script statement by statement, collecting results.
     pub fn start_script(self: &Arc<Self>, script: &str, row_limit: usize, req: RunRequest) -> (RunHandle, RunDone<Gated<Vec<StatementResult>>>) {
         let script = script.to_string();
-        let file = req.source_file.clone();
-        self.start_owned(move |s| async move { SOURCE_FILE.scope(file, s.script_as(gate::Source::Typed, &script, row_limit, req)).await })
+        let file = req.run_source();
+        self.start_owned(move |s| async move { RUN_SOURCE.scope(file, s.script_as(gate::Source::Typed, &script, row_limit, req)).await })
     }
 
     /// Runs one statement exactly as given, through the gate: a terminal's
@@ -362,8 +362,8 @@ impl UserSession {
     /// another `delimiter` or a PL/SQL block stays whole). In History.
     pub fn start_console(self: &Arc<Self>, stmt: &str, row_limit: usize, req: RunRequest) -> (RunHandle, RunDone<Gated<StatementResult>>) {
         let stmt = stmt.to_string();
-        let file = req.source_file.clone();
-        self.start_owned(move |s| async move { SOURCE_FILE.scope(file, s.console_as(&stmt, row_limit, req)).await })
+        let file = req.run_source();
+        self.start_owned(move |s| async move { RUN_SOURCE.scope(file, s.console_as(&stmt, row_limit, req)).await })
     }
 
     async fn console_as(&self, stmt: &str, row_limit: usize, req: RunRequest) -> Gated<StatementResult> {
@@ -404,8 +404,8 @@ impl UserSession {
         req: RunRequest,
     ) -> (RunHandle, RunDone<Gated<Option<(Range<usize>, StatementResult)>>>) {
         let src = src.to_string();
-        let file = req.source_file.clone();
-        self.start_owned(move |s| async move { SOURCE_FILE.scope(file, s.statement_at(&src, cursor, row_limit, req)).await })
+        let file = req.run_source();
+        self.start_owned(move |s| async move { RUN_SOURCE.scope(file, s.statement_at(&src, cursor, row_limit, req)).await })
     }
 
     /// The server's plan for one statement (see [`UserSession::explain`]).
@@ -667,6 +667,16 @@ impl UserSession {
         let engine = self.engine();
         let class = safety::classify(stmt, engine);
         let name = self.profile().display_name();
+        // History: a user statement (not one Jnana generated) is recorded;
+        // a read's result is captured within the limits when the
+        // connection keeps results.
+        let recorded = origin == Origin::User && UNRECORDED.try_with(|_| ()).is_err();
+        if recorded
+            && class == StatementClass::Read
+            && let Some(limits) = self.shared.result_capture_limits()
+        {
+            sink.start_capture(limits.max_result_rows, limits.max_result_bytes);
+        }
         // An end (`Purpose::End`) that found its transaction already ended.
         let mut end_gone = false;
         let mut note = None;
@@ -779,8 +789,9 @@ impl UserSession {
         };
         let schema_may_have_changed =
             origin == Origin::User && status.is_ok() && sql::may_change_session_schema(stmt, engine);
-        if origin == Origin::User && UNRECORDED.try_with(|_| ()).is_err() {
-            self.shared.record_history(stmt, elapsed, &status);
+        if recorded {
+            let captured = sink.take_capture();
+            self.shared.record_history(stmt, class, elapsed, &outcome, &status, captured);
         }
         match input.bound {
             Some(bound) => self.tracer.record_bound(origin, bound, started, status),
@@ -1124,7 +1135,7 @@ impl UserSession {
         }
         let mut results = Vec::with_capacity(snap.not_restored.len());
         for stmt in snap.not_restored {
-            let req = RunRequest { token: None, expect_epoch: req.expect_epoch.or(Some(epoch)), expect_txn: None, source_file: None };
+            let req = RunRequest { expect_epoch: req.expect_epoch.or(Some(epoch)), ..RunRequest::default() };
             match self.gated_run(gate::Source::Generated, std::slice::from_ref(&stmt), req).await {
                 Ok(approved) => results.push(
                     APPROVED.scope(approved, UNRECORDED.scope((), self.run_one(&stmt, 0, Origin::User, gate::Source::Generated))).await,
