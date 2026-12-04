@@ -244,3 +244,11 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     `18:31:49 +05:30` read as `13:01:49 +05:30` (live QA). As in
     python-oracledb, the offset is now added to the date and time
     (calendar-aware), and the encoder subtracts it.
+29. **A cancel between or during fetches** (`fetch_more`, new
+    `append_next_packet_or_marker`). `ALTER SYSTEM CANCEL SQL` while a
+    result was streaming answered the next fetch with a MARKER; the fetch
+    parsed it as an empty last batch ("600 rows", no error) and left the
+    server's reset and error packet unread, so the next call hung (module
+    sweep, `live_cancel_mid_stream`). The fetch now runs the reset
+    handshake on a MARKER (first packet or a continuation), closes the
+    cursor and returns the error (ORA-01013).

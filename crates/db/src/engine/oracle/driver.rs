@@ -304,6 +304,13 @@ FROM dual";
                     Err(_) => v.to_string().into(),
                 }
             }
+            // A BLOB up to 128 KiB reads in as hex (256 KiB of text, as a CLOB).
+            Value::Lob(LobValue::Locator(loc)) if t == OracleType::Blob && loc.size() <= 128 * 1024 => {
+                match self.session.read_blob(loc).await {
+                    Ok(b) => hex(&b).into(),
+                    Err(_) => v.to_string().into(),
+                }
+            }
             other => other.to_string().into(),
         })
     }
