@@ -126,6 +126,23 @@ The canvas records which idea comes from which app.
     - Results never soft-wrap; wide output scrolls horizontally.
     - The tab is one flowing transcript, with the live prompt inline after the last output.
     - The native prompt and the typed text share one line, and the oh-my-zsh segments become a right prompt.
+14. **Terminal settings canvas approved (project owner, 4 Dec): https://claude.ai/artifact/Dcjn6nPmQErXrEgV82Q7vx**, with sources in `docs/prototype/phase6/`.
+    - **Default timing is off on every engine.** Each block already shows its time at the right.
+    - **NULL shows as a muted `(null)` on every engine**, so it can't be confused with an empty string.
+    - **Oracle Session group.** `NLS_DATE_FORMAT 'YYYY-MM-DD HH24:MI:SS'` and `NLS_TIMESTAMP_FORMAT 'YYYY-MM-DD HH24:MI:SS.FF3'` are sent when the connection opens and again on reconnect. They show in the terminal's settings and in Preferences.
+    - **Other Oracle defaults:** LINESIZE 32767, PAGESIZE 50000, SQLFORMAT ansiconsole, HEADING ON, FEEDBACK ON, SERVEROUTPUT ON SIZE UNLIMITED, DEFINE ON, VERIFY OFF (shown as "Ran as" instead), WHENEVER SQLERROR CONTINUE.
+    - **Postgres defaults:** `\x off`, aligned, border 1, linestyle unicode, footer on, ON_ERROR_STOP off, ON_ERROR_ROLLBACK off, ECHO_HIDDEN off. The pager is always off.
+    - **MariaDB defaults:** vertical output off, auto-vertical off, binary-as-hex on, warnings on, `delimiter ;`, abort-source-on-error off.
+    - **mysql startup options** (`--vertical`, `--auto-vertical-output`, `--binary-as-hex`, `--abort-source-on-error`) stay settings. Changing one writes a comment block such as `-- vertical output: on (--vertical)`; there is no new typed syntax.
+    - **Read-only values.** Values Jnana owns can't be changed: AUTOCOMMIT, `_USER`, the pager, and the mysql client's fixed table format.
+    - **Sideways scrolling.** Each block scrolls sideways on its own, and ⇧-scroll works over a block.
+    - **Reset to defaults** resets settings and COLUMN formats. It keeps defined variables (DEFINE, `\set`) unless the user ticks the box. Bind variables are never touched.
+    - **Changing a default in Preferences** affects new terminals only.
+    - **No key-hint bar.** Its hints move into the welcome lines and HELP / `\?`.
+    - **The commit gate** sits inline under the block that opened the transaction, not pinned at the bottom.
+    - **The Settings button** in the status header shows how many settings have changed (e.g. "2 changed").
+    - **Typed SET commands** update the settings view live, and count as changed just like changes made in the view.
+    - **Ways in:** the status header's Settings button, and ⌘K "terminal set" (Terminal settings, Reset terminal settings to defaults, Preferences › Terminal, New terminal ⌃`).
 
 ## Steps
 
