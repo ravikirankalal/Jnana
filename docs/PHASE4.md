@@ -67,6 +67,7 @@ Phase 4 implements the architecture review in `docs/HLD-REVIEW.md` (findings R1â
 ## Definition of done for the phase (QA phase)
 
 ### QA checklist carried from earlier work
+- **Visual regression suite update (decided 4 Dec 2026 under the standing instruction):** the suite dates from 1 Dec (phase 2 layout) and its scenarios wait on catalog SQL log lines that batch C rewrote. As the last QA step: make scenario waits UI-based, re-record goldens for intended changes (checked against the approved mockups), add phase 4 scenarios (session segment and pickers, Review binds, Activity bound rows, lost strip, cancel unavailable). The `regression` workflow stays disabled until then.
 - The `regression` workflow is disabled (owner, 3 Dec) until phase 4 is complete: re-enable it (`gh api -X PUT repos/ravikirankalal/Jnana/actions/workflows/regression.yml/enable`) and update the goldens in the QA phase.
 - Step 1 review fixes (PR #59): run jnana-db `session::tests` and `sql::tests`, the oracle-rs piggyback test (`cargo test --manifest-path crates/db/vendor/oracle-rs/Cargo.toml`), app `tests/connections.rs::the_guards_answer_never_covers_a_transaction_opened_since`, and `live`.
 - By hand (no automated test): a late failure of an old reconnect never marks the new session Failed; moving a tab during "Reconnect and run again" doesn't replay on the other database; runs are refused while a tab waits for reconnect.
