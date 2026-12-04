@@ -467,7 +467,9 @@ fn setting_json(s: &SettingInfo) -> Value {
         "label": s.label,
         "value": setting_value_json(&s.value),
         "default": setting_value_json(&s.default),
-        "changed": s.value != s.default,
+        // As the sheet's "N changed" counts it: never a read-only value or
+        // an output file; a COLUMN format or variable always.
+        "changed": s.is_changed(),
         "command": s.command,
         "read_only": s.read_only,
     })
@@ -555,8 +557,13 @@ mod tests {
         let row = setting_json(&info);
         assert_eq!((row["value"].clone(), row["default"].clone(), row["changed"].clone()), (json!(200), json!(32767), json!(true)));
         assert_eq!(row["group"], "Display");
-        let same = SettingInfo { value: SettingValue::Int(32767), ..info };
+        let same = SettingInfo { value: SettingValue::Int(32767), ..info.clone() };
         assert_eq!(setting_json(&same)["changed"], false);
+        // Jnana's read-only values and output files never count, as in the sheet.
+        let fixed = SettingInfo { read_only: Some("Set by Jnana".into()), ..info.clone() };
+        assert_eq!(setting_json(&fixed)["changed"], false);
+        let spool = SettingInfo { key: "spool:/tmp/out.lst".into(), value: SettingValue::Text("/tmp/out.lst".into()), default: SettingValue::Text(String::new()), ..info };
+        assert_eq!(setting_json(&spool)["changed"], false);
         assert_eq!(setting_value_json(&SettingValue::Choice { value: "auto".into(), options: vec![] }), json!("auto"));
         assert_eq!(setting_value_json(&SettingValue::Bool(true)), json!(true));
     }
