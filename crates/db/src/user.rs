@@ -75,6 +75,9 @@ pub struct UserSession {
     closing: AtomicBool,
     /// The statement-timeout watchdog said once that it cannot cancel.
     timeout_warned: AtomicBool,
+    /// A terminal's Oracle NLS formats (parameter, value): set when it
+    /// opens, followed by a typed ALTER SESSION, sent again on reconnect.
+    terminal_nls: parking_lot::Mutex<Vec<(&'static str, String)>>,
 }
 
 const _: () = {
@@ -142,6 +145,7 @@ impl UserSession {
             runs: Mutex::new(Vec::new()),
             closing: AtomicBool::new(false),
             timeout_warned: AtomicBool::new(false),
+            terminal_nls: parking_lot::Mutex::new(Vec::new()),
         });
         let _ = me.set(Arc::downgrade(&user));
         user
@@ -396,7 +400,29 @@ impl UserSession {
                 r
             }
         };
+        // A terminal's NLS format, as typed, is kept for its reconnects.
+        if self.id.is_terminal()
+            && self.engine() == Engine::Oracle
+            && !matches!(r.outcome, crate::Outcome::Error(_) | crate::Outcome::Unknown(_))
+            && let Some((param, value)) = crate::console::nls_setting(stmt)
+        {
+            self.set_terminal_nls(param, value);
+        }
         Gated::Ran(r)
+    }
+
+    /// Sets one of a terminal's NLS formats (sent again on reconnect).
+    pub(crate) fn set_terminal_nls(&self, param: &'static str, value: String) {
+        let mut nls = self.terminal_nls.lock();
+        match nls.iter_mut().find(|(p, _)| *p == param) {
+            Some(e) => e.1 = value,
+            None => nls.push((param, value)),
+        }
+    }
+
+    /// A terminal's NLS formats as ALTER SESSION statements.
+    pub(crate) fn terminal_nls_sql(&self) -> Vec<String> {
+        self.terminal_nls.lock().iter().map(|(p, v)| format!("ALTER SESSION SET {p} = '{}'", v.replace('\'', "''"))).collect()
     }
 
     /// Logs a statement Jnana ran on this session outside a run's path.
@@ -587,7 +613,7 @@ impl UserSession {
         // in, as when the terminal opened: no statement runs on it with
         // DBMS_OUTPUT off, so no output is lost after a reconnect.
         if self.id.is_terminal() && self.engine() == Engine::Oracle {
-            crate::console::enable_dbms_output_on(self, &backend).await;
+            crate::console::terminal_setup_on(self, &backend).await;
         }
         let address = backend.target();
         let mut old = None;

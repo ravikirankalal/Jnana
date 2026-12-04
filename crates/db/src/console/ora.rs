@@ -614,7 +614,7 @@ fn execute(c: &mut Console, rest: &str, relative: bool, steps: &mut Vec<Step>) {
 
 const SET_OPTIONS: &[(&str, usize)] = &[
     ("SERVEROUTPUT", 9), ("LINESIZE", 3), ("PAGESIZE", 5), ("TIMING", 4), ("FEEDBACK", 4), ("NULL", 4),
-    ("DEFINE", 3), ("VERIFY", 3), ("SQLFORMAT", 9),
+    ("DEFINE", 3), ("VERIFY", 3), ("SQLFORMAT", 9), ("HEADING", 3),
 ];
 
 fn set(c: &mut Console, rest: &str, steps: &mut Vec<Step>) {
@@ -676,9 +676,14 @@ fn set(c: &mut Console, rest: &str, steps: &mut Vec<Step>) {
                 Some(on) => s.verify = on,
                 None => return steps.push(Step::Error("SP2-0265: verify must be set to ON or OFF".into())),
             },
+            "HEADING" => match value.as_deref().and_then(on_off) {
+                Some(on) => s.heading = on,
+                None => return steps.push(Step::Error("SP2-0265: heading must be set to ON or OFF".into())),
+            },
             "SQLFORMAT" => match value.as_deref().map(str::to_ascii_lowercase).as_deref() {
                 None | Some("default") => s.sqlformat = SqlFormat::Default,
                 Some("csv") => s.sqlformat = SqlFormat::Csv,
+                Some("ansiconsole") => s.sqlformat = SqlFormat::Ansiconsole,
                 Some(other) => return steps.push(Step::Unsupported { command: format!("SET SQLFORMAT {other}") }),
             },
             _ => {}
@@ -710,7 +715,15 @@ fn show(c: &mut Console, rest: &str, steps: &mut Vec<Step>) {
                 None => "define OFF".into(),
             },
             "VERIFY" => format!("verify {}", if s.verify { "ON" } else { "OFF" }),
-            "SQLFORMAT" => format!("SQL Format : {}", if s.sqlformat == SqlFormat::Csv { "csv" } else { "Default" }),
+            "SQLFORMAT" => format!(
+                "SQL Format : {}",
+                match s.sqlformat {
+                    SqlFormat::Csv => "csv",
+                    SqlFormat::Ansiconsole => "ansiconsole",
+                    SqlFormat::Default => "Default",
+                }
+            ),
+            "HEADING" => format!("heading {}", if s.heading { "ON" } else { "OFF" }),
             _ => return None,
         })
     };

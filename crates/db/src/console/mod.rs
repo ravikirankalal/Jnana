@@ -26,6 +26,7 @@ mod ora;
 mod pg;
 mod run;
 mod scan;
+mod settings;
 mod terminal;
 
 use std::collections::BTreeMap;
@@ -36,9 +37,11 @@ use crate::{Engine, Outcome, StatementResult};
 
 pub use data::{DataFormat, DataKind, Header, parse_records, write_records};
 pub use run::{Copied, copy_in, copy_out, describe, server_output};
+pub use settings::{ConsoleDefaults, ConsoleState, SettingGroup, SettingInfo, SettingValue, TerminalDefaults};
 pub use terminal::TerminalSession;
-pub(crate) use terminal::enable_dbms_output_on;
-pub use format::{ColumnFormat, Expanded, Formatter, PgFormat, Settings, SqlFormat};
+pub(crate) use settings::nls_setting;
+pub(crate) use terminal::terminal_setup_on;
+pub use format::{ColumnFormat, Expanded, Formatter, LineStyle, PgFormat, Settings, SqlFormat};
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -158,7 +161,7 @@ pub enum FileOp {
 
 /// What happens after a statement failed (SQL*Plus `WHENEVER SQLERROR`,
 /// psql `ON_ERROR_STOP`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum OnError {
     #[default]
     Continue,
@@ -166,7 +169,7 @@ pub enum OnError {
     Stop { then: Option<EndTxn> },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EndTxn {
     Commit,
     Rollback,
@@ -207,7 +210,7 @@ pub fn server_side_file(engine: Engine, sql: &str) -> Option<&'static str> {
 // ---------------------------------------------------------------------------
 
 /// An Oracle bind variable (`VARIABLE name type`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct BindVar {
     /// As declared, upper case: `NUMBER`, `VARCHAR2(30)`, `CLOB`…
     pub kind: String,
@@ -249,8 +252,11 @@ pub struct Console {
     created: Option<(String, String)>,
     /// mysql `warnings`.
     warnings: bool,
-    /// SQL*Plus `SPOOL`: where output goes now.
+    /// Where output also goes now: SQL*Plus `SPOOL`, psql `\o`, mysql `tee`.
     spool: Option<PathBuf>,
+    /// What this terminal started with ([`Console::new_with`]): the
+    /// settings list's defaults.
+    defaults: ConsoleDefaults,
 }
 
 impl Console {
@@ -273,6 +279,7 @@ impl Console {
             created: None,
             warnings: false,
             spool: None,
+            defaults: ConsoleDefaults::native(engine),
         }
     }
 
@@ -311,7 +318,7 @@ impl Console {
         self.last.as_deref()
     }
 
-    /// Where SQL*Plus `SPOOL` writes now.
+    /// Where output also goes now (SQL*Plus `SPOOL`, psql `\o`, mysql `tee`).
     pub fn spooling(&self) -> Option<&PathBuf> {
         self.spool.as_ref()
     }
@@ -409,6 +416,11 @@ impl Console {
     }
 
     fn parse_as(&mut self, input: &str, script: bool) -> Vec<Step> {
+        // mysql startup options have no typed command: the settings write
+        // a comment line ([`Console::command_for`]) that sets them here.
+        if self.engine == Engine::MySql && settings::apply_startup_comment(self, input) {
+            return Vec::new();
+        }
         let mut steps = match self.engine {
             Engine::Postgres => pg::parse(self, input, script),
             Engine::MySql => my::parse(self, input, script),
@@ -432,6 +444,10 @@ impl Console {
                 && object.is_none()
             {
                 *object = self.created.clone();
+            }
+            // Where output also goes (`\o`, `tee`, `SPOOL`): a setting.
+            if let Step::File(FileOp::WriteOutput { path, .. }) = s {
+                self.spool = path.clone();
             }
         }
         steps
@@ -492,10 +508,21 @@ impl Console {
             }
         }
         if !failed {
+            // The session's NLS formats, kept for the settings and for a
+            // reconnect (the db layer re-sends them).
+            if self.engine == Engine::Oracle
+                && let Some((param, value)) = settings::nls_setting(&result.sql)
+            {
+                match param {
+                    "NLS_DATE_FORMAT" => self.settings.nls_date_format = value,
+                    _ => self.settings.nls_timestamp_format = value,
+                }
+            }
             return OnError::Continue;
         }
         match self.engine {
             Engine::Postgres if self.vars.get("ON_ERROR_STOP").is_some_and(|v| truthy(v)) => OnError::Stop { then: None },
+            Engine::MySql if self.settings.abort_source_on_error => OnError::Stop { then: None },
             _ => self.on_error,
         }
     }

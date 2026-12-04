@@ -67,6 +67,9 @@ pub struct Preferences {
     /// What History keeps (phase 7); apply a change with
     /// [`crate::History::set_limits`].
     pub history: crate::history::HistoryLimits,
+    /// What a new terminal tab starts with, per engine
+    /// ([`crate::console::Console::new_with`]).
+    pub terminal: crate::console::TerminalDefaults,
 }
 
 /// The sidebar's Group and sort menu.
@@ -111,6 +114,7 @@ impl Default for Preferences {
             show_column_types: false,
             sidebar: SidebarPrefs::default(),
             history: crate::history::HistoryLimits::default(),
+            terminal: crate::console::TerminalDefaults::default(),
         }
     }
 }
@@ -947,6 +951,10 @@ mod tests {
             show_column_types: true,
             sidebar: SidebarPrefs { group_by: SidebarGroup::ObjectType, sort_by: SidebarSort::Size },
             history: crate::history::HistoryLimits { max_result_rows: 50, ..Default::default() },
+            terminal: crate::console::TerminalDefaults {
+                oracle: crate::console::ConsoleDefaults { linesize: 200, ..Default::default() },
+                ..Default::default()
+            },
         };
         store.save_preferences(&prefs).unwrap();
         assert_eq!(store.load_preferences().unwrap(), prefs);

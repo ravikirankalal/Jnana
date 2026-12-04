@@ -47,8 +47,11 @@ impl Connection {
     /// profile's session setup and checks, upkeep, like a query connection,
     /// but not counted in the pool's limit and never handed to another tab.
     /// Logged "-- connect … (terminal 1)". Oracle: DBMS_OUTPUT is enabled
-    /// on it (SERVEROUTPUT decides what is shown).
-    pub async fn open_terminal(self: &Arc<Self>, who: Borrower) -> Result<TerminalSession, OpenSessionError> {
+    /// on it (SERVEROUTPUT decides what is shown) and `defaults`' NLS
+    /// formats are set (again on every reconnect, as typed ALTER SESSION
+    /// SET NLS_… change them). Build the tab's [`super::Console`] with
+    /// [`super::Console::new_with`] and the same `defaults`.
+    pub async fn open_terminal(self: &Arc<Self>, who: Borrower, defaults: &super::ConsoleDefaults) -> Result<TerminalSession, OpenSessionError> {
         let closing = self.opening.lock().await;
         if *closing {
             return Err(OpenSessionError::Closed);
@@ -83,7 +86,12 @@ impl Connection {
         session::start_upkeep(&user);
         drop(closing);
         if self.engine() == Engine::Oracle {
-            enable_dbms_output(&user).await;
+            for sql in defaults.session_setup(Engine::Oracle) {
+                if let Some((param, value)) = super::nls_setting(&sql) {
+                    user.set_terminal_nls(param, value);
+                }
+            }
+            terminal_setup_on(&user, &user.backend()).await;
         }
         Ok(TerminalSession { session: user, conn: Arc::downgrade(self) })
     }
@@ -110,23 +118,29 @@ impl Connection {
     }
 }
 
-/// `DBMS_OUTPUT.ENABLE(NULL)` on a new Oracle terminal session (logged as
+/// `DBMS_OUTPUT.ENABLE(NULL)` on an Oracle terminal's `backend` (logged as
 /// Internal; best effort).
-pub(crate) async fn enable_dbms_output(user: &UserSession) {
-    enable_dbms_output_on(user, &user.backend()).await;
+async fn enable_dbms_output_on(user: &UserSession, backend: &crate::SessionBackend) {
+    internal_on(user, backend, "BEGIN DBMS_OUTPUT.ENABLE(NULL); END;", "enabled").await;
 }
 
-/// [`enable_dbms_output`] on `backend`: a terminal's new server session
-/// after a reconnect, before it is swapped in (so no statement runs on it
-/// with DBMS_OUTPUT off).
-pub(crate) async fn enable_dbms_output_on(user: &UserSession, backend: &crate::SessionBackend) {
-    let sql = "BEGIN DBMS_OUTPUT.ENABLE(NULL); END;";
+/// An Oracle terminal's session setup on `backend` (when it opens, and
+/// after a reconnect before the swap): DBMS_OUTPUT, then its NLS formats.
+pub(crate) async fn terminal_setup_on(user: &UserSession, backend: &crate::SessionBackend) {
+    enable_dbms_output_on(user, backend).await;
+    for sql in user.terminal_nls_sql() {
+        internal_on(user, backend, &sql, "set").await;
+    }
+}
+
+/// Runs `sql` on `backend` for Jnana (logged as Internal; best effort).
+async fn internal_on(user: &UserSession, backend: &crate::SessionBackend, sql: &str, done: &str) {
     let started = Instant::now();
     let mut sink = crate::stream::Sink::collect(0);
     let r = backend.execute(sql, &[], &mut sink, None).await;
     let status = match r {
         Ok(crate::Exec::Error(e)) => Err(e),
-        Ok(_) => Ok("enabled".to_string()),
+        Ok(_) => Ok(done.to_string()),
         Err(e) => Err(format!("{e:#}")),
     };
     user.trace(Origin::Internal, sql, started, status);

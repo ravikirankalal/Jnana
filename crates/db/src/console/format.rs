@@ -5,12 +5,14 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use super::data::{DataFormat, Header, write_records};
 use super::scan;
 use crate::{Engine, Outcome, ResultSet, StatementResult, ValueKind};
 
 /// psql `\x`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Expanded {
     Off,
     On,
@@ -19,7 +21,7 @@ pub enum Expanded {
 }
 
 /// psql `\pset format`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PgFormat {
     Aligned,
     Unaligned,
@@ -27,14 +29,26 @@ pub enum PgFormat {
 }
 
 /// SQLcl `SET SQLFORMAT`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SqlFormat {
     Default,
     Csv,
+    /// SQLcl's terminal format: every column (numbers too) as wide as its
+    /// data and heading, never wrapped at LINESIZE.
+    Ansiconsole,
+}
+
+/// psql `\pset linestyle`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LineStyle {
+    Ascii,
+    /// Box-drawing rules (`─│┼`), `↵` for a value's line break.
+    Unicode,
 }
 
 /// SQL*Plus `COLUMN name …`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ColumnFormat {
     /// `FORMAT a20` / `FORMAT 999,999.99`, as typed (upper case).
     pub format: Option<String>,
@@ -42,8 +56,10 @@ pub struct ColumnFormat {
     pub null: Option<String>,
 }
 
-/// The client's display settings.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The client's display settings (serde: kept with the terminal, see
+/// [`super::ConsoleState`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     // psql
     pub expanded: Expanded,
@@ -56,7 +72,24 @@ pub struct Settings {
     pub tuples_only: bool,
     pub footer: bool,
     pub title: Option<String>,
+    pub linestyle: LineStyle,
     // SQL*Plus
+    /// `SET HEADING`.
+    pub heading: bool,
+    /// `ALTER SESSION SET NLS_DATE_FORMAT` / `NLS_TIMESTAMP_FORMAT` the
+    /// terminal sent (empty: the server's).
+    pub nls_date_format: String,
+    pub nls_timestamp_format: String,
+    // mysql client startup options
+    /// `--vertical`: every result as `\G` prints it.
+    pub vertical: bool,
+    /// `--auto-vertical-output`: vertical when the table is wider than the
+    /// terminal.
+    pub auto_vertical: bool,
+    /// `--binary-as-hex` (Jnana's drivers show binary values as hex).
+    pub binary_as_hex: bool,
+    /// `--abort-source-on-error`: a failed statement stops the script.
+    pub abort_source_on_error: bool,
     pub linesize: usize,
     pub pagesize: usize,
     /// Show "n rows selected." from this many rows (`SET FEEDBACK n`);
@@ -71,7 +104,15 @@ pub struct Settings {
     /// `COLUMN` settings, by upper-case column name.
     pub columns: BTreeMap<String, ColumnFormat>,
     /// The terminal's width in characters, when known.
+    #[serde(skip)]
     pub width: Option<usize>,
+}
+
+impl Default for Settings {
+    /// psql's (only a field missing from a saved terminal's settings uses it).
+    fn default() -> Self {
+        Self::new(Engine::Postgres)
+    }
 }
 
 impl Settings {
@@ -88,6 +129,14 @@ impl Settings {
             tuples_only: false,
             footer: true,
             title: None,
+            linestyle: LineStyle::Ascii,
+            heading: true,
+            nls_date_format: String::new(),
+            nls_timestamp_format: String::new(),
+            vertical: false,
+            auto_vertical: false,
+            binary_as_hex: true,
+            abort_source_on_error: false,
             // SQLcl in a terminal, not SQL*Plus's 80 and 14: the terminal
             // scrolls sideways and never wraps, so one line per row and
             // the headings once (SET LINESIZE / PAGESIZE still change them).
@@ -233,11 +282,20 @@ impl Formatter {
             let tw = scan::width(title);
             out.push(if tw >= total { title.to_string() } else { format!("{}{title}", " ".repeat((total - tw) / 2)) });
         }
-        let rule = |l: &str, m: &str, r: &str| -> String {
-            let parts: Vec<String> = w.iter().map(|x| "-".repeat(*x)).collect();
+        let unicode = s.linestyle == LineStyle::Unicode;
+        let (hr, vr, nl) = if unicode { ("─", '│', '↵') } else { ("-", '|', '+') };
+        // pos: 0 top, 1 under the headings, 2 bottom.
+        let rule = |pos: usize| -> String {
+            let parts: Vec<String> = w.iter().map(|x| hr.repeat(*x)).collect();
+            let (l, m, r) = match (unicode, pos) {
+                (false, _) => ("+-", "-+-", "-+"),
+                (true, 0) => ("┌─", "─┬─", "─┐"),
+                (true, 1) => ("├─", "─┼─", "─┤"),
+                (true, _) => ("└─", "─┴─", "─┘"),
+            };
             match border {
                 0 => parts.join(" "),
-                1 => format!("-{}-", parts.join(m)),
+                1 => format!("{hr}{}{hr}", parts.join(m)),
                 _ => format!("{l}{}{r}", parts.join(m)),
             }
         };
@@ -245,7 +303,7 @@ impl Formatter {
         let line = |cells: &[(String, bool)]| -> String {
             let mut l = String::new();
             for (j, (text, more)) in cells.iter().enumerate() {
-                let mark = if *more { '+' } else { ' ' };
+                let mark = if *more { nl } else { ' ' };
                 match border {
                     0 => {
                         l.push_str(text);
@@ -255,14 +313,14 @@ impl Formatter {
                     }
                     1 => {
                         if j > 0 {
-                            l.push('|');
+                            l.push(vr);
                         }
                         l.push(' ');
                         l.push_str(text);
                         l.push(mark);
                     }
                     _ => {
-                        l.push(if j == 0 { '|' } else { '|' });
+                        l.push(vr);
                         l.push(' ');
                         l.push_str(text);
                         l.push(mark);
@@ -270,12 +328,12 @@ impl Formatter {
                 }
             }
             if border == 2 {
-                l.push('|');
+                l.push(vr);
             }
             l
         };
         if border == 2 {
-            out.push(rule("+-", "-+-", "-+"));
+            out.push(rule(0));
         }
         if !s.tuples_only {
             let head: Vec<(String, bool)> = t
@@ -288,7 +346,7 @@ impl Formatter {
                 })
                 .collect();
             out.push(line(&head));
-            out.push(rule("+-", "-+-", "-+"));
+            out.push(rule(1));
         }
         for row in &t.rows {
             let lines: Vec<Vec<&str>> = row.iter().map(|v| self.cell(*v).split('\n').collect()).collect();
@@ -307,7 +365,7 @@ impl Formatter {
             }
         }
         if border == 2 {
-            out.push(rule("+-", "-+-", "-+"));
+            out.push(rule(2));
         }
         if s.footer && !s.tuples_only {
             out.push(format!("({})", plural(t.rows.len(), "row", "rows")));
@@ -332,17 +390,24 @@ impl Formatter {
             if s.border == 0 {
                 out.push(format!("* Record {}", i + 1));
             } else if !s.tuples_only {
-                out.push(record_line(i + 1, hw, dw));
+                let line = record_line(i + 1, hw, dw);
+                out.push(if s.linestyle == LineStyle::Unicode {
+                    // psql: the first record's rule is the top one (┬), later ones the middle (┼).
+                    line.replace('-', "─").replace('+', if i == 0 { "┬" } else { "┼" })
+                } else {
+                    line
+                });
             }
+            let (vr, nl) = if s.linestyle == LineStyle::Unicode { ("│", "↵") } else { ("|", "+") };
             for (j, v) in row.iter().enumerate() {
                 let lines: Vec<&str> = self.cell(*v).split('\n').collect();
                 for (k, l) in lines.iter().enumerate() {
                     let name = if k == 0 { scan::pad_right(&t.headers[j], hw) } else { " ".repeat(hw) };
-                    let more = if k + 1 < lines.len() { "+" } else { "" };
+                    let more = if k + 1 < lines.len() { nl } else { "" };
                     if s.border == 0 {
                         out.push(format!("{name} {l}{more}"));
                     } else {
-                        out.push(format!("{name} | {l}{more}"));
+                        out.push(format!("{name} {vr} {l}{more}"));
                     }
                 }
             }
@@ -390,7 +455,14 @@ impl Formatter {
                 let mut out = if n == 0 {
                     format!("Empty set {}", self.my_time(r.elapsed))
                 } else {
-                    let body = if expanded { self.my_vertical(&t) } else { self.my_table(&t) };
+                    let s = &self.settings;
+                    let body = if expanded || s.vertical {
+                        self.my_vertical(&t)
+                    } else {
+                        let table = self.my_table(&t);
+                        let too_wide = s.auto_vertical && s.width.is_some_and(|w| table.lines().any(|l| scan::width(l) > w));
+                        if too_wide { self.my_vertical(&t) } else { table }
+                    };
                     format!("{body}\n{} in set {}", plural(n, "row", "rows"), self.my_time(r.elapsed))
                 };
                 if let Some(note) = Self::truncated_note(rs) {
@@ -525,6 +597,10 @@ impl Formatter {
                 let (width, number_format) = match fmt {
                     Some(f) if f.starts_with('A') => (f[1..].parse::<usize>().unwrap_or(10).max(1), None),
                     Some(f) if right => (f.len() + 1, Some(f)),
+                    _ if right && s.sqlformat == SqlFormat::Ansiconsole => {
+                        let data = t.rows.iter().map(|r| r[j].map_or(scan::width(&null), scan::width)).max().unwrap_or(0);
+                        (data.max(scan::width(&heading)), None)
+                    }
                     _ if right => (s.numwidth.max(scan::width(&heading)), None),
                     _ => {
                         let data = t.rows.iter().map(|r| r[j].map_or(scan::width(&null), scan::width)).max().unwrap_or(0);
@@ -539,7 +615,7 @@ impl Formatter {
         let mut used = 0;
         for (j, c) in cols.iter().enumerate() {
             let need = if used == 0 { c.width } else { used + 1 + c.width };
-            if used > 0 && need > s.linesize {
+            if used > 0 && need > s.linesize && s.sqlformat != SqlFormat::Ansiconsole {
                 groups.push(Vec::new());
                 used = c.width;
             } else {
@@ -587,7 +663,7 @@ impl Formatter {
             if p > 0 {
                 out.push(String::new());
             }
-            if s.pagesize > 0 {
+            if s.pagesize > 0 && s.heading {
                 // Headings for the first line group, rows follow per group.
                 for (gi, g) in groups.iter().enumerate() {
                     if gi > 0 && groups.len() > 1 {

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use jnana_db::console::{self, Console, FileOp, Meta, PromptState, Step, TerminalSession};
+use jnana_db::console::{self, Console, ConsoleDefaults, FileOp, Meta, PromptState, Step, TerminalSession};
 use jnana_db::{ActivityLog, Borrower, Connection, ConnectionProfile, Engine, Gated, Outcome, RunRequest, StatementResult};
 
 fn enabled() -> bool {
@@ -114,7 +114,8 @@ async fn exec(t: &TerminalSession, c: &mut Console, input: &str, data: Option<&s
 
 async fn open(engine: Engine) -> (Arc<Connection>, TerminalSession, Console) {
     let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
-    let t = step("open terminal", conn.open_terminal(Borrower(9001))).await.expect("open terminal");
+    // The client's own defaults: the transcripts below are the clients'.
+    let t = step("open terminal", conn.open_terminal(Borrower(9001), &ConsoleDefaults::native(engine))).await.expect("open terminal");
     assert!(t.id.is_terminal());
     let pool = conn.pool();
     assert_eq!(pool.terminals.len(), 1);
@@ -249,6 +250,13 @@ async fn oracle() {
     has(&out, "PLS-");
     exec(&t, &mut c, "DROP PROCEDURE jnana_console_bad;", None).await;
     exec(&t, &mut c, "DROP TABLE jnana_console_t;", None).await;
+    // Jnana's defaults set the session's NLS formats when a terminal opens.
+    let jnana = ConsoleDefaults::jnana(Engine::Oracle);
+    let t2 = step("open terminal 2", conn.open_terminal(Borrower(9002), &jnana)).await.expect("open terminal 2");
+    let mut c2 = Console::new_with(Engine::Oracle, &jnana);
+    let out = exec(&t2, &mut c2, "SELECT value FROM nls_session_parameters WHERE parameter = 'NLS_TIMESTAMP_FORMAT';", None).await;
+    has(&out, "YYYY-MM-DD HH24:MI:SS.FF3");
+    drop(t2);
     closes_on_drop(&conn, t).await;
     conn.close().await;
 }

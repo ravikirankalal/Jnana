@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::data::{DataFormat, DataKind, Header};
-use super::format::{Expanded, PgFormat};
+use super::format::{Expanded, LineStyle, PgFormat};
 use super::scan::{self, End, Open, Scan, Unit};
 use super::{Console, FileOp, ListKind, Meta, Step, refuse_connect, refuse_pipe, refuse_program, truthy};
 
@@ -403,6 +403,12 @@ fn command(c: &mut Console, line: &str, before: String, steps: &mut Vec<Step>) {
                 }
             }
         }
+        "unset" => match scan::args(rest).into_iter().next() {
+            Some(n) => {
+                c.vars.remove(&n.text);
+            }
+            None => steps.push(Step::Error("\\unset: missing required argument".into())),
+        },
         "echo" => {
             let a = scan::args(rest);
             let (newline, a) = match a.first() {
@@ -471,7 +477,9 @@ fn pset(c: &mut Console, rest: &str, steps: &mut Vec<Step>) {
             format!("fieldsep                 '{}'", s.fieldsep),
             format!("footer                   {}", if s.footer { "on" } else { "off" }),
             format!("format                   {}", pg_format_name(s.format)),
+            format!("linestyle                {}", if s.linestyle == LineStyle::Unicode { "unicode" } else { "ascii" }),
             format!("null                     '{}'", s.null),
+            "pager                    0".to_string(),
             format!("title                    {}", s.title.as_deref().unwrap_or("")),
             format!("tuples_only              {}", if s.tuples_only { "on" } else { "off" }),
         ];
@@ -537,6 +545,20 @@ fn pset(c: &mut Console, rest: &str, steps: &mut Vec<Step>) {
             };
             expanded_text(s.expanded).to_string()
         }
+        "linestyle" => {
+            match value.map(str::to_ascii_lowercase).as_deref() {
+                Some("ascii") => s.linestyle = LineStyle::Ascii,
+                Some("unicode") => s.linestyle = LineStyle::Unicode,
+                None => {}
+                Some(_) => {
+                    steps.push(Step::Error("\\pset: allowed line styles are ascii, old-ascii, unicode".into()));
+                    return;
+                }
+            }
+            format!("Line style is {}.", if s.linestyle == LineStyle::Unicode { "unicode" } else { "ascii" })
+        }
+        // Jnana pages long results inside their block.
+        "pager" => "Pager usage is off.".to_string(),
         other => {
             steps.push(Step::Error(format!("\\pset: unknown option: {other}")));
             return;
