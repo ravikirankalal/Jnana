@@ -817,7 +817,9 @@ impl FakeMeta {
 
     /// Lets every job, running or to come, answer.
     pub fn release(&self) {
-        let _ = self.release.send(true);
+        // `send` keeps nothing while no job listens yet: a release before
+        // the first job would be lost.
+        self.release.send_replace(true);
     }
 }
 

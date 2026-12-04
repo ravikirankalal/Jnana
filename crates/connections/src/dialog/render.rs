@@ -941,6 +941,7 @@ impl ConnectionDialog {
                     .children(logic::read_only_enforced_note(&self.profile).map(|note| {
                         h_flex()
                             .id("read-only-enforced")
+                            .test_support()
                             .items_start()
                             .gap_2()
                             .text_xs()

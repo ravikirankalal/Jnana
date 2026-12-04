@@ -381,6 +381,21 @@ mod tests {
 
         use super::super::*;
 
+        /// Runs the app until `done` holds: the fake metadata answers on the
+        /// jnana-db runtime's own thread, which `run_until_parked` does not
+        /// wait for.
+        fn settle(cx: &mut TestAppContext, what: &str, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                cx.run_until_parked();
+                if done(cx) {
+                    return;
+                }
+                assert!(std::time::Instant::now() < until, "timed out waiting for {what}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+
         fn object(name: &str) -> DbObject {
             DbObject { schema: "public".into(), name: name.into(), kind: ObjectKind::Table, row_estimate: None, size_bytes: None }
         }
@@ -389,6 +404,8 @@ mod tests {
         /// DDL statements; a connection not in front reloads only when ensured.
         #[gpui_kit::test]
         fn ddl_reloads_once_and_only_the_active_one(cx: &mut TestAppContext) {
+            // The fake metadata answers from the jnana-db runtime's thread.
+            cx.executor().allow_parking();
             let registry = cx.update(|cx| crate::model::install(cx, None, false));
             let (front, other) = (Uuid::new_v4(), Uuid::new_v4());
             let fakes = cx.update(|cx| {
@@ -409,8 +426,8 @@ mod tests {
             for id in [front, other] {
                 cx.update(|cx| catalog.update(cx, |c, cx| c.ensure(id, MetaPriority::Soon, cx)));
             }
-            cx.run_until_parked();
-            cx.update(|cx| assert_eq!(catalog.read(cx).get(front).unwrap().state, CatalogState::Ready));
+            let ready = |cx: &mut TestAppContext, id| cx.update(|cx| catalog.read(cx).get(id).unwrap().state == CatalogState::Ready);
+            settle(cx, "both catalogs to load", |cx| ready(cx, front) && ready(cx, other));
             let loads = |_: &mut TestAppContext, i: usize| fakes[i].started().len();
             let before = (loads(cx, 0), loads(cx, 1));
             for id in [front, other] {
@@ -436,11 +453,11 @@ mod tests {
             cx.run_until_parked();
             assert_eq!(loads(cx, 0), before.0, "still waiting after the later DDL");
             cx.executor().advance_clock(DDL_RELOAD_DELAY);
-            cx.run_until_parked();
+            settle(cx, "the reload", |cx| ready(cx, front));
             assert_eq!(loads(cx, 0), before.0 + 1, "one reload for three DDL statements");
             assert_eq!(loads(cx, 1), before.1, "not in front: no reload yet");
             cx.update(|cx| catalog.update(cx, |c, cx| c.ensure(other, MetaPriority::Later, cx)));
-            cx.run_until_parked();
+            settle(cx, "the reload on activate", |cx| ready(cx, other));
             assert_eq!(loads(cx, 1), before.1 + 1, "reloaded on activate");
         }
     }

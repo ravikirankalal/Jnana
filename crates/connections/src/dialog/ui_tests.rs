@@ -315,12 +315,20 @@ fn saved_read_only(cx: &mut TestAppContext, name: &str, engine: Engine) -> Conne
     p
 }
 
+/// Scrolls the dialog's body down over `over`, as a user would to read
+/// what follows an opened section near the bottom.
+fn scroll_down(cx: &mut TestAppContext, window: AnyWindowHandle, over: &'static str) {
+    let delta = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-800.)));
+    act(cx, window, |window, cx| window.scroll(over, delta, cx));
+}
+
 #[gpui_kit::test]
 fn oracle_read_only_shows_the_read_only_user_advice(cx: &mut TestAppContext) {
     let window = setup(cx);
     let profile = saved_read_only(cx, "nfs-ora", Engine::Oracle);
     cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(profile.id, Some(Section::Safety)), window, cx)).unwrap();
     cx.run_until_parked();
+    scroll_down(cx, window, "name");
     look(cx, window, |window, _| {
         assert!(window.try_find("oracle-read-only-advice").is_some(), "Oracle can't enforce read-only: advice shown");
         assert!(window.try_find("read-only-enforced").is_none());
@@ -339,10 +347,12 @@ fn postgres_read_only_says_the_server_enforces_it(cx: &mut TestAppContext) {
     let profile = saved_read_only(cx, "nfs-pg", Engine::Postgres);
     cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(profile.id, Some(Section::Safety)), window, cx)).unwrap();
     cx.run_until_parked();
+    scroll_down(cx, window, "name");
     look(cx, window, |window, _| {
         assert!(window.try_find("read-only-enforced").is_some());
         assert!(window.try_find("oracle-read-only-advice").is_none(), "no advice where the server enforces it");
-        assert!(window.try_find("reconnect-mode").is_some());
+        // A segmented control registers its tabs, not itself.
+        assert_eq!(window.within("reconnect-mode").find_all(gpui_kit::ElementId::Integer(0)).len(), 1, "the reconnect choice is shown");
     });
 }
 
