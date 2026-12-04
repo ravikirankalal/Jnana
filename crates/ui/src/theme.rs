@@ -21,7 +21,38 @@ const FONTS: [&[u8]; 9] = [
     include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
 ];
 
+/// The SQL grammar's (tree-sitter-sequel) highlight captures for data types
+/// (`@type.builtin`: integer, numeric, varchar…) and type qualifiers
+/// (`@type.qualifier`: stats, check, local…). The kit's syntax theme has a
+/// fixed set of names and resolves an unknown `type.builtin` to `type` by
+/// prefix, and `type` is the table names' colour (Plum, canvas 7.12). So
+/// both are renamed to [`SQL_TYPE_CAPTURE`], a name in the kit's set that SQL
+/// never uses, which the theme draws in the keyword colour at normal weight.
+const SQL_TYPE_CAPTURES: [&str; 2] = ["@type.builtin", "@type.qualifier"];
+
+/// The theme name that carries the data-type colour in SQL (see
+/// [`SQL_TYPE_CAPTURES`]); `syntax.variant` in `themes/jnana.json`.
+pub const SQL_TYPE_CAPTURE: &str = "variant";
+
+/// The SQL highlights query with the data-type captures renamed.
+fn sql_highlights(query: &str) -> String {
+    let to = format!("@{SQL_TYPE_CAPTURE}");
+    SQL_TYPE_CAPTURES.iter().fold(query.to_string(), |q, from| q.replace(from, &to))
+}
+
+/// Re-registers the kit's SQL grammar with [`sql_highlights`].
+fn register_sql_highlights() {
+    let registry = gpui_kit::component::highlighter::LanguageRegistry::singleton();
+    let Some(mut sql) = registry.language("sql") else {
+        log::warn!("no SQL grammar registered; data types keep the type colour");
+        return;
+    };
+    sql.highlights = sql_highlights(&sql.highlights).into();
+    registry.register("sql", &sql);
+}
+
 pub(crate) fn init(cx: &mut App) {
+    register_sql_highlights();
     if let Err(e) = cx.text_system().add_fonts(FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect()) {
         log::warn!("couldn't load the embedded fonts, using the system fonts: {e:#}");
     }
@@ -50,5 +81,43 @@ pub fn apply_theme_mode(mode: ThemeMode, window: Option<&mut Window>, cx: &mut A
         ThemeMode::System => Theme::sync_system_appearance(window, cx),
         ThemeMode::Light => Theme::change(KitThemeMode::Light, window, cx),
         ThemeMode::Dark => Theme::change(KitThemeMode::Dark, window, cx),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::component::ThemeSet;
+
+    fn hex(s: &str) -> gpui_kit::Hsla {
+        serde_json::from_value(serde_json::json!(s)).expect("a colour")
+    }
+
+    #[test]
+    fn table_names_are_plum_and_data_types_keyword_blue() {
+        // Canvas 7.12: `type` (table names) Plum; data types in the keyword
+        // colour at normal weight; keywords keep 500.
+        let set: ThemeSet = serde_json::from_str(THEMES).expect("the embedded theme parses");
+        for (name, plum, keyword) in [("Jnana Light", "#814893", "#2D56C8"), ("Jnana Dark", "#D29EE2", "#8EA8F5")] {
+            let theme = set.themes.iter().find(|t| t.name == name).expect(name);
+            let syntax = &theme.highlight.as_ref().expect("a syntax theme").syntax;
+            let table = syntax.style("type").expect("type");
+            assert_eq!(table.color, Some(hex(plum)), "{name}: table names");
+            let data_type = syntax.style(SQL_TYPE_CAPTURE).expect("data types");
+            assert_eq!(data_type.color, Some(hex(keyword)), "{name}: data types");
+            assert_eq!(data_type.font_weight, None, "{name}: data types at normal weight");
+            let kw = syntax.style("keyword").expect("keyword");
+            assert_eq!(kw.color, Some(hex(keyword)), "{name}: keywords");
+            assert_eq!(kw.font_weight, Some(gpui_kit::FontWeight::MEDIUM), "{name}: keywords keep 500");
+        }
+    }
+
+    #[test]
+    fn sql_data_type_captures_are_renamed() {
+        let query = "[(keyword_int)] @type.builtin\n[(keyword_stats)] @type.qualifier\n(object_reference name: (identifier) @type)";
+        let out = sql_highlights(query);
+        assert!(!out.contains("@type."), "{out}");
+        assert_eq!(out.matches("@variant").count(), 2);
+        assert!(out.contains("(identifier) @type)"), "table names keep @type");
     }
 }
