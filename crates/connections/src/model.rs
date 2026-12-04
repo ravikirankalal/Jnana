@@ -13,6 +13,10 @@ use uuid::Uuid;
 use crate::projection::{Projection, SessionKey, SessionNotice, TxnEnding, Typed};
 use crate::sessions::{AttachError, LeaveError, Plan, SessionSlot, TabRole, plan_attach};
 
+/// The tab count of a session no tab may take now (see `slots`): never the
+/// least busy.
+const TAKEN: usize = usize::MAX / 2;
+
 /// How long `ActivityChanged` waits to gather the log entries that follow:
 /// at most one announcement per frame, however fast a script runs.
 const ACTIVITY_FRAME: Duration = Duration::from_millis(16);
@@ -155,6 +159,12 @@ pub struct Connections {
     attachments: Vec<(EntityId, SessionKey)>,
     /// Sessions being opened for tabs, per connection.
     opening: HashMap<Uuid, usize>,
+    /// Per tab, the open under way for it (its number): a tab that closed or
+    /// moved meanwhile no longer owns what it opens.
+    pending: HashMap<EntityId, u64>,
+    last_pending: u64,
+    /// Sessions being closed: no tab takes them.
+    closing: std::collections::HashSet<SessionKey>,
     /// Simulated connections' metadata lanes (headless tests).
     #[cfg(any(test, feature = "test-support"))]
     fake_meta: HashMap<Uuid, Arc<jnana_db::FakeMeta>>,
@@ -197,6 +207,9 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Enti
         session_schemas: HashMap::new(),
         attachments: Vec::new(),
         opening: HashMap::new(),
+        pending: HashMap::new(),
+        last_pending: 0,
+        closing: std::collections::HashSet::new(),
         #[cfg(any(test, feature = "test-support"))]
         fake_meta: HashMap::new(),
         hold: Default::default(),
@@ -846,8 +859,12 @@ impl Connections {
                 // session as the user sees it, unless it is no longer `id`'s
                 // session (disconnected and connected again meanwhile).
                 let current = matches!(this.sessions.get(&id), Some(Session::Connected(c)) if Arc::ptr_eq(c, &started_on));
+                // A session that could not come back stays lost (Reconnect
+                // again); the connection fails only when none is left alive.
+                let any_alive = this.sessions(id).iter().any(|v| v.state.as_ref().is_some_and(|s| s.link == jnana_db::Link::Connected));
                 if let Err(e) = result
                     && current
+                    && !any_alive
                 {
                     let with_txn = this.projection.remove(id);
                     this.attachments.retain(|(_, k)| k.connection != id);
@@ -879,12 +896,16 @@ impl Connections {
         self.attachments.iter().filter(|(_, k)| *k == key).map(|(t, _)| *t).collect()
     }
 
+    /// The sessions as attach plans with them. One no tab may take now
+    /// counts as [`TAKEN`]: closing, or empty while an open is under way
+    /// (it may be the one opened, which belongs to the tab that asked).
     fn slots(&self, id: Uuid) -> Vec<SessionSlot> {
+        let opening = self.opening.get(&id).copied().unwrap_or(0) > 0;
         self.sessions(id)
             .into_iter()
             .map(|v| SessionSlot {
                 id: v.key.session,
-                tabs: v.tabs.len(),
+                tabs: if self.closing.contains(&v.key) || (opening && v.tabs.is_empty()) { TAKEN } else { v.tabs.len() },
                 txn_open: v.state.as_ref().is_some_and(|s| s.txn.is_some()),
             })
             .collect()
@@ -905,9 +926,9 @@ impl Connections {
             return Task::ready(Err(AttachError::NotConnected));
         }
         let mut slots = self.slots(connection);
-        // Sessions being opened count as taken.
+        // Sessions being opened count against the limit, never joinable.
         for n in 0..self.opening.get(&connection).copied().unwrap_or(0) {
-            slots.push(SessionSlot { id: SessionId::new(200u8.saturating_add(n as u8)), tabs: 1, txn_open: false });
+            slots.push(SessionSlot { id: SessionId::new(200u8.saturating_add(n as u8)), tabs: TAKEN, txn_open: false });
         }
         match plan_attach(&slots, self.session_limit(connection), role) {
             Plan::Use(s) | Plan::AutoJoin(s) => Task::ready(Ok(self.set_attachment(tab, SessionKey::new(connection, s), cx))),
@@ -917,6 +938,8 @@ impl Connections {
     }
 
     fn set_attachment(&mut self, tab: EntityId, key: SessionKey, cx: &mut Context<Self>) -> SessionKey {
+        // Placed now: an open still under way for it no longer owns it.
+        self.pending.remove(&tab);
         self.attachments.retain(|(t, _)| *t != tab);
         self.attachments.push((tab, key));
         cx.emit(ConnectionsEvent::SessionsChanged(key.connection));
@@ -952,12 +975,31 @@ impl Connections {
         }
         let Some(conn) = self.connection(connection) else { return Task::ready(Err(AttachError::NotConnected)) };
         *self.opening.entry(connection).or_default() += 1;
+        self.last_pending += 1;
+        let ticket = self.last_pending;
+        self.pending.insert(tab, ticket);
+        let started_on = conn.clone();
         let opened = on_tokio(cx, async move { conn.open_session().await });
         cx.spawn(async move |this, cx| {
             let opened = opened.await;
             this.update(cx, |this, cx| {
                 if let Some(n) = this.opening.get_mut(&connection) {
                     *n = n.saturating_sub(1);
+                }
+                let owned = this.pending.get(&tab) == Some(&ticket);
+                if owned {
+                    this.pending.remove(&tab);
+                }
+                let current = matches!(this.sessions.get(&connection), Some(Session::Connected(c)) if Arc::ptr_eq(c, &started_on));
+                // Opened for a tab that left, or on a connection since
+                // replaced: closed again, never shown.
+                if !owned || !current {
+                    if let Ok(user) = opened {
+                        let id = user.id;
+                        drop(user);
+                        cx.spawn(async move |_, cx| on_tokio(cx, async move { started_on.close_session(id).await }).await).detach();
+                    }
+                    return Err(AttachError::NotConnected);
                 }
                 match opened {
                     Ok(user) => {
@@ -977,6 +1019,7 @@ impl Connections {
                         Ok(this.set_attachment(tab, SessionKey::new(connection, s), cx))
                     }
                     Err(jnana_db::OpenSessionError::Connect(e)) => Err(AttachError::Open(e.to_string())),
+                    Err(jnana_db::OpenSessionError::Closed) => Err(AttachError::NotConnected),
                 }
             })
             .unwrap_or(Err(AttachError::NotConnected))
@@ -1020,6 +1063,7 @@ impl Connections {
     /// `tab` closed or moved to another connection: it leaves its session,
     /// which closes when it was the last tab on it (never S1).
     pub fn detach(&mut self, tab: EntityId, cx: &mut Context<Self>) {
+        self.pending.remove(&tab);
         let Some(key) = self.session_of(tab) else { return };
         self.attachments.retain(|(t, _)| *t != tab);
         cx.emit(ConnectionsEvent::SessionsChanged(key.connection));
@@ -1037,9 +1081,13 @@ impl Connections {
             return;
         }
         let Some(conn) = self.connection(key.connection) else { return };
+        self.closing.insert(key);
         cx.spawn(async move |this, cx| {
             on_tokio(cx, async move { conn.close_session(key.session).await }).await;
-            _ = this.update(cx, |this, cx| this.queue_activity(cx));
+            _ = this.update(cx, |this, cx| {
+                this.closing.remove(&key);
+                this.queue_activity(cx);
+            });
         })
         .detach();
     }

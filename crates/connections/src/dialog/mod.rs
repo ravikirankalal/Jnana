@@ -1331,10 +1331,15 @@ impl ConnectionDialog {
         let Some(conn) = self.held.clone() else { return };
         self.schemas = Loading::Busy;
         let slot = self.meta_slot;
+        let asked = db.clone();
         let fut = async move { core_api::list_schemas(&conn, &db, slot).await };
         self.tasks.push(cx.spawn(async move |this, cx| {
             let result = fut.await;
             _ = this.update(cx, |this, cx| {
+                // Another database was picked meanwhile: its list is the one shown.
+                if this.picked_db.as_deref() != Some(asked.as_str()) {
+                    return;
+                }
                 match result {
                     Ok(list) => {
                         let first = list.iter().find(|s| s.current).or(list.iter().find(|s| s.name == "public")).or(list.first()).map(|s| s.name.clone());

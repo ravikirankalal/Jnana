@@ -52,7 +52,10 @@ impl Workspace {
     /// reopens with its new settings. With a transaction open, asks first
     /// (Cancel keeps the session).
     pub fn request_reconnect(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        if !has_open_transaction(id, cx) {
+        // Only lost sessions are replaced (their transactions went with
+        // them): a live transaction elsewhere is not in the way.
+        let replaces_all = self.apply_pending.contains(&id) || Connections::global(cx).read(cx).connection(id).is_none();
+        if !replaces_all || !has_open_transaction(id, cx) {
             self.reconnect_now(id, cx);
             return;
         }
@@ -74,15 +77,22 @@ impl Workspace {
             return;
         }
         let keys = sessions_with_transaction(id, cx);
-        txn::guard_each(keys, GuardReason::CloseConnection, window, cx, move |_, cx| go(cx));
+        let this = cx.entity().downgrade();
+        txn::guard_each(keys, GuardReason::CloseConnection, window, cx, move |window, cx| {
+            // A transaction opened while the question was up is asked about too.
+            _ = this.update(cx, |this, cx| this.request_disconnect(id, window, cx));
+        });
     }
 
     /// Connects (or reconnects) `id` now: the user's click is the go-ahead,
     /// so its restored tabs stop waiting.
     pub(super) fn reconnect_now(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.release_held(id, cx);
-        Transactions::ensure(cx).update(cx, |t, cx| t.forget_connection(id, cx));
         let connections = Connections::global(cx);
+        let replaces_all = self.apply_pending.contains(&id) || connections.read(cx).connection(id).is_none();
+        if replaces_all {
+            Transactions::ensure(cx).update(cx, |t, cx| t.forget_connection(id, cx));
+        }
         if self.apply_pending.remove(&id) {
             // New settings: a fresh session from the saved profile.
             self.apply_dismissed.remove(&id);
