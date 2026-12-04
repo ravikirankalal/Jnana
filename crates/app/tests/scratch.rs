@@ -95,7 +95,8 @@ fn every_way_of_opening_the_scratch_file_brings_the_one_tab_forward(cx: &mut Tes
     away(&ui, cx);
     ui.press(cx, "secondary-k");
     ui.type_text(cx, "/scratch");
-    ui.look(cx, |w, _| assert!(has_visible_label(w, "Scratch files"), "/ lists scratch files first"));
+    let scratch_row = format!("{PROFILE_NAME} scratch");
+    ui.look(cx, |w, _| assert!(has_visible_label(w, &scratch_row), "/ lists the scratch file"));
     ui.press(cx, "enter");
     assert_one_scratch_in_front(&ui, cx, &path, "/ in the palette");
 

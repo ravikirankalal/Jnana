@@ -297,12 +297,12 @@ impl UserSession {
         });
         let in_use = InUse(self.clone());
         crate::runtime().spawn(async move {
-            let _in_use = in_use;
+            let in_use = in_use;
             let guard = tokio::select! {
                 g = me.run_lock.lock() => Some(g),
                 _ = shared.wait_dropped() => None,
             };
-            let Some(_guard) = guard else {
+            let Some(guard) = guard else {
                 shared.finish();
                 return;
             };
@@ -312,6 +312,11 @@ impl UserSession {
             }
             let out = RUN.scope(shared.clone(), work(me.clone())).await;
             shared.finish();
+            // The pool settles the run (not busy; pinned when it left state
+            // on the connection) before the caller hears it ended, so what
+            // the caller does next sees the connection as the run left it.
+            drop(guard);
+            drop(in_use);
             let _ = tx.send(out);
         });
         (handle, RunDone::new(rx))

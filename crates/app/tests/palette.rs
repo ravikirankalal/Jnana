@@ -219,3 +219,31 @@ fn backspace_over_a_selection_deletes_the_text_and_keeps_the_chip(cx: &mut TestA
         assert!(!has_visible_label(w, "EMP"));
     });
 }
+
+/// #60: arrowing past the end of a long file list keeps the last row
+/// selected and in view, with its preview (not row 2 and a blank pane).
+#[gpui_kit::test]
+fn arrowing_past_the_end_of_many_files_keeps_the_last_one_selected_and_previewed(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let folder = ui.workspace.read_with(cx, |_, cx| jnana::scripts::jnana_folder(profile().id, cx));
+    std::fs::create_dir_all(&folder).unwrap();
+    // Newest first: f000 is the newest, f130 the oldest, so f130 is last.
+    let base = std::time::SystemTime::now() - std::time::Duration::from_secs(3_600);
+    for i in 0..131u64 {
+        let path = folder.join(format!("f{i:03}.sql"));
+        std::fs::write(&path, format!("-- file {i:03}\nSELECT {i};")).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(base - std::time::Duration::from_secs(i)).unwrap();
+    }
+    open(&ui, cx);
+    ui.type_text(cx, "/");
+    ui.look(cx, |w, _| assert!(has_visible_label(w, "f000.sql"), "the files are listed"));
+    for _ in 0..140 {
+        ui.press(cx, "down");
+    }
+    ui.look(cx, |w, _| {
+        assert!(has_visible_label(w, "f130.sql"), "the last row is scrolled into view");
+        assert!(has_visible_label(w, "Preview: f130.sql"), "and it is the one previewed");
+        assert!(!has_visible_label(w, "Preview: f001.sql"));
+    });
+}

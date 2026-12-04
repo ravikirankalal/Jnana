@@ -2708,7 +2708,9 @@ fn query_tab_menu(
 ) -> PopupMenu {
     let (Some(ws), Some(tab)) = (workspace.upgrade(), tab.upgrade()) else { return menu };
     let here = ws.read(cx).conns.locate(&tab).map(|(id, _)| id);
-    let siblings = here.and_then(|id| ws.read(cx).conns.get(id)).map(|t| t.len()).unwrap_or(0);
+    // Tabs "Close other tabs" would close: never the scratch tab.
+    let closable_others =
+        here.and_then(|id| ws.read(cx).conns.get(id)).is_some_and(|t| t.queries.iter().any(|q| *q != tab));
     // A scratch tab keeps its name and connection, and closes only with it.
     let scratch = ws.read(cx).is_scratch_tab(&tab);
     let others: Vec<(Uuid, String)> = {
@@ -2748,7 +2750,7 @@ fn query_tab_menu(
     };
     menu.item(command("Copy SQL", ShellCommand::CopySql))
         .separator()
-        .item(command("Close other tabs", ShellCommand::CloseOtherTabs).disabled(siblings < 2))
+        .item(command("Close other tabs", ShellCommand::CloseOtherTabs).disabled(!closable_others))
         .item(command("Close tab", ShellCommand::CloseTab).action(Box::new(CloseTab)).disabled(scratch))
 }
 
