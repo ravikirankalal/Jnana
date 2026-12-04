@@ -97,6 +97,21 @@ Phase 7 runs in parallel with phase 6 (`docs/PHASE6.md`). It turns query history
 5. **Identical results are stored once.** Deduplication is global: a result is keyed by a strong hash of its columns and rows, and every run whose result has the same content, of any query on any connection, points at the one stored copy, repeated runs or not. The total budget counts each stored result once.
 7. **Canvas approved 4 Dec** (https://claude.ai/artifact/NnwR94a5zhmZt8WySfDDY9), with Compare by result shape: cell (values, change, trend across kept runs), row (record view, A and B per column), table (diff inside the grid, rows aligned by primary key else first column, always labelled), message (outcome, message, rows affected, elapsed, error). History is on by default for Production too. The design agent's ten answers are approved: ⌘Y Show history; the tab label is the query's first words, one history tab per query and connection; Compare starts from the change line or "Compare with…", older run first; Keep results changes are recorded, earlier results stay until pruned; the switch is in Preferences › History and the connection dialog's Safety section; "Clear history…" (all or one connection) is in Preferences only, with a confirmation; dates read "2 Dec" everywhere, including the palette; a run started from the palette is recorded as Palette; time filter: All time, Today, Last 7 days, Between dates.
 6. **Phases 6 and 7 build in parallel**, on one branch (`phase6/terminal`). Phase 7's recording in the terminal follows the terminal tab; the history tab kind follows the terminal's tab-kind work in `crates/app`.
+8. **Two separate features, named apart (project owner, 4 Dec, after testing).** This replaces "⌘Y Show history" in decision 7.
+   - **Recent queries** (query history):
+     - Every statement the user has run, newest first, across connections, with its text, time and source.
+     - It lives in ⌘K › Recent queries (the `!` scope). The separate "Query history" dialog is retired, so there is one list.
+     - ⌘Y opens it.
+     - Picking one opens the statement in its file, or in a new tab, focused, with the statement selected.
+     - It uses the clock icon.
+   - **Result history:**
+     - The runs of one statement on one connection, with their kept results and Compare.
+     - It is a read-only tab in the connection's strip, titled "Results · <first words>", with a stacked-results icon.
+     - The action is "Show result history", reached from:
+       - a query tab's context menu and the receipt;
+       - a terminal block's menu;
+       - a Recent queries row in ⌘K, as a row action.
+     - **It has no keyboard shortcut.**
 
 ## Open questions for the project owner (answered above)
 
