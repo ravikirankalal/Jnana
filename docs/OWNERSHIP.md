@@ -146,12 +146,17 @@ pub mod console {
     pub enum FileOp { Execute { path, relative }, LoadStatement { path }, ReadData { path, table, format },
                       WriteOutput { path: Option<PathBuf> }, WriteStatement { path }, WriteData { query, path, format } }
     pub async fn describe(session, meta: &Meta) -> Result<String>;   // catalog queries, formatted natively
-    pub async fn copy_in(session, table, format, rows: impl Stream) -> Result<u64>;   // \copy from, LOAD DATA LOCAL, SQLcl LOAD
-    pub async fn copy_out(session, query, format, sink) -> Result<u64>;
+    pub async fn copy_in(session, table, columns, format, data_text, RunRequest) -> Result<Gated<u64>>;  // the terminal reads the file
+    pub async fn copy_out(session, query, format, RunRequest) -> Result<Gated<Copied { text, rows, elapsed }>>;  // the terminal writes it
+    pub async fn server_output(session) -> Result<Vec<String>>;   // Oracle DBMS_OUTPUT, then console.server_output(lines)
+    // As built (37b39d5, 3f7af34): format(result, expanded); Step also has Input, Error, Watch, Quit;
+    // follow_up / observe / txn_ended / parse_script / continuation_prompt / copied / server_side_file helpers.
 }
 // pool.rs: a dedicated terminal connection, held for the tab's life and never counted in the pool limit;
 // pool snapshots list it under `terminals`.
-pub fn Connection::open_terminal(&self, borrower) -> TerminalSession;
+pub async fn Connection::open_terminal(&self, borrower) -> Result<TerminalSession, OpenSessionError>;
+// TerminalSession derefs to Arc<UserSession>; drop closes it (rolling back). Runs: session.start_console(text, row_limit, RunRequest).
+// Terminal SessionIds are 101 and up (SessionId::is_terminal()), shown as T1, T2, …
 ```
 
 ## Pipeline
