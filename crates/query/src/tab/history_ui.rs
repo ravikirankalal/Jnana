@@ -14,20 +14,19 @@
 use std::ops::Range;
 use std::path::Path;
 
-use gpui_kit::{App, Context, Window, actions};
+use gpui_kit::base::input;
+use gpui_kit::component::native_menu::NativeMenu;
+use gpui_kit::{App, Context, WeakEntity, Window};
 use jnana_db::history::{QueryKey, RunSource};
+use jnana_ui::actions::{ExplainStatement, RunStatement};
 use jnana_db::{Engine, RunRequest};
 use uuid::Uuid;
 
 use super::{QueryTab, QueryTabEvent};
 
-actions!(
-    jnana,
-    [
-        /// The run history of the statement at the cursor.
-        ShowStatementHistory
-    ]
-);
+/// The run history of the statement at the cursor (defined with the other
+/// shared commands and bound in `jnana_ui::actions`).
+pub use jnana_ui::actions::ShowStatementHistory;
 
 /// Where a run of a tab comes from: its file (a scratch tab's file is a
 /// scratch file), else the tab, by its title.
@@ -60,37 +59,142 @@ pub(crate) fn history_target_of(connection: Uuid, engine: Engine, sql: &str) -> 
     (connection, QueryKey::of(connection, engine, sql))
 }
 
+/// The query editor's right-click menu (canvas 7.2): the run commands, the
+/// kit's edit items, then "Show history". Each item dispatches its action,
+/// so the shortcuts show from the key bindings.
+pub(super) fn editor_context_menu(
+    tab: WeakEntity<QueryTab>,
+) -> impl Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu + 'static {
+    move |menu, _, cx| {
+        let (has_selection, has_statement, has_history) = tab
+            .upgrade()
+            .map(|tab| {
+                let tab = tab.read(cx);
+                let has_selection = !tab.editor.read(cx).selected_range().is_empty();
+                (has_selection, tab.cursor_statement.is_some() || has_selection, tab.history_target(cx).is_some())
+            })
+            .unwrap_or_default();
+        menu.menu_with_disabled("Run statement", !has_statement, Box::new(RunStatement))
+            .menu_with_disabled("Explain statement", !has_statement, Box::new(ExplainStatement))
+            .separator()
+            .menu_with_disabled("Cut", !has_selection, Box::new(input::Cut))
+            .menu_with_disabled("Copy", !has_selection, Box::new(input::Copy))
+            .menu("Paste", Box::new(input::Paste))
+            .menu("Select all", Box::new(input::SelectAll))
+            .separator()
+            .menu_with_disabled("Show history", !has_history, Box::new(ShowStatementHistory))
+    }
+}
+
 impl QueryTab {
     /// Where this tab's runs come from, for History.
     pub fn run_source(&self) -> RunSource {
         run_source_of(self.file_path(), self.scratch, &self.title)
     }
 
+    /// The next run this tab starts (run_statement, run_script, a numbered
+    /// run) records `source` instead of the tab's own: a run started from
+    /// the palette is a Palette run. Kept while that run waits for a
+    /// connection or a lease and for its re-send after a yes; cleared once
+    /// it is sent.
+    pub fn set_next_run_source(&mut self, source: RunSource) {
+        self.next_run_source = Some(source);
+    }
+
     /// A request that says only where the run comes from: the base of every
     /// request the tab sends, so a run sent again after a yes keeps its
     /// source.
     pub(super) fn source_request(&self) -> RunRequest {
-        RunRequest { source_file: self.file_path().map(Path::to_path_buf), source: Some(self.run_source()), ..RunRequest::default() }
+        let source = self.next_run_source.clone().unwrap_or_else(|| self.run_source());
+        RunRequest { source_file: self.file_path().map(Path::to_path_buf), source: Some(source), ..RunRequest::default() }
     }
 
     /// What "Show history" opens for the statement at the cursor: the tab's
     /// connection and the statement's [`QueryKey`]. `None` without a
     /// connection or a statement there.
     pub fn history_target(&self, cx: &App) -> Option<(Uuid, QueryKey)> {
+        self.history_statement_target(cx).map(|(connection, key, _)| (connection, key))
+    }
+
+    /// [`Self::history_target`] with the statement's text.
+    fn history_statement_target(&self, cx: &App) -> Option<(Uuid, QueryKey, String)> {
         let connection = self.connection(cx)?;
         let engine = self.engine(cx)?;
         let editor = self.editor.read(cx);
         let text = editor.value().to_string();
         let sql = history_statement(&text, editor.selected_range(), editor.cursor(), engine)?;
-        Some(history_target_of(connection, engine, &sql))
+        let (connection, key) = history_target_of(connection, engine, &sql);
+        Some((connection, key, sql))
     }
 
     /// [`ShowStatementHistory`]: asks the window to open the history of the
     /// statement at the cursor. Nothing without one.
     pub(super) fn on_show_statement_history(&mut self, _: &ShowStatementHistory, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some((connection, key)) = self.history_target(cx) {
-            cx.emit(QueryTabEvent::ShowHistory { connection, key });
+        if let Some((connection, key, sql)) = self.history_statement_target(cx) {
+            cx.emit(QueryTabEvent::ShowHistory { connection, key, sql });
         }
+    }
+
+    /// The shown result's statement as History keys it, with its text:
+    /// what the receipt's History button opens.
+    pub(super) fn output_history_target(&self, cx: &App) -> Option<(Uuid, QueryKey, String)> {
+        // The table query is Jnana's SQL and is never recorded.
+        if self.run_kind == Some(super::RunKind::Table) {
+            return None;
+        }
+        let connection = self.connection(cx)?;
+        let output = self.outputs.get(self.selected_output)?;
+        let sql = output.sql.trim().to_string();
+        if sql.is_empty() {
+            return None;
+        }
+        let (connection, key) = history_target_of(connection, output.engine, &sql);
+        Some((connection, key, sql))
+    }
+
+    /// The receipt's History button: the shown result's statement.
+    pub(super) fn show_output_history(&mut self, cx: &mut Context<Self>) {
+        if let Some((connection, key, sql)) = self.output_history_target(cx) {
+            cx.emit(QueryTabEvent::ShowHistory { connection, key, sql });
+        }
+    }
+
+    /// Counts the runs History holds of the shown result's statement, off
+    /// the UI thread, for the receipt's History button. Called when the
+    /// shown result changes.
+    pub(super) fn refresh_history_count(&mut self, cx: &mut Context<Self>) {
+        let Some((_, key, _)) = self.output_history_target(cx) else {
+            self.history_count = None;
+            self.history_count_task = None;
+            return;
+        };
+        let Some(history) = jnana_connections::StatementLog::global(cx).read(cx).history() else {
+            self.history_count = None;
+            return;
+        };
+        // Keep the count shown while the new one is read, if it is the same statement.
+        if self.history_count.is_some_and(|(k, _)| k != key) {
+            self.history_count = None;
+        }
+        self.history_count_task = Some(cx.spawn(async move |this, cx| {
+            // The writer commits in batches: the run that just ended may land a moment later.
+            cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+            let count = cx
+                .background_executor()
+                .spawn(async move { history.count_runs(key, &jnana_db::history::RunFilter::default()).ok() })
+                .await;
+            _ = this.update(cx, |this, cx| {
+                this.history_count = count.map(|n| (key, n));
+                this.history_count_task = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Runs History holds of the shown result's statement, once read.
+    pub(super) fn shown_history_count(&self, cx: &App) -> Option<u64> {
+        let (_, key, _) = self.output_history_target(cx)?;
+        self.history_count.filter(|(k, _)| *k == key).map(|(_, n)| n)
     }
 }
 

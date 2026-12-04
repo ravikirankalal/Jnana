@@ -459,6 +459,23 @@ fn a_file_tab_runs_from_its_file_and_the_scratch_tab_from_its_scratch_file(cx: &
 }
 
 #[gpui_kit::test]
+fn a_palette_run_records_the_palette_until_it_is_sent(cx: &mut TestAppContext) {
+    use jnana_db::history::RunSource;
+
+    let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, FILE.into(), false, window, cx));
+    tab.update(cx, |t, _| t.set_next_run_source(RunSource::Palette));
+    tab.read_with(cx, |t, cx| {
+        let req = t.run_request(cx);
+        assert_eq!(req.source, Some(RunSource::Palette));
+        // The tab's own source is unchanged.
+        assert_eq!(t.run_source(), RunSource::QueryTab { title: "Daily totals".into() });
+    });
+    // No connection: nothing is sent, so the palette source stays for the run.
+    tab.update_in(cx, |t, window, cx| t.run_statement(window, cx));
+    assert_eq!(tab.read_with(cx, |t, cx| t.run_request(cx).source), Some(RunSource::Palette));
+}
+
+#[gpui_kit::test]
 fn show_history_needs_a_connection_and_a_statement(cx: &mut TestAppContext) {
     // No connection (and so no engine): nothing to show.
     let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, FILE.into(), false, window, cx));
