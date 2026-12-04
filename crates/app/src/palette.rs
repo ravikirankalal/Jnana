@@ -35,7 +35,7 @@ pub use sources::{OpenConnection, OpenTabs};
 use crate::workspace::Workspace;
 use view::{
     CONTEXT, CloseActions, Confirm, ConfirmSecondary, CopyRow, NextScope, PaletteView, PrevScope, RemoveScope,
-    SelectNext, SelectPrev, ToggleActions,
+    SelectNext, SelectPrev, ShowRowHistory, ToggleActions,
 };
 
 /// Registers the palette's key bindings. Call once at startup. They live in
@@ -56,6 +56,7 @@ pub fn init(cx: &mut App) {
         key_binding("secondary-k", Box::new(ToggleActions), context, cx),
         key_binding("escape", Box::new(CloseActions), context, cx),
         key_binding("secondary-c", Box::new(CopyRow), context, cx),
+        key_binding(actions::SHOW_HISTORY_KEY, Box::new(ShowRowHistory), context, cx),
     ]);
 }
 

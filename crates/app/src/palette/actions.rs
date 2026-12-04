@@ -6,8 +6,9 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use gpui_kit::{App, ClipboardItem, Entity, EntityId, SharedString, WeakEntity, Window};
+use gpui_kit::{App, ClipboardItem, Context, Entity, EntityId, SharedString, WeakEntity, Window};
 use jnana_connections::ConnectionRegistry;
+use jnana_db::RunSource;
 use jnana_query::QueryTab;
 use jnana_ui::AppIcon;
 use jnana_ui::intent::{Intent, TabTarget};
@@ -24,7 +25,8 @@ pub enum RowAction {
     Primary,
     Secondary,
     Copy,
-    ShowInHistory,
+    /// A recent query's run history, in a history tab (⌘Y).
+    ShowHistory,
     ShowDetails,
 }
 
@@ -36,6 +38,9 @@ pub struct ActionEntry {
     /// The keystroke shown, as GPUI parses it.
     pub key: Option<&'static str>,
 }
+
+/// Show history's keystroke (⌘Y), as everywhere else.
+pub const SHOW_HISTORY_KEY: &str = "secondary-y";
 
 fn entry(action: RowAction, label: impl Into<SharedString>, icon: AppIcon, key: Option<&'static str>) -> ActionEntry {
     ActionEntry { action, label: label.into(), icon, key }
@@ -62,7 +67,7 @@ pub fn actions_for(item: &Item) -> Vec<ActionEntry> {
                 entry(A::Primary, open, open_icon, enter),
                 entry(A::Secondary, run_label, AppIcon::Run, run),
                 entry(A::Copy, "Copy SQL", AppIcon::Copy, copy),
-                entry(A::ShowInHistory, "Show in query history", AppIcon::History, None),
+                entry(A::ShowHistory, "Show history", AppIcon::History, Some(SHOW_HISTORY_KEY)),
             ]
         }
         Kind::Table => vec![
@@ -120,9 +125,9 @@ pub fn perform(
             };
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
-        (RowAction::ShowInHistory, Target::Query { sql, .. }) => {
-            let search = history_search(sql);
-            crate::history::open_history_with(ws, Some(search), window, cx);
+        (RowAction::ShowHistory, Target::Query { connection, key, sql, .. }) => {
+            let (connection, key, sql) = (*connection, *key, sql.to_string());
+            _ = ws.update(cx, |ws, cx| ws.show_history(connection, key, Some(sql), window, cx));
         }
         (RowAction::ShowDetails, Target::Table { connection, schema, name, .. }) => {
             let i = Intent::ShowDetails { connection: *connection, schema: schema.clone(), name: name.clone() };
@@ -164,20 +169,32 @@ pub fn perform(
     }
 }
 
-/// The search history dialog's query for a statement: its first words.
-fn history_search(sql: &str) -> String {
-    let line = sources::one_line(sql);
-    let mut out = String::new();
-    for word in line.split(' ') {
-        if out.len() + word.len() > 80 {
-            break;
-        }
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(word);
+/// Runs in `tab` as a run the palette started, so History records it as
+/// Palette: the selection or the statement at the cursor, or the whole
+/// text (`script`, a tab opened for this one statement).
+fn run_from_palette(tab: &mut QueryTab, script: bool, window: &mut Window, cx: &mut Context<QueryTab>) {
+    tab.set_next_run_source(RunSource::Palette);
+    if script {
+        tab.run_script(window, cx);
+    } else {
+        tab.run_statement(window, cx);
     }
-    out
+}
+
+/// Runs what was just put in the tab in front, when it is on
+/// `connection`: the selection in a scratch tab (the statement was added
+/// and selected there), the whole text in a new tab.
+fn run_front_on(ws: &WeakEntity<Workspace>, connection: Uuid, window: &mut Window, cx: &mut App) {
+    let front = ws
+        .update(cx, |ws, cx| {
+            let tab = ws.front_query().filter(|t| t.read(cx).connection(cx) == Some(connection))?;
+            let scratch = ws.is_scratch_tab(&tab);
+            Some((tab, scratch))
+        })
+        .ok()
+        .flatten();
+    let Some((tab, scratch)) = front else { return };
+    tab.update(cx, |tab, cx| run_from_palette(tab, !scratch, window, cx));
 }
 
 /// Runs a command, after the palette closed (focus is back where it was).
@@ -209,10 +226,13 @@ pub fn orphan_target(item: &Item) -> String {
 }
 
 /// Where a recent query goes when it has no file to go back to: added at
-/// the end of its connection's scratch file and selected there, run when
-/// `run`. The one place that decides it.
+/// the end of its connection's scratch file and selected there, run (as a
+/// palette run) when `run`. The one place that decides it.
 fn open_without_file(ws: &WeakEntity<Workspace>, connection: Uuid, sql: String, run: bool, window: &mut Window, cx: &mut App) {
-    _ = ws.update(cx, |ws, cx| ws.open_in_scratch(connection, &sql, run, window, cx));
+    _ = ws.update(cx, |ws, cx| ws.open_in_scratch(connection, &sql, false, window, cx));
+    if run {
+        run_front_on(ws, connection, window, cx);
+    }
 }
 
 /// Brings forward the tab showing `path` on `connection` (opening the file
@@ -247,10 +267,13 @@ fn open_in_file(
             Some(range) => {
                 editor.update(cx, |e, cx| e.set_selected_range(range, cx));
                 if run {
-                    tab.run_statement(window, cx);
+                    run_from_palette(tab, false, window, cx);
                 }
             }
-            None if run => crate::workspace::append_sql(tab, &sql, true, window, cx),
+            None if run => {
+                crate::workspace::append_sql(tab, &sql, false, window, cx);
+                run_from_palette(tab, false, window, cx);
+            }
             None => {}
         }
     });
@@ -259,16 +282,26 @@ fn open_in_file(
 /// Runs `sql` in the query tab in front when it is on `connection`: added
 /// after its text, selected and run, so what was there stays. A front tab
 /// on another connection (or none) gets a new tab on `connection` instead,
-/// so a statement never runs on a database it wasn't meant for.
+/// so a statement never runs on a database it wasn't meant for. Either
+/// way History records the run as the palette's.
 fn run_in_current_tab(ws: &WeakEntity<Workspace>, connection: Uuid, sql: String, window: &mut Window, cx: &mut App) {
-    _ = ws.update(cx, |ws, cx| {
-        let front = ws.front_query().filter(|tab| tab.read(cx).connection(cx) == Some(connection));
-        let Some(tab) = front else {
-            ws.open_sql_on(connection, sql, true, window, cx);
-            return;
-        };
-        tab.update(cx, |tab, cx| crate::workspace::append_sql(tab, &sql, true, window, cx));
-    });
+    let appended = ws
+        .update(cx, |ws, cx| {
+            let front = ws.front_query().filter(|tab| tab.read(cx).connection(cx) == Some(connection));
+            let Some(tab) = front else {
+                ws.open_sql_on(connection, sql.clone(), false, window, cx);
+                return false;
+            };
+            tab.update(cx, |tab, cx| {
+                crate::workspace::append_sql(tab, &sql, false, window, cx);
+                run_from_palette(tab, false, window, cx);
+            });
+            true
+        })
+        .unwrap_or(true);
+    if !appended {
+        run_front_on(ws, connection, window, cx);
+    }
 }
 
 #[cfg(test)]
@@ -283,11 +316,13 @@ mod tests {
         q.conn_name = "shop".into();
         q.target = Target::Query {
             connection: Uuid::nil(),
+            key: jnana_db::QueryKey([7; 16]),
             sql: "SELECT 1".into(),
             at: chrono::Local::now(),
             elapsed: std::time::Duration::from_millis(5),
             summary: "1 row".into(),
             ok: true,
+            runs: 3,
             file,
         };
         q
@@ -309,7 +344,7 @@ mod tests {
     #[test]
     fn a_query_without_a_file_opens_and_runs_in_its_connection_s_scratch_file() {
         let q = query(None);
-        assert_eq!(labels(&q), vec!["Open in shop scratch", "Run in shop scratch", "Copy SQL", "Show in query history"], "as drawn");
+        assert_eq!(labels(&q), vec!["Open in shop scratch", "Run in shop scratch", "Copy SQL", "Show history"], "as drawn");
         assert_eq!(actions_for(&q)[0].icon, AppIcon::Scratch);
     }
 
@@ -317,7 +352,7 @@ mod tests {
     fn a_query_from_a_file_opens_and_runs_there_while_it_exists() {
         let path = std::path::PathBuf::from("reports").join("monthly.sql");
         let here = query(Some(QueryFile { path: path.clone(), exists: true }));
-        assert_eq!(labels(&here), vec!["Open in monthly.sql", "Run in monthly.sql", "Copy SQL", "Show in query history"], "as drawn");
+        assert_eq!(labels(&here), vec!["Open in monthly.sql", "Run in monthly.sql", "Copy SQL", "Show history"], "as drawn");
         assert_eq!(here.target.live_file(), Some(path.as_path()));
         assert_eq!(actions_for(&here)[0].icon, AppIcon::Scripts);
 
@@ -327,8 +362,13 @@ mod tests {
     }
 
     #[test]
-    fn history_is_searched_by_the_statement_s_first_words() {
-        assert_eq!(history_search("SELECT status,\n  count(*) FROM dispute_txn"), "SELECT status, count(*) FROM dispute_txn");
-        assert!(history_search(&"word ".repeat(40)).len() <= 80);
+    fn a_recent_query_shows_its_history_with_command_y() {
+        let q = query(None);
+        let show = actions_for(&q).into_iter().find(|e| e.action == RowAction::ShowHistory).expect("Show history is listed");
+        assert_eq!(show.label, "Show history", "as drawn on the phase 7 canvas, replacing “Show in query history”");
+        assert_eq!(show.key, Some("secondary-y"));
+        assert_eq!(show.icon, AppIcon::History);
+        // Only recent queries have a history to show.
+        assert!(!actions_for(&item(Kind::Table, "orders")).iter().any(|e| e.action == RowAction::ShowHistory));
     }
 }

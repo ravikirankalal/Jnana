@@ -130,6 +130,18 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
         command("new-connection", "New connection…", AppIcon::Add, Route::Shell(C::NewConnection), Some(Box::new(NewConnection))),
         command("close-connection", "Close connection…", AppIcon::Close, Route::Shell(C::CloseConnection), None),
         command("history", "Query history…", AppIcon::History, Route::Dispatch, Some(Box::new(ShowHistory))),
+        // The history tab of the statement at the cursor of the tab in front
+        // (phase 7); a recent query's own Show history is in its actions.
+        PaletteCommand {
+            context: Some(jnana_ui::actions::QUERY_CONTEXT),
+            ..command(
+                "show-statement-history",
+                "Show history",
+                AppIcon::History,
+                Route::Tab,
+                Some(Box::new(jnana_query::ShowStatementHistory)),
+            )
+        },
         command("preferences", "Preferences…", AppIcon::Preferences, Route::Shell(C::Preferences), Some(Box::new(OpenPreferences))),
         command("switch-theme", theme_label, theme_icon, Route::Theme(theme), None),
     ]

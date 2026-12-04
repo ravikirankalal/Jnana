@@ -8,9 +8,10 @@
 //! scope chip, ⌘K the actions panel, ⌘C copies the row's SQL or name, Esc
 //! closes the panel, then the palette.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -29,7 +30,7 @@ use gpui_kit::{
     actions, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::{CatalogEvent, ConnectionRegistry, SchemaCatalog};
-use jnana_db::{DetailsPart, Environment, MetaError, MetaRequest, MetaSlot, ObjectKind};
+use jnana_db::{DetailsPart, Environment, History, MetaError, MetaRequest, MetaSlot, ObjectKind, QueryKey};
 use jnana_query::QueryTab;
 use jnana_ui::AppIcon;
 use jnana_ui::actions::QUERY_CONTEXT;
@@ -41,7 +42,7 @@ use super::index::{self, Item, Kind, Row, Scope, Target};
 use super::matcher;
 use super::memory::{self, Memory};
 use super::preview::{self, Preview, PreviewContext, TableInfo};
-use super::sources::{self, FileEntry, OpenTabs};
+use super::sources::{self, FileEntry, OpenTabs, RecentQuery};
 use crate::workspace::Workspace;
 
 /// The palette's key context.
@@ -69,6 +70,8 @@ actions!(palette, [
     /// Copy the selected row's SQL, path or name (⌘C with nothing selected
     /// in the box).
     CopyRow,
+    /// Open the selected recent query's history (⌘Y).
+    ShowRowHistory,
 ]);
 
 /// The kind as the Top hit names it.
@@ -99,6 +102,17 @@ pub struct PaletteView {
     commands: Rc<Vec<PaletteCommand>>,
     items: Vec<Item>,
     files: Vec<FileEntry>,
+    /// Where recent queries come from.
+    history: Option<Arc<History>>,
+    /// Recent queries: the newest when the palette opened, plus what typed
+    /// searches found in History since.
+    queries: Vec<RecentQuery>,
+    /// Texts already searched in History this opening.
+    searched: HashSet<String>,
+    search_task: Option<Task<()>>,
+    /// Recent queries: the distinct results History keeps, once counted.
+    kept: HashMap<QueryKey, u64>,
+    kept_task: Option<Task<()>>,
     memory: Memory,
     now: i64,
     rows: Vec<Row>,
@@ -138,7 +152,11 @@ impl PaletteView {
         let memory = memory::memory(cx);
         let now = memory::now_secs();
         let commands = Rc::new(commands);
-        let items = sources::gather(&open, &commands, &memory, now, cx);
+        // One indexed read per query, a few hundred at most: fast enough to
+        // have the Recent view whole on the first frame.
+        let history = sources::history(cx);
+        let queries = history.as_deref().map(|h| sources::recent_queries(h, sources::QUERIES)).unwrap_or_default();
+        let items = sources::gather(&open, &commands, &queries, &memory, now, cx);
         let tabs = open.connections.iter().flat_map(|c| c.tabs.iter()).map(|t| (t.entity_id(), t.clone())).collect();
         let roots = sources::file_roots(&open, cx);
         let view = cx.entity().downgrade();
@@ -195,6 +213,12 @@ impl PaletteView {
             commands,
             items,
             files: Vec::new(),
+            history,
+            queries,
+            searched: HashSet::new(),
+            search_task: None,
+            kept: HashMap::new(),
+            kept_task: None,
             memory,
             now,
             rows: Vec::new(),
@@ -239,7 +263,7 @@ impl PaletteView {
     /// the selected item selected.
     fn rebuild_items(&mut self, cx: &mut Context<Self>) {
         let keep = self.selected_item().map(|i| i.key.clone());
-        let mut items = sources::gather(&self.open, &self.commands, &self.memory, self.now, cx);
+        let mut items = sources::gather(&self.open, &self.commands, &self.queries, &self.memory, self.now, cx);
         let names = sources::connection_names(cx);
         items.extend(sources::file_items(&self.files, &names, &self.memory, self.now));
         self.items = items;
@@ -283,6 +307,53 @@ impl PaletteView {
             None => {}
         }
         self.rebuild_rows(None, cx);
+        self.search_history(cx);
+    }
+
+    /// Searches History for the typed text (All and Recent queries), so
+    /// queries older than those read at opening are found too; what it
+    /// finds joins the list.
+    fn search_history(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.scope, Scope::All | Scope::Queries) {
+            return;
+        }
+        let text = self.query(cx).trim().to_string();
+        if text.is_empty() || self.searched.contains(&text) {
+            return;
+        }
+        let Some(history) = self.history.clone() else { return };
+        self.search_task = Some(cx.spawn(async move |this, cx| {
+            // Typing on replaces this search before it reads.
+            cx.background_executor().timer(Duration::from_millis(150)).await;
+            let words = text.clone();
+            let found = cx.background_spawn(async move { sources::search_queries(&history, &words, sources::SEARCHED) }).await;
+            _ = this.update(cx, |this, cx| {
+                this.searched.insert(text);
+                if sources::merge_queries(&mut this.queries, found) {
+                    this.rebuild_items(cx);
+                }
+            });
+        }));
+    }
+
+    /// Counts the results History keeps for a recent query's runs, once per
+    /// query and opening (the preview's History line).
+    fn load_kept(&mut self, key: QueryKey, cx: &mut Context<Self>) {
+        if self.kept.contains_key(&key) {
+            return;
+        }
+        let Some(history) = self.history.clone() else { return };
+        self.kept_task = Some(cx.spawn(async move |this, cx| {
+            // Arrowing through the list counts only where it stops.
+            cx.background_executor().timer(Duration::from_millis(120)).await;
+            let kept = cx.background_spawn(async move { sources::kept_results(&history, key) }).await;
+            _ = this.update(cx, |this, cx| {
+                if let Some(n) = kept {
+                    this.kept.insert(key, n);
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     fn set_scope(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
@@ -415,7 +486,8 @@ impl PaletteView {
                     });
                 }));
             }
-            Target::Query { .. } => {
+            Target::Query { key, .. } => {
+                self.load_kept(key, cx);
                 let Some(path) = item.target.live_file().map(Path::to_path_buf) else { return };
                 let Target::Query { sql, .. } = &item.target else { return };
                 let key = (path, sql.clone());
@@ -500,6 +572,16 @@ impl PaletteView {
     fn on_copy_row(&mut self, _: &CopyRow, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_item().is_some_and(|i| actions_for(i).iter().any(|e| e.action == RowAction::Copy)) {
             self.run(RowAction::Copy, window, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
+    /// ⌘Y: the selected recent query's history. On any other row ⌘Y goes on
+    /// to the window (the statement at the cursor of the tab in front).
+    fn on_show_row_history(&mut self, _: &ShowRowHistory, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_item().is_some_and(|i| actions_for(i).iter().any(|e| e.action == RowAction::ShowHistory)) {
+            self.run(RowAction::ShowHistory, window, cx);
         } else {
             cx.propagate();
         }
@@ -973,6 +1055,10 @@ impl PaletteView {
                     .and_then(|path| self.statement_lines.get(&(path.to_path_buf(), sql.clone())).copied()),
                 _ => None,
             },
+            kept: match &item.target {
+                Target::Query { key, .. } => self.kept.get(key).copied(),
+                _ => None,
+            },
             now: self.now,
             local_now: chrono::Local::now(),
         };
@@ -1064,6 +1150,22 @@ impl PaletteView {
                         .gap(rems(0.8))
                         .child(div().w(rems(5.6)).flex_none().text_color(theme.muted_foreground).child("Shortcut"))
                         .child(kbd),
+                )
+            })
+            // A recent query's history, under its History line, as drawn
+            // (phase 7 canvas, EntryPoints 4).
+            .when(p.show_history, |this| {
+                this.child(
+                    h_flex().pt(rems(0.2667)).child(
+                        Button::new("palette-show-history")
+                            .outline()
+                            .small()
+                            .tab_stop(false)
+                            .icon(AppIcon::History)
+                            .label("Show history")
+                            .child(keycap_for(actions::SHOW_HISTORY_KEY, cx))
+                            .on_click(cx.listener(|this, _, window, cx| this.run(RowAction::ShowHistory, window, cx))),
+                    ),
                 )
             });
         let columns = (item.kind == Kind::Table).then(|| {
@@ -1313,6 +1415,7 @@ impl Render for PaletteView {
             .on_action(cx.listener(Self::on_toggle_actions))
             .on_action(cx.listener(Self::on_close_actions))
             .on_action(cx.listener(Self::on_copy_row))
+            .on_action(cx.listener(Self::on_show_row_history))
             .relative()
             .w_full()
             // 588px, as drawn.

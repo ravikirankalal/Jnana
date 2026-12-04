@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::{EntityId, SharedString};
-use jnana_db::{Environment, ObjectKind};
+use jnana_db::{Environment, ObjectKind, QueryKey};
 use jnana_ui::AppIcon;
 use uuid::Uuid;
 
@@ -151,13 +151,19 @@ pub enum Target {
     /// Bring the connection's tab forward, opening it when needed.
     Connection(Uuid),
     Table { connection: Uuid, schema: SharedString, name: SharedString, object: ObjectKind, rows: Option<i64>, size: Option<i64> },
+    /// A recent query: one per query in History (its latest text and run).
     Query {
         connection: Uuid,
+        /// History's identity of the query (what Show history opens).
+        key: QueryKey,
         sql: SharedString,
+        /// The last run.
         at: chrono::DateTime<chrono::Local>,
         elapsed: Duration,
         summary: SharedString,
         ok: bool,
+        /// Runs History keeps of it.
+        runs: u64,
         /// The script file it ran from, if it ran from one.
         file: Option<QueryFile>,
     },

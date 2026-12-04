@@ -52,6 +52,8 @@ pub struct Preview {
     pub columns: Option<Vec<ColumnLine>>,
     /// Tables: "Reading columns…" or why they could not be read.
     pub columns_note: Option<SharedString>,
+    /// Recent queries: the Show history button under the facts.
+    pub show_history: bool,
 }
 
 /// Longest file location the preview's fact line shows whole.
@@ -163,6 +165,9 @@ pub struct PreviewContext<'a> {
     /// statement starts on, `Some(None)` when it was edited away, `None`
     /// while the file is read.
     pub statement_line: Option<Option<usize>>,
+    /// Recent queries: the distinct results History keeps of its runs,
+    /// once counted.
+    pub kept: Option<u64>,
     pub now: i64,
     pub local_now: chrono::DateTime<chrono::Local>,
 }
@@ -182,6 +187,7 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
         facts: Vec::new(),
         columns: None,
         columns_note: None,
+        show_history: false,
     };
     match (&item.kind, &item.target) {
         (Kind::Table, Target::Table { schema, rows, size, object, .. }) => {
@@ -224,7 +230,8 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
                 });
             }
         }
-        (Kind::Query, Target::Query { sql, at, elapsed, summary, ok, file, .. }) => {
+        (Kind::Query, Target::Query { sql, at, elapsed, summary, ok, runs, file, .. }) => {
+            out.show_history = true;
             out.title = "Recent query".into();
             out.place = match file {
                 Some(f) if f.exists => format!("from {}", item.file_note).into(),
@@ -247,11 +254,7 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
                 let target = super::actions::orphan_target(item);
                 out.facts.push(fact("Opens in", format!("{target}, added at the end")));
             }
-            let day = match super::sources::day_of(*at, cx.local_now) {
-                0 => "Today".to_string(),
-                1 => "Yesterday".to_string(),
-                _ => at.format("%a %b %-d").to_string(),
-            };
+            let day = super::sources::day_label(*at, cx.local_now);
             let since = ago((cx.local_now - *at).num_seconds());
             out.facts.push(fact("Ran", format!("{day} {}, {since}", at.format("%H:%M"))));
             if *ok {
@@ -259,6 +262,8 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
             } else {
                 out.facts.push(fact("Error", summary.lines().next().unwrap_or_default().to_string()));
             }
+            // The run count, and the results kept once counted.
+            out.facts.push(fact("History", super::sources::runs_line(*runs, cx.kept)));
         }
         (Kind::Scratch, Target::File { .. }) => {
             out.place = "scratch file".into();
@@ -369,6 +374,43 @@ mod tests {
         let keys: Vec<&str> = column_lines(&info).unwrap().iter().map(|c| c.key).collect();
         assert_eq!(keys, vec!["PK", "FK", ""]);
         assert_eq!(column_lines(&TableInfo::default()), None, "not read yet");
+    }
+
+    #[test]
+    fn a_recent_query_reads_its_runs_and_offers_its_history() {
+        use chrono::TimeZone as _;
+        let now = chrono::Local.with_ymd_and_hms(2026, 12, 4, 14, 35, 0).unwrap();
+        let mut q = crate::palette::index::tests::item(Kind::Query, "select status, count(*) from orders");
+        q.target = Target::Query {
+            connection: uuid::Uuid::nil(),
+            key: jnana_db::QueryKey([1; 16]),
+            sql: "select status, count(*) from orders".into(),
+            at: chrono::Local.with_ymd_and_hms(2026, 12, 2, 9, 12, 0).unwrap(),
+            elapsed: std::time::Duration::from_millis(18),
+            summary: "5 rows".into(),
+            ok: true,
+            runs: 48,
+            file: None,
+        };
+        let pcx = |kept| PreviewContext {
+            profile: None,
+            table: None,
+            text: None,
+            tab_file: None,
+            statement_line: None,
+            kept,
+            now: 0,
+            local_now: now,
+        };
+        let p = preview(&q, &pcx(Some(3)));
+        let fact_of = |p: &Preview, k: &str| p.facts.iter().find(|(key, _)| key.as_ref() == k).map(|(_, v)| v.to_string());
+        assert!(p.show_history, "the History button");
+        assert_eq!(p.place, "ran 2 Dec");
+        assert_eq!(fact_of(&p, "Ran").as_deref(), Some("2 Dec 09:12, 2 days ago"), "dates read “2 Dec”");
+        assert_eq!(fact_of(&p, "Result").as_deref(), Some("5 rows in 18.0 ms"));
+        assert_eq!(fact_of(&p, "History").as_deref(), Some("48 runs, 3 results kept"));
+        assert_eq!(fact_of(&preview(&q, &pcx(None)), "History").as_deref(), Some("48 runs"), "before the count arrives");
+        assert!(!preview(&crate::palette::index::tests::item(Kind::File, "a.sql"), &pcx(None)).show_history);
     }
 
     #[test]
