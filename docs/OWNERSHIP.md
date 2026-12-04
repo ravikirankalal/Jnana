@@ -22,12 +22,14 @@ crates, reviews, integrates, commits and pushes. Code owners write the code.
 | **shell-owner** | `crates/ui/**`, `crates/connections/**`, `crates/app/**`, `crates/scripts/**` | Theme, tokio bridge, actions + keymap, connection manager + dialog, window shell (title bar, sidebar slot, tabs, status bar), ⌘K palette, Preferences, script folders |
 | **query-owner** | `crates/query/**`, `crates/activity/**` | Query tab (editor, run/cancel, results grid, messages), Activity view |
 | **explorer-owner** | `crates/explorer/**`, `crates/app/src/palette.rs`, `crates/app/src/palette/**` | Sidebar: connection list + schema tree, filter, preview actions |
+| **terminal-owner** | `crates/terminal/**`; for phase 6 also the terminal's hooks in `crates/app/**` (tab kind, ⌃`, palette actions, pool strip entry) | Terminal tab: prompt, input editor, completion, history search, blocks, copy, status header, file commands' I/O |
 | **orchestrator** | `Cargo.toml`, `Cargo.lock`, `CLAUDE.md`, `docs/**` (except `docs/screenshots`), `.claude/**` | Contracts, integration, review, git |
 
 ## Dependency direction
 
 ```
 app ─┬─> explorer ─┐
+     ├─> terminal ─┤
      ├─> query ────┼─> connections ─> ui ─> gpui-kit
      ├─> activity ─┘        │
      └──────────────────────┴─> db (no UI)
@@ -116,6 +118,41 @@ pub const TREE_CONTEXT: &str = "ExplorerTree";
 
 The explorer calls `jnana_connections::open_connection_dialog` for “+”, and
 `Connections::set_active` when a connection row is chosen.
+
+### `jnana-db::console` (db-owner, phase 6)
+
+This module is engine-aware console behaviour with no UI and no file I/O. The terminal does the file I/O itself. Extend it freely, but don't rename it.
+
+```rust
+pub mod console {
+    pub struct Console;                          // one per terminal tab: settings (\x, \timing, \pset, SERVEROUTPUT,
+                                                 // LINESIZE…), variables / DEFINEs, Oracle buffer, MySQL delimiter
+    impl Console {
+        pub fn new(engine: Engine) -> Self;
+        pub fn prompt(&self, s: &PromptState) -> String;     // native: "nfs=>", "nfs=*>", "nfs=!>", "MariaDB [shop]>", "SQL>"
+        pub fn completeness(&self, input: &str) -> Completeness;  // Complete | NeedMore (terminator, \g, "/", delimiter)
+        pub fn parse(&mut self, input: &str) -> Vec<Step>;   // substitution (&, :var) applied
+        pub fn format(&self, result: &QueryResult) -> String; // the engine client's text output (aligned, \x/\G, SQL*Plus)
+    }
+    pub enum Step {
+        Sql { text: String, expanded: bool },
+        Meta(Meta),                  // \d…, DESCRIBE, SHOW, status…: run via `describe` below
+        File(FileOp),                // the terminal performs it, then feeds text back through parse
+        Edit { text: String },       // \e, EDIT: open in the scratch tab
+        Output(String),              // \echo, PROMPT, setting changes
+        Refused { command: String, why: String, instead: String },   // programs, STARTUP, CONNECT…
+        Unsupported { command: String },                            // never sent as SQL
+    }
+    pub enum FileOp { Execute { path, relative }, LoadStatement { path }, ReadData { path, table, format },
+                      WriteOutput { path: Option<PathBuf> }, WriteStatement { path }, WriteData { query, path, format } }
+    pub async fn describe(session, meta: &Meta) -> Result<String>;   // catalog queries, formatted natively
+    pub async fn copy_in(session, table, format, rows: impl Stream) -> Result<u64>;   // \copy from, LOAD DATA LOCAL, SQLcl LOAD
+    pub async fn copy_out(session, query, format, sink) -> Result<u64>;
+}
+// pool.rs: a dedicated terminal connection, held for the tab's life and never counted in the pool limit;
+// pool snapshots list it under `terminals`.
+pub fn Connection::open_terminal(&self, borrower) -> TerminalSession;
+```
 
 ## Pipeline
 
