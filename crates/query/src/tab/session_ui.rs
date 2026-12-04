@@ -688,8 +688,8 @@ impl QueryTab {
             let pending = t.pending(id)?;
             let connections = ConnectionRegistry::global(cx).read(cx);
             let profile = connections.profile(id.connection)?;
-            // With sessions per tab the strip names the session.
-            let label = txn::session_label(&txn::connection_label(profile), id.session.number(), connections.session_limit(id.connection));
+            // The strip names the query connection by its pid.
+            let label = txn::session_label(&txn::connection_label(profile), txn::session_pid(id, cx).as_deref());
             (pending.id(), pending.summary(&label), pending.remaining(Instant::now()), t.is_busy(id))
         };
         let theme = cx.theme().clone();

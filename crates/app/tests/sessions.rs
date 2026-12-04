@@ -331,7 +331,7 @@ fn commit_in_s2_s_strip_leaves_s3_s_pending_commit(cx: &mut TestAppContext) {
     front(&ui, cx, &b);
     ui.look(cx, |window, _| {
         let strip = window.find("commit-strip").label().unwrap_or_default().to_string();
-        assert!(strip.ends_with("in session 2 of shop (test)."), "{strip}");
+        assert!(strip.ends_with("in shop (test) on pid 25402."), "{strip}");
     });
     ui.click(cx, "commit-strip-commit");
     assert!(!pending(cx, k2), "S2's commit is answered");
@@ -353,7 +353,7 @@ fn closing_a_tab_holding_a_transaction_asks_and_one_holding_nothing_does_not(cx:
     assert_eq!(ui.tabs(cx).len(), before, "it waits for the answer");
     ui.look(cx, |window, _| {
         let body = window.find("tx-guard-body").label().unwrap_or_default().to_string();
-        assert!(body.starts_with("Transaction open in session 3 of shop (test)."), "{body}");
+        assert!(body.starts_with("Transaction open on pid 25403 of shop (test)."), "{body}");
         assert!(body.contains("before closing this tab"), "{body}");
     });
     // b holds nothing: it closes at once.
@@ -379,7 +379,7 @@ fn moving_a_tab_holding_a_transaction_asks_first(cx: &mut TestAppContext) {
     assert_eq!(b.read_with(cx, |t, cx| t.connection(cx)), Some(id), "Cancel keeps it there until answered");
     ui.look(cx, |window, _| {
         let body = window.find("tx-guard-body").label().unwrap_or_default().to_string();
-        assert!(body.contains("Commit or roll back before this tab leaves session 2. Cancel keeps it there."), "{body}");
+        assert!(body.contains("Commit or roll back before this tab leaves pid 25402. Cancel keeps it there."), "{body}");
     });
 }
 

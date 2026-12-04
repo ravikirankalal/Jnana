@@ -201,10 +201,22 @@ impl RunWrites {
 }
 
 /// "4:32".
-/// The strip's place name: "session 2 of nfs-prod (Production)" when the
-/// connection holds sessions per tab, else the connection's label.
-pub fn session_label(label: &str, session: u8, limit: u8) -> String {
-    if limit > 1 { format!("session {session} of {label}") } else { label.to_string() }
+/// The strip's place name: "nfs-prod (Production) on pid 25412" (Oracle
+/// "SID 123,4567"), else the connection's label while the pid is unknown.
+pub fn session_label(label: &str, pid: Option<&str>) -> String {
+    match pid {
+        Some(pid) => format!("{label} on {pid}"),
+        None => label.to_string(),
+    }
+}
+
+/// The query connection `key` by its server session: "pid 25412", Oracle
+/// "SID 123,4567", MySQL "thread 88"; `None` until it is known.
+pub fn session_pid(key: SessionKey, cx: &App) -> Option<String> {
+    let connections = ConnectionRegistry::global(cx).read(cx);
+    let engine = connections.profile(key.connection)?.engine;
+    let id = connections.server_info(key).map(|i| i.session_id.clone()).filter(|s| !s.is_empty())?;
+    Some(jnana_connections::session_id_label(engine, &id).to_string())
 }
 
 pub fn countdown(d: Duration) -> String {
@@ -679,26 +691,31 @@ pub enum GuardReason {
     CloseTab,
     CloseConnection,
     Reconnect,
-    /// The tab leaves its session (moved, or Leave the group) as its last tab.
+    /// The tab moves to another connection, leaving the query connection
+    /// its transaction pins (named by pid in the copy).
     LeaveSession { session: u8 },
 }
 
-/// The guard's title: "Transaction open on nfs-prod", or with sessions per
-/// tab "Transaction open in session 2 of nfs-prod" (C1).
-pub fn guard_title(name: &str, session: u8, limit: u8) -> String {
-    if limit > 1 { format!("Transaction open in session {session} of {name}") } else { format!("Transaction open on {name}") }
+/// The guard's title: "Transaction open on pid 25412 of nfs-prod", or
+/// "Transaction open on nfs-prod" while the pid is unknown.
+pub fn guard_title(name: &str, pid: Option<&str>) -> String {
+    match pid {
+        Some(pid) => format!("Transaction open on {pid} of {name}"),
+        None => format!("Transaction open on {name}"),
+    }
 }
 
 /// The guard's body: "Commit or roll back before closing this tab. Cancel
 /// keeps it open. Otherwise it rolls back by itself in 4:32."
-pub fn guard_body(reason: GuardReason, remaining: Option<Duration>) -> String {
+pub fn guard_body(reason: GuardReason, pid: Option<&str>, remaining: Option<Duration>) -> String {
     let mut body = match reason {
         GuardReason::CloseTab => "Commit or roll back before closing this tab. Cancel keeps it open.".to_string(),
         GuardReason::CloseConnection => "Commit or roll back before closing this connection. Cancel keeps it open.".to_string(),
         GuardReason::Reconnect => "Commit or roll back before reconnecting. Cancel keeps this session.".to_string(),
-        GuardReason::LeaveSession { session } => {
-            format!("Commit or roll back before this tab leaves session {session}. Cancel keeps it there.")
-        }
+        GuardReason::LeaveSession { .. } => match pid {
+            Some(pid) => format!("Commit or roll back before this tab leaves {pid}. Cancel keeps it there."),
+            None => "Commit or roll back before this tab leaves its connection. Cancel keeps it there.".to_string(),
+        },
     };
     if let Some(left) = remaining {
         body.push_str(&format!(" Otherwise it rolls back by itself in {}.", countdown(left)));
@@ -717,11 +734,9 @@ pub fn guard(
     cx: &mut App,
     then: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
-    let (name, limit) = {
-        let c = ConnectionRegistry::global(cx).read(cx);
-        (c.profile(connection.connection).map(|p| p.display_name()).unwrap_or_default(), c.session_limit(connection.connection))
-    };
-    let title: SharedString = guard_title(&name, connection.session.number(), limit).into();
+    let name = ConnectionRegistry::global(cx).read(cx).profile(connection.connection).map(|p| p.display_name()).unwrap_or_default();
+    let pid = session_pid(connection, cx);
+    let title: SharedString = guard_title(&name, pid.as_deref()).into();
     let transactions = Transactions::ensure(cx);
     // The transaction on screen: the answer ends this one, never a later one.
     let txn = transactions.read(cx).open(connection).map(|p| p.id());
@@ -755,7 +770,7 @@ pub fn guard(
             .title(title.clone())
             .child(
                 v_flex().child({
-                    let body: SharedString = guard_body(reason, remaining).into();
+                    let body: SharedString = guard_body(reason, pid.as_deref(), remaining).into();
                     div()
                         .id("tx-guard-body")
                         .test_support()
@@ -1048,20 +1063,24 @@ mod tests {
     const CONN: SessionKey = SessionKey { connection: uuid::Uuid::from_u128(1), session: jnana_db::SessionId::FIRST };
 
     #[test]
-    fn the_strip_names_the_session() {
-        assert_eq!(session_label("nfs-prod (Production)", 2, 4), "session 2 of nfs-prod (Production)");
-        assert_eq!(session_label("nfs-prod (Production)", 1, 1), "nfs-prod (Production)");
+    fn the_strip_names_the_connection_by_pid() {
+        assert_eq!(session_label("nfs-prod (Production)", Some("pid 25412")), "nfs-prod (Production) on pid 25412");
+        assert_eq!(session_label("nfs-prod (Production)", None), "nfs-prod (Production)");
         let p = open(&[("UPDATE a SET x = 1", 40), ("UPDATE b SET y = 2", 17)]);
-        assert_eq!(p.summary(&session_label("nfs-prod (Production)", 2, 4)), "2 statements changed 57 rows in session 2 of nfs-prod (Production).");
+        assert_eq!(
+            p.summary(&session_label("nfs-prod (Production)", Some("pid 25412"))),
+            "2 statements changed 57 rows in nfs-prod (Production) on pid 25412."
+        );
+        assert_eq!(session_label("orafree", Some("SID 123,4567")), "orafree on SID 123,4567");
     }
 
     #[test]
-    fn guard_copy_names_the_session() {
-        assert_eq!(guard_title("nfs-prod", 2, 4), "Transaction open in session 2 of nfs-prod");
-        assert_eq!(guard_title("nfs-prod", 1, 1), "Transaction open on nfs-prod");
+    fn guard_copy_names_the_connection_by_pid() {
+        assert_eq!(guard_title("nfs-prod", Some("pid 25412")), "Transaction open on pid 25412 of nfs-prod");
+        assert_eq!(guard_title("nfs-prod", None), "Transaction open on nfs-prod");
         assert_eq!(
-            guard_body(GuardReason::LeaveSession { session: 2 }, None),
-            "Commit or roll back before this tab leaves session 2. Cancel keeps it there."
+            guard_body(GuardReason::LeaveSession { session: 2 }, Some("pid 25412"), None),
+            "Commit or roll back before this tab leaves pid 25412. Cancel keeps it there."
         );
     }
 
@@ -1258,11 +1277,11 @@ mod tests {
     #[test]
     fn the_guard_says_what_cancel_keeps() {
         assert_eq!(
-            guard_body(GuardReason::CloseTab, Some(Duration::from_secs(272))),
+            guard_body(GuardReason::CloseTab, None, Some(Duration::from_secs(272))),
             "Commit or roll back before closing this tab. Cancel keeps it open. Otherwise it rolls back by itself in 4:32."
         );
         assert_eq!(
-            guard_body(GuardReason::Reconnect, None),
+            guard_body(GuardReason::Reconnect, None, None),
             "Commit or roll back before reconnecting. Cancel keeps this session."
         );
     }

@@ -32,7 +32,8 @@ impl QueryTab {
             div()
                 .px_1()
                 .text_size(rems(0.8))
-                .text_color(cx.theme().muted_foreground)
+                // Ochre, like the status segment's "busy · waiting".
+                .text_color(cx.theme().warning)
                 .child(waiting_label(waited))
                 .into_any_element(),
         )
