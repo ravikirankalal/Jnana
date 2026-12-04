@@ -80,6 +80,19 @@ pub(crate) struct Sink<'a> {
     /// MySQL: what a statement returned after its first result set (a
     /// CALL's further SELECTs, its final OK, an error part-way).
     more: Vec<More>,
+    /// PostgreSQL: the notices the statement raised, in order.
+    notices: Vec<Notice>,
+}
+
+/// PostgreSQL: a notice a statement raised (`RAISE NOTICE`, a warning), as
+/// the server sent it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// `NOTICE`, `WARNING`, `INFO`, `LOG`, `DEBUG`.
+    pub severity: &'static str,
+    pub message: String,
+    pub detail: Option<String>,
+    pub hint: Option<String>,
 }
 
 /// A result after a statement's first one ([`Sink::push_more`]).
@@ -164,6 +177,7 @@ impl<'a> Sink<'a> {
             warnings: 0,
             note: None,
             more: Vec::new(),
+            notices: Vec::new(),
         }
     }
 
@@ -174,6 +188,14 @@ impl<'a> Sink<'a> {
 
     pub fn push_more(&mut self, m: More) {
         self.more.push(m);
+    }
+
+    pub fn push_notice(&mut self, n: Notice) {
+        self.notices.push(n);
+    }
+
+    pub fn take_notices(&mut self) -> Vec<Notice> {
+        std::mem::take(&mut self.notices)
     }
 
     pub fn more_is_empty(&self) -> bool {

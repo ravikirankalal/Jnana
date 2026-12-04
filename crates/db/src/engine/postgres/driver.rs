@@ -13,7 +13,7 @@ use crate::{
     control::Canceller,
     Column, ConnectionProfile, Exec, Origin, ServerInfo, Tracer,
     returns_rows,
-    stream::Sink,
+    stream::{Notice, Sink},
 };
 
 /// One PostgreSQL user session. Schema reads run on the metadata lane
@@ -130,9 +130,34 @@ impl PgSession {
     /// With `binds`, the statement runs as an unnamed prepared statement
     /// (nothing stays behind on the server) with the values sent as text;
     /// without, as a simple-protocol query, exactly as typed.
+    ///
+    /// The notices the statement raised (`RAISE NOTICE`, warnings) go to
+    /// the sink in order, also when it then fails.
     pub async fn execute(&self, stmt: &str, binds: &[Bind], sink: &mut Sink<'_>, early_stop: Option<&Canceller>) -> Result<Exec> {
         let mut guard = self.session.lock().await;
         let Some(conn) = guard.as_mut() else { return Ok(Exec::Error(crate::SESSION_CLOSED.into())) };
+        // Notices from before (a statement whose sink was not a user's) are
+        // not this statement's.
+        conn.take_notices();
+        let r = Self::execute_on(conn, stmt, binds, sink, early_stop).await;
+        for n in conn.take_notices() {
+            sink.push_notice(Notice {
+                severity: n.severity_str(),
+                message: n.message().to_string(),
+                detail: n.detail().map(str::to_string),
+                hint: n.hint().map(str::to_string),
+            });
+        }
+        r
+    }
+
+    async fn execute_on(
+        conn: &mut PgConnection,
+        stmt: &str,
+        binds: &[Bind],
+        sink: &mut Sink<'_>,
+        early_stop: Option<&Canceller>,
+    ) -> Result<Exec> {
         let mut affected = 0u64;
         let mut bools: Vec<bool> = Vec::new();
         let mut stream = if binds.is_empty() {

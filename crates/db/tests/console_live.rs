@@ -189,6 +189,22 @@ async fn postgres() {
     assert_eq!(out, "id\n1\n2\n");
     let out = exec(&t, &mut c, "SELECT * FROM jnana_nope;", None).await;
     has(&out, "ERROR:  relation \"jnana_nope\" does not exist\nLINE 1: SELECT * FROM jnana_nope;\n                      ^");
+    // F10: notices, in order with their severity, before the command tag.
+    let out = exec(&t, &mut c, "do $$ begin raise notice 'hello from a notice'; raise warning 'and a warning'; end $$;", None).await;
+    assert_eq!(out, "NOTICE:  hello from a notice\nWARNING:  and a warning\nDO", "{out}");
+    // Detail and hint as psql prints them; a statement that then fails
+    // still shows what it raised, before its error.
+    let out = exec(
+        &t,
+        &mut c,
+        "do $$ begin raise notice 'before' using detail = 'the detail', hint = 'the hint'; perform 1/0; end $$;",
+        None,
+    )
+    .await;
+    has(&out, "NOTICE:  before\nDETAIL:  the detail\nHINT:  the hint\nERROR:  ");
+    // Nothing is left over for the next statement.
+    let out = exec(&t, &mut c, "SELECT 1 AS one;", None).await;
+    assert!(!out.contains("NOTICE"), "an old notice repeated:\n{out}");
     // A failed statement in a transaction: =!> until ROLLBACK.
     exec(&t, &mut c, "BEGIN;", None).await;
     exec(&t, &mut c, "SELECT 1/0;", None).await;

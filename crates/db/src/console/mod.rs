@@ -127,8 +127,9 @@ pub enum Meta {
     /// SQL*Plus `SHOW ERRORS [type name]`: the named object, else the last
     /// one this console created.
     ShowErrors { object: Option<(String, String)> },
-    /// Oracle: what DBMS_OUTPUT holds; hand the lines to
-    /// [`Console::server_output`].
+    /// What the server printed for the statement, shown above its result:
+    /// Oracle's DBMS_OUTPUT, PostgreSQL's notices. Read it with
+    /// [`server_output`] and hand the lines to [`Console::server_output`].
     ServerOutput,
 }
 
@@ -542,14 +543,22 @@ impl Console {
             Engine::Oracle if self.settings.serveroutput || self.binds_pending || ora::is_plsql(sql) => {
                 vec![Meta::ServerOutput]
             }
-            _ => Vec::new(),
+            // The statement's notices, above its result (or its error), as
+            // psql prints them before the command tag. Read from memory.
+            Engine::Postgres => vec![Meta::ServerOutput],
+            Engine::Oracle => Vec::new(),
         }
     }
 
-    /// Takes what [`server_output`] read: bind variable values are kept;
-    /// the rest is the text to show above the result, when SERVEROUTPUT is
-    /// on and there is any.
+    /// Takes what [`server_output`] read, and returns the text to show
+    /// above the result. Oracle: bind variable values are kept; the rest
+    /// shows when SERVEROUTPUT is on and there is any. PostgreSQL: the
+    /// notices, always.
     pub fn server_output(&mut self, lines: Vec<String>) -> Option<String> {
+        // PostgreSQL's notices always show, as in psql.
+        if self.engine != Engine::Oracle {
+            return (!lines.is_empty()).then(|| lines.join("\n"));
+        }
         let mut shown = Vec::new();
         for l in lines {
             if let Some(rest) = l.strip_prefix(ora::BIND_MARK) {

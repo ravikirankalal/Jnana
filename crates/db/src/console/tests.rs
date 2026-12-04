@@ -158,6 +158,24 @@ fn psql_refuses_programs_and_pipes() {
 }
 
 #[test]
+fn psql_prints_notices_before_the_result() {
+    let mut c = pg();
+    // Every statement reads its notices (from memory, no round trip).
+    assert_eq!(c.follow_up("SELECT 1"), vec![Meta::ServerOutput]);
+    let notices = [
+        crate::Notice { severity: "NOTICE", message: "hello from a notice".into(), detail: None, hint: None },
+        crate::Notice { severity: "WARNING", message: "and a warning".into(), detail: Some("two\nlines".into()), hint: Some("the hint".into()) },
+    ];
+    let lines = super::run::notice_lines(&notices);
+    assert_eq!(lines, ["NOTICE:  hello from a notice", "WARNING:  and a warning", "DETAIL:  two", "lines", "HINT:  the hint"]);
+    // Shown whatever SERVEROUTPUT-like settings say; nothing when none.
+    assert_eq!(c.server_output(lines).as_deref(), Some("NOTICE:  hello from a notice\nWARNING:  and a warning\nDETAIL:  two\nlines\nHINT:  the hint"));
+    assert_eq!(c.server_output(Vec::new()), None);
+    // MySQL reads none.
+    assert!(!my().follow_up("SELECT 1").contains(&Meta::ServerOutput));
+}
+
+#[test]
 fn psql_file_commands() {
     let mut c = pg();
     assert_eq!(c.parse("\\o out.txt"), vec![Step::File(FileOp::WriteOutput { path: Some("out.txt".into()), append: false })]);

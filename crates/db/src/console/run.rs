@@ -86,12 +86,17 @@ pub async fn describe(session: &Arc<UserSession>, meta: &Meta, f: &Formatter) ->
     Ok(scan::trim_lines(&out))
 }
 
-/// What Oracle's DBMS_OUTPUT holds now (empty on the other engines); read
-/// after each statement [`super::Console::follow_up`] names, and given to
+/// What the server printed for the last statement, shown above its result:
+/// Oracle's DBMS_OUTPUT, PostgreSQL's notices as psql prints them
+/// (`NOTICE:  …`, `DETAIL:  …`, `HINT:  …`, in order, also before an
+/// error); nothing on MySQL. Read after each statement
+/// [`super::Console::follow_up`] names, and given to
 /// [`super::Console::server_output`].
 pub async fn server_output(session: &Arc<UserSession>) -> Result<Vec<String>> {
-    if session.engine() != Engine::Oracle {
-        return Ok(Vec::new());
+    match session.engine() {
+        Engine::Oracle => {}
+        Engine::Postgres => return Ok(notice_lines(&session.take_notices())),
+        Engine::MySql => return Ok(Vec::new()),
     }
     let (handle, done) = session.start_owned(|s| async move {
         let backend = s.backend();
@@ -108,6 +113,20 @@ pub async fn server_output(session: &Arc<UserSession>) -> Result<Vec<String>> {
     let r = done.await;
     drop(handle);
     r.map_err(|e| anyhow!(e.to_string()))?
+}
+
+/// Notices as psql prints them: `SEVERITY:  message`, then its `DETAIL:`
+/// and `HINT:` lines (a multi-line message keeps its lines).
+pub(crate) fn notice_lines(notices: &[crate::Notice]) -> Vec<String> {
+    let mut out = Vec::new();
+    for n in notices {
+        for (label, text) in [(n.severity, Some(n.message.as_str())), ("DETAIL", n.detail.as_deref()), ("HINT", n.hint.as_deref())] {
+            if let Some(text) = text {
+                out.push(format!("{label}:  {text}"));
+            }
+        }
+    }
+    out.into_iter().flat_map(|l| l.lines().map(str::to_string).collect::<Vec<_>>()).collect()
 }
 
 // ---------------------------------------------------------------------------

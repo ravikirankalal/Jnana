@@ -85,6 +85,9 @@ pub struct UserSession {
     /// CALL's further result sets and closing OK, the rest of a delimited
     /// group up to its first error), in order. Replaced by every step.
     more_results: parking_lot::Mutex<Vec<StatementResult>>,
+    /// PostgreSQL: the notices the last user statement raised, in order
+    /// (also when it failed). Replaced by every user statement.
+    last_notices: parking_lot::Mutex<Vec<crate::Notice>>,
 }
 
 const _: () = {
@@ -155,6 +158,7 @@ impl UserSession {
             terminal_nls: parking_lot::Mutex::new(Vec::new()),
             last_warnings: std::sync::atomic::AtomicU32::new(0),
             more_results: parking_lot::Mutex::new(Vec::new()),
+            last_notices: parking_lot::Mutex::new(Vec::new()),
         });
         let _ = me.set(Arc::downgrade(&user));
         user
@@ -464,6 +468,13 @@ impl UserSession {
     /// (an error one stops the source as any failed step does). Taken once.
     pub fn take_more_results(&self) -> Vec<StatementResult> {
         std::mem::take(&mut *self.more_results.lock())
+    }
+
+    /// PostgreSQL: the notices (`RAISE NOTICE`, warnings) the last user
+    /// statement raised, in order, also when it failed. Taken once. The
+    /// terminal gets them as text through [`crate::console::server_output`].
+    pub fn take_notices(&self) -> Vec<crate::Notice> {
+        std::mem::take(&mut *self.last_notices.lock())
     }
 
     /// Sets one of a terminal's NLS formats (sent again on reconnect).
@@ -914,6 +925,7 @@ impl UserSession {
         let elapsed = started.elapsed();
         if origin == Origin::User {
             self.last_warnings.store(sink.warnings(), Ordering::Relaxed);
+            *self.last_notices.lock() = sink.take_notices();
         }
         if let Some(n) = sink.take_note() {
             note = Some(match note.take() {
