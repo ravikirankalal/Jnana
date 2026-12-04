@@ -1,0 +1,162 @@
+//! The palette's actions: every shell command and pane command, each with a
+//! stable id (what the palette remembers picks by), its icon, how it runs
+//! and the action whose shortcut the row shows.
+
+use gpui_kit::component::input::Search;
+use gpui_kit::{Action, SharedString};
+use jnana_ui::actions::{
+    CloseTab, CopyResults, DockOutput, ExplainAnalyze, ExplainStatement, FindInResults, FormatSql, MaximizeOutput,
+    NavigateBack, NavigateForward, NewConnection, NewTab, NextConnectionTab, NextQueryTab, OpenPreferences,
+    OpenScriptFile, OpenStatements, PrevConnectionTab, PrevQueryTab, RefreshSidebar, RenameTab, RunScript,
+    RunStatement, RunTableQuery, SaveAll, SaveScript, SaveScriptAs, ShowDatabaseView, ShowHistory, ShowScriptsView,
+    ToggleActivity, ToggleDetails, ToggleEditMode, ToggleOutput, ToggleRawResults, ToggleSidebar,
+};
+use jnana_ui::{AppIcon, OutputDock};
+
+use crate::workspace::ShellCommand;
+
+/// How a palette command runs.
+pub enum Route {
+    /// A workspace command.
+    Shell(ShellCommand),
+    /// Dispatch the action from the focused element (focus is back where the
+    /// palette was opened); for actions the workspace root handles.
+    Dispatch,
+    /// Dispatch the action to the active query tab.
+    Tab,
+}
+
+/// One palette command: id, label, icon, how it runs, and the action whose
+/// shortcut is shown (and that `Route::Dispatch` / `Route::Tab` send), with
+/// the key context its binding lives in; `None` for a command with no binding.
+pub struct PaletteCommand {
+    pub id: &'static str,
+    pub label: SharedString,
+    pub icon: AppIcon,
+    pub route: Route,
+    pub action: Option<Box<dyn Action>>,
+    pub context: Option<&'static str>,
+    /// A pane command (the Panes group).
+    pub pane: bool,
+}
+
+fn command(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    icon: AppIcon,
+    route: Route,
+    action: Option<Box<dyn Action>>,
+) -> PaletteCommand {
+    PaletteCommand { id, label: label.into(), icon, route, action, context: None, pane: false }
+}
+
+fn pane(id: &'static str, label: impl Into<SharedString>, icon: AppIcon, route: Route, action: Box<dyn Action>) -> PaletteCommand {
+    PaletteCommand { pane: true, ..command(id, label, icon, route, Some(action)) }
+}
+
+/// Every command, then every pane command. `connection` names the connection
+/// in front, whose tabs Save all saves; `dock` is where the output panel is,
+/// so the dock command names the other side.
+pub fn all(connection: Option<&str>, dock: OutputDock) -> Vec<PaletteCommand> {
+    let mut out = commands(connection);
+    out.extend(pane_commands(dock));
+    out
+}
+
+/// The commands (the Actions group).
+pub fn commands(connection: Option<&str>) -> Vec<PaletteCommand> {
+    use ShellCommand as C;
+    let save_all: SharedString = match connection {
+        Some(name) => format!("Save all in {name}").into(),
+        None => "Save all".into(),
+    };
+    vec![
+        command("run-statement", "Run statement", AppIcon::Run, Route::Shell(C::RunStatement), Some(Box::new(RunStatement))),
+        command("run-file", "Run file", AppIcon::RunScript, Route::Shell(C::RunScript), Some(Box::new(RunScript))),
+        // Opens the Statements dialog: pick one and Enter runs it.
+        command("run-statement-pick", "Run statement…", AppIcon::Run, Route::Tab, Some(Box::new(OpenStatements))),
+        // Both produce a plan; the label says which one also runs the statement.
+        command("explain", "Explain", AppIcon::Explain, Route::Tab, Some(Box::new(ExplainStatement))),
+        command("explain-analyze", "Explain analyze…", AppIcon::Explain, Route::Tab, Some(Box::new(ExplainAnalyze))),
+        // A table tab's read-only table query; nothing in a regular tab.
+        command("run-table-query", "Run table query", AppIcon::Run, Route::Tab, Some(Box::new(RunTableQuery))),
+        command("format-sql", "Format SQL", AppIcon::Format, Route::Shell(C::FormatSql), Some(Box::new(FormatSql))),
+        // The shown result: copy in the format last chosen, or view it as text.
+        command("copy-results", "Copy results", AppIcon::Copy, Route::Tab, Some(Box::new(CopyResults))),
+        command("raw-results", "Show raw results", AppIcon::RawText, Route::Tab, Some(Box::new(ToggleRawResults))),
+        command("find-results", "Find in results", AppIcon::Find, Route::Tab, Some(Box::new(FindInResults))),
+        command("edit-rows", "Edit rows", AppIcon::Query, Route::Tab, Some(Box::new(ToggleEditMode))),
+        command("word-wrap", "Toggle word wrap", AppIcon::WordWrap, Route::Shell(C::ToggleWordWrap), None),
+        PaletteCommand {
+            context: Some("Input"),
+            ..command("find-sql", "Find in SQL", AppIcon::Find, Route::Shell(C::Find), Some(Box::new(Search)))
+        },
+        command("new-tab", "New query tab", AppIcon::Add, Route::Shell(C::NewTab), Some(Box::new(NewTab))),
+        command("open-script", "Open script…", AppIcon::Query, Route::Shell(C::OpenScriptFile), Some(Box::new(OpenScriptFile))),
+        command("save-script", "Save script", AppIcon::Query, Route::Shell(C::SaveScript), Some(Box::new(SaveScript))),
+        command("save-script-as", "Save script as…", AppIcon::Query, Route::Shell(C::SaveScriptAs), Some(Box::new(SaveScriptAs))),
+        command("save-all", save_all, AppIcon::Query, Route::Shell(C::SaveAll), Some(Box::new(SaveAll))),
+        command("rename-tab", "Rename tab…", AppIcon::Query, Route::Shell(C::RenameTab), Some(Box::new(RenameTab))),
+        command("duplicate-tab", "Duplicate tab", AppIcon::Query, Route::Shell(C::DuplicateTab), None),
+        command("close-tab", "Close query tab", AppIcon::Close, Route::Shell(C::CloseTab), Some(Box::new(CloseTab))),
+        command("prev-connection-tab", "Previous connection tab", AppIcon::Back, Route::Shell(C::PrevConnectionTab), Some(Box::new(PrevConnectionTab))),
+        command("next-connection-tab", "Next connection tab", AppIcon::Forward, Route::Shell(C::NextConnectionTab), Some(Box::new(NextConnectionTab))),
+        command("prev-query-tab", "Previous query tab", AppIcon::Back, Route::Shell(C::PrevQueryTab), Some(Box::new(PrevQueryTab))),
+        command("next-query-tab", "Next query tab", AppIcon::Forward, Route::Shell(C::NextQueryTab), Some(Box::new(NextQueryTab))),
+        command("back", "Back to previous tab", AppIcon::Back, Route::Shell(C::NavigateBack), Some(Box::new(NavigateBack))),
+        command("forward", "Forward to next tab", AppIcon::Forward, Route::Shell(C::NavigateForward), Some(Box::new(NavigateForward))),
+        command("new-connection", "New connection…", AppIcon::Add, Route::Shell(C::NewConnection), Some(Box::new(NewConnection))),
+        command("close-connection", "Close connection…", AppIcon::Close, Route::Shell(C::CloseConnection), None),
+        command("history", "Query history…", AppIcon::History, Route::Dispatch, Some(Box::new(ShowHistory))),
+        command("preferences", "Preferences…", AppIcon::Preferences, Route::Shell(C::Preferences), Some(Box::new(OpenPreferences))),
+    ]
+}
+
+/// The pane commands (the Panes group), each with its shortcut. The dock
+/// command names the side it moves the output panel to.
+pub fn pane_commands(dock: OutputDock) -> Vec<PaletteCommand> {
+    use ShellCommand as C;
+    let dock_label = match dock {
+        OutputDock::Bottom => "Dock output panel right",
+        OutputDock::Right => "Dock output panel at the bottom",
+    };
+    vec![
+        pane("toggle-output", "Toggle output panel", AppIcon::OutputPanel, Route::Shell(C::ToggleOutput), Box::new(ToggleOutput)),
+        pane("maximize-output", "Maximize output panel", AppIcon::Maximize, Route::Shell(C::MaximizeOutput), Box::new(MaximizeOutput)),
+        pane("dock-output", dock_label, AppIcon::DockRight, Route::Shell(C::DockOutput), Box::new(DockOutput)),
+        pane("toggle-details", "Toggle table details", AppIcon::Inspector, Route::Shell(C::ToggleDetails), Box::new(ToggleDetails)),
+        pane("toggle-sidebar", "Toggle sidebar", AppIcon::Sidebar, Route::Shell(C::ToggleSidebar), Box::new(ToggleSidebar)),
+        pane("database-view", "Show Database view", AppIcon::Database, Route::Shell(C::ShowDatabaseView), Box::new(ShowDatabaseView)),
+        pane("scripts-view", "Show Scripts view", AppIcon::Scripts, Route::Shell(C::ShowScriptsView), Box::new(ShowScriptsView)),
+        pane("refresh-sidebar", "Refresh sidebar", AppIcon::Refresh, Route::Shell(C::RefreshSidebar), Box::new(RefreshSidebar)),
+        pane("toggle-activity", "Toggle activity", AppIcon::Activity, Route::Shell(C::ToggleActivity), Box::new(ToggleActivity)),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_are_unique_and_every_pane_command_has_a_shortcut_and_a_route() {
+        let all = all(Some("nfs-prod"), OutputDock::Bottom);
+        let mut ids: Vec<&str> = all.iter().map(|c| c.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), all.len(), "ids are unique");
+        for entry in pane_commands(OutputDock::Bottom) {
+            assert!(entry.pane);
+            assert!(entry.action.is_some(), "{} has no shortcut", entry.label);
+            assert!(matches!(entry.route, Route::Shell(_)), "{}", entry.label);
+        }
+    }
+
+    #[test]
+    fn labels_name_the_connection_and_the_dock_side() {
+        let labels: Vec<String> = commands(Some("nfs-prod")).iter().map(|c| c.label.to_string()).collect();
+        assert!(labels.iter().any(|l| l == "Save all in nfs-prod"), "Save all names the connection it saves");
+        assert!(labels.iter().any(|l| l == "New connection…"));
+        assert_eq!(pane_commands(OutputDock::Bottom)[2].label, "Dock output panel right");
+        assert_eq!(pane_commands(OutputDock::Right)[2].label, "Dock output panel at the bottom");
+    }
+}

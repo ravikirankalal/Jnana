@@ -1,0 +1,311 @@
+//! What the preview pane shows for the selected row, as data: a title, the
+//! connection line, SQL (queries, files, query tabs), a few facts and, for a
+//! table, its columns. The view draws it; this module only decides it.
+//!
+//! A table's columns, indexes and constraints come from its connection's UI
+//! connection (the metadata lane), read once per palette opening and kept
+//! in [`TableInfo`]; the row count and size come from the cached catalog.
+
+use gpui_kit::SharedString;
+use jnana_db::{ColumnInfo, ConnectionProfile, ConstraintKind, Environment, fmt};
+use jnana_ui::AppIcon;
+
+use super::index::{Item, Kind, Target};
+use super::sources::ago;
+
+/// SQL lines shown at most.
+pub const SQL_LINES: usize = 12;
+
+/// A table's details as far as they were read.
+#[derive(Clone, Debug, Default)]
+pub struct TableInfo {
+    pub columns: Option<Vec<ColumnInfo>>,
+    pub indexes: Option<usize>,
+    pub constraints: Option<Vec<(ConstraintKind, Vec<String>)>>,
+    pub row_estimate: Option<i64>,
+    pub size_bytes: Option<i64>,
+    /// Why they could not be read ("Not connected").
+    pub failed: Option<SharedString>,
+}
+
+/// One column line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColumnLine {
+    /// "PK", "FK" or "".
+    pub key: &'static str,
+    pub name: SharedString,
+    pub data_type: SharedString,
+    pub nullable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preview {
+    pub icon: AppIcon,
+    pub title: SharedString,
+    /// The connection the item belongs to, with its environment.
+    pub conn: Option<(SharedString, Option<Environment>)>,
+    /// After the connection: "public", "saved connection, not open".
+    pub place: SharedString,
+    pub sql: Vec<SharedString>,
+    pub facts: Vec<(SharedString, SharedString)>,
+    /// Tables: the columns once read (`None` while reading).
+    pub columns: Option<Vec<ColumnLine>>,
+    /// Tables: "Reading columns…" or why they could not be read.
+    pub columns_note: Option<SharedString>,
+}
+
+/// "4: primary key, foreign key, 2 checks".
+pub fn constraint_summary(kinds: &[ConstraintKind]) -> String {
+    if kinds.is_empty() {
+        return "none".into();
+    }
+    let order = [
+        (ConstraintKind::PrimaryKey, "primary key", "primary keys"),
+        (ConstraintKind::ForeignKey, "foreign key", "foreign keys"),
+        (ConstraintKind::Unique, "unique", "uniques"),
+        (ConstraintKind::Check, "check", "checks"),
+        (ConstraintKind::Other, "other", "others"),
+    ];
+    let parts: Vec<String> = order
+        .iter()
+        .filter_map(|(kind, one, many)| {
+            let n = kinds.iter().filter(|k| *k == kind).count();
+            match n {
+                0 => None,
+                1 => Some((*one).to_string()),
+                n => Some(format!("{n} {many}")),
+            }
+        })
+        .collect();
+    format!("{}: {}", kinds.len(), parts.join(", "))
+}
+
+/// The column lines, marking primary and foreign key columns.
+pub fn column_lines(info: &TableInfo) -> Option<Vec<ColumnLine>> {
+    let columns = info.columns.as_ref()?;
+    let fk_columns: Vec<&String> = info
+        .constraints
+        .iter()
+        .flatten()
+        .filter(|(k, _)| *k == ConstraintKind::ForeignKey)
+        .flat_map(|(_, cols)| cols.iter())
+        .collect();
+    Some(
+        columns
+            .iter()
+            .map(|c| ColumnLine {
+                key: if c.primary_key {
+                    "PK"
+                } else if c.foreign_key || fk_columns.iter().any(|f| f.eq_ignore_ascii_case(&c.name)) {
+                    "FK"
+                } else {
+                    ""
+                },
+                name: c.name.clone().into(),
+                data_type: c.data_type.clone().into(),
+                nullable: c.nullable,
+            })
+            .collect(),
+    )
+}
+
+/// SQL as preview lines: trimmed of blank lines at the ends, at most
+/// [`SQL_LINES`] (the last one says how many more).
+pub fn sql_lines(sql: &str) -> Vec<SharedString> {
+    let lines: Vec<&str> = sql.trim_matches(|c| c == '\n' || c == '\r').lines().map(|l| l.trim_end()).collect();
+    let mut out: Vec<SharedString> = lines.iter().take(SQL_LINES).map(|l| SharedString::from(l.to_string())).collect();
+    if lines.len() > SQL_LINES {
+        out.pop();
+        out.push(format!("… {} more lines", lines.len() - SQL_LINES + 1).into());
+    }
+    out
+}
+
+/// What the preview needs besides the item.
+pub struct PreviewContext<'a> {
+    pub profile: Option<&'a ConnectionProfile>,
+    pub table: Option<&'a TableInfo>,
+    /// Files and query tabs: their text, once read.
+    pub text: Option<&'a str>,
+    /// Query tabs: the file the tab shows.
+    pub tab_file: Option<String>,
+    pub now: i64,
+    pub local_now: chrono::DateTime<chrono::Local>,
+}
+
+fn fact(k: &str, v: impl Into<SharedString>) -> (SharedString, SharedString) {
+    (SharedString::from(k.to_string()), v.into())
+}
+
+/// The preview of `item`.
+pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
+    let mut out = Preview {
+        icon: item.icon,
+        title: item.label.clone(),
+        conn: cx.profile.map(|p| (SharedString::from(p.display_name()), p.environment)),
+        place: SharedString::default(),
+        sql: Vec::new(),
+        facts: Vec::new(),
+        columns: None,
+        columns_note: None,
+    };
+    match (&item.kind, &item.target) {
+        (Kind::Table, Target::Table { schema, rows, size, object, .. }) => {
+            out.place = schema.clone();
+            let info = cx.table;
+            let rows = rows.or(info.and_then(|i| i.row_estimate));
+            let size = size.or(info.and_then(|i| i.size_bytes));
+            let mut count = match rows {
+                Some(0) => "empty".to_string(),
+                Some(n) if n > 0 => format!("≈ {}", fmt::estimate(n)),
+                _ => "—".to_string(),
+            };
+            if let Some(size) = size.filter(|s| *s >= 0) {
+                count.push_str(&format!(" · {}", fmt::bytes(size)));
+            }
+            if *object == jnana_db::ObjectKind::Table {
+                out.facts.push(fact("Rows", count));
+            } else {
+                out.facts.push(fact("Kind", object.label()));
+            }
+            let pending = || if info.and_then(|i| i.failed.as_ref()).is_some() { "—" } else { "…" };
+            out.facts.push(fact(
+                "Indexes",
+                info.and_then(|i| i.indexes).map(|n| n.to_string()).unwrap_or_else(|| pending().into()),
+            ));
+            out.facts.push(fact(
+                "Constraints",
+                info.and_then(|i| i.constraints.as_ref())
+                    .map(|c| constraint_summary(&c.iter().map(|(k, _)| *k).collect::<Vec<_>>()))
+                    .unwrap_or_else(|| pending().into()),
+            ));
+            if item.open {
+                out.facts.push(fact("Tab", "Open in a tab"));
+            }
+            out.columns = info.and_then(column_lines);
+            if out.columns.is_none() {
+                out.columns_note = Some(match info.and_then(|i| i.failed.clone()) {
+                    Some(why) => why,
+                    None => "Reading columns…".into(),
+                });
+            }
+        }
+        (Kind::Query, Target::Query { sql, at, elapsed, summary, ok, .. }) => {
+            out.title = "Recent query".into();
+            out.place = format!("ran {}", super::sources::ran_at(*at, cx.local_now)).into();
+            out.sql = sql_lines(sql);
+            let day = match super::sources::day_of(*at, cx.local_now) {
+                0 => "Today".to_string(),
+                1 => "Yesterday".to_string(),
+                _ => at.format("%a %b %-d").to_string(),
+            };
+            let since = ago((cx.local_now - *at).num_seconds());
+            out.facts.push(fact("Ran", format!("{day} {}, {since}", at.format("%H:%M"))));
+            if *ok {
+                out.facts.push(fact("Result", format!("{summary} in {}", fmt::duration(*elapsed))));
+            } else {
+                out.facts.push(fact("Error", summary.lines().next().unwrap_or_default().to_string()));
+            }
+        }
+        (Kind::File, Target::File { path, .. }) => {
+            out.place = item.detail.clone();
+            if let Some(text) = cx.text {
+                out.sql = sql_lines(text);
+            }
+            out.facts.push(fact("File", crate::scripts::display_path(path)));
+            if !item.meta.is_empty() {
+                out.facts.push(fact("Modified", item.meta.clone()));
+            }
+            if let Some(used) = item.used {
+                out.facts.push(fact("Opened", ago(cx.now - used)));
+            }
+        }
+        (Kind::QueryTab, _) => {
+            out.place = if item.icon == AppIcon::Table { "table tab".into() } else { "query tab".into() };
+            if let Some(text) = cx.text {
+                out.sql = sql_lines(text);
+            }
+            if let Some(file) = &cx.tab_file {
+                out.facts.push(fact("File", file.clone()));
+            }
+            if item.current {
+                out.facts.push(fact("Tab", "Open now"));
+            } else if item.previous {
+                out.facts.push(fact("Tab", "Previous tab"));
+            }
+        }
+        (Kind::ConnTab | Kind::SavedConn, _) => {
+            out.place = if item.kind == Kind::ConnTab { "connection tab".into() } else { "saved connection, not open".into() };
+            if let Some(p) = cx.profile {
+                out.facts.push(fact("Engine", p.engine.label()));
+                if !p.host.is_empty() {
+                    out.facts.push(fact("Host", format!("{}:{}", p.host, p.port)));
+                }
+                if !p.database.is_empty() {
+                    out.facts.push(fact("Database", p.database.clone()));
+                }
+                if !p.user.is_empty() {
+                    out.facts.push(fact("User", p.user.clone()));
+                }
+                let on = |b: bool| if b { "on" } else { "off" };
+                out.facts.push(fact(
+                    "Safety",
+                    format!("Read-only {}, Confirm commits {}", on(p.read_only), on(p.confirms_commits())),
+                ));
+            }
+            let last = if item.current {
+                "Open now".to_string()
+            } else {
+                item.used.map(|u| ago(cx.now - u)).unwrap_or_else(|| "—".into())
+            };
+            out.facts.push(fact("Last open", last));
+        }
+        _ => {
+            out.place = "action".into();
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jnana_db::ConstraintKind as K;
+
+    #[test]
+    fn constraints_read_as_a_count_and_their_kinds() {
+        assert_eq!(constraint_summary(&[K::PrimaryKey, K::ForeignKey, K::Check, K::Check]), "4: primary key, foreign key, 2 checks");
+        assert_eq!(constraint_summary(&[K::Unique]), "1: unique");
+        assert_eq!(constraint_summary(&[]), "none");
+    }
+
+    #[test]
+    fn columns_mark_primary_and_foreign_keys() {
+        let col = |name: &str, pk: bool| ColumnInfo {
+            name: name.into(),
+            data_type: "bigint".into(),
+            nullable: false,
+            primary_key: pk,
+            foreign_key: false,
+            default: None,
+            bind_type: None,
+        };
+        let info = TableInfo {
+            columns: Some(vec![col("id", true), col("customer_id", false), col("status", false)]),
+            constraints: Some(vec![(K::ForeignKey, vec!["customer_id".into()])]),
+            ..Default::default()
+        };
+        let keys: Vec<&str> = column_lines(&info).unwrap().iter().map(|c| c.key).collect();
+        assert_eq!(keys, vec!["PK", "FK", ""]);
+        assert_eq!(column_lines(&TableInfo::default()), None, "not read yet");
+    }
+
+    #[test]
+    fn sql_is_trimmed_and_capped() {
+        assert_eq!(sql_lines("\nSELECT 1\n  FROM t;  \n\n"), vec!["SELECT 1", "  FROM t;"]);
+        let long: String = (0..20).map(|i| format!("line {i}\n")).collect();
+        let lines = sql_lines(&long);
+        assert_eq!(lines.len(), SQL_LINES);
+        assert_eq!(lines.last().unwrap(), "… 9 more lines");
+    }
+}
