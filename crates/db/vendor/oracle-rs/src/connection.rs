@@ -741,14 +741,19 @@ impl ConnectionInner {
     /// Handle the reset protocol after receiving a MARKER packet
     /// This sends a reset marker, waits for the reset response, then returns the error packet
     /// Returns Err if the connection is closed after reset (some Oracle versions do this)
-    async fn handle_marker_reset(&mut self) -> Result<bytes::Bytes> {
+    /// `trigger`: the marker packet that started it. jnana patch 26: as
+    /// python-oracledb's `_reset`, the RESET is always sent, and a trigger
+    /// that is itself a RESET marker counts as the server's reset (waiting
+    /// for another one hangs: the server sends no more).
+    async fn handle_marker_reset(&mut self, trigger: &[u8]) -> Result<bytes::Bytes> {
         const MARKER_TYPE_RESET: u8 = 2;
 
         // Send reset marker
         self.send_marker(MARKER_TYPE_RESET).await?;
 
         // Read packets until we get a reset marker back
-        loop {
+        let trigger_is_reset = trigger.len() >= PACKET_HEADER_SIZE + 3 && trigger[PACKET_HEADER_SIZE + 2] == MARKER_TYPE_RESET;
+        while !trigger_is_reset {
             let packet = self.receive().await?;
             if packet.len() < PACKET_HEADER_SIZE {
                 return Err(Error::Protocol("Invalid packet received".to_string()));
@@ -1782,7 +1787,7 @@ impl Connection {
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
             // Handle marker reset protocol and get the error packet
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             // Parse error response to extract the actual Oracle error
             let _: QueryResult = self.parse_error_response(payload)?;
@@ -2209,7 +2214,7 @@ impl Connection {
         // Check for MARKER packet (indicates error)
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             return self.parse_error_response(payload);
         }
@@ -2510,7 +2515,7 @@ impl Connection {
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
             // Handle marker reset protocol and get the error packet
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             // Parse error response to extract the actual Oracle error
             let _: QueryResult = self.parse_error_response(payload)?;
@@ -2601,7 +2606,7 @@ impl Connection {
         // Check for MARKER packet
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let _: QueryResult = self.parse_error_response(payload)?;
             return Err(Error::Protocol("Scroll operation failed".to_string()));
@@ -2775,7 +2780,7 @@ impl Connection {
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
             // Handle marker reset protocol and get the error packet
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             return self.parse_error_response(payload);
         }
@@ -2833,7 +2838,7 @@ impl Connection {
             // Check for MARKER packet
             let packet_type = define_response[4];
             if packet_type == PacketType::Marker as u8 {
-                let error_response = inner.handle_marker_reset().await?;
+                let error_response = inner.handle_marker_reset(&define_response).await?;
                 let payload = &error_response[PACKET_HEADER_SIZE..];
                 return self.parse_error_response(payload);
             }
@@ -2909,13 +2914,14 @@ impl Connection {
             // it (a cancelled call: ALTER SYSTEM CANCEL SQL). Only a BREAK
             // used to be handled; any other marker fell through and was
             // parsed as an empty DML response, so the cancelled call reported
-            // success (0 rows affected) instead of ORA-01013. A RESET already
-            // received skips straight to the error packet.
+            // success (0 rows affected) instead of ORA-01013. jnana patch 26:
+            // the RESET is always sent (python-oracledb `_reset`); patch 24
+            // skipped it when the server's marker was already a RESET, and
+            // the server then waited for it forever (a cancel hung the run).
+            // A RESET already received skips waiting for the server's.
+            self.send_marker(&mut inner, 2).await?;
             let mut got_reset = marker_type == 2;
             if !got_reset {
-                // BREAK marker - send RESET and wait for response
-                self.send_marker(&mut inner, 2).await?;
-
                 // Wait for RESET marker back or DATA packet with error
                 // The server may send: RESET marker, or BREAK marker followed by DATA, or just close
                 let mut max_attempts = 5;
@@ -4778,7 +4784,7 @@ impl Connection {
         // Check for MARKER packet
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;
@@ -4818,7 +4824,7 @@ impl Connection {
         // Check for MARKER packet (indicates error)
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             // Skip data flags
@@ -4983,7 +4989,7 @@ impl Connection {
         // Check for MARKER packet (indicates error)
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;
@@ -5042,7 +5048,7 @@ impl Connection {
         // Check for MARKER packet (indicates error)
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;
@@ -5082,7 +5088,7 @@ impl Connection {
         // Check for MARKER packet (indicates error)
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;
@@ -5149,7 +5155,7 @@ impl Connection {
         // Check for MARKER packet (indicates error)
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = ReadBuffer::from_slice(payload);
             buf.skip(2)?;
@@ -5242,7 +5248,7 @@ impl Connection {
 
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;
@@ -5279,7 +5285,7 @@ impl Connection {
 
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;
@@ -5314,7 +5320,7 @@ impl Connection {
 
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;
@@ -5349,7 +5355,7 @@ impl Connection {
 
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;
