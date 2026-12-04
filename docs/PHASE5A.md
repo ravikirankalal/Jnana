@@ -46,8 +46,8 @@ Phase 5b (the ⌘K palette, `docs/PHASE5B.md`) runs in parallel.
 
 | Step | State |
 |---|---|
-| 1 Mockups | In progress |
-| 2 Pool | Not started |
+| 1 Mockups | Approved 4 Dec (https://claude.ai/artifact/F2wzuQdYzenTyK1weijfS9) |
+| 2 Pool | In progress (branch phase5a/pool) |
 | 3 Tabs | Not started |
 | 4 Shell | Not started |
 | 5 QA | Not started |
