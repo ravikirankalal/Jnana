@@ -331,10 +331,12 @@ pub fn tsv_row<'a>(values: impl IntoIterator<Item = Option<&'a str>>) -> String 
 }
 
 /// One CSV field (RFC 4180): quoted when it holds a comma, a quote or a line
-/// break, with its quotes doubled. NULL becomes an empty field.
+/// break, with its quotes doubled. NULL becomes an empty field and the empty
+/// string `""`, as PostgreSQL's COPY … CSV writes them, so the two stay
+/// apart (project owner, 5 Dec).
 pub fn csv_field(value: Option<&str>) -> String {
     let Some(v) = value else { return String::new() };
-    if v.contains([',', '"', '\n', '\r']) {
+    if v.is_empty() || v.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", v.replace('"', "\"\""))
     } else {
         v.to_string()
@@ -584,8 +586,9 @@ mod tests {
 
     #[test]
     fn csv_fields() {
-        assert_eq!(csv_field(Some("")), "");
+        // NULL and '' stay apart: an empty field, and a quoted empty one.
         assert_eq!(csv_field(None), "");
+        assert_eq!(csv_field(Some("")), "\"\"");
         assert_eq!(csv_field(Some("plain")), "plain");
         assert_eq!(csv_field(Some("a,b")), "\"a,b\"");
         assert_eq!(csv_field(Some("say \"hi\"")), "\"say \"\"hi\"\"\"");
