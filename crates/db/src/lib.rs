@@ -276,6 +276,8 @@ tokio::task_local! {
 
 /// A statement not sent because its run's handle was dropped.
 pub(crate) const RUN_STOPPED: &str = "Not run: the run was stopped.";
+/// A statement sent to a session already closed.
+pub(crate) const SESSION_CLOSED: &str = "Not run: the session was closed.";
 
 /// What [`Connection::apply_edits`] committed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -579,6 +581,8 @@ pub enum OpenSessionError {
     /// All `limit` sessions are open.
     Limit { limit: u8 },
     Connect(ConnectError),
+    /// The connection is closing.
+    Closed,
 }
 
 impl std::fmt::Display for OpenSessionError {
@@ -586,6 +590,7 @@ impl std::fmt::Display for OpenSessionError {
         match self {
             OpenSessionError::Limit { limit } => write!(f, "All {limit} sessions are in use."),
             OpenSessionError::Connect(e) => write!(f, "{e}"),
+            OpenSessionError::Closed => f.write_str("The connection was closed."),
         }
     }
 }
@@ -849,14 +854,18 @@ impl Shared {
     }
 
     /// Oracle `EXPLAIN PLAN` on the metadata lane (a `Now` job, never shared).
-    pub(crate) async fn oracle_explain(&self, stmt: &str) -> Result<Arc<Plan>, meta::MetaError> {
+    /// `schema`: the tab session's current schema, so unqualified names
+    /// resolve as they would in the tab.
+    pub(crate) async fn oracle_explain(&self, stmt: &str, schema: Option<String>) -> Result<Arc<Plan>, meta::MetaError> {
         let tracer = self.tracer.clone();
         let stmt = stmt.to_string();
         let work: meta::JobFn = Arc::new(move |b| {
-            let (tracer, stmt) = (tracer.clone(), stmt.clone());
+            let (tracer, stmt, schema) = (tracer.clone(), stmt.clone(), schema.clone());
             Box::pin(async move {
                 match &*b {
-                    meta::MetaBackend::Oracle(m) => m.explain(&stmt, &tracer).await.map(|p| meta::MetaOutput::Plan(Arc::new(p))),
+                    meta::MetaBackend::Oracle(m) => {
+                        m.explain(&stmt, schema.as_deref(), &tracer).await.map(|p| meta::MetaOutput::Plan(Arc::new(p)))
+                    }
                     _ => anyhow::bail!("EXPLAIN PLAN is Oracle's"),
                 }
             })
@@ -880,8 +889,9 @@ pub struct Connection {
     pub tracer: Tracer,
     shared: Arc<Shared>,
     sessions: parking_lot::RwLock<Vec<Arc<UserSession>>>,
-    /// One `open_session` at a time.
-    opening: tokio::sync::Mutex<()>,
+    /// One `open_session` at a time; `true` once `close` began (it waits
+    /// for an open under way, so that session is closed with the others).
+    opening: tokio::sync::Mutex<bool>,
     /// The lanes' keep-alive.
     upkeep: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -962,7 +972,7 @@ impl Connection {
             tracer,
             shared,
             sessions: parking_lot::RwLock::new(vec![s1]),
-            opening: tokio::sync::Mutex::new(()),
+            opening: tokio::sync::Mutex::new(false),
             upkeep: Mutex::new(None),
         });
         conn.start_lane_upkeep();
@@ -1028,7 +1038,10 @@ impl Connection {
     /// Opens the next session (lowest free id): sign in, setup, checks,
     /// upkeep. Logged "-- open session S2 …". Refused at the limit.
     pub async fn open_session(&self) -> Result<Arc<UserSession>, OpenSessionError> {
-        let _one = self.opening.lock().await;
+        let closing = self.opening.lock().await;
+        if *closing {
+            return Err(OpenSessionError::Closed);
+        }
         let open: Vec<SessionId> = self.sessions.read().iter().map(|s| s.id).collect();
         let id = next_session_id(&open, self.session_limit())?;
         let dial = {
@@ -1063,8 +1076,17 @@ impl Connection {
         }
         let Some(user) = self.session(id) else { return };
         user.close(CLOSE_DRAIN).await;
-        self.sessions.write().retain(|s| s.id != id);
-        self.shared.registry.write().retain(|s| s.upgrade().is_some_and(|s| s.id != id));
+        // Only this instance: a session opened meanwhile may reuse the id.
+        let removed = {
+            let mut sessions = self.sessions.write();
+            let before = sessions.len();
+            sessions.retain(|s| !Arc::ptr_eq(s, &user));
+            self.shared.registry.write().retain(|s| s.upgrade().is_some_and(|s| !Arc::ptr_eq(&s, &user)));
+            sessions.len() != before
+        };
+        if !removed {
+            return;
+        }
         self.shared.fanout.publish(ConnectionEvent::SessionClosed { session: id });
     }
 
@@ -1083,7 +1105,9 @@ impl Connection {
 
     /// Every change of the connection from now on (see [`ConnectionEvents`]).
     pub fn events(&self) -> ConnectionEvents {
-        let sessions = self.sessions();
+        // Held to the registration: a session opening meanwhile publishes
+        // its SessionOpened either before (listed here) or after (received).
+        let sessions = self.sessions.read();
         // Every session's snapshot and the registration happen under the
         // sessions' locks, so no event of theirs falls in between.
         let mut first = vec![ConnectionEvent::Capabilities(self.capabilities())];
@@ -1124,6 +1148,9 @@ impl Connection {
     /// the lanes. Past the drain, the sockets are closed.
     pub async fn close(&self) {
         let started = Instant::now();
+        // After an open under way; none starts later.
+        let mut closing = self.opening.lock().await;
+        *closing = true;
         let sessions = self.sessions();
         for s in &sessions {
             s.abandon_runs();

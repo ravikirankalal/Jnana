@@ -90,6 +90,13 @@ impl RunState {
         Some(run)
     }
 
+    /// The cancel request for `run` did not reach the server.
+    pub(crate) fn cancel_not_delivered(&mut self, run: RunId) {
+        if self.cancelled == Some(run) {
+            self.cancelled = None;
+        }
+    }
+
     /// The handle was dropped: nothing more is sent; the statement to
     /// cancel, if one runs and cancel is available.
     pub(crate) fn drop_handle(&mut self, available: bool) -> Option<RunId> {
@@ -299,7 +306,12 @@ impl RunCancel {
                 None => return Ok(()),
             }
         };
-        session.cancel_running(run).await
+        let r = session.cancel_running(run).await;
+        if matches!(r, Err(CancelError::Failed(_) | CancelError::Unavailable(_))) {
+            // Not delivered: a later Cancel may try again.
+            self.shared.state.lock().cancel_not_delivered(run);
+        }
+        r
     }
 }
 
@@ -405,6 +417,16 @@ mod tests {
         assert_eq!(s.drop_handle(true), None, "between statements: nothing to cancel");
         assert!(!s.statement_started(run(4), false), "the next statement is not sent");
         assert!(s.statement_started(run(5), true), "the guard's ROLLBACK still is");
+    }
+
+    #[test]
+    fn a_cancel_that_failed_to_send_can_be_tried_again() {
+        let mut s = RunState::default();
+        s.start();
+        assert!(s.statement_started(run(6), false));
+        assert_eq!(s.cancel(true), Some(run(6)));
+        s.cancel_not_delivered(run(6));
+        assert_eq!(s.cancel(true), Some(run(6)), "tried again");
     }
 
     #[test]

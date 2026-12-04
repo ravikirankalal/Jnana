@@ -23,6 +23,10 @@ use crate::{ConnectionProfile, Engine, Origin, Tracer};
 /// `oracle_break_interrupts_sleep_and_session_stays_usable` passes.
 pub const ORACLE_BREAK_VERIFIED: bool = false;
 
+/// How long one control-lane exchange (a cancel, a ping) may take before
+/// the lane's session is given up.
+const LANE_IO: Duration = Duration::from_secs(5);
+
 /// How a connection stops a running statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CancelPath {
@@ -298,12 +302,36 @@ impl ControlLane {
             // Oracle 18c+; requires ALTER SYSTEM.
             Target::OracleSidSerial(s) => format!("ALTER SYSTEM CANCEL SQL '{s}'"),
         };
+        // A lane found dead (by its ping or a cancel) was emptied: reopen.
+        if !reopened && self.conn.lock().await.is_none() {
+            match self.open(to, tracer).await {
+                Ok(()) => reopened = true,
+                Err(message) => {
+                    let u = CancelUnavailable::LaneFailed { message };
+                    self.set_path(CancelPath::Unavailable(u.clone()));
+                    return Err(CancelError::Unavailable(u));
+                }
+            }
+        }
         let started = Instant::now();
         let mut conn = self.conn.lock().await;
-        let r = match conn.as_mut() {
-            Some(c) => c.execute(&sql).await,
-            None => Err("The control session is not open.".into()),
+        let (r, dead) = match conn.as_mut() {
+            Some(c) => match tokio::time::timeout(LANE_IO, c.execute(&sql)).await {
+                // A refusal on a healthy lane keeps it; a dead one is dropped.
+                Ok(Err(e)) => {
+                    let alive = matches!(tokio::time::timeout(LANE_IO, c.ping()).await, Ok(true));
+                    (Err(e), !alive)
+                }
+                Ok(r) => (r, false),
+                // Mid-exchange: never reused.
+                Err(_) => (Err(format!("The cancel request got no answer within {} s.", LANE_IO.as_secs())), true),
+            },
+            None => (Err("The control session is not open.".into()), false),
         };
+        if dead {
+            conn.take();
+        }
+        drop(conn);
         tracer.record(
             Origin::Internal,
             &sql,
@@ -321,9 +349,10 @@ impl ControlLane {
     pub(crate) async fn ping(&self) {
         let Ok(mut conn) = self.conn.try_lock() else { return };
         if let Some(c) = conn.as_mut()
-            && !c.ping().await
+            && !matches!(tokio::time::timeout(LANE_IO, c.ping()).await, Ok(true))
         {
-            log::debug!(target: "jnana::db", "control lane ping failed");
+            log::debug!(target: "jnana::db", "control lane ping failed: reopened on the next cancel");
+            conn.take();
         }
     }
 

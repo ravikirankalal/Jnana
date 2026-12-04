@@ -419,6 +419,11 @@ impl UserSession {
                 return Err(e);
             }
         };
+        if self.closing.load(Ordering::SeqCst) {
+            // Closed meanwhile: the new session is not installed or announced.
+            let _ = tokio::time::timeout(Duration::from_secs(2), backend.close()).await;
+            return Ok(());
+        }
         let address = backend.target();
         let mut old = None;
         // The swap and the new epoch go together (see `Session::apply_with`).
@@ -927,7 +932,19 @@ impl UserSession {
         let explain_sql = match (self.engine(), analyze) {
             (Engine::Oracle, true) => anyhow::bail!(gate::ANALYZE_UNAVAILABLE),
             (Engine::Oracle, false) => {
-                return self.shared.oracle_explain(&stmt).await.map(|p| Gated::Ran((*p).clone())).map_err(|e| anyhow::anyhow!(e));
+                let plan = self.shared.oracle_explain(&stmt, self.current_schema());
+                // A dropped run stops waiting (its ticket withdraws or drains),
+                // so the run lock is not held behind the metadata queue.
+                let dropped = async {
+                    match RUN.try_with(|r| r.clone()) {
+                        Ok(run) => run.wait_dropped().await,
+                        Err(_) => std::future::pending().await,
+                    }
+                };
+                return tokio::select! {
+                    p = plan => p.map(|p| Gated::Ran((*p).clone())).map_err(|e| anyhow::anyhow!(e)),
+                    () = dropped => anyhow::bail!(crate::RUN_STOPPED),
+                };
             }
             (Engine::Postgres, false) => format!("EXPLAIN (FORMAT JSON) {stmt}"),
             (Engine::Postgres, true) => format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {stmt}"),
@@ -1089,14 +1106,22 @@ impl UserSession {
         if statements.is_empty() {
             return Ok(AppliedEdits { sql: String::new(), statements: 0 });
         }
-        match self.gated_run(gate::Source::Generated, &statements, RunRequest::default()).await {
-            Ok(_) => {}
+        let approved = match self.gated_run(gate::Source::Generated, &statements, RunRequest::default()).await {
+            Ok(epoch) => epoch,
             Err(GateStop::Refused(r)) => return Err(r.into()),
             Err(GateStop::Confirm(c)) => {
                 debug_assert!(false, "grid edits asked for a confirmation: {:?}", c.reasons);
                 anyhow::bail!("These changes need a confirmation, so they were not applied.");
             }
-        }
+        };
+        // BEGIN, every edit and COMMIT on the session the gate approved: a
+        // reconnect meanwhile refuses the rest rather than run it in
+        // autocommit.
+        APPROVED.scope(approved, self.send_edits(engine, &statements, kinds)).await?;
+        Ok(AppliedEdits { sql: script, statements: statements.len() })
+    }
+
+    async fn send_edits(&self, engine: Engine, statements: &[String], kinds: Vec<&sql::RowChange>) -> Result<()> {
         if self.in_transaction() {
             anyhow::bail!(
                 "A transaction is open on this connection. Commit or roll it back first, so these changes run on their own."
@@ -1131,7 +1156,7 @@ impl UserSession {
             self.roll_back_edits().await;
             anyhow::bail!(e);
         }
-        Ok(AppliedEdits { sql: script, statements: statements.len() })
+        Ok(())
     }
 
     async fn roll_back_edits(&self) {

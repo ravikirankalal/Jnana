@@ -57,6 +57,9 @@ marked `jnana patch` in `src/connection.rs`. All were found against Oracle Free
    live Oracle. A pass is evidence for that server version and configuration
    only; turning the flag on for everyone needs passes on each Oracle version
    and setup (TLS off, plain TCP) the flag is meant to cover.
+   `BreakHandle::shutdown` shuts the duplicated socket down both ways; Jnana
+   uses it when a session's logoff cannot get the connection within 2 s (a
+   call still holds it), so the transport never outlives close.
 7. **Row-header bit vector** (`parse_row_header`, query path). The bit vector in
    a RowHeader message marks which columns of the next row repeat the previous
    row's value; it was skipped on the query path (the fetch path applied it).

@@ -17,7 +17,9 @@ use super::{
 /// One PostgreSQL user session. Schema reads run on the metadata lane
 /// (`meta::postgres`), cancel requests on the control lane (`control`).
 pub struct PgSession {
-    session: Mutex<PgConnection>,
+    /// `None` once closed: the socket goes with it, also while the
+    /// `UserSession` is still held.
+    session: Mutex<Option<PgConnection>>,
     backend_pid: i32,
 }
 
@@ -111,7 +113,7 @@ impl PgSession {
         };
         tracer.record(Origin::Internal, sql, started, Ok("1 row".into()));
         let backend_pid = info.session_id.parse().unwrap_or(0);
-        Ok((Self { session: Mutex::new(session), backend_pid }, info))
+        Ok((Self { session: Mutex::new(Some(session)), backend_pid }, info))
     }
 
     /// The server process id, the control lane cancels (see `control`).
@@ -123,7 +125,8 @@ impl PgSession {
     /// `None` inside a transaction, where a cancel would abort it, so the
     /// rest is drained instead.
     pub async fn execute(&self, stmt: &str, sink: &mut Sink<'_>, early_stop: Option<&Canceller>) -> Result<Exec> {
-        let mut conn = self.session.lock().await;
+        let mut guard = self.session.lock().await;
+        let Some(conn) = guard.as_mut() else { return Ok(Exec::Error(crate::SESSION_CLOSED.into())) };
         let mut affected = 0u64;
         let mut bools: Vec<bool> = Vec::new();
         let mut stream = sqlx::raw_sql(AssertSqlSafe(stmt.to_string())).fetch_many(&mut *conn);
@@ -189,11 +192,16 @@ impl PgSession {
 
     /// Whether the session connection still answers.
     pub async fn ping(&self) -> bool {
-        sqlx::Connection::ping(&mut *self.session.lock().await).await.is_ok()
+        match self.session.lock().await.as_mut() {
+            Some(c) => sqlx::Connection::ping(c).await.is_ok(),
+            None => false,
+        }
     }
 
     pub async fn close(&self) {
-        let conn = self.session.lock().await;
-        drop(conn);
+        let conn = self.session.lock().await.take();
+        if let Some(c) = conn {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), sqlx::Connection::close(c)).await;
+        }
     }
 }

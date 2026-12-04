@@ -917,6 +917,13 @@ impl BreakHandle {
         }
         Ok(())
     }
+
+    /// Shuts the socket down both ways (jnana patch): a close that cannot
+    /// get the connection (a call still holds it) ends the transport anyway,
+    /// and the call then fails.
+    pub fn shutdown(&self) -> std::io::Result<()> {
+        self.socket.shutdown(std::net::Shutdown::Both)
+    }
 }
 
 // Connection ID counter

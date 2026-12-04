@@ -118,7 +118,20 @@ impl OraMeta {
     /// `EXPLAIN PLAN` on the metadata session (it inserts into PLAN_TABLE,
     /// which must not open a transaction on the user's session), then reads
     /// the rows for the tree and `DBMS_XPLAN.DISPLAY` for the raw text.
-    pub(crate) async fn explain(&self, stmt: &str, tracer: &Tracer) -> Result<Plan> {
+    pub(crate) async fn explain(&self, stmt: &str, schema: Option<&str>, tracer: &Tracer) -> Result<Plan> {
+        // Resolve names in the tab's schema; back to the user's own after.
+        let other = schema.filter(|s| *s != self.user);
+        if let Some(s) = other {
+            self.meta_exec(&format!("ALTER SESSION SET CURRENT_SCHEMA = {}", quote_ident(s, Engine::Oracle)), tracer).await?;
+        }
+        let result = self.explain_here(stmt, tracer).await;
+        if other.is_some() {
+            let _ = self.meta_exec(&format!("ALTER SESSION SET CURRENT_SCHEMA = {}", quote_ident(&self.user, Engine::Oracle)), tracer).await;
+        }
+        result
+    }
+
+    async fn explain_here(&self, stmt: &str, tracer: &Tracer) -> Result<Plan> {
         let id = format!("jnana_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         self.meta_exec(&format!("EXPLAIN PLAN SET STATEMENT_ID = '{id}' FOR {stmt}"), tracer).await?;
         let result = async {

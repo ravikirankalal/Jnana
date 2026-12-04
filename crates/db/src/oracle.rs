@@ -393,8 +393,14 @@ FROM dual";
         self.session.break_handle()
     }
 
+    /// Logs off; when a call still holds the driver past 2 s, the socket is
+    /// shut down instead (plain TCP), so the transport never outlives close.
     pub async fn close(&self) {
-        let _ = self.session.close().await;
+        if tokio::time::timeout(std::time::Duration::from_secs(2), self.session.close()).await.is_err()
+            && let Some(h) = self.session.break_handle()
+        {
+            let _ = h.shutdown();
+        }
     }
 }
 

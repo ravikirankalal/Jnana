@@ -17,7 +17,9 @@ use super::{
 /// One MySQL / MariaDB user session. Schema reads run on the metadata lane
 /// (`meta::mysql`), cancel requests on the control lane (`control`).
 pub struct MySession {
-    session: Mutex<MySqlConnection>,
+    /// `None` once closed: the socket goes with it, also while the
+    /// `UserSession` is still held.
+    session: Mutex<Option<MySqlConnection>>,
     connection_id: u64,
 }
 
@@ -107,7 +109,7 @@ impl MySession {
         };
         tracer.record(Origin::Internal, sql, started, Ok("1 row".into()));
         let connection_id = info.session_id.parse().unwrap_or(0);
-        Ok((Self { session: Mutex::new(session), connection_id }, info))
+        Ok((Self { session: Mutex::new(Some(session)), connection_id }, info))
     }
 
     /// The connection id the control lane cancels (see `control`).
@@ -118,7 +120,8 @@ impl MySession {
     /// `early_stop`: how to stop a fetch stopped early (the control lane's
     /// cancel, which leaves a MySQL transaction open).
     pub async fn execute(&self, stmt: &str, sink: &mut Sink<'_>, early_stop: Option<&Canceller>) -> Result<Exec> {
-        let mut conn = self.session.lock().await;
+        let mut guard = self.session.lock().await;
+        let Some(conn) = guard.as_mut() else { return Ok(Exec::Error(crate::SESSION_CLOSED.into())) };
         let mut affected = 0u64;
         let mut ncols = 0;
         let mut stream = sqlx::raw_sql(AssertSqlSafe(stmt.to_string())).fetch_many(&mut *conn);
@@ -181,10 +184,16 @@ impl MySession {
 
     /// Whether the session connection still answers.
     pub async fn ping(&self) -> bool {
-        sqlx::Connection::ping(&mut *self.session.lock().await).await.is_ok()
+        match self.session.lock().await.as_mut() {
+            Some(c) => sqlx::Connection::ping(c).await.is_ok(),
+            None => false,
+        }
     }
 
     pub async fn close(&self) {
-        drop(self.session.lock().await);
+        let conn = self.session.lock().await.take();
+        if let Some(c) = conn {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), sqlx::Connection::close(c)).await;
+        }
     }
 }

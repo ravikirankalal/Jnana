@@ -1386,10 +1386,14 @@ pub(crate) fn start_upkeep(user: &Arc<crate::UserSession>) {
                 user.actor.apply(Input::LinkLost { in_flight: None, epoch });
                 continue;
             }
+            // Decided under the run lock: a run waiting for it can't use the
+            // transaction between the idle check and its rollback. A busy
+            // session is in use, so it needs neither this tick's rollback nor
+            // its ping.
+            let Ok(_lock) = user.run_lock.try_lock() else { continue };
             for action in user.actor.apply(Input::Tick).actions {
                 match action {
                     Action::Rollback { txn, cause } => {
-                        let _lock = user.run_lock.lock().await;
                         let _ = user.send_end(txn, TxnEnd::Rollback(cause), Origin::Internal).await;
                     }
                     Action::Ping => {
