@@ -5,6 +5,8 @@
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -15,28 +17,42 @@ const KNOWN_PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const NOT_RUNNING: &str = "Jnana isn't running with JNANA_AUTOMATION=1";
 
-/// Runs the bridge until stdin closes; the process's exit code.
+/// Runs the bridge until stdin closes; the process's exit code. Each
+/// `tools/call` runs on its own thread, so a `press escape` reaches the app
+/// while a `terminal_send` is still waiting for its run.
 pub fn run() -> i32 {
     let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout();
-    let mut next_id: u64 = 1;
+    let out = Arc::new(Mutex::new(std::io::stdout()));
+    let next_id = Arc::new(AtomicU64::new(1));
+    let write = |out: &Mutex<std::io::Stdout>, answer: &Value| {
+        if let Ok(mut out) = out.lock() {
+            let _ = writeln!(out, "{answer}").and_then(|_| out.flush());
+        }
+    };
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
             continue;
         }
-        let answer = match serde_json::from_str::<Value>(&line) {
-            Ok(message) => handle(&message, &mut |tool: &str, args: &Value| {
-                let id = next_id;
-                next_id += 1;
-                forward(id, tool, args)
-            }),
-            Err(e) => Some(error_response(Value::Null, -32700, &format!("parse error: {e}"))),
+        let message = match serde_json::from_str::<Value>(&line) {
+            Ok(message) => message,
+            Err(e) => {
+                write(&out, &error_response(Value::Null, -32700, &format!("parse error: {e}")));
+                continue;
+            }
         };
-        if let Some(answer) = answer
-            && writeln!(stdout, "{answer}").and_then(|_| stdout.flush()).is_err()
-        {
-            break;
+        let is_call = message.get("id").is_some() && message.get("method").and_then(Value::as_str) == Some("tools/call");
+        let (out, next_id) = (out.clone(), next_id.clone());
+        let work = move || {
+            let mut call = |tool: &str, args: &Value| forward(next_id.fetch_add(1, Ordering::Relaxed), tool, args);
+            if let Some(answer) = handle(&message, &mut call) {
+                write(&out, &answer);
+            }
+        };
+        if is_call {
+            std::thread::spawn(work);
+        } else {
+            work();
         }
     }
     0

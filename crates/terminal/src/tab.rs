@@ -642,6 +642,47 @@ impl TerminalTab {
         self.editor.update(cx, |e, cx| e.insert("\n", window, cx));
     }
 
+    /// ⇥: with the menu open, takes the highlighted item (as ↵ does); else
+    /// completes the word at the cursor: one candidate is inserted, several
+    /// fill in their common prefix and open the menu. Never inserts spaces.
+    fn on_complete(&mut self, _: &crate::Complete, window: &mut Window, cx: &mut Context<Self>) {
+        if self.completion_open(cx) {
+            window.dispatch_action(Box::new(gpui_kit::component::input::Enter { secondary: false, shift: false }), cx);
+            return;
+        }
+        self.complete_at_cursor(window, cx);
+    }
+
+    /// Tab's completion at the cursor (see [`Self::on_complete`]).
+    pub fn complete_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (text, cursor) = {
+            let e = self.editor.read(cx);
+            (e.text().to_string(), e.cursor())
+        };
+        let cursor = cursor.min(text.len());
+        let (start, candidates) = crate::complete::candidates(self, &text[..cursor], true, cx);
+        let inserts: Vec<String> = candidates.into_iter().map(|c| c.insert).collect();
+        let (replace, menu) = match crate::complete::tab_action(&text[start..cursor], &inserts) {
+            crate::complete::TabAction::Nothing => return,
+            crate::complete::TabAction::Complete(word) => (Some(word), false),
+            crate::complete::TabAction::Menu(prefix) => (prefix, true),
+        };
+        if let Some(word) = replace {
+            let new_text = format!("{}{word}{}", &text[..start], &text[cursor..]);
+            let at = &new_text[..start + word.len()];
+            let line = at.matches('\n').count() as u32;
+            let character = at.rsplit('\n').next().map_or(0, |l| l.encode_utf16().count()) as u32;
+            self.editor.update(cx, |e, cx| {
+                e.set_value(new_text, window, cx);
+                e.set_cursor_position(Position { line, character }, window, cx);
+            });
+        }
+        if menu {
+            self.editor.update(cx, |e, cx| e.show_completions(window, cx));
+        }
+        cx.notify();
+    }
+
     /// Runs `text` as typed at the prompt (the prompt is cleared).
     pub fn submit(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if text.trim().is_empty() || self.running.is_some() || self.held {

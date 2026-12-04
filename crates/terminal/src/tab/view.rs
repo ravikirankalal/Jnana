@@ -696,6 +696,7 @@ impl Render for TerminalTab {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_submit))
             .on_action(cx.listener(Self::on_new_line))
+            .on_action(cx.listener(Self::on_complete))
             .on_action(cx.listener(Self::on_interrupt))
             .on_action(cx.listener(Self::on_history_up))
             .on_action(cx.listener(Self::on_history_down))
