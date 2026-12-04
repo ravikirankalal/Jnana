@@ -1,10 +1,11 @@
 <div align="center">
 
-# Jnana
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="brand/applications/readme-header-dark.png">
+  <img alt="Jnana: a fast, native SQL client that shows you everything it does. PostgreSQL, MySQL / MariaDB, Oracle." src="brand/applications/readme-header-light.png" width="100%">
+</picture>
 
-**A fast, native SQL client that shows you everything it does.**
-
-PostgreSQL · MySQL / MariaDB · Oracle — one small binary, no client libraries, no JVM, no Electron.
+One small binary: no client libraries, no JVM, no Electron.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/showcase/hero-dark.png">
