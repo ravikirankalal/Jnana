@@ -331,6 +331,9 @@ fn oracle_read_only_shows_the_read_only_user_advice(cx: &mut TestAppContext) {
     scroll_down(cx, window, "name");
     look(cx, window, |window, _| {
         assert!(window.try_find("oracle-read-only-advice").is_some(), "Oracle can't enforce read-only: advice shown");
+        // The user name is part of the sentence, so it wraps with it.
+        let guard = window.find("oracle-advice-guard");
+        assert!(guard.label().is_some_and(|l| l.ends_with("This connection signs in as NFS_OPS.")), "{:?}", guard.label());
         assert!(window.try_find("read-only-enforced").is_none());
     });
     // Copy puts the example grant on the clipboard.

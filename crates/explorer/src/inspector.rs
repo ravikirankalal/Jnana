@@ -303,6 +303,16 @@ impl Inspector {
 
     /// Names the table tab the details come from while another (regular)
     /// tab is in front; `None` when the shown table is the front tab's own.
+    /// Shows nothing (the connection in front has no table to show).
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        if self.object.is_some() || self.from_tab.is_some() {
+            self.object = None;
+            self.from_tab = None;
+            self.blocked = None;
+            cx.notify();
+        }
+    }
+
     pub fn set_from_tab(&mut self, tab: Option<SharedString>, cx: &mut Context<Self>) {
         if self.from_tab != tab {
             self.from_tab = tab;

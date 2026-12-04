@@ -969,11 +969,16 @@ impl ConnectionDialog {
                                     .child(advice.title),
                             )
                             .child(advice.why)
-                            .child(
-                                div()
-                                    .child(advice.guard)
-                                    .child(div().font_family(mono.clone()).child(format!("{}.", advice.user))),
-                            )
+                            // One run of text, so the name wraps with the
+                            // words before it; the name stands out by weight.
+                            .child({
+                                let text = format!("{}{}.", advice.guard, advice.user);
+                                let name = advice.guard.len()..advice.guard.len() + advice.user.len();
+                                let strong = gpui_kit::HighlightStyle { font_weight: Some(FontWeight::MEDIUM), ..Default::default() };
+                                div().id("oracle-advice-guard").test_support().aria_label(gpui_kit::SharedString::from(text.clone())).child(
+                                    gpui_kit::StyledText::new(gpui_kit::SharedString::from(text)).with_highlights(vec![(name, strong)]),
+                                )
+                            })
                             .child(
                                 h_flex()
                                     .items_start()

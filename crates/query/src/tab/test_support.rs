@@ -19,6 +19,14 @@ use std::time::Duration;
 use super::QueryTab;
 
 impl QueryTab {
+    /// The tab waits in the join picker for `connection`, as when attaching
+    /// found every session in use (`AttachError::Choose`); nothing waits on it.
+    pub fn simulate_join_pick(&mut self, connection: uuid::Uuid, cx: &mut Context<Self>) {
+        self.join_pick = Some(super::JoinPick { connection, then: None });
+        cx.emit(super::QueryTabEvent::SessionPickChanged);
+        cx.notify();
+    }
+
     /// Puts `handle` in the tab as its running run (no server): closing the
     /// tab, or Cancel, reaches it. `cancel_off`: the connection can't cancel.
     pub fn simulate_running(&mut self, handle: jnana_db::RunHandle, cancel_off: bool, cx: &mut Context<Self>) {
