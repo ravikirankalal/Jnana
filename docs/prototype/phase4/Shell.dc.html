@@ -214,7 +214,7 @@
               <div style="display: flex; align-items: stretch">
                 <button type="button" style="{{resTab}}">Results</button>
                 <button type="button" style="{{msgTab}}">Messages<span style="{{s.count}}">{{msgCount}}</span></button>
-                <button type="button" style="{{s.otab}}">Activity<span style="{{s.count}}">9</span></button>
+                <button type="button" style="{{actTab}}">Activity<span style="{{s.count}}">{{actCount}}</span></button>
               </div>
               <sc-if value="{{stmtSel}}" hint-placeholder-val="{{ false }}">
                 <div style="display: flex; align-items: center; padding: 0 8px"><button type="button" aria-haspopup="menu" title="Results of the chosen statement" style="{{s.ghostSm}}">{{stmtLabel}}<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></div>
@@ -233,6 +233,7 @@
                 </div>
               </sc-if>
               <span style="flex: 1"></span>
+              <sc-if value="{{resTools}}" hint-placeholder-val="{{ true }}">
               <div style="display: flex; align-items: center; gap: 2px; padding: 0 6px 0 10px">
                 <span style="display: flex; align-items: center; gap: 8px; padding-right: 8px"><span style="{{s.receipt}}">{{rowsLabel}}</span><span style="{{s.receiptMono}}">{{ms}}</span></span>
                 <sc-if value="{{showEdit}}" hint-placeholder-val="{{ false }}">
@@ -245,6 +246,7 @@
                 <button type="button" aria-label="More" style="{{s.iconSm}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>
                 <button type="button" aria-label="Maximize results" style="{{s.iconSm}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button>
               </div>
+              </sc-if>
             </div>
 
             <!-- Session lost: what was lost, and what Jnana did -->
@@ -276,7 +278,7 @@
             <!-- Edit mode strip -->
             <sc-if value="{{editOn}}" hint-placeholder-val="{{ false }}">
               <div role="status" style="{{s.editStrip}}">
-                <span>Editing <span style="{{s.fgMono}}">public.orders</span>. Changes are reviewed before they run.</span>
+                <span>Editing <span style="{{s.fgMono}}">{{editTarget}}</span>. Changes are reviewed before they run.</span>
                 <span style="display: flex; align-items: center; gap: 6px">
                   <sc-if value="{{hasChanges}}" hint-placeholder-val="{{ true }}">
                     <span style="font-weight: 500; padding-right: 4px">3 changes</span>
@@ -364,6 +366,29 @@
                 </div>
               </sc-if>
             </div>
+            </sc-if>
+            <!-- Activity: every statement sent on any connection (phase 1 layout, Main.dc.html isActivity) -->
+            <sc-if value="{{showActivity}}" hint-placeholder-val="{{ false }}">
+              <div role="table" aria-label="Activity" style="display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; font-size: 12.5px">
+                <div role="row" style="{{s.actHead}}">
+                  <div role="columnheader" style="padding: 0 12px">Time</div>
+                  <div role="columnheader" style="padding: 0 10px">Origin</div>
+                  <div role="columnheader" style="padding: 0 10px">Connection</div>
+                  <div role="columnheader" style="padding: 0 10px">Statement</div>
+                  <div role="columnheader" style="padding: 0 10px; text-align: right">Duration</div>
+                  <div role="columnheader" style="padding: 0 12px">Result</div>
+                </div>
+                <sc-for list="{{activity}}" as="a" hint-placeholder-count="10">
+                  <div role="row" style="{{a.style}}">
+                    <div role="cell" style="{{s.actTime}}">{{a.time}}</div>
+                    <div role="cell" style="padding: 0 10px"><span style="{{a.originStyle}}">{{a.origin}}</span></div>
+                    <div role="cell" style="{{s.actConn}}">{{a.conn}}</div>
+                    <div role="cell" title="{{a.full}}" style="{{s.actSql}}"><span>{{a.sql}}</span><sc-if value="{{a.vals}}" hint-placeholder-val="{{ false }}"><span style="{{s.actVals}}">{{a.vals}}</span></sc-if></div>
+                    <div role="cell" style="{{s.actMs}}">{{a.ms}}</div>
+                    <div role="cell" style="{{a.resStyle}}">{{a.res}}</div>
+                  </div>
+                </sc-for>
+              </div>
             </sc-if>
             <!-- Paging status line -->
             <sc-if value="{{paging}}" hint-placeholder-val="{{ false }}">
@@ -615,13 +640,41 @@
       <div role="dialog" aria-label="Review changes" style="{{s.dialogLg}}">
         <div style="display: flex; flex-direction: column; gap: 6px">
           <span style="{{s.dialogTitle}}">Review changes</span>
-          <span style="{{s.dialogBody}}">3 changes to public.orders on orders (Production), in one transaction.</span>
+          <span style="{{s.dialogBody}}">{{reviewSummary}}</span>
         </div>
+        <sc-if value="{{reviewPlain}}" hint-placeholder-val="{{ true }}">
         <div style="{{s.sqlBox}}">
           <sc-for list="{{reviewSql}}" as="l" hint-placeholder-count="6">
             <div style="white-space: pre"><sc-for list="{{l.segs}}" as="g"><span style="{{g.style}}">{{g.text}}</span></sc-for></div>
           </sc-for>
         </div>
+        </sc-if>
+        <!-- Bound edits: what runs (SQL and values) or a literal preview for copying -->
+        <sc-if value="{{reviewTabs}}" hint-placeholder-val="{{ false }}">
+          <div style="display: flex; flex-direction: column; gap: 6px">
+            <div style="{{s.rvPanel}}">
+              <div style="{{s.rvHead}}">
+                <div role="tablist" aria-label="Show the changes as" style="display: flex; align-items: stretch">
+                  <sc-for list="{{rvTabs}}" as="v" hint-placeholder-count="2"><button type="button" role="tab" aria-selected="{{v.sel}}" style="{{v.style}}">{{v.label}}</button></sc-for>
+                </div>
+                <sc-if value="{{rvCopy}}" hint-placeholder-val="{{ true }}"><button type="button" title="Copy the SQL shown" style="{{s.rvCopy}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>Copy</button></sc-if>
+                <sc-if value="{{rvCopied}}" hint-placeholder-val="{{ false }}"><span role="status" style="{{s.rvCopied}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Copied</span></sc-if>
+              </div>
+              <div role="tabpanel" style="{{s.rvBody}}">
+                <sc-for list="{{rvLines}}" as="l" hint-placeholder-count="9">
+                  <div style="{{l.style}}"><sc-for list="{{l.segs}}" as="g"><span style="{{g.style}}">{{g.text}}</span></sc-for></div>
+                </sc-for>
+              </div>
+            </div>
+            <sc-if value="{{rvLiteralNote}}" hint-placeholder-val="{{ false }}"><span style="{{s.rvNote}}">For copying. Jnana runs the SQL with its values bound, not this text.</span></sc-if>
+          </div>
+        </sc-if>
+        <!-- A value that can't be bound, found before anything is sent -->
+        <sc-if value="{{bindError}}" hint-placeholder-val="{{ false }}">
+          <div role="alert" style="{{s.errBox}}">
+            <span style="display: flex; align-items: flex-start; gap: 8px; font-weight: 500; line-height: 18px"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="flex: none; margin-top: 2px"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h0"/></svg><span>{{bindError}}</span></span>
+          </div>
+        </sc-if>
         <sc-if value="{{reviewError}}" hint-placeholder-val="{{ false }}">
           <div role="alert" style="{{s.errBox}}">
             <span style="display: flex; align-items: center; gap: 8px; font-weight: 500"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16h0"/></svg>Rolled back. Nothing was changed.</span>
@@ -630,7 +683,7 @@
         </sc-if>
         <div style="display: flex; align-items: center; justify-content: flex-end; gap: 8px">
           <button type="button" style="{{s.btnOutline}}">Cancel</button>
-          <button type="button" style="{{s.btnPrimary}}">Apply</button>
+          <button type="button" aria-disabled="{{applyOff}}" style="{{applyStyle}}">Apply</button>
         </div>
       </div>
     </div>
@@ -668,7 +721,7 @@
   </sc-if>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"p4":{"editor":"enum","options":["none","lostTxn","manualLost","unknown","notRestored","noCancel","sessions","joinPicker","sharePicker"],"default":"none"},"env":{"editor":"enum","options":["production","staging","development"],"default":"production"},"conn":{"editor":"enum","options":["connected","connecting","reconnecting","lost","idle"],"default":"connected"},"other":{"editor":"enum","options":["connected","connecting","reconnecting","lost","idle"],"default":"connected"},"notice":{"editor":"enum","options":["none","reconnected"],"default":"none"},"fresh":{"editor":"boolean","default":false},"frontLabel":{"editor":null},"tabNote":{"editor":null},"scene":{"editor":"enum","options":["scripts","prodConfirm","prodConfirmFile","prodDDL","sortSql","editDisabled","statements","outline","running","runFile","filterPopover","headerMenu","editOff","editsDone","tableScript","tableScriptDb","tableNoFile","database","close","disk","saveFailed","fileMenu","folderMenu","prefs","sort","find","edits","review","reviewError","readonly"],"default":"statements"},"$preview":{"width":1440,"height":900}}'>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light"],"default":"dark"},"p4":{"editor":"enum","options":["none","lostTxn","manualLost","unknown","notRestored","noCancel","sessions","joinPicker","sharePicker"],"default":"none"},"env":{"editor":"enum","options":["production","staging","development"],"default":"production"},"conn":{"editor":"enum","options":["connected","connecting","reconnecting","lost","idle"],"default":"connected"},"other":{"editor":"enum","options":["connected","connecting","reconnecting","lost","idle"],"default":"connected"},"notice":{"editor":"enum","options":["none","reconnected"],"default":"none"},"fresh":{"editor":"boolean","default":false},"frontLabel":{"editor":null},"tabNote":{"editor":null},"scene":{"editor":"enum","options":["scripts","prodConfirm","prodConfirmFile","prodDDL","sortSql","editDisabled","statements","outline","running","runFile","filterPopover","headerMenu","editOff","editsDone","tableScript","tableScriptDb","tableNoFile","database","close","disk","saveFailed","fileMenu","folderMenu","prefs","sort","find","edits","review","reviewError","reviewBinds","reviewLiteral","reviewCopied","reviewBindError","activityBinds","readonly"],"default":"statements"},"$preview":{"width":1440,"height":900}}'>
 class Component extends DCLogic {
   renderVals() {
     const dark = (this.props.theme ?? 'dark') === 'dark';
@@ -676,6 +729,11 @@ class Component extends DCLogic {
     const p4 = this.props.p4 ?? 'none';
     const env = this.props.env ?? 'production';
     const stmtScene = ['statements', 'outline', 'running', 'runFile', 'prodConfirm'].includes(scene);
+    // Batch C: grid edits sent with bound values
+    const bindScene = ['reviewBinds', 'reviewLiteral', 'reviewCopied'].includes(scene);
+    const oraScene = scene === 'reviewBindError';
+    const actScene = scene === 'activityBinds';
+    const ORA_TABLE = 'NFS_CBK_ACCEPTANCE_LOG';
     const t = dark ? {
       bg: '#17191E', chrome: '#1B1E24', muted: '#262A32', hover: '#22262D', border: '#2C3039', popover: '#1E2128',
       fg: '#E4E2DC', mutedFg: '#9AA0AB', lineNo: '#5C6370', primary: '#7D9BF0', onPrimary: '#10131A', sel: 'rgba(125,155,240,0.16)',
@@ -698,11 +756,11 @@ class Component extends DCLogic {
     const view = scriptsGroup ? 'scripts' : 'database';
     const tableScript = scene === 'tableScript' || scene === 'tableScriptDb';
     const tableNoFile = scene === 'tableNoFile';
-    const front = tableScript ? 'orders' : tableNoFile ? 'customers' : scene === 'close' ? 'Query 3' : scene === 'prodConfirmFile' ? 'recon_cleanup.sql' : scene === 'prodDDL' ? 'add_reviewed_by.sql' : scriptsGroup ? 'chargebacks_daily.sql'
+    const front = oraScene ? ORA_TABLE : tableScript ? 'orders' : tableNoFile ? 'customers' : scene === 'close' ? 'Query 3' : scene === 'prodConfirmFile' ? 'recon_cleanup.sql' : scene === 'prodDDL' ? 'add_reviewed_by.sql' : scriptsGroup ? 'chargebacks_daily.sql'
       : scene === 'find' ? 'Query 3' : scene === 'readonly' ? 'revenue_by_country' : 'orders';
-    const isTableTab = ['orders', 'customers', 'revenue_by_country'].includes(front);
+    const isTableTab = ['orders', 'customers', 'revenue_by_country', ORA_TABLE].includes(front);
     const inspector = scene === 'database' || tableScript;
-    const gridKey = scene === 'prodConfirmFile' ? 'returning' : scene === 'prodDDL' ? 'none' : tableNoFile ? 'customers' : scene === 'editDisabled' ? 'statusAgg' : tableScript || scene === 'database' ? 'orders'
+    const gridKey = oraScene ? 'oraEdits' : bindScene ? 'edits' : actScene ? 'orders' : scene === 'prodConfirmFile' ? 'returning' : scene === 'prodDDL' ? 'none' : tableNoFile ? 'customers' : scene === 'editDisabled' ? 'statusAgg' : tableScript || scene === 'database' ? 'orders'
       : scene === 'editOff' ? 'orders'
       : ['sort', 'sortSql', 'filterPopover', 'headerMenu'].includes(scene) ? 'sorted' : scene === 'find' ? 'find'
       : ['edits', 'review', 'reviewError', 'editsDone'].includes(scene) ? 'edits'
@@ -875,7 +933,7 @@ class Component extends DCLogic {
     const hl = (line) => {
       if (/^\s*--/.test(line)) return [{ text: line, style: col(t.lineNo) }];
       const out = [];
-      const re = /('[^']*')|(\b\d+(?:\.\d+)?\b)|([A-Za-z_][A-Za-z_0-9]*)|(\s+|[^\sA-Za-z_'0-9]+)/g;
+      const re = /('[^']*')|(\$\d+|\b\d+(?:\.\d+)?\b)|([A-Za-z_][A-Za-z_0-9]*)|(\s+|[^\sA-Za-z_'0-9$]+|\$)/g;
       let m;
       while ((m = re.exec(line))) {
         const style = m[1] ? col(t.str) : m[2] ? col(t.num) : (m[3] && KW.has(m[3])) ? col(t.kw) : col(t.fg);
@@ -922,7 +980,7 @@ class Component extends DCLogic {
       ];
       if (scene === 'prodDDL') tree = [head('nfs-ora', '~/Documents/Jnana', {}), row(0, 'file', 'add_reviewed_by.sql', '', { sel: true }), row(0, 'file', 'Query 1.sql', '', {})];
     } else {
-      const openOrders = ['database', 'tableScriptDb', 'sort', 'find', 'edits', 'review', 'reviewError', 'filterPopover', 'headerMenu', 'editOff', 'editsDone', 'editDisabled', 'sortSql'].includes(scene);
+      const openOrders = bindScene || actScene || ['database', 'tableScriptDb', 'sort', 'find', 'edits', 'review', 'reviewError', 'filterPopover', 'headerMenu', 'editOff', 'editsDone', 'editDisabled', 'sortSql'].includes(scene);
       tree = [
         head('Recent', '', { }),
         row(0, 'hist', 'SELECT * FROM public.orde…', 'now', {}),
@@ -936,10 +994,21 @@ class Component extends DCLogic {
         head('nfs', '7 objects', { gap: true, closed: true, hot: scene === 'database', refreshLabel: 'Refresh schema' })
       ];
       // Fix the hover row: its refresh shows, the meta hides
+      if (oraScene) tree = [
+        head('Recent', '', {}),
+        row(0, 'hist', 'SELECT * FROM NFS_OPS.NFS…', 'now', {}),
+        head('NFS_OPS', '6 objects', { gap: true }),
+        row(0, 'table', 'NFS_ACQUIRER_FM_DISPUTE_TXN', '≈ 1.2M', { kind: 'closed' }),
+        row(0, 'table', ORA_TABLE, '≈ 88k', { kind: 'closed', sel: true, open: true }),
+        row(0, 'table', 'NFS_CBK_RAISE_LOG', '≈ 61k', { kind: 'closed' }),
+        row(0, 'table', 'NFS_RECON_EXCEPTION_QUEUE', '≈ 9.4k', { kind: 'closed' }),
+        row(0, 'table', 'NFS_SETTLEMENT_BATCH', '≈ 3.1k', { kind: 'closed' }),
+        row(0, 'view', 'NFS_DAILY_CHARGEBACKS', 'view', { kind: 'closed' })
+      ];
     }
 
     // Query tabs
-    const tabDefs = scene === 'prodDDL' ? [['Query 1', 'query'], ['add_reviewed_by.sql', 'file']]
+    const tabDefs = oraScene ? [['Query 1', 'query'], [ORA_TABLE, 'table']] : scene === 'prodDDL' ? [['Query 1', 'query'], ['add_reviewed_by.sql', 'file']]
       : scene === 'prodConfirmFile' ? [['Query 3', 'query'], ['chargebacks_daily.sql', 'file'], ['recon_cleanup.sql', 'file']]
       : nfsConn
       ? [['Query 3', 'query', scene === 'close'], ['chargebacks_daily.sql', 'file', scene === 'disk' || scene === 'saveFailed'], tableScript ? ['orders', 'table'] : tableNoFile ? ['customers', 'table'] : ['settlement_mismatch.sql', 'file']]
@@ -1011,7 +1080,8 @@ class Component extends DCLogic {
       };
     });
     const lockedText = ['sort', 'sortSql', 'filterPopover', 'headerMenu'].includes(scene) ? "SELECT * FROM public.orders WHERE status = 'paid' AND total > 100 ORDER BY total DESC LIMIT 100;"
-      : ['edits', 'review', 'reviewError', 'editsDone'].includes(scene) ? "SELECT * FROM public.orders WHERE status = 'pending' LIMIT 100;"
+      : oraScene ? 'SELECT * FROM NFS_OPS.' + ORA_TABLE + ' FETCH FIRST 100 ROWS ONLY'
+      : ['edits', 'review', 'reviewError', 'editsDone'].includes(scene) || bindScene ? "SELECT * FROM public.orders WHERE status = 'pending' LIMIT 100;"
       : front === 'revenue_by_country' ? 'SELECT * FROM public.revenue_by_country LIMIT 100;'
       : front === 'customers' ? 'SELECT * FROM public.customers LIMIT 100;'
       : 'SELECT * FROM public.orders LIMIT 100;';
@@ -1037,6 +1107,7 @@ class Component extends DCLogic {
       status: { cols: [['status', 200, 't'], ['count', 100, 'r']], rows: [['ACCEPTED', 1290], ['CLOSED', 5120], ['PRE_ARBITRATION', 412], ['REJECTED', 233]] },
       returning: { cols: [['id', 90, 'r'], ['rrn', 150, 'm'], ['accepted_at', 250, 'm']], rows: [[88012, '630815441207', '2025-11-28 09:14:02+00'], [88019, '630815441288', '2025-11-28 09:40:51+00'], [88027, '630815441301', '2025-11-28 10:02:17+00'], [88031, '630815441355', '2025-11-28 11:26:44+00'], [88046, '630815441412', '2025-11-28 13:05:09+00'], [88052, '630815441479', '2025-11-28 14:48:30+00'], [88060, '630815441503', '2025-11-28 16:12:58+00'], [88073, '630815441566', '2025-11-29 08:31:20+00'], [88081, '630815441590', '2025-11-29 09:57:43+00'], [88094, '630815441617', '2025-11-29 12:20:06+00']] },
       none: { cols: [], rows: [] },
+      oraEdits: { cols: [['ID', 90, 'r'], ['RRN', 150, 'm'], ['NETWORK', 120, 't'], ['AMOUNT', 120, 'r'], ['ACCEPTED_AT', 250, 'm']], rows: [[88012, '630815441207', 'RuPay', '1840.00'], [88019, '630815441288', 'Visa', '312.50'], [88027, '630815441301', 'RuPay', '1250.00'], [88031, '630815441355', 'Mastercard', '96.40'], [88046, '630815441412', 'RuPay', '2210.75'], [88052, '630815441479', 'Visa', '58.00'], [88060, '630815441503', 'RuPay', '734.20'], [88073, '630815441566', 'Mastercard', '1405.00'], [88081, '630815441590', 'RuPay', '420.10'], [88094, '630815441617', 'Visa', '999.99']].map((r, i) => [...r, ['2025-11-28 09:14:02', '2025-11-28 09:40:51', '2025-11-28 10:02:17', '2025-11-28 11:26:44', '2025-11-28 13:05:09', '2025-11-28 14:48:30', '2025-11-28 16:12:58', '2025-11-29 08:31:20', '2025-11-29 09:57:43', '2025-11-29 12:20:06'][i]]) },
       statusAgg: { cols: [['status', 160, 't'], ['count', 100, 'r']], rows: [['cancelled', 18240], ['delivered', 40120], ['paid', 39876], ['pending', 40211], ['refunded', 20017], ['shipped', 41536]] },
       late: { cols: [['late_disputes', 140, 'r'], ['oldest', 250, 'm']], rows: [[37, '2026-08-14 10:02:11.204551+00']] },
       revenue: { cols: [['country', 120, 't'], ['orders', 110, 'r'], ['revenue', 150, 'r']], rows: [['DE', 8412, '1204331.20'], ['IN', 7930, '988120.45'], ['US', 7104, '1650882.10'], ['NL', 5021, '702310.00'], ['KR', 4876, '690145.75'], ['PT', 3990, '402118.30'], ['EG', 3512, '298004.60'], ['NO', 3307, '511782.90'], ['MX', 2985, '276540.15'], ['FR', 2760, '384001.00'], ['BR', 2411, '230917.80'], ['JP', 2290, '415662.25']] },
@@ -1050,11 +1121,11 @@ class Component extends DCLogic {
       finput: 'width: 100%; height: 24px; box-sizing: border-box; padding: 0 7px; border-radius: 4px; outline: none; font-family: ' + mono + '; font-size: 12px; color: ' + t.fg + '; background: ' + (filters[name] ? t.bg : 'transparent') + '; border: 1px solid ' + (filters[name] ? t.primary : t.border) + ';'
     }));
     const cellBase = (w, kind) => 'width: ' + w + 'px; flex: none; height: 100%; display: flex; align-items: center; padding: 0 12px; box-sizing: border-box; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;' + (kind === 'r' ? ' justify-content: flex-end; font-family: ' + mono + ';' : kind === 'm' ? ' font-family: ' + mono + ';' : '');
-    const editsMode = gridKey === 'edits';
+    const editsMode = gridKey === 'edits' || gridKey === 'oraEdits';
     const editOn = editsMode;
     let matchNo = 0;
     const gridRows = (this.props.fresh ? [] : G.rows).map((cells, i) => {
-      const deleted = editsMode && cells[0] === 25;
+      const deleted = editsMode && (cells[0] === 25 || cells[0] === 88052);
       return {
         n: i + 1, ck: editOn, ckBlank: false, checked: deleted,
         numStyle: 'width: 44px; flex: none; text-align: right; padding-right: 12px; box-sizing: border-box; font-family: ' + mono + '; font-size: 11px; color: ' + t.lineNo + ';',
@@ -1063,6 +1134,8 @@ class Component extends DCLogic {
           const [name, w, kind] = G.cols[j];
           let extra = '';
           if (editsMode && cells[0] === 10 && name === 'status') { v = 'cancelled'; extra = ' background: ' + t.editTint + ';'; }
+          if (gridKey === 'oraEdits' && cells[0] === 88027 && name === 'AMOUNT') { v = '1,250.00'; extra = ' background: ' + t.editTint + ';'; }
+          if (gridKey === 'oraEdits' && cells[0] === 88031 && name === 'NETWORK') { v = 'Visa'; extra = ' background: ' + t.editTint + ';'; }
           if (editOn && cells[0] === 15 && name === 'total') extra = ' box-shadow: inset 0 0 0 1px ' + t.lineNo + ';';
           if (scene === 'editOff' && i === 1 && name === 'status') extra = ' box-shadow: inset 0 0 0 1.5px ' + t.primary + ';';
           if (gridKey === 'find' && v === 'refunded') { matchNo += 1; extra = ' background: ' + (matchNo === 3 ? t.matchCur : t.match) + ';'; }
@@ -1070,8 +1143,8 @@ class Component extends DCLogic {
         })
       };
     });
-    if (editsMode) {
-      const nr = ['new', '31677', 'pending', '58.22', 'default', 'default'];
+    if (gridKey === 'edits') {
+      const nr = ['new', '31677', 'pending', '58.22', bindScene ? '2026-12-04 09:30:00+00' : 'default', 'default'];
       gridRows.push({
         n: '+', ck: false, ckBlank: true, checked: false, numStyle: 'width: 44px; flex: none; text-align: right; padding-right: 12px; box-sizing: border-box; font-family: ' + mono + '; font-size: 11px; color: ' + t.green + ';',
         style: 'display: flex; align-items: center; height: 30px; flex: none; font-size: 13px; background: ' + t.addTint + ';',
@@ -1087,16 +1160,17 @@ class Component extends DCLogic {
     const cols = [['PK', 'id', 'bigint', 'not null'], ['FK', 'customer_id', 'bigint', 'not null'], ['', 'status', 'text', 'not null'], ['', 'total', 'numeric(12,2)', 'not null'], ['', 'placed_at', 'timestamptz', 'not null'], ['', 'ref', 'uuid', 'not null']].map(([key, name, type, nullable]) => ({ key, name, type, nullable }));
 
     // Menus
-    const menuKind = scene === 'fileMenu' ? 'file' : scene === 'folderMenu' ? 'folder' : scene === 'headerMenu' ? 'header' : scene === 'editOff' ? 'cell' : '';
-    const item = (label, danger, keys) => ({ item: true, sep: false, label, keys: keys || '', style: 'display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 28px; padding: 0 8px; border: none; border-radius: 4px; font: inherit; font-size: 13px; text-align: left; cursor: default; color: ' + (danger ? t.red : t.fg) + '; background: ' + (['Rename', 'Remove from Jnana', 'Sort ascending', 'Filter by this value'].includes(label) ? t.hover : 'transparent') + ';' });
+    const menuKind = actScene ? 'activity' : scene === 'fileMenu' ? 'file' : scene === 'folderMenu' ? 'folder' : scene === 'headerMenu' ? 'header' : scene === 'editOff' ? 'cell' : '';
+    const item = (label, danger, keys) => ({ item: true, sep: false, label, keys: keys || '', style: 'display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 28px; padding: 0 8px; border: none; border-radius: 4px; font: inherit; font-size: 13px; text-align: left; cursor: default; color: ' + (danger ? t.red : t.fg) + '; background: ' + (['Rename', 'Remove from Jnana', 'Sort ascending', 'Filter by this value', 'Copy as literal SQL'].includes(label) ? t.hover : 'transparent') + ';' });
     const sep = { item: false, sep: true, label: '', keys: '', style: '' };
-    const menuItems = menuKind === 'header' ? [item('Sort ascending'), item('Sort descending'), sep, item('Filter…'), item('Hide column'), sep, item('Copy name')]
+    const menuItems = menuKind === 'activity' ? [item('Copy cell', false, 'Ctrl+C'), item('Copy row', false, 'Ctrl+Shift+C'), sep, item('Copy as literal SQL')]
+      : menuKind === 'header' ? [item('Sort ascending'), item('Sort descending'), sep, item('Filter…'), item('Hide column'), sep, item('Copy name')]
       : menuKind === 'cell' ? [item('Filter by this value'), item('Exclude this value'), sep, item('Copy value', false, 'Ctrl+C')]
       : menuKind === 'file'
       ? [item('New script'), item('New folder'), sep, item('Rename', false, 'F2'), item('Duplicate'), item('Reveal in Finder'), sep, item('Move to Trash', true)]
       : [item('New script'), item('New folder'), item('Refresh folder'), item('Reveal in Finder'), sep, item('Remove from Jnana')];
-    const menuTop = menuKind === 'file' ? 508 : menuKind === 'header' ? 470 : menuKind === 'cell' ? 518 : 350;
-    const menuLeft = menuKind === 'header' ? 520 : menuKind === 'cell' ? 584 : 258;
+    const menuTop = menuKind === 'activity' ? 548 : menuKind === 'file' ? 508 : menuKind === 'header' ? 470 : menuKind === 'cell' ? 518 : 350;
+    const menuLeft = menuKind === 'activity' ? 742 : menuKind === 'header' ? 520 : menuKind === 'cell' ? 584 : 258;
     const menuStyle = 'position: absolute; left: ' + menuLeft + 'px; top: ' + menuTop + 'px; z-index: 8; width: 210px; box-sizing: border-box; display: flex; flex-direction: column; padding: 4px; border-radius: 8px; ' + pop;
 
     const prefNav = ['General', 'Editor', 'Results', 'Scripts', 'Keyboard shortcuts', 'About'].map((label) => ({
@@ -1232,6 +1306,77 @@ class Component extends DCLogic {
       }
       return {};
     })();
+
+    // Batch C: Review with bound values (C2), the bind error (C5) and Activity rows of a bound statement (C3, C4)
+    Object.assign(s, {
+      rvPanel: 'display: flex; flex-direction: column; overflow: hidden; border-radius: 6px; border: 1px solid ' + t.border + ';',
+      rvHead: 'display: flex; align-items: stretch; justify-content: space-between; height: 30px; flex: none; box-sizing: border-box; padding-right: 4px; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      rvBody: 'display: flex; flex-direction: column; padding: 10px 12px; font-family: ' + mono + '; font-size: 12.5px; line-height: 20px; background: ' + t.bg + ';',
+      rvCopy: s.ghostSm + ' align-self: center;',
+      rvCopied: 'display: flex; align-items: center; align-self: center; gap: 6px; height: 24px; padding: 0 8px; font-size: 12px; font-weight: 500; color: ' + t.green + ';',
+      rvNote: 'font-size: 12px; color: ' + t.mutedFg + ';',
+      actHead: 'display: grid; grid-template-columns: 96px 72px 90px minmax(300px, 1fr) 90px 170px; height: 30px; flex: none; align-items: center; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + '; font-size: 12px; font-weight: 600;',
+      actTime: 'padding: 0 12px; font-family: ' + mono + '; font-size: 11.5px; color: ' + t.mutedFg + ';',
+      actConn: 'padding: 0 10px; color: ' + t.mutedFg + '; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;',
+      actSql: 'padding: 0 10px; font-family: ' + mono + '; font-size: 12px; white-space: pre; overflow: hidden; text-overflow: ellipsis;',
+      actVals: 'color: ' + t.mutedFg + ';',
+      actMs: 'padding: 0 10px; text-align: right; font-family: ' + mono + '; font-size: 12px;'
+    });
+    const B = (() => {
+      const out = { reviewPlain: scene === 'review' || scene === 'reviewError', reviewTabs: false, rvTabs: [], rvLines: [], rvCopy: false, rvCopied: false, rvLiteralNote: false, bindError: '',
+        reviewSummary: '3 changes to public.orders on orders (Production), in one transaction.', applyOff: 'false', applyStyle: s.btnPrimary,
+        editTarget: 'public.orders', actTab: s.otab, actCount: '9', showActivity: false, activity: [], resTools: true };
+      if (bindScene || oraScene) out.reviewSummary = oraScene
+        ? '3 changes to NFS_OPS.' + ORA_TABLE + ' on nfs-ora (Production), in one transaction. Values are sent separately from the SQL.'
+        : '3 changes to public.orders on orders (Production), in one transaction. Values are sent separately from the SQL.';
+      if (bindScene) {
+        const literal = scene === 'reviewLiteral';
+        const rvTab = (label, sel, first) => ({ label, sel: sel ? 'true' : 'false',
+          style: tabS(sel, 30) + ' flex: none; padding: 0 12px; font-size: 12px; margin-bottom: -1px;' + (first ? ' border-left-color: transparent;' : '') });
+        out.reviewTabs = true;
+        out.rvTabs = [rvTab('SQL and values', !literal, true), rvTab('Literal SQL', literal, false)];
+        out.rvCopy = scene !== 'reviewCopied'; out.rvCopied = scene === 'reviewCopied';
+        out.rvLiteralNote = literal;
+        // Comment lines wrap under their text, past the "-- "
+        const line = (l) => ({ segs: hl(/^--/.test(l) ? l.replace(/(\$\d+) (\w+) = /g, '$1\u00a0$2\u00a0=\u00a0') : l), style: /^--/.test(l) ? 'white-space: pre-wrap; padding-left: 3ch; text-indent: -3ch;' : 'white-space: pre;' });
+        out.rvLines = (literal ? ['BEGIN;', "UPDATE public.orders SET status = 'cancelled' WHERE id = 10;", 'DELETE FROM public.orders WHERE id = 25;', 'INSERT INTO public.orders (customer_id, status, total, placed_at)', "VALUES (31677, 'pending', 58.22, '2026-12-04 09:30:00+00');", 'COMMIT;']
+          : ['BEGIN;', 'UPDATE public.orders SET status = $1 WHERE id = $2;', "-- $1 status = 'cancelled', $2 id = 10", 'DELETE FROM public.orders WHERE id = $1;', '-- $1 id = 25', 'INSERT INTO public.orders (customer_id, status, total, placed_at)', 'VALUES ($1, $2, $3, $4);', "-- $1 customer_id = 31677, $2 status = 'pending', $3 total = 58.22, $4 placed_at = '2026-12-04 09:30:00+00'", 'COMMIT;']).map(line);
+      }
+      if (oraScene) Object.assign(out, {
+        bindError: 'AMOUNT needs a number, so these changes weren’t applied. Fix the value in the grid and review again.',
+        applyOff: 'true', applyStyle: s.btnPrimary + ' opacity: 0.5;', editTarget: 'NFS_OPS.' + ORA_TABLE,
+        connName: 'nfs-ora', otherConn: 'nfs-prod', dbName: 'NFSACQ', schema: 'NFS_OPS', engine: 'Oracle 23ai', dbUser: 'nfs_ops', pid: 'sid 412',
+        tableNameChip: 'NFS_OPS.' + ORA_TABLE, rowsLabel: '10 rows', ms: '6.12 ms'
+      });
+      if (actScene) {
+        const rows = [
+          ['14:32:07', 'You', 'orders', 'COMMIT', '', '0.6 ms', 'done'],
+          ['14:32:07', 'You', 'orders', 'INSERT INTO public.orders (customer_id, status, total, placed_at)', "  -- $1 = 31677, $2 = 'pending', $3 = 58.22, $4 = '2026-12-04 09:30:00+00'", '0.9 ms', '1 row'],
+          ['14:32:07', 'You', 'orders', 'DELETE FROM public.orders WHERE id = $1', '  -- $1 = 25', '0.7 ms', '1 row'],
+          ['14:32:07', 'You', 'orders', 'UPDATE public.orders SET status = $1 WHERE id = $2', "  -- $1 = 'cancelled', $2 = 10", '1.2 ms', '1 row'],
+          ['14:32:07', 'You', 'orders', 'BEGIN', '', '0.3 ms', 'done'],
+          ['14:31:40', 'You', 'orders', "SELECT * FROM public.orders WHERE status = 'pending' LIMIT 100", '', '2.97 ms', '8 rows'],
+          ['14:31:40', 'Jnana', 'orders', "SELECT a.attname, format_type(a.atttypid, NULL), a.attnotnull FROM pg_attribute a WHERE a.attrelid = 'public.orders'::regclass …", '', '1.8 ms', '6 rows'],
+          ['14:29:51', 'You', 'shop-dev', 'UPDATE shop.products SET added = ? WHERE id = ?', "  -- 1 = '2026-12-01', 2 = 1042", '1.4 ms', '1 row'],
+          ['14:27:12', 'You', 'orders', 'UPDATE public.customers SET country = $1 WHERE id = $2', '  -- $1 = NULL, $2 = 49997', '1.1 ms', '1 row'],
+          ['14:26:58', 'You', 'orders', 'UPDATE public.products SET image = $1 WHERE id = $2', "  -- $1 = '\\x89504e470d0a1a0a0000000d49484452000002000000020008060000007a7af4da0000000970485973000016250000162501495224f0…', $2 = 1043", '1.6 ms', '1 row'],
+          ['14:26:30', 'You', 'orders', 'SELECT count(*) FROM orderz', '', '1.2 ms', 'ERROR 42P01: relation "orderz" does not exist'],
+          ['14:26:02', 'Jnana', 'orders', 'SELECT version(), current_database(), current_user, pg_backend_pid()::text', '', '1.4 ms', '1 row'],
+          ['14:26:02', 'Jnana', 'orders', '-- connect PostgreSQL localhost:5432/shop', '', '21.6 ms', 'connected · PostgreSQL 16.15']
+        ];
+        const menuRow = 3;
+        Object.assign(out, {
+          showActivity: true, showGrid: false, showMessages: false, fbar: false, paging: false, editOn: false, resTools: false, addRow: false,
+          resTab: s.otab, msgTab: s.otab, actTab: s.otabSel, actCount: String(rows.length),
+          activity: rows.map(([time, origin, conn, sql, vals, ms, res], i) => ({ time, origin, conn, sql, vals, ms, res,
+            full: sql + (vals ? '\n' + vals.trim() : ''),
+            originStyle: 'font-size: 11px; padding: 1px 6px; border-radius: 4px; border: 1px solid ' + t.border + '; color: ' + (origin === 'You' ? t.fg : t.mutedFg) + '; background: ' + (origin === 'You' ? t.muted : 'transparent') + ';',
+            resStyle: 'padding: 0 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: ' + (res.startsWith('ERROR') ? t.red : t.mutedFg) + ';',
+            style: 'display: grid; grid-template-columns: 96px 72px 90px minmax(300px, 1fr) 90px 170px; height: 28px; flex: none; align-items: center; background: ' + (i === menuRow ? t.hover : i % 2 ? t.stripe : 'transparent') + ';' }))
+        });
+      }
+      return out;
+    })();
     const paging = !this.props.fresh && (['database', 'sort', 'sortSql', 'find', 'filterPopover', 'headerMenu', 'editOff'].includes(scene) || tableScript || tableNoFile);
     return {
       s, tree, qtabs, sql, cols, gridCols, gridRows, inspector, menuItems, menuStyle, prefNav, reviewSql,
@@ -1288,10 +1433,11 @@ class Component extends DCLogic {
         };
       })(),
       schemaTip: scene === 'database', stmtTip: scene === 'statements', stmtSel: stmtScene || scene === 'prodConfirmFile', stmtLabel: scene === 'prodConfirmFile' ? 'Statement 2 of 3' : fileRunning ? 'Statement 2 of 5' : scene === 'running' || scene === 'prodConfirm' ? 'Statement 3 of 5' : 'Statement 4 of 5', fileIdle: !fileRunning, fileRunning, outline: scene === 'outline', outlineRows, stmtKey: stmtScene, scriptTip: scene === 'scripts',
-      menu: !!menuKind, closeDialog: scene === 'close', reviewDialog: scene === 'review' || scene === 'reviewError', reviewError: scene === 'reviewError', prefsDialog: scene === 'prefs',
+      menu: !!menuKind, closeDialog: scene === 'close', reviewDialog: scene === 'review' || scene === 'reviewError' || bindScene || oraScene, reviewError: scene === 'reviewError', prefsDialog: scene === 'prefs',
       ...envVals,
       cursor: stmtScene ? 'Ln 9, Col 30' : front === 'chargebacks_daily.sql' ? 'Ln 4, Col 22' : front === 'Query 3' ? 'Ln 3, Col 44' : 'Ln 1, Col 1',
-      ...P4
+      ...P4,
+      ...B
     };
   }
 }
