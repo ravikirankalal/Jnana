@@ -392,6 +392,7 @@ async fn pg_list(s: &Arc<UserSession>, kind: ListKind, pattern: Option<&str>, ve
                 headers: vec!["Role name".into(), "Attributes".into()],
                 rows: data.iter().map(|r| r.iter().map(|c| c.as_deref()).collect()).collect(),
                 right: vec![false, false],
+                kinds: vec![crate::ValueKind::Text; 2],
             };
             return Ok(f.pg_rows(&t, Some("List of roles"), false));
         }

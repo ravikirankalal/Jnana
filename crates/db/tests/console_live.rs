@@ -155,6 +155,12 @@ fn has(out: &str, part: &str) {
 
 async fn postgres() {
     let (conn, t, mut c) = open(Engine::Postgres).await;
+    // The server details follow the current schema.
+    assert_eq!(t.server_info().current_schema, "public");
+    exec(&t, &mut c, "SET search_path TO pg_catalog, public;", None).await;
+    assert_eq!(t.server_info().current_schema, "pg_catalog");
+    exec(&t, &mut c, "SET search_path TO public;", None).await;
+    assert_eq!(t.server_info().current_schema, "public");
     exec(&t, &mut c, "DROP TABLE IF EXISTS jnana_console_t;", None).await;
     let out = exec(&t, &mut c, "CREATE TABLE jnana_console_t (id int PRIMARY KEY, name text NOT NULL, amount numeric(10,2));", None).await;
     has(&out, "CREATE TABLE");
@@ -222,6 +228,9 @@ async fn postgres() {
 async fn mysql() {
     let (conn, t, mut c) = open(Engine::MySql).await;
     assert_eq!(exec(&t, &mut c, "use shop;", None).await, "Database changed");
+    // `use` updates the server details' database; MariaDB has no schema apart.
+    assert_eq!(t.server_info().current_database, "shop");
+    assert_eq!(t.server_info().current_schema, "");
     exec(&t, &mut c, "DROP TABLE IF EXISTS jnana_console_t;", None).await;
     exec(&t, &mut c, "CREATE TABLE jnana_console_t (id int PRIMARY KEY, name varchar(20), amount decimal(10,2));", None).await;
     let out = exec(
@@ -289,6 +298,11 @@ async fn mysql() {
 
 async fn oracle() {
     let (conn, t, mut c) = open(Engine::Oracle).await;
+    assert_eq!(t.server_info().current_schema, "JNANA");
+    exec(&t, &mut c, "ALTER SESSION SET CURRENT_SCHEMA = SYSTEM;", None).await;
+    assert_eq!(t.server_info().current_schema, "SYSTEM");
+    exec(&t, &mut c, "ALTER SESSION SET CURRENT_SCHEMA = JNANA;", None).await;
+    assert_eq!(t.server_info().current_schema, "JNANA");
     exec(&t, &mut c, "SET SERVEROUTPUT ON", None).await;
     let out = exec(&t, &mut c, "BEGIN\n  DBMS_OUTPUT.PUT_LINE('Open exceptions: ' || 42);\nEND;\n/", None).await;
     assert_eq!(out, "Open exceptions: 42\n\nPL/SQL procedure successfully completed.");

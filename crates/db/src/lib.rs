@@ -443,7 +443,15 @@ pub struct ColumnInfo {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServerInfo {
     pub version: String,
+    /// The session's database: PostgreSQL `current_database()`, Oracle the
+    /// service, MySQL `DATABASE()` (empty when none; updated after `USE`).
     pub current_database: String,
+    /// The session's current schema: PostgreSQL `current_schema()`, Oracle
+    /// `SYS_CONTEXT('USERENV','CURRENT_SCHEMA')`; empty on MySQL (a
+    /// database is its schema) or when there is none. Read when the session
+    /// opens or reconnects and after a statement that can change it (`SET
+    /// search_path`, `ALTER SESSION SET CURRENT_SCHEMA`, `USE`, …).
+    pub current_schema: String,
     pub current_user: String,
     /// Backend process / session id on the server, shown for transparency and
     /// used to cancel running statements.

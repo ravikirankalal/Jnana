@@ -343,6 +343,8 @@ fn command(c: &mut Console, text: &str, before: String, steps: &mut Vec<Step>) {
         }),
         "nopager" => steps.push(Step::Output("PAGER set to stdout".into())),
         "connect" => steps.push(refuse_connect("connect")),
+        // `prompt …`, `\R …`: the terminal draws its own prompt.
+        "prompt" => steps.push(Step::Unsupported { command: "prompt".into() }),
         _ => steps.push(Step::Unsupported { command: if word.starts_with('\\') { word.to_string() } else { name } }),
     }
     if keep_buffer && !before.is_empty() {

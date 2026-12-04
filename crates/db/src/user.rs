@@ -592,6 +592,15 @@ impl UserSession {
         };
         let current = read.current.clone();
         *self.session_schema.write() = read;
+        // The server details follow: MySQL's database is its schema (`USE`);
+        // elsewhere the current schema.
+        {
+            let mut info = self.info.write();
+            match self.engine() {
+                Engine::MySql => info.current_database = current.clone().unwrap_or_default(),
+                _ => info.current_schema = current.clone().unwrap_or_default(),
+            }
+        }
         Ok(current)
     }
 

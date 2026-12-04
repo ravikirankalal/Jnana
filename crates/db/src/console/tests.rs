@@ -158,6 +158,33 @@ fn psql_refuses_programs_and_pipes() {
 }
 
 #[test]
+fn prompt_commands_say_the_terminal_draws_its_own() {
+    let own = |steps: Vec<Step>, name: &str| match &steps[..] {
+        [Step::Unsupported { command }] => {
+            assert_eq!(command, name);
+            assert_eq!(unsupported_message(command), "Jnana's terminal uses its own prompt");
+        }
+        other => panic!("{name}: {other:?}"),
+    };
+    let mut c = pg();
+    own(c.parse("\\set PROMPT1 '%n@%/%R%# '"), "\\set PROMPT1");
+    own(c.parse("\\set PROMPT2 '> '"), "\\set PROMPT2");
+    own(c.parse("\\set PROMPT3 '>> '"), "\\set PROMPT3");
+    assert!(!c.vars.contains_key("PROMPT1"));
+    // Any other variable is still set.
+    assert!(c.parse("\\set cid 2").is_empty());
+    assert_eq!(c.vars.get("cid").map(String::as_str), Some("2"));
+    let mut c = Console::new(Engine::Oracle);
+    own(c.parse("SET SQLPROMPT 'SQL> '"), "SET SQLPROMPT");
+    own(c.parse("set sqlp x"), "SET SQLPROMPT");
+    let mut c = my();
+    own(c.parse("prompt \\u@\\h> "), "prompt");
+    own(c.parse("\\R mysql> "), "prompt");
+    // Other unsupported commands keep the general message.
+    assert_eq!(unsupported_message("rehash"), "rehash isn't supported in Jnana's terminal yet");
+}
+
+#[test]
 fn psql_prints_notices_before_the_result() {
     let mut c = pg();
     // Every statement reads its notices (from memory, no round trip).

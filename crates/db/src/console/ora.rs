@@ -644,6 +644,10 @@ fn set(c: &mut Console, rest: &str, steps: &mut Vec<Step>) {
     while i < a.len() {
         let opt = &a[i].text;
         let value = a.get(i + 1).map(|v| v.text.clone());
+        // SET SQLP[ROMPT]: the terminal draws its own prompt.
+        if canonical(opt, &[("SQLPROMPT", 4)]).is_some() {
+            return steps.push(Step::Unsupported { command: "SET SQLPROMPT".into() });
+        }
         let Some(name) = canonical(opt, SET_OPTIONS) else {
             return steps.push(Step::Unsupported { command: format!("SET {}", opt.to_ascii_uppercase()) });
         };

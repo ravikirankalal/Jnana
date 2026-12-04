@@ -417,6 +417,10 @@ fn command(c: &mut Console, line: &str, before: String, steps: &mut Vec<Step>) {
                     let list: Vec<String> = c.vars.iter().map(|(k, v)| format!("{k} = '{v}'")).collect();
                     steps.push(Step::Output(list.join("\n")));
                 }
+                // The terminal draws its own prompt: PROMPT1/2/3 are not kept.
+                Some((n, _)) if matches!(n.text.as_str(), "PROMPT1" | "PROMPT2" | "PROMPT3") => {
+                    steps.push(Step::Unsupported { command: format!("\\set {}", n.text) });
+                }
                 Some((n, values)) => {
                     let v: String = values.iter().map(|a| a.text.as_str()).collect();
                     c.vars.insert(n.text.clone(), v);

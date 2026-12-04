@@ -280,6 +280,9 @@ FROM dual";
         let info = ServerInfo {
             version,
             current_database: db,
+            // A new session's schema is its user's; the session reads the
+            // real one right after it opens (a logon trigger may change it).
+            current_schema: user.clone(),
             current_user: user.clone(),
             session_id: if sid_serial.is_empty() { sid } else { sid_serial.clone() },
         };

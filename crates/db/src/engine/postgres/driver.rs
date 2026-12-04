@@ -103,13 +103,15 @@ impl PgSession {
     pub async fn connect(p: &ConnectionProfile, ep: &Endpoint, tracer: &Tracer) -> Result<(Self, ServerInfo)> {
         let mut session = Self::connect_plain(p, ep).await?;
 
-        let sql = "SELECT version(), current_database(), current_user, pg_backend_pid()::text";
+        let sql = "SELECT version(), current_database(), current_user, pg_backend_pid()::text, current_schema()";
         let started = Instant::now();
         let row = sqlx::raw_sql(sql).fetch_one(&mut session).await?;
-        let get = |i: usize| -> String { row.try_get_unchecked::<&str, _>(i).unwrap_or_default().to_string() };
+        // NULL (no schema on the search_path) reads as empty.
+        let get = |i: usize| -> String { row.try_get_unchecked::<Option<&str>, _>(i).ok().flatten().unwrap_or_default().to_string() };
         let info = ServerInfo {
             version: get(0).split(" on ").next().unwrap_or_default().to_string(),
             current_database: get(1),
+            current_schema: get(4),
             current_user: get(2),
             session_id: get(3),
         };

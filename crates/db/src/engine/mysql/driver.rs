@@ -129,6 +129,8 @@ impl MySession {
         let info = ServerInfo {
             version: if version.to_lowercase().contains("mariadb") { format!("MariaDB {version}") } else { format!("MySQL {version}") },
             current_database: get(1),
+            // A database is its schema: nothing more to show.
+            current_schema: String::new(),
             current_user: get(2),
             session_id: get(3),
         };

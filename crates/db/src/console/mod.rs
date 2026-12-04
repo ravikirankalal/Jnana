@@ -21,6 +21,7 @@
 mod data;
 mod format;
 pub(crate) mod limit;
+mod lines;
 mod my;
 mod nls;
 mod ora;
@@ -45,6 +46,7 @@ pub(crate) use my::statements as mysql_statements;
 pub(crate) use settings::nls_setting;
 pub(crate) use terminal::terminal_setup_on;
 pub use format::{ColumnFormat, Expanded, Formatter, LineStyle, PgFormat, Settings, SqlFormat};
+pub use lines::{CellKind, CellSpan, FormattedLine, LineRole};
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -186,7 +188,20 @@ pub enum EndTxn {
 
 /// "`<command>` isn't supported in Jnana's terminal yet".
 pub fn unsupported_message(command: &str) -> String {
+    if sets_prompt(command) {
+        return OWN_PROMPT.into();
+    }
     format!("{command} isn't supported in Jnana's terminal yet")
+}
+
+/// [`unsupported_message`] for a prompt-setting command (the terminal adds
+/// the full stop, as for the others).
+pub const OWN_PROMPT: &str = "Jnana's terminal uses its own prompt";
+
+/// psql `\set PROMPT1|2|3`, SQL*Plus `SET SQLPROMPT`, mysql `prompt` / `\R`
+/// (as [`Step::Unsupported`] names them).
+pub fn sets_prompt(command: &str) -> bool {
+    matches!(command, "\\set PROMPT1" | "\\set PROMPT2" | "\\set PROMPT3" | "SET SQLPROMPT" | "prompt")
 }
 
 /// A statement that reads or writes files, or runs a program, on the
@@ -641,18 +656,30 @@ impl Console {
 
     /// `result` as the engine's client prints it. `expanded`: this
     /// statement asked for vertical output (`\gx`, `\G`).
+    /// It is [`Console::format_lines`]' text, joined with `\n`.
     pub fn format(&self, result: &StatementResult, expanded: bool) -> String {
+        lines::join(&self.format_lines(result, expanded))
+    }
+
+    /// [`Console::format`] line by line, with what each part of a line is
+    /// (headings, rules, NULLs, values by their column's kind), for the
+    /// terminal's colours.
+    pub fn format_lines(&self, result: &StatementResult, expanded: bool) -> Vec<FormattedLine> {
         let failed = matches!(result.outcome, Outcome::Error(_) | Outcome::Unknown(_));
         let out = if self.exit_notice && !failed && scan::squash_upper(&result.sql) == "ROLLBACK" {
-            EXIT_ROLLED_BACK.to_string()
+            lines::text_lines(EXIT_ROLLED_BACK, LineRole::Other)
         } else {
-            self.formatter().format(result, expanded)
+            self.formatter().format_lines(result, expanded)
         };
         // Decision 14: substitution's "Ran as" line instead of VERIFY.
         match &self.shown_ran_as {
             Some((sent, shown)) if *sent == result.sql => {
                 let shown = shown.trim().lines().collect::<Vec<_>>().join("\n        ");
-                if out.is_empty() { format!("Ran as: {shown}") } else { format!("Ran as: {shown}\n{out}") }
+                let mut ran = lines::text_lines(&format!("Ran as: {shown}"), LineRole::Other);
+                if !lines::join(&out).is_empty() {
+                    ran.extend(out);
+                }
+                ran
             }
             _ => out,
         }
