@@ -5,7 +5,8 @@
 //! approved design: the loading mark, the name and the version) appears only
 //! when opening has already taken longer than `SHOW_AFTER`; once shown it stays
 //! at least `MIN_SHOWN`, then fades out over `FADE`. A fast start never
-//! flashes it.
+//! flashes it. `JNANA_NO_SPLASH=1` turns it off: the screenshot harness sets
+//! it, so runs are deterministic.
 
 use std::time::{Duration, Instant};
 
@@ -43,7 +44,12 @@ impl Startup {
     /// `launched` is when the process started: the splash's threshold counts
     /// everything before the window could paint.
     pub fn new(launched: Instant, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let splash = if launched.elapsed() >= SHOW_AFTER { Splash::Shown(Instant::now()) } else { Splash::Hidden };
+        let opted_out = std::env::var_os("JNANA_NO_SPLASH").is_some_and(|v| v == "1");
+        let splash = if !opted_out && launched.elapsed() >= SHOW_AFTER {
+            Splash::Shown(Instant::now())
+        } else {
+            Splash::Hidden
+        };
         // Let this frame paint, then build the workspace.
         cx.on_next_frame(window, |this, window, cx| this.build(window, cx));
         Self { workspace: None, splash }

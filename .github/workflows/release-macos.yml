@@ -122,10 +122,15 @@ jobs:
             **Alpha build — expect rough edges.** Jnana is a lightweight, GPU-accelerated SQL client for PostgreSQL, MySQL/MariaDB and Oracle.
 
             ### Install (macOS 11+)
-            1. Download the `arm64` zip (Apple Silicon: M1 and later). Intel Macs are not supported in this alpha.
-            2. Unzip and move **Jnana.app** to Applications.
-            3. This alpha is not notarized by Apple, so macOS blocks the first launch. Right-click Jnana.app → **Open** → **Open**, or run:
-               `xattr -dr com.apple.quarantine /Applications/Jnana.app`
+            Apple Silicon (M1 and later); Intel Macs are not supported in this alpha. In Terminal:
+
+            ```sh
+            curl -fsSL https://raw.githubusercontent.com/ravikirankalal/Jnana/main/script/install-macos.sh | bash
+            ```
+
+            This downloads the newest release, checks its SHA-256 and installs Jnana.app in Applications; it opens without a Gatekeeper prompt. Run it again to update.
+
+            Or download the `arm64` zip below, unzip it and move **Jnana.app** to Applications. This alpha is not notarized by Apple, so macOS blocks the first launch from a browser download: right-click Jnana.app → **Open** → **Open**.
 
             ### What's in this alpha
             - PostgreSQL, MySQL/MariaDB and Oracle with pure-Rust drivers (no Oracle Instant Client).

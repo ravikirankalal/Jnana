@@ -60,6 +60,57 @@ docs/
   reference/    offline GPUI and GPUI Kit documentation for the pinned versions
 ```
 
+## Installing on macOS
+
+`script/install-macos.sh` installs or updates the latest release:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ravikirankalal/Jnana/main/script/install-macos.sh | bash
+script/install-macos.sh --version 0.1.0-alpha.7   # a specific release
+script/install-macos.sh --dest ~/Applications --open
+```
+
+It downloads `Jnana-<version>-macos-arm64.zip` from the GitHub release with
+`curl`, compares its SHA-256 with the `.sha256` file published beside it
+(and refuses to install on a mismatch), checks the code signature, quits a
+running Jnana, and copies Jnana.app into `/Applications` (or `~/Applications`
+when `/Applications` is not writable).
+
+Why no Gatekeeper prompt: macOS quarantines a file only when the app that
+downloaded it asks for that. Browsers, Mail and AirDrop do; `curl` does not.
+Gatekeeper checks only quarantined apps, so the installed app opens directly.
+The script never removes a quarantine flag. Releases are signed ad hoc
+(required for arm64), not with an Apple Developer ID, which means:
+
+- A zip downloaded in a browser is quarantined, and macOS blocks its first
+  launch (right-click → Open, once per version).
+- Each version has a new code identity, so the first time an updated Jnana
+  reads a saved password the Keychain asks once; choose "Always Allow".
+
+Removing both would need Developer ID signing and Apple notarization (Apple
+Developer Program, $99/year), which the project does not use.
+
+## Releasing
+
+Releases are built by `.github/workflows/release-macos.yml` on a `macos-15`
+runner (Apple Silicon, `aarch64-apple-darwin`).
+
+1. Set `version` in the root `Cargo.toml` (e.g. `0.1.0-alpha.8`) and commit.
+2. Start the workflow, one of:
+   - push a tag: `git tag v0.1.0-alpha.8 && git push origin v0.1.0-alpha.8`;
+   - publish a release in the GitHub UI with that tag;
+   - Actions → Release (macOS) → Run workflow, with the version and
+     "publish" ticked (unticked builds the zip as a workflow artifact only).
+3. The workflow builds `cargo build --release --locked -p jnana`, runs
+   `script/bundle-macos.sh` (Jnana.app with `brand/icons/macos/Jnana.icns`,
+   Info.plist, ad-hoc signature) and attaches
+   `Jnana-<version>-macos-arm64.zip` and its `.sha256` to the release.
+   Versions containing `-` are marked as pre-releases.
+
+The version in the tag (without `v`) is what the app bundle reports; keep it
+equal to `Cargo.toml`. The install script picks the newest release,
+pre-releases included, and relies on the asset names above, so keep them.
+
 ## Built with
 
 - [GPUI Kit](https://github.com/longbridge/gpui-kit) 0.11 (GPUI snapshot `gpui-pre` 0.3.14)

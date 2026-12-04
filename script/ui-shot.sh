@@ -57,7 +57,7 @@ case "$cmd" in
       for _ in $(seq 1 50); do xdpyinfo >/dev/null 2>&1 && break; sleep 0.1; done
     fi
     rm -f "$cfg/.logpos-${disp#:}"
-    GPUI_X11_SCALE_FACTOR=$scale JNANA_NO_KEYCHAIN=1 JNANA_CONFIG_DIR=$cfg \
+    GPUI_X11_SCALE_FACTOR=$scale JNANA_NO_KEYCHAIN=1 JNANA_NO_SPLASH=1 JNANA_CONFIG_DIR=$cfg \
       setsid target/debug/jnana >"$cfg/app-${disp#:}.log" 2>&1 < /dev/null &
     # Without a window manager the window has no name or class; it is the one
     # top-level window larger than 1x1. Wait for it (max ~20 s), then settle.
