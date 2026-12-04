@@ -32,11 +32,11 @@ use jnana_db::console::{self, Completeness, Console, ConsoleDefaults, EndTxn, Fi
 use jnana_db::{ConfirmToken, Engine, Gated, Outcome, RunHandle, StatementResult, UserSession};
 use uuid::Uuid;
 
-use crate::block::{self, Block, BlockAt, CopyFormat, CopyPart, Line, LineKind, Mark, Table};
+use crate::block::{self, Block, BlockAt, CopyFormat, CopyPart, Line, LineKind, Look, Mark, Table};
 use crate::history::Recall;
 use crate::prompt::{self, TxnShown};
 use crate::search::{HistorySearch, SearchEvent};
-use crate::{files, record, store};
+use crate::{files, messages, record, store};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalEvent {
@@ -196,9 +196,9 @@ pub struct TerminalTab {
     /// Repaints the running time and the transaction's age while either
     /// shows.
     ticking: bool,
-    /// Past blocks' statements in SQL colours, by block id, for the
-    /// highlight theme they were made with (its address).
-    sql_styles: RefCell<(usize, HashMap<u64, Rc<view::SqlStyles>>)>,
+    /// Statements in SQL colours (past blocks', those inside errors), by
+    /// their text, for the highlight theme they were made with (its address).
+    sql_styles: RefCell<(usize, HashMap<String, Rc<view::SqlStyles>>)>,
     #[cfg(feature = "test-support")]
     simulated: Option<Simulated>,
     _subscriptions: Vec<Subscription>,
@@ -609,9 +609,10 @@ impl TerminalTab {
     pub fn block_at(&self, cx: &App) -> BlockAt {
         let state = self.prompt_state(cx);
         let schema = self.server_info(cx).map(|i| i.current_schema).unwrap_or_default();
+        let user = prompt::user_name(&state.user).to_string();
         BlockAt {
-            schema: prompt::shown_schema(self.engine, &state.user, &schema),
-            user: state.user,
+            schema: prompt::shown_schema(self.engine, &user, &schema),
+            user,
             database: state.database.unwrap_or_default(),
             txn: self.txn_shown(cx),
         }
@@ -1225,22 +1226,38 @@ impl TerminalTab {
     fn take_result(&mut self, id: u64, r: &StatementResult, expanded: bool, in_txn: bool, cx: &mut Context<Self>) -> (Vec<Line>, Mark, OnError) {
         let failed = matches!(r.outcome, Outcome::Error(_) | Outcome::Unknown(_));
         let on_error = self.console.observe(r, in_txn);
-        let text = self.console.format(r, expanded);
-        let kind = if failed { LineKind::Error } else { LineKind::Out };
+        let formatted = self.console.format_lines(r, expanded);
         // "Ran as: …" (Oracle's LIMIT rewrite) says what was sent, so it
-        // comes first, muted; the other notes follow the result, one line
-        // each.
+        // comes first, muted italic; the other notes follow the result, one
+        // line each, labelled.
         let notes: Vec<&str> = r.note.as_deref().map(|n| n.lines().collect()).unwrap_or_default();
         let (ran_as, notes): (Vec<&str>, Vec<&str>) = notes.into_iter().partition(|n| n.starts_with("Ran as"));
-        let mut lines: Vec<Line> = ran_as.into_iter().map(|n| Line::new(LineKind::Muted, n)).collect();
-        if !text.is_empty() {
-            // Substitution's "Ran as: …" (`:var`, `&var`) is muted, as the
-            // LIMIT note is; the result follows.
-            let out: Vec<&str> = text.lines().collect();
-            let shown = ran_as_lines(&out);
-            lines.extend(out.iter().enumerate().map(|(i, l)| Line::new(if i < shown { LineKind::Muted } else { kind }, *l)));
+        let mut lines: Vec<Line> = ran_as.into_iter().map(|n| Line::new(LineKind::Muted, n).with_look(Look::RanAs)).collect();
+        let empty = formatted.iter().all(|l| l.text.is_empty());
+        if !empty {
+            // Substitution's "Ran as: …" (`:var`, `&var`) is muted italic,
+            // as the LIMIT note is; the result follows, each part as the
+            // console says it is.
+            let texts: Vec<&str> = formatted.iter().map(|l| l.text.as_str()).collect();
+            let shown = ran_as_lines(&texts);
+            let mut prev = None;
+            for (i, l) in formatted.into_iter().enumerate() {
+                let role = l.role;
+                lines.push(if i < shown { Line::new(LineKind::Muted, l.text).with_look(Look::RanAs) } else { messages::result_line(l, failed, prev) });
+                prev = Some(role);
+            }
+            if failed {
+                messages::mark_error(&mut lines);
+                // MariaDB / MySQL print no statement or caret: drawn here
+                // from "near '…'", not written to files.
+                if self.engine == Engine::MySql
+                    && let Some(message) = lines.iter().find(|l| l.text.contains(" near '")).map(|l| l.text.clone())
+                {
+                    lines.extend(messages::near_lines(&message, &r.sql));
+                }
+            }
         }
-        lines.extend(notes.into_iter().map(|n| Line::new(LineKind::Note, n)));
+        lines.extend(notes.into_iter().map(messages::note_line));
         if let Some(b) = self.block_mut(id) {
             b.statements.push(r.sql.clone());
             if let Outcome::Rows(rows) = &r.outcome {
@@ -1527,7 +1544,7 @@ async fn run_sql(
                             let read = on_db(this, cx, async move { console::server_output(&s).await }).await?;
                             let shown = this.update(cx, |t, _| read.ok().and_then(|l| t.console.server_output(l))).ok()?;
                             if let Some(text) = shown {
-                                let mut above: Vec<Line> = text.lines().map(Line::out).collect();
+                                let mut above: Vec<Line> = text.lines().map(|l| messages::server_line(engine, l)).collect();
                                 above.append(&mut lines);
                                 lines = above;
                             }
@@ -1644,7 +1661,8 @@ async fn run_meta(this: &WeakEntity<TerminalTab>, id: u64, meta: Meta, cx: &mut 
             return Some(Flow::Stop);
         }
     };
-    let text = if meta == Meta::ServerOutput {
+    let server_output = meta == Meta::ServerOutput;
+    let text = if server_output {
         let s = session.clone();
         match on_db(this, cx, async move { console::server_output(&s).await }).await? {
             Ok(lines) => Ok(this.update(cx, |t, _| t.console.server_output(lines)).ok()?.unwrap_or_default()),
@@ -1655,6 +1673,10 @@ async fn run_meta(this: &WeakEntity<TerminalTab>, id: u64, meta: Meta, cx: &mut 
         on_db(this, cx, async move { console::describe(&session, &meta, &f).await }).await?
     };
     match text {
+        Ok(text) if server_output => {
+            let engine = this.read_with(cx, |t, _| t.engine).ok()?;
+            push(this, id, text.lines().map(|l| messages::server_line(engine, l)).collect(), Mark::Ok, cx)?
+        }
         Ok(text) => push(this, id, text.lines().map(Line::out).collect(), Mark::Ok, cx)?,
         Err(e) => push(this, id, format!("{e:#}").lines().map(|l| Line::new(LineKind::Error, l)).collect(), Mark::Error, cx)?,
     }

@@ -23,7 +23,7 @@ use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMen
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, Context, DismissEvent, Focusable as _, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
+    AnyElement, App, Context, DismissEvent, Focusable as _, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, WeakEntity, Window,
     anchored, deferred, div, point, prelude::FluentBuilder as _, rems,
 };
@@ -32,7 +32,7 @@ use jnana_db::Engine;
 use jnana_ui::AppIcon;
 
 use super::{TerminalEvent, TerminalTab};
-use crate::block::{self, Block, CopyFormat, CopyPart, Faint, LineKind, Mark, faint_ranges};
+use crate::block::{self, Block, CopyFormat, CopyPart, Faint, LabelTone, Line, LineKind, Look, Mark, SpanKind, faint_ranges};
 use crate::highlight;
 use crate::prompt::{self, Pill, PillKind, Tone, TxnShown};
 
@@ -178,6 +178,18 @@ fn rail(before: TxnShown, after: TxnShown, mid: Pixels, theme: &Theme) -> Vec<An
     out
 }
 
+/// How a part of a result line is drawn: headings semibold, rules faint,
+/// NULLs muted; values plain.
+fn span_style(kind: SpanKind, theme: &Theme) -> Option<HighlightStyle> {
+    let color = |c: Hsla| Some(HighlightStyle { color: Some(c), ..Default::default() });
+    match kind {
+        SpanKind::Header => Some(HighlightStyle { color: Some(theme.foreground), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() }),
+        SpanKind::Rule => color(rule_color(theme)),
+        SpanKind::Null => color(theme.muted_foreground),
+        _ => None,
+    }
+}
+
 /// A statement in the editor's SQL colours, with `:var` / `&var` in the
 /// warning tone.
 fn statement_styles(sql: &str, theme: &Theme) -> SqlStyles {
@@ -274,14 +286,61 @@ impl TerminalTab {
             .child(self.render_settings_button(cx))
     }
 
-    /// A past block's statement colours, made once per block and theme.
-    fn sql_styles(&self, block: &Block, theme: &Theme) -> Rc<SqlStyles> {
+    /// A statement's colours, made once per text and theme.
+    fn sql_styles(&self, sql: &str, theme: &Theme) -> Rc<SqlStyles> {
         let key = Arc::as_ptr(&theme.highlight_theme) as *const () as usize;
         let mut cache = self.sql_styles.borrow_mut();
         if cache.0 != key {
             *cache = (key, Default::default());
         }
-        cache.1.entry(block.id).or_insert_with(|| Rc::new(statement_styles(&block.input, theme))).clone()
+        if let Some(s) = cache.1.get(sql) {
+            return s.clone();
+        }
+        let styles = Rc::new(statement_styles(sql, theme));
+        cache.1.insert(sql.to_string(), styles.clone());
+        styles
+    }
+
+    /// A line drawn by its look (variant D), or `None` for the plain way.
+    fn render_look(&self, l: &Line, text: &str, line_h: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let ch = theme.mono_font_size * CHAR_WIDTH;
+        let style = |color: Hsla| HighlightStyle { color: Some(color), ..Default::default() };
+        let strong = |color: Hsla| HighlightStyle { color: Some(color), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
+        let row = || div().flex_none().whitespace_nowrap();
+        Some(match l.look {
+            Look::Plain => return None,
+            // A 1px hairline right under the headings, as wide as the table;
+            // the rule row itself takes no height.
+            Look::HeaderRule => row().w(ch * l.text.chars().count() as f32).h_0().border_b_1().border_color(rule_color(theme)).into_any_element(),
+            // Half height, the client's characters kept.
+            Look::Border => row().h(line_h / 2.).line_height(line_h / 2.).text_color(rule_color(theme)).child(text.to_string()).into_any_element(),
+            Look::Label { len, tone } => {
+                let color = match tone {
+                    LabelTone::Notice => theme.primary,
+                    LabelTone::Warning => theme.warning,
+                    LabelTone::Error => theme.danger,
+                    LabelTone::Detail => theme.muted_foreground,
+                };
+                let len = len.min(text.len());
+                row().text_color(theme.foreground).child(StyledText::new(text.to_string()).with_highlights(vec![(0..len, strong(color))])).into_any_element()
+            }
+            Look::ServerOutput => row().border_l_2().border_color(rule_color(theme)).pl(rems(0.625)).text_color(theme.foreground).child(text.to_string()).into_any_element(),
+            Look::RanAs => {
+                let label = if text.starts_with("Ran as: ") { "Ran as: ".len() } else { 0 };
+                let italic = HighlightStyle { font_style: Some(FontStyle::Italic), ..Default::default() };
+                row().text_color(theme.muted_foreground).child(StyledText::new(text.to_string()).with_highlights(vec![(label..text.len(), italic)])).into_any_element()
+            }
+            Look::ErrorStatement { prefix } => {
+                let prefix = prefix.min(text.len());
+                let styles = self.sql_styles(&text[prefix..], theme);
+                let mut highlights = vec![(0..prefix, style(theme.danger))];
+                highlights.extend(styles.iter().map(|(r, s)| (r.start + prefix..r.end + prefix, *s)));
+                highlights.retain(|(r, _)| !r.is_empty());
+                row().text_color(theme.foreground).child(StyledText::new(text.to_string()).with_highlights(highlights)).into_any_element()
+            }
+            Look::Caret => row().text_color(theme.danger).font_weight(FontWeight::SEMIBOLD).child(text.to_string()).into_any_element(),
+        })
     }
 
     /// A past block: its prompt, dim and compact (the pills at `level`,
@@ -335,7 +394,7 @@ impl TerminalTab {
         let cursor = if at.txn == TxnShown::Failed { theme.danger } else { theme.muted_foreground };
         let lines: Vec<&str> = block.input.split('\n').collect();
         let starts = vec![true; lines.len()];
-        let styles = self.sql_styles(block, theme);
+        let styles = self.sql_styles(&block.input, theme);
         let mut offset = 0;
         let statement = v_flex().flex_none().children(lines.iter().map(|text| {
             let range = offset..offset + text.len();
@@ -358,6 +417,8 @@ impl TerminalTab {
                 LineKind::Muted => theme.muted_foreground,
                 LineKind::Error => theme.danger,
                 LineKind::Refused => theme.warning,
+                // A labelled note: the label has the tone, the text reads plain.
+                LineKind::Note if matches!(l.look, Look::Label { .. }) => theme.foreground,
                 LineKind::Note => theme.warning,
             };
             let text = if l.text.is_empty() { " ".to_string() } else { l.text.clone() };
@@ -366,6 +427,11 @@ impl TerminalTab {
                 .whitespace_nowrap()
                 .text_color(color)
                 .when(l.kind == LineKind::Statement, |d| d.font_weight(gpui_kit::FontWeight::SEMIBOLD));
+            if l.link.is_none()
+                && let Some(drawn) = self.render_look(l, &text, line_h, cx)
+            {
+                return drawn;
+            }
             match &l.link {
                 Some(path) => {
                     let (path, tab) = (path.clone(), tab.clone());
@@ -382,7 +448,14 @@ impl TerminalTab {
                     )
                     .into_any_element()
                 }
-                // Client output: NULLs and the table's rules drawn faint.
+                // A result line: headings semibold, rules faint, NULLs muted
+                // (the console's spans).
+                None if !l.spans.is_empty() => {
+                    let ranges: Vec<_> = l.spans.iter().filter_map(|s| span_style(s.kind, theme).map(|st| (s.range.clone(), st))).filter(|(r, _)| r.end <= text.len()).collect();
+                    line.child(StyledText::new(text).with_highlights(ranges)).into_any_element()
+                }
+                // Other client output (catalog commands, older blocks): NULLs
+                // and the table's rules drawn faint.
                 None if l.kind == LineKind::Out => {
                     let ranges: Vec<_> = faint_ranges(&text).into_iter().map(|(r, f)| (r, faint(f))).collect();
                     if ranges.is_empty() {

@@ -100,22 +100,35 @@ pub fn dialect_label(engine: Engine, version: &str) -> String {
 }
 
 fn short_version(engine: Engine, version: &str) -> String {
-    if engine == Engine::Oracle {
-        // "Oracle Database 23ai Free Release …": the release name.
-        return version
-            .split_whitespace()
-            .find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit()))
-            .unwrap_or_default()
-            .to_string();
-    }
     let digits = version.split_whitespace().find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit())).unwrap_or_default();
     let parts: Vec<&str> = digits.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).collect();
+    if engine == Engine::Oracle {
+        // "23.0.0.0.0" or "Oracle Database 23ai Free …": the release's
+        // marketing name.
+        let suffix = match parts.first().copied() {
+            Some("23") => Some("ai"),
+            Some("21" | "19" | "18" | "12") => Some("c"),
+            Some("11") => Some("g"),
+            _ => None,
+        };
+        return match (suffix, parts.as_slice()) {
+            (Some(s), [major, ..]) => format!("{major}{s}"),
+            (None, [major, minor, ..]) => format!("{major}.{minor}"),
+            (None, [major]) => (*major).to_string(),
+            _ => String::new(),
+        };
+    }
     match (engine, parts.as_slice()) {
         (Engine::Postgres, [major, ..]) => (*major).to_string(),
         (_, [major, minor, ..]) => format!("{major}.{minor}"),
         (_, [major]) => (*major).to_string(),
         _ => String::new(),
     }
+}
+
+/// The user without MySQL's host part (`CURRENT_USER()` is `jnana@%`).
+pub fn user_name(user: &str) -> &str {
+    user.split_once('@').map_or(user, |(name, _)| name)
 }
 
 /// The schema to show after the database: Postgres when it isn't
@@ -225,6 +238,12 @@ mod tests {
         assert_eq!(dialect_label(Engine::MySql, "11.4.4-MariaDB"), "maria 11.4");
         assert_eq!(dialect_label(Engine::MySql, "8.0.36"), "mysql 8.0");
         assert_eq!(dialect_label(Engine::Oracle, "Oracle Database 23ai Free"), "ora 23ai");
+        assert_eq!(dialect_label(Engine::Oracle, "23.0.0.0.0"), "ora 23ai");
+        assert_eq!(dialect_label(Engine::Oracle, "19.3.0.0.0"), "ora 19c");
+        assert_eq!(dialect_label(Engine::Oracle, "11.2.0.4.0"), "ora 11g");
+        assert_eq!(dialect_label(Engine::Oracle, "10.2.0.1"), "ora 10.2");
+        assert_eq!(user_name("jnana@%"), "jnana");
+        assert_eq!(user_name("JNANA"), "JNANA");
         assert_eq!(duration(Duration::from_millis(6)), "6 ms");
     }
 

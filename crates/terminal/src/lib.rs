@@ -9,6 +9,7 @@ mod complete;
 pub mod files;
 mod highlight;
 pub mod history;
+mod messages;
 pub mod prompt;
 pub mod record;
 mod search;

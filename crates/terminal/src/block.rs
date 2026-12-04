@@ -46,11 +46,20 @@ pub struct Line {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<PathBuf>,
+    /// How it is drawn beyond its kind's colour (variant D).
+    #[serde(default, skip_serializing_if = "Look::is_plain")]
+    pub look: Look,
+    /// A result line's parts: headings, rules, NULLs, values by type.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spans: Vec<Span>,
+    /// Drawn only: not in the block's text (Copy, tee / SPOOL files).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shown_only: bool,
 }
 
 impl Line {
     pub fn new(kind: LineKind, text: impl Into<String>) -> Self {
-        Self { kind, text: text.into(), link: None }
+        Self { kind, text: text.into(), link: None, look: Look::Plain, spans: Vec::new(), shown_only: false }
     }
 
     pub fn out(text: impl Into<String>) -> Self {
@@ -62,8 +71,79 @@ impl Line {
     }
 
     pub fn linked(kind: LineKind, text: impl Into<String>, path: PathBuf) -> Self {
-        Self { kind, text: text.into(), link: Some(path) }
+        Self { link: Some(path), ..Self::new(kind, text) }
     }
+
+    pub fn with_look(mut self, look: Look) -> Self {
+        self.look = look;
+        self
+    }
+}
+
+/// How a line is drawn (canvas 6.14, variant D). Its text is unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Look {
+    #[default]
+    Plain,
+    /// psql's `---+---` under the headings: a hairline under them, at the
+    /// table's width, instead of a row.
+    HeaderRule,
+    /// A rule row of the client's own (mysql `+---+`, SQL*Plus dashes): at
+    /// half height, its characters kept.
+    Border,
+    /// A message with a label (`NOTICE:  `, `Warning (Code 1365): `): its
+    /// first `len` bytes in `tone`, semibold.
+    Label { len: usize, tone: LabelTone },
+    /// DBMS_OUTPUT: a faint bar at its left.
+    ServerOutput,
+    /// "Ran as: …" and its continuation lines: muted italic.
+    RanAs,
+    /// The statement inside an error, after `prefix` bytes (psql's
+    /// `LINE 1: `), in SQL colours.
+    ErrorStatement { prefix: usize },
+    /// The caret under the error's place: danger, semibold.
+    Caret,
+}
+
+impl Look {
+    pub fn is_plain(&self) -> bool {
+        *self == Look::Plain
+    }
+}
+
+/// A message label's tone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LabelTone {
+    /// NOTICE, INFO, a mysql Note: primary.
+    Notice,
+    /// WARNING, a mysql Warning: warning.
+    Warning,
+    /// An error label among messages: danger.
+    Error,
+    /// DETAIL, HINT, CONTEXT: muted.
+    Detail,
+}
+
+/// What a part of a result line is (from the console's formatted lines).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Span {
+    pub range: std::ops::Range<usize>,
+    pub kind: SpanKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpanKind {
+    Header,
+    Rule,
+    Null,
+    Text,
+    Number,
+    Bool,
+    Temporal,
+    Json,
+    Binary,
+    Uuid,
+    Other,
 }
 
 /// A result as text cells, kept for copy and Open in grid.
@@ -299,7 +379,7 @@ impl Block {
 
     /// The output as the block shows it (every line, not only the page).
     pub fn output_text(&self) -> String {
-        self.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n")
+        self.lines.iter().filter(|l| !l.shown_only).map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n")
     }
 
     /// What Copy puts on the clipboard.
