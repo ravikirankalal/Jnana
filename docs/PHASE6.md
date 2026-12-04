@@ -171,9 +171,9 @@ The canvas records which idea comes from which app.
 17. **Active-tab line (project owner, 5 Dec; canvas Dcjn6nPmQErXrEgV82Q7vx, rows 6.15 A and 6.16).** The owner: "make it blue so that we can easily see which tab is active", then "do the same for connection active tab too".
     - **The line:** the active tab in the documents bar (query, terminal and history tabs) and the active connection tab get a 2px line at their bottom edge. It sits on the strip's 1px bottom hairline and covers it under that tab, so the strip's bottom reads as one line that thickens under the active tab.
     - **Colour:**
-      - `primary`; `muted_foreground` while the window isn't active.
-      - On the connection strip, a Production connection in front takes `danger`, merging into the Production rule (the design agent's recommendation, which the owner asked to build). Staging, Development and Local stay blue.
-      - Query tabs stay blue in every environment.
+      - Both lines take the front connection's environment (owner's canvas comment, 5 Dec): `danger` on Production, `warning` on Staging, `primary` on Local. `muted_foreground` while the window isn't active.
+      - Development is blue for now (open point).
+      - The window-wide 2px Production rule is removed: "let us not use full line for production, we will keep it limited to the active tab".
     - **Unchanged:** the tab style (TabVariant::Tab), the 32px rows, the fill and the close button. The kit's Underline variant (6.15 B) was not chosen.
 
 ## Steps

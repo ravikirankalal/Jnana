@@ -73,7 +73,8 @@ Documented terminal hairlines and sizes (phase 6, decision 16):
 Documented tab-strip sizes (phase 6, decision 17):
 - **The active tab's line** (`jnana_ui::ACTIVE_TAB_LINE`, 2px) on both the documents tab bar and the connection strip:
   - It lies on the bar's 1px bottom hairline under the selected tab.
-  - Its colour is `primary`, `muted_foreground` in an inactive window, and `danger` on a Production connection tab, where it merges into the 2px Production rule.
+  - Both lines take the front connection's environment: `danger` on Production, `warning` on Staging, `primary` otherwise, and `muted_foreground` in an inactive window.
+  - There is no window-wide Production rule; the title bar keeps its plain 1px hairline.
 - **The connection strip** sits 1px lower, on the title bar's hairline row, so the line meets that hairline flush.
 - **`jnana_ui::TAB_HEIGHT`** (32px) is the kit's fixed `TabVariant::Tab` height.
 
