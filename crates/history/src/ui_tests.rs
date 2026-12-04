@@ -60,6 +60,7 @@ fn run(connection: Uuid, minutes_ago: i64, ok: bool, capture: Capture) -> NewRun
         ok,
         summary: if ok { "1 row".into() } else { "relation \"customers\" does not exist".into() },
         capture,
+        ..Default::default()
     }
 }
 

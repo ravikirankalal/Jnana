@@ -34,6 +34,7 @@ pub fn run(id: i64, minutes: i64, ok: bool, rows: Option<u64>) -> RunRecord {
         ok,
         summary: (if ok { "ok" } else { "error" }).to_string(),
         result: ResultState::NotRead,
+        ..Default::default()
     }
 }
 
