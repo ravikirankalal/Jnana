@@ -1158,6 +1158,82 @@ impl PaletteView {
         Some(preview::preview(item, &pcx))
     }
 
+    /// What the palette shows, as plain data (debug builds: the automation
+    /// driver's palette_read): the scope and text, each row (selectable rows
+    /// numbered from 0 in `index`), the preview, the actions panel.
+    #[cfg(debug_assertions)]
+    pub(crate) fn snapshot(&self, cx: &App) -> serde_json::Value {
+        use serde_json::json;
+        let selected_row = self.selectable.get(self.selected).copied();
+        let rows: Vec<serde_json::Value> = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(r, row)| {
+                let index = self.selectable.iter().position(|s| *s == r);
+                let selected = selected_row == Some(r);
+                match row {
+                    Row::Header { label, conn, show_all } => {
+                        json!({ "row": "header", "label": label, "connection": conn, "show_all": show_all.map(|(n, s)| json!({ "count": n, "scope": s.label() })) })
+                    }
+                    Row::Top { item, .. } | Row::Item { item, .. } => {
+                        let i = &self.items[*item];
+                        json!({
+                            "row": if matches!(row, Row::Top { .. }) { "top" } else { "item" },
+                            "index": index,
+                            "selected": selected,
+                            "kind": kind_word(i),
+                            "label": i.label,
+                            "detail": i.detail,
+                            "sub": i.sub,
+                            "meta": i.meta,
+                            "connection": i.conn_name,
+                            "open": i.open,
+                            "current": i.current,
+                            "favorite": i.favorite,
+                        })
+                    }
+                    Row::Prefix(scope) => json!({ "row": "prefix", "index": index, "selected": selected, "scope": scope.label() }),
+                    Row::More { shown, total } => json!({ "row": "more", "shown": shown, "total": total }),
+                    Row::Note { title, help } => json!({ "row": "note", "label": title, "detail": help }),
+                    Row::Hint { text, meta } => json!({ "row": "hint", "label": text, "meta": meta }),
+                }
+            })
+            .collect();
+        let preview = self.scope.has_preview().then(|| self.preview(cx)).flatten().map(|p| {
+            json!({
+                "title": p.title,
+                "connection": p.conn.as_ref().map(|(name, _)| name.clone()),
+                "place": p.place,
+                "sql": p.sql,
+                "facts": p.facts.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>(),
+                "columns": p.columns.as_ref().map(|cs| cs.iter().map(|c| json!({ "key": c.key, "name": c.name, "type": c.data_type, "nullable": c.nullable })).collect::<Vec<_>>()),
+                "columns_note": p.columns_note,
+                "show_history": p.show_history,
+                "hint": p.hint,
+            })
+        });
+        let panel = self.panel.and_then(|selected| {
+            let item = self.selected_item()?;
+            let entries: Vec<serde_json::Value> = actions_for(item)
+                .iter()
+                .enumerate()
+                .map(|(ix, e)| json!({ "index": ix, "label": e.label, "key": e.key, "selected": ix == selected }))
+                .collect();
+            Some(entries)
+        });
+        json!({
+            "scope": self.scope.label(),
+            "query": self.query(cx),
+            "text": self.input.read(cx).value().to_string(),
+            "selected": self.selected,
+            "selectable": self.selectable.len(),
+            "rows": rows,
+            "preview": preview,
+            "actions_panel": panel,
+        })
+    }
+
     fn render_preview(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.scope.has_preview() || self.selectable.is_empty() {
             return None;

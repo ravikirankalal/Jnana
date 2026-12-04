@@ -1,8 +1,9 @@
-//! The driver's tools (docs/AUTOMATION.md, first slice, cut to what the
-//! live terminal test needs): app_state, add_connection, connect,
-//! new_terminal, terminal_type, terminal_send, terminal_read, press,
-//! focus_terminal, terminal_settings, dispatch_action, wait_idle. Each runs
-//! on the UI thread through the app's own entry points.
+//! The driver's tools (docs/AUTOMATION.md): the window and connections,
+//! terminals, keys and actions here; query tabs in [`super::query`], the
+//! explorer, palette, Preferences, Activity and Result history in
+//! [`super::views`], and the generic ones (accessibility tree, clicks,
+//! menus, typing, screenshots) in [`super::ui`]. Each runs on the UI thread
+//! through the app's own entry points.
 
 use std::time::{Duration, Instant};
 
@@ -14,7 +15,7 @@ use jnana_terminal::{Block, TerminalTab};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::Target;
+use super::{Target, query, ui, views};
 use crate::Workspace;
 
 /// How long `connect` and `new_terminal` wait.
@@ -25,7 +26,7 @@ const SEND_TIMEOUT_MS: u64 = 30_000;
 const SHOW_TEXT: Duration = Duration::from_millis(400);
 const POLL: Duration = Duration::from_millis(50);
 
-type Res = Result<Value, String>;
+pub(super) type Res = Result<Value, String>;
 
 pub(super) async fn run(tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     match tool {
@@ -41,6 +42,30 @@ pub(super) async fn run(tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp)
         "terminal_settings" => terminal_settings(args, t, cx),
         "dispatch_action" => dispatch_action(args, t, cx),
         "wait_idle" => wait_idle(args, t, cx).await,
+        // Query tabs.
+        "new_query_tab" => query::new_query_tab(args, t, cx).await,
+        "editor_set" => query::editor_set(args, t, cx),
+        "run" => query::run(args, t, cx).await,
+        "query_read" => query::query_read(args, t, cx),
+        "grid_action" => query::grid_action(args, t, cx).await,
+        // The views around the tabs.
+        "explorer_read" => views::explorer_read(args, t, cx).await,
+        "explorer_open" => views::explorer_open(args, t, cx).await,
+        "inspector_read" => views::inspector_read(t, cx),
+        "palette_open" => views::palette_open(args, t, cx).await,
+        "palette_read" => views::palette_read(cx),
+        "palette_pick" => views::palette_pick(args, t, cx).await,
+        "preferences_read" => views::preferences_read(cx),
+        "preferences_set" => views::preferences_set(args, t, cx),
+        "activity_read" => views::activity_read(args, cx),
+        "history_read" => views::history_read(args, t, cx),
+        // Generic.
+        "ui_read" => ui::ui_read(args, t, cx).await,
+        "click" => ui::click(args, t, cx).await,
+        "type_text" => ui::type_text(args, t, cx),
+        "menu_read" => ui::menu_read(t, cx).await,
+        "menu_pick" => ui::menu_pick(args, t, cx).await,
+        "screenshot" => ui::screenshot(args, t, cx).await,
         other => Err(format!("unknown tool {other}")),
     }
 }
@@ -49,24 +74,24 @@ pub(super) async fn run(tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp)
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn workspace(t: &Target, cx: &mut AsyncApp) -> Result<Entity<Workspace>, String> {
+pub(super) fn workspace(t: &Target, cx: &mut AsyncApp) -> Result<Entity<Workspace>, String> {
     cx.update(|cx| t.startup.read(cx).workspace()).ok_or_else(|| "the window is still opening; try again".to_string())
 }
 
 /// Runs `f` with the window (actions that focus or edit need it).
-fn in_window<R>(t: &Target, cx: &mut AsyncApp, f: impl FnOnce(&mut Window, &mut App) -> R) -> Result<R, String> {
+pub(super) fn in_window<R>(t: &Target, cx: &mut AsyncApp, f: impl FnOnce(&mut Window, &mut App) -> R) -> Result<R, String> {
     cx.update_window(t.window, |_, window, cx| f(window, cx)).map_err(|e| format!("the window is gone: {e}"))
 }
 
-async fn sleep(cx: &mut AsyncApp, d: Duration) {
+pub(super) async fn sleep(cx: &mut AsyncApp, d: Duration) {
     cx.background_executor().timer(d).await;
 }
 
-fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+pub(super) fn str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
 }
 
-fn required<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+pub(super) fn required<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
     str_arg(args, key).ok_or_else(|| format!("\"{key}\" is required"))
 }
 
@@ -104,7 +129,7 @@ fn status_word(status: &ConnStatus) -> (String, Option<String>) {
 }
 
 /// A connection by id, else by name (any case).
-fn resolve_connection(arg: &str, cx: &App) -> Result<Uuid, String> {
+pub(super) fn resolve_connection(arg: &str, cx: &App) -> Result<Uuid, String> {
     let registry = ConnectionRegistry::global(cx).read(cx);
     if let Ok(id) = Uuid::parse_str(arg)
         && registry.profile(id).is_some()
@@ -517,6 +542,13 @@ const IDLE_TIMEOUT_MS: u64 = 30_000;
 async fn wait_idle(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let ws = workspace(t, cx)?;
     let wait = Duration::from_millis(args.get("timeout_ms").and_then(Value::as_u64).unwrap_or(IDLE_TIMEOUT_MS));
+    // A query tab: until it neither runs, waits for a connection nor explains.
+    if args.get("query").is_some_and(|q| !q.is_null()) {
+        let tab = cx.update(|cx| query::resolve_query(args, &ws, cx))?;
+        let started = Instant::now();
+        let timed_out = query::wait_done(&tab, wait, cx).await;
+        return Ok(json!({ "query": tab.entity_id().as_u64(), "timed_out": timed_out, "elapsed_ms": started.elapsed().as_millis() as u64 }));
+    }
     let tab = cx.update(|cx| resolve_terminal(args, &ws, cx))?;
     let started = Instant::now();
     let timed_out = loop {

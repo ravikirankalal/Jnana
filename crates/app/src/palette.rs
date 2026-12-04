@@ -76,6 +76,21 @@ pub fn open_palette_in(workspace: WeakEntity<Workspace>, scope: Scope, open: Ope
     window.defer(cx, move |window, cx| open_now(workspace, scope, open, window, cx));
 }
 
+#[cfg(debug_assertions)]
+thread_local! {
+    /// The palette last opened, while it is open (the dialog holds it): the
+    /// automation driver reads it.
+    static OPEN_VIEW: std::cell::RefCell<Option<gpui_kit::WeakEntity<PaletteView>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What the open palette shows (debug builds: the automation driver's
+/// palette_read); `None` when no palette is open.
+#[cfg(debug_assertions)]
+pub(crate) fn open_snapshot(cx: &App) -> Option<serde_json::Value> {
+    let view = OPEN_VIEW.with(|slot| slot.borrow().as_ref().and_then(|v| v.upgrade()))?;
+    Some(view.read(cx).snapshot(cx))
+}
+
 /// The terminal in front, as the terminal settings commands name it.
 fn front_terminal(workspace: &WeakEntity<Workspace>, cx: &App) -> Option<commands::FrontTerminal> {
     let terminal = workspace.upgrade()?.read(cx).front_terminal()?;
@@ -92,6 +107,8 @@ fn open_now(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, wind
     let terminal = front_terminal(&workspace, cx);
     let commands = commands::all(front_name.as_deref(), dock, dark, terminal.as_ref());
     let view = cx.new(|cx| PaletteView::new(workspace, open, commands, scope, window, cx));
+    #[cfg(debug_assertions)]
+    OPEN_VIEW.with(|slot| *slot.borrow_mut() = Some(view.downgrade()));
     // 960px, as drawn.
     let width = rems(64.).to_pixels(window.rem_size());
     let first = std::cell::Cell::new(true);

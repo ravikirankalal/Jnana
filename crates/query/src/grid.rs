@@ -177,6 +177,28 @@ impl ResultsGrid {
         self.on_request = handler;
     }
 
+    /// Where header and menu commands go, if anywhere (the automation
+    /// driver sends its sort and filter there, as a header click does).
+    pub fn request_handler(&self) -> Option<RequestHandler> {
+        self.on_request.clone()
+    }
+
+    /// The pinned data columns, in pin order.
+    pub fn pinned_columns(&self) -> &[usize] {
+        &self.pinned
+    }
+
+    /// The hidden data columns.
+    pub fn hidden_columns(&self) -> Vec<usize> {
+        self.hidden.iter().copied().collect()
+    }
+
+    /// A regular tab's local filters and sort, when they narrow or order
+    /// the rows.
+    pub fn local_query(&self) -> Option<&TableQuery> {
+        self.local.as_ref()
+    }
+
     fn request(&self, request: GridRequest, window: &mut Window, cx: &mut App) -> bool {
         match &self.on_request {
             Some(handler) => {

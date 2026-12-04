@@ -192,6 +192,21 @@ fn run_text(
     (ran, script)
 }
 
+/// One statement's output as its receipt tells it ([`QueryTab::output_receipts`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutputReceipt {
+    pub sql: String,
+    /// The file statement (0-based) it came from; `None` for a selection or
+    /// the table query.
+    pub statement: Option<usize>,
+    pub elapsed: Duration,
+    /// "pending", "rows", "affected" or "error".
+    pub body: &'static str,
+    /// Rows shown, for a result with rows.
+    pub rows: Option<usize>,
+    pub affected: Option<u64>,
+}
+
 /// The table a table tab is tied to for its whole life (schema and name, as
 /// the server spells them), whatever SQL is typed below its table query.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1859,6 +1874,36 @@ impl QueryTab {
             OutputBody::Rows(t) => Some(t.clone()),
             _ => None,
         }
+    }
+
+    /// The grid of the result shown, if it has rows (read by the automation
+    /// driver).
+    pub fn shown_results(&self) -> Option<Entity<TableState<ResultsGrid>>> {
+        self.selected_table()
+    }
+
+    /// Each statement's output of the last run, as its receipt tells it, and
+    /// which one is shown (read by the automation driver).
+    pub fn output_receipts(&self, cx: &App) -> (Vec<OutputReceipt>, usize) {
+        let receipts = self
+            .outputs
+            .iter()
+            .map(|o| {
+                let (body, rows, affected) = match &o.body {
+                    OutputBody::Pending => ("pending", None, None),
+                    OutputBody::Rows(t) => ("rows", Some(t.read(cx).delegate().row_count()), None),
+                    OutputBody::Affected(n) => ("affected", None, Some(*n)),
+                    OutputBody::Error => ("error", None, None),
+                };
+                OutputReceipt { sql: o.sql.clone(), statement: o.statement, elapsed: o.elapsed, body, rows, affected }
+            })
+            .collect();
+        (receipts, self.selected_output)
+    }
+
+    /// An Explain is under way.
+    pub fn is_explaining(&self) -> bool {
+        self.explaining.is_some()
     }
 
     fn open_cell_menu(&mut self, table: Entity<TableState<ResultsGrid>>, window: &mut Window, cx: &mut Context<Self>) {

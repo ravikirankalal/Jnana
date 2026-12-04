@@ -226,6 +226,17 @@ impl ResultsControls {
         &self.find
     }
 
+    /// The filters, sorts and limit (a table tab's table query, or a regular
+    /// tab's local query bar).
+    pub fn query(&self) -> &TableQuery {
+        &self.query
+    }
+
+    /// Edit mode is on.
+    pub fn is_edit_mode(&self) -> bool {
+        self.editing
+    }
+
     // -----------------------------------------------------------------------
     // The grid on show
     // -----------------------------------------------------------------------
@@ -774,8 +785,9 @@ impl ResultsControls {
         });
     }
 
-    /// The Review dialog's panel while it is open (test support).
-    #[cfg(any(test, feature = "test-support"))]
+    /// The Review dialog's panel while it is open (test support, and the
+    /// automation driver in debug builds).
+    #[cfg(any(test, feature = "test-support", debug_assertions))]
     pub fn review_panel(&self) -> Option<Entity<ReviewPanel>> {
         self.review.clone()
     }
