@@ -98,7 +98,7 @@ section{{border-top:1px solid var(--rule)}}
 .pair{{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);border:1px solid var(--rule);border-radius:12px;overflow:hidden}}
 .pane{{position:relative;display:flex;flex-wrap:wrap;gap:20px;align-items:center;justify-content:center;padding:36px 24px 40px}}
 .pane.lt{{background:#F7F7F4;color:#1E222B}}.pane.dk{{background:#17191E;color:#E4E2DC}}
-.pane img{{display:block}}
+.pane img{{display:block;max-width:100%;height:auto}}
 .cap{{position:absolute;left:14px;bottom:10px;font-size:13px;opacity:.65}}
 .hero .pane{{min-height:clamp(260px,38vw,420px)}}
 .hero svg{{width:clamp(120px,18vw,210px);height:auto}}
@@ -152,6 +152,15 @@ a{{color:var(--lit)}}
 <li><b>Found part</b><span>The front half of the middle row, in lapis. The only colour in the mark.</span></li>
 <li><b>Source</b><span><code>brand/source/build.py</code> draws every file from these numbers. Every size is the same drawing.</span></li>
 </ul></div>
+</div></section>
+
+<section class="band"><div class="wrap two">
+<div><h2>Loading: the found part circles the cube</h2>
+<p>The lit part travels along the middle row, from the left edge, across the front corner and out behind the right side, then comes back round. Nothing else moves. One turn takes 2 seconds at a constant speed, and every loop passes through the static mark.</p>
+<p class="mut">Use it for app-level waits with no other progress (startup, a session's first connection), at 32–96 px with a text label under it. Inline waits keep the kit's Spinner. With reduced motion on, the static mark shows instead.</p>
+<p class="mut">Files: <code>motion/jnana-loading.svg</code> (follows the theme), <code>-light</code> / <code>-dark</code> as SVG, animated PNG and GIF. The spec is in <code>docs/DESIGN.md</code>.</p></div>
+<div class="stackv">{pair('<img src="motion/jnana-loading-light.svg" width="160" height="160" alt="Loading animation, light">', '<img src="motion/jnana-loading-dark.svg" width="160" height="160" alt="Loading animation, dark">')}
+{pair('<img src="motion/jnana-loading-poses-light.png" alt="Six key poses, light">', '<img src="motion/jnana-loading-poses-dark.png" alt="Six key poses, dark">', "poses")}</div>
 </div></section>
 
 <section class="band"><div class="wrap stackv">
@@ -259,6 +268,7 @@ a{{color:var(--lit)}}
 <tr><td>Linux icon</td><td><code>icons/linux/hicolor/</code> (scalable and 16 to 512)</td></tr>
 <tr><td>Web</td><td><code>web/favicon.svg</code> (follows theme) · <code>favicon.ico</code> · <code>apple-touch-icon.png</code> · <code>site.webmanifest</code> · <code>head.html</code></td></tr>
 <tr><td>Applications</td><td><code>applications/</code> README header, social preview, About, first run, splash</td></tr>
+<tr><td>Loading animation</td><td><code>motion/jnana-loading.svg</code> (follows theme) · <code>-light</code> / <code>-dark</code> SVG, PNG, GIF</td></tr>
 <tr><td>Colour tokens</td><td><code>palette/palette.json</code></td></tr>
 </tbody></table></div>
 <p class="mut">Trademark clearance has not been checked. Cube marks are common among developer tools; do a professional search before registering.</p>
@@ -289,6 +299,17 @@ length, and the part your query found is lit in lapis.
 - Isometric cube at exact 30°, three equal rows: each 0.30 of the cube's height, gaps 0.05.
 - Seams are real gaps, 6/208 of the height, never strokes. The found part is the only colour.
 - One drawing at every size. `source/build.py` generates every file; don't redraw it.
+
+## Loading animation
+
+The found part circles the cube: the lit part travels along the middle row, across the front corner and out
+behind, then comes back round. One turn per 2 s, constant speed; every loop passes through the static mark.
+Use it for app-level waits (startup, a session's first connection) at 32–96 px with a text label; inline
+waits keep the kit's Spinner. Reduced motion shows the static mark. Full spec: `docs/DESIGN.md`.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="motion/jnana-loading-dark.svg"><img alt="Loading animation" src="motion/jnana-loading-light.svg" width="128"></picture>
+
+Files: `motion/jnana-loading.svg` (follows the theme), `-light` / `-dark` as SVG, animated PNG and GIF.
 
 ## Colour
 
@@ -349,6 +370,7 @@ No hype words: blazing, seamless, magic, simply, just.
 | App icons | `icons/macos/Jnana.icns`, `Jnana-dark.icns` · `icons/windows/jnana.ico`, `jnana-light.ico` · `icons/linux/hicolor/` |
 | Web | `web/favicon.svg` (follows theme), `favicon.ico`, `apple-touch-icon.png`, `icon-192/512.png`, `site.webmanifest`, `head.html` |
 | Applications | `applications/`: README header, social preview (use the dark one on GitHub), About, first run, splash |
+| Loading animation | `motion/jnana-loading.svg` (follows theme), `-light` / `-dark` as SVG, animated PNG, GIF |
 | Tokens | `palette/palette.json` |
 
 Rebuild everything with `python3 brand/source/build.py` (needs `fonttools`, `Pillow`, Node and Playwright).

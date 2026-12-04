@@ -402,9 +402,12 @@ if __name__ == "__main__":
     build_marks(); build_lockups(); build_icons(); build_web()
     build_readme_header(); build_social(); build_about_and_first_run()
     palette = build_palette()
+    sys.modules.setdefault("build", sys.modules[__name__])
+    import motion
+    motion.build_motion()
     if "--svg-only" not in sys.argv:
         render_and_pack()
-    sys.modules.setdefault("build", sys.modules[__name__])
+        motion.pack_motion()
     import guide
     guide.build_guide(palette); guide.build_md(palette)
     print(f"built {len(JOBS)} renders")

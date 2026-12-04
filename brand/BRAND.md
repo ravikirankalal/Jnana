@@ -14,6 +14,17 @@ length, and the part your query found is lit in lapis.
 - Seams are real gaps, 6/208 of the height, never strokes. The found part is the only colour.
 - One drawing at every size. `source/build.py` generates every file; don't redraw it.
 
+## Loading animation
+
+The found part circles the cube: the lit part travels along the middle row, across the front corner and out
+behind, then comes back round. One turn per 2 s, constant speed; every loop passes through the static mark.
+Use it for app-level waits (startup, a session's first connection) at 32–96 px with a text label; inline
+waits keep the kit's Spinner. Reduced motion shows the static mark. Full spec: `docs/DESIGN.md`.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="motion/jnana-loading-dark.svg"><img alt="Loading animation" src="motion/jnana-loading-light.svg" width="128"></picture>
+
+Files: `motion/jnana-loading.svg` (follows the theme), `-light` / `-dark` as SVG, animated PNG and GIF.
+
 ## Colour
 
 | Colour | Light | Dark | Role |
@@ -88,6 +99,7 @@ No hype words: blazing, seamless, magic, simply, just.
 | App icons | `icons/macos/Jnana.icns`, `Jnana-dark.icns` · `icons/windows/jnana.ico`, `jnana-light.ico` · `icons/linux/hicolor/` |
 | Web | `web/favicon.svg` (follows theme), `favicon.ico`, `apple-touch-icon.png`, `icon-192/512.png`, `site.webmanifest`, `head.html` |
 | Applications | `applications/`: README header, social preview (use the dark one on GitHub), About, first run, splash |
+| Loading animation | `motion/jnana-loading.svg` (follows theme), `-light` / `-dark` as SVG, animated PNG, GIF |
 | Tokens | `palette/palette.json` |
 
 Rebuild everything with `python3 brand/source/build.py` (needs `fonttools`, `Pillow`, Node and Playwright).
