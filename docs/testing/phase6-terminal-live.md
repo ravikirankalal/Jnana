@@ -147,4 +147,10 @@ The connections were created as environment Local, not Development. The project 
   - K2: Tab completes (3628e07). It still needs the owner's check by hand.
 - **Open:** F9. The db logged 2.8 ms for `select 1 as one` while the block showed 107 ms, so the delay is in the terminal's path. Sent to terminal-owner.
 
+**Re-test (5 Dec, build ccd6be8):**
+- **F9, pass:** blocks show the statements' server time: `select 1 as one;` 3 ms, `select now();` 2 ms, a 3-row SELECT 1 ms. Measured from the driver, with Jnana in the background, the round trip was 620–700 ms; nearly all of it is the driver's 400 ms on-screen pause and process start-up, and there were no spikes.
+- **F9, still open underneath:** `\dt` (a describe, which keeps the wall clock) took 96 ms with Jnana in the background, despite the App Nap guard. The UI-thread wake-up delay is still there; SQL blocks just no longer show it.
+- **F10 (new, Postgres):** `RAISE NOTICE` / `RAISE WARNING` in a DO block show only "DO". psql prints `NOTICE:  …` and `WARNING:  …` before it.
+- **Theme:** the ⌘K "Switch to light theme" command works through the driver (preference now `light`). The terminal's colours all come from theme tokens, with no hard-coded values. Its look in each theme is for the owner to judge on screen (the driver has no screenshots yet).
+
 **Not covered by the driver** (manual): C10 completion menu, C11 ⌘↑/⌘C, C12 Open in grid, C15/C16 settings sheet and Reset, C21 `\e`, C22 Show result history, C23 ⌘Y, C24 restart, C25 close with an open transaction, and M7 (the vertical output settings).
