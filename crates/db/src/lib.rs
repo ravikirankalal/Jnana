@@ -13,6 +13,7 @@ pub mod inspect;
 pub mod parse;
 pub mod meta;
 pub mod plan;
+pub mod pool;
 mod profile;
 mod run;
 mod user;
@@ -55,6 +56,7 @@ pub use meta::{MetaError, MetaPriority, MetaRequest, MetaSlot, MetaTicket};
 #[cfg(any(test, feature = "test-support"))]
 pub use meta::FakeMeta;
 pub use run::{RunCancel, RunDone, RunDropped, RunHandle};
+pub use pool::{Acquire, AcquireError, Borrower, IDLE_CLOSE, Lease, Pin, PoolSnapshot, PooledConn, UiConnection};
 #[cfg(any(test, feature = "test-support"))]
 pub use run::RunProbe;
 pub use user::UserSession;
@@ -467,9 +469,14 @@ pub struct ActivityEntry {
     pub sql: String,
     pub elapsed: Duration,
     pub status: Result<String, String>,
-    /// The user session that ran it; `None` for the metadata and control
-    /// lanes. Data only for now (Activity does not show it).
+    /// The query connection that ran it; `None` for the UI and cancel
+    /// connections and the connection's own lines.
     pub session: Option<SessionId>,
+    /// Which of the connection's server sessions ran it (Activity's tag);
+    /// `None` for the connection's own lines (connect, disconnect).
+    pub lane: Option<Lane>,
+    /// That server session's id (pid / thread / SID), once known.
+    pub pid: Option<String>,
     /// A bound statement's SQL and values (generated edits): `sql` then has
     /// the engine's placeholders (decision D5, step 6.2).
     pub binds: Option<Arc<bind::BoundStatement>>,
@@ -624,6 +631,21 @@ impl ActivityLog {
     }
 }
 
+/// Which kind of server session ran a statement (Activity tags it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lane {
+    /// A query connection from the pool.
+    Query,
+    /// The UI connection: the app's own reads (schema, completion), not
+    /// counted in the limit.
+    Ui,
+    /// The short connection that only sends cancel requests.
+    Cancel,
+}
+
+/// A server session's id as its tracer logs it (changes on reconnect).
+pub(crate) type PidCell = Arc<parking_lot::RwLock<Option<String>>>;
+
 /// Context passed to backends so they can log what they send.
 #[derive(Clone)]
 pub struct Tracer {
@@ -634,6 +656,10 @@ pub struct Tracer {
     pub session: Option<SessionId>,
     /// The connection's engine, to render bound values.
     pub engine: Option<Engine>,
+    /// The kind of server session it logs for (`None`: the connection's own lines).
+    pub lane: Option<Lane>,
+    /// That session's server id, read when each entry is logged.
+    pid: Option<PidCell>,
     /// Told the sequence number of every entry it appends (the session's
     /// `LogAppended`). Never called with the session lock held.
     on_append: Option<Arc<dyn Fn(u64) + Send + Sync>>,
@@ -642,7 +668,7 @@ pub struct Tracer {
 impl Tracer {
     /// A tracer for `connection` that only appends to `log`.
     pub fn new(log: ActivityLog, connection: String, connection_id: Option<uuid::Uuid>) -> Self {
-        Self { log, connection, connection_id, session: None, engine: None, on_append: None }
+        Self { log, connection, connection_id, session: None, engine: None, lane: None, pid: None, on_append: None }
     }
 
     /// The same tracer, naming the connection's engine.
@@ -651,9 +677,15 @@ impl Tracer {
         self
     }
 
-    /// A copy logging for user session `id`, announcing entries to `on_append`.
+    /// A copy logging for query connection `id`, announcing entries to `on_append`.
     pub(crate) fn for_session(&self, id: SessionId, on_append: Arc<dyn Fn(u64) + Send + Sync>) -> Self {
-        Self { session: Some(id), on_append: Some(on_append), ..self.clone() }
+        Self { session: Some(id), lane: Some(Lane::Query), on_append: Some(on_append), ..self.clone() }
+    }
+
+    /// The same tracer, logging as `lane` with the server id in `pid`.
+    pub(crate) fn on_lane(&self, lane: Lane, pid: PidCell) -> Self {
+        let session = if lane == Lane::Query { self.session } else { None };
+        Self { session, lane: Some(lane), pid: Some(pid), ..self.clone() }
     }
 }
 
@@ -692,6 +724,8 @@ impl Tracer {
             elapsed: started.elapsed(),
             status,
             session: self.session,
+            lane: self.lane,
+            pid: self.pid.as_ref().and_then(|p| p.read().clone()),
             binds,
             engine: self.engine,
         });
@@ -837,11 +871,17 @@ pub enum ConnectionEvent {
     Session { session: SessionId, event: SessionEvent },
     /// The last item for that session.
     SessionClosed { session: SessionId },
+    /// The query connection pool changed: who holds which connection, pins,
+    /// waiting runs, the limit (see [`pool`]).
+    Pool(PoolSnapshot),
+    /// The UI connection changed: opened, a read started or ended.
+    UiConnection(UiConnection),
 }
 
 /// A subscription to a connection's events: unbounded, so a subscriber that
 /// falls behind loses nothing. First `Capabilities`, then `SessionOpened` and
-/// `State` per open session; each session's events keep their order. It
+/// `State` per open session, then `Pool` and `UiConnection`; each session's
+/// events keep their order. It
 /// ends when the connection is closed or dropped. Usable from any executor.
 pub struct ConnectionEvents(tokio::sync::mpsc::UnboundedReceiver<ConnectionEvent>);
 
@@ -932,6 +972,14 @@ pub(crate) struct Shared {
     pub meta: meta::MetaScheduler,
     /// The open sessions, for lookups from inside (the connection owns them).
     registry: parking_lot::RwLock<Vec<std::sync::Weak<UserSession>>>,
+    /// The query connection pool (see [`pool`]).
+    pub pool: Mutex<pool::PoolState>,
+    /// The UI connection as last published.
+    pub ui: Mutex<UiConnection>,
+    /// The UI connection's server id, for its Activity lines.
+    pub ui_pid: PidCell,
+    /// The connection, for the pool's opens and closes (set once it exists).
+    pub owner: OnceLock<std::sync::Weak<Connection>>,
 }
 
 impl Shared {
@@ -967,9 +1015,24 @@ impl Shared {
         let to = self.lane_target();
         let r = self.control.cancel(target, &to, tracer).await;
         let path = self.control.path();
-        let caps = Capabilities { engine: self.profile.engine.capabilities(), cancel: path, session_limit: self.profile.session_limit() };
+        let caps = Capabilities { engine: self.profile.engine.capabilities(), cancel: path, session_limit: self.pool_limit() };
         self.set_capabilities(caps);
         r.map(|_| ())
+    }
+
+    /// The pool's limit now.
+    pub(crate) fn pool_limit(&self) -> u8 {
+        self.pool.lock().core.limit()
+    }
+
+    /// Updates the UI connection's state with `f` and publishes it.
+    pub(crate) fn set_ui(&self, f: impl FnOnce(&mut UiConnection)) {
+        let mut ui = self.ui.lock();
+        let before = ui.clone();
+        f(&mut ui);
+        if *ui != before {
+            self.fanout.publish(ConnectionEvent::UiConnection(ui.clone()));
+        }
     }
 
     /// An early-stopped fetch's cancel (errors are logged by the lane).
@@ -1057,6 +1120,8 @@ pub struct Connection {
     opening: tokio::sync::Mutex<bool>,
     /// The lanes' keep-alive.
     upkeep: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Closes idle query connections.
+    reaper: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 /// The session's link, for the status dot.
@@ -1088,21 +1153,27 @@ impl Connection {
         log: ActivityLog,
         progress: impl Fn(Stage, StageState) + Send + Sync,
     ) -> Result<Arc<Self>, ConnectError> {
-        // The lanes' activity is announced through S1 (set once it exists).
-        let s1_actor: Arc<std::sync::OnceLock<std::sync::Weak<session::Session>>> = Arc::default();
-        let hook = s1_actor.clone();
+        // The lanes' activity is announced through an open query connection
+        // (any: the pool may close any of them).
+        let owner: Arc<std::sync::OnceLock<std::sync::Weak<Shared>>> = Arc::default();
+        let hook = owner.clone();
         let on_append: Arc<dyn Fn(u64) + Send + Sync> = Arc::new(move |seq| {
-            if let Some(s) = hook.get().and_then(std::sync::Weak::upgrade) {
-                s.apply(session::Input::LogAppended { seq });
+            let Some(shared) = hook.get().and_then(std::sync::Weak::upgrade) else { return };
+            let any = shared.registry.read().iter().find_map(std::sync::Weak::upgrade);
+            if let Some(u) = any {
+                u.actor.apply(session::Input::LogAppended { seq });
             }
         });
         let tracer = Tracer { on_append: Some(on_append), ..Tracer::new(log, profile.display_name(), Some(profile.id)).with_engine(profile.engine) };
         let transport = connect::establish_transport(&profile, &progress).await?;
         let dial = transport.dial();
-        let label = format!("-- connect {} {}", profile.engine.label(), profile.target());
-        let s1_tracer = tracer.for_session(SessionId::FIRST, Arc::new(|_| {}));
-        let (backend, info) = connect::open_session(&dial, &s1_tracer, &label, &progress).await?;
         let limit = profile.session_limit();
+        let s1_tracer = tracer.for_session(SessionId::FIRST, Arc::new(|_| {}));
+        let label = format!("-- connect {} {} (query connection 1 of {limit})", profile.engine.label(), profile.target());
+        let (backend, info) = connect::open_session(&dial, &s1_tracer, &label, &progress).await?;
+        let ui_pid: PidCell = Arc::default();
+        let ui_tracer = tracer.on_lane(Lane::Ui, ui_pid.clone());
+        let ui_label = format!("-- connect {} {} (UI connection)", profile.engine.label(), profile.target());
         let shared = Arc::new_cyclic(|weak: &std::sync::Weak<Shared>| Shared {
             info: info.clone(),
             history: Mutex::new(None),
@@ -1117,14 +1188,19 @@ impl Connection {
             ids: Arc::default(),
             fanout: Fanout::default(),
             clock: Arc::new(SystemClock),
-            meta: meta::MetaScheduler::new(meta_opener(weak.clone()), tracer.clone()),
+            meta: meta::MetaScheduler::new(meta_opener(weak.clone()), ui_tracer, ui_label, Some(ui_state(weak.clone()))),
             registry: Default::default(),
+            pool: Mutex::new(pool::PoolState::new(pool::PoolCore::new(limit))),
+            ui: Mutex::new(UiConnection::default()),
+            ui_pid,
+            owner: OnceLock::new(),
             tracer: tracer.clone(),
             profile: profile.clone(),
         });
         let s1 = UserSession::new(SessionId::FIRST, shared.clone(), backend, info.clone(), Some(dial.reach));
-        let _ = s1_actor.set(Arc::downgrade(&s1.actor));
+        let _ = owner.set(Arc::downgrade(&shared));
         shared.registry.write().push(Arc::downgrade(&s1));
+        shared.pool.lock().core.add_idle(SessionId::FIRST, shared.clock.now());
         // Best effort: a server that refuses the read leaves it unknown.
         let _ = s1.refresh_current_schema().await;
         let cancel = detect_cancel(&shared, &s1).await;
@@ -1138,9 +1214,37 @@ impl Connection {
             sessions: parking_lot::RwLock::new(vec![s1]),
             opening: tokio::sync::Mutex::new(false),
             upkeep: Mutex::new(None),
+            reaper: Mutex::new(None),
         });
+        let _ = conn.shared.owner.set(Arc::downgrade(&conn));
+        // The snapshot with S1, published as the subscription's first `Pool`.
+        conn.shared.pool_step(|_| Vec::new());
         conn.start_lane_upkeep();
+        conn.start_reaper();
         Ok(conn)
+    }
+
+    /// Closes idle query connections after [`IDLE_CLOSE`], keeping one
+    /// (checked every 15 s; nothing is sent while none is due).
+    fn start_reaper(self: &Arc<Self>) {
+        let shared = Arc::downgrade(&self.shared);
+        let task = runtime().spawn(async move {
+            loop {
+                // Every 15 s, or sooner when idle connections close sooner
+                // (a timeout set for tests).
+                let every = shared
+                    .upgrade()
+                    .map(|s| s.pool.lock().core.idle_close() / 4)
+                    .map_or(Duration::from_secs(15), |d| d.clamp(Duration::from_millis(100), Duration::from_secs(15)));
+                tokio::time::sleep(every).await;
+                let Some(shared) = shared.upgrade() else { break };
+                let now = shared.clock.now();
+                if shared.pool.lock().core.next_reap().is_some_and(|due| due <= now) {
+                    shared.pool_step(|c| c.reap(now));
+                }
+            }
+        });
+        *self.reaper.lock() = Some(task);
     }
 
     /// Pings the control lane and the metadata session at the profile's
@@ -1179,12 +1283,13 @@ impl Connection {
         self.shared.capabilities()
     }
 
-    /// Sessions this connection may hold (`profile.session_limit()`).
+    /// Query connections the pool may hold now (the profile's, or the last
+    /// [`Connection::set_pool_limit`]).
     pub fn session_limit(&self) -> u8 {
-        self.profile.session_limit()
+        self.shared.pool_limit()
     }
 
-    /// The open sessions, by id.
+    /// The open query connections, by id.
     pub fn sessions(&self) -> Vec<Arc<UserSession>> {
         let mut v = self.sessions.read().clone();
         v.sort_by_key(|s| s.id);
@@ -1195,25 +1300,83 @@ impl Connection {
         self.sessions.read().iter().find(|s| s.id == id).cloned()
     }
 
-    fn first(&self) -> Arc<UserSession> {
-        self.session(SessionId::FIRST).unwrap_or_else(|| self.sessions.read()[0].clone())
+    /// The open query connection with the lowest id (connection-wide reads:
+    /// the database name, the default schema). `None` while the pool has
+    /// none open (the last one is being replaced).
+    pub fn any_session(&self) -> Option<Arc<UserSession>> {
+        self.sessions().into_iter().next()
     }
 
-    /// Opens the next session (lowest free id): sign in, setup, checks,
-    /// upkeep. Logged "-- open session S2 …". Refused at the limit.
+    // -----------------------------------------------------------------------
+    // The pool
+    // -----------------------------------------------------------------------
+
+    /// The query connection pool as last published.
+    pub fn pool(&self) -> PoolSnapshot {
+        self.shared.pool.lock().published().clone()
+    }
+
+    /// A query connection for `who` now, without waiting or opening one:
+    /// the one it holds (pinned), else a free one when no run waits.
+    pub fn try_acquire(&self, who: Borrower) -> Option<Lease> {
+        self.shared.try_acquire(who)
+    }
+
+    /// A query connection for `who`'s next run: the one it holds, else the
+    /// one it used last when free, else any free one, else a new one under
+    /// the limit, else after waiting (first in, first out). Dropping the
+    /// future cancels the wait.
+    pub fn acquire(&self, who: Borrower) -> Acquire {
+        self.shared.acquire(who)
+    }
+
+    /// `who` (a tab) closed or moved to another connection: the connection
+    /// it holds goes back to the pool, or is closed when it holds a
+    /// transaction or session state; its waits end.
+    pub fn release(&self, who: Borrower) {
+        self.shared.pool_release(who);
+    }
+
+    /// A new limit for the pool, applied at once (Edit connection ›
+    /// Connections): free connections above it close; busy ones when freed.
+    /// How long a free query connection stays open unused before the pool
+    /// closes it (one always stays open); [`IDLE_CLOSE`] unless changed,
+    /// as the live tests do.
+    pub fn set_idle_close(&self, after: Duration) {
+        self.shared.pool.lock().core.set_idle_close(after);
+    }
+
+    pub fn set_pool_limit(&self, limit: u8) {
+        let now = self.shared.clock.now();
+        self.shared.pool_step(|c| c.set_limit(limit, now));
+        let mut caps = self.shared.capabilities();
+        caps.session_limit = self.shared.pool_limit();
+        self.shared.set_capabilities(caps);
+    }
+
+    /// Opens the next query connection (lowest free id): sign in, setup,
+    /// checks, upkeep. Logged "-- connect … (query connection 2 of 4)". The
+    /// pool decides when (it keeps the limit); called directly, it opens one
+    /// the pool does not hand out.
     pub async fn open_session(&self) -> Result<Arc<UserSession>, OpenSessionError> {
         let closing = self.opening.lock().await;
         if *closing {
             return Err(OpenSessionError::Closed);
         }
         let open: Vec<SessionId> = self.sessions.read().iter().map(|s| s.id).collect();
-        let id = next_session_id(&open, self.session_limit())?;
+        let id = next_session_id(&open, *MAX_SESSIONS_RANGE.end())?;
         let dial = {
             let _r = self.shared.reconnecting.lock().await;
             self.shared.ensure_transport(true, &|_, _| {}).await.map_err(OpenSessionError::Connect)?;
             self.shared.transport.read().dial()
         };
-        let label = format!("-- open session {id} {} {}", self.engine().label(), self.profile.target());
+        let label = format!(
+            "-- connect {} {} (query connection {} of {})",
+            self.engine().label(),
+            self.profile.target(),
+            id.number(),
+            self.session_limit()
+        );
         let s_tracer = self.tracer.for_session(id, Arc::new(|_| {}));
         let (backend, info) = connect::open_session(&dial, &s_tracer, &label, &|_, _| {}).await.map_err(OpenSessionError::Connect)?;
         let user = UserSession::new(id, self.shared.clone(), backend, info.clone(), Some(dial.reach));
@@ -1233,13 +1396,15 @@ impl Connection {
     }
 
     /// Rolls back an open transaction (Internal, cause SessionLost), logs
-    /// off, publishes `SessionClosed`. Never S1 while the connection is open.
+    /// off, publishes `SessionClosed`.
     pub async fn close_session(&self, id: SessionId) {
-        if id == SessionId::FIRST {
-            return;
-        }
+        self.close_session_as(id, &format!("-- close session {id}")).await;
+    }
+
+    /// [`Connection::close_session`], logging `label` (why the pool closed it).
+    pub(crate) async fn close_session_as(&self, id: SessionId, label: &str) {
         let Some(user) = self.session(id) else { return };
-        user.close(CLOSE_DRAIN).await;
+        user.close(CLOSE_DRAIN, label).await;
         // Only this instance: a session opened meanwhile may reuse the id.
         let removed = {
             let mut sessions = self.sessions.write();
@@ -1272,24 +1437,31 @@ impl Connection {
         // Held to the registration: a session opening meanwhile publishes
         // its SessionOpened either before (listed here) or after (received).
         let sessions = self.sessions.read();
-        // Every session's snapshot and the registration happen under the
-        // sessions' locks, so no event of theirs falls in between.
+        // Every session's snapshot, the pool's and the registration happen
+        // under their locks, so no event of theirs falls in between (lock
+        // order: sessions, then the pool, then the fanout).
         let mut first = vec![ConnectionEvent::Capabilities(self.capabilities())];
         fn subscribe_under(
             sessions: &[Arc<UserSession>],
             first: &mut Vec<ConnectionEvent>,
-            fanout: &Fanout,
+            shared: &Shared,
         ) -> ConnectionEvents {
             match sessions.split_first() {
-                None => fanout.subscribe(std::mem::take(first)),
+                None => {
+                    let pool = shared.pool.lock();
+                    let ui = shared.ui.lock();
+                    first.push(ConnectionEvent::Pool(pool.published().clone()));
+                    first.push(ConnectionEvent::UiConnection(ui.clone()));
+                    shared.fanout.subscribe(std::mem::take(first))
+                }
                 Some((s, rest)) => s.actor.with_snapshot(|snap| {
                     first.push(ConnectionEvent::SessionOpened { session: s.id, info: s.server_info() });
                     first.push(ConnectionEvent::Session { session: s.id, event: SessionEvent::State(snap.clone()) });
-                    subscribe_under(rest, first, fanout)
+                    subscribe_under(rest, first, shared)
                 }),
             }
         }
-        subscribe_under(&sessions, &mut first, &self.shared.fanout)
+        subscribe_under(&sessions, &mut first, &self.shared)
     }
 
     /// Records every user statement run on this connection in `history`.
@@ -1315,13 +1487,17 @@ impl Connection {
         // After an open under way; none starts later.
         let mut closing = self.opening.lock().await;
         *closing = true;
+        self.shared.pool_close();
+        if let Some(t) = self.reaper.lock().take() {
+            t.abort();
+        }
         let sessions = self.sessions();
         for s in &sessions {
             s.abandon_runs();
         }
         let deadline = Instant::now() + CLOSE_DRAIN;
         futures::future::join_all(
-            sessions.iter().map(|s| s.close(deadline.saturating_duration_since(Instant::now()))),
+            sessions.iter().map(|s| s.close(deadline.saturating_duration_since(Instant::now()), "-- disconnect")),
         )
         .await;
         if let Some(t) = self.upkeep.lock().take() {
@@ -1467,7 +1643,7 @@ impl Connection {
     /// Databases on the server, for the "pick database" step. MySQL: its
     /// databases (schemas); Oracle: the current container.
     pub fn list_databases(&self, r: MetaRequest) -> MetaTicket<Arc<Vec<DatabaseInfo>>> {
-        let current = self.first().server_info().current_database;
+        let current = self.any_session().map(|s| s.server_info().current_database).unwrap_or_else(|| self.info.current_database.clone());
         self.submit(
             meta::MetaKey::Databases,
             r,
@@ -1487,8 +1663,8 @@ impl Connection {
     /// short-lived connection to it (as a metadata job); MySQL's schema is
     /// the database itself; Oracle lists the users that own objects.
     pub fn list_schemas(&self, db: &str, r: MetaRequest) -> MetaTicket<Arc<Vec<SchemaInfo>>> {
-        let current_schema = self.first().current_schema();
-        let current_db = self.first().server_info().current_database;
+        let current_schema = self.any_session().and_then(|s| s.current_schema());
+        let current_db = self.any_session().map(|s| s.server_info().current_database).unwrap_or_else(|| self.info.current_database.clone());
         let db = db.to_string();
         let shared = Arc::downgrade(&self.shared);
         self.submit(
@@ -1524,9 +1700,36 @@ fn meta_opener(shared: std::sync::Weak<Shared>) -> meta::Opener {
                 engine::open_meta(p, ep, &shared.info).await
             })
             .await
-            .map_err(|_| anyhow::anyhow!("The metadata session did not open within {} s.", connect::SIGN_IN_TIMEOUT.as_secs()))??;
+            .map_err(|_| anyhow::anyhow!("The UI connection did not open within {} s.", connect::SIGN_IN_TIMEOUT.as_secs()))??;
+            // Its server id, for the popover and its Activity lines (best effort).
+            let tracer = shared.tracer.on_lane(Lane::Ui, shared.ui_pid.clone());
+            let id = b.session_id(&tracer).await;
+            *shared.ui_pid.write() = id.clone();
+            let now = shared.clock.now();
+            shared.set_ui(|u| {
+                u.open = true;
+                u.session_id = id;
+                u.busy = false;
+                u.since = Some(now);
+            });
             Ok(b)
         })
+    })
+}
+
+/// How the UI connection's reads are published (opened, busy, idle).
+fn ui_state(shared: std::sync::Weak<Shared>) -> meta::OnState {
+    Arc::new(move |e| {
+        let Some(shared) = shared.upgrade() else { return };
+        let now = shared.clock.now();
+        shared.set_ui(|u| match e {
+            meta::UiEvent::Busy => u.busy = true,
+            meta::UiEvent::Idle => {
+                u.busy = false;
+                u.since = Some(now);
+            }
+            meta::UiEvent::Closed => *u = UiConnection::default(),
+        });
     })
 }
 
@@ -1728,6 +1931,8 @@ mod tests {
             elapsed: Duration::ZERO,
             status: Ok(String::new()),
             session: None,
+            lane: None,
+            pid: None,
             binds: None,
             engine: None,
         }

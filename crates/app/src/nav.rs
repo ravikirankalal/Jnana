@@ -49,6 +49,16 @@ impl<T: Copy + PartialEq> NavHistory<T> {
         self.current = self.current.min(self.entries.len().saturating_sub(1));
     }
 
+    /// The tab visited before the one in front (what Back goes to).
+    pub fn previous(&self) -> Option<T> {
+        self.current.checked_sub(1).and_then(|ix| self.entries.get(ix).copied())
+    }
+
+    /// The tabs visited, oldest first.
+    pub fn visited(&self) -> &[T] {
+        &self.entries
+    }
+
     pub fn can_go_back(&self) -> bool {
         !self.entries.is_empty() && self.current > 0
     }
@@ -95,6 +105,20 @@ mod tests {
         nav.visit(2);
         assert_eq!(nav.forward(), Some(3));
         assert_eq!(nav.forward(), None);
+    }
+
+    #[test]
+    fn the_previous_tab_is_the_one_back_goes_to() {
+        let mut nav = NavHistory::default();
+        assert_eq!(nav.previous(), None);
+        nav.visit(1);
+        assert_eq!(nav.previous(), None);
+        nav.visit(2);
+        nav.visit(3);
+        assert_eq!(nav.previous(), Some(2));
+        assert_eq!(nav.visited(), &[1, 2, 3]);
+        nav.back();
+        assert_eq!(nav.previous(), Some(1));
     }
 
     #[test]

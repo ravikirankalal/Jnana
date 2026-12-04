@@ -8,8 +8,8 @@
 
 mod connection;
 mod files;
+mod pool_ui;
 mod restore_ui;
-mod sessions_ui;
 
 use gpui_kit::base::TestSupportExt as _;
 use std::cell::Cell;
@@ -238,10 +238,8 @@ pub struct Workspace {
     /// The query tab that last started a run on each connection: session
     /// notices go to it (else to the connection's front tab).
     last_ran: HashMap<SessionKey, gpui_kit::WeakEntity<QueryTab>>,
-    /// The session list (from the status bar) is open for this connection.
-    session_list: Option<Uuid>,
-    /// "Share with another tab…" is open for this session.
-    share_from: Option<SessionKey>,
+    /// The status bar's Connections popover is open for this connection.
+    pool_popover: Option<Uuid>,
     _subscriptions: Vec<Subscription>,
     query_subscriptions: HashMap<EntityId, Subscription>,
 }
@@ -377,8 +375,7 @@ impl Workspace {
             restore_focus_first: Rc::new(Cell::new(true)),
             start_view: None,
             last_ran: HashMap::new(),
-            session_list: None,
-            share_from: None,
+            pool_popover: None,
             _subscriptions: subscriptions,
             query_subscriptions: HashMap::new(),
         };
@@ -404,9 +401,9 @@ impl Workspace {
         changed
     }
 
-    /// What a session said happened to it (Jnana reconnected it after a
-    /// loss, or could not) goes to that session's tab that last ran, else
-    /// its front-most attached tab, else the connection's front tab.
+    /// What a query connection said happened to it (Jnana reconnected it
+    /// after a loss, or could not) goes to the tab that last ran on it, else
+    /// the tab holding it, else the connection's front tab.
     fn route_session_notice(&mut self, key: SessionKey, notice: &SessionNotice, cx: &mut Context<Self>) {
         let Some(conn) = self.conns.get(key.connection) else { return };
         let attached = ConnectionRegistry::global(cx).read(cx).tabs_of(key);
@@ -415,7 +412,7 @@ impl Workspace {
             .last_ran
             .get(&key)
             .and_then(|tab| tab.upgrade())
-            .filter(|tab| conn.queries.contains(tab) && attached.contains(&tab.entity_id()));
+            .filter(|tab| conn.queries.contains(tab));
         let front_attached = || {
             conn.front_query()
                 .filter(|t| attached.contains(&t.entity_id()))
@@ -756,7 +753,8 @@ impl Workspace {
         if !self.conns.add_query(connection, tab.clone()) {
             return;
         }
-        let subscription = cx.subscribe(&tab, |this, tab, event: &QueryTabEvent, cx| {
+        let subscription = cx.subscribe_in(&tab, window, |this, tab, event: &QueryTabEvent, window, cx| {
+            let tab = tab.clone();
             if let QueryTabEvent::CursorMoved { line, col } = event
                 && this.active_tab() == Some(&tab)
             {
@@ -780,15 +778,15 @@ impl Workspace {
             // Session notices go to the tab that last ran on its connection.
             if matches!(event, QueryTabEvent::RunningChanged)
                 && tab.read(cx).is_running()
-                && let Some(key) = tab.read(cx).session_key_or_first(cx)
+                && let Some(key) = tab.read(cx).session_key_or_primary(cx)
             {
                 this.last_ran.insert(key, tab.downgrade());
             }
-            // The join picker came or went: no session list or share picker
-            // waits under it, to show up once it closes.
-            if matches!(event, QueryTabEvent::SessionPickChanged) {
-                this.session_list = None;
-                this.share_from = None;
+            // The waiting panel's links: the connection's popover, a tab.
+            match event {
+                QueryTabEvent::ShowConnections(id) => this.show_pool_popover(*id, window, cx),
+                QueryTabEvent::ShowTab(tab) => this.show_tab(*tab, window, cx),
+                _ => {}
             }
             // A run that finished out of sight marks its tab until it is seen.
             if matches!(event, QueryTabEvent::RunningChanged)
@@ -822,11 +820,12 @@ impl Workspace {
         for q in queries {
             q.update(cx, |t, cx| t.leave_run(cx));
         }
-        // Their sessions: the last tab out closes one (not S1).
+        // What they hold goes back to the pool (closed when a transaction
+        // or session state of theirs is on it).
         let ids: Vec<gpui_kit::EntityId> = queries.iter().map(|q| q.entity_id()).collect();
         ConnectionRegistry::global(cx).update(cx, |c, cx| {
             for id in ids {
-                c.detach(id, cx);
+                c.release(id, cx);
             }
         });
         for q in queries {
@@ -1156,28 +1155,19 @@ impl Workspace {
         self.close_other_tabs_now(tab, window, cx);
     }
 
-    /// The sessions with an open transaction whose every tab would close
-    /// with "Close others".
+    /// The query connections with an open transaction that "Close others"
+    /// would end: those the other tabs hold, pinned by that transaction.
     fn sessions_left_by_others(&self, tab: &Entity<QueryTab>, cx: &App) -> Vec<SessionKey> {
         let Some((connection, _)) = self.conns.locate(tab) else { return Vec::new() };
         let Some(conn) = self.conns.get(connection) else { return Vec::new() };
-        let connections = ConnectionRegistry::global(cx).read(cx);
-        if connections.session_limit(connection) <= 1 {
-            return Vec::new();
-        }
-        let others: Vec<gpui_kit::EntityId> =
-            conn.queries.iter().filter(|q| q.entity_id() != tab.entity_id()).map(|q| q.entity_id()).collect();
-        let mut keys: Vec<SessionKey> = connections
-            .sessions(connection)
-            .into_iter()
-            .filter(|v| !v.tabs.is_empty() && v.tabs.iter().all(|t| others.contains(t)))
-            .filter(|v| {
-                v.state.as_ref().is_some_and(|s| s.txn.is_some())
-                    || txn::is_open(v.key, cx)
-            })
-            .map(|v| v.key)
+        let mut keys: Vec<SessionKey> = conn
+            .queries
+            .iter()
+            .filter(|q| q.entity_id() != tab.entity_id())
+            .filter_map(|q| files::leaving_ends_transaction(q, cx))
             .collect();
         keys.sort();
+        keys.dedup();
         keys
     }
 
@@ -1199,7 +1189,18 @@ impl Workspace {
     }
 
     pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        crate::palette::open_palette(cx.entity().downgrade(), self.open_connections(), window, cx);
+        let open = crate::palette::OpenTabs {
+            connections: self
+                .conns
+                .tabs()
+                .iter()
+                .map(|c| crate::palette::OpenConnection { id: c.id, tabs: c.queries.clone(), front: c.front })
+                .collect(),
+            active: self.conns.active_id(),
+            visited: self.nav.visited().to_vec(),
+            previous: self.nav.previous(),
+        };
+        crate::palette::open_palette(cx.entity().downgrade(), open, window, cx);
     }
 
     /// Opens `sql` in a new query tab on `connection`, opening the connection's
@@ -1333,8 +1334,6 @@ impl Workspace {
             state: ConnState,
             uncommitted: bool,
             note: Option<SharedString>,
-            /// "3 of 4 sessions", with sessions per tab.
-            sessions: Option<SharedString>,
             tip: SharedString,
         }
         let infos: Vec<TabInfo> = self
@@ -1365,11 +1364,6 @@ impl Workspace {
                     state,
                     uncommitted,
                     note: self.apply_pending.contains(&t.id).then(|| "Reconnect to apply".into()),
-                    sessions: {
-                        let limit = connections.session_limit(t.id);
-                        let open = connections.sessions(t.id).len();
-                        (limit > 1 && open > 0).then(|| sessions_ui::sessions_note(open, limit).into())
-                    },
                     tip: tip.into(),
                 })
             })
@@ -1414,18 +1408,6 @@ impl Workspace {
                         tab.child(div().ml_1p5().text_xs().text_color(color).child(env.label()))
                     })
                     // With sessions per tab, how many are open of the limit.
-                    .when_some(info.sessions.clone(), |tab, note| {
-                        tab.child(
-                            div()
-                                .id(ElementId::Name(format!("sessions-note-{id}").into()))
-                                .test_support()
-                                .aria_label(note.clone())
-                                .ml_1p5()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(note),
-                        )
-                    })
                     // "Reconnect to apply" after the open connection was edited.
                     .when_some(info.note.clone(), |tab, note| {
                         tab.child(div().ml_1p5().text_xs().text_color(theme.muted_foreground).child(note))
@@ -1725,28 +1707,13 @@ impl Workspace {
                 let menu_tab = tab.downgrade();
                 let menu_workspace = cx.entity().downgrade();
                 let theme = cx.theme().clone();
-                // Its session's tag, with sessions per tab, once attached.
-                let tag = self.tag_for(tab.entity_id(), cx);
-                let tag_id = tab.entity_id().as_u64();
+                // A pin while a transaction or session state keeps its
+                // connection with it.
+                let pin = self.render_tab_pin(tab.entity_id(), conn.id, cx);
                 Tab::new()
                     .group(group.clone())
                     .label(label)
-                    .when_some(tag, |t, (n, grouped, title)| {
-                        let title: SharedString = title.into();
-                        t.child(
-                            div()
-                                .id(ElementId::Name(format!("session-tag-{tag_id}").into()))
-                                .test_support()
-                                .aria_label(title.clone())
-                                .ml_1p5()
-                                .child(sessions_ui::session_tag(n, grouped, false, &theme, cx))
-                                .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx)),
-                        )
-                        // A group's tabs: an inset 2px primary line at the top.
-                        .when(grouped, |t| {
-                            t.child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(theme.primary))
-                        })
-                    })
+                    .children(pin)
                     .aria_label(title)
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     .when(unseen, |t| {
@@ -1876,8 +1843,8 @@ impl Workspace {
         let connected = connections.connection(id).is_some();
         let read_only: Option<SharedString> =
             profile.read_only.then(|| format!("{} is read-only: statements that write are refused.", profile.display_name()).into());
-        // The tab's own session (S1 until it first runs).
-        let key = tab.read(cx).session_key_or_first(cx).unwrap_or(SessionKey::first(id));
+        // The tab's own query connection (the first open one until it runs).
+        let key = tab.read(cx).session_key_or_primary(cx).unwrap_or(SessionKey::first(id));
         let current = connections.current_schema(key);
         let choices = SchemaMenu::choices(id, current.as_ref(), cx);
         let mut parts: Vec<SharedString> = vec![profile.display_name().into()];
@@ -2257,7 +2224,11 @@ impl Workspace {
             .border_b_1()
             .border_color(theme.border)
             .child(
+                // The title and the buttons stay whole; the name and the
+                // state's words take what is left and truncate (clipped) in
+                // a narrow sidebar instead of running under the buttons.
                 h_flex()
+                    .flex_1()
                     .min_w_0()
                     .gap(rems(0.375))
                     .items_baseline()
@@ -2271,18 +2242,27 @@ impl Workspace {
                             .font_weight(gpui_kit::FontWeight::MEDIUM)
                             .child("Database"),
                     )
-                    .children(name.map(|n| div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(n)))
+                    .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .gap(rems(0.375))
+                                .items_baseline()
+                                .children(name.map(|n| div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(n)))
                     // The session's state in words, as on the tab and in the status bar.
                     .children(note.map(|(note, color)| {
                         div()
                             .id("sidebar-connection-state")
                             .test_support()
                             .aria_label(note)
-                            .flex_none()
+                            .min_w_0()
+                            .truncate()
                             .text_xs()
                             .text_color(color)
                             .child(note)
                     })),
+                    ),
             )
             // A connect that failed: open the dialog where it is fixed.
             .when_some(connection.zip(fix), |this, (id, section)| {
@@ -2290,6 +2270,8 @@ impl Workspace {
                     Button::new("sidebar-edit-connection")
                         .ghost()
                         .xsmall()
+                        .compact()
+                        .flex_none()
                         .label(section.command_label())
                         .on_click(move |_, window, cx| crate::dialogs::edit_connection(id, section, window, cx)),
                 )
@@ -2299,6 +2281,8 @@ impl Workspace {
                     Button::new("sidebar-reconnect")
                         .ghost()
                         .xsmall()
+                        .compact()
+                        .flex_none()
                         .label("Reconnect")
                         .text_color(theme.primary)
                         .on_click(cx.listener(move |this, _, window, cx| this.request_reconnect(id, window, cx))),
@@ -2382,6 +2366,7 @@ impl Workspace {
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let me = cx.entity().downgrade();
         // Reconnect beside a lost session's state, whichever branch shows it.
         let status_reconnect = |id: Uuid| {
             Button::new("status-reconnect")
@@ -2418,16 +2403,18 @@ impl Workspace {
             // Connected: a live connection, or a session published without
             // one (a simulated session in headless tests).
             Some((id, conn, status)) if conn.is_some() || status == ConnStatus::Connected => {
-                // The front tab's session (S1 when it is not attached); its
-                // details as published, so a reconnect shows its new pid.
+                // The front tab's query connection (the one it holds, else
+                // its last, else the first open); its details as published,
+                // so a reconnect shows its new pid.
                 let key = self
                     .active_tab()
-                    .and_then(|t| t.read(cx).session_key_or_first(cx))
+                    .and_then(|t| t.read(cx).session_key_or_primary(cx))
                     .filter(|k| k.connection == id)
+                    .or_else(|| connections.primary(id))
                     .unwrap_or(SessionKey::first(id));
-                // A new tab waiting in the join picker has no session yet: the
-                // bar names none (not S1's).
-                let picking = self.active_tab().is_some_and(|t| t.read(cx).session_pick() == Some(id));
+                // The pid names the connection the front tab holds (running
+                // on it, or pinned); a tab holding none names none.
+                let held = self.active_tab().and_then(|t| jnana_connections::pool_ui::front_connection(t.entity_id(), id, cx));
                 let info = &connections
                     .server_info(key)
                     .cloned()
@@ -2458,7 +2445,18 @@ impl Workspace {
                         |bar, schema| bar.left(segment(schema).text_color(muted)),
                     )
                     .left(segment(info.current_user.clone().into()).text_color(muted))
-                    .when(!picking, |bar| bar.left(segment(jnana_connections::session_id_label(engine, &info.session_id)).text_color(muted)));
+                    .when_some(held, |bar, (_, pin)| {
+                        let title: SharedString = jnana_connections::pool_ui::pid_title(pin.as_ref()).into();
+                        let pid = jnana_connections::session_id_label(engine, &info.session_id);
+                        bar.left(
+                            segment(pid.clone())
+                                .id("status-pid")
+                                .test_support()
+                                .aria_label(pid)
+                                .text_color(muted)
+                                .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx)),
+                        )
+                    });
                 bar = if lost {
                     // A lost session (Manual profiles wait here): Reconnect
                     // right beside its state (approved mockup 3.0d).
@@ -2480,25 +2478,9 @@ impl Workspace {
                     let mode: SharedString = if confirm { "Confirm commits" } else { "Auto-commit" }.into();
                     bar.left(segment(mode.clone()).id("status-commit-mode").test_support().aria_label(mode).text_color(muted))
                 };
-                // With sessions per tab: the front tab's session, which opens
-                // the session list.
-                if connections.session_limit(id) > 1 && !picking {
-                    let tabs = connections.tabs_of(key).len();
-                    let (text, grouped) = session_segment_text(key.session.number(), tabs);
-                    let primary = cx.theme().primary;
-                    bar = bar.left(
-                        div()
-                            .id("status-session")
-                            .test_support()
-                            .aria_label(text.clone())
-                            .px_2()
-                            .text_xs()
-                            .cursor_pointer()
-                            .when(grouped, |d| d.text_color(primary).font_weight(gpui_kit::FontWeight::MEDIUM))
-                            .when(!grouped, |d| d.text_color(muted))
-                            .child(text)
-                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_session_list(id, cx))),
-                    );
+                // The connection's query connections, which open the popover.
+                if let Some(pool) = self.render_pool_segment(id, me.clone(), cx) {
+                    bar = bar.left(pool);
                 }
                 // Known before running: the connection can't stop statements.
                 if matches!(connections.capabilities(id).map(|c| &c.cancel), Some(jnana_db::CancelPath::Unavailable(_))) && !lost {
@@ -2725,12 +2707,6 @@ fn query_tab_menu(
         .item(command("Close tab", ShellCommand::CloseTab).action(Box::new(CloseTab)))
 }
 
-/// The status bar's session segment: "Session 2 · shared by 2 tabs" for a
-/// group (drawn in the primary colour), else "Session 2".
-pub(crate) fn session_segment_text(session: u8, tabs: usize) -> (SharedString, bool) {
-    if tabs > 1 { (format!("Session {session} · shared by {tabs} tabs").into(), true) } else { (format!("Session {session}").into(), false) }
-}
-
 /// "PostgreSQL 16.15 (Ubuntu 16.15-0ubuntu0.24.04.1)" → "PostgreSQL 16.15";
 /// the full string stays available in a tooltip.
 fn short_version(version: &str) -> String {
@@ -2859,8 +2835,14 @@ impl Render for Workspace {
                 this.run_command(ShellCommand::RunStatement, window, cx)
             }))
             .on_action(cx.listener(|this, _: &RunScript, window, cx| this.run_command(ShellCommand::RunScript, window, cx)))
-            .on_action(cx.listener(|this, _: &CancelRun, _, cx| {
-                if this.active_tab().is_some_and(|t| t.read(cx).is_running()) {
+            .on_action(cx.listener(|this, _: &CancelRun, window, cx| {
+                if this.dismiss_pool_popover(cx) {
+                    // Esc closes the Connections popover first; the tab in
+                    // front gets the keyboard back.
+                    this.focus_front(window, cx);
+                } else if let Some(tab) = this.active_tab().filter(|t| t.read(cx).waiting_for().is_some()).cloned() {
+                    tab.update(cx, |t, cx| t.end_wait(cx));
+                } else if this.active_tab().is_some_and(|t| t.read(cx).is_running()) {
                     this.cancel_run(cx);
                 } else {
                     cx.propagate();
@@ -2930,7 +2912,7 @@ impl Render for Workspace {
             )
             .child(status_bar)
             .relative()
-            .children(self.render_session_overlays(window, cx))
+
     }
 }
 

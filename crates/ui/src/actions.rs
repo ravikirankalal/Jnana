@@ -119,6 +119,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-enter", Box::new(RunStatement), Some(QUERY_CONTEXT), cx),
         key_binding("secondary-shift-enter", Box::new(RunScript), Some(QUERY_CONTEXT), cx),
         key_binding("escape", Box::new(CancelRun), Some(QUERY_CONTEXT), cx),
+        // Outside a tab (the status bar's popover has focus): Esc closes the
+        // topmost surface the window shows.
+        key_binding("escape", Box::new(CancelRun), Some("Workspace"), cx),
         // ⌘0 is the table query of a table tab (a no-op in regular tabs).
         key_binding("secondary-0", Box::new(RunTableQuery), Some(QUERY_CONTEXT), cx),
         // ⌘E is the Statements dialog and ⌘⇧E the Scripts view (phase 2), so

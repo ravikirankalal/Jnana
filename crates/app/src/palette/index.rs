@@ -1,0 +1,804 @@
+//! The palette's one searchable index and how it turns into rows.
+//!
+//! [`Item`]s come from every source (actions, tabs, connections, tables,
+//! recent queries, files; see `sources`). [`rows`] lays them out for a
+//! scope and a query, as drawn on the phase 5b canvas:
+//!
+//! - nothing typed in All: the Recent view, each group capped at
+//!   [`RECENT_CAP`] with a Show all link (the previous tab first);
+//! - something typed in All: a Top hit, then groups in a fixed order
+//!   (Tables, Tabs, Saved connections, Recent queries, Files, Actions);
+//! - a scope (`>` `@` `#` `/` `!`): only its kind, grouped as that scope
+//!   draws it; `?` lists the prefixes.
+//!
+//! A group whose rows all come from one connection names it once in its
+//! header ("Tables · shop"); otherwise each row names its own. Plain data and
+//! functions, free of UI, so the rules are tested on their own.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui_kit::{EntityId, SharedString};
+use jnana_db::{Environment, ObjectKind};
+use jnana_ui::AppIcon;
+use uuid::Uuid;
+
+use super::matcher::{self, Match};
+use super::memory::Memory;
+
+/// Rows per group in the Recent view.
+pub const RECENT_CAP: usize = 3;
+/// Rows per group once something is typed in All.
+pub const TYPED_CAP: usize = 5;
+/// Rows a scope lists at most; typing narrows the rest.
+pub const SCOPE_CAP: usize = 200;
+
+/// What the palette searches: everything, or one kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Scope {
+    All,
+    Actions,
+    Tabs,
+    Tables,
+    Files,
+    Queries,
+    /// `?`: the list of prefixes.
+    Help,
+}
+
+impl Scope {
+    /// The scope tabs, in the order Tab cycles them.
+    pub const TABS: [Scope; 6] = [Scope::All, Scope::Actions, Scope::Tabs, Scope::Tables, Scope::Files, Scope::Queries];
+
+    /// The prefix typed first to search only this kind.
+    pub fn prefix(self) -> Option<char> {
+        match self {
+            Scope::All => None,
+            Scope::Actions => Some('>'),
+            Scope::Tabs => Some('@'),
+            Scope::Tables => Some('#'),
+            Scope::Files => Some('/'),
+            Scope::Queries => Some('!'),
+            Scope::Help => Some('?'),
+        }
+    }
+
+    pub fn from_prefix(c: char) -> Option<Scope> {
+        Scope::TABS.into_iter().chain([Scope::Help]).find(|s| s.prefix() == Some(c))
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Scope::All => "All",
+            Scope::Actions => "Actions",
+            Scope::Tabs => "Tabs",
+            Scope::Tables => "Tables",
+            Scope::Files => "Files",
+            Scope::Queries => "Recent queries",
+            Scope::Help => "Prefixes",
+        }
+    }
+
+    /// What the `?` listing says the prefix searches.
+    pub fn description(self) -> &'static str {
+        match self {
+            Scope::Actions => "commands and pane commands, with shortcuts",
+            Scope::Tabs => "connection tabs, query tabs, saved connections",
+            Scope::Tables => "tables, views and functions in every open connection",
+            Scope::Files => "saved .sql scripts",
+            Scope::Queries => "from query history",
+            Scope::All | Scope::Help => "",
+        }
+    }
+
+    pub fn placeholder(self) -> &'static str {
+        match self {
+            Scope::All | Scope::Help => "Search actions, tabs, tables, files and recent queries",
+            Scope::Actions => "Search actions",
+            Scope::Tabs => "Search connection tabs, query tabs and saved connections",
+            Scope::Tables => "Search tables",
+            Scope::Files => "Search files",
+            Scope::Queries => "Search recent queries",
+        }
+    }
+
+    /// The scope Tab (or ⇧Tab) moves to, wrapping around.
+    pub fn step(self, forward: bool) -> Scope {
+        let ix = Scope::TABS.iter().position(|s| *s == self).unwrap_or(0);
+        let len = Scope::TABS.len();
+        Scope::TABS[if forward { (ix + 1) % len } else { (ix + len - 1) % len }]
+    }
+
+    /// Whether the preview pane shows in this scope.
+    pub fn has_preview(self) -> bool {
+        !matches!(self, Scope::Actions | Scope::Help)
+    }
+}
+
+/// What kind of thing an item is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Action,
+    QueryTab,
+    ConnTab,
+    SavedConn,
+    Table,
+    Query,
+    File,
+}
+
+impl Kind {
+    pub fn scope(self) -> Scope {
+        match self {
+            Kind::Action => Scope::Actions,
+            Kind::QueryTab | Kind::ConnTab | Kind::SavedConn => Scope::Tabs,
+            Kind::Table => Scope::Tables,
+            Kind::Query => Scope::Queries,
+            Kind::File => Scope::Files,
+        }
+    }
+}
+
+/// What picking an item does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    /// Index into the palette's command list.
+    Command(usize),
+    /// Bring a query tab forward.
+    Tab { id: EntityId, connection: Uuid },
+    /// Bring the connection's tab forward, opening it when needed.
+    Connection(Uuid),
+    Table { connection: Uuid, schema: SharedString, name: SharedString, object: ObjectKind, rows: Option<i64>, size: Option<i64> },
+    Query { connection: Uuid, sql: SharedString, at: chrono::DateTime<chrono::Local>, elapsed: Duration, summary: SharedString, ok: bool },
+    File { path: PathBuf, connection: Uuid },
+}
+
+/// One searchable thing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub kind: Kind,
+    /// What the palette remembers picks of this item by.
+    pub key: String,
+    /// The name shown and matched, on one line.
+    pub label: SharedString,
+    /// Tables: `schema.name`, matched when the query has a dot.
+    pub qualified: Option<SharedString>,
+    /// The muted text after the name, without the connection.
+    pub detail: SharedString,
+    /// A second line (recent queries), without the connection; empty for
+    /// a one-line row.
+    pub sub: SharedString,
+    /// The second line is an error.
+    pub bad: bool,
+    /// The muted column at the right.
+    pub meta: SharedString,
+    /// The connection the row names (in its detail, or once in the group
+    /// header); `None` for rows that are a connection themselves.
+    pub connection: Option<Uuid>,
+    pub conn_name: SharedString,
+    /// Connection rows: the environment, for the dot in the `@` scope.
+    pub env: Option<Environment>,
+    /// SQL, set in the mono font.
+    pub mono: bool,
+    pub icon: AppIcon,
+    /// Has a tab open (the dot after a table's name).
+    pub open: bool,
+    /// The tab you are on: "Open now", listed last.
+    pub current: bool,
+    /// The tab you were on before: first, and preselected.
+    pub previous: bool,
+    /// A favorite table.
+    pub favorite: bool,
+    /// Last picked in the palette (unix seconds), if ever.
+    pub used: Option<i64>,
+    /// The order when nothing is typed: lower first (tab visits, history
+    /// time, file time, catalog order).
+    pub rank: u32,
+    /// Recent queries: 0 today, 1 yesterday, 2 earlier.
+    pub day: u8,
+    pub target: Target,
+}
+
+impl Item {
+    /// The row's detail, naming the connection unless the group header does.
+    pub fn detail_text(&self, with_conn: bool) -> SharedString {
+        if !with_conn || self.conn_name.is_empty() || self.connection.is_none() {
+            return self.detail.clone();
+        }
+        if self.detail.is_empty() {
+            self.conn_name.clone()
+        } else {
+            format!("{} · {}", self.detail, self.conn_name).into()
+        }
+    }
+
+    /// The second line, starting with the connection unless the group
+    /// header names it.
+    pub fn sub_text(&self, with_conn: bool) -> SharedString {
+        if self.sub.is_empty() || !with_conn || self.conn_name.is_empty() || self.connection.is_none() {
+            return self.sub.clone();
+        }
+        format!("{} · {}", self.conn_name, self.sub).into()
+    }
+
+    /// The query matched against this item, `None` when it doesn't match.
+    pub fn matches(&self, query: &str) -> Option<Match> {
+        match self.kind {
+            Kind::Query => matcher::substring(query, &self.label),
+            Kind::Table if query.contains('.') => {
+                let qualified = self.qualified.as_ref()?;
+                let m = matcher::fuzzy(query, qualified)?;
+                // Hits in the schema part are not on the shown name.
+                let offset = qualified.chars().count() - self.label.chars().count();
+                let hits = m.hits.iter().filter(|h| **h >= offset).map(|h| h - offset).collect();
+                Some(Match { score: m.score, hits })
+            }
+            _ => matcher::fuzzy(query, &self.label),
+        }
+    }
+}
+
+/// One line of the result list.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Row {
+    /// A group header: its label, the connection every row shares, and the
+    /// Show all link (how many, and the scope it switches to).
+    Header { label: SharedString, conn: Option<SharedString>, show_all: Option<(usize, Scope)> },
+    /// The best match, larger, before the groups.
+    Top { item: usize, hits: Vec<usize> },
+    Item { item: usize, hits: Vec<usize>, with_conn: bool },
+    /// A `?` row: Enter puts the prefix in the box.
+    Prefix(Scope),
+    /// "Showing 200 of 1,204 — keep typing to narrow".
+    More { shown: usize, total: usize },
+}
+
+impl Row {
+    pub fn selectable(&self) -> bool {
+        matches!(self, Row::Top { .. } | Row::Item { .. } | Row::Prefix(_))
+    }
+
+    /// The item the row shows, if it shows one.
+    pub fn item(&self) -> Option<usize> {
+        match self {
+            Row::Top { item, .. } | Row::Item { item, .. } => Some(*item),
+            _ => None,
+        }
+    }
+}
+
+/// A scored item.
+struct Scored {
+    item: usize,
+    score: i32,
+    hits: Vec<usize>,
+}
+
+fn score_all(items: &[Item], query: &str, memory: &Memory, now: i64, keep: impl Fn(&Item) -> bool) -> Vec<Scored> {
+    items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| keep(item))
+        .filter_map(|(ix, item)| {
+            let m = item.matches(query)?;
+            Some(Scored { item: ix, score: m.score + memory.boost(&item.key, now), hits: m.hits })
+        })
+        .collect()
+}
+
+/// Sorts by score, best first; the tab you are on last; ties keep the
+/// index order.
+fn by_score(items: &[Item], scored: &mut [Scored]) {
+    scored.sort_by(|a, b| {
+        items[a.item].current.cmp(&items[b.item].current).then(b.score.cmp(&a.score)).then(a.item.cmp(&b.item))
+    });
+}
+
+/// The order when nothing is typed: the previous tab first, then what was
+/// picked in the palette most recently, then the source's own order; the
+/// tab you are on last.
+fn by_recency(items: &[Item], ixs: &mut [usize]) {
+    ixs.sort_by(|&a, &b| {
+        let (a, b) = (&items[a], &items[b]);
+        a.current
+            .cmp(&b.current)
+            .then(b.previous.cmp(&a.previous))
+            .then(b.used.cmp(&a.used))
+            .then(a.rank.cmp(&b.rank))
+    });
+}
+
+/// The connection every item shares, if they all have the same one.
+fn shared_conn(items: &[Item], ixs: impl IntoIterator<Item = usize>) -> Option<SharedString> {
+    let mut shared: Option<(Uuid, SharedString)> = None;
+    for ix in ixs {
+        let item = &items[ix];
+        let id = item.connection?;
+        match &shared {
+            None => shared = Some((id, item.conn_name.clone())),
+            Some((s, _)) if *s != id => return None,
+            _ => {}
+        }
+    }
+    shared.map(|(_, name)| name).filter(|n| !n.is_empty())
+}
+
+/// Appends one group: its header and its rows (`hits` per item).
+fn push_group(
+    out: &mut Vec<Row>,
+    items: &[Item],
+    label: impl Into<SharedString>,
+    rows: Vec<(usize, Vec<usize>)>,
+    show_all: Option<(usize, Scope)>,
+) {
+    if rows.is_empty() {
+        return;
+    }
+    let conn = shared_conn(items, rows.iter().map(|(ix, _)| *ix));
+    let with_conn = conn.is_none();
+    out.push(Row::Header { label: label.into(), conn, show_all });
+    out.extend(rows.into_iter().map(|(item, hits)| Row::Item { item, hits, with_conn }));
+}
+
+/// Groups `ixs` by `key`, keeping the order groups first appear in.
+fn group_by<K: PartialEq + Clone>(ixs: &[usize], key: impl Fn(usize) -> K) -> Vec<(K, Vec<usize>)> {
+    let mut groups: Vec<(K, Vec<usize>)> = Vec::new();
+    for &ix in ixs {
+        let k = key(ix);
+        match groups.iter_mut().find(|(g, _)| *g == k) {
+            Some((_, list)) => list.push(ix),
+            None => groups.push((k, vec![ix])),
+        }
+    }
+    groups
+}
+
+/// The rows for `scope` and `query` (trimmed by the caller).
+pub fn rows(items: &[Item], scope: Scope, query: &str, memory: &Memory, now: i64) -> Vec<Row> {
+    let query = query.trim();
+    match scope {
+        Scope::Help => help_rows(),
+        Scope::All if query.is_empty() => recent_rows(items),
+        Scope::All => typed_rows(items, query, memory, now),
+        scope => scope_rows(items, scope, query, memory, now),
+    }
+}
+
+fn help_rows() -> Vec<Row> {
+    let mut out = vec![Row::Header { label: "Type a prefix to search one kind".into(), conn: None, show_all: None }];
+    out.extend(Scope::TABS.into_iter().skip(1).map(Row::Prefix));
+    out
+}
+
+/// Nothing typed: Recent tabs, Tables, Recent queries and Files, three each.
+fn recent_rows(items: &[Item]) -> Vec<Row> {
+    let mut out = Vec::new();
+    let count = |scope: Scope| items.iter().filter(|i| i.kind.scope() == scope).count();
+    let plain = |ixs: Vec<usize>| -> Vec<(usize, Vec<usize>)> { ixs.into_iter().map(|ix| (ix, Vec::new())).collect() };
+
+    // Tabs you can switch to: never the one you are on.
+    let mut tabs: Vec<usize> = (0..items.len())
+        .filter(|&ix| matches!(items[ix].kind, Kind::QueryTab | Kind::ConnTab) && !items[ix].current)
+        .collect();
+    by_recency(items, &mut tabs);
+    tabs.truncate(RECENT_CAP);
+    let total = count(Scope::Tabs);
+    push_group(&mut out, items, "Recent tabs", plain(tabs), Some((total, Scope::Tabs)));
+
+    // Tables picked before, then those open in a tab, then favorites.
+    let mut tables: Vec<usize> = (0..items.len())
+        .filter(|&ix| items[ix].kind == Kind::Table && (items[ix].used.is_some() || items[ix].open || items[ix].favorite))
+        .collect();
+    tables.sort_by(|&a, &b| {
+        let (a, b) = (&items[a], &items[b]);
+        b.used.cmp(&a.used).then(b.open.cmp(&a.open)).then(b.favorite.cmp(&a.favorite)).then(a.rank.cmp(&b.rank))
+    });
+    tables.truncate(RECENT_CAP);
+    push_group(&mut out, items, "Tables", plain(tables), Some((count(Scope::Tables), Scope::Tables)));
+
+    let mut queries: Vec<usize> = (0..items.len()).filter(|&ix| items[ix].kind == Kind::Query).collect();
+    queries.sort_by_key(|&ix| items[ix].rank);
+    queries.truncate(RECENT_CAP);
+    push_group(&mut out, items, "Recent queries", plain(queries), Some((count(Scope::Queries), Scope::Queries)));
+
+    let mut files: Vec<usize> = (0..items.len()).filter(|&ix| items[ix].kind == Kind::File).collect();
+    by_recency(items, &mut files);
+    files.truncate(RECENT_CAP);
+    push_group(&mut out, items, "Files", plain(files), Some((count(Scope::Files), Scope::Files)));
+    out
+}
+
+/// Something typed in All: the Top hit, then each kind's best matches.
+fn typed_rows(items: &[Item], query: &str, memory: &Memory, now: i64) -> Vec<Row> {
+    let mut scored = score_all(items, query, memory, now, |_| true);
+    if scored.is_empty() {
+        return Vec::new();
+    }
+    by_score(items, &mut scored);
+    // The best match that isn't the tab you are on.
+    let top_pos = scored.iter().position(|s| !items[s.item].current).unwrap_or(0);
+    let top = scored.remove(top_pos);
+    let mut out = vec![Row::Header { label: "Top hit".into(), conn: None, show_all: None }, Row::Top { item: top.item, hits: top.hits }];
+    let groups: [(&str, &[Kind]); 6] = [
+        ("Tables", &[Kind::Table]),
+        ("Tabs", &[Kind::QueryTab, Kind::ConnTab]),
+        ("Saved connections", &[Kind::SavedConn]),
+        ("Recent queries", &[Kind::Query]),
+        ("Files", &[Kind::File]),
+        ("Actions", &[Kind::Action]),
+    ];
+    for (label, kinds) in groups {
+        let rows: Vec<(usize, Vec<usize>)> = scored
+            .iter()
+            .filter(|s| kinds.contains(&items[s.item].kind))
+            .take(TYPED_CAP)
+            .map(|s| (s.item, s.hits.clone()))
+            .collect();
+        push_group(&mut out, items, label, rows, None);
+    }
+    out
+}
+
+/// One scope: its kind only, grouped as the scope draws it.
+fn scope_rows(items: &[Item], scope: Scope, query: &str, memory: &Memory, now: i64) -> Vec<Row> {
+    let in_scope = |item: &Item| item.kind.scope() == scope;
+    // The scope's items in order: by score when typed, else by recency.
+    let (ordered, hits): (Vec<usize>, Vec<Vec<usize>>) = if query.is_empty() {
+        let mut ixs: Vec<usize> = (0..items.len()).filter(|&ix| in_scope(&items[ix])).collect();
+        if scope == Scope::Queries {
+            ixs.sort_by_key(|&ix| items[ix].rank);
+        } else {
+            by_recency(items, &mut ixs);
+        }
+        let hits = vec![Vec::new(); ixs.len()];
+        (ixs, hits)
+    } else {
+        let mut scored = score_all(items, query, memory, now, in_scope);
+        if scope == Scope::Queries {
+            // Recent queries keep their time order.
+            scored.sort_by_key(|s| items[s.item].rank);
+        } else {
+            by_score(items, &mut scored);
+        }
+        scored.into_iter().map(|s| (s.item, s.hits)).unzip()
+    };
+    let total = ordered.len();
+    let shown = total.min(SCOPE_CAP);
+    let hits_of = |ix: usize| -> Vec<usize> {
+        ordered.iter().position(|o| *o == ix).map(|p| hits[p].clone()).unwrap_or_default()
+    };
+    let ordered: Vec<usize> = ordered[..shown].to_vec();
+    let with_hits = |ixs: Vec<usize>| -> Vec<(usize, Vec<usize>)> { ixs.into_iter().map(|ix| (ix, hits_of(ix))).collect() };
+
+    let mut out = Vec::new();
+    match scope {
+        Scope::Actions => {
+            let (recent, rest): (Vec<usize>, Vec<usize>) = if query.is_empty() {
+                let mut recent: Vec<usize> = ordered.iter().copied().filter(|&ix| items[ix].used.is_some()).collect();
+                recent.sort_by(|&a, &b| items[b].used.cmp(&items[a].used));
+                recent.truncate(TYPED_CAP);
+                let mut rest: Vec<usize> = ordered.iter().copied().filter(|ix| !recent.contains(ix)).collect();
+                rest.sort_by_key(|&ix| items[ix].rank);
+                (recent, rest)
+            } else {
+                (Vec::new(), ordered.clone())
+            };
+            push_group(&mut out, items, "Recently used", with_hits(recent), None);
+            let is_pane = |ix: &usize| matches!(items[*ix].icon_group(), IconGroup::Pane);
+            let (panes, actions): (Vec<usize>, Vec<usize>) = rest.into_iter().partition(is_pane);
+            push_group(&mut out, items, "Actions", with_hits(actions), None);
+            push_group(&mut out, items, "Panes", with_hits(panes), None);
+        }
+        Scope::Tabs => {
+            let query_tabs: Vec<usize> = ordered.iter().copied().filter(|&ix| items[ix].kind == Kind::QueryTab).collect();
+            for (_, group) in group_by(&query_tabs, |ix| items[ix].connection) {
+                push_group(&mut out, items, "Query tabs", with_hits(group), None);
+            }
+            let conns: Vec<usize> = ordered.iter().copied().filter(|&ix| items[ix].kind == Kind::ConnTab).collect();
+            push_group(&mut out, items, "Connection tabs", with_hits(conns), None);
+            let saved: Vec<usize> = ordered.iter().copied().filter(|&ix| items[ix].kind == Kind::SavedConn).collect();
+            push_group(&mut out, items, "Saved connections, not open", with_hits(saved), None);
+        }
+        Scope::Tables | Scope::Files => {
+            let label = if scope == Scope::Tables { "Tables" } else { "Files" };
+            for (_, group) in group_by(&ordered, |ix| items[ix].connection) {
+                push_group(&mut out, items, label, with_hits(group), None);
+            }
+        }
+        Scope::Queries => {
+            for (day, group) in group_by(&ordered, |ix| items[ix].day) {
+                let label = match day {
+                    0 => "Today",
+                    1 => "Yesterday",
+                    _ => "Earlier",
+                };
+                push_group(&mut out, items, label, with_hits(group), None);
+            }
+        }
+        Scope::All | Scope::Help => {}
+    }
+    if total > shown {
+        out.push(Row::More { shown, total });
+    }
+    out
+}
+
+/// Which actions group an item belongs to.
+enum IconGroup {
+    Pane,
+    Action,
+}
+
+impl Item {
+    fn icon_group(&self) -> IconGroup {
+        if self.key.starts_with("pane:") { IconGroup::Pane } else { IconGroup::Action }
+    }
+}
+
+/// The selectable rows' positions in `rows`.
+pub fn selectable(rows: &[Row]) -> Vec<usize> {
+    rows.iter().enumerate().filter(|(_, r)| r.selectable()).map(|(ix, _)| ix).collect()
+}
+
+/// The prefix the box starts with, when it names a scope: `("#", "ord")`
+/// for `#ord`. Only in All; `?` alone opens the listing and stays in the box.
+pub fn split_prefix(text: &str) -> Option<(Scope, &str)> {
+    let mut chars = text.chars();
+    let first = chars.next()?;
+    let scope = Scope::from_prefix(first)?;
+    Some((scope, chars.as_str()))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub fn item(kind: Kind, label: &str) -> Item {
+        Item {
+            kind,
+            key: format!("{kind:?}:{label}"),
+            label: label.to_string().into(),
+            qualified: None,
+            detail: SharedString::default(),
+            sub: SharedString::default(),
+            bad: false,
+            meta: SharedString::default(),
+            connection: None,
+            conn_name: SharedString::default(),
+            env: None,
+            mono: false,
+            icon: AppIcon::Query,
+            open: false,
+            current: false,
+            previous: false,
+            favorite: false,
+            used: None,
+            rank: 0,
+            day: 0,
+            target: Target::Command(0),
+        }
+    }
+
+    fn on(mut item: Item, conn: Uuid, name: &str) -> Item {
+        item.connection = Some(conn);
+        item.conn_name = name.to_string().into();
+        item
+    }
+
+    fn table(name: &str, conn: Uuid, conn_name: &str) -> Item {
+        let mut t = on(item(Kind::Table, name), conn, conn_name);
+        t.qualified = Some(format!("public.{name}").into());
+        t.detail = "public".into();
+        t
+    }
+
+    fn labels(items: &[Item], rows: &[Row]) -> Vec<String> {
+        rows.iter()
+            .map(|r| match r {
+                Row::Header { label, conn, show_all } => {
+                    let mut s = format!("# {label}");
+                    if let Some(c) = conn {
+                        s.push_str(&format!(" · {c}"));
+                    }
+                    if let Some((n, scope)) = show_all {
+                        s.push_str(&format!(" [{n} {}]", scope.prefix().unwrap_or(' ')));
+                    }
+                    s
+                }
+                Row::Top { item, .. } => format!("TOP {}", items[*item].label),
+                Row::Item { item, .. } => items[*item].label.to_string(),
+                Row::Prefix(s) => format!("{}", s.prefix().unwrap()),
+                Row::More { shown, total } => format!("more {shown}/{total}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn scopes_cycle_and_prefixes_map_both_ways() {
+        assert_eq!(Scope::All.step(true), Scope::Actions);
+        assert_eq!(Scope::All.step(false), Scope::Queries);
+        assert_eq!(Scope::Queries.step(true), Scope::All);
+        for scope in Scope::TABS.into_iter().skip(1).chain([Scope::Help]) {
+            assert_eq!(Scope::from_prefix(scope.prefix().unwrap()), Some(scope));
+        }
+        assert_eq!(split_prefix("#ord"), Some((Scope::Tables, "ord")));
+        assert_eq!(split_prefix("!"), Some((Scope::Queries, "")));
+        assert_eq!(split_prefix("ord"), None);
+        assert!(!Scope::Actions.has_preview() && !Scope::Help.has_preview() && Scope::Tables.has_preview());
+    }
+
+    #[test]
+    fn typed_query_puts_the_top_hit_first_then_groups_in_order() {
+        let (p, s) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut prod_orders = table("orders", p, "nfs-prod");
+        prod_orders.open = true;
+        prod_orders.key = "table:prod:public.orders".into();
+        let items = vec![
+            item(Kind::Action, "Toggle word wrap"),
+            table("orders", s, "shop"),
+            table("order_items", s, "shop"),
+            prod_orders,
+            on(item(Kind::QueryTab, "orders report"), s, "shop"),
+            item(Kind::Action, "Run statement"),
+        ];
+        let mut memory = Memory::default();
+        memory.record(&items[3].key, 1_000);
+        let rows = rows(&items, Scope::All, " ord ", &memory, 1_000);
+        assert_eq!(
+            labels(&items, &rows),
+            vec!["# Top hit", "TOP orders", "# Tables · shop", "orders", "order_items", "# Tabs · shop", "orders report", "# Actions", "Toggle word wrap"]
+        );
+        assert!(matches!(rows[1], Row::Top { item: 3, .. }), "the table used before wins the tie");
+        // The Tables group shares shop, so its rows don't repeat it.
+        assert!(matches!(rows[3], Row::Item { with_conn: false, .. }));
+        assert!(matches!(&rows[8], Row::Item { hits, .. } if hits == &vec![8, 9, 10]));
+    }
+
+    #[test]
+    fn the_empty_box_shows_recent_groups_capped_with_show_all() {
+        let (p, s) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut items = Vec::new();
+        let mut current = on(item(Kind::QueryTab, "orders"), p, "nfs-prod");
+        current.current = true;
+        items.push(current);
+        let mut later = on(item(Kind::QueryTab, "Query 3"), p, "nfs-prod");
+        later.rank = 2;
+        items.push(later);
+        let mut previous = on(item(Kind::QueryTab, "chargebacks_daily.sql"), p, "nfs-prod");
+        previous.previous = true;
+        previous.rank = 5;
+        items.push(previous);
+        let mut conn = item(Kind::ConnTab, "shop");
+        conn.rank = 9;
+        items.push(conn);
+        items.push(item(Kind::ConnTab, "more"));
+        for i in 0..5 {
+            let mut q = on(item(Kind::Query, &format!("SELECT {i}")), s, "shop");
+            q.rank = i;
+            items.push(q);
+        }
+        let mut t = table("customers", s, "shop");
+        t.used = Some(10);
+        items.push(t);
+        items.push(table("never_used", s, "shop"));
+        let rows = rows(&items, Scope::All, "", &Memory::default(), 0);
+        assert_eq!(
+            labels(&items, &rows),
+            vec![
+                "# Recent tabs [5 @]",
+                "chargebacks_daily.sql",
+                "more",
+                "Query 3",
+                "# Tables · shop [2 #]",
+                "customers",
+                "# Recent queries · shop [5 !]",
+                "SELECT 0",
+                "SELECT 1",
+                "SELECT 2",
+            ]
+        );
+        assert_eq!(selectable(&rows)[0], 1, "the previous tab is preselected");
+    }
+
+    #[test]
+    fn tabs_scope_groups_by_connection_and_lists_the_current_tab_last() {
+        let (p, s) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut now = on(item(Kind::QueryTab, "orders"), p, "nfs-prod");
+        now.current = true;
+        let mut prev = on(item(Kind::QueryTab, "chargebacks_daily.sql"), p, "nfs-prod");
+        prev.previous = true;
+        let mut here = item(Kind::ConnTab, "nfs-prod");
+        here.current = true;
+        let items = vec![
+            now,
+            prev,
+            on(item(Kind::QueryTab, "Query 3"), p, "nfs-prod"),
+            on(item(Kind::QueryTab, "orders report"), s, "shop"),
+            here,
+            item(Kind::ConnTab, "shop"),
+            item(Kind::SavedConn, "nfs-uat"),
+        ];
+        let rows = rows(&items, Scope::Tabs, "", &Memory::default(), 0);
+        assert_eq!(
+            labels(&items, &rows),
+            vec![
+                "# Query tabs · nfs-prod",
+                "chargebacks_daily.sql",
+                "Query 3",
+                "orders",
+                "# Query tabs · shop",
+                "orders report",
+                "# Connection tabs",
+                "shop",
+                "nfs-prod",
+                "# Saved connections, not open",
+                "nfs-uat",
+            ]
+        );
+    }
+
+    #[test]
+    fn actions_scope_lists_recently_used_first_and_panes_apart() {
+        let mut items = vec![item(Kind::Action, "Run statement"), item(Kind::Action, "Format SQL"), item(Kind::Action, "Explain")];
+        let mut pane = item(Kind::Action, "Toggle sidebar");
+        pane.key = "pane:toggle-sidebar".into();
+        items.push(pane);
+        for (rank, it) in items.iter_mut().enumerate() {
+            it.rank = rank as u32;
+        }
+        items[1].used = Some(5);
+        let rows = rows(&items, Scope::Actions, "", &Memory::default(), 0);
+        assert_eq!(
+            labels(&items, &rows),
+            vec!["# Recently used", "Format SQL", "# Actions", "Run statement", "Explain", "# Panes", "Toggle sidebar"]
+        );
+        let typed = super::rows(&items, Scope::Actions, "tog", &Memory::default(), 0);
+        assert_eq!(labels(&items, &typed), vec!["# Panes", "Toggle sidebar"]);
+    }
+
+    #[test]
+    fn recent_queries_group_by_day_and_keep_time_order() {
+        let s = Uuid::new_v4();
+        let mut items = Vec::new();
+        for (i, (sql, day)) in
+            [("SELECT * FROM dispute_txn", 0), ("SELECT 1", 0), ("UPDATE dispute_txn SET x = 1", 1), ("SELECT dispute", 2)].iter().enumerate()
+        {
+            let mut q = on(item(Kind::Query, sql), s, "shop");
+            q.rank = i as u32;
+            q.day = *day;
+            items.push(q);
+        }
+        let rows = rows(&items, Scope::Queries, "disp", &Memory::default(), 0);
+        assert_eq!(
+            labels(&items, &rows),
+            vec!["# Today · shop", "SELECT * FROM dispute_txn", "# Yesterday · shop", "UPDATE dispute_txn SET x = 1", "# Earlier · shop", "SELECT dispute"]
+        );
+    }
+
+    #[test]
+    fn a_dot_matches_the_schema_and_a_long_scope_is_capped() {
+        let s = Uuid::new_v4();
+        let t = table("orders", s, "shop");
+        assert_eq!(t.matches("public.ord").map(|m| m.hits), Some(vec![0, 1, 2]));
+        assert!(t.matches("audit.ord").is_none());
+        let items: Vec<Item> = (0..SCOPE_CAP + 5).map(|i| table(&format!("t{i}"), s, "shop")).collect();
+        let rows = rows(&items, Scope::Tables, "", &Memory::default(), 0);
+        assert_eq!(rows.last(), Some(&Row::More { shown: SCOPE_CAP, total: SCOPE_CAP + 5 }));
+        assert_eq!(rows.iter().filter(|r| r.item().is_some()).count(), SCOPE_CAP);
+    }
+
+    #[test]
+    fn rows_name_their_connection_unless_the_header_does() {
+        let s = Uuid::new_v4();
+        let mut q = on(item(Kind::Query, "SELECT 1"), s, "shop");
+        q.sub = "1 row · 2 ms".into();
+        assert_eq!(q.sub_text(true), "shop · 1 row · 2 ms");
+        assert_eq!(q.sub_text(false), "1 row · 2 ms");
+        let t = table("orders", s, "shop");
+        assert_eq!(t.detail_text(true), "public · shop");
+        assert_eq!(t.detail_text(false), "public");
+        let tab = on(item(Kind::QueryTab, "Query 1"), s, "shop");
+        assert_eq!(tab.detail_text(true), "shop");
+        assert_eq!(help_rows().iter().filter(|r| r.selectable()).count(), 5);
+    }
+}

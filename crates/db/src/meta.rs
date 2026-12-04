@@ -273,6 +273,18 @@ pub(crate) enum MetaBackend {
 }
 
 impl MetaBackend {
+    /// Its server session id (pid / thread / SID), read once after it opens.
+    pub(crate) async fn session_id(&self, t: &Tracer) -> Option<String> {
+        let rows = match self {
+            MetaBackend::Postgres(m) => m.meta_query("SELECT pg_backend_pid()::text", t).await,
+            MetaBackend::MySql(m) => m.meta_query("SELECT CAST(CONNECTION_ID() AS CHAR)", t).await,
+            MetaBackend::Oracle(m) => m.meta_query("SELECT SYS_CONTEXT('USERENV', 'SID') FROM dual", t).await,
+            #[cfg(any(test, feature = "test-support"))]
+            MetaBackend::Fake => return None,
+        };
+        rows.ok()?.into_iter().next()?.into_iter().next().flatten()
+    }
+
     pub(crate) async fn ping(&self) -> bool {
         match self {
             MetaBackend::Postgres(m) => m.ping().await,
@@ -417,6 +429,20 @@ pub(crate) enum MetaOutput {
 /// reopen (internal reads are idempotent).
 pub(crate) type JobFn = Arc<dyn Fn(Arc<MetaBackend>) -> BoxFuture<'static, anyhow::Result<MetaOutput>> + Send + Sync>;
 
+/// What the UI connection did, for its published state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UiEvent {
+    /// A read started.
+    Busy,
+    /// A read ended.
+    Idle,
+    /// The session was found dead or closed.
+    Closed,
+}
+
+/// Told every [`UiEvent`] (from the worker, outside the queue's lock).
+pub(crate) type OnState = Arc<dyn Fn(UiEvent) + Send + Sync>;
+
 /// Opens the metadata session.
 pub(crate) type Opener = Arc<dyn Fn() -> BoxFuture<'static, anyhow::Result<MetaBackend>> + Send + Sync>;
 
@@ -436,11 +462,20 @@ struct Shared {
     wake: tokio::sync::Notify,
     opener: Opener,
     tracer: Tracer,
+    /// Logged when the session opens ("-- connect … (UI connection)").
+    label: String,
+    on_state: Option<OnState>,
     /// The open metadata session; only the worker replaces it.
     backend: Mutex<Option<Arc<MetaBackend>>>,
 }
 
 impl Shared {
+    fn state(&self, e: UiEvent) {
+        if let Some(f) = &self.on_state {
+            f(e);
+        }
+    }
+
     /// Stops admitting and dispatching jobs: queued jobs are removed and
     /// their tickets answered "closed"; the running job drains.
     fn shut_down(&self) {
@@ -545,12 +580,14 @@ pub(crate) struct MetaScheduler {
 impl MetaScheduler {
     /// Starts the worker on the database runtime. Nothing connects until
     /// the first job.
-    pub(crate) fn new(opener: Opener, tracer: Tracer) -> Self {
+    pub(crate) fn new(opener: Opener, tracer: Tracer, label: String, on_state: Option<OnState>) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::new(State { queue: MetaQueue::default(), work: HashMap::new(), deliver: HashMap::new(), closed: false }),
             wake: tokio::sync::Notify::new(),
             opener,
             tracer,
+            label,
+            on_state,
             backend: Mutex::new(None),
         });
         let worker = Arc::downgrade(&shared);
@@ -603,6 +640,7 @@ impl MetaScheduler {
         if let Some(b) = backend {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), b.close()).await;
         }
+        self.shared.state(UiEvent::Closed);
     }
 }
 
@@ -620,7 +658,7 @@ async fn open_backend(shared: &Shared) -> Result<Arc<MetaBackend>, String> {
     let opened = (shared.opener)().await.map_err(|e| format!("{e:#}"));
     shared.tracer.record(
         Origin::Internal,
-        "-- open metadata session",
+        &shared.label,
         started,
         opened.as_ref().map(|_| "opened".to_string()).map_err(Clone::clone),
     );
@@ -652,8 +690,8 @@ async fn run_job(shared: &Shared, key: &MetaKey, work: &JobFn) -> Result<MetaOut
             Some(b) => b.ping().await,
             None => true,
         };
-        if !alive {
-            shared.backend.lock().take();
+        if !alive && shared.backend.lock().take().is_some() {
+            shared.state(UiEvent::Closed);
         }
         return Ok(MetaOutput::Ping(alive));
     }
@@ -690,10 +728,18 @@ async fn run_worker(shared: Weak<Shared>) {
         };
         match next {
             Some((id, key, work)) => {
+                // The keep-alive is not a read the user's popover counts.
+                let counted = key != MetaKey::Ping;
+                if counted {
+                    s.state(UiEvent::Busy);
+                }
                 let result = match &work {
                     Some(w) => run_job(&s, &key, w).await,
                     None => Err(MetaError::Failed("lost job".into())),
                 };
+                if counted {
+                    s.state(UiEvent::Idle);
+                }
                 let deliveries: Vec<Delivery> = {
                     let mut st = s.state.lock();
                     let waiters = st.queue.finish(id);
@@ -740,7 +786,7 @@ impl FakeMeta {
         let tracer = Tracer::new(crate::ActivityLog::default(), "fake".into(), None);
         let (release, _) = tokio::sync::watch::channel(false);
         Self {
-            scheduler: MetaScheduler::new(opener, tracer),
+            scheduler: MetaScheduler::new(opener, tracer, "-- connect (UI connection)".into(), None),
             started: Arc::default(),
             release,
             objects: Mutex::default(),

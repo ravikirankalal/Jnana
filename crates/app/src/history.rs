@@ -35,7 +35,20 @@ struct HistoryView {
 }
 
 pub fn open_history(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut App) {
+    open_history_with(workspace, None, window, cx);
+}
+
+/// Opens query history searching for `search` across all connections (the
+/// palette's Show in query history), or as ⌘Y does with `None`.
+pub fn open_history_with(workspace: WeakEntity<Workspace>, search: Option<String>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| HistoryView::new(workspace, window, cx));
+    if let Some(search) = search {
+        view.update(cx, |view, cx| {
+            view.all_connections = true;
+            view.search.update(cx, |input, cx| input.set_value(search, window, cx));
+            view.reload(cx);
+        });
+    }
     let width = rems(50.).to_pixels(window.rem_size());
     let first = Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {

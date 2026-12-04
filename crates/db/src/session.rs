@@ -606,6 +606,11 @@ pub struct SessionCore {
     temp_objects: Vec<String>,
     /// Settings the last reconnect did not restore.
     not_restored: Vec<String>,
+    /// Why this server session holds state of the user's that exists only
+    /// here (the first such statement: `SET search_path`, a temporary
+    /// table…), so the pool keeps it with its tab (phase 5a). Cleared when
+    /// a reconnect replaces the server session.
+    state_pin: Option<String>,
     last_used: Instant,
     last_ping: Instant,
 }
@@ -633,6 +638,7 @@ impl SessionCore {
             settings: Vec::new(),
             temp_objects: Vec::new(),
             not_restored: Vec::new(),
+            state_pin: None,
             last_used: now,
             last_ping: now,
         }
@@ -648,6 +654,18 @@ impl SessionCore {
             epoch: self.epoch,
             not_restored: self.not_restored.clone(),
         }
+    }
+
+    /// Why the server session holds state of the user's (see
+    /// [`crate::safety::session_pin`]); `None` when it holds none.
+    pub fn state_pin(&self) -> Option<&str> {
+        self.state_pin.as_deref()
+    }
+
+    /// Records state of the user's on the server session that no statement
+    /// of theirs set (the schema menu's switch, logged as Jnana's).
+    pub fn pin_state(&mut self, reason: String) {
+        self.state_pin.get_or_insert(reason);
     }
 
     /// The session as the gate sees it.
@@ -746,6 +764,7 @@ impl SessionCore {
                     self.not_restored.push(stmt);
                 }
                 self.temp_objects.clear();
+                self.state_pin = None;
                 self.last_used = now;
                 self.last_ping = now;
                 out.push(Output::Event(SessionEvent::Reconnected {
@@ -865,6 +884,12 @@ impl SessionCore {
         {
             txn.writes.push(statement.clone());
             txn.rows_changed += rows_changed;
+        }
+        if origin == Origin::User
+            && self.state_pin.is_none()
+            && let Some(reason) = crate::safety::session_pin(&statement)
+        {
+            self.state_pin = Some(reason);
         }
         if origin == Origin::User {
             if class == StatementClass::Session {
@@ -1236,6 +1261,16 @@ impl Session {
 
     pub(crate) fn snapshot(&self) -> SessionSnapshot {
         self.inner.lock().core.snapshot()
+    }
+
+    /// See [`SessionCore::state_pin`].
+    pub(crate) fn state_pin(&self) -> Option<String> {
+        self.inner.lock().core.state_pin().map(str::to_string)
+    }
+
+    /// See [`SessionCore::pin_state`].
+    pub(crate) fn pin_state(&self, reason: String) {
+        self.inner.lock().core.pin_state(reason);
     }
 
     pub(crate) fn usable(&self) -> bool {
@@ -2224,6 +2259,26 @@ mod tests {
         h.user("BEGIN", Engine::Postgres, 0);
         assert_eq!(h.txn().epoch, Epoch(3));
         assert_eq!(h.core.gate_state().txn, Some(h.txn().id));
+    }
+
+    #[test]
+    fn session_state_pins_until_a_reconnect() {
+        let mut h = Harness::new();
+        h.user("SELECT 1", Engine::Postgres, 0);
+        assert_eq!(h.core.state_pin(), None);
+        // Jnana's own SET (setup) pins nothing.
+        h.run("SET search_path TO public", Engine::Postgres, Origin::Internal, true, 0);
+        assert_eq!(h.core.state_pin(), None);
+        // A failed one neither.
+        h.run("SET search_path TO nfs", Engine::Postgres, Origin::User, false, 0);
+        assert_eq!(h.core.state_pin(), None);
+        h.user("SET search_path TO nfs, public", Engine::Postgres, 0);
+        assert_eq!(h.core.state_pin(), Some("SET search_path"));
+        // The first reason stays.
+        h.user("CREATE TEMP TABLE t (id int)", Engine::Postgres, 0);
+        assert_eq!(h.core.state_pin(), Some("SET search_path"));
+        h.apply(Input::Reconnected { latency: None });
+        assert_eq!(h.core.state_pin(), None, "a fresh server session holds none of it");
     }
 
     #[test]

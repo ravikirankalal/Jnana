@@ -25,7 +25,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::{ConnStatus, ConnectionRegistry, SessionKey, SessionNotice};
-use jnana_db::{Epoch, Gated, InFlight, Outcome, ReconnectMode, RollbackCause, RunRequest, StatementResult, TxnId};
+use jnana_db::{Epoch, Gated, InFlight, Lease, Outcome, ReconnectMode, RollbackCause, RunRequest, StatementResult, TxnId};
 use jnana_ui::AppIcon;
 
 use super::{Message, OutputBody, QueryTab, RunKind, Tone};
@@ -235,7 +235,6 @@ impl QueryTab {
     pub fn set_held(&mut self, held: bool, cx: &mut Context<Self>) {
         if self.held != held {
             self.held = held;
-            self.restored |= held;
             cx.notify();
         }
     }
@@ -400,7 +399,7 @@ impl QueryTab {
     /// Dismiss on the not-restored panel: the session forgets them too.
     pub fn dismiss_not_restored(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = self.not_restored.take() else { return };
-        if let Some(key) = self.session_key_or_first(cx)
+        if let Some(key) = self.session_key_or_primary(cx)
             && let Some(session) = ConnectionRegistry::global(cx).read(cx).user_session(key)
         {
             session.dismiss_not_restored(panel.epoch);
@@ -416,18 +415,30 @@ impl QueryTab {
             return;
         }
         let epoch = panel.epoch;
-        let Some(key) = self.session_key_or_first(cx) else { return };
-        let Some(connection) = ConnectionRegistry::global(cx).read(cx).user_session(key) else { return };
+        // The settings belong to the connection the tab's last run went to:
+        // borrowed again (it is free, else held by this tab).
+        let Some(key) = self.session_key_or_primary(cx) else { return };
+        let lease = ConnectionRegistry::global(cx).update(cx, |c, _| c.try_acquire(self.me, key.connection, self.title()));
+        let Some(lease) = lease.filter(|l| l.id == key.session) else {
+            self.show_problem("Every connection is busy", Some("Replay the settings once a run ends.".into()), cx);
+            return;
+        };
         let req = self.run_request(cx);
-        self.start_replay(connection, epoch, req, window, cx);
+        self.start_replay(lease, epoch, req, window, cx);
     }
 
-    fn start_replay(&mut self, connection: std::sync::Arc<jnana_db::UserSession>, epoch: Epoch, req: RunRequest, window: &mut Window, cx: &mut Context<Self>) {
+    /// Replays the settings on the connection `lease` holds, keeping it
+    /// busy until the replay ends.
+    fn start_replay(&mut self, lease: Lease, epoch: Epoch, req: RunRequest, window: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = self.not_restored.as_mut() else { return };
         panel.replay = Replay::Running;
         let (expect_epoch, expect_txn) = (req.expect_epoch, req.expect_txn);
-        let conn = connection.clone();
-        let work = jnana_ui::on_tokio(cx, async move { conn.replay_settings(epoch, req).await });
+        let key = self.connection(cx).map(|id| SessionKey::new(id, lease.id));
+        let work = jnana_ui::on_tokio(cx, async move {
+            let gated = lease.replay_settings(epoch, req).await;
+            drop(lease);
+            gated
+        });
         cx.spawn_in(window, async move |this, cx| {
             let gated = work.await;
             _ = this.update_in(cx, |this, window, cx| match gated {
@@ -437,10 +448,15 @@ impl QueryTab {
                     }
                     let tab = cx.entity().downgrade();
                     this.ask_confirmation(confirmation, window, cx, move |token, window, cx| {
-                        let connection = connection.clone();
                         _ = tab.update(cx, |tab, cx| {
+                            let Some(key) = key else { return };
+                            let lease = ConnectionRegistry::global(cx).update(cx, |c, _| c.try_acquire(tab.me, key.connection, tab.title()));
+                            let Some(lease) = lease.filter(|l| l.id == key.session) else {
+                                tab.show_problem("Every connection is busy", Some("Replay the settings once a run ends.".into()), cx);
+                                return;
+                            };
                             let req = RunRequest { token: Some(token), expect_epoch, expect_txn };
-                            tab.start_replay(connection, epoch, req, window, cx);
+                            tab.start_replay(lease, epoch, req, window, cx);
                         });
                     });
                     cx.notify();
@@ -509,13 +525,8 @@ impl QueryTab {
         match kind {
             // The file statements may have moved since; run what ran, as sent.
             RunKind::Script | RunKind::Statement | RunKind::Numbered(_) => {
-                let (Some(key), Some(script)) = (self.session_key_or_first(cx), self.last_script.clone()) else { return };
-                let Some(connection) = ConnectionRegistry::global(cx).read(cx).user_session(key) else { return };
-                let row_limit = ConnectionRegistry::global(cx).read(cx).row_limit(cx);
-                let total = jnana_db::sql::split_statements(&script, connection.engine()).len();
-                let base = self.run_base;
-                let req = self.run_request(cx);
-                self.launch(script, total, kind, base, connection, row_limit, req, window, cx);
+                let Some(script) = self.last_script.clone() else { return };
+                self.launch_again(script, kind, window, cx);
             }
             RunKind::Table => self.start(RunKind::Table, window, cx),
         }
@@ -574,7 +585,7 @@ impl QueryTab {
             run.statements.push(output.sql.clone());
             run.marks.extend(output.statement);
         }
-        let Some(key) = self.session_key_or_first(cx) else { return };
+        let Some(key) = self.session_key_or_primary(cx) else { return };
         Transactions::ensure(cx).update(cx, |t, cx| t.record(key, run, cx));
     }
 
@@ -593,15 +604,8 @@ impl QueryTab {
                 }
                 self.messages.push(Message::new(Tone::Success, "Reconnected", None));
                 if wait.run_again && let Some(script) = self.last_script.clone() {
-                    let connections = ConnectionRegistry::global(cx).read(cx);
-                    if let Some(connection) = self.session_key_or_first(cx).and_then(|k| connections.user_session(k)) {
-                        let row_limit = connections.row_limit(cx);
-                        let total = jnana_db::sql::split_statements(&script, connection.engine()).len();
-                        let kind = self.run_kind.unwrap_or(RunKind::Statement);
-                        let base = self.run_base;
-                        let req = self.run_request(cx);
-                        self.launch(script, total, kind, base, connection, row_limit, req, window, cx);
-                    }
+                    let kind = self.run_kind.unwrap_or(RunKind::Statement);
+                    self.launch_again(script, kind, window, cx);
                 }
                 cx.notify();
             }
@@ -624,7 +628,7 @@ impl QueryTab {
             self.pending_marks = marks;
             cx.notify();
         }
-        let own = self.session_key_or_first(cx);
+        let own = self.session_key_or_primary(cx);
         let mine = |key: &SessionKey| own == Some(*key);
         // Outcomes go to the tab whose writes they were, else to every tab
         // of the connection.
@@ -665,7 +669,7 @@ impl QueryTab {
 
     /// The statements (0-based) this tab's gutter marks as waiting for Commit.
     pub fn pending_commit_marks(&self, cx: &Context<Self>) -> Vec<usize> {
-        let Some(id) = self.session_key_or_first(cx) else { return Vec::new() };
+        let Some(id) = self.session_key_or_primary(cx) else { return Vec::new() };
         let Some(transactions) = Transactions::try_global(cx) else { return Vec::new() };
         match transactions.read(cx).pending(id) {
             Some(p) if p.tab() == Some(cx.entity_id()) => p.marks().to_vec(),
@@ -677,15 +681,15 @@ impl QueryTab {
     /// changed 42 rows in nfs-prod (Production)." with Roll back, Commit and
     /// "Rolls back in 4:32 if left open".
     pub(super) fn render_commit_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let id = self.session_key_or_first(cx)?;
+        let id = self.session_key_or_primary(cx)?;
         let transactions: Entity<Transactions> = Transactions::try_global(cx)?;
         let (txn_id, summary, remaining, busy) = {
             let t = transactions.read(cx);
             let pending = t.pending(id)?;
             let connections = ConnectionRegistry::global(cx).read(cx);
             let profile = connections.profile(id.connection)?;
-            // With sessions per tab the strip names the session.
-            let label = txn::session_label(&txn::connection_label(profile), id.session.number(), connections.session_limit(id.connection));
+            // The strip names the query connection by its pid.
+            let label = txn::session_label(&txn::connection_label(profile), txn::session_pid(id, cx).as_deref());
             (pending.id(), pending.summary(&label), pending.remaining(Instant::now()), t.is_busy(id))
         };
         let theme = cx.theme().clone();
@@ -754,7 +758,7 @@ impl QueryTab {
 
     /// The muted line under Messages while a commit is pending.
     pub(super) fn render_pending_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let id = self.session_key_or_first(cx)?;
+        let id = self.session_key_or_primary(cx)?;
         let transactions = Transactions::try_global(cx)?;
         transactions.read(cx).pending(id)?;
         Some(

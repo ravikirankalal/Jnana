@@ -19,11 +19,18 @@ use std::time::Duration;
 use super::QueryTab;
 
 impl QueryTab {
-    /// The tab waits in the join picker for `connection`, as when attaching
-    /// found every session in use (`AttachError::Choose`); nothing waits on it.
-    pub fn simulate_join_pick(&mut self, connection: uuid::Uuid, cx: &mut Context<Self>) {
-        self.join_pick = Some(super::JoinPick { connection, then: None });
-        cx.emit(super::QueryTabEvent::SessionPickChanged);
+    /// The tab's run waits for a query connection of `connection` (every
+    /// one busy), statement `statement` (0-based); nothing is granted until
+    /// Cancel ends the wait.
+    pub fn simulate_waiting(&mut self, connection: uuid::Uuid, statement: Option<usize>, cx: &mut Context<Self>) {
+        self.waiting = Some(super::Waiting {
+            connection,
+            since: std::time::Instant::now(),
+            statement,
+            _task: Task::ready(()),
+            _ticker: Task::ready(()),
+        });
+        cx.emit(super::QueryTabEvent::WaitingChanged);
         cx.notify();
     }
 

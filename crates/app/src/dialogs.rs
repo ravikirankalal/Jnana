@@ -18,6 +18,8 @@ pub enum EditSection {
     Ssh,
     Tls,
     Safety,
+    /// Its query connections (the pool's limit).
+    Connections,
 }
 
 impl EditSection {
@@ -26,7 +28,7 @@ impl EditSection {
         match self {
             EditSection::Ssh => "Edit SSH…",
             EditSection::Tls => "Edit TLS…",
-            EditSection::Safety | EditSection::Connection => "Edit connection…",
+            EditSection::Safety | EditSection::Connections | EditSection::Connection => "Edit connection…",
         }
     }
 }
@@ -57,6 +59,7 @@ pub fn edit_connection(id: Uuid, section: EditSection, window: &mut Window, cx: 
         EditSection::Ssh => Some(Section::Ssh),
         EditSection::Tls => Some(Section::Tls),
         EditSection::Safety => Some(Section::Safety),
+        EditSection::Connections => Some(Section::Connections),
     };
     open_connection_dialog(Mode::Edit(id, section), window, cx);
 }

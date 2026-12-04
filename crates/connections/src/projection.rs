@@ -6,12 +6,12 @@
 use std::collections::{BTreeMap, HashMap};
 
 use jnana_db::{
-    Capabilities, ConnectionEvent, Epoch, InFlight, Link, LostTxn, RollbackCause, ServerInfo, SessionEvent, SessionId,
-    SessionSnapshot, TxnId,
+    Capabilities, ConnectionEvent, Epoch, InFlight, Link, LostTxn, PoolSnapshot, RollbackCause, ServerInfo, SessionEvent,
+    SessionId, SessionSnapshot, TxnId, UiConnection,
 };
 use uuid::Uuid;
 
-/// One user session of one connection.
+/// One query connection (a pooled server session) of one connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SessionKey {
     pub connection: Uuid,
@@ -23,7 +23,8 @@ impl SessionKey {
         Self { connection, session }
     }
 
-    /// The connection's first session (S1), open while the connection is.
+    /// The connection's first query connection (S1, opened at connect; the
+    /// pool may close it later). For tests and stand-ins.
     pub fn first(connection: Uuid) -> Self {
         Self { connection, session: SessionId::FIRST }
     }
@@ -80,7 +81,7 @@ pub(crate) struct Changes {
     /// A session's `link`, `running`, `latency`, `epoch` or `not_restored`
     /// changed (or its first state arrived), or the capabilities changed.
     pub status: bool,
-    /// A session opened or closed.
+    /// A session opened or closed, or the pool or the UI connection changed.
     pub sessions: bool,
     /// Sessions whose transaction opened, changed or ended.
     pub txn: Vec<SessionId>,
@@ -102,12 +103,23 @@ impl Changes {
     }
 }
 
-/// One connection as last published: its capabilities and open sessions.
+/// One connection as last published: its capabilities, open query
+/// connections, pool and UI connection.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct ConnView {
     pub capabilities: Option<Capabilities>,
     /// Open sessions by id: their state (once published) and server details.
     pub sessions: BTreeMap<SessionId, (Option<SessionSnapshot>, ServerInfo)>,
+    pub pool: Option<PoolSnapshot>,
+    pub ui: Option<UiConnection>,
+}
+
+impl ConnView {
+    /// Whether a tab holds query connection `session` (unknown before the
+    /// first pool snapshot: taken as held).
+    pub fn held(&self, session: SessionId) -> bool {
+        self.pool.as_ref().is_none_or(|p| p.conn(session).is_none_or(|c| c.holder.is_some()))
+    }
 }
 
 /// The worst link over the open sessions: `Lost` > `Reconnecting` >
@@ -141,10 +153,14 @@ impl Projection {
         self.conns.get(&key.connection)?.sessions.get(&key.session).map(|(_, i)| i)
     }
 
-    /// The connection's aggregate link (see [`aggregate_link`]).
+    /// The connection's aggregate link (see [`aggregate_link`]). A free
+    /// query connection found lost doesn't count (the pool closes it
+    /// quietly), unless every one is lost.
     pub fn link(&self, id: Uuid) -> Option<Link> {
         let c = self.conns.get(&id)?;
-        aggregate_link(c.sessions.values().filter_map(|(s, _)| s.as_ref().map(|s| s.link)))
+        let links = || c.sessions.iter().filter_map(|(sid, (s, _))| s.as_ref().map(|s| (*sid, s.link)));
+        aggregate_link(links().filter(|(sid, l)| *l == Link::Connected || c.held(*sid)).map(|(_, l)| l))
+            .or_else(|| aggregate_link(links().map(|(_, l)| l)))
     }
 
     /// Forgets `id` (disconnected, failed); returns whether any of its
@@ -203,6 +219,27 @@ impl Projection {
                     }
                 }
                 ConnectionEvent::Session { session, event } => self.apply_session(id, session, event, keep, &mut changes),
+                ConnectionEvent::Pool(pool) => {
+                    if !keep {
+                        continue;
+                    }
+                    let c = self.conns.entry(id).or_default();
+                    if c.pool.as_ref() != Some(&pool) {
+                        c.pool = Some(pool);
+                        changes.sessions = true;
+                        changes.status = true;
+                    }
+                }
+                ConnectionEvent::UiConnection(ui) => {
+                    if !keep {
+                        continue;
+                    }
+                    let c = self.conns.entry(id).or_default();
+                    if c.ui.as_ref() != Some(&ui) {
+                        c.ui = Some(ui);
+                        changes.sessions = true;
+                    }
+                }
             }
         }
         changes
@@ -248,6 +285,10 @@ impl Projection {
             }
             SessionEvent::DdlExecuted { .. } => changes.typed.push((session, Typed::Ddl)),
             SessionEvent::LogAppended { .. } => changes.activity = true,
+            // A free query connection's loss and recovery concern no tab:
+            // the pool closes or replaces it quietly.
+            SessionEvent::SessionLost { .. } | SessionEvent::Reconnected { .. } | SessionEvent::ReconnectFailed { .. }
+                if !self.conns.get(&id).is_none_or(|c| c.held(session)) => {}
             SessionEvent::SessionLost { epoch, txn, in_flight, settings, temp_objects } => {
                 changes.typed.push((session, Typed::Notice(SessionNotice::Lost { epoch, txn, in_flight, settings, temp_objects })));
             }
@@ -392,5 +433,61 @@ mod tests {
         assert!(p.get(SessionKey::first(id2)).is_none());
         assert!(!c.status);
         assert_eq!(c.typed.len(), 1);
+    }
+
+    fn pool_of(conns: &[(SessionId, Option<u64>)]) -> ConnectionEvent {
+        ConnectionEvent::Pool(jnana_db::PoolSnapshot {
+            limit: 4,
+            conns: conns
+                .iter()
+                .map(|(session, holder)| jnana_db::PooledConn {
+                    session: *session,
+                    holder: holder.map(jnana_db::Borrower),
+                    last_holder: holder.map(jnana_db::Borrower),
+                    busy: false,
+                    busy_since: None,
+                    pin: None,
+                    idle_since: None,
+                })
+                .collect(),
+            waiting: vec![],
+            opening: 0,
+        })
+    }
+
+    fn lost(epoch: Epoch) -> SessionEvent {
+        SessionEvent::SessionLost { epoch, txn: None, in_flight: None, settings: vec![], temp_objects: vec![] }
+    }
+
+    #[test]
+    fn a_free_connection_is_lost_quietly() {
+        let (mut p, id) = connected();
+        let s2 = SessionId::new(2);
+        let c = p.apply(id, vec![opened(s2), st(s2, snap(0, Link::Connected)), pool_of(&[(S1, None), (s2, Some(7))])], true);
+        assert!(c.sessions, "the pool is part of the sessions' view");
+        // S1, free, is lost: no notice, and the connection still reads connected.
+        let c = p.apply(id, vec![st(S1, snap(1, Link::Lost)), ev(S1, lost(Epoch::FIRST))], true);
+        assert!(c.typed.is_empty());
+        assert_eq!(p.link(id), Some(Link::Connected));
+        // S2, held by a tab, is lost: its tab is told.
+        let c = p.apply(id, vec![st(s2, snap(1, Link::Lost)), ev(s2, lost(Epoch::FIRST))], true);
+        assert_eq!(c.typed.len(), 1);
+        assert_eq!(p.link(id), Some(Link::Lost));
+    }
+
+    #[test]
+    fn every_connection_lost_reads_lost() {
+        let (mut p, id) = connected();
+        p.apply(id, vec![pool_of(&[(S1, None)]), st(S1, snap(1, Link::Lost))], true);
+        assert_eq!(p.link(id), Some(Link::Lost));
+    }
+
+    #[test]
+    fn the_ui_connection_is_projected() {
+        let (mut p, id) = connected();
+        let ui = jnana_db::UiConnection { open: true, session_id: Some("25366".into()), busy: false, since: None };
+        let c = p.apply(id, vec![ConnectionEvent::UiConnection(ui.clone())], true);
+        assert!(c.sessions);
+        assert_eq!(p.connection(id).and_then(|c| c.ui.clone()), Some(ui));
     }
 }

@@ -1,9 +1,10 @@
-//! Headless tests of batch B (phase 4, steps 4 and 5): owned runs (closing a
-//! running tab cancels it), cancel unavailable (approved `CancelUnavailable`),
-//! and sessions per tab (approved Shell `p4="sessions"`): tags, the
-//! connection tab's note, the status segment, the strip, guards and notice
-//! routing per session. The connection is simulated
-//! (`Connections::simulate_session`): no server.
+//! Headless tests of owned runs (closing a running tab cancels it), cancel
+//! unavailable (approved `CancelUnavailable`), and the query connection pool
+//! (phase 5a, approved Shell `p5`): the pin on a tab, the status bar's pid,
+//! Connections segment and popover, the waiting panel, the strip, guards and
+//! notice routing per connection. The connection is simulated
+//! (`Connections::simulate_session`) and its pool published as events: no
+//! server.
 
 mod common;
 
@@ -11,10 +12,10 @@ use common::*;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, TestAppContext};
 use jnana::ShellCommand;
-use jnana_connections::{ConnectionRegistry, SessionKey, TabRole};
+use jnana_connections::{ConnectionRegistry, SessionKey};
 use jnana_db::{
-    CancelPath, CancelUnavailable, Capabilities, ConnectionEvent, Epoch, Link, RunHandle, SessionEvent, SessionId,
-    SessionSnapshot, ServerInfo,
+    Borrower, CancelPath, CancelUnavailable, Capabilities, ConnectionEvent, Epoch, Link, Pin, PoolSnapshot, PooledConn, RunHandle,
+    SessionEvent, SessionId, SessionSnapshot, ServerInfo,
 };
 use jnana_query::{GutterBadge, QueryTab};
 use uuid::Uuid;
@@ -44,13 +45,44 @@ fn simulated(ui: &Ui, cx: &mut TestAppContext, limit: u8) -> Uuid {
     id
 }
 
-fn attach(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<QueryTab>, id: Uuid) -> SessionKey {
-    let me = tab.entity_id();
-    let task = cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.attach(me, id, TabRole::Query, cx)));
-    let key = cx.foreground_executor().block_test(task).expect("attached");
+/// Publishes the pool of `id`: query connections S1..Sn open (S2 and up
+/// opened with pid 25400 + n), each free or held by a tab with its pin, and
+/// the tabs waiting. Returns each connection's key.
+fn pool(
+    ui: &Ui,
+    cx: &mut TestAppContext,
+    id: Uuid,
+    limit: u8,
+    conns: Vec<(Option<&Entity<QueryTab>>, Option<Pin>)>,
+    waiting: Vec<&Entity<QueryTab>>,
+) -> Vec<SessionKey> {
+    let mut events = Vec::new();
+    let mut pooled = Vec::new();
+    let mut keys = Vec::new();
+    for (ix, (holder, pin)) in conns.into_iter().enumerate() {
+        let session = SessionId::new(ix as u8 + 1);
+        if ix > 0 {
+            let info = ServerInfo { session_id: format!("{}", 25400 + ix + 1), ..ServerInfo::default() };
+            events.push(ConnectionEvent::SessionOpened { session, info });
+            events.push(ConnectionEvent::Session { session, event: SessionEvent::State(snap(0, Link::Connected)) });
+        }
+        let holder = holder.map(|t| Borrower(t.entity_id().as_u64()));
+        pooled.push(PooledConn {
+            session,
+            holder,
+            last_holder: holder,
+            busy: holder.is_some() && pin.is_none(),
+            busy_since: None,
+            pin,
+            idle_since: holder.is_none().then(std::time::Instant::now),
+        });
+        keys.push(SessionKey::new(id, session));
+    }
+    let waiting = waiting.into_iter().map(|t| Borrower(t.entity_id().as_u64())).collect();
+    events.push(ConnectionEvent::Pool(PoolSnapshot { limit, conns: pooled, waiting, opening: 0 }));
+    ui.act(cx, move |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_connection_events(id, events, cx)));
     cx.run_until_parked();
-    let _ = ui;
-    key
+    keys
 }
 
 fn new_tab(ui: &Ui, cx: &mut TestAppContext) -> Entity<QueryTab> {
@@ -109,73 +141,74 @@ fn cancel_unavailable_is_shown_and_esc_does_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn tabs_carry_their_session_tags_and_the_connection_its_count(cx: &mut TestAppContext) {
+fn a_pinned_tab_shows_its_pin_and_the_status_bar_its_pool_and_pid(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = simulated(&ui, cx, 4);
+    let a = new_tab(&ui, cx);
+    let b = new_tab(&ui, cx);
+    pool(&ui, cx, id, 4, vec![(None, None), (Some(&b), Some(Pin::State("SET search_path".into())))], vec![]);
+    let pin = |tab: &Entity<QueryTab>| format!("tab-pin-{}", tab.entity_id().as_u64());
+    assert_eq!(label_of(&ui, cx, pin(&b)).as_deref(), Some("Pinned to pid 25402: SET search_path."));
+    assert!(label_of(&ui, cx, pin(&a)).is_none(), "a tab holding nothing has no pin");
+    assert_eq!(label_of(&ui, cx, "pool-segment".into()).as_deref(), Some("Connections 2 · 1 idle"));
+    // b is in front and holds S2: the bar names its pid.
+    assert_eq!(label_of(&ui, cx, "status-pid".into()).as_deref(), Some("pid 25402"));
+    // a holds nothing: no pid.
+    front(&ui, cx, &a);
+    assert!(label_of(&ui, cx, "status-pid".into()).is_none());
+}
+
+#[gpui_kit::test]
+fn the_connections_popover_opens_from_the_segment_and_esc_closes_it(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = simulated(&ui, cx, 4);
+    let a = new_tab(&ui, cx);
+    pool(&ui, cx, id, 4, vec![(None, None), (Some(&a), Some(Pin::Transaction))], vec![]);
+    ui.click(cx, "pool-segment");
+    ui.look(cx, |window, _| {
+        assert!(shown(window, "pool-popover"));
+        let label = window.find("pool-popover").label().unwrap_or_default().to_string();
+        assert!(label.starts_with("Connections to "), "{label}");
+    });
+    ui.press(cx, "escape");
+    ui.look(cx, |window, _| assert!(!shown(window, "pool-popover")));
+}
+
+#[gpui_kit::test]
+fn a_waiting_run_shows_the_panel_and_esc_leaves_the_line(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = simulated(&ui, cx, 2);
     let a = new_tab(&ui, cx);
     let b = new_tab(&ui, cx);
     let c = new_tab(&ui, cx);
-    assert_eq!(attach(&ui, cx, &a, id).session, SessionId::FIRST, "the first tab takes S1");
-    assert_eq!(attach(&ui, cx, &b, id).session, SessionId::new(2));
-    assert_eq!(attach(&ui, cx, &c, id).session, SessionId::new(3));
-    assert_eq!(label_of(&ui, cx, format!("sessions-note-{id}")).as_deref(), Some("3 of 4 sessions"));
-    let tag = |tab: &Entity<QueryTab>| format!("session-tag-{}", tab.entity_id().as_u64());
-    assert_eq!(label_of(&ui, cx, tag(&b)).as_deref(), Some("Session 2, this tab only"));
-
-    // A group: c joins b's session.
-    let (bt, ct) = (ui.title(cx, &b), ui.title(cx, &c));
-    let key2 = SessionKey::new(id, SessionId::new(2));
-    let me = c.entity_id();
-    ui.act(cx, move |_, cx| ConnectionRegistry::global(cx).update(cx, |conns, cx| conns.join(me, key2, cx)));
-    assert_eq!(label_of(&ui, cx, tag(&c)), Some(format!("Session 2, shared by {bt} and {ct}")));
-    // c is in front: the status bar names its group.
-    assert_eq!(label_of(&ui, cx, "status-session".into()).as_deref(), Some("Session 2 · shared by 2 tabs"));
-    // S3 had no tab left: it closed.
-    assert_eq!(label_of(&ui, cx, format!("sessions-note-{id}")).as_deref(), Some("2 of 4 sessions"));
-}
-
-#[gpui_kit::test]
-fn with_one_session_there_are_no_tags_note_or_segment(cx: &mut TestAppContext) {
-    let ui = boot(cx);
-    let id = simulated(&ui, cx, 1);
-    let a = new_tab(&ui, cx);
-    assert_eq!(attach(&ui, cx, &a, id).session, SessionId::FIRST);
-    assert!(label_of(&ui, cx, format!("session-tag-{}", a.entity_id().as_u64())).is_none());
-    assert!(label_of(&ui, cx, format!("sessions-note-{id}")).is_none());
-    assert!(label_of(&ui, cx, "status-session".into()).is_none());
-}
-
-#[gpui_kit::test]
-fn the_session_list_rows_and_copy(cx: &mut TestAppContext) {
-    let ui = boot(cx);
-    let id = simulated(&ui, cx, 4);
-    let a = new_tab(&ui, cx);
-    let b = new_tab(&ui, cx);
-    attach(&ui, cx, &a, id);
-    attach(&ui, cx, &b, id);
-    ui.click(cx, "status-session");
+    pool(&ui, cx, id, 2, vec![(Some(&a), None), (Some(&b), Some(Pin::Transaction))], vec![&c]);
+    c.update(cx, |t, cx| t.simulate_waiting(id, Some(0), cx));
+    cx.run_until_parked();
+    assert_eq!(label_of(&ui, cx, "pool-segment".into()).as_deref(), Some("Connections 2 · 2 of 2 busy · 1 waiting"));
     ui.look(cx, |window, _| {
-        let list = window.find("session-list");
-        assert_eq!(list.label(), Some("Sessions on shop (test)"));
-        assert!(window.try_find("session-row-1").is_some() && window.try_find("session-row-2").is_some());
-        assert!(has_visible_label(window, "2 of 4") || window.try_find("session-list").is_some());
+        assert!(shown(window, "waiting-panel"));
+        let label = window.find("waiting-panel").label().unwrap_or_default().to_string();
+        assert!(label.starts_with("Waiting for a connection (2 of 2 busy)"), "{label}");
+        assert!(has_visible_label(window, "Show connections"));
     });
+    ui.press(cx, "escape");
+    assert!(c.read_with(cx, |t, _| t.waiting_for().is_none()), "Esc leaves the line");
+    ui.look(cx, |window, _| assert!(!shown(window, "waiting-panel")));
 }
 
 #[gpui_kit::test]
-fn a_notice_of_s2_goes_to_s2_s_tab(cx: &mut TestAppContext) {
+fn a_notice_of_s2_goes_to_the_tab_holding_it(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = simulated(&ui, cx, 4);
     let a = new_tab(&ui, cx);
     let b = new_tab(&ui, cx);
-    attach(&ui, cx, &a, id);
-    let key2 = attach(&ui, cx, &b, id);
-    // a is in front, on S1.
-    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(ShellCommand::PrevQueryTab, window, cx)));
+    let keys = pool(&ui, cx, id, 4, vec![(None, None), (Some(&b), Some(Pin::Transaction))], vec![]);
+    let key2 = keys[1];
+    front(&ui, cx, &a);
     let lost = SessionEvent::SessionLost { epoch: Epoch::FIRST, txn: None, in_flight: None, settings: vec![], temp_objects: vec![] };
     ui.act(cx, move |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_events_of(key2, vec![lost], cx)));
     assert!(b.read_with(cx, |t, _| t.lost_strip().is_some()), "S2's tab got the notice");
-    assert!(a.read_with(cx, |t, _| t.lost_strip().is_none()), "not the front tab of S1");
+    assert!(a.read_with(cx, |t, _| t.lost_strip().is_none()), "not the front tab");
 }
 
 #[gpui_kit::test]
@@ -288,18 +321,17 @@ fn front(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<QueryTab>) {
 fn commit_in_s2_s_strip_leaves_s3_s_pending_commit(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = simulated(&ui, cx, 4);
-    let a = new_tab(&ui, cx);
+    let _a = new_tab(&ui, cx);
     let b = new_tab(&ui, cx);
     let c = new_tab(&ui, cx);
-    attach(&ui, cx, &a, id);
-    let k2 = attach(&ui, cx, &b, id);
-    let k3 = attach(&ui, cx, &c, id);
+    let keys = pool(&ui, cx, id, 4, vec![(None, None), (Some(&b), Some(Pin::Transaction)), (Some(&c), Some(Pin::Transaction))], vec![]);
+    let (k2, k3) = (keys[1], keys[2]);
     open_txn(&ui, cx, k2, 2, &b);
     open_txn(&ui, cx, k3, 3, &c);
     front(&ui, cx, &b);
     ui.look(cx, |window, _| {
         let strip = window.find("commit-strip").label().unwrap_or_default().to_string();
-        assert!(strip.ends_with("in session 2 of shop (test)."), "{strip}");
+        assert!(strip.ends_with("in shop (test) on pid 25402."), "{strip}");
     });
     ui.click(cx, "commit-strip-commit");
     assert!(!pending(cx, k2), "S2's commit is answered");
@@ -307,47 +339,39 @@ fn commit_in_s2_s_strip_leaves_s3_s_pending_commit(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn closing_a_solo_tab_with_a_transaction_asks_and_one_tab_of_a_group_does_not(cx: &mut TestAppContext) {
+fn closing_a_tab_holding_a_transaction_asks_and_one_holding_nothing_does_not(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = simulated(&ui, cx, 4);
-    let a = new_tab(&ui, cx);
-    attach(&ui, cx, &a, id);
-    // A group on S2 with a transaction: closing one of its tabs leaves the
-    // other with it, so nothing to ask.
+    let _a = new_tab(&ui, cx);
     let b = new_tab(&ui, cx);
-    let c = new_tab(&ui, cx);
-    let k2 = attach(&ui, cx, &b, id);
-    let me = c.entity_id();
-    ui.act(cx, move |_, cx| ConnectionRegistry::global(cx).update(cx, |conns, cx| conns.join(me, k2, cx)));
-    open_txn(&ui, cx, k2, 2, &b);
-    let before = ui.tabs(cx).len();
-    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(ShellCommand::CloseTab, window, cx)));
-    assert_eq!(ui.tabs(cx).len(), before - 1, "one tab of a group closes at once");
-    ui.look(cx, |window, _| assert!(window.try_find("tx-guard-body").is_none()));
-
-    // A solo tab on S3 with a transaction: closing it asks.
     let d = new_tab(&ui, cx);
-    let k3 = attach(&ui, cx, &d, id);
-    open_txn(&ui, cx, k3, 3, &d);
+    let keys = pool(&ui, cx, id, 4, vec![(None, None), (None, None), (Some(&d), Some(Pin::Transaction))], vec![]);
+    open_txn(&ui, cx, keys[2], 3, &d);
+    // d holds S3 with a transaction: closing it asks.
     let before = ui.tabs(cx).len();
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(ShellCommand::CloseTab, window, cx)));
     assert_eq!(ui.tabs(cx).len(), before, "it waits for the answer");
     ui.look(cx, |window, _| {
         let body = window.find("tx-guard-body").label().unwrap_or_default().to_string();
-        assert!(body.starts_with("Transaction open in session 3 of shop (test)."), "{body}");
+        assert!(body.starts_with("Transaction open on pid 25403 of shop (test)."), "{body}");
         assert!(body.contains("before closing this tab"), "{body}");
     });
+    // b holds nothing: it closes at once.
+    ui.press(cx, "escape");
+    front(&ui, cx, &b);
+    let before = ui.tabs(cx).len();
+    ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(ShellCommand::CloseTab, window, cx)));
+    assert_eq!(ui.tabs(cx).len(), before - 1, "a tab holding nothing closes at once");
 }
 
 #[gpui_kit::test]
-fn moving_the_last_tab_of_a_session_with_a_transaction_asks_first(cx: &mut TestAppContext) {
+fn moving_a_tab_holding_a_transaction_asks_first(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = simulated(&ui, cx, 4);
-    let a = new_tab(&ui, cx);
-    attach(&ui, cx, &a, id);
+    let _a = new_tab(&ui, cx);
     let b = new_tab(&ui, cx);
-    let k2 = attach(&ui, cx, &b, id);
-    open_txn(&ui, cx, k2, 2, &b);
+    let keys = pool(&ui, cx, id, 4, vec![(None, None), (Some(&b), Some(Pin::Transaction))], vec![]);
+    open_txn(&ui, cx, keys[1], 2, &b);
     let elsewhere = Uuid::new_v4();
     let tab = b.clone();
     let workspace = ui.workspace.clone();
@@ -355,30 +379,7 @@ fn moving_the_last_tab_of_a_session_with_a_transaction_asks_first(cx: &mut TestA
     assert_eq!(b.read_with(cx, |t, cx| t.connection(cx)), Some(id), "Cancel keeps it there until answered");
     ui.look(cx, |window, _| {
         let body = window.find("tx-guard-body").label().unwrap_or_default().to_string();
-        assert!(body.contains("Commit or roll back before this tab leaves session 2. Cancel keeps it there."), "{body}");
-    });
-}
-
-#[gpui_kit::test]
-fn a_tab_in_the_join_picker_names_no_session_and_cancel_leaves_nothing_open(cx: &mut TestAppContext) {
-    let ui = boot(cx);
-    let id = simulated(&ui, cx, 2);
-    let a = new_tab(&ui, cx);
-    attach(&ui, cx, &a, id);
-    ui.look(cx, |w, _| assert!(w.try_find("status-session").is_some(), "an attached tab names its session"));
-    // The session list was opened, then a new tab waits in the join picker.
-    ui.click(cx, "status-session");
-    let c = new_tab(&ui, cx);
-    c.update(cx, |t, cx| t.simulate_join_pick(id, cx));
-    cx.run_until_parked();
-    ui.look(cx, |w, _| {
-        assert!(shown(w, "join-picker"));
-        assert!(w.try_find("status-session").is_none(), "no session named while the tab has none");
-    });
-    ui.click(cx, "join-cancel");
-    ui.look(cx, |w, _| {
-        assert!(!shown(w, "join-picker"));
-        assert!(!shown(w, "session-list"), "the list does not reappear after Cancel");
+        assert!(body.contains("Commit or roll back before this tab leaves pid 25402. Cancel keeps it there."), "{body}");
     });
 }
 

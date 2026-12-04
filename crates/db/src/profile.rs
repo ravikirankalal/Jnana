@@ -17,7 +17,7 @@ use super::Engine;
 pub const DEFAULT_AUTO_ROLLBACK: Duration = Duration::from_secs(5 * 60);
 /// Keep-alive ping default (see [`ConnectionProfile::keep_alive`]).
 pub const DEFAULT_KEEP_ALIVE: Duration = Duration::from_secs(60);
-/// User sessions a confirm-commits connection may hold by default (see
+/// Query connections a connection's pool may hold by default (see
 /// [`ConnectionProfile::max_sessions`]).
 pub const DEFAULT_MAX_SESSIONS: u8 = 4;
 /// The values [`ConnectionProfile::max_sessions`] may take.
@@ -82,9 +82,11 @@ pub struct ConnectionProfile {
     /// Whether a lost session reconnects by itself on its next use, or
     /// waits for Reconnect. Manual by default for Production (decision D9).
     pub reconnect: ReconnectMode,
-    /// The most user sessions (one per tab) this connection holds when it
-    /// confirms commits (see [`ConnectionProfile::session_limit`]); read
-    /// when the connection opens. Within [`MAX_SESSIONS_RANGE`].
+    /// The most query connections the connection's pool holds at a time
+    /// (phase 5a: every connection, whatever its safety settings; the UI
+    /// connection and the cancel connection are not counted). A change
+    /// applies to an open connection at once. Within [`MAX_SESSIONS_RANGE`];
+    /// the name stays `max_sessions` for saved files.
     pub max_sessions: u8,
 }
 
@@ -551,11 +553,10 @@ impl ConnectionProfile {
         self.confirm_commits || self.environment == Some(Environment::Production)
     }
 
-    /// Sessions this connection may hold: `max_sessions` (clamped to
-    /// [`MAX_SESSIONS_RANGE`]) when it confirms commits, else 1 (other
-    /// connections keep one shared session).
+    /// Query connections this connection's pool may hold: `max_sessions`,
+    /// clamped to [`MAX_SESSIONS_RANGE`], for every connection.
     pub fn session_limit(&self) -> u8 {
-        if self.confirms_commits() { clamp_sessions(self.max_sessions) } else { 1 }
+        clamp_sessions(self.max_sessions)
     }
 
     /// A name to suggest for a new connection: `shop on localhost`, or the
@@ -755,17 +756,17 @@ mod tests {
     }
 
     #[test]
-    fn session_limit_follows_confirm_commits() {
+    fn session_limit_applies_to_every_connection() {
         let mut p = ConnectionProfile::new(Engine::Postgres);
+        assert_eq!(p.session_limit(), DEFAULT_MAX_SESSIONS, "the pool is for every connection");
         p.max_sessions = 6;
-        assert_eq!(p.session_limit(), 1, "no confirm commits: one shared session");
+        assert_eq!(p.session_limit(), 6, "without confirm commits too");
         p.confirm_commits = true;
         assert_eq!(p.session_limit(), 6);
-        p.confirm_commits = false;
-        p.environment = Some(Environment::Production);
-        assert_eq!(p.session_limit(), 6, "production always confirms");
         p.max_sessions = 40;
         assert_eq!(p.session_limit(), 16);
+        p.max_sessions = 0;
+        assert_eq!(p.session_limit(), 1);
     }
 
     const OLD: &str = r#"{"id":"6f1c3b1e-1111-4a3c-9d9f-0123456789ab","name":"shop","engine":"Postgres",

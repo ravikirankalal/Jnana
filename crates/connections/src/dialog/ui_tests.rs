@@ -372,10 +372,11 @@ fn production_defaults_to_manual_reconnect_until_the_user_chooses(cx: &mut TestA
     view.read_with(cx, |d, _| assert_eq!(d.profile.reconnect, ReconnectMode::Automatic));
 }
 
-/// The Sessions hint (approved copy, three lines) is never left under the
-/// Changes panel: scrolled down, it ends above the panel.
+/// Edit connection › Connections (phase 5a, moved out of Safety): the
+/// limit's hint is never left under the Changes panel: scrolled down, it
+/// ends above the panel. The Safety section no longer holds the setting.
 #[gpui_kit::test]
-fn the_sessions_hint_clears_the_changes_panel(cx: &mut TestAppContext) {
+fn the_connections_hint_clears_the_changes_panel(cx: &mut TestAppContext) {
     let window = setup(cx);
     let mut p = ConnectionProfile::new(Engine::Postgres);
     p.name = "nfs-prod".into();
@@ -384,14 +385,14 @@ fn the_sessions_hint_clears_the_changes_panel(cx: &mut TestAppContext) {
     p.max_sessions = 4;
     let saved = p.clone();
     cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(saved, cx)));
-    let view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(p.id, Some(Section::Safety)), window, cx)).unwrap();
+    let view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(p.id, Some(Section::Connections)), window, cx)).unwrap();
     cx.run_until_parked();
     // An edit: the Changes panel appears in the footer.
     act(cx, window, |_, cx| view.update(cx, |d, cx| d.set_environment(Some(Environment::Production), cx)));
     // Scroll the body down as far as it goes, over whatever field is in view.
     for _ in 0..8 {
         let over = look(cx, window, |window, _| {
-            ["name", "host", "read-only", "max-sessions", "row-limit", "statement-timeout"]
+            ["name", "host", "read-only", "row-limit", "statement-timeout", "pool-hint"]
                 .into_iter()
                 .find(|id| window.try_find(*id).is_some_and(|e| e.visible()))
         });
@@ -400,7 +401,8 @@ fn the_sessions_hint_clears_the_changes_panel(cx: &mut TestAppContext) {
         act(cx, window, |window, cx| window.scroll(over, delta, cx));
     }
     look(cx, window, |window, _| {
-        let hint = window.find("sessions-hint");
+        assert!(window.try_find("sessions-hint").is_none(), "Safety no longer sets the sessions");
+        let hint = window.find("pool-hint");
         let changes = window.find("changes");
         assert!(hint.visible(), "the hint scrolls into view");
         assert!(changes.visible());

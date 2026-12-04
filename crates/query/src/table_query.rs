@@ -550,9 +550,16 @@ impl ResultsControls {
         }));
     }
 
-    /// The tab's server session (attached, else S1 of its connection).
+    /// A query connection of the tab's connection for this grid's own work
+    /// (paging, applying edits); `None` without a tab.
+    fn acquire(&self, cx: &mut App) -> Option<Result<jnana_db::Acquire, jnana_db::AcquireError>> {
+        let tab = self.tab.upgrade()?;
+        Some(crate::tab::QueryTab::acquire_for(&tab, cx))
+    }
+
+    /// The query connection whose state the tab shows (for literal styles).
     fn user_session(&self, cx: &App) -> Option<std::sync::Arc<jnana_db::UserSession>> {
-        let key = self.tab.upgrade()?.read(cx).session_key_or_first(cx)?;
+        let key = self.tab.upgrade()?.read(cx).session_key_or_primary(cx)?;
         ConnectionRegistry::global(cx).read(cx).user_session(key)
     }
 
@@ -827,15 +834,28 @@ impl ResultsControls {
         // The probe of the headless tests: the plan Review showed is the one handed on.
         #[cfg(any(test, feature = "test-support"))]
         crate::tab::test_support::note_applied_plan(&plan);
-        let Some(connection) = self.user_session(cx) else {
-            panel.update(cx, |p, cx| p.set_error("The connection is closed. Reconnect, then apply again.", cx));
-            return;
+        let acquire = match self.acquire(cx) {
+            Some(Ok(acquire)) => acquire,
+            _ => {
+                panel.update(cx, |p, cx| p.set_error("The connection is closed. Reconnect, then apply again.", cx));
+                return;
+            }
         };
         panel.update(cx, |p, cx| p.set_applying(true, cx));
-        // Grid edits drain (no handle): a failure rolls them back.
-        let work = jnana_ui::on_tokio(cx, async move { connection.apply_edits(&plan).await });
         cx.spawn_in(window, async move |this, cx| {
-            let result = work.await;
+            // A query connection of the tab's (waiting while all are busy);
+            // grid edits drain on it (no handle): a failure rolls them back.
+            let result = match acquire.await {
+                Ok(lease) => {
+                    jnana_ui::on_tokio(cx, async move {
+                        let r = lease.apply_edits(&plan).await;
+                        drop(lease);
+                        r
+                    })
+                    .await
+                }
+                Err(e) => Err(anyhow::anyhow!(e)),
+            };
             _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(_) => {
@@ -866,7 +886,7 @@ impl ResultsControls {
             return;
         }
         let (Some(shown), Some(grid)) = (self.shown.as_ref(), self.grid()) else { return };
-        let Some(connection) = self.user_session(cx) else { return };
+        let Some(Ok(acquire)) = self.acquire(cx) else { return };
         let fetched = grid.read(cx).delegate().fetched_rows();
         let from_table = shown.from_table;
         let stmt = shown.sql.trim().trim_end_matches(';').to_string();
@@ -885,6 +905,16 @@ impl ResultsControls {
         let me = cx.entity().downgrade();
         let grid_weak = grid.downgrade();
         let task = cx.spawn_in(window, async move |this, cx| {
+            // A query connection of the tab's, kept until the page's run has
+            // started (the run then counts its own use).
+            let Ok(lease) = acquire.await else {
+                _ = this.update(cx, |this, cx| {
+                    this.paging = None;
+                    cx.notify();
+                });
+                return;
+            };
+            let connection: std::sync::Arc<jnana_db::UserSession> = (*lease).clone();
             let total = if all {
                 // The handle lives as long as this task: dropping it cancels.
                 let (_handle, done) = connection.start_script_unrecorded(&count_sql, 1, RunRequest::default());
@@ -901,6 +931,7 @@ impl ResultsControls {
                 let grid_weak = grid_weak.clone();
                 let connection = connection.clone();
                 move |rows: usize, cx: &mut App| {
+                    let _lease = &lease;
                     let (sql, offset, limit) = if from_table {
                         (page_sql(fetched, rows), fetched, rows)
                     } else {

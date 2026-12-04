@@ -533,33 +533,27 @@ fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.display().to_string())
 }
 
-/// The session whose open transaction closing `tab` would end: with
-/// sessions per tab, when `tab` is the last tab attached to a session with
-/// a transaction; with one shared session, when the pending writes are the
-/// tab's own.
+/// The query connection whose open transaction closing `tab` would end:
+/// the one the tab holds, pinned by that transaction (the pool closes it
+/// when the tab lets it go); else one whose pending writes are the tab's
+/// own, as the transaction book recorded them.
 fn closing_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Option<jnana_connections::SessionKey> {
-    let t = tab.read(cx);
-    let id = t.connection(cx)?;
-    let connections = jnana_connections::ConnectionRegistry::global(cx).read(cx);
-    if connections.session_limit(id) <= 1 {
-        let key = jnana_connections::SessionKey::first(id);
-        let mine = jnana_query::txn::pending_tab(key, cx) == Some(Some(tab.entity_id()));
-        return mine.then_some(key);
-    }
-    leaving_ends_transaction(tab, cx)
+    leaving_ends_transaction(tab, cx).or_else(|| {
+        let id = tab.read(cx).connection(cx)?;
+        let connections = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+        connections
+            .sessions(id)
+            .into_iter()
+            .map(|v| v.key)
+            .find(|key| jnana_query::txn::pending_tab(*key, cx) == Some(Some(tab.entity_id())))
+    })
 }
 
-/// With sessions per tab: the session `tab` leaves as its last tab while
-/// a transaction is open there (closing it, or moving it to another
-/// connection). Leaving S1 never closes it, but its transaction would stay
-/// behind with no tab, so S1 counts too.
+/// The query connection `tab` holds with a transaction open on it: closing
+/// the tab, or moving it to another connection, ends that transaction.
 pub(super) fn leaving_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Option<jnana_connections::SessionKey> {
     let key = tab.read(cx).session_key(cx)?;
     let connections = jnana_connections::ConnectionRegistry::global(cx).read(cx);
-    if connections.session_limit(key.connection) <= 1 {
-        return None;
-    }
-    let last = connections.tabs_of(key) == vec![tab.entity_id()];
     let open = jnana_query::txn::is_open(key, cx) || connections.txn(key).is_some();
-    (last && open).then_some(key)
+    open.then_some(key)
 }

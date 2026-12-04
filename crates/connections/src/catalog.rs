@@ -290,7 +290,8 @@ impl SchemaCatalog {
                 }
             }
         }
-        if let Some(current) = ConnectionRegistry::global(cx).read(cx).current_schema(SessionKey::first(id))
+        let connections = ConnectionRegistry::global(cx).read(cx);
+        if let Some(current) = connections.current_schema(connections.primary(id).unwrap_or(SessionKey::first(id)))
             && !out.iter().any(|(name, _)| *name == current)
         {
             out.push((current, 0));
