@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::input::{EditorState, InputEvent, Position};
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::{
-    App, AppContext as _, AsyncWindowContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels,
+    ActivityGuard, App, AppContext as _, AsyncWindowContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels,
     Point, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
 };
 use jnana_connections::{ConnStatus, ConnectionRegistry, RegistryEvent, SessionKey};
@@ -111,7 +111,13 @@ struct Running {
     /// The worst outcome so far: Ok, then Refused, then Error.
     outcome: Mark,
     started: Instant,
+    /// The server's own time for the statements run so far (what Activity
+    /// and the db log measure); `None` until one reached the server.
+    server: Option<Duration>,
     _task: Task<()>,
+    /// macOS: no App Nap while a statement runs, so the result is shown
+    /// the moment it arrives, also with Jnana in the background.
+    _awake: ActivityGuard,
 }
 
 /// A run the gate asked about (an UPDATE without WHERE, DDL that commits
@@ -921,7 +927,17 @@ impl TerminalTab {
     // -----------------------------------------------------------------------
 
     fn start_running(&mut self, block: u64, task: Task<()>, cx: &mut Context<Self>) {
-        self.running = Some(Running { block, handle: None, cancelling: false, outcome: Mark::Ok, started: Instant::now(), _task: task });
+        let awake = cx.background_executor().prevent_app_nap("Running a terminal statement");
+        self.running = Some(Running {
+            block,
+            handle: None,
+            cancelling: false,
+            outcome: Mark::Ok,
+            started: Instant::now(),
+            server: None,
+            _task: task,
+            _awake: awake,
+        });
         self.scroll.scroll_to_bottom();
         cx.emit(TerminalEvent::RunningChanged);
         cx.notify();
@@ -999,7 +1015,7 @@ impl TerminalTab {
             }
             _ => {
                 let id = running.block;
-                let elapsed = running.started.elapsed();
+                let elapsed = running.server.unwrap_or_else(|| running.started.elapsed());
                 self.running = None;
                 if let Some(b) = self.block_mut(id) {
                     b.elapsed = elapsed;
@@ -1034,8 +1050,10 @@ impl TerminalTab {
         } else {
             running.outcome
         };
+        // The statements' own time; the wall clock only for a block that
+        // never reached the server (client commands).
         if let Some(b) = self.block_mut(id) {
-            b.elapsed = running.started.elapsed();
+            b.elapsed = running.server.unwrap_or_else(|| running.started.elapsed());
         }
         self.end_block(id, mark, cx);
         // The gate sits under the block that opened the transaction.
@@ -1054,6 +1072,13 @@ impl TerminalTab {
         }
         if self.focus.contains_focused(window, cx) {
             self.focus_prompt(window, cx);
+        }
+    }
+
+    /// Adds a statement's server time to block `id`'s run.
+    fn add_server_time(&mut self, id: u64, spent: Duration) {
+        if let Some(r) = self.running.as_mut().filter(|r| r.block == id) {
+            r.server = Some(r.server.unwrap_or_default() + spent);
         }
     }
 
@@ -1235,6 +1260,21 @@ fn fold_parts<E>(mark: Mark, on_error: E, parts: impl IntoIterator<Item = (Mark,
     (mark, on_error)
 }
 
+/// The server's time for a statement and the parts it returned
+/// (`take_more_results`), each statement counted once: a CALL's further
+/// result sets repeat its own time, a group's next statements bring theirs.
+fn server_time<'a>(results: impl IntoIterator<Item = (&'a str, Duration)>) -> Duration {
+    let mut last: Option<&str> = None;
+    let mut total = Duration::ZERO;
+    for (sql, elapsed) in results {
+        if last != Some(sql) {
+            total += elapsed;
+            last = Some(sql);
+        }
+    }
+    total
+}
+
 fn worse(a: Mark, b: Mark) -> Mark {
     let rank = |m: Mark| match m {
         Mark::Ok | Mark::Running => 0,
@@ -1398,6 +1438,8 @@ async fn run_sql(
     match gated {
         Gated::Ran(r) => {
             let (mut lines, mut mark, mut on_error) = this.update(cx, |t, cx| t.take_result(id, &r, expanded, in_txn, cx)).ok()?;
+            // The server's time of the statement and its further parts.
+            let mut timed: Vec<(String, Duration)> = vec![(r.sql.clone(), r.elapsed)];
             // What the console reads after the statement: DBMS_OUTPUT goes
             // above the result, mysql warnings below it.
             if let Some(session) = &session {
@@ -1422,6 +1464,7 @@ async fn run_sql(
                         Meta::MoreResults => {
                             let mut outcomes = Vec::new();
                             for part in session.take_more_results() {
+                                timed.push((part.sql.clone(), part.elapsed));
                                 let (part_lines, part_mark, part_on_error) =
                                     this.update(cx, |t, cx| t.take_result(id, &part, expanded, in_txn, cx)).ok()?;
                                 if !lines.is_empty() {
@@ -1443,6 +1486,8 @@ async fn run_sql(
                     }
                 }
             }
+            let spent = server_time(timed.iter().map(|(sql, d)| (sql.as_str(), *d)));
+            this.update(cx, |t, _| t.add_server_time(id, spent)).ok()?;
             // psql `\g file`: the result goes to the file instead.
             if let Some(path) = output.filter(|_| mark == Mark::Ok) {
                 let text = lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
@@ -1464,6 +1509,7 @@ async fn run_sql(
                         let ended = done.await;
                         drop(handle);
                         if let Ok(Gated::Ran(r)) = ended {
+                            this.update(cx, |t, _| t.add_server_time(id, r.elapsed)).ok()?;
                             let (lines, mark, _) = this.update(cx, |t, cx| t.take_result(id, &r, false, false, cx)).ok()?;
                             push(this, id, lines, mark, cx)?;
                         }
@@ -1778,6 +1824,17 @@ mod tests {
         assert_eq!(ran_as_lines(&["Ran as: select *", "        from t", "ID"]), 2);
         assert_eq!(ran_as_lines(&[" ?column?", "Ran as: x"]), 0);
         assert_eq!(ran_as_lines(&[]), 0);
+    }
+
+    #[test]
+    fn server_time_counts_each_statement_once() {
+        let ms = Duration::from_millis;
+        assert_eq!(server_time([("select 1", ms(3))]), ms(3));
+        // A CALL's further result sets repeat the CALL's own time.
+        assert_eq!(server_time([("CALL p()", ms(5)), ("CALL p()", ms(5)), ("CALL p()", ms(5))]), ms(5));
+        // A group: the step stands for the group, the rest bring their own.
+        assert_eq!(server_time([("select 1; select 2", ms(2)), ("select 2", ms(4))]), ms(6));
+        assert_eq!(server_time(Vec::<(&str, Duration)>::new()), Duration::ZERO);
     }
 
     #[test]
