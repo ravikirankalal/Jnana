@@ -92,6 +92,9 @@ every surface and no glyph means two things.
 | New · add | `plus` | connection tabs (open a connection), query tabs, palette |
 | Close | `x` | connection tab, query tab, palette |
 | Preferences | `settings` | query-tab row, palette |
+| Scratch file | `notebook-pen` | a connection's scratch tab (first in its strip), the palette's Scratch files in `/`, "Open in shop scratch" for a recent query with no file |
+| Switch to light theme | `sun` | palette action (shown in the dark theme) |
+| Switch to dark theme | `moon` | palette action (shown in the light theme) |
 | Success | `circle-check` | messages, connection test, statement outcome, history |
 | Warning | `triangle-alert` | open transaction |
 | Error | `circle-x` | messages, activity, history, status bar, connection status |
