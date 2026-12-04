@@ -255,6 +255,10 @@ pub struct Workspace {
     /// each connection's strip shows its own after its query tabs.
     terminals: Vec<(Uuid, Entity<jnana_terminal::TerminalTab>)>,
     terminal_subscriptions: HashMap<EntityId, Subscription>,
+    /// History tabs (phase 7), each with its connection, in the order they
+    /// opened; each connection's strip shows its own after its terminals.
+    histories: Vec<(Uuid, Entity<jnana_history::HistoryTab>)>,
+    history_subscriptions: HashMap<EntityId, Subscription>,
 }
 
 impl Workspace {
@@ -358,6 +362,7 @@ impl Workspace {
                     for tab in removed {
                         this.drop_queries(&tab.strip(), cx);
                         this.drop_terminals(tab.id, cx);
+                        this.drop_histories(tab.id);
                     }
                     this.sync_active(window, cx);
                 }
@@ -407,6 +412,8 @@ impl Workspace {
             query_subscriptions: HashMap::new(),
             terminals: Vec::new(),
             terminal_subscriptions: HashMap::new(),
+            histories: Vec::new(),
+            history_subscriptions: HashMap::new(),
         };
         // What was open comes back, without connecting by itself.
         this.restore_on_launch(window, cx);
@@ -590,6 +597,7 @@ impl Workspace {
         let Some(tab) = self.conns.close(id) else { return };
         self.drop_queries(&tab.strip(), cx);
         self.drop_terminals(id, cx);
+        self.drop_histories(id);
         self.held.remove(&id);
         self.applied.remove(&id);
         self.apply_pending.remove(&id);
@@ -904,6 +912,11 @@ impl Workspace {
             self.sync_table_context(cx);
             return;
         }
+        if let Some(history) = self.front_history() {
+            self.focus_history(&history, window, cx);
+            self.sync_table_context(cx);
+            return;
+        }
         match self.active_tab().cloned() {
             Some(tab) => {
                 if let Some(front) = self.conns.active().map(|c| c.front) {
@@ -942,6 +955,8 @@ impl Workspace {
             ShellCommand::CloseTab => {
                 if let Some(terminal) = self.front_terminal() {
                     self.request_close_terminal(&terminal, window, cx);
+                } else if let Some(history) = self.front_history() {
+                    self.close_history(&history, window, cx);
                 } else if let Some(tab) = self.active_tab().cloned() {
                     self.request_close_query_tab(&tab, window, cx);
                 }
@@ -1839,27 +1854,41 @@ impl Workspace {
                     )
             })
             .collect();
-        // Terminal tabs after the query tabs (decision 1).
+        // Terminal tabs after the query tabs (decision 1), history tabs after
+        // the terminals (phase 7).
         let queries = conn.len();
         let (conn_id, other_front) = (conn.id, conn.other_front);
         let terminals = self.terminals_of(conn_id);
-        let selected = match other_front.and_then(|id| terminals.iter().position(|t| t.entity_id().as_u64() == id)) {
+        let histories = self.histories_of(conn_id);
+        let others: Vec<u64> = terminals
+            .iter()
+            .map(|t| t.entity_id().as_u64())
+            .chain(histories.iter().map(|t| t.entity_id().as_u64()))
+            .collect();
+        let selected = match other_front.and_then(|id| others.iter().position(|o| *o == id)) {
             Some(ix) => Some(queries + ix),
             None => (!conn.is_empty()).then_some(conn.front),
         };
+        let n_terminals = terminals.len();
         let terminal_tabs = self.render_terminal_tabs(conn_id, cx);
+        let history_tabs = self.render_history_tabs(conn_id, cx);
         TabBar::new(ElementId::Name(format!("documents-{}", conn_id).into()))
             .track_scroll(&self.query_tabs_scroll)
             .when_some(selected, |bar, ix| bar.selected_index(ix))
             .on_click(cx.listener(move |this, ix: &usize, window, cx| {
                 if *ix < queries {
                     this.select_query_tab(*ix, window, cx);
-                } else if let Some(terminal) = this.terminals_of(conn_id).get(*ix - queries).cloned() {
-                    this.select_terminal(&terminal, window, cx);
+                } else if *ix < queries + n_terminals {
+                    if let Some(terminal) = this.terminals_of(conn_id).get(*ix - queries).cloned() {
+                        this.select_terminal(&terminal, window, cx);
+                    }
+                } else if let Some(history) = this.histories_of(conn_id).get(*ix - queries - n_terminals).cloned() {
+                    this.select_history(&history, window, cx);
                 }
             }))
             .children(tabs)
             .children(terminal_tabs)
+            .children(history_tabs)
             // Right after the last tab, where a new one appears.
             .last_empty_space(
                 h_flex().px_1().child(
@@ -2080,10 +2109,13 @@ impl Workspace {
 
     fn render_documents(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let terminal = self.front_terminal();
+        let history = self.front_history();
         let body: AnyElement = match (self.conns.active(), self.active_tab()) {
             (None, _) => self.render_no_connection(cx),
             // A terminal draws its own status header: no path bar above it.
             (Some(_), None) if terminal.is_some() => div().size_full().children(terminal).into_any_element(),
+            // A history tab draws its own query header: read-only, no path bar.
+            (Some(_), None) if history.is_some() => div().size_full().children(history).into_any_element(),
             (Some(_), Some(tab)) => div().size_full().child(tab.clone()).into_any_element(),
             (Some(_), None) => v_flex()
                 .size_full()
@@ -2834,6 +2866,10 @@ impl Render for Workspace {
             && let Some(terminal) = self.front_terminal()
         {
             cx.defer_in(window, move |_, window, cx| terminal.update(cx, |t, cx| t.focus_prompt(window, cx)));
+        } else if window.focused(cx).is_none()
+            && let Some(history) = self.front_history()
+        {
+            cx.defer_in(window, move |_, window, cx| history.focus_handle(cx).focus(window, cx));
         }
         let theme = cx.theme().clone();
         let rem = window.rem_size();

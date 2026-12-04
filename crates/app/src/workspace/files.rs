@@ -503,7 +503,7 @@ impl Workspace {
     /// Brings the tab a failed save names to the front.
     pub(super) fn show_tab(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         // The pool popover links a terminal by its tab too.
-        if self.show_terminal(id, window, cx) {
+        if self.show_terminal(id, window, cx) || self.show_history_tab(id, window, cx) {
             return;
         }
         if let Some(tab) = self.find_query(id)

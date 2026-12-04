@@ -1,16 +1,53 @@
 //! History tabs in the shell (phase 7, decision 7): a read-only tab per
 //! (connection, query) in the connection's strip, after its terminals.
 //! "Show history" (⌘Y, a query tab, a terminal block, the palette, Recent)
-//! opens one or brings the open one to the front.
+//! opens one or brings the open one to the front. A history tab reads
+//! History only, never the server, so it needs no session and never waits
+//! for Connect.
 
-use gpui_kit::{Context, Window};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::tab::Tab;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, EntityId, Focusable as _, InteractiveElement as _, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, rems,
+};
 use jnana_connections::ConnectionRegistry;
 use jnana_db::QueryKey;
+use jnana_history::{HistoryTab, HistoryTabEvent};
+use jnana_ui::AppIcon;
 use uuid::Uuid;
 
-use super::Workspace;
+use super::{Workspace, tab_close};
+use crate::restore::SavedTab;
 
 impl Workspace {
+    /// Every history tab, on any connection, in the order they opened.
+    pub fn history_tabs(&self) -> Vec<Entity<HistoryTab>> {
+        self.histories.iter().map(|(_, t)| t.clone()).collect()
+    }
+
+    /// The history tabs of `connection`, in strip order.
+    pub fn histories_of(&self, connection: Uuid) -> Vec<Entity<HistoryTab>> {
+        self.histories.iter().filter(|(c, _)| *c == connection).map(|(_, t)| t.clone()).collect()
+    }
+
+    /// The history tab in front of the connection in front, if one is.
+    pub fn front_history(&self) -> Option<Entity<HistoryTab>> {
+        let id = self.conns.front_other()?;
+        self.histories.iter().find(|(_, t)| t.entity_id().as_u64() == id).map(|(_, t)| t.clone())
+    }
+
+    fn find_history(&self, id: EntityId) -> Option<Entity<HistoryTab>> {
+        self.histories.iter().find(|(_, t)| t.entity_id() == id).map(|(_, t)| t.clone())
+    }
+
+    /// The open history tab of query `key` on `connection`.
+    fn history_of(&self, connection: Uuid, key: QueryKey, cx: &App) -> Option<Entity<HistoryTab>> {
+        self.histories.iter().find(|(c, t)| *c == connection && t.read(cx).key() == key).map(|(_, t)| t.clone())
+    }
+
     /// Opens the history tab of query `key` on `connection`, or brings the
     /// open one to the front (one tab per connection and query). `sql` is
     /// the statement as written, shown while History has no run of it. The
@@ -33,28 +70,149 @@ impl Workspace {
             self.conns.activate(connection);
             self.bring_forward(connection, cx);
         }
-        // The tab itself comes with the jnana-history crate (#74).
-        let _ = (key, sql);
-        cx.notify();
+        if let Some(tab) = self.history_of(connection, key, cx) {
+            self.select_history(&tab, window, cx);
+            return;
+        }
+        let tab = cx.new(|cx| HistoryTab::new(connection, key, window, cx));
+        if let Some(sql) = sql.filter(|s| !s.trim().is_empty()) {
+            tab.update(cx, |t, cx| t.set_sql(sql, cx));
+        }
+        self.add_history(connection, tab, true, window, cx);
     }
 
     /// Puts a history tab saved in session.txt back in `connection`'s strip,
     /// not in front.
-    pub(super) fn restore_history(
-        &mut self,
-        connection: Uuid,
-        key: QueryKey,
-        sql: String,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        // The tab itself comes with the jnana-history crate (#74).
-        let _ = (connection, key, sql);
+    pub(super) fn restore_history(&mut self, connection: Uuid, key: QueryKey, sql: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history_of(connection, key, cx).is_some() {
+            return;
+        }
+        let tab = cx.new(|cx| HistoryTab::new(connection, key, window, cx));
+        if !sql.trim().is_empty() {
+            tab.update(cx, |t, cx| t.set_sql(sql, cx));
+        }
+        self.add_history(connection, tab, false, window, cx);
     }
 
-    /// `connection`'s history tabs as session.txt keeps them.
-    pub(super) fn saved_histories_of(&self, connection: Uuid, _cx: &gpui_kit::App) -> Vec<crate::restore::SavedTab> {
-        let _ = connection;
-        Vec::new()
+    /// `connection`'s history tabs as session.txt keeps them: the query and
+    /// its text.
+    pub(super) fn saved_histories_of(&self, connection: Uuid, cx: &App) -> Vec<SavedTab> {
+        self.histories_of(connection)
+            .iter()
+            .map(|t| {
+                let t = t.read(cx);
+                SavedTab::History { key: t.key(), sql: t.sql().to_string() }
+            })
+            .collect()
+    }
+
+    /// Puts history `tab` in `connection`'s strip, in front when `front`.
+    fn add_history(&mut self, connection: Uuid, tab: Entity<HistoryTab>, front: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let subscription = cx.subscribe_in(&tab, window, |this, _, event: &HistoryTabEvent, window, cx| match event {
+            HistoryTabEvent::TitleChanged => {
+                this.persist_session(cx);
+                cx.notify();
+            }
+            // Copies the SQL out: a new query tab holding it, not run.
+            HistoryTabEvent::OpenInQueryTab { connection, sql } => {
+                this.open_sql_on(*connection, sql.clone(), false, window, cx)
+            }
+        });
+        self.history_subscriptions.insert(tab.entity_id(), subscription);
+        self.histories.push((connection, tab.clone()));
+        if front {
+            self.conns.show_other(connection, tab.entity_id().as_u64());
+            self.focus_front(window, cx);
+        }
+        self.persist_session(cx);
+        cx.notify();
+    }
+
+    /// Brings history `tab` (with its connection) to the front.
+    pub(super) fn select_history(&mut self, tab: &Entity<HistoryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(connection) = self.histories.iter().find(|(_, t)| t == tab).map(|(c, _)| *c) else { return };
+        let switched = self.conns.active_id() != Some(connection);
+        self.conns.show_other(connection, tab.entity_id().as_u64());
+        if switched {
+            self.bring_forward(connection, cx);
+            self.persist_session(cx);
+        }
+        self.focus_front(window, cx);
+        cx.notify();
+    }
+
+    /// Brings the tab with entity id `id` forward when it is a history tab;
+    /// whether it was one.
+    pub(super) fn show_history_tab(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(tab) = self.find_history(id) else { return false };
+        self.select_history(&tab, window, cx);
+        true
+    }
+
+    /// Closes history `tab` (⌘W, its close button). Nothing to ask: it
+    /// changes nothing.
+    pub fn close_history(&mut self, tab: &Entity<HistoryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.histories.iter().position(|(_, t)| t == tab) else { return };
+        self.histories.remove(ix);
+        self.history_subscriptions.remove(&tab.entity_id());
+        self.conns.clear_other(tab.entity_id().as_u64());
+        self.persist_session(cx);
+        self.focus_front(window, cx);
+        cx.notify();
+    }
+
+    /// Closes the history tabs of `connection` (its tab closed, or its
+    /// profile was deleted).
+    pub(super) fn drop_histories(&mut self, connection: Uuid) {
+        let tabs = self.histories_of(connection);
+        self.histories.retain(|(c, _)| *c != connection);
+        for tab in tabs {
+            self.history_subscriptions.remove(&tab.entity_id());
+            self.conns.clear_other(tab.entity_id().as_u64());
+        }
+    }
+
+    /// Gives history `tab` (in front) the keyboard.
+    pub(super) fn focus_history(&mut self, tab: &Entity<HistoryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        self.cursor = (1, 1);
+        tab.focus_handle(cx).focus(window, cx);
+    }
+
+    /// The history tabs of `connection` for its strip, after its terminals:
+    /// the history mark, the query's first words (its full text on hover),
+    /// the close button.
+    pub(super) fn render_history_tabs(&self, connection: Uuid, cx: &mut Context<Self>) -> Vec<Tab> {
+        let front = self.conns.front_other();
+        let theme = cx.theme().clone();
+        self.histories_of(connection)
+            .into_iter()
+            .map(|tab| {
+                let (title, tip) = {
+                    let t = tab.read(cx);
+                    (t.title(), t.tooltip())
+                };
+                let group: SharedString = format!("history-tab-{}", tab.entity_id()).into();
+                let is_front = front == Some(tab.entity_id().as_u64());
+                let close = tab.clone();
+                Tab::new()
+                    .group(group.clone())
+                    .label(title.clone())
+                    .aria_label(SharedString::from(format!("History: {title}")))
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .prefix(
+                        div()
+                            .pl_2()
+                            .mr(rems(-0.375))
+                            .child(Icon::new(AppIcon::History).xsmall().text_color(theme.muted_foreground)),
+                    )
+                    .suffix(h_flex().items_center().child(tab_close(
+                        group,
+                        is_front,
+                        Button::new(("close-history", tab.entity_id().as_u64()))
+                            .accessibility_label("Close history")
+                            .on_click(cx.listener(move |this, _, window, cx| this.close_history(&close, window, cx))),
+                    )))
+            })
+            .collect()
     }
 }

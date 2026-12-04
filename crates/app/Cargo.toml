@@ -20,6 +20,7 @@ jnana-query = { path = "../query" }
 jnana-scripts = { path = "../scripts" }
 jnana-activity = { path = "../activity" }
 jnana-terminal = { path = "../terminal" }
+jnana-history = { path = "../history" }
 anyhow.workspace = true
 uuid.workspace = true
 chrono.workspace = true
