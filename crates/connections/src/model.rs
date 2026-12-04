@@ -580,6 +580,11 @@ impl ConnectionRegistry {
         if matches!(self.sessions.get(&id), Some(Session::Connecting)) {
             return;
         }
+        // A simulated session (headless tests) has no server to connect to.
+        #[cfg(any(test, feature = "test-support"))]
+        if matches!(self.sessions.get(&id), Some(Session::Simulated)) {
+            return;
+        }
         self.sessions.insert(id, Session::Connecting);
         let (log, history) = {
             let l = StatementLog::global(cx).read(cx);

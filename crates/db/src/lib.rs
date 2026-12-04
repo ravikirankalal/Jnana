@@ -114,6 +114,10 @@ pub enum Engine {
 impl Engine {
     pub const ALL: [Engine; 3] = [Engine::Postgres, Engine::MySql, Engine::Oracle];
 
+    /// The engine assumed where no connection is known (a table tab whose
+    /// profile is gone or not loaded yet): standard SQL, PostgreSQL quoting.
+    pub const DEFAULT: Engine = Engine::Postgres;
+
     pub fn label(self) -> &'static str {
         match self {
             Engine::Postgres => "PostgreSQL",

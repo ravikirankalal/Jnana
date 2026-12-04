@@ -283,11 +283,8 @@ pub fn session_list(id: Uuid, front: Option<EntityId>, tabs: &[TabInfo], actions
         )
         .children(rows)
         .child(div().my_1().h(gpui_kit::px(1.)).bg(theme.border))
-        .child(pop_hint(
-            "Each tab has its own session, so Commit in one tab never commits another tab’s writes. Tabs in a group share one session and its transaction."
-                .into(),
-            &theme,
-        ))
+        // The approved copy (PR #61), shared with the dialog's Safety section.
+        .child(pop_hint(crate::dialog::logic::SESSIONS_HINT_ON.into(), &theme))
         .child(buttons)
         .child(pop_hint(
             format!("With all {limit} in use, a new tab asks which session to join. The limit is in the connection’s Safety settings."),

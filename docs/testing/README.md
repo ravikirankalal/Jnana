@@ -48,8 +48,8 @@ REGRESS_THEMES=dark script/regress.sh
 script/regress.sh --update           # re-record all goldens (or name scenarios)
 ```
 
-A run takes about five minutes on 4 cores (17 scenarios × 2 themes = 34 runs,
-each starting the app fresh; 36 shots).
+A run takes about seven minutes on 4 cores (21 scenarios × 2 themes = 42 runs,
+each starting the app fresh; 52 shots).
 Failures leave `<theme>-<shot>.actual.png`, `.golden.png` and `.diff.png`
 (differing pixels in red) under `tests/visual/results/<scenario>/`, plus the
 screen and app log when a step itself failed (e.g. a wait timed out); the
@@ -72,7 +72,9 @@ renders through wgpu on Vulkan, here llvmpipe), DejaVu fonts
    (`REGRESS_NO_DB=1` skips this when it is already seeded.)
 2. For each `tests/visual/scenarios/*.sh` and each theme: copies a config from
    `tests/visual/config/<name>/` (`default`: two Postgres connections to
-   `jnana_regress`; `empty`: none) into a fresh temp dir, sets the theme in
+   `jnana_regress`, tagged Development so launch never hits the Production
+   manual-connect gate; `empty`: none; `sessions`: a confirm-commits profile
+   with `max_sessions` 3; `lost`: manual reconnect) into a fresh temp dir, sets the theme in
    its `preferences.json`, and starts the app with `JNANA_NO_KEYCHAIN=1`
    (passwords stay in `connections.json`; the committed one is the local
    test password `jnana`), `TZ=UTC`, `JNANA_LOG=debug` and
@@ -115,10 +117,24 @@ only on pointer motion and a click that moves the layout (docking the panel,
 closing a menu) could otherwise leave a stale hover on whatever landed under
 the click point.
 
+### Phase 4 scenarios
+
+- `sessions`: status bar session segment, session list popover and the join
+  picker (confirm-commits profile, `max_sessions` 3; table tabs open sessions).
+- `review-binds`: edit a cell, Review (SQL and values, Literal SQL), then Cancel
+  and Discard. It never applies, so data is unchanged.
+- `zz-activity-bound`: the Activity row for a bound UPDATE. Sorts last and
+  restores `orders.total` of row 1 in an EXIT trap.
+- `lost`: kills the `jnana_regress` backends (`pg_terminate_backend`), then runs
+  a statement to show the lost-session strip and "Outcome unknown". Its profile is fixed to `localhost:5432`, so it supports only that endpoint; with `PGHOST` or `PGPORT` overridden, the kill and the app reach different servers.
+- Not covered: "cancel unavailable" only appears on Postgres if the control
+  lane fails to open, which cannot be forced deterministically.
+
 ### Determinism
 
 - **Masks** (`tests/visual/masks.sh`, magenta in goldens): the backend pid in
-  the status bar (every shot; its width also moves "Auto-commit"), statement
+  the status bar (every shot; its width also moves "Auto-commit"), session pids,
+  the lost-session time and the status bar tail where pid width shifts text, statement
   durations in the output header and the expanded status row, and the
   Activity count (the inspector's query can land before or after the shot). Durations are always 7 monospace
   characters below one second, so nothing beside them moves.
@@ -154,7 +170,7 @@ When a UI change is intended: run the suite, look at the `diff.png`s to
 confirm only the intended regions changed, then `script/regress.sh --update`
 (optionally with scenario names) and review the new goldens in the diff like
 any other change. Goldens are lossless, `optipng`-optimised 2× PNGs
-(about 9.4 MB for the 36 shots, so they stay at 2×).
+(about 14 MB for the 52 shots, so they stay at 2×).
 
 If a masked or cropped region moves because the layout changed, adjust its
 rectangle in `masks.sh` or the scenario; the magenta blocks in a golden show
@@ -193,3 +209,8 @@ the row-9 hover mask described under Determinism). A deliberate change
 status bar reads "Limit 500 rows") fails `main-results` with 2793 px differing
 and a diff image marking just that text, so a changed word is well above the
 200 px allowance.
+
+Phase 4 update (2026-12-04): goldens re-recorded for the phase 3-4 UI (the
+harness profile is now Development; the status bar shows the session and
+commit-mode segments) and four scenarios added. Two consecutive full local
+runs were green, 52 of 52 shots at 0 px (424 s and 416 s).

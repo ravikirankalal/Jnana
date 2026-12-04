@@ -120,6 +120,9 @@ pub struct LexRules {
     pub colon_params: bool,
     /// `/*! … */` comments hold statements the server runs.
     pub executable_comments: bool,
+    /// A stored program (`CREATE PROCEDURE … BEGIN … END`) keeps the `;`
+    /// inside its body: it is one statement (MySQL, without `DELIMITER`).
+    pub compound_blocks: bool,
 }
 
 impl LexRules {
@@ -134,6 +137,7 @@ impl LexRules {
         dollar_quotes: true,
         colon_params: false,
         executable_comments: false,
+        compound_blocks: false,
     };
 
     /// The rules to read `sql` with when the engine is unknown: backticks
@@ -402,6 +406,56 @@ pub fn split_with_ranges(src: &str, engine: Engine) -> Vec<std::ops::Range<usize
     engine.dialect().split(src)
 }
 
+/// The body of a MySQL stored program, read token by token: inside it a
+/// `;` does not end the statement. A program is `CREATE [DEFINER = …]
+/// PROCEDURE | FUNCTION | TRIGGER | EVENT`; its body nests `BEGIN … END`
+/// and `CASE … END [CASE]`, while `END IF`, `END LOOP`, `END WHILE` and
+/// `END REPEAT` close constructs that are not counted.
+#[derive(Default)]
+struct Compound {
+    /// Words read so far (upper case), up to the program kind.
+    lead: Vec<String>,
+    program: bool,
+    depth: u32,
+    /// The last word was END (its next word decides what it closed).
+    after_end: bool,
+}
+
+impl Compound {
+    fn inside(&self) -> bool {
+        self.program && self.depth > 0
+    }
+
+    fn read(&mut self, kind: TokenKind, text: &str) {
+        if matches!(kind, TokenKind::Whitespace | TokenKind::Comment) {
+            return;
+        }
+        let word = matches!(kind, TokenKind::Keyword | TokenKind::Ident | TokenKind::Type | TokenKind::Function);
+        let upper = if word { text.to_ascii_uppercase() } else { String::new() };
+        if !self.program {
+            if word && self.lead.len() < 8 {
+                self.lead.push(upper.clone());
+                self.program = self.lead.first().is_some_and(|w| w == "CREATE")
+                    && matches!(upper.as_str(), "PROCEDURE" | "FUNCTION" | "TRIGGER" | "EVENT");
+            }
+            return;
+        }
+        let after_end = std::mem::take(&mut self.after_end);
+        match upper.as_str() {
+            // `END IF` and the like: END already closed nothing counted.
+            "IF" | "LOOP" | "WHILE" | "REPEAT" if after_end => self.depth += 1,
+            // `END CASE` closes the CASE that END already counted.
+            "CASE" if after_end => {}
+            "BEGIN" | "CASE" => self.depth += 1,
+            "END" => {
+                self.depth = self.depth.saturating_sub(1);
+                self.after_end = true;
+            }
+            _ => {}
+        }
+    }
+}
+
 /// [`split_with_ranges`] by lexical `rules`.
 pub fn split_ranges(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> {
     let tokens = lex(src, rules);
@@ -410,6 +464,9 @@ pub fn split_ranges(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> 
     let mut lead_words: Vec<String> = Vec::new();
     let mut plsql = false;
     let mut last_end = 0;
+    // A stored program's body: its BEGIN/CASE … END depth, and the words
+    // read since the last token that mattered (see `compound_depth`).
+    let mut compound = Compound::default();
     let flush = |start: &mut Option<usize>, end: usize, out: &mut Vec<std::ops::Range<usize>>| {
         if let Some(s) = start.take() {
             out.push(s..end);
@@ -417,12 +474,17 @@ pub fn split_ranges(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> 
     };
     for t in &tokens {
         match t.kind {
+            TokenKind::Semicolon if compound.inside() => {}
+            // MySQL runs an executable comment (`/*! … */`, `/*M!… */`):
+            // it is statement text, not a comment to drop.
+            TokenKind::Comment if rules.executable_comments && is_executable_comment(&src[t.start..t.end]) => {}
             TokenKind::Whitespace | TokenKind::Comment => {
                 continue;
             }
             TokenKind::Semicolon if !plsql => {
                 flush(&mut start, last_end, &mut out);
                 lead_words.clear();
+                compound = Compound::default();
                 last_end = t.end;
                 continue;
             }
@@ -439,17 +501,27 @@ pub fn split_ranges(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> 
         if start.is_none() {
             start = Some(t.start);
         }
-        if lead_words.len() < 4 && matches!(t.kind, TokenKind::Keyword | TokenKind::Ident | TokenKind::Type | TokenKind::Function) {
+        let word = matches!(t.kind, TokenKind::Keyword | TokenKind::Ident | TokenKind::Type | TokenKind::Function);
+        if lead_words.len() < 4 && word {
             lead_words.push(src[t.start..t.end].to_ascii_uppercase());
             if rules.slash_blocks && is_plsql_block(&lead_words) {
                 plsql = true;
             }
+        }
+        if rules.compound_blocks {
+            compound.read(t.kind, &src[t.start..t.end]);
         }
         last_end = t.end;
     }
     flush(&mut start, last_end, &mut out);
     out.retain(|r| !src[r.clone()].trim().is_empty());
     out
+}
+
+/// Whether `comment` is a MySQL executable comment (`/*! … */`, MariaDB's
+/// `/*M!… */`), which the server runs.
+pub(crate) fn is_executable_comment(comment: &str) -> bool {
+    comment.starts_with("/*!") || comment.starts_with("/*M!")
 }
 
 /// The statement containing (or immediately preceding) byte offset `cursor`.
@@ -658,6 +730,26 @@ pub(crate) fn clause_keyword_ranges(sql: &str, rules: &LexRules, hierarchical: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mysql_stored_program_is_one_statement() {
+        let f = "CREATE FUNCTION f() RETURNS int MODIFIES SQL DATA BEGIN INSERT INTO t VALUES (9, 9); RETURN 1; END";
+        assert_eq!(split_statements(&format!("{f}; SELECT f()"), Engine::MySql), [f, "SELECT f()"]);
+        let p = "CREATE DEFINER = `root`@`%` PROCEDURE p(x int) BEGIN\n  IF x > 0 THEN SELECT 1; ELSE SELECT 2; END IF;\n  \
+                 SET @a = CASE x WHEN 1 THEN 'a' ELSE 'b' END;\n  CASE x WHEN 1 THEN SELECT 3; ELSE SELECT 4; END CASE;\n  \
+                 lbl: LOOP LEAVE lbl; END LOOP;\n  BEGIN SELECT 5; END;\nEND";
+        assert_eq!(split_statements(&format!("{p};\nSELECT 6;"), Engine::MySql), [p, "SELECT 6"]);
+        // Without a body, and anywhere else, `;` still ends statements.
+        assert_eq!(split_statements("CREATE FUNCTION g() RETURNS int RETURN 1; SELECT 1", Engine::MySql).len(), 2);
+        assert_eq!(split_statements("BEGIN; UPDATE t SET a = 1; COMMIT", Engine::MySql).len(), 3);
+    }
+
+    #[test]
+    fn a_mysql_executable_comment_is_a_statement() {
+        let src = "/*!50000 DELETE FROM t */; /* note */ SELECT 1; /*M!100100 SET x = 1 */";
+        assert_eq!(split_statements(src, Engine::MySql), ["/*!50000 DELETE FROM t */", "SELECT 1", "/*M!100100 SET x = 1 */"]);
+        assert_eq!(split_statements("/*!50000 DELETE FROM t */", Engine::Postgres), Vec::<String>::new());
+    }
 
     #[test]
     fn a_deadlock_is_recognized_by_its_number() {

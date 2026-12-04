@@ -1,0 +1,16 @@
+[
+ {
+  "id": "7a0c2a41-5f39-4c1e-9d0b-000000000003",
+  "name": "ledger",
+  "engine": "Postgres",
+  "host": "localhost",
+  "port": 5432,
+  "database": "jnana_regress",
+  "user": "postgres",
+  "password": "jnana",
+  "tls": false,
+  "environment": "development",
+  "confirm_commits": true,
+  "max_sessions": 3
+ }
+]

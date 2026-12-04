@@ -315,14 +315,25 @@ fn saved_read_only(cx: &mut TestAppContext, name: &str, engine: Engine) -> Conne
     p
 }
 
+/// Scrolls the dialog's body down over `over`, as a user would to read
+/// what follows an opened section near the bottom.
+fn scroll_down(cx: &mut TestAppContext, window: AnyWindowHandle, over: &'static str) {
+    let delta = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-800.)));
+    act(cx, window, |window, cx| window.scroll(over, delta, cx));
+}
+
 #[gpui_kit::test]
 fn oracle_read_only_shows_the_read_only_user_advice(cx: &mut TestAppContext) {
     let window = setup(cx);
     let profile = saved_read_only(cx, "nfs-ora", Engine::Oracle);
     cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(profile.id, Some(Section::Safety)), window, cx)).unwrap();
     cx.run_until_parked();
+    scroll_down(cx, window, "name");
     look(cx, window, |window, _| {
         assert!(window.try_find("oracle-read-only-advice").is_some(), "Oracle can't enforce read-only: advice shown");
+        // The user name is part of the sentence, so it wraps with it.
+        let guard = window.find("oracle-advice-guard");
+        assert!(guard.label().is_some_and(|l| l.ends_with("This connection signs in as NFS_OPS.")), "{:?}", guard.label());
         assert!(window.try_find("read-only-enforced").is_none());
     });
     // Copy puts the example grant on the clipboard.
@@ -339,10 +350,12 @@ fn postgres_read_only_says_the_server_enforces_it(cx: &mut TestAppContext) {
     let profile = saved_read_only(cx, "nfs-pg", Engine::Postgres);
     cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(profile.id, Some(Section::Safety)), window, cx)).unwrap();
     cx.run_until_parked();
+    scroll_down(cx, window, "name");
     look(cx, window, |window, _| {
         assert!(window.try_find("read-only-enforced").is_some());
         assert!(window.try_find("oracle-read-only-advice").is_none(), "no advice where the server enforces it");
-        assert!(window.try_find("reconnect-mode").is_some());
+        // A segmented control registers its tabs, not itself.
+        assert_eq!(window.within("reconnect-mode").find_all(gpui_kit::ElementId::Integer(0)).len(), 1, "the reconnect choice is shown");
     });
 }
 
@@ -357,4 +370,40 @@ fn production_defaults_to_manual_reconnect_until_the_user_chooses(cx: &mut TestA
     act(cx, window, |_, cx| view.update(cx, |d, _| d.set_reconnect(ReconnectMode::Automatic)));
     act(cx, window, |_, cx| view.update(cx, |d, cx| d.set_environment(Some(Environment::Production), cx)));
     view.read_with(cx, |d, _| assert_eq!(d.profile.reconnect, ReconnectMode::Automatic));
+}
+
+/// The Sessions hint (approved copy, three lines) is never left under the
+/// Changes panel: scrolled down, it ends above the panel.
+#[gpui_kit::test]
+fn the_sessions_hint_clears_the_changes_panel(cx: &mut TestAppContext) {
+    let window = setup(cx);
+    let mut p = ConnectionProfile::new(Engine::Postgres);
+    p.name = "nfs-prod".into();
+    p.host = "db.internal".into();
+    p.confirm_commits = true;
+    p.max_sessions = 4;
+    let saved = p.clone();
+    cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(saved, cx)));
+    let view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(p.id, Some(Section::Safety)), window, cx)).unwrap();
+    cx.run_until_parked();
+    // An edit: the Changes panel appears in the footer.
+    act(cx, window, |_, cx| view.update(cx, |d, cx| d.set_environment(Some(Environment::Production), cx)));
+    // Scroll the body down as far as it goes, over whatever field is in view.
+    for _ in 0..8 {
+        let over = look(cx, window, |window, _| {
+            ["name", "host", "read-only", "max-sessions", "row-limit", "statement-timeout"]
+                .into_iter()
+                .find(|id| window.try_find(*id).is_some_and(|e| e.visible()))
+        });
+        let Some(over) = over else { break };
+        let delta = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-150.)));
+        act(cx, window, |window, cx| window.scroll(over, delta, cx));
+    }
+    look(cx, window, |window, _| {
+        let hint = window.find("sessions-hint");
+        let changes = window.find("changes");
+        assert!(hint.visible(), "the hint scrolls into view");
+        assert!(changes.visible());
+        assert!(hint.bounds().bottom() <= changes.bounds().top(), "{:?} ends above {:?}", hint.bounds(), changes.bounds());
+    });
 }

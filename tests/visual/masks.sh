@@ -23,3 +23,15 @@ MASK_ROW9_RIGHT=630,432,494,32
 # The Activity tab's count in a table tab: the inspector's and the table
 # query's internal statements land in either order around the shot (9 or 10).
 MASK_ACTIVITY=520,337,32,20
+
+# Phase 4 (confirm-commits profile, session list, lost session).
+# The status bar's mode and session segments ("Confirm commits", "Session 3")
+# follow the backend pid, whose width varies (4 to 6 digits).
+MASK_STATUS_TAIL=540,876,220,24
+# The session list's three backend pids (right-aligned, one per session row).
+MASK_SESSION_PIDS=372,583,66,105
+# Lost session: the strip's "lost its session at 08:02", the Messages entry's
+# timestamp, and the status bar's pid (the layout there has no mode segment).
+MASK_LOST_TIME=440,372,540,20
+MASK_LOST_STAMP=1045,413,65,20
+MASK_LOST_PID=495,876,150,24

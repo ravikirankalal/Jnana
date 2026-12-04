@@ -9,7 +9,7 @@
 //! kit's `Dialog`; its header and footer are built from the entity's state on
 //! every frame so they stay fixed while the body scrolls.
 
-mod logic;
+pub(crate) mod logic;
 mod pickers;
 mod render;
 mod start;

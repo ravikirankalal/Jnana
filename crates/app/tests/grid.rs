@@ -78,7 +78,22 @@ fn switching_through_table_tabs_checks_only_the_front_one_without_a_wait(cx: &mu
     ui.settle_connection(cx);
     // The metadata lane without a server: reads start, and answer when released.
     let id = profile().id;
+    // Connected without a server: opening a table doesn't reconnect (a
+    // reconnect would drop and reload the catalog).
+    cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
     let fake = cx.update(|cx| jnana_connections::ConnectionRegistry::global(cx).update(cx, |c, _| c.simulate_metadata(id)));
+    // The schema catalog's object list (read on connect) answers at once and
+    // is loaded before any tab opens: the lane is idle for t1.
+    fake.ungate_objects();
+    let catalog = cx.update(|cx| jnana_connections::SchemaCatalog::global(cx));
+    cx.update(|cx| catalog.update(cx, |c, cx| c.ensure(id, jnana_db::MetaPriority::Soon, cx)));
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if cx.update(|cx| catalog.read(cx).get(id).is_some_and(|e| e.state == jnana_connections::CatalogState::Ready)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let check = |cx: &mut TestAppContext, tab: &gpui_kit::Entity<jnana_query::QueryTab>| {
         tab.read_with(cx, |t, cx| t.results_controls().read(cx).edit_check_state())
     };
@@ -96,7 +111,7 @@ fn switching_through_table_tabs_checks_only_the_front_one_without_a_wait(cx: &mu
     }
     // The lane was idle for t1, so its read runs; t2–t4 were passed: each
     // was replaced in the shared slot before it ran.
-    assert_eq!(fake.started(), vec!["public.t1".to_string()]);
+    assert_eq!(fake.started(), vec!["objects".to_string(), "public.t1".to_string()]);
     assert_eq!(fake.queued(), 1, "one read waits: the front tab's");
     for tab in &tabs[1..4] {
         assert_eq!(check(cx, tab), "superseded");
@@ -113,7 +128,11 @@ fn switching_through_table_tabs_checks_only_the_front_one_without_a_wait(cx: &mu
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!(check(cx, &tabs[4]), "started");
-    assert_eq!(fake.started(), vec!["public.t1".to_string(), "public.t5".to_string()], "nothing read for the tabs passed");
+    assert_eq!(
+        fake.started(),
+        vec!["objects".to_string(), "public.t1".to_string(), "public.t5".to_string()],
+        "nothing read for the tabs passed"
+    );
 }
 
 #[gpui_kit::test]

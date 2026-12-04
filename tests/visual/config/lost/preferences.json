@@ -1,0 +1,9 @@
+{
+  "row_limit": 10000,
+  "theme": "dark",
+  "editor_font_size": 13.0,
+  "show_internal_activity": true,
+  "confirm_unbounded_writes": true,
+  "show_column_types": false,
+  "sidebar": { "group_by": "schema", "sort_by": "name", "show_recent": true }
+}

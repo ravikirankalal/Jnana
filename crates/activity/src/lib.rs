@@ -8,13 +8,14 @@
 
 use std::collections::VecDeque;
 
-use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{
     FontWeight,
     App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, SharedString, Styled as _, StyledText, Subscription, Window,
+    DismissEvent, IntoElement, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _, Subscription, Window,
     div, prelude::FluentBuilder as _,
 };
 use jnana_connections::{LogEvent, StatementLog};
@@ -40,6 +41,11 @@ pub struct ActivityView {
     behind: bool,
     /// Reads done (the headless tests' probe).
     reads: usize,
+    /// The row menu shown, where the right-click landed (C3).
+    menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
+    /// Where the last mouse-down in the table landed (captured before the
+    /// table handles it), to place the row menu.
+    right_click_at: std::rc::Rc<std::cell::Cell<Point<Pixels>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -68,8 +74,25 @@ impl ActivityView {
             }),
             // Re-filtered locally: no new read.
             cx.observe_global::<AppPrefs>(|this, cx| this.refilter(cx)),
+            // The table selects cells, so a right-click marks a cell and the
+            // table's own row menu never opens: the view opens it (C3).
+            cx.subscribe_in(&table, window, |this, _, event: &TableEvent, window, cx| {
+                if let TableEvent::RightClickedCell(row, _) = event {
+                    this.open_row_menu(*row, window, cx);
+                }
+            }),
         ];
-        let mut view = Self { table, all: VecDeque::new(), cursor: 0, painted: false, behind: false, reads: 0, _subscriptions: subscriptions };
+        let mut view = Self {
+            table,
+            all: VecDeque::new(),
+            cursor: 0,
+            painted: false,
+            behind: false,
+            reads: 0,
+            menu: None,
+            right_click_at: Default::default(),
+            _subscriptions: subscriptions,
+        };
         view.read_new(cx);
         view
     }
@@ -131,6 +154,29 @@ impl ActivityView {
         cx.notify();
     }
 
+    /// The row menu of `row`: "Copy as literal SQL" on a row with bound
+    /// values; no menu on other rows (C3).
+    fn open_row_menu(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let literal = self.table.read(cx).delegate().entries.get(row).and_then(ActivityEntry::literal_sql);
+        let Some(literal) = literal else {
+            self.menu = None;
+            return;
+        };
+        let menu = PopupMenu::build(window, cx, move |menu, _, _| row_menu(menu, Some(literal.clone())));
+        menu.focus_handle(cx).focus(window, cx);
+        let subscription = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, _, cx| {
+            this.menu = None;
+            cx.notify();
+        });
+        self.menu = Some((menu, self.right_click_at.get(), subscription));
+        cx.notify();
+    }
+
+    /// Whether the row menu is open (test support).
+    pub fn row_menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
     fn selected_row(&self, cx: &App) -> Option<usize> {
         let table = self.table.read(cx);
         table.selected_cell().map(|(r, _)| r).or(table.selected_row())
@@ -176,6 +222,7 @@ impl Render for ActivityView {
         let empty = self.count(cx) == 0;
         div()
             .id("activity")
+            .test_support()
             .key_context(RESULTS_CONTEXT)
             .on_action(cx.listener(Self::copy_cell))
             .on_action(cx.listener(Self::copy_row))
@@ -191,7 +238,8 @@ impl Render for ActivityView {
                             .child("Statements you and Jnana send to a server appear here."),
                     )
                 } else {
-                    this.child(
+                    let at = self.right_click_at.clone();
+                    this.capture_any_mouse_down(move |e, _, _| at.set(e.position)).child(
                         DataTable::new(&self.table)
                             .small()
                             .stripe(true)
@@ -200,6 +248,9 @@ impl Render for ActivityView {
                     )
                 }
             })
+            .children(self.menu.as_ref().map(|(menu, at, _)| {
+                gpui_kit::deferred(gpui_kit::anchored().position(*at).child(menu.clone())).with_priority(1)
+            }))
     }
 }
 
@@ -225,26 +276,46 @@ fn origin_label(origin: Origin) -> &'static str {
     }
 }
 
-/// A statement on one line: line breaks and runs of spaces become one space.
+/// A statement on one line: line breaks and runs of spaces become one space,
+/// except inside quotes (a quoted name or string is kept byte for byte).
 fn one_line(sql: &str, max_chars: usize) -> String {
     let mut out = String::with_capacity(sql.len().min(max_chars + 1));
+    let mut count = 0;
     let mut last_space = false;
+    let mut quote: Option<char> = None;
     for c in sql.chars() {
-        if out.chars().count() >= max_chars {
+        if count >= max_chars {
             out.push('…');
             break;
+        }
+        match quote {
+            Some(q) => {
+                out.push(c);
+                count += 1;
+                if c == q {
+                    quote = None;
+                }
+                last_space = false;
+                continue;
+            }
+            None if matches!(c, '\'' | '"' | '`') => quote = Some(c),
+            None => {}
         }
         if c.is_whitespace() {
             if !last_space && !out.is_empty() {
                 out.push(' ');
+                count += 1;
             }
             last_space = true;
         } else {
             out.push(c);
+            count += 1;
             last_space = false;
         }
     }
-    out.truncate(out.trim_end().len());
+    if quote.is_none() || out.ends_with('…') {
+        out.truncate(out.trim_end().len());
+    }
     out
 }
 
@@ -348,14 +419,24 @@ impl TableDelegate for ActivityGrid {
             3 => {
                 // A bound statement: its first line, then its values, muted (C3).
                 let (text, values) = statement_cell(e);
-                let muted = theme.muted_foreground;
-                let highlights = values.map(|r| (r, gpui_kit::HighlightStyle { color: Some(muted), ..Default::default() }));
-                div()
-                    .w_full()
-                    .truncate()
-                    .font_family(mono)
-                    .child(StyledText::new(SharedString::from(text)).with_highlights(highlights))
-                    .into_any_element()
+                match values {
+                    // The SQL gives way first: the values stay in view
+                    // (ActivityBinds mockup).
+                    Some(r) => h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .font_family(mono)
+                        .child(div().flex_shrink(1.).min_w_0().truncate().child(SharedString::from(text[..r.start].to_string())))
+                        .child(
+                            div()
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .text_color(theme.muted_foreground)
+                                .child(SharedString::from(text[r].to_string())),
+                        )
+                        .into_any_element(),
+                    None => div().w_full().truncate().font_family(mono).child(SharedString::from(text)).into_any_element(),
+                }
             }
             4 => div()
                 .w_full()
@@ -402,11 +483,17 @@ impl TableDelegate for ActivityGrid {
         _: &mut Window,
         _: &mut Context<TableState<Self>>,
     ) -> gpui_kit::component::menu::PopupMenu {
-        let Some(literal) = self.entries.get(row_ix).and_then(ActivityEntry::literal_sql) else { return menu };
-        menu.item(PopupMenuItem::new("Copy as literal SQL").on_click(move |_, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(literal.clone()));
-        }))
+        row_menu(menu, self.entries.get(row_ix).and_then(ActivityEntry::literal_sql))
     }
+}
+
+/// A row's menu: "Copy as literal SQL" when the row has bound values (C3:
+/// only on rows with values; others get no menu).
+fn row_menu(menu: PopupMenu, literal: Option<String>) -> PopupMenu {
+    let Some(literal) = literal else { return menu };
+    menu.item(PopupMenuItem::new("Copy as literal SQL").on_click(move |_, _, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(literal.clone()));
+    }))
 }
 
 #[cfg(test)]
@@ -454,5 +541,6 @@ mod tests {
         assert_eq!(one_line("SELECT *\n  FROM t\n", 100), "SELECT * FROM t");
         assert_eq!(one_line("  SELECT 1", 100), "SELECT 1");
         assert_eq!(one_line("abcdef", 3), "abc…");
+        assert_eq!(one_line("SELECT  'a  b',\n \"x  y\"", 100), "SELECT 'a  b', \"x  y\"");
     }
 }

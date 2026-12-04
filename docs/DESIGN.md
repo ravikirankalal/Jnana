@@ -149,7 +149,8 @@ results, menus, dialogs or the status bar.
 
 **Splash.** When opening takes longer than 200 ms, the window shows the
 loading mark, the name and the version until the workspace is ready, at least
-600 ms, then fades out in 150 ms (`crates/app/src/startup.rs`).
+600 ms, then fades out in 150 ms (`crates/app/src/startup.rs`). `JNANA_NO_SPLASH=1`
+turns it off; the screenshot harness sets it so runs are deterministic.
 
 Where the loading animation is used: app-level waits that have no other progress to show, such as
 the startup splash and the first connection of a session, shown at 32 to 96

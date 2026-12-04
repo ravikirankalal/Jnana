@@ -226,6 +226,11 @@ fn clicking_through_ten_tables_reads_at_most_one_running_and_one_queued(cx: &mut
     for n in 0..10 {
         let name = format!("t{n}");
         inspector.update(cx, |i, cx| i.show(id, "public".into(), name.into(), cx));
+        if n == 0 {
+            // The lane's worker (on the database runtime's thread) takes the
+            // first read before the user clicks on.
+            settle_until(cx, |_| !fake.started().is_empty());
+        }
     }
     cx.run_until_parked();
     // The first read runs; the inspector's slot keeps only the latest wish.
@@ -352,4 +357,56 @@ fn moving_the_last_tab_of_a_session_with_a_transaction_asks_first(cx: &mut TestA
         let body = window.find("tx-guard-body").label().unwrap_or_default().to_string();
         assert!(body.contains("Commit or roll back before this tab leaves session 2. Cancel keeps it there."), "{body}");
     });
+}
+
+#[gpui_kit::test]
+fn a_tab_in_the_join_picker_names_no_session_and_cancel_leaves_nothing_open(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let id = simulated(&ui, cx, 2);
+    let a = new_tab(&ui, cx);
+    attach(&ui, cx, &a, id);
+    ui.look(cx, |w, _| assert!(w.try_find("status-session").is_some(), "an attached tab names its session"));
+    // The session list was opened, then a new tab waits in the join picker.
+    ui.click(cx, "status-session");
+    let c = new_tab(&ui, cx);
+    c.update(cx, |t, cx| t.simulate_join_pick(id, cx));
+    cx.run_until_parked();
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "join-picker"));
+        assert!(w.try_find("status-session").is_none(), "no session named while the tab has none");
+    });
+    ui.click(cx, "join-cancel");
+    ui.look(cx, |w, _| {
+        assert!(!shown(w, "join-picker"));
+        assert!(!shown(w, "session-list"), "the list does not reappear after Cancel");
+    });
+}
+
+#[gpui_kit::test]
+fn the_status_bar_says_confirm_commits_for_production_even_with_the_switch_off(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.settle_connection(cx);
+    let id = profile().id;
+    let mode = |ui: &Ui, cx: &mut TestAppContext| label_of(ui, cx, "status-commit-mode".to_string());
+    ui.act(cx, move |_, cx| {
+        let mut p = jnana_connections::ProfileStore::global(cx).read(cx).profile(id).cloned().expect("profile");
+        p.confirm_commits = false;
+        p.environment = None;
+        p.max_sessions = 1;
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+    ui.act(cx, move |_, cx| {
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
+            c.simulate_session(id, cx);
+            c.push_session_events(id, vec![SessionEvent::State(snap(0, Link::Connected))], cx);
+        })
+    });
+    assert_eq!(mode(&ui, cx).as_deref(), Some("Auto-commit"));
+    // Production always confirms commits, whatever the switch says.
+    ui.act(cx, move |_, cx| {
+        let mut p = jnana_connections::ProfileStore::global(cx).read(cx).profile(id).cloned().expect("profile");
+        p.environment = Some(jnana_db::Environment::Production);
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+    assert_eq!(mode(&ui, cx).as_deref(), Some("Confirm commits"));
 }

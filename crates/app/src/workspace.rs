@@ -209,6 +209,9 @@ pub struct Workspace {
     cursor: (usize, usize),
     /// The connection tab last right-clicked, for its context menu.
     menu_target: Rc<Cell<Option<Uuid>>>,
+    /// The connection tab whose tooltip a press hid, until the pointer
+    /// leaves it.
+    tip_hushed: Rc<Cell<Option<Uuid>>>,
     /// Each connection's state and how long it has lasted, for the tabs,
     /// the sidebar header and the status bar.
     sessions: crate::session::SessionWatch,
@@ -362,6 +365,7 @@ impl Workspace {
             rename_subscription: None,
             cursor: (1, 1),
             menu_target: Rc::default(),
+            tip_hushed: Rc::default(),
             sessions: Default::default(),
             applied: HashMap::new(),
             apply_pending: HashSet::new(),
@@ -670,6 +674,13 @@ impl Workspace {
         let object = target.map(|t| (connection, t.schema().clone(), t.name().clone()));
         if let Some(object) = object.clone() {
             self.inspector.update(cx, |inspector, cx| inspector.present(object, from_tab, cx));
+        } else if self.inspector.read(cx).object().is_some_and(|o| o.0 != connection) {
+            // Another connection's table never stays in view: show what this
+            // connection's tree has selected, else nothing.
+            match self.explorer.read(cx).selected_object(cx).filter(|o| o.0 == connection) {
+                Some(selected) => self.inspector.update(cx, |inspector, cx| inspector.present(selected, None, cx)),
+                None => self.inspector.update(cx, |inspector, cx| inspector.clear(cx)),
+            }
         } else {
             self.inspector.update(cx, |inspector, cx| inspector.set_from_tab(None, cx));
         }
@@ -772,6 +783,12 @@ impl Workspace {
                 && let Some(key) = tab.read(cx).session_key_or_first(cx)
             {
                 this.last_ran.insert(key, tab.downgrade());
+            }
+            // The join picker came or went: no session list or share picker
+            // waits under it, to show up once it closes.
+            if matches!(event, QueryTabEvent::SessionPickChanged) {
+                this.session_list = None;
+                this.share_from = None;
             }
             // A run that finished out of sight marks its tab until it is seen.
             if matches!(event, QueryTabEvent::RunningChanged)
@@ -1375,6 +1392,7 @@ impl Workspace {
             .map(|(ix, info)| {
                 let id = info.id;
                 let target = self.menu_target.clone();
+                let hushed = self.tip_hushed.clone();
                 let tip = info.tip.clone();
                 // Every tab shows its session's state: a dot when connected,
                 // a ring when closed, a spinner while connecting, the error
@@ -1401,6 +1419,7 @@ impl Workspace {
                             div()
                                 .id(ElementId::Name(format!("sessions-note-{id}").into()))
                                 .test_support()
+                                .aria_label(note.clone())
                                 .ml_1p5()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
@@ -1451,7 +1470,26 @@ impl Workspace {
                                     })),
                             )),
                     )
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    // A press hides the tooltip until the pointer leaves the
+                    // tab: it neither lingers after a click nor covers the
+                    // context menu.
+                    .when(hushed.get() != Some(id), |tab| tab.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)))
+                    .on_hover({
+                        let hushed = hushed.clone();
+                        move |hovered, window, _| {
+                            if !*hovered && hushed.get() == Some(id) {
+                                hushed.set(None);
+                                window.refresh();
+                            }
+                        }
+                    })
+                    .on_any_mouse_down({
+                        let hushed = hushed.clone();
+                        move |_, window, _| {
+                            hushed.set(Some(id));
+                            window.refresh();
+                        }
+                    })
                     // Remember which tab the context menu is for; the strip's
                     // menu reads it when it opens.
                     .on_mouse_down(MouseButton::Right, move |_, _, _| target.set(Some(id)))
@@ -2377,7 +2415,9 @@ impl Workspace {
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         };
         match connections.active().map(|id| (id, connections.connection(id), connections.status(id))) {
-            Some((id, Some(conn), _)) => {
+            // Connected: a live connection, or a session published without
+            // one (a simulated session in headless tests).
+            Some((id, conn, status)) if conn.is_some() || status == ConnStatus::Connected => {
                 // The front tab's session (S1 when it is not attached); its
                 // details as published, so a reconnect shows its new pid.
                 let key = self
@@ -2385,7 +2425,15 @@ impl Workspace {
                     .and_then(|t| t.read(cx).session_key_or_first(cx))
                     .filter(|k| k.connection == id)
                     .unwrap_or(SessionKey::first(id));
-                let info = &connections.server_info(key).cloned().unwrap_or_else(|| conn.info.clone());
+                // A new tab waiting in the join picker has no session yet: the
+                // bar names none (not S1's).
+                let picking = self.active_tab().is_some_and(|t| t.read(cx).session_pick() == Some(id));
+                let info = &connections
+                    .server_info(key)
+                    .cloned()
+                    .or_else(|| conn.as_ref().map(|c| c.info.clone()))
+                    .unwrap_or_default();
+                let engine = conn.as_ref().map(|c| c.engine()).or_else(|| connections.profile(id).map(|p| p.engine)).unwrap_or(jnana_db::Engine::DEFAULT);
                 // The front tab's session's link, not the connection's worst.
                 let state = crate::session::derive(&connections.status(id), connections.snapshot(key).map(|s| s.link));
                 let lost = state == ConnState::Lost;
@@ -2410,7 +2458,7 @@ impl Workspace {
                         |bar, schema| bar.left(segment(schema).text_color(muted)),
                     )
                     .left(segment(info.current_user.clone().into()).text_color(muted))
-                    .left(segment(jnana_connections::session_id_label(conn.engine(), &info.session_id)).text_color(muted));
+                    .when(!picking, |bar| bar.left(segment(jnana_connections::session_id_label(engine, &info.session_id)).text_color(muted)));
                 bar = if lost {
                     // A lost session (Manual profiles wait here): Reconnect
                     // right beside its state (approved mockup 3.0d).
@@ -2426,11 +2474,15 @@ impl Workspace {
                             .child("Transaction open"),
                     )
                 } else {
-                    bar.left(segment("Auto-commit".into()).text_color(muted))
+                    // The connection's commit mode, as in the mockups (Production
+                    // always confirms).
+                    let confirm = connections.profile(id).is_some_and(|p| p.confirms_commits());
+                    let mode: SharedString = if confirm { "Confirm commits" } else { "Auto-commit" }.into();
+                    bar.left(segment(mode.clone()).id("status-commit-mode").test_support().aria_label(mode).text_color(muted))
                 };
                 // With sessions per tab: the front tab's session, which opens
                 // the session list.
-                if connections.session_limit(id) > 1 {
+                if connections.session_limit(id) > 1 && !picking {
                     let tabs = connections.tabs_of(key).len();
                     let (text, grouped) = session_segment_text(key.session.number(), tabs);
                     let primary = cx.theme().primary;
@@ -2455,7 +2507,7 @@ impl Workspace {
                     );
                 }
             }
-            Some((id, None, _)) => {
+            Some((id, _, _)) => {
                 let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
                 let state = crate::session::state_of(connections, id);
                 let text = state.status_text(&name, self.sessions.since(id, now));
