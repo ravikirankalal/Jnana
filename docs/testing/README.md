@@ -61,9 +61,9 @@ There are no pixel goldens: the PNGs are for review against
 `docs/prototype/Main.dc.html` and the design canvases.
 
 Known gap: callbacks scheduled with `on_next_frame` or
-`request_animation_frame` never run in a headless window. One example is the
-palette's shared SQL highlighter, so Recent-query rows and the preview are
-drawn without highlighting.
+`request_animation_frame` never run in a headless window. The palette's
+shared SQL highlighter is one of them, so the harness sets
+`JNANA_WARM_SQL_HIGHLIGHTER=1`, which builds the highlighter in `init`.
 
 ## Visual regression
 
