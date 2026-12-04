@@ -162,7 +162,7 @@ ORDER BY a.attnum"
                 not_null: r[2].as_deref() == Some("true"),
                 default: r[3].clone(),
                 identity: r[4].as_deref().and_then(|c| c.chars().next()).filter(|c| matches!(c, 'a' | 'd')),
-                generated: r[5].as_deref() == Some("s"),
+                generated: r[5].as_deref().and_then(|g| g.chars().next()).filter(|g| matches!(g, 's' | 'v')),
             })
             .collect();
         let columns: Vec<ColumnInfo> = cols

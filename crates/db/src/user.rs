@@ -220,8 +220,12 @@ impl UserSession {
                 g = me.run_lock.lock() => Some(g),
                 _ = shared.wait_dropped() => None,
             };
-            let Some(_guard) = guard else { return };
+            let Some(_guard) = guard else {
+                shared.finish();
+                return;
+            };
             if me.closing.load(Ordering::SeqCst) || !shared.start() {
+                shared.finish();
                 return;
             }
             let out = RUN.scope(shared.clone(), work(me.clone())).await;
@@ -664,9 +668,13 @@ impl UserSession {
             let name = self.profile().display_name();
             return (StreamOutcome::Error(gate::session_replaced_message(&name, None)), Some(ErrorKind::Refused));
         };
-        let _ = RUN.try_with(|r| r.statement_started(run));
         // Reports the run finished if this future is dropped midway.
         let mut guard = session::RunGuard::new(&self.actor, run);
+        let closing_guard = purpose == session::Purpose::Guard && sql::first_keyword(stmt) == "ROLLBACK";
+        if !RUN.try_with(|r| r.statement_started(run, closing_guard)).unwrap_or(true) {
+            // Dropped since the last check: nothing is sent.
+            return (StreamOutcome::Error(crate::RUN_STOPPED.into()), Some(ErrorKind::Refused));
+        }
         // Oracle has no session statement timeout: cancel from here, through
         // the control lane (only its timer is ever aborted).
         let watchdog = match (engine, self.profile().statement_timeout) {

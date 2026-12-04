@@ -150,7 +150,8 @@ struct Job {
 #[derive(Debug, Default)]
 pub(crate) struct MetaQueue {
     jobs: Vec<Job>,
-    slot_queued: HashMap<MetaSlot, WaiterId>,
+    /// Each slot's queued waiters: one, or several sharing one job.
+    slot_queued: HashMap<MetaSlot, Vec<WaiterId>>,
     waiter_slot: HashMap<WaiterId, MetaSlot>,
     last_job: u64,
     last_waiter: u64,
@@ -165,12 +166,14 @@ impl MetaQueue {
     pub fn push(&mut self, key: MetaKey, req: MetaRequest) -> (JobId, WaiterId, Vec<(WaiterId, MetaError)>) {
         let mut superseded = Vec::new();
         if let Some(slot) = req.slot
-            && let Some(&old) = self.slot_queued.get(&slot)
+            && let Some(old) = self.slot_queued.get(&slot).cloned()
         {
-            let same_key = self.job_of(old).is_some_and(|j| j.key == key && key.shareable());
+            let same_key = old.iter().all(|&w| self.job_of(w).is_some_and(|j| j.key == key && key.shareable()));
             if !same_key {
-                self.withdraw(old);
-                superseded.push((old, MetaError::Superseded));
+                for w in old {
+                    self.withdraw(w);
+                    superseded.push((w, MetaError::Superseded));
+                }
             }
         }
         self.last_waiter += 1;
@@ -194,9 +197,7 @@ impl MetaQueue {
         if let Some(slot) = req.slot
             && !job.1
         {
-            if let Some(prev) = self.slot_queued.insert(slot, waiter) {
-                self.waiter_slot.remove(&prev);
-            }
+            self.slot_queued.entry(slot).or_default().push(waiter);
             self.waiter_slot.insert(waiter, slot);
         }
         (job.0, waiter, superseded)
@@ -208,9 +209,12 @@ impl MetaQueue {
 
     fn forget_slot(&mut self, waiter: WaiterId) {
         if let Some(slot) = self.waiter_slot.remove(&waiter)
-            && self.slot_queued.get(&slot) == Some(&waiter)
+            && let Some(queued) = self.slot_queued.get_mut(&slot)
         {
-            self.slot_queued.remove(&slot);
+            queued.retain(|w| *w != waiter);
+            if queued.is_empty() {
+                self.slot_queued.remove(&slot);
+            }
         }
     }
 
@@ -849,6 +853,20 @@ mod tests {
         assert_eq!(q.queued(), 1, "the replaced job went");
         assert_eq!(q.next(), Some((j2, cols("b"))));
         assert_eq!(q.finish(j2), vec![w2]);
+    }
+
+    #[test]
+    fn a_slot_replaces_every_waiter_of_its_queued_job() {
+        let mut q = MetaQueue::default();
+        let slot = Some(MetaSlot::new());
+        let r = MetaRequest { priority: MetaPriority::Now, slot, fresh: false };
+        let (_, w1, _) = q.push(cols("a"), r);
+        let (_, w2, s2) = q.push(cols("a"), r);
+        assert!(s2.is_empty(), "the same read is shared");
+        let (j3, _, s3) = q.push(cols("b"), r);
+        assert_eq!(s3, vec![(w1, MetaError::Superseded), (w2, MetaError::Superseded)]);
+        assert_eq!(q.queued(), 1, "the read of a went: nobody waits for it");
+        assert_eq!(q.next(), Some((j3, cols("b"))));
     }
 
     #[test]

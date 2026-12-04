@@ -1634,8 +1634,16 @@ fn live_oracle_cancel_capability() {
     }
     block_on(async {
         let log = ActivityLog::default();
+        if jnana_db::control::ORACLE_BREAK_VERIFIED {
+            eprintln!("skipped: with the break verified, the break test covers this server");
+            return;
+        }
         // A user with ALTER SYSTEM: the control session cancels.
         let conn = step("connect", Connection::open(profile(Engine::Oracle), log.clone())).await.expect("connect");
+        // The version comes from the server (the driver leaves it empty), so
+        // the pre-18 guard of the cancel path can see it.
+        let version = conn.server_info().version;
+        assert!(version.trim_start_matches("Oracle").trim().split('.').next().is_some_and(|m| m.parse::<u32>().is_ok_and(|m| m >= 18)), "{version}");
         assert_eq!(conn.capabilities().cancel, jnana_db::CancelPath::ControlSession);
         let (handle, done) = conn.s1().start_script(&sleep_sql(Engine::Oracle, 30), 10, RunRequest::default());
         tokio::time::sleep(Duration::from_millis(1000)).await;
@@ -1648,7 +1656,8 @@ fn live_oracle_cancel_capability() {
         let t = conn.table_details_part("JNANA", "CUSTOMERS", ObjectKind::Table, DetailsPart::Ddl, MetaRequest::now(None));
         tokio::time::sleep(Duration::from_millis(30)).await;
         drop(t);
-        let ddl = step("ddl after a dropped ticket", conn.table_details_part("JNANA", "CUSTOMERS", ObjectKind::Table, DetailsPart::Ddl, MetaRequest::now(None)))
+        // Fresh: never joins the dropped read if that one is still running.
+        let ddl = step("ddl after a dropped ticket", conn.table_details_part("JNANA", "CUSTOMERS", ObjectKind::Table, DetailsPart::Ddl, MetaRequest::now(None).fresh()))
             .await
             .expect("ddl");
         assert!(ddl.details.ddl.as_ref().is_ok_and(|d| d.to_ascii_uppercase().contains("CREATE TABLE")), "{:?}", ddl.details.ddl);

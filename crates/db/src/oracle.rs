@@ -255,7 +255,26 @@ FROM dual";
             }
         };
         let server = session.server_info().await;
-        let version = if server.version.is_empty() { "Oracle".to_string() } else { format!("Oracle {}", server.version) };
+        // The driver leaves its version empty: read it from the server
+        // (PRODUCT_COMPONENT_VERSION is PUBLIC), so the major version that
+        // picks dictionary columns and the cancel path is known.
+        let server_version = if server.version.is_empty() {
+            let sql = "SELECT version FROM product_component_version WHERE product LIKE 'Oracle%' AND ROWNUM = 1";
+            let started = Instant::now();
+            match session.query(sql, &[]).await {
+                Ok(r) => {
+                    tracer.record(Origin::Internal, sql, started, Ok("1 row".into()));
+                    r.rows.first().and_then(|r| r.get(0)).filter(|v| !v.is_null()).map(|v| v.to_string()).unwrap_or_default()
+                }
+                Err(e) => {
+                    tracer.record(Origin::Internal, sql, started, Err(describe_error(&e)));
+                    String::new()
+                }
+            }
+        } else {
+            server.version.clone()
+        };
+        let version = if server_version.is_empty() { "Oracle".to_string() } else { format!("Oracle {server_version}") };
         let sid_serial = if serial.is_empty() { String::new() } else { format!("{sid},{serial}") };
         let info = ServerInfo {
             version,

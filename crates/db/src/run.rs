@@ -55,8 +55,16 @@ impl RunState {
         self.started = true;
     }
 
-    pub(crate) fn statement_started(&mut self, run: RunId) {
+    /// Registers the statement about to be sent; `false` (nothing
+    /// registered) when the handle was dropped, unless `forced` (a guard's
+    /// closing ROLLBACK). Checked and set together, so a drop either comes
+    /// before (refused) or after (cancels it).
+    pub(crate) fn statement_started(&mut self, run: RunId, forced: bool) -> bool {
+        if self.dropped && !forced {
+            return false;
+        }
         self.running = Some(run);
+        true
     }
 
     pub(crate) fn statement_ended(&mut self) {
@@ -141,8 +149,8 @@ impl RunShared {
         self.state.lock().is_finished()
     }
 
-    pub(crate) fn statement_started(&self, run: RunId) {
-        self.state.lock().statement_started(run);
+    pub(crate) fn statement_started(&self, run: RunId, forced: bool) -> bool {
+        self.state.lock().statement_started(run, forced)
     }
 
     pub(crate) fn statement_ended(&self) {
@@ -350,9 +358,9 @@ mod tests {
     fn dropped_during_a_statement_cancels_it_once_and_sends_no_more() {
         let mut s = RunState::default();
         s.start();
-        s.statement_started(run(1));
+        assert!(s.statement_started(run(1), false));
         s.statement_ended();
-        s.statement_started(run(2));
+        assert!(s.statement_started(run(2), false));
         assert_eq!(s.drop_handle(true), Some(run(2)), "one cancel request for statement k");
         assert_eq!(s.drop_handle(true), None, "never a second one");
         assert!(!s.may_send(), "no statement k+1");
@@ -367,7 +375,7 @@ mod tests {
     fn dropped_after_finish_sends_nothing() {
         let mut s = RunState::default();
         s.start();
-        s.statement_started(run(1));
+        assert!(s.statement_started(run(1), false));
         s.finish();
         assert_eq!(s.drop_handle(true), None);
     }
@@ -376,7 +384,7 @@ mod tests {
     fn unavailable_cancel_only_drains() {
         let mut s = RunState::default();
         s.start();
-        s.statement_started(run(1));
+        assert!(s.statement_started(run(1), false));
         assert_eq!(s.drop_handle(false), None);
         assert!(!s.may_send());
     }
@@ -385,16 +393,25 @@ mod tests {
     fn cancel_after_the_statement_ended_sends_nothing() {
         let mut s = RunState::default();
         s.start();
-        s.statement_started(run(1));
+        assert!(s.statement_started(run(1), false));
         s.statement_ended();
         assert_eq!(s.cancel(true), None);
+    }
+
+    #[test]
+    fn a_statement_registered_after_the_drop_is_refused_but_the_closing_rollback_is_not() {
+        let mut s = RunState::default();
+        s.start();
+        assert_eq!(s.drop_handle(true), None, "between statements: nothing to cancel");
+        assert!(!s.statement_started(run(4), false), "the next statement is not sent");
+        assert!(s.statement_started(run(5), true), "the guard's ROLLBACK still is");
     }
 
     #[test]
     fn cancel_twice_is_one_request() {
         let mut s = RunState::default();
         s.start();
-        s.statement_started(run(3));
+        assert!(s.statement_started(run(3), false));
         assert_eq!(s.cancel(true), Some(run(3)));
         assert_eq!(s.cancel(true), None);
     }

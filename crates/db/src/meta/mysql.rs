@@ -18,15 +18,26 @@ use crate::{
 /// scheduler).
 pub(crate) struct MyMeta {
     conn: Mutex<MySqlConnection>,
+    /// Whether the server is MariaDB, read once (`SELECT VERSION()`).
+    mariadb: std::sync::OnceLock<bool>,
 }
 
 impl MyMeta {
     pub(crate) fn new(conn: MySqlConnection) -> Self {
-        Self { conn: Mutex::new(conn) }
+        Self { conn: Mutex::new(conn), mariadb: std::sync::OnceLock::new() }
     }
 
     pub(crate) async fn ping(&self) -> bool {
         sqlx::Connection::ping(&mut *self.conn.lock().await).await.is_ok()
+    }
+
+    async fn is_mariadb(&self, tracer: &Tracer) -> bool {
+        if let Some(&m) = self.mariadb.get() {
+            return m;
+        }
+        let Ok(rows) = self.meta_query("SELECT VERSION()", tracer).await else { return false };
+        let m = rows.first().and_then(|r| r.first().cloned().flatten()).is_some_and(|v| v.to_lowercase().contains("mariadb"));
+        *self.mariadb.get_or_init(|| m)
     }
 
     pub(crate) async fn meta_query(&self, sql: &str, tracer: &Tracer) -> Result<Vec<Vec<Option<String>>>> {
@@ -166,11 +177,15 @@ ORDER BY FIELD(tc.CONSTRAINT_TYPE, 'PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY', 'CHEC
             )
             .await?;
         // CHECK_CONSTRAINTS exists from MySQL 8.0.16 / MariaDB 10.2; older
-        // servers simply show checks without their clause.
+        // servers simply show checks without their clause. MariaDB names
+        // checks per table (a column check is named after its column), so
+        // its TABLE_NAME narrows them; MySQL has no such column and names
+        // them per schema.
+        let table_filter = if self.is_mariadb(tracer).await { format!(" AND TABLE_NAME = {t}") } else { String::new() };
         let checks: std::collections::HashMap<String, String> = self
             .meta_query(
                 &format!(
-                    "SELECT CONSTRAINT_NAME, CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = {s}"
+                    "SELECT CONSTRAINT_NAME, CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = {s}{table_filter}"
                 ),
                 tracer,
             )

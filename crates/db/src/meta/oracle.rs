@@ -143,8 +143,9 @@ FROM plan_table WHERE statement_id = '{id}' ORDER BY id"
         }
         .await;
         // Always clean up, also when reading failed.
-        let _ = self.meta_exec(&format!("DELETE FROM plan_table WHERE statement_id = '{id}'"), tracer).await;
-        let _ = self.meta_exec("COMMIT", tracer).await;
+        // EXPLAIN PLAN's insert is not committed: rolling it back removes the
+        // rows even where a private PLAN_TABLE refuses the DELETE.
+        let _ = self.meta_exec("ROLLBACK", tracer).await;
         result
     }
 
@@ -443,7 +444,8 @@ WHERE e.table_owner = :1 AND e.table_name = :2",
         // indexes; looked up by name (with a subquery on USER_INDEXES the
         // query took 1-2 s on podimpl). The table's size includes its indexes.
         let user = self.user.as_str();
-        let mut sizes: HashMap<String, i64> = HashMap::new();
+        // By name and kind: a table and an index may share a name.
+        let mut sizes: HashMap<(String, bool), i64> = HashMap::new();
         let own_indexes: Vec<&str> =
             idx.iter().filter(|r| r[0].as_deref() == Some(user)).filter_map(|r| r[1].as_deref()).collect();
         if schema == user {
@@ -453,22 +455,25 @@ WHERE e.table_owner = :1 AND e.table_name = :2",
             for r in self
                 .meta_query_with(
                     &format!(
-                        "SELECT segment_name, SUM(bytes) FROM user_segments WHERE segment_name IN ({placeholders}) GROUP BY segment_name"
+                        "SELECT segment_name, CASE WHEN segment_type LIKE 'INDEX%' THEN 'I' ELSE 'T' END, SUM(bytes) \
+                         FROM user_segments WHERE segment_name IN ({placeholders}) \
+                         GROUP BY segment_name, CASE WHEN segment_type LIKE 'INDEX%' THEN 'I' ELSE 'T' END"
                     ),
                     &segments,
                     tracer,
                 )
                 .await?
             {
-                if let [Some(segment), Some(bytes)] = &r[..] {
+                if let [Some(segment), Some(kind), Some(bytes)] = &r[..] {
                     if let Ok(bytes) = bytes.parse() {
-                        sizes.insert(segment.clone(), bytes);
+                        sizes.insert((segment.clone(), kind == "I"), bytes);
                     }
                 }
             }
         }
-        let size_bytes = sizes.contains_key(name).then(|| {
-            sizes[name] + own_indexes.iter().filter_map(|i| sizes.get(*i)).sum::<i64>()
+        let table_key = (name.to_string(), false);
+        let size_bytes = sizes.contains_key(&table_key).then(|| {
+            sizes[&table_key] + own_indexes.iter().filter_map(|i| sizes.get(&(i.to_string(), true))).sum::<i64>()
         });
         let mut indexes: Vec<IndexInfo> = idx
             .into_iter()
@@ -481,7 +486,7 @@ WHERE e.table_owner = :1 AND e.table_name = :2",
                     method: r[3].clone(),
                     columns: idx_columns.remove(&key).unwrap_or_default().join(", "),
                     primary: r[4].as_deref() == Some("Y"),
-                    size_bytes: if key.0 == user { sizes.get(&key.1).copied() } else { None },
+                    size_bytes: if key.0 == user { sizes.get(&(key.1.clone(), true)).copied() } else { None },
                     name: key.1,
                 }
             })

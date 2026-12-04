@@ -280,8 +280,9 @@ pub(crate) struct PgColumnDef {
     pub default: Option<String>,
     /// `attidentity`: `a` (ALWAYS) or `d` (BY DEFAULT).
     pub identity: Option<char>,
-    /// `attgenerated = 's'`: `default` is the generation expression.
-    pub generated: bool,
+    /// `attgenerated`: `s` (STORED) or `v` (VIRTUAL, PostgreSQL 18);
+    /// `default` is then the generation expression.
+    pub generated: Option<char>,
 }
 
 /// PostgreSQL has no single function for a table's DDL; this composes it the
@@ -298,9 +299,10 @@ pub(crate) fn compose_pg_create_table(
     let mut lines: Vec<String> = Vec::new();
     for c in columns {
         let mut line = format!("  {} {}", quote_ident(&c.name, Engine::Postgres), c.data_type);
-        if c.generated {
+        if let Some(kind) = c.generated {
             if let Some(expr) = &c.default {
-                line.push_str(&format!("\n    GENERATED ALWAYS AS ({expr}) STORED"));
+                let how = if kind == 'v' { "VIRTUAL" } else { "STORED" };
+                line.push_str(&format!("\n    GENERATED ALWAYS AS ({expr}) {how}"));
             }
         } else if let Some(kind) = c.identity {
             let how = if kind == 'a' { "ALWAYS" } else { "BY DEFAULT" };
@@ -417,7 +419,8 @@ mod tests {
             col("placed_at", "timestamp with time zone", true, Some("now()")),
             col("ref", "uuid", false, None),
             PgColumnDef { identity: Some('a'), ..col("n", "integer", true, None) },
-            PgColumnDef { generated: true, ..col("Total2", "numeric", false, Some("(total * 2)")) },
+            PgColumnDef { generated: Some('s'), ..col("Total2", "numeric", false, Some("(total * 2)")) },
+            PgColumnDef { generated: Some('v'), ..col("Total3", "numeric", false, Some("(total * 3)")) },
         ];
         let constraints = vec![
             ("orders_pkey".to_string(), "PRIMARY KEY (id)".to_string()),
@@ -438,6 +441,8 @@ mod tests {
     GENERATED ALWAYS AS IDENTITY NOT NULL,
   \"Total2\" numeric
     GENERATED ALWAYS AS ((total * 2)) STORED,
+  \"Total3\" numeric
+    GENERATED ALWAYS AS ((total * 3)) VIRTUAL,
   CONSTRAINT orders_pkey
     PRIMARY KEY (id),
   CONSTRAINT orders_customer_id_fkey
