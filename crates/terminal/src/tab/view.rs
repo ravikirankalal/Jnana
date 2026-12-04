@@ -6,7 +6,7 @@ use gpui_kit::component::input::Editor;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, Context, DismissEvent, Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render,
+    AnyElement, Context, DismissEvent, Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, anchored, deferred, div, point,
     prelude::FluentBuilder as _, rems,
 };
@@ -18,9 +18,13 @@ use super::{TerminalEvent, TerminalTab};
 use crate::block::{Block, CopyFormat, CopyPart, LineKind, Mark};
 use crate::prompt::{self, Tone, TxnShown};
 
-/// The connection is the terminal's own (`Connection::open_terminal`); until
-/// it lands, runs borrow a query connection and the copy doesn't say "own".
-const OWN_CONNECTION: bool = false;
+/// "Show history" in a block's menu: on once phase 7's history tab lands
+/// (the app answers [`TerminalEvent::ShowHistory`]).
+const SHOW_HISTORY: bool = false;
+
+/// The width of one character of the block text, in rems (monospace at
+/// text_sm: 0.875rem × about 0.6).
+const CHAR_REMS: f32 = 0.525;
 
 /// "⌘L" on macOS, "Ctrl+L" elsewhere.
 fn key(mac: &str, other: &str) -> String {
@@ -52,13 +56,17 @@ impl TerminalTab {
         let theme = cx.theme();
         let registry = ConnectionRegistry::global(cx).read(cx);
         let profile = registry.profile(self.connection);
-        let info = self.session_key(cx).and_then(|k| registry.server_info(k).cloned());
-        let (dot, status): (Hsla, &str) = match (self.held, registry.status(self.connection)) {
-            (true, _) => (theme.muted_foreground, "Waiting for Connect"),
-            (_, ConnStatus::Connected) => (theme.success, "Connected"),
-            (_, ConnStatus::Connecting) => (theme.warning, "Connecting…"),
-            (_, ConnStatus::Idle) => (theme.muted_foreground, "Not connected"),
-            (_, ConnStatus::Failed(_)) => (theme.danger, "Couldn't connect"),
+        let info = self.server_info(cx);
+        let (dot, status): (Hsla, &str) = if self.held {
+            (theme.muted_foreground, "Waiting for Connect")
+        } else if self.session().is_some() {
+            (theme.success, "Connected")
+        } else if self.is_opening() {
+            (theme.warning, "Connecting…")
+        } else if self.open_error().is_some() || matches!(registry.status(self.connection), ConnStatus::Failed(_)) {
+            (theme.danger, "Couldn't connect")
+        } else {
+            (theme.muted_foreground, "Not connected")
         };
         let mut items: Vec<String> = Vec::new();
         if let Some(i) = info.as_ref().filter(|i| !i.version.is_empty()) {
@@ -76,12 +84,7 @@ impl TerminalTab {
             items.push(format!("user {u}"));
         }
         if let Some(pid) = self.pid(cx) {
-            let word = match self.engine {
-                Engine::Postgres => "pid",
-                Engine::MySql => "id",
-                Engine::Oracle => "sid",
-            };
-            items.push(if OWN_CONNECTION { format!("{word} {pid}, own connection") } else { format!("{word} {pid}") });
+            items.push(format!("{} {pid}, own connection", pid_word(self.engine)));
         }
         let (txn_text, txn_color) = match self.txn_shown(cx) {
             TxnShown::Idle => ("No open transaction".to_string(), theme.muted_foreground),
@@ -227,13 +230,19 @@ impl TerminalTab {
         let theme = cx.theme();
         let registry = ConnectionRegistry::global(cx).read(cx);
         let profile = registry.profile(self.connection);
-        let info = self.session_key(cx).and_then(|k| registry.server_info(k).cloned());
+        let info = self.server_info(cx);
         let version = info.as_ref().filter(|i| !i.version.is_empty()).map(|i| short_version_line(self.engine, &i.version)).unwrap_or_else(|| self.engine.label().to_string());
         let first = match profile {
             Some(p) => format!("{version} on {}:{} · database {} as {}", p.host, p.port, p.database, p.user),
             None => version,
         };
-        let pid = self.pid(cx).map(|p| if OWN_CONNECTION { format!("Own connection, pid {p}. ") } else { format!("Session pid {p}. ") }).unwrap_or_default();
+        let pid = match (self.pid(cx), self.held, self.open_error()) {
+            (Some(p), _, _) => format!("Own connection, {} {p}. ", pid_word(self.engine)),
+            (None, true, _) => "Its own connection opens when you choose Connect. ".to_string(),
+            (None, _, Some(e)) => format!("Couldn't open its connection: {e} "),
+            (None, _, None) if self.is_opening() => "Opening its own connection… ".to_string(),
+            (None, _, None) => "Its own connection opens when the prompt has focus. ".to_string(),
+        };
         let help = match self.engine {
             Engine::Postgres => "Type \\? for commands, \\h for SQL help, \\q to close this tab.",
             Engine::MySql => "Type help for commands, \\G for vertical output.",
@@ -276,7 +285,7 @@ impl TerminalTab {
             );
         }
         let verb = |t: &super::TxnSummary| t.first_write.as_deref().map(jnana_db::sql::first_keyword).filter(|v| !v.is_empty()).unwrap_or_else(|| "The transaction".into());
-        if self.aborted {
+        if self.txn_shown(cx) == TxnShown::Failed {
             let txn = self.txn(cx);
             let what = txn.as_ref().map(|t| format!("its {} of {} rows", verb(t), t.rows)).unwrap_or_else(|| "it".into());
             return Some(
@@ -300,7 +309,7 @@ impl TerminalTab {
         let theme = cx.theme();
         let registry = ConnectionRegistry::global(cx).read(cx);
         let profile = registry.profile(self.connection);
-        let info = self.session_key(cx).and_then(|k| registry.server_info(k).cloned());
+        let info = self.server_info(cx);
         let version = info.as_ref().map(|i| i.version.clone()).unwrap_or_default();
         let user = info.as_ref().map(|i| i.current_user.clone()).filter(|u| !u.is_empty()).or_else(|| profile.map(|p| p.user.clone())).unwrap_or_default();
         let database = info.as_ref().map(|i| i.current_database.clone()).filter(|d| !d.is_empty()).or_else(|| profile.map(|p| p.database.clone())).unwrap_or_default();
@@ -329,12 +338,21 @@ impl TerminalTab {
             }
             (None, None) => div(),
         };
-        let native = self.native_prompt(cx);
-        let (head, tail) = match native.find(['*', '!']) {
-            Some(i) if self.engine == Engine::Postgres => (native[..i].to_string(), Some((native[i..i + 1].to_string(), native[i + 1..].to_string()))),
-            _ => (native.clone(), None),
-        };
-        let lines = self.input_lines_for_height(cx).clamp(1, 12) as f32;
+        // One prompt per input line: the client's first-line prompt, then its
+        // continuation prompts. psql's transaction marker gets its colour.
+        let prompts = self.line_prompts(cx);
+        let lines = prompts.len().clamp(1, 12) as f32;
+        let prompt_column = v_flex().flex_none().text_color(theme.muted_foreground).children(prompts.into_iter().map(|p| {
+            let marked = if self.engine == Engine::Postgres { p.rfind(['*', '!']).filter(|i| *i + 2 >= p.len()) } else { None };
+            let row = h_flex().h(rems(1.375)).whitespace_nowrap();
+            match marked {
+                Some(i) => row
+                    .child(p[..i].to_string())
+                    .child(div().text_color(if &p[i..i + 1] == "*" { theme.warning } else { theme.danger }).child(p[i..i + 1].to_string()))
+                    .child(p[i + 1..].to_string()),
+                None => row.child(p),
+            }
+        }));
         let _ = window;
         v_flex()
             .flex_none()
@@ -358,16 +376,7 @@ impl TerminalTab {
                     .items_start()
                     .gap_2()
                     .text_sm()
-                    .child(
-                        h_flex()
-                            .flex_none()
-                            .h(rems(1.375))
-                            .text_color(theme.muted_foreground)
-                            .child(head)
-                            .when_some(tail, |d, (mark, rest)| {
-                                d.child(div().text_color(if mark == "*" { theme.warning } else { theme.danger }).child(mark)).child(rest)
-                            }),
-                    )
+                    .child(prompt_column)
                     .child(
                         div()
                             .key_context(crate::CONTEXT)
@@ -377,11 +386,6 @@ impl TerminalTab {
                             .child(Editor::new(&self.editor).appearance(false).bordered(false).aria_label("Terminal prompt")),
                     ),
             )
-    }
-
-    fn input_lines_for_height(&self, cx: &App) -> usize {
-        let text = self.input(cx);
-        text.lines().count().max(1) + usize::from(text.ends_with('\n'))
     }
 
     fn render_toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -409,6 +413,15 @@ impl TerminalTab {
             .child(hint(key("⌘L", "Ctrl+L"), "Clear"))
             .child(div().flex_1())
             .child(help)
+    }
+}
+
+/// What each engine calls a session's server id.
+fn pid_word(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Postgres => "pid",
+        Engine::MySql => "id",
+        Engine::Oracle => "sid",
     }
 }
 
@@ -446,6 +459,7 @@ fn copy_menu(
     };
     let formats_tab = tab.clone();
     let grid_tab = tab.clone();
+    let history_tab = tab.clone();
     menu.item(item("Copy statement", CopyPart::Statement, tab.clone()))
         .submenu("Copy result", window, cx, move |mut submenu, _, _| {
             for f in CopyFormat::ALL {
@@ -466,10 +480,20 @@ fn copy_menu(
         .item(PopupMenuItem::new("Open in grid").disabled(!has_sql || !has_table).on_click(move |_, _, cx| {
             _ = grid_tab.update(cx, |t, cx| t.open_in_grid(ix, cx));
         }))
+        .when(SHOW_HISTORY, |menu| {
+            menu.item(PopupMenuItem::new("Show history").disabled(!has_sql).on_click(move |_, _, cx| {
+                _ = history_tab.update(cx, |t, cx| t.show_history(ix, cx));
+            }))
+        })
 }
 
 impl Render for TerminalTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // psql `\x auto` and wide results follow the block area's width (the
+        // tab is at most the window's width; the gutter and padding aside).
+        let rem = window.rem_size();
+        let area = window.viewport_size().width - rem * 3.;
+        self.set_columns((area / (rem * CHAR_REMS)).max(0.) as usize);
         let theme = cx.theme().clone();
         let body = if self.blocks.is_empty() {
             div().child(self.render_empty(cx)).into_any_element()

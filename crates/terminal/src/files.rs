@@ -5,9 +5,6 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use crate::block::Table;
-use crate::console::DataFormat;
-
 /// Where a typed path points: absolute as typed; `~/` from the home folder;
 /// relative from the folder of the file being run (`base`), else the
 /// terminal's working folder (`cwd`).
@@ -36,69 +33,28 @@ pub fn write_text(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
-/// Starts (truncates) an output file for `\o`, `tee`, `SPOOL`.
-pub fn start_output(path: &Path) -> std::io::Result<()> {
-    write_text(path, "")
+/// Starts an output file for `\o`, `tee`, `SPOOL`: emptied, or kept and
+/// added to (`append`: mysql `tee`, `SPOOL … APPEND`).
+pub fn start_output(path: &Path, append: bool) -> std::io::Result<()> {
+    if append {
+        append_text(path, "")
+    } else {
+        write_text(path, "")
+    }
 }
 
-/// Adds one block's output to the output file.
-pub fn append_output(path: &Path, text: &str) -> std::io::Result<()> {
+/// Adds `text` to the end of `path` (made when missing).
+pub fn append_text(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
-    f.write_all(text.as_bytes())?;
-    if !text.ends_with('\n') {
-        f.write_all(b"\n")?;
-    }
-    Ok(())
+    f.write_all(text.as_bytes())
 }
 
-/// Writes a result as data (`\copy (query) TO 'file' CSV`); the row count.
-pub fn write_data(path: &Path, table: &Table, format: DataFormat) -> std::io::Result<usize> {
-    let text = match format {
-        DataFormat::Csv => table.to_csv(),
-        DataFormat::Tsv => table.to_tsv(),
-    };
-    write_text(path, &format!("{text}\n"))?;
-    Ok(table.rows.len())
-}
-
-/// Reads a data file into rows (`\copy t FROM 'file'`), the header line
-/// first when it names the columns.
-pub fn read_data(path: &Path, format: DataFormat) -> std::io::Result<Vec<Vec<String>>> {
-    let text = std::fs::read_to_string(path)?;
-    Ok(match format {
-        DataFormat::Tsv => text.lines().filter(|l| !l.is_empty()).map(|l| l.split('\t').map(str::to_string).collect()).collect(),
-        DataFormat::Csv => parse_csv(&text),
-    })
-}
-
-fn parse_csv(text: &str) -> Vec<Vec<String>> {
-    let mut rows = Vec::new();
-    let mut row = Vec::new();
-    let mut field = String::new();
-    let mut quoted = false;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match (c, quoted) {
-            ('"', true) if chars.peek() == Some(&'"') => {
-                field.push('"');
-                chars.next();
-            }
-            ('"', true) => quoted = false,
-            ('"', false) if field.is_empty() => quoted = true,
-            (',', false) => row.push(std::mem::take(&mut field)),
-            ('\r', false) => {}
-            ('\n', false) => {
-                row.push(std::mem::take(&mut field));
-                rows.push(std::mem::take(&mut row));
-            }
-            (c, _) => field.push(c),
-        }
-    }
-    if !field.is_empty() || !row.is_empty() {
-        row.push(field);
-        rows.push(row);
-    }
-    rows
+/// Adds one block's output to the output file, ending it with a newline.
+pub fn append_output(path: &Path, text: &str) -> std::io::Result<()> {
+    if text.ends_with('\n') { append_text(path, text) } else { append_text(path, &format!("{text}\n")) }
 }
 
 /// Paths that complete `prefix` (file path completion): entries of its
@@ -143,14 +99,17 @@ mod tests {
     }
 
     #[test]
-    fn data_round_trip() {
+    fn output_files_start_empty_or_append() {
         let dir = std::env::temp_dir().join(format!("jnana-term-{}", uuid::Uuid::new_v4()));
-        let path = dir.join("out.csv");
-        let t = Table { columns: vec!["a".into(), "b".into()], rows: vec![vec![Some("1".into()), Some("x,\"y\"".into())]] };
-        assert_eq!(write_data(&path, &t, DataFormat::Csv).unwrap(), 1);
-        let rows = read_data(&path, DataFormat::Csv).unwrap();
-        assert_eq!(rows, vec![vec!["a".to_string(), "b".into()], vec!["1".into(), "x,\"y\"".into()]]);
-        assert_eq!(complete_path("ou", &dir), vec!["out.csv".to_string()]);
+        let path = dir.join("out.txt");
+        start_output(&path, false).unwrap();
+        append_output(&path, "one").unwrap();
+        start_output(&path, true).unwrap();
+        append_output(&path, "two\n").unwrap();
+        assert_eq!(read_text(&path).unwrap(), "one\ntwo\n");
+        start_output(&path, false).unwrap();
+        assert_eq!(read_text(&path).unwrap(), "");
+        assert_eq!(complete_path("ou", &dir), vec!["out.txt".to_string()]);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

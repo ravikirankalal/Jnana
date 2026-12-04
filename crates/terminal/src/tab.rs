@@ -1,16 +1,22 @@
-//! A terminal tab: a prompt on its connection, one block per input.
+//! A terminal tab: a prompt on its connection's own session, one block per
+//! input (decisions 1–11, docs/PHASE6.md).
 //!
-//! The connection: until `Connection::open_terminal` lands (db-owner,
-//! phase 6), each run borrows a query connection as a query tab does
-//! ([`TerminalTab::acquire`] is the one place to swap). An open
-//! transaction pins that connection to the tab, so a transaction stays on
-//! one server session from BEGIN to COMMIT.
+//! The connection: [`jnana_db::Connection::open_terminal`] gives the tab a
+//! dedicated session, held for the tab's whole life and outside the pool's
+//! limit. It opens when the tab is first focused (a new terminal at once; a
+//! restored one when it is focused; a restored Production one only after
+//! Connect), and closes (rolling back) when the tab drops it.
+//!
+//! The console ([`jnana_db::console::Console`]) turns each input into steps;
+//! this tab performs them: SQL through `start_console`, catalog commands
+//! through `describe`, files here (nothing ever starts a program).
 
 mod view;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{EditorState, InputEvent, Position};
@@ -20,15 +26,15 @@ use gpui_kit::{
     Point, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
 };
 use jnana_connections::{ConnStatus, ConnectionRegistry, RegistryEvent, SessionKey};
-use jnana_db::{ConfirmToken, Engine, Gated, Outcome, RunHandle, RunRequest, StatementResult};
+use jnana_db::console::{self, Completeness, Console, EndTxn, FileOp, Meta, OnError, PromptState, Step, TerminalSession};
+use jnana_db::{ConfirmToken, Engine, Gated, Outcome, RunHandle, StatementResult, UserSession};
 use uuid::Uuid;
 
 use crate::block::{self, Block, CopyFormat, CopyPart, Line, LineKind, Mark, Table};
-use crate::console::{Completeness, Console, FileOp, PromptState, PromptTxn, Step};
 use crate::history::Recall;
 use crate::prompt::TxnShown;
 use crate::search::{HistorySearch, SearchEvent};
-use crate::{files, store};
+use crate::{files, record, store};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalEvent {
@@ -42,6 +48,12 @@ pub enum TerminalEvent {
     OpenInGrid { connection: Uuid, sql: String },
     /// A file a block links was clicked.
     OpenFile(PathBuf),
+    /// `\q`, `quit`, `EXIT`: close this tab (asking first with a
+    /// transaction open, as any close does).
+    Quit,
+    /// "Show history" on a block: phase 7's history tab for this statement
+    /// (`QueryKey::of(connection, engine, sql)`).
+    ShowHistory { connection: Uuid, engine: Engine, sql: String },
 }
 
 /// An open transaction, for the close guard and the commit gate.
@@ -58,7 +70,36 @@ pub struct TxnSummary {
 /// What a simulated run answers (headless tests): `None` never finishes,
 /// until cancelled.
 #[cfg(feature = "test-support")]
-pub type Simulated = Rc<dyn Fn(&str) -> Option<Gated<Vec<StatementResult>>>>;
+pub type Simulated = Rc<dyn Fn(&str) -> Option<Gated<StatementResult>>>;
+
+/// Nested `\i` / `@` files deeper than this stop (a file that runs itself).
+const MAX_DEPTH: u8 = 16;
+/// How often a run waiting for the terminal's connection looks again.
+const OPEN_POLL: Duration = Duration::from_millis(50);
+
+/// One step of an input, with the file it came from.
+#[derive(Debug, Clone)]
+struct Queued {
+    step: Step,
+    /// The `.sql` file being run (relative paths resolve from its folder).
+    file: Option<PathBuf>,
+    depth: u8,
+}
+
+impl Queued {
+    fn typed(step: Step) -> Self {
+        Self { step, file: None, depth: 0 }
+    }
+}
+
+/// What a step leaves for the rest of the input.
+enum Flow {
+    /// Go on, these steps first (a file's statements).
+    Next(Vec<Queued>),
+    /// Stop: an error under WHENEVER SQLERROR / ON_ERROR_STOP, a
+    /// confirmation, a refusal, `\q`.
+    Stop,
+}
 
 struct Running {
     block: u64,
@@ -71,16 +112,33 @@ struct Running {
 }
 
 /// A run the gate asked about (an UPDATE without WHERE, DDL that commits
-/// on its own): Run anyway resubmits it with the token.
+/// on its own): Run anyway runs the step again with the token.
 struct PendingConfirm {
     block: u64,
-    sql: String,
+    queued: Queued,
     token: ConfirmToken,
+    /// Steps of the input that were left (they are not run).
+    left: usize,
+}
+
+/// Where the terminal's own connection is.
+enum Link {
+    /// Not opened yet (a restored terminal, before it is focused).
+    Closed,
+    /// Waiting for the connection to connect, then opening.
+    Waiting,
+    Opening(#[allow(dead_code)] Task<()>),
+    Open {
+        session: TerminalSession,
+        /// The connection's registry has seen the session.
+        seen: bool,
+    },
+    /// Opening failed: the message, until a run or focus tries again.
+    Failed(String),
 }
 
 pub struct TerminalTab {
     id: Uuid,
-    me: gpui_kit::EntityId,
     connection: Uuid,
     console: Console,
     engine: Engine,
@@ -91,21 +149,27 @@ pub struct TerminalTab {
     editor: Entity<EditorState>,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    link: Link,
     running: Option<Running>,
     /// `\o file`, `tee`, `SPOOL`: where output also goes.
     spool: Option<PathBuf>,
     /// Where relative paths resolve when no file is running.
     cwd: PathBuf,
-    /// A PostgreSQL transaction failed: only ROLLBACK runs.
-    aborted: bool,
     /// A Production terminal restored at launch: waits for Connect.
     held: bool,
     confirm: Option<PendingConfirm>,
+    /// psql: text typed before a meta-command goes back to the prompt.
+    put_back: Option<String>,
     copy_format: CopyFormat,
     copy_menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
     search: Option<(Entity<HistorySearch>, Subscription)>,
     /// The last finished run: mark, time, when.
     last_run: Option<(Mark, Duration, chrono::DateTime<chrono::Local>)>,
+    /// The width last given to the console (psql `\x auto`).
+    columns: usize,
+    /// Its title in the strip ("Terminal", "Terminal 2"), set by the shell;
+    /// History names its runs by it.
+    title: SharedString,
     #[cfg(feature = "test-support")]
     simulated: Option<Simulated>,
     _subscriptions: Vec<Subscription>,
@@ -120,9 +184,10 @@ impl Focusable for TerminalTab {
 }
 
 impl TerminalTab {
-    /// A terminal on `connection`. `id` names its saved blocks: a new id
-    /// for a new terminal, the saved one when restoring (`restored`), when a
-    /// Production terminal waits for Connect.
+    /// A terminal on `connection`. `id` names its saved blocks: a new id for
+    /// a new terminal (its connection opens now), the saved one when
+    /// restoring (`restored`: it opens when focused, and a Production one
+    /// waits for Connect).
     pub fn new(id: Uuid, connection: Uuid, restored: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let registry = ConnectionRegistry::global(cx);
         let profile = registry.read(cx).profile(connection).cloned();
@@ -132,9 +197,10 @@ impl TerminalTab {
             EditorState::new(window, cx)
                 .language("sql")
                 .line_number(false)
-                .soft_wrap(true)
+                // Off, so each line keeps its prompt beside it.
+                .soft_wrap(false)
                 .folding(false)
-                .placeholder("Type SQL, or \\? for commands")
+                .placeholder(placeholder(engine))
         });
         let weak = cx.weak_entity();
         editor.update(cx, |e, _| {
@@ -144,25 +210,15 @@ impl TerminalTab {
         let next_block = saved.blocks.iter().map(|b| b.id).max().unwrap_or(0) + 1;
         let cwd = saved.cwd.clone().or_else(|| std::env::var_os("HOME").map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
         let subscriptions = vec![
-            cx.subscribe(&registry, move |this, _, e: &RegistryEvent, cx| {
-                let mine = match e {
-                    RegistryEvent::StatusChanged(id) | RegistryEvent::SessionsChanged(id) => *id == this.connection,
-                    RegistryEvent::TxnChanged(key) | RegistryEvent::TxnEnded(key, _) => key.connection == this.connection,
-                    _ => false,
-                };
-                if mine {
-                    this.on_state_changed(cx);
-                }
-            }),
-            cx.subscribe_in(&editor, window, |this, _, e: &InputEvent, _, cx| {
-                if matches!(e, InputEvent::Change) && this.confirm.is_none() {
+            cx.subscribe(&registry, move |this, _, e: &RegistryEvent, cx| this.on_registry(e, cx)),
+            cx.subscribe_in(&editor, window, |_, _, e: &InputEvent, _, cx| {
+                if matches!(e, InputEvent::Change) {
                     cx.notify();
                 }
             }),
         ];
-        let this = Self {
+        let mut this = Self {
             id,
-            me: cx.entity_id(),
             connection,
             console: Console::new(engine),
             engine,
@@ -173,23 +229,26 @@ impl TerminalTab {
             editor,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            link: Link::Closed,
             running: None,
             spool: None,
             cwd,
-            aborted: false,
             held: restored && production,
             confirm: None,
+            put_back: None,
             copy_format: CopyFormat::default(),
             copy_menu: None,
             search: None,
             last_run: None,
+            columns: 0,
+            title: "Terminal".into(),
             #[cfg(feature = "test-support")]
             simulated: None,
             _subscriptions: subscriptions,
         };
         this.scroll.scroll_to_bottom();
-        if !this.held {
-            this.ensure_connected(cx);
+        if !restored {
+            this.ensure_open(cx);
         }
         this
     }
@@ -207,7 +266,16 @@ impl TerminalTab {
     }
 
     pub fn title(&self) -> SharedString {
-        "Terminal".into()
+        self.title.clone()
+    }
+
+    /// The shell numbers a connection's terminals ("Terminal 2").
+    pub fn set_title(&mut self, title: SharedString, cx: &mut Context<Self>) {
+        if self.title != title {
+            self.title = title;
+            cx.emit(TerminalEvent::TitleChanged);
+            cx.notify();
+        }
     }
 
     /// Where relative paths resolve when no file is running.
@@ -217,6 +285,10 @@ impl TerminalTab {
 
     pub fn editor(&self) -> &Entity<EditorState> {
         &self.editor
+    }
+
+    pub fn console(&self) -> &Console {
+        &self.console
     }
 
     pub fn blocks(&self) -> &[Block] {
@@ -240,71 +312,196 @@ impl TerminalTab {
         self.editor.read(cx).value().to_string()
     }
 
-    /// Focuses the prompt; the connection reconnects when it was closed
-    /// (decision 8), unless a Production terminal waits for Connect.
+    /// Focuses the prompt; the terminal's connection opens (again) when it
+    /// is not open (decision 8), unless a Production terminal waits for
+    /// Connect.
     pub fn focus_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.update(cx, |e, cx| e.focus(window, cx));
-        if !self.held {
-            self.ensure_connected(cx);
+        if matches!(self.link, Link::Failed(_)) {
+            self.link = Link::Closed;
+        }
+        self.ensure_open(cx);
+    }
+
+    /// Its connection was connected elsewhere (the Restore card, the
+    /// connection tab): a held terminal no longer waits for Connect; its
+    /// own connection opens when it is focused.
+    pub fn release_hold(&mut self, cx: &mut Context<Self>) {
+        if self.held {
+            self.held = false;
+            cx.emit(TerminalEvent::StateChanged);
+            cx.notify();
         }
     }
 
     /// Connect, on a held Production terminal.
     pub fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.held = false;
-        self.ensure_connected(cx);
         self.focus_prompt(window, cx);
         cx.emit(TerminalEvent::StateChanged);
         cx.notify();
     }
 
-    fn ensure_connected(&self, cx: &mut Context<Self>) {
-        let registry = ConnectionRegistry::global(cx);
-        if matches!(registry.read(cx).status(self.connection), ConnStatus::Idle | ConnStatus::Failed(_)) {
-            let id = self.connection;
-            registry.update(cx, |r, cx| r.connect(id, cx));
+    // -----------------------------------------------------------------------
+    // The terminal's own connection
+    // -----------------------------------------------------------------------
+
+    /// The terminal's session, while it is open.
+    pub fn session(&self) -> Option<&Arc<UserSession>> {
+        match &self.link {
+            Link::Open { session, .. } => Some(&**session),
+            _ => None,
         }
     }
 
-    fn on_state_changed(&mut self, cx: &mut Context<Self>) {
-        if self.aborted && self.txn(cx).is_none() {
-            self.aborted = false;
+    /// Its key in the registry ("T1" on the connection).
+    pub fn session_key(&self) -> Option<SessionKey> {
+        self.session().map(|s| SessionKey::new(self.connection, s.id))
+    }
+
+    /// Whether the terminal's connection is opening (or waits for its
+    /// connection to connect first).
+    pub fn is_opening(&self) -> bool {
+        matches!(self.link, Link::Waiting | Link::Opening(_))
+    }
+
+    /// Why the terminal's connection didn't open.
+    pub fn open_error(&self) -> Option<&str> {
+        match &self.link {
+            Link::Failed(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    /// Opens the terminal's connection when it isn't open or opening:
+    /// connects the connection first when it isn't connected.
+    fn ensure_open(&mut self, cx: &mut Context<Self>) {
+        if self.held || !matches!(self.link, Link::Closed | Link::Waiting) {
+            return;
+        }
+        #[cfg(feature = "test-support")]
+        if self.simulated.is_some() {
+            return;
+        }
+        let registry = ConnectionRegistry::global(cx);
+        let Some(conn) = registry.read(cx).connection(self.connection) else {
+            if matches!(registry.read(cx).status(self.connection), ConnStatus::Idle | ConnStatus::Failed(_)) {
+                let id = self.connection;
+                registry.update(cx, |r, cx| r.connect(id, cx));
+            }
+            self.link = Link::Waiting;
+            cx.notify();
+            return;
+        };
+        let who = jnana_connections::borrower(cx.entity_id());
+        let open = jnana_ui::on_tokio(cx, async move { conn.open_terminal(who).await });
+        let task = cx.spawn(async move |this, cx| {
+            let opened = open.await;
+            _ = this.update(cx, |this, cx| {
+                match opened {
+                    Ok(session) => {
+                        this.console.set_server_version(&session.server_info().version);
+                        this.link = Link::Open { session, seen: false };
+                    }
+                    Err(e) => this.link = Link::Failed(e.to_string()),
+                }
+                cx.emit(TerminalEvent::StateChanged);
+                cx.notify();
+            });
+        });
+        self.link = Link::Opening(task);
+        cx.notify();
+    }
+
+    /// Closes the terminal's connection (rolling back an open transaction):
+    /// the tab is closing. The saved blocks are forgotten too unless `keep`.
+    pub fn close(&mut self, keep: bool, cx: &mut Context<Self>) {
+        if let Some(r) = self.running.take() {
+            drop(r);
+        }
+        self.link = Link::Closed;
+        self.held = true;
+        if keep {
+            self.save(cx);
+        } else {
+            self.forget(cx);
+        }
+    }
+
+    fn on_registry(&mut self, e: &RegistryEvent, cx: &mut Context<Self>) {
+        let mine = match e {
+            RegistryEvent::StatusChanged(id) | RegistryEvent::SessionsChanged(id) | RegistryEvent::SessionSchemaChanged(id) => {
+                *id == self.connection
+            }
+            RegistryEvent::TxnChanged(key) | RegistryEvent::TxnEnded(key, _) => key.connection == self.connection,
+            _ => false,
+        };
+        if !mine {
+            return;
+        }
+        if let RegistryEvent::TxnEnded(key, _) = e
+            && Some(*key) == self.session_key()
+        {
+            self.console.txn_ended();
+        }
+        let (status, known) = {
+            let registry = ConnectionRegistry::global(cx).read(cx);
+            (registry.status(self.connection), self.session_key().is_some_and(|k| registry.snapshot(k).is_some()))
+        };
+        if matches!(self.link, Link::Waiting) {
+            match status {
+                // Connected: open the terminal's own connection now.
+                ConnStatus::Connected => self.ensure_open(cx),
+                ConnStatus::Failed(m) => self.link = Link::Failed(m),
+                _ => {}
+            }
+        } else if let Link::Open { seen, .. } = &mut self.link {
+            if known {
+                *seen = true;
+            }
+            // The connection was closed, or the server ended the session:
+            // drop it; focusing the tab opens a new one.
+            let gone = matches!(status, ConnStatus::Idle | ConnStatus::Failed(_)) || (*seen && !known);
+            if gone {
+                self.link = Link::Closed;
+                self.console.txn_ended();
+            }
         }
         cx.emit(TerminalEvent::StateChanged);
         cx.notify();
     }
 
-    // -----------------------------------------------------------------------
-    // The connection
-    // -----------------------------------------------------------------------
-
-    /// The server session this terminal holds or used last.
-    pub fn session_key(&self, cx: &App) -> Option<SessionKey> {
-        let registry = ConnectionRegistry::global(cx).read(cx);
-        let me = self.me;
-        registry.session_of(me).or_else(|| registry.last_session_of(me, self.connection)).or_else(|| registry.primary(self.connection))
-    }
-
-    /// The server's id of that session ("30112").
+    /// The server's id of the terminal's session ("30112").
     pub fn pid(&self, cx: &App) -> Option<String> {
-        let key = self.session_key(cx)?;
-        let info = ConnectionRegistry::global(cx).read(cx).server_info(key)?.session_id.clone();
-        (!info.is_empty()).then_some(info)
+        let key = self.session_key()?;
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        let id = registry.server_info(key).map(|i| i.session_id.clone()).filter(|s| !s.is_empty());
+        id.or_else(|| self.session().map(|s| s.server_info().session_id).filter(|s| !s.is_empty()))
     }
 
-    /// The open transaction on this terminal's session.
-    pub fn txn(&self, cx: &App) -> Option<TxnSummary> {
+    /// The server details of the terminal's session (version, database,
+    /// user), else the connection's first session's.
+    pub fn server_info(&self, cx: &App) -> Option<jnana_db::ServerInfo> {
         let registry = ConnectionRegistry::global(cx).read(cx);
-        let key = registry.session_of(self.me)?;
-        let txn = registry.txn(key)?;
-        Some(TxnSummary { writes: txn.writes.len(), rows: txn.rows_changed, first_write: txn.writes.get(0), pid: self.pid(cx) })
+        if let Some(key) = self.session_key() {
+            return registry.server_info(key).cloned().or_else(|| self.session().map(|s| s.server_info()));
+        }
+        registry.primary(self.connection).and_then(|k| registry.server_info(k).cloned())
+    }
+
+    /// The open transaction on the terminal's session.
+    pub fn txn(&self, cx: &App) -> Option<TxnSummary> {
+        let key = self.session_key()?;
+        let (writes, rows, first_write) = {
+            let txn = ConnectionRegistry::global(cx).read(cx).txn(key)?;
+            (txn.writes.len(), txn.rows_changed, txn.writes.get(0))
+        };
+        Some(TxnSummary { writes, rows, first_write, pid: self.pid(cx) })
     }
 
     pub fn txn_shown(&self, cx: &App) -> TxnShown {
-        if self.aborted {
-            return TxnShown::Failed;
-        }
         match self.txn(cx) {
+            Some(_) if self.console.txn_failed() => TxnShown::Failed,
             Some(t) => TxnShown::Open { writes: t.writes },
             None => TxnShown::Idle,
         }
@@ -314,42 +511,49 @@ impl TerminalTab {
         ConnectionRegistry::global(cx).read(cx).profile(self.connection).is_some_and(is_production)
     }
 
-    /// Where a run waits for, and gets, a query connection. The one place
-    /// to swap for `Connection::open_terminal` once it lands.
-    fn acquire(&self, cx: &mut Context<Self>) -> Result<jnana_db::Acquire, String> {
-        let me = cx.entity_id();
-        let (id, title) = (self.connection, self.title());
-        ConnectionRegistry::global(cx).update(cx, |r, _| r.acquire(me, id, title)).map_err(|e| match e {
-            jnana_db::AcquireError::Open(m) => m,
-            jnana_db::AcquireError::Closed => "Not connected. Reconnect, then run it again.".to_string(),
-        })
-    }
-
-    /// Gives the connection back (the tab closes).
-    pub fn release(&mut self, cx: &mut Context<Self>) {
-        let me = cx.entity_id();
-        ConnectionRegistry::global(cx).update(cx, |r, cx| r.release(me, cx));
-    }
-
     fn connection_name(&self, cx: &App) -> String {
         ConnectionRegistry::global(cx).read(cx).profile(self.connection).map(|p| p.display_name()).unwrap_or_else(|| "the server".into())
     }
 
-    /// The engine client's prompt now ("nfs=*>").
-    pub fn native_prompt(&self, cx: &App) -> String {
+    /// What the prompt shows besides the console's own state.
+    fn prompt_state(&self, cx: &App) -> PromptState {
         let registry = ConnectionRegistry::global(cx).read(cx);
         let profile = registry.profile(self.connection);
-        let info = self.session_key(cx).and_then(|k| registry.server_info(k));
-        let database = info.map(|i| i.current_database.clone()).filter(|d| !d.is_empty());
-        let database = database.or_else(|| profile.map(|p| p.database.clone())).unwrap_or_default();
-        let user = info.map(|i| i.current_user.clone()).filter(|u| !u.is_empty());
+        let info = self.server_info(cx);
+        let database = info.as_ref().map(|i| i.current_database.clone()).filter(|d| !d.is_empty());
+        let database = database.or_else(|| profile.map(|p| p.database.clone()).filter(|d| !d.is_empty()));
+        let user = info.as_ref().map(|i| i.current_user.clone()).filter(|u| !u.is_empty());
         let user = user.or_else(|| profile.map(|p| p.user.clone())).unwrap_or_default();
-        let txn = match self.txn_shown(cx) {
-            TxnShown::Idle => PromptTxn::Idle,
-            TxnShown::Open { .. } => PromptTxn::Open,
-            TxnShown::Failed => PromptTxn::Failed,
-        };
-        self.console.prompt(&PromptState { database, user, txn })
+        PromptState { database, user, in_txn: self.txn(cx).is_some(), superuser: false }
+    }
+
+    /// The engine client's prompt now ("nfs=*>").
+    pub fn native_prompt(&self, cx: &App) -> String {
+        self.console.prompt(&self.prompt_state(cx))
+    }
+
+    /// The prompt of each line of the input: the first line's, then the
+    /// client's continuation prompts ("nfs->", "    ->", "  2").
+    pub fn line_prompts(&self, cx: &App) -> Vec<String> {
+        let input = self.input(cx);
+        let state = self.prompt_state(cx);
+        let mut out = vec![self.console.prompt(&state)];
+        let mut upto = 0;
+        for line in input.split_inclusive('\n') {
+            upto += line.len();
+            if line.ends_with('\n') {
+                out.push(self.console.continuation_prompt(&state, &input[..upto]));
+            }
+        }
+        out
+    }
+
+    /// The width of the block area in characters, for psql `\x auto`.
+    fn set_columns(&mut self, columns: usize) {
+        if columns != self.columns && columns > 0 {
+            self.columns = columns;
+            self.console.set_width(columns);
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -357,8 +561,8 @@ impl TerminalTab {
     // -----------------------------------------------------------------------
 
     fn set_input(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let line = text.lines().count().saturating_sub(1) + usize::from(text.ends_with('\n'));
-        let character = if text.ends_with('\n') { 0 } else { text.lines().last().map_or(0, |l| l.encode_utf16().count()) };
+        let line = text.split('\n').count().saturating_sub(1);
+        let character = text.rsplit('\n').next().map_or(0, |l| l.encode_utf16().count());
         self.editor.update(cx, |e, cx| {
             e.set_value(text.to_string(), window, cx);
             e.set_cursor_position(Position { line: line as u32, character: character as u32 }, window, cx);
@@ -389,12 +593,10 @@ impl TerminalTab {
 
     /// Runs `text` as typed at the prompt (the prompt is cleared).
     pub fn submit(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if text.trim().is_empty() {
+        if text.trim().is_empty() || self.running.is_some() || self.held {
             return;
         }
-        if self.running.is_some() || self.held {
-            return;
-        }
+        self.confirm = None;
         self.recall.push(text);
         self.set_input("", window, cx);
         self.launch(text.trim_end().to_string(), window, cx);
@@ -413,7 +615,7 @@ impl TerminalTab {
 
     fn on_history_down(&mut self, _: &crate::HistoryDown, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input(cx);
-        let last_line = self.editor.read(cx).cursor_position().line as usize >= text.lines().count().saturating_sub(1);
+        let last_line = self.editor.read(cx).cursor_position().line as usize >= text.split('\n').count().saturating_sub(1);
         if self.completion_open(cx) || !self.recall.is_stepping() || !last_line {
             cx.propagate();
             return;
@@ -478,7 +680,7 @@ impl TerminalTab {
     }
 
     // -----------------------------------------------------------------------
-    // Copy
+    // Copy, Open in grid, Show history
     // -----------------------------------------------------------------------
 
     fn on_copy_block(&mut self, _: &crate::CopyBlock, window: &mut Window, cx: &mut Context<Self>) {
@@ -513,6 +715,13 @@ impl TerminalTab {
         let Some(sql) = self.blocks.get(ix).and_then(|b| b.statements.last().cloned()) else { return };
         self.copy_menu = None;
         cx.emit(TerminalEvent::OpenInGrid { connection: self.connection, sql });
+    }
+
+    /// Show history: the block's last statement in phase 7's history tab.
+    pub fn show_history(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(sql) = self.blocks.get(ix).and_then(|b| b.statements.last().cloned()) else { return };
+        self.copy_menu = None;
+        cx.emit(TerminalEvent::ShowHistory { connection: self.connection, engine: self.engine, sql });
     }
 
     // -----------------------------------------------------------------------
@@ -555,7 +764,7 @@ impl TerminalTab {
     }
 
     // -----------------------------------------------------------------------
-    // Commit gate
+    // Commit gate and confirmations
     // -----------------------------------------------------------------------
 
     /// Commit or Roll back the open transaction (the gate's buttons).
@@ -563,23 +772,28 @@ impl TerminalTab {
         self.submit(if commit { "COMMIT;" } else { "ROLLBACK;" }, window, cx);
     }
 
-    fn dismiss_confirm(&mut self, cx: &mut Context<Self>) {
+    pub fn dismiss_confirm(&mut self, cx: &mut Context<Self>) {
         if let Some(c) = self.confirm.take()
-            && let Some(b) = self.blocks.iter_mut().find(|b| b.id == c.block)
+            && let Some(b) = self.block_mut(c.block)
         {
             b.lines.push(Line::muted("Not run."));
+            self.save(cx);
         }
         cx.notify();
     }
 
     /// Run anyway, after the gate asked.
     pub fn confirm_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.running.is_some() {
+            return;
+        }
         let Some(c) = self.confirm.take() else { return };
-        let Some(block) = self.blocks.iter_mut().find(|b| b.id == c.block) else { return };
+        let Some(block) = self.block_mut(c.block) else { return };
         block.mark = Mark::Running;
+        block.finished = None;
         let id = c.block;
         let task = cx.spawn_in(window, async move |this, cx| {
-            run_sql(&this, id, c.sql, None, Some(c.token), cx).await;
+            let _ = run_step(&this, id, c.queued, Some(c.token), cx).await;
             _ = this.update_in(cx, |this, window, cx| this.finish(id, window, cx));
         });
         self.start_running(id, task, cx);
@@ -605,13 +819,26 @@ impl TerminalTab {
         self.next_block += 1;
         self.blocks.push(Block::new(id, self.native_prompt(cx), input.clone()));
         self.selected = None;
-        let steps: VecDeque<(Step, Option<PathBuf>)> = self.console.parse(&input).into_iter().map(|s| (s, None)).collect();
+        let steps: VecDeque<Queued> = self.console.parse(&input).into_iter().map(Queued::typed).collect();
         let task = cx.spawn_in(window, async move |this, cx| {
             let mut queue = steps;
-            while let Some((step, base)) = queue.pop_front() {
-                let Some(more) = run_step(&this, id, step, base, cx).await else { return };
-                for s in more.into_iter().rev() {
-                    queue.push_front(s);
+            while let Some(q) = queue.pop_front() {
+                let left = queue.len();
+                match run_step(&this, id, q, None, cx).await {
+                    None => return,
+                    Some(Flow::Next(more)) => {
+                        for s in more.into_iter().rev() {
+                            queue.push_front(s);
+                        }
+                    }
+                    Some(Flow::Stop) => {
+                        let confirming = this.update(cx, |t, _| t.note_left(id, left)).unwrap_or(false);
+                        if !confirming && left > 0 {
+                            let line = Line::muted(format!("Stopped; the rest of the input was not run ({left} {}).", plural(left, "step", "steps")));
+                            _ = this.update(cx, |t, cx| t.push_lines(id, vec![line], Mark::Ok, cx));
+                        }
+                        break;
+                    }
                 }
                 if this.read_with(cx, |t, _| t.running.as_ref().is_none_or(|r| r.cancelling)).unwrap_or(true) {
                     break;
@@ -622,8 +849,19 @@ impl TerminalTab {
         self.start_running(id, task, cx);
     }
 
+    /// Records how many steps a confirmation left behind; whether one waits.
+    fn note_left(&mut self, block: u64, left: usize) -> bool {
+        match self.confirm.as_mut().filter(|c| c.block == block) {
+            Some(c) => {
+                c.left = left;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Esc / ⌃C while running: asks the server to cancel; a run that can't
-    /// be reached (still waiting) stops at once.
+    /// be reached (still waiting, between `\watch` rounds) stops at once.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         let Some(running) = self.running.as_mut() else { return };
         running.cancelling = true;
@@ -637,9 +875,12 @@ impl TerminalTab {
                 .detach();
             }
             _ => {
-                // Nothing reached the server yet (or a simulated run): stop here.
                 let id = running.block;
+                let elapsed = running.started.elapsed();
                 self.running = None;
+                if let Some(b) = self.block_mut(id) {
+                    b.elapsed = elapsed;
+                }
                 self.end_block(id, Mark::Cancelled, cx);
             }
         }
@@ -674,6 +915,9 @@ impl TerminalTab {
             b.elapsed = running.started.elapsed();
         }
         self.end_block(id, mark, cx);
+        if let Some(text) = self.put_back.take() {
+            self.set_input(&text, window, cx);
+        }
         if self.focus.contains_focused(window, cx) {
             self.focus_prompt(window, cx);
         }
@@ -684,12 +928,15 @@ impl TerminalTab {
         let Some(b) = self.block_mut(id) else { return };
         b.mark = mark;
         if mark == Mark::Cancelled {
-            b.lines.push(Line::new(LineKind::Muted, "Cancelled."));
+            b.lines.push(Line::muted("Cancelled."));
         }
         let now = chrono::Local::now();
         b.finished = Some(now);
         let (elapsed, text) = (b.elapsed, format!("{} {}\n{}", b.prompt, b.input, b.output_text()));
-        if let Some(path) = spool
+        // The output file gets what the block shows, prompt and input first,
+        // the way the clients' spool files read. `\o` itself isn't written.
+        let writes_spool = !b.files().iter().any(|f| Some(f) == spool.as_ref());
+        if let Some(path) = spool.filter(|_| writes_spool)
             && let Err(e) = files::append_output(&path, &text)
         {
             self.push_lines(id, vec![Line::new(LineKind::Error, format!("Could not write to {}: {e}", path.display()))], Mark::Ok, cx);
@@ -714,89 +961,80 @@ impl TerminalTab {
         self.last_run
     }
 
-    /// Runs `sql` with `token` (after a confirmation) on the connection, or
-    /// the simulated answer.
-    fn start_sql(&mut self, sql: &str, file: Option<PathBuf>, token: Option<ConfirmToken>, cx: &mut Context<Self>) -> Result<Pending, String> {
+    /// The session a run uses: ready, still opening (wait), or why not.
+    fn run_session(&mut self, cx: &mut Context<Self>) -> Attach {
         #[cfg(feature = "test-support")]
-        if let Some(sim) = &self.simulated {
-            return Ok(Pending::Simulated(sim(sql)));
+        if self.simulated.is_some() {
+            return Attach::Simulated;
         }
-        let _ = sql;
-        let acquire = self.acquire(cx)?;
-        let row_limit = ConnectionRegistry::global(cx).read(cx).row_limit(cx);
-        Ok(Pending::Live { acquire, row_limit, req: RunRequest { token, source_file: file, ..RunRequest::default() } })
+        if let Some(s) = self.session() {
+            return Attach::Ready(s.clone());
+        }
+        if self.held {
+            return Attach::Failed(format!("{} waits for Connect.", self.connection_name(cx)));
+        }
+        if let Link::Failed(m) = std::mem::replace(&mut self.link, Link::Closed) {
+            return Attach::Failed(format!("Couldn't open the terminal's connection: {m}"));
+        }
+        self.ensure_open(cx);
+        if self.is_opening() { Attach::Wait } else { Attach::Failed("Not connected. Reconnect, then run it again.".into()) }
     }
 
-    /// Writes a run's results into block `id`; the last result's table.
-    fn take_gated(&mut self, id: u64, sql: &str, gated: Gated<Vec<StatementResult>>, cx: &mut Context<Self>) -> Option<Table> {
+    /// Writes a statement's result into block `id`, with what follows it
+    /// (DBMS_OUTPUT before, mysql warnings after); the table, the mark and
+    /// what to do next.
+    fn take_result(&mut self, id: u64, r: &StatementResult, expanded: bool, in_txn: bool, cx: &mut Context<Self>) -> (Vec<Line>, Mark, OnError) {
+        let failed = matches!(r.outcome, Outcome::Error(_) | Outcome::Unknown(_));
+        let on_error = self.console.observe(r, in_txn);
+        let text = self.console.format(r, expanded);
+        let kind = if failed { LineKind::Error } else { LineKind::Out };
+        let mut lines: Vec<Line> = if text.is_empty() { Vec::new() } else { text.lines().map(|l| Line::new(kind, l)).collect() };
+        if let Some(note) = &r.note {
+            lines.push(Line::new(LineKind::Note, note.clone()));
+        }
+        if let Some(b) = self.block_mut(id) {
+            b.statements.push(r.sql.clone());
+            if let Outcome::Rows(rows) = &r.outcome {
+                b.table = Some(Table::from_result(rows));
+            }
+        }
+        let _ = cx;
+        (lines, if failed { Mark::Error } else { Mark::Ok }, on_error)
+    }
+
+    /// Refused: "Not run: {why}", then the alternative, else that nothing
+    /// was sent.
+    fn refusal_lines(&self, why: &str, instead: &str, cx: &App) -> Vec<Line> {
+        let mut out = vec![Line::new(LineKind::Refused, format!("Not run: {why}"))];
+        out.push(if instead.is_empty() {
+            Line::muted(format!("Nothing was sent to {}.", self.connection_name(cx)))
+        } else {
+            Line::muted(instead.to_string())
+        });
+        out
+    }
+
+    fn gate_lines(&mut self, id: u64, queued: &Queued, c: jnana_db::Confirmation, cx: &mut Context<Self>) -> Vec<Line> {
         let name = self.connection_name(cx);
-        match gated {
-            Gated::Ran(results) => {
-                let mut table = None;
-                let txn_open = self.txn(cx).is_some();
-                for r in results {
-                    let (lines, mark) = self.result_lines(&r);
-                    if let Some(b) = self.block_mut(id) {
-                        b.statements.push(r.sql.clone());
-                        if let Outcome::Rows(rows) = &r.outcome {
-                            let t = Table::from_result(rows);
-                            b.table = Some(t.clone());
-                            table = Some(t);
+        let mut lines: Vec<Line> = c
+            .reasons
+            .iter()
+            .map(|r| {
+                Line::new(
+                    LineKind::Note,
+                    match r {
+                        jnana_db::Reason::UnboundedWrite { verb, table } => {
+                            format!("{verb} has no WHERE: it changes every row of {}.", table.as_deref().unwrap_or("the table"))
                         }
-                    }
-                    if mark == Mark::Error && self.engine == Engine::Postgres && txn_open {
-                        self.aborted = true;
-                    }
-                    if is_txn_end(&r.sql) && mark != Mark::Error {
-                        self.aborted = false;
-                    }
-                    self.push_lines(id, lines, mark, cx);
-                }
-                cx.emit(TerminalEvent::StateChanged);
-                table
-            }
-            Gated::NeedsConfirmation(c) => {
-                let mut lines: Vec<Line> = c
-                    .reasons
-                    .iter()
-                    .map(|r| {
-                        Line::new(
-                            LineKind::Note,
-                            match r {
-                                jnana_db::Reason::UnboundedWrite { verb, table } => {
-                                    format!("{verb} has no WHERE: it changes every row of {}.", table.as_deref().unwrap_or("the table"))
-                                }
-                                jnana_db::Reason::ImplicitCommit { verb, .. } => {
-                                    format!("{verb} commits at once on {name}; it can't be rolled back.")
-                                }
-                                jnana_db::Reason::AnalyzeRuns { verb } => format!("EXPLAIN ANALYZE runs the {verb}."),
-                            },
-                        )
-                    })
-                    .collect();
-                lines.push(Line::muted("Run anyway, or Esc to leave it."));
-                self.confirm = Some(PendingConfirm { block: id, sql: sql.to_string(), token: c.token });
-                self.push_lines(id, lines, Mark::Refused, cx);
-                None
-            }
-            Gated::Refused(r) => {
-                self.push_lines(
-                    id,
-                    vec![Line::new(LineKind::Refused, format!("Not run: {}", r.message)), Line::muted(format!("Nothing was sent to {name}."))],
-                    Mark::Refused,
-                    cx,
-                );
-                None
-            }
-        }
-    }
-
-    fn result_lines(&self, r: &StatementResult) -> (Vec<Line>, Mark) {
-        match &r.outcome {
-            Outcome::Rows(rows) => (self.console.format(rows).lines().map(Line::out).collect(), Mark::Ok),
-            Outcome::Affected(n) => (vec![Line::out(affected(self.engine, &r.sql, *n))], Mark::Ok),
-            Outcome::Error(m) | Outcome::Unknown(m) => (m.lines().map(|l| Line::new(LineKind::Error, l)).collect(), Mark::Error),
-        }
+                        jnana_db::Reason::ImplicitCommit { verb, .. } => format!("{verb} commits at once on {name}; it can't be rolled back."),
+                        jnana_db::Reason::AnalyzeRuns { verb } => format!("EXPLAIN ANALYZE runs the {verb}."),
+                    },
+                )
+            })
+            .collect();
+        lines.push(Line::muted("Run anyway, or Esc to leave it."));
+        self.confirm = Some(PendingConfirm { block: id, queued: queued.clone(), token: c.token, left: 0 });
+        lines
     }
 
     // -----------------------------------------------------------------------
@@ -807,14 +1045,29 @@ impl TerminalTab {
     #[cfg(feature = "test-support")]
     pub fn simulate(&mut self, answer: Simulated) {
         self.simulated = Some(answer);
+        self.link = Link::Closed;
     }
 }
 
-/// What `start_sql` hands the run.
-enum Pending {
-    Live { acquire: jnana_db::Acquire, row_limit: usize, req: RunRequest },
+/// What [`TerminalTab::run_session`] found.
+enum Attach {
+    Ready(Arc<UserSession>),
+    Wait,
+    Failed(String),
     #[cfg(feature = "test-support")]
-    Simulated(Option<Gated<Vec<StatementResult>>>),
+    Simulated,
+}
+
+fn placeholder(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Postgres => "Type SQL, or \\? for commands",
+        Engine::MySql => "Type SQL, or help for commands",
+        Engine::Oracle => "Type SQL, or HELP for commands",
+    }
+}
+
+fn plural(n: usize, one: &'static str, many: &'static str) -> &'static str {
+    if n == 1 { one } else { many }
 }
 
 fn worse(a: Mark, b: Mark) -> Mark {
@@ -831,79 +1084,88 @@ fn is_production(p: &jnana_db::ConnectionProfile) -> bool {
     p.environment == Some(jnana_db::Environment::Production)
 }
 
-fn is_txn_end(sql: &str) -> bool {
-    matches!(jnana_db::sql::first_keyword(sql).as_str(), "ROLLBACK" | "COMMIT" | "END" | "ABORT")
-}
-
-/// The engine client's line for a statement that changed rows.
-fn affected(engine: Engine, sql: &str, n: u64) -> String {
-    let words = jnana_db::sql::leading_keywords(sql, 2);
-    let verb = words.first().cloned().unwrap_or_default();
-    let dml = matches!(verb.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE");
-    match engine {
-        Engine::Postgres if verb == "INSERT" => format!("INSERT 0 {n}"),
-        Engine::Postgres if dml => format!("{verb} {n}"),
-        Engine::Postgres => words.join(" "),
-        Engine::MySql => format!("Query OK, {n} {} affected", if n == 1 { "row" } else { "rows" }),
-        Engine::Oracle if dml => {
-            let done = match verb.as_str() {
-                "INSERT" => "created",
-                "UPDATE" => "updated",
-                "DELETE" => "deleted",
-                _ => "merged",
-            };
-            format!("{n} {} {done}.", if n == 1 { "row" } else { "rows" })
+/// Waits for the terminal's session; `None` when the tab is gone, else the
+/// session (or `None` in a simulated run) or why there is none.
+async fn attach(this: &WeakEntity<TerminalTab>, cx: &mut AsyncWindowContext) -> Option<Result<Option<Arc<UserSession>>, String>> {
+    loop {
+        match this.update(cx, |t, cx| t.run_session(cx)).ok()? {
+            Attach::Ready(s) => return Some(Ok(Some(s))),
+            Attach::Failed(m) => return Some(Err(m)),
+            #[cfg(feature = "test-support")]
+            Attach::Simulated => return Some(Ok(None)),
+            Attach::Wait => {
+                if this.read_with(cx, |t, _| t.running.as_ref().is_none_or(|r| r.cancelling)).unwrap_or(true) {
+                    return Some(Err("Cancelled before the terminal's connection opened.".into()));
+                }
+                cx.background_executor().timer(OPEN_POLL).await;
+            }
         }
-        Engine::Oracle => match verb.as_str() {
-            "COMMIT" => "Commit complete.".into(),
-            "ROLLBACK" => "Rollback complete.".into(),
-            _ => "Statement processed.".into(),
-        },
     }
 }
 
-/// One step of block `id`; more steps to run first (a file's statements),
-/// or `None` when the tab is gone.
-async fn run_step(
-    this: &WeakEntity<TerminalTab>,
-    id: u64,
-    step: Step,
-    base: Option<PathBuf>,
-    cx: &mut AsyncWindowContext,
-) -> Option<Vec<(Step, Option<PathBuf>)>> {
-    let push = |lines: Vec<Line>, mark: Mark, cx: &mut AsyncWindowContext| {
-        this.update(cx, |t, cx| t.push_lines(id, lines, mark, cx)).ok()
-    };
+/// Runs a future on the database runtime from a window task; `None` when
+/// the tab is already gone.
+async fn on_db<F>(this: &WeakEntity<TerminalTab>, _cx: &mut AsyncWindowContext, fut: F) -> Option<F::Output>
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    this.upgrade()?;
+    // `on_tokio`'s future borrows the context it is given; a `'static` unit
+    // keeps it free of the window's.
+    Some(jnana_ui::on_tokio(&(), fut).await)
+}
+
+fn push(this: &WeakEntity<TerminalTab>, id: u64, lines: Vec<Line>, mark: Mark, cx: &mut AsyncWindowContext) -> Option<()> {
+    this.update(cx, |t, cx| t.push_lines(id, lines, mark, cx)).ok()
+}
+
+/// One step of block `id` (`token`: an answered confirmation); `None` when
+/// the tab is gone.
+async fn run_step(this: &WeakEntity<TerminalTab>, id: u64, q: Queued, token: Option<ConfirmToken>, cx: &mut AsyncWindowContext) -> Option<Flow> {
     let (cwd, name) = this.read_with(cx, |t, cx| (t.cwd.clone(), t.connection_name(cx))).ok()?;
+    let base = q.file.as_deref().and_then(Path::parent).map(Path::to_path_buf);
     let resolve = |p: &Path| files::resolve(p, base.as_deref(), &cwd);
-    let nothing_sent = Line::muted(format!("Nothing was sent to {name}."));
-    match step {
-        Step::Sql { text, .. } => {
-            run_sql(this, id, text, base.clone(), None, cx).await?;
+    match q.step.clone() {
+        Step::Sql { text, expanded, output } => {
+            return run_sql(this, id, &q, &text, expanded, output.map(|p| resolve(&p)), token, cx).await;
         }
+        Step::Watch { text, every, expanded } => return run_watch(this, id, &q, &text, every, expanded, cx).await,
         Step::Output(text) => {
             if !text.is_empty() {
-                push(text.lines().map(Line::out).collect(), Mark::Ok, cx)?;
+                push(this, id, text.lines().map(Line::out).collect(), Mark::Ok, cx)?;
             }
         }
-        Step::Meta(m) => {
-            push(vec![Line::new(LineKind::Refused, format!("{} isn't available yet.", m.command)), nothing_sent], Mark::Refused, cx)?;
+        Step::Input(text) => {
+            this.update(cx, |t, _| t.put_back = Some(text)).ok()?;
         }
+        Step::Error(message) => {
+            push(this, id, message.lines().map(|l| Line::new(LineKind::Error, l)).collect(), Mark::Error, cx)?;
+        }
+        Step::Quit => {
+            this.update(cx, |_, cx| cx.emit(TerminalEvent::Quit)).ok()?;
+            return Some(Flow::Stop);
+        }
+        Step::Meta(meta) => return run_meta(this, id, meta, cx).await,
         Step::Refused { why, instead, .. } => {
-            let mut out = vec![Line::new(LineKind::Refused, format!("Not run: {why}"))];
-            if !instead.is_empty() {
-                out.push(Line::muted(instead));
-            }
-            out.push(nothing_sent);
-            push(out, Mark::Refused, cx)?;
+            let lines = this.read_with(cx, |t, cx| t.refusal_lines(&why, &instead, cx)).ok()?;
+            push(this, id, lines, Mark::Refused, cx)?;
         }
         Step::Unsupported { command } => {
-            push(vec![Line::new(LineKind::Refused, format!("{command} isn't supported in Jnana's terminal yet.")), nothing_sent], Mark::Refused, cx)?;
+            let lines = vec![
+                Line::new(LineKind::Refused, format!("{}.", console::unsupported_message(&command))),
+                Line::muted(format!("Nothing was sent to {name}.")),
+            ];
+            push(this, id, lines, Mark::Refused, cx)?;
         }
         Step::Edit { text } => {
             this.update(cx, |t, cx| {
                 let text = if text.trim().is_empty() {
-                    t.blocks.iter().rev().find_map(|b| b.statements.last().cloned()).unwrap_or_default()
+                    t.console
+                        .last_statement()
+                        .map(str::to_string)
+                        .or_else(|| t.blocks.iter().rev().find_map(|b| b.statements.last().cloned()))
+                        .unwrap_or_default()
                 } else {
                     text
                 };
@@ -912,172 +1174,43 @@ async fn run_step(
             })
             .ok()?;
         }
-        Step::File(op) => return run_file(this, id, op, base.clone(), &resolve, cx).await,
+        Step::File(op) => return run_file(this, id, &q, op, &resolve, token, cx).await,
     }
-    Some(Vec::new())
+    Some(Flow::Next(Vec::new()))
 }
 
-async fn run_file(
-    this: &WeakEntity<TerminalTab>,
-    id: u64,
-    op: FileOp,
-    base: Option<PathBuf>,
-    resolve: &dyn Fn(&Path) -> PathBuf,
-    cx: &mut AsyncWindowContext,
-) -> Option<Vec<(Step, Option<PathBuf>)>> {
-    let push = |lines: Vec<Line>, mark: Mark, cx: &mut AsyncWindowContext| this.update(cx, |t, cx| t.push_lines(id, lines, mark, cx)).ok();
-    let failed = |path: &Path, e: std::io::Error| vec![Line::linked(LineKind::Error, format!("{}: {e}", path.display()), path.to_path_buf())];
-    match op {
-        FileOp::Execute { path, relative } => {
-            // Decision 11: relative paths resolve from the folder of the file
-            // being run, for `\i` as for `\ir`.
-            let _ = relative;
-            let path = resolve(&path);
-            match files::read_text(&path) {
-                Err(e) => push(failed(&path, e), Mark::Error, cx)?,
-                Ok(text) => {
-                    let steps = this.update(cx, |t, _| t.console.parse(&text)).ok()?;
-                    let n = steps.iter().filter(|s| matches!(s, Step::Sql { .. })).count();
-                    let header = format!("{} · {n} {}", path.display(), if n == 1 { "statement" } else { "statements" });
-                    push(vec![Line::linked(LineKind::Muted, header, path.clone())], Mark::Ok, cx)?;
-                    let folder = path.parent().map(Path::to_path_buf);
-                    let mut out = Vec::new();
-                    let mut i = 0;
-                    for s in steps {
-                        if let Step::Sql { text, .. } = &s {
-                            i += 1;
-                            let first = text.lines().next().unwrap_or_default();
-                            out.push((Step::Output(String::new()), folder.clone()));
-                            out.push((Step::Output(format!("{i} of {n}   {first}")), folder.clone()));
-                        }
-                        out.push((s, folder.clone()));
-                    }
-                    return Some(out);
-                }
-            }
-        }
-        FileOp::LoadStatement { path } => {
-            let path = resolve(&path);
-            match files::read_text(&path) {
-                Err(e) => push(failed(&path, e), Mark::Error, cx)?,
-                Ok(text) => {
-                    this.update_in(cx, |t, window, cx| t.set_input(text.trim_end(), window, cx)).ok()?;
-                    push(vec![Line::linked(LineKind::Muted, format!("Loaded {} into the prompt.", path.display()), path)], Mark::Ok, cx)?;
-                }
-            }
-        }
-        FileOp::WriteOutput { path: None } => {
-            let was = this.update(cx, |t, _| t.spool.take()).ok()?;
-            let text = match was {
-                Some(p) => vec![Line::linked(LineKind::Muted, format!("Output comes back here; {} is closed.", p.display()), p)],
-                None => vec![Line::muted("Output already comes here.")],
-            };
-            push(text, Mark::Ok, cx)?;
-        }
-        FileOp::WriteOutput { path: Some(path) } => {
-            let path = resolve(&path);
-            match files::start_output(&path) {
-                Err(e) => push(failed(&path, e), Mark::Error, cx)?,
-                Ok(()) => {
-                    this.update(cx, |t, _| t.spool = Some(path.clone())).ok()?;
-                    push(
-                        vec![
-                            Line::linked(LineKind::Out, format!("Output goes to {}", path.display()), path),
-                            Line::muted("Results are written there until \\o on its own sends them back here."),
-                        ],
-                        Mark::Ok,
-                        cx,
-                    )?;
-                }
-            }
-        }
-        FileOp::WriteStatement { path } => {
-            let path = resolve(&path);
-            let last = this.read_with(cx, |t, _| t.blocks.iter().rev().find_map(|b| b.statements.last().cloned())).ok()?;
-            match last {
-                None => push(vec![Line::new(LineKind::Refused, "No statement to write yet.")], Mark::Refused, cx)?,
-                Some(sql) => match files::write_text(&path, &format!("{sql};\n")) {
-                    Err(e) => push(failed(&path, e), Mark::Error, cx)?,
-                    Ok(()) => push(vec![Line::linked(LineKind::Out, format!("Wrote the statement to {}", path.display()), path)], Mark::Ok, cx)?,
-                },
-            }
-        }
-        FileOp::WriteData { query, path, format } => {
-            let path = resolve(&path);
-            let table = run_sql(this, id, query, base, None, cx).await?;
-            if let Some(table) = table {
-                match files::write_data(&path, &table, format) {
-                    Err(e) => push(failed(&path, e), Mark::Error, cx)?,
-                    Ok(n) => push(
-                        vec![Line::out(format!("COPY {n}")), Line::linked(LineKind::Muted, format!("Wrote {n} rows to {}", path.display()), path)],
-                        Mark::Ok,
-                        cx,
-                    )?,
-                }
-            }
-        }
-        FileOp::ReadData { path, table, format } => {
-            let path = resolve(&path);
-            match files::read_data(&path, format) {
-                Err(e) => push(failed(&path, e), Mark::Error, cx)?,
-                Ok(rows) => {
-                    let engine = this.read_with(cx, |t, _| t.engine).ok()?;
-                    let script = insert_script(engine, &table, &rows);
-                    push(vec![Line::linked(LineKind::Muted, format!("Reading {} rows from {}", rows.len(), path.display()), path)], Mark::Ok, cx)?;
-                    if !script.is_empty() {
-                        // Inserts go through the gate like any typed write (Production waits for Commit).
-                        run_sql(this, id, script, base, None, cx).await?;
-                    }
-                }
-            }
-        }
-    }
-    Some(Vec::new())
-}
-
-/// `\copy t FROM file` until `jnana_db::console::copy_in` lands: one
-/// INSERT per row, empty fields as NULL.
-fn insert_script(engine: Engine, table: &str, rows: &[Vec<String>]) -> String {
-    rows.iter()
-        .map(|r| {
-            let values: Vec<String> =
-                r.iter().map(|v| if v.is_empty() { "NULL".to_string() } else { jnana_db::sql::quote_literal(v, engine) }).collect();
-            format!("INSERT INTO {table} VALUES ({});", values.join(", "))
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// Runs `sql` for block `id` and writes its output there; the last result's
-/// table (`Some(None)` when it had none), or `None` when the tab is gone.
+/// A statement through the gate on the terminal's session.
+#[allow(clippy::too_many_arguments)]
 async fn run_sql(
     this: &WeakEntity<TerminalTab>,
     id: u64,
-    sql: String,
-    file: Option<PathBuf>,
+    q: &Queued,
+    text: &str,
+    expanded: bool,
+    output: Option<PathBuf>,
     token: Option<ConfirmToken>,
     cx: &mut AsyncWindowContext,
-) -> Option<Option<Table>> {
-    let pending = this.update(cx, |t, cx| t.start_sql(&sql, file, token, cx)).ok()?;
-    let gated = match pending {
-        Err(message) => {
-            this.update(cx, |t, cx| t.push_lines(id, vec![Line::new(LineKind::Error, message)], Mark::Error, cx)).ok()?;
-            return Some(None);
+) -> Option<Flow> {
+    if text.trim().is_empty() {
+        return Some(Flow::Next(Vec::new()));
+    }
+    let session = match attach(this, cx).await? {
+        Ok(s) => s,
+        Err(m) => {
+            push(this, id, vec![Line::new(LineKind::Error, m)], Mark::Error, cx)?;
+            return Some(Flow::Stop);
         }
-        Ok(Pending::Live { acquire, row_limit, req }) => {
-            let lease = match acquire.await {
-                Ok(lease) => lease,
-                Err(e) => {
-                    let message = match e {
-                        jnana_db::AcquireError::Open(m) => m,
-                        jnana_db::AcquireError::Closed => "Not connected. Reconnect, then run it again.".into(),
-                    };
-                    this.update(cx, |t, cx| t.push_lines(id, vec![Line::new(LineKind::Error, message)], Mark::Error, cx)).ok()?;
-                    return Some(None);
-                }
-            };
-            let (handle, done) = lease.start_script(&sql, row_limit, req);
-            drop(lease);
+    };
+    // Decision 10: server-side files go through as SQL, with a warning on Production.
+    let (engine, production, title, row_limit) = this
+        .read_with(cx, |t, cx| (t.engine, t.is_production(cx), t.title(), ConnectionRegistry::global(cx).read(cx).row_limit(cx)))
+        .ok()?;
+    if production && let Some(w) = console::server_side_file(engine, text) {
+        push(this, id, vec![Line::new(LineKind::Note, w)], Mark::Ok, cx)?;
+    }
+    let gated = match &session {
+        Some(session) => {
+            let (handle, done) = session.start_console(text, row_limit, record::request(&title, token, q.file.clone()));
             this.update(cx, |t, _| {
                 if let Some(r) = t.running.as_mut().filter(|r| r.block == id) {
                     r.handle = Some(handle);
@@ -1086,16 +1219,338 @@ async fn run_sql(
             .ok()?;
             match done.await {
                 Ok(g) => g,
-                // The run was dropped before it started.
-                Err(_) => return Some(None),
+                // The run was dropped before it finished (the tab closed).
+                Err(_) => return Some(Flow::Stop),
             }
         }
-        #[cfg(feature = "test-support")]
-        Ok(Pending::Simulated(Some(g))) => g,
-        #[cfg(feature = "test-support")]
-        Ok(Pending::Simulated(None)) => std::future::pending().await,
+        None => simulated(this, text, cx).await?,
     };
-    this.update(cx, |t, cx| t.take_gated(id, &sql, gated, cx)).ok()
+    let in_txn = session.as_ref().is_some_and(|s| s.snapshot().txn.is_some());
+    match gated {
+        Gated::Ran(r) => {
+            let (mut lines, mark, on_error) = this.update(cx, |t, cx| t.take_result(id, &r, expanded, in_txn, cx)).ok()?;
+            // What the console reads after the statement: DBMS_OUTPUT goes
+            // above the result, mysql warnings below it.
+            if let Some(session) = &session {
+                let follow = this.read_with(cx, |t, _| t.console.follow_up(&r.sql)).ok()?;
+                for meta in follow {
+                    match meta {
+                        Meta::ServerOutput => {
+                            let s = session.clone();
+                            let read = on_db(this, cx, async move { console::server_output(&s).await }).await?;
+                            let shown = this.update(cx, |t, _| read.ok().and_then(|l| t.console.server_output(l))).ok()?;
+                            if let Some(text) = shown {
+                                let mut above: Vec<Line> = text.lines().map(Line::out).collect();
+                                above.append(&mut lines);
+                                lines = above;
+                            }
+                        }
+                        other => {
+                            let (s, f) = (session.clone(), this.read_with(cx, |t, _| t.console.formatter()).ok()?);
+                            if let Ok(text) = on_db(this, cx, async move { console::describe(&s, &other, &f).await }).await?
+                                && !text.is_empty()
+                            {
+                                lines.extend(text.lines().map(Line::out));
+                            }
+                        }
+                    }
+                }
+            }
+            // psql `\g file`: the result goes to the file instead.
+            if let Some(path) = output.filter(|_| mark == Mark::Ok) {
+                let text = lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+                lines = match files::write_text(&path, &format!("{text}\n")) {
+                    Ok(()) => vec![Line::linked(LineKind::Muted, format!("Wrote the result to {}", path.display()), path)],
+                    Err(e) => vec![Line::linked(LineKind::Error, format!("{}: {e}", path.display()), path)],
+                };
+            }
+            push(this, id, lines, mark, cx)?;
+            match on_error {
+                OnError::Continue => Some(Flow::Next(Vec::new())),
+                OnError::Stop { then } => {
+                    if let (Some(end), Some(session)) = (then, &session) {
+                        let sql = match end {
+                            EndTxn::Commit => "COMMIT",
+                            EndTxn::Rollback => "ROLLBACK",
+                        };
+                        let (handle, done) = session.start_console(sql, 0, record::request(&title, None, None));
+                        let ended = done.await;
+                        drop(handle);
+                        if let Ok(Gated::Ran(r)) = ended {
+                            let (lines, mark, _) = this.update(cx, |t, cx| t.take_result(id, &r, false, false, cx)).ok()?;
+                            push(this, id, lines, mark, cx)?;
+                        }
+                    }
+                    Some(Flow::Stop)
+                }
+            }
+        }
+        Gated::NeedsConfirmation(c) => {
+            let lines = this.update(cx, |t, cx| t.gate_lines(id, q, c, cx)).ok()?;
+            push(this, id, lines, Mark::Refused, cx)?;
+            Some(Flow::Stop)
+        }
+        Gated::Refused(r) => {
+            let lines = this.read_with(cx, |t, cx| t.refusal_lines(&r.message, "", cx)).ok()?;
+            push(this, id, lines, Mark::Refused, cx)?;
+            Some(Flow::Stop)
+        }
+    }
+}
+
+/// psql `\watch`: the statement again every `every`, until Esc.
+async fn run_watch(
+    this: &WeakEntity<TerminalTab>,
+    id: u64,
+    q: &Queued,
+    text: &str,
+    every: Duration,
+    expanded: bool,
+    cx: &mut AsyncWindowContext,
+) -> Option<Flow> {
+    loop {
+        let header = format!("{} (every {})", chrono::Local::now().format("%a %d %b %Y %H:%M:%S"), crate::prompt::duration(every));
+        push(this, id, vec![Line::muted(header)], Mark::Ok, cx)?;
+        if let Flow::Stop = run_sql(this, id, q, text, expanded, None, None, cx).await? {
+            return Some(Flow::Stop);
+        }
+        push(this, id, vec![Line::out("")], Mark::Ok, cx)?;
+        cx.background_executor().timer(every).await;
+        if this.read_with(cx, |t, _| t.running.as_ref().is_none_or(|r| r.cancelling || r.block != id)).unwrap_or(true) {
+            return Some(Flow::Stop);
+        }
+    }
+}
+
+/// A catalog or session command, run with `describe`.
+async fn run_meta(this: &WeakEntity<TerminalTab>, id: u64, meta: Meta, cx: &mut AsyncWindowContext) -> Option<Flow> {
+    let session = match attach(this, cx).await? {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            push(this, id, vec![Line::muted("(no server in this run)")], Mark::Ok, cx)?;
+            return Some(Flow::Next(Vec::new()));
+        }
+        Err(m) => {
+            push(this, id, vec![Line::new(LineKind::Error, m)], Mark::Error, cx)?;
+            return Some(Flow::Stop);
+        }
+    };
+    let text = if meta == Meta::ServerOutput {
+        let s = session.clone();
+        match on_db(this, cx, async move { console::server_output(&s).await }).await? {
+            Ok(lines) => Ok(this.update(cx, |t, _| t.console.server_output(lines)).ok()?.unwrap_or_default()),
+            Err(e) => Err(e),
+        }
+    } else {
+        let f = this.read_with(cx, |t, _| t.console.formatter()).ok()?;
+        on_db(this, cx, async move { console::describe(&session, &meta, &f).await }).await?
+    };
+    match text {
+        Ok(text) => push(this, id, text.lines().map(Line::out).collect(), Mark::Ok, cx)?,
+        Err(e) => push(this, id, format!("{e:#}").lines().map(|l| Line::new(LineKind::Error, l)).collect(), Mark::Error, cx)?,
+    }
+    Some(Flow::Next(Vec::new()))
+}
+
+/// A file command: the console parsed it, the terminal does the I/O.
+async fn run_file(
+    this: &WeakEntity<TerminalTab>,
+    id: u64,
+    q: &Queued,
+    op: FileOp,
+    resolve: &dyn Fn(&Path) -> PathBuf,
+    token: Option<ConfirmToken>,
+    cx: &mut AsyncWindowContext,
+) -> Option<Flow> {
+    let failed = |path: &Path, e: std::io::Error| vec![Line::linked(LineKind::Error, format!("{}: {e}", path.display()), path.to_path_buf())];
+    match op {
+        FileOp::Execute { path, relative } => {
+            // Decision 11: relative paths resolve from the folder of the file
+            // being run (`\ir`, `@@`, and `\i`, `@` inside a file alike).
+            let _ = relative;
+            let path = resolve(&path);
+            if q.depth >= MAX_DEPTH {
+                push(this, id, vec![Line::new(LineKind::Error, format!("{}: files nested more than {MAX_DEPTH} deep; stopped.", path.display()))], Mark::Error, cx)?;
+                return Some(Flow::Stop);
+            }
+            match files::read_text(&path) {
+                Err(e) => {
+                    push(this, id, failed(&path, e), Mark::Error, cx)?;
+                    return Some(Flow::Stop);
+                }
+                Ok(text) => {
+                    let steps = this.update(cx, |t, _| t.console.parse_script(&text)).ok()?;
+                    let n = steps.iter().filter(|s| matches!(s, Step::Sql { .. } | Step::Watch { .. })).count();
+                    let header = format!("{} · {n} {}", path.display(), plural(n, "statement", "statements"));
+                    push(this, id, vec![Line::linked(LineKind::Muted, header, path.clone())], Mark::Ok, cx)?;
+                    let mut out = Vec::new();
+                    let mut i = 0;
+                    for s in steps {
+                        if let Step::Sql { text, .. } = &s {
+                            i += 1;
+                            let first = text.lines().next().unwrap_or_default();
+                            let line = format!("{i} of {n}   {first}");
+                            out.push(Queued { step: Step::Output(String::new()), file: Some(path.clone()), depth: q.depth + 1 });
+                            out.push(Queued { step: Step::Output(line), file: Some(path.clone()), depth: q.depth + 1 });
+                        }
+                        out.push(Queued { step: s, file: Some(path.clone()), depth: q.depth + 1 });
+                    }
+                    return Some(Flow::Next(out));
+                }
+            }
+        }
+        FileOp::LoadStatement { path } => {
+            let path = resolve(&path);
+            match files::read_text(&path) {
+                Err(e) => push(this, id, failed(&path, e), Mark::Error, cx)?,
+                Ok(text) => {
+                    this.update(cx, |t, _| t.put_back = Some(text.trim_end().to_string())).ok()?;
+                    push(this, id, vec![Line::linked(LineKind::Muted, format!("Loaded {} into the prompt.", path.display()), path)], Mark::Ok, cx)?;
+                }
+            }
+        }
+        FileOp::WriteOutput { path: None, .. } => {
+            let was = this.update(cx, |t, _| t.spool.take()).ok()?;
+            let text = match was {
+                Some(p) => vec![Line::linked(LineKind::Muted, format!("Output comes back here; {} is closed.", p.display()), p)],
+                None => vec![Line::muted("Output already comes here.")],
+            };
+            push(this, id, text, Mark::Ok, cx)?;
+        }
+        FileOp::WriteOutput { path: Some(path), append } => {
+            let path = resolve(&path);
+            match files::start_output(&path, append) {
+                Err(e) => push(this, id, failed(&path, e), Mark::Error, cx)?,
+                Ok(()) => {
+                    this.update(cx, |t, _| t.spool = Some(path.clone())).ok()?;
+                    let verb = if append { "Output is added to" } else { "Output goes to" };
+                    push(
+                        this,
+                        id,
+                        vec![
+                            Line::linked(LineKind::Out, format!("{verb} {}", path.display()), path),
+                            Line::muted("Results are also written there until the output file is closed."),
+                        ],
+                        Mark::Ok,
+                        cx,
+                    )?;
+                }
+            }
+        }
+        FileOp::WriteStatement { path, text, append } => {
+            let path = resolve(&path);
+            let body = if text.ends_with('\n') { text } else { format!("{text}\n") };
+            let written = if append { files::append_text(&path, &body) } else { files::write_text(&path, &body) };
+            match written {
+                Err(e) => push(this, id, failed(&path, e), Mark::Error, cx)?,
+                Ok(()) => push(this, id, vec![Line::linked(LineKind::Out, format!("Wrote the statement to {}", path.display()), path)], Mark::Ok, cx)?,
+            }
+        }
+        FileOp::WriteData { query, path, format } => {
+            let session = match attach(this, cx).await? {
+                Ok(Some(s)) => s,
+                Ok(None) => return Some(Flow::Next(Vec::new())),
+                Err(m) => {
+                    push(this, id, vec![Line::new(LineKind::Error, m)], Mark::Error, cx)?;
+                    return Some(Flow::Stop);
+                }
+            };
+            let title = this.read_with(cx, |t, _| t.title()).ok()?;
+            let req = record::request(&title, token, q.file.clone());
+            let copied = on_db(this, cx, async move { console::copy_out(&session, &query, &format, req).await }).await?;
+            match copied {
+                Err(e) => push(this, id, format!("{e:#}").lines().map(|l| Line::new(LineKind::Error, l)).collect(), Mark::Error, cx)?,
+                Ok(Gated::Ran(c)) => {
+                    let summary = this.read_with(cx, |t, _| t.console.copied(c.rows, c.elapsed)).ok()?;
+                    let mut lines: Vec<Line> = Vec::new();
+                    match path.map(|p| resolve(&p)) {
+                        // `to stdout`: the data in the block.
+                        None => lines.extend(c.text.lines().map(Line::out)),
+                        Some(path) => match files::write_text(&path, &c.text) {
+                            Err(e) => {
+                                push(this, id, failed(&path, e), Mark::Error, cx)?;
+                                return Some(Flow::Stop);
+                            }
+                            Ok(()) => lines.push(Line::linked(
+                                LineKind::Muted,
+                                format!("Wrote {} {} to {}", c.rows, plural(c.rows as usize, "row", "rows"), path.display()),
+                                path,
+                            )),
+                        },
+                    }
+                    lines.extend(summary.lines().map(Line::out));
+                    push(this, id, lines, Mark::Ok, cx)?;
+                }
+                Ok(Gated::NeedsConfirmation(c)) => {
+                    let lines = this.update(cx, |t, cx| t.gate_lines(id, q, c, cx)).ok()?;
+                    push(this, id, lines, Mark::Refused, cx)?;
+                    return Some(Flow::Stop);
+                }
+                Ok(Gated::Refused(r)) => {
+                    let lines = this.read_with(cx, |t, cx| t.refusal_lines(&r.message, "", cx)).ok()?;
+                    push(this, id, lines, Mark::Refused, cx)?;
+                    return Some(Flow::Stop);
+                }
+            }
+        }
+        FileOp::ReadData { path, table, columns, format } => {
+            let path = resolve(&path);
+            let data = match files::read_text(&path) {
+                Ok(d) => d,
+                Err(e) => {
+                    push(this, id, failed(&path, e), Mark::Error, cx)?;
+                    return Some(Flow::Stop);
+                }
+            };
+            let session = match attach(this, cx).await? {
+                Ok(Some(s)) => s,
+                Ok(None) => return Some(Flow::Next(Vec::new())),
+                Err(m) => {
+                    push(this, id, vec![Line::new(LineKind::Error, m)], Mark::Error, cx)?;
+                    return Some(Flow::Stop);
+                }
+            };
+            push(this, id, vec![Line::linked(LineKind::Muted, format!("Reading {}", path.display()), path.clone())], Mark::Ok, cx)?;
+            let title = this.read_with(cx, |t, _| t.title()).ok()?;
+            // Through the Production gate like any typed write.
+            let req = record::request(&title, token, q.file.clone());
+            let started = Instant::now();
+            let loaded = on_db(this, cx, async move { console::copy_in(&session, &table, &columns, &format, &data, req).await }).await?;
+            match loaded {
+                Err(e) => push(this, id, format!("{e:#}").lines().map(|l| Line::new(LineKind::Error, l)).collect(), Mark::Error, cx)?,
+                Ok(Gated::Ran(n)) => {
+                    let summary = this.read_with(cx, |t, _| t.console.copied(n, started.elapsed())).ok()?;
+                    push(this, id, summary.lines().map(Line::out).collect(), Mark::Ok, cx)?;
+                }
+                Ok(Gated::NeedsConfirmation(c)) => {
+                    let lines = this.update(cx, |t, cx| t.gate_lines(id, q, c, cx)).ok()?;
+                    push(this, id, lines, Mark::Refused, cx)?;
+                    return Some(Flow::Stop);
+                }
+                Ok(Gated::Refused(r)) => {
+                    let lines = this.read_with(cx, |t, cx| t.refusal_lines(&r.message, "", cx)).ok()?;
+                    push(this, id, lines, Mark::Refused, cx)?;
+                    return Some(Flow::Stop);
+                }
+            }
+        }
+    }
+    Some(Flow::Next(Vec::new()))
+}
+
+/// A simulated run's answer (headless tests); never without the feature.
+#[cfg(feature = "test-support")]
+async fn simulated(this: &WeakEntity<TerminalTab>, text: &str, cx: &mut AsyncWindowContext) -> Option<Gated<StatementResult>> {
+    let answer = this.read_with(cx, |t, _| t.simulated.clone()).ok()??;
+    match answer(text) {
+        Some(g) => Some(g),
+        None => std::future::pending().await,
+    }
+}
+
+#[cfg(not(feature = "test-support"))]
+async fn simulated(_: &WeakEntity<TerminalTab>, _: &str, _: &mut AsyncWindowContext) -> Option<Gated<StatementResult>> {
+    None
 }
 
 #[cfg(test)]
@@ -1103,16 +1558,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn affected_lines_read_like_the_clients() {
-        assert_eq!(affected(Engine::Postgres, "update t set a = 1", 42), "UPDATE 42");
-        assert_eq!(affected(Engine::Postgres, "insert into t values (1)", 1), "INSERT 0 1");
-        assert_eq!(affected(Engine::MySql, "delete from t", 2), "Query OK, 2 rows affected");
-        assert_eq!(affected(Engine::Oracle, "update t set a = 1", 1), "1 row updated.");
+    fn the_worst_mark_wins() {
+        assert_eq!(worse(Mark::Ok, Mark::Refused), Mark::Refused);
+        assert_eq!(worse(Mark::Error, Mark::Refused), Mark::Error);
+        assert_eq!(worse(Mark::Error, Mark::Cancelled), Mark::Cancelled);
     }
 
     #[test]
-    fn data_files_load_as_inserts() {
-        let rows = vec![vec!["1".to_string(), "it's".into()], vec!["2".into(), String::new()]];
-        assert_eq!(insert_script(Engine::Postgres, "t", &rows), "INSERT INTO t VALUES ('1', 'it''s');\nINSERT INTO t VALUES ('2', NULL);");
+    fn placeholders_name_each_clients_help() {
+        assert!(placeholder(Engine::Postgres).contains("\\?"));
+        assert!(placeholder(Engine::MySql).contains("help"));
+        assert!(placeholder(Engine::Oracle).contains("HELP"));
     }
 }

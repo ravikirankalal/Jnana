@@ -5,14 +5,18 @@
 //! nothing ever starts a program (decisions 1–11, docs/PHASE6.md).
 
 pub mod block;
-pub mod console;
 mod complete;
 pub mod files;
 pub mod history;
 pub mod prompt;
+pub mod record;
 mod search;
 pub mod store;
 mod tab;
+
+/// The engine console (db-owner): parsing, completeness, prompts, native
+/// formatting. The terminal performs its steps.
+pub use jnana_db::console;
 
 use gpui_kit::{App, actions};
 use jnana_ui::actions::key_binding;
