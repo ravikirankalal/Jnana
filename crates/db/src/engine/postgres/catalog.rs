@@ -10,7 +10,7 @@ use tokio::sync::Mutex;
 use crate::{
     ColumnInfo, DbObject, Engine, ObjectKind, Origin, Tracer,
     inspect::{self, ConstraintInfo, ConstraintKind, IndexInfo, PgColumnDef, TableDetails},
-    postgres::describe_error,
+    engine::postgres::driver::describe_error,
     sql::{quote_ident, quote_literal},
 };
 
@@ -88,7 +88,7 @@ ORDER BY 1, 2";
         let (s, t) = (quote_literal(schema, Engine::Postgres), quote_literal(table, Engine::Postgres));
         let sql = format!(
             "SELECT a.attname, format_type(a.atttypid, a.atttypmod), (NOT a.attnotnull)::text,
-       COALESCE(i.indisprimary, false)::text, pg_get_expr(d.adbin, d.adrelid)
+       COALESCE(i.indisprimary, false)::text, pg_get_expr(d.adbin, d.adrelid), format_type(a.atttypid, NULL)
 FROM pg_attribute a
 JOIN pg_class c ON c.oid = a.attrelid
 JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -107,6 +107,7 @@ ORDER BY a.attnum"
                 primary_key: r[3].as_deref() == Some("true"),
                 foreign_key: false,
                 default: r[4].clone(),
+                bind_type: r[5].clone(),
             })
             .collect())
     }
@@ -145,7 +146,8 @@ WHERE n.nspname = {s} AND c.relname = {t}"
                     "SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull::text,
        pg_get_expr(d.adbin, d.adrelid), a.attidentity::text, a.attgenerated::text,
        EXISTS (SELECT 1 FROM pg_index i
-               WHERE i.indrelid = a.attrelid AND i.indisprimary AND a.attnum = ANY((i.indkey::int2[])[0:i.indnkeyatts - 1]))::text
+               WHERE i.indrelid = a.attrelid AND i.indisprimary AND a.attnum = ANY((i.indkey::int2[])[0:i.indnkeyatts - 1]))::text,
+       format_type(a.atttypid, NULL)
 FROM pg_attribute a
 LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
 WHERE a.attrelid = {oid} AND a.attnum > 0 AND NOT a.attisdropped
@@ -175,6 +177,7 @@ ORDER BY a.attnum"
                 primary_key: r[6].as_deref() == Some("true"),
                 foreign_key: false,
                 default: d.default.clone(),
+                bind_type: r[7].clone(),
             })
             .collect();
 

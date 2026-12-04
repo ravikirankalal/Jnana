@@ -62,6 +62,8 @@ pub enum CancelUnavailable {
 /// What a connection can do, published at connect and on change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capabilities {
+    /// What the engine can do (static per engine).
+    pub engine: &'static crate::engine::EngineCapabilities,
     pub cancel: CancelPath,
     /// User sessions this connection may hold ([`ConnectionProfile::session_limit`]).
     pub session_limit: u8,
@@ -84,29 +86,10 @@ pub fn cancel_path(
         Ok(()) => CancelPath::ControlSession,
         Err(message) => CancelPath::Unavailable(CancelUnavailable::LaneFailed { message }),
     };
-    match engine {
-        Engine::Postgres | Engine::MySql => lane_path(lane),
-        Engine::Oracle => {
-            if break_usable && ORACLE_BREAK_VERIFIED {
-                return CancelPath::Break;
-            }
-            if has_alter_system == Some(false) {
-                return CancelPath::Unavailable(CancelUnavailable::NoPrivilege {
-                    privilege: "ALTER SYSTEM",
-                    user: user.to_string(),
-                });
-            }
-            if !serial_known {
-                return CancelPath::Unavailable(CancelUnavailable::SessionIdUnknown { user: user.to_string() });
-            }
-            let major = crate::meta::oracle::oracle_major(version);
-            if major != 0 && major < 18 {
-                return CancelPath::Unavailable(CancelUnavailable::ServerTooOld {
-                    version: version.trim_start_matches("Oracle").trim().to_string(),
-                });
-            }
-            lane_path(lane)
-        }
+    // Engine-specific reasons the lane can't cancel come first (Oracle).
+    match crate::engine::cancel_precheck(engine, version, serial_known, has_alter_system, break_usable, user) {
+        Some(path) => path,
+        None => lane_path(lane),
     }
 }
 
@@ -149,7 +132,7 @@ impl std::fmt::Display for CancelError {
 impl std::error::Error for CancelError {}
 
 /// The lane's own server session.
-enum ControlConn {
+pub(crate) enum ControlConn {
     Postgres(sqlx::postgres::PgConnection),
     MySql(sqlx::mysql::MySqlConnection),
     Oracle(oracle_rs::Connection),
@@ -157,11 +140,7 @@ enum ControlConn {
 
 impl ControlConn {
     async fn open(engine: Engine, p: &ConnectionProfile, ep: &Endpoint) -> anyhow::Result<Self> {
-        Ok(match engine {
-            Engine::Postgres => ControlConn::Postgres(crate::postgres::PgSession::connect_plain(p, ep).await?),
-            Engine::MySql => ControlConn::MySql(crate::mysql::MySession::connect_plain(p, ep).await?),
-            Engine::Oracle => ControlConn::Oracle(crate::oracle::OraSession::open(p, ep).await?),
-        })
+        crate::engine::open_control(engine, p, ep).await
     }
 
     /// Runs a cancel statement; `Ok(false)` when the server says there was
@@ -172,11 +151,11 @@ impl ControlConn {
                 .fetch_one(c)
                 .await
                 .map(|signalled| signalled.unwrap_or(false))
-                .map_err(|e| crate::postgres::describe_error(&e)),
+                .map_err(|e| crate::engine::postgres::driver::describe_error(&e)),
             ControlConn::MySql(c) => {
-                sqlx::raw_sql(AssertSqlSafe(sql.to_string())).execute(c).await.map(|_| true).map_err(|e| crate::mysql::describe_error(&e))
+                sqlx::raw_sql(AssertSqlSafe(sql.to_string())).execute(c).await.map(|_| true).map_err(|e| crate::engine::mysql::driver::describe_error(&e))
             }
-            ControlConn::Oracle(c) => c.execute(sql, &[]).await.map(|_| true).map_err(|e| crate::oracle::describe_error(&e)),
+            ControlConn::Oracle(c) => c.execute(sql, &[]).await.map(|_| true).map_err(|e| crate::engine::oracle::driver::describe_error(&e)),
         }
     }
 

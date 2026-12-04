@@ -393,11 +393,11 @@ pub fn refusal_for(
             return refuse(RefuseReason::ReadOnly);
         }
     }
-    if mode.confirm_commits && engine == Engine::MySql && switches_autocommit_on(stmt, engine) {
+    if mode.confirm_commits && switches_autocommit_on(stmt, engine) {
         return refuse(RefuseReason::AutocommitSwitch);
     }
     if let Source::Explain { analyze: true } = source {
-        if engine == Engine::Oracle {
+        if !engine.capabilities().explain_analyze {
             return refuse(RefuseReason::AnalyzeUnavailable);
         }
         if !plan::is_read_only(stmt, engine) && !in_txn && !mode.confirm_commits {
@@ -432,7 +432,8 @@ fn fold(in_txn: bool, stmt: &str, engine: Engine) -> bool {
 /// PostgreSQL `SET` would be undone by the guard's ROLLBACK). A read-only
 /// connection has the server's read-only mode and needs no wrap.
 pub fn guard(mode: Mode, engine: Engine, class: StatementClass, in_txn: bool) -> Guard {
-    if !mode.confirm_commits || mode.read_only || engine == Engine::Oracle || in_txn {
+    let caps = engine.capabilities();
+    if !mode.confirm_commits || mode.read_only || !caps.begins_explicitly || in_txn {
         return Guard::None;
     }
     match class {
@@ -440,7 +441,7 @@ pub fn guard(mode: Mode, engine: Engine, class: StatementClass, in_txn: bool) ->
         StatementClass::Write => Guard::Begin,
         // MySQL DDL commits at once: a BEGIN before it would only open and
         // commit an empty transaction.
-        StatementClass::Ddl if engine == Engine::Postgres => Guard::Begin,
+        StatementClass::Ddl if caps.transactional_ddl => Guard::Begin,
         StatementClass::Ddl | StatementClass::Transaction | StatementClass::Session => Guard::None,
     }
 }
@@ -448,13 +449,7 @@ pub fn guard(mode: Mode, engine: Engine, class: StatementClass, in_txn: bool) ->
 /// The statements `exec` sends around a statement for `guard`: before and
 /// after (all fixed text, logged as Internal).
 pub(crate) fn guard_statements(guard: Guard, engine: Engine) -> (Option<&'static str>, Option<&'static str>) {
-    match (guard, engine) {
-        (Guard::None, _) | (_, Engine::Oracle) => (None, None),
-        (Guard::ReadTxn, Engine::Postgres) => (Some("BEGIN READ ONLY"), Some("ROLLBACK")),
-        (Guard::ReadTxn, Engine::MySql) => (Some("START TRANSACTION READ ONLY"), Some("ROLLBACK")),
-        (Guard::Begin, Engine::Postgres) => (Some("BEGIN"), None),
-        (Guard::Begin, Engine::MySql) => (Some("START TRANSACTION"), None),
-    }
+    if guard == Guard::None { (None, None) } else { engine.dialect().guard_statements(guard) }
 }
 
 /// Whether a generated wrap of `stmt` (the COUNT(*) of a result, paging)
@@ -471,7 +466,7 @@ pub fn is_plain_read(stmt: &str, engine: Engine) -> bool {
 /// without `@`-prefixes, dots and the `SESSION` / `LOCAL` scope words, so
 /// `SET @@session.transaction_read_only = 0` reads `SET
 /// TRANSACTION_READ_ONLY = 0`.
-fn switch_words(stmt: &str, engine: Engine) -> Vec<String> {
+pub(crate) fn switch_words(stmt: &str, engine: Engine) -> Vec<String> {
     safety::lexemes(stmt, engine)
         .into_iter()
         .filter(|l| !(l.text.starts_with('@') || l.text == "." || l.text == "SESSION" || l.text == "LOCAL"))
@@ -481,52 +476,26 @@ fn switch_words(stmt: &str, engine: Engine) -> Vec<String> {
 
 /// Whether `stmt` sets one of `names` to one of `values` (`SET x = v`, `SET
 /// x TO v`, also in a list of assignments).
-fn assigns(w: &[String], names: &[&str], values: &[&str]) -> bool {
+pub(crate) fn assigns(w: &[String], names: &[&str], values: &[&str]) -> bool {
     w.first().is_some_and(|f| f == "SET")
         && w.windows(3).any(|p| {
             names.contains(&p[0].as_str()) && matches!(p[1].as_str(), "=" | "TO" | ":=") && values.contains(&p[2].as_str())
         })
 }
 
-fn has_pair(w: &[String], a: &str, b: &str) -> bool {
+pub(crate) fn has_pair(w: &[String], a: &str, b: &str) -> bool {
     w.windows(2).any(|p| p[0] == a && p[1] == b)
 }
 
 /// Whether `stmt` would switch the server's read-only mode off (pure,
 /// lexical, per engine). Oracle has no session read-only mode (decision D5).
 pub fn switches_read_only_off(stmt: &str, engine: Engine) -> bool {
-    let w = switch_words(stmt, engine);
-    let first = w.first().map(String::as_str).unwrap_or("");
-    let second = w.get(1).map(String::as_str).unwrap_or("");
-    let read_write = has_pair(&w, "READ", "WRITE");
-    match engine {
-        Engine::Postgres => {
-            const NAMES: [&str; 2] = ["DEFAULT_TRANSACTION_READ_ONLY", "TRANSACTION_READ_ONLY"];
-            const OFF: [&str; 8] = ["OFF", "FALSE", "0", "NO", "N", "F", "DEFAULT", "OF"];
-            let set_config = w.windows(3).any(|p| {
-                p[0] == "SET_CONFIG" && p[1] == "(" && NAMES.contains(&p[2].trim().to_ascii_uppercase().as_str())
-            });
-            set_config
-                || (first == "SET" && (second == "CHARACTERISTICS" || second == "TRANSACTION") && read_write)
-                || (matches!(first, "BEGIN" | "START") && read_write)
-                || assigns(&w, &NAMES, &OFF)
-                || (first == "RESET" && (NAMES.contains(&second) || second == "ALL"))
-                || (first == "DISCARD" && second == "ALL")
-        }
-        Engine::MySql => {
-            const NAMES: [&str; 2] = ["TRANSACTION_READ_ONLY", "TX_READ_ONLY"];
-            const OFF: [&str; 4] = ["0", "OFF", "FALSE", "DEFAULT"];
-            (first == "SET" && w.iter().take(3).any(|x| x == "TRANSACTION") && read_write)
-                || (first == "START" && second == "TRANSACTION" && read_write)
-                || assigns(&w, &NAMES, &OFF)
-        }
-        Engine::Oracle => false,
-    }
+    engine.dialect().switches_read_only_off(stmt)
 }
 
 /// Whether `stmt` would switch autocommit on (MySQL; pure, lexical).
 pub fn switches_autocommit_on(stmt: &str, engine: Engine) -> bool {
-    engine == Engine::MySql && assigns(&switch_words(stmt, engine), &["AUTOCOMMIT"], &["1", "ON", "TRUE", "DEFAULT"])
+    engine.dialect().switches_autocommit_on(stmt)
 }
 
 /// The verb the implicit-commit question names: "ALTER TABLE", "CREATE
@@ -567,7 +536,7 @@ fn verb_of(stmt: &str) -> String {
 /// level (a WHERE inside a subquery or a CTE does not count). After a
 /// `WITH` clause, the outer statement's verb is the one checked.
 pub fn unbounded_write(stmt: &str) -> Option<(String, Option<String>)> {
-    let tokens: Vec<_> = sql::tokenize(stmt, dialect_hint(stmt))
+    let tokens: Vec<_> = sql::lex(stmt, sql::LexRules::hint(stmt))
         .into_iter()
         .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
         .collect();
@@ -609,10 +578,6 @@ pub fn unbounded_write(stmt: &str) -> Option<(String, Option<String>)> {
     Some((verb, first_table_name(&stmt[tokens[outer].start..])))
 }
 
-fn dialect_hint(sql: &str) -> Engine {
-    if sql.contains('`') { Engine::MySql } else { Engine::Postgres }
-}
-
 fn unquote(ident: &str) -> String {
     let b = ident.as_bytes();
     if b.len() >= 2 && matches!((b[0], b[b.len() - 1]), (b'"', b'"') | (b'`', b'`') | (b'[', b']')) {
@@ -624,7 +589,7 @@ fn unquote(ident: &str) -> String {
 
 /// The first (possibly qualified) name after FROM, INTO, UPDATE, JOIN or TABLE.
 fn first_table_name(sql: &str) -> Option<String> {
-    let tokens: Vec<_> = sql::tokenize(sql, dialect_hint(sql))
+    let tokens: Vec<_> = sql::lex(sql, sql::LexRules::hint(sql))
         .into_iter()
         .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
         .collect();

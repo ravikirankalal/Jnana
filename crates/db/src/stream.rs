@@ -44,6 +44,8 @@ pub struct StreamSummary {
     /// Whether the statement reached the server. `false` when it was
     /// refused, or not sent because the session was lost or replaced.
     pub sent: bool,
+    /// Read, write or DDL, by the session's dialect at exec time.
+    pub kind: crate::engine::StatementKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

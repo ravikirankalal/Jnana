@@ -300,7 +300,8 @@ impl Connections {
         self.projection.remove(id);
         self.sessions.insert(id, Session::Simulated);
         let limit = self.profile(id).map_or(1, |p| p.session_limit());
-        let caps = Capabilities { cancel: jnana_db::CancelPath::ControlSession, session_limit: limit };
+        let engine = self.profile(id).map_or(jnana_db::Engine::Postgres, |p| p.engine).capabilities();
+        let caps = Capabilities { engine, cancel: jnana_db::CancelPath::ControlSession, session_limit: limit };
         self.projection.apply(
             id,
             vec![ConnectionEvent::Capabilities(caps), ConnectionEvent::SessionOpened { session: SessionId::FIRST, info: ServerInfo::default() }],

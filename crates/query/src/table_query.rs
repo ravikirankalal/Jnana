@@ -100,7 +100,9 @@ fn limit_label(limit: Option<usize>) -> String {
 enum TableMeta {
     Unknown,
     Loading,
-    Ready { is_view: bool, keys: Vec<String> },
+    /// `bind_types`: the catalog's base type per column name, for the
+    /// placeholders of bound edits (PostgreSQL; `None` elsewhere).
+    Ready { is_view: bool, keys: Vec<String>, bind_types: Vec<(String, Option<String>)> },
     Failed(String),
 }
 
@@ -535,6 +537,7 @@ impl ResultsControls {
                     Ok(columns) => TableMeta::Ready {
                         is_view: matches!(snapshot_kind, Some(ObjectKind::View | ObjectKind::MaterializedView)),
                         keys: columns.iter().filter(|c| c.primary_key).map(|c| c.name.clone()).collect(),
+                        bind_types: columns.iter().map(|c| (c.name.clone(), c.bind_type.clone())).collect(),
                     },
                     Err(MetaError::Superseded) => {
                         this.meta_superseded = true;
@@ -675,7 +678,7 @@ impl ResultsControls {
     /// tests have no server to ask).
     #[cfg(any(test, feature = "test-support"))]
     pub fn edit_for_test(&mut self, keys: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.meta = TableMeta::Ready { is_view: false, keys };
+        self.meta = TableMeta::Ready { is_view: false, keys, bind_types: Vec::new() };
         if let Some(shown) = self.shown.as_mut() {
             shown.from_table = true;
         }
@@ -764,7 +767,13 @@ impl ResultsControls {
         });
     }
 
-    /// Review: the exact SQL, run in one transaction on Apply.
+    /// The Review dialog's panel while it is open (test support).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn review_panel(&self) -> Option<Entity<ReviewPanel>> {
+        self.review.clone()
+    }
+
+    /// Review: the plan that runs in one transaction on Apply.
     pub fn review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(table), Some(grid)) = (self.table.clone(), self.grid()) else { return };
         let (changes, columns, keys) = grid.update(cx, |t, cx| {
@@ -775,8 +784,21 @@ impl ResultsControls {
         if changes.is_empty() {
             return;
         }
-        let statements = jnana_db::sql::edit_statements(table.engine, &table.target, &columns, &keys, &changes);
-        let sql = jnana_db::sql::edit_script(table.engine, &statements);
+        // The plan is built once: what Review shows is what Apply runs. A
+        // grid column with no catalog match keeps the grid's type, unbound.
+        let bind_types = match &self.meta {
+            TableMeta::Ready { bind_types, .. } => bind_types.clone(),
+            _ => Vec::new(),
+        };
+        let edit_columns: Vec<jnana_db::sql::EditColumn> = columns
+            .iter()
+            .map(|c| {
+                let bind_type = bind_types.iter().find(|(n, _)| *n == c.name).and_then(|(_, t)| t.clone());
+                jnana_db::sql::EditColumn::new(c.name.clone(), c.type_name.clone(), bind_type)
+            })
+            .collect();
+        let plan = jnana_db::sql::edit_plan(table.engine, &table.target, &edit_columns, &keys, &changes);
+        let style = self.user_session(cx).map(|s| s.literal_style()).unwrap_or_default();
         let connection_name = self
             .connection
             .and_then(|id| Connections::global(cx).read(cx).profile(id).cloned())
@@ -786,37 +808,31 @@ impl ResultsControls {
             })
             .unwrap_or_default();
         let summary = format!(
-            "{} to {} on {connection_name}, in one transaction.",
+            "{} to {} on {connection_name}, in one transaction. Values are sent separately from the SQL.",
             edit::changes_label(changes.len()),
             table.target.display()
         );
-        let panel = cx.new(|_| ReviewPanel::new(table.engine, summary, sql));
+        let panel = cx.new(|_| ReviewPanel::new(table.engine, summary, plan, style));
         let sub = cx.subscribe_in(&panel, window, move |this, panel, _: &ReviewEvent, window, cx| {
-            this.apply(panel.clone(), changes.clone(), columns.clone(), keys.clone(), window, cx);
+            this.apply(panel.clone(), window, cx);
         });
         self._subscriptions.push(sub);
         self.review = Some(panel.clone());
         edit::open_review(panel, window, cx);
     }
 
-    fn apply(
-        &mut self,
-        panel: Entity<ReviewPanel>,
-        changes: Vec<jnana_db::sql::RowChange>,
-        columns: Vec<Column>,
-        keys: Vec<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(table) = self.table.clone() else { return };
+    /// Applies the plan the Review panel holds.
+    fn apply(&mut self, panel: Entity<ReviewPanel>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(plan) = panel.read(cx).plan().cloned() else { return };
         let Some(connection) = self.user_session(cx) else {
             panel.update(cx, |p, cx| p.set_error("The connection is closed. Reconnect, then apply again.", cx));
             return;
         };
         panel.update(cx, |p, cx| p.set_applying(true, cx));
-        let target = table.target.clone();
+        #[cfg(any(test, feature = "test-support"))]
+        crate::tab::test_support::note_applied_plan(&plan);
         // Grid edits drain (no handle): a failure rolls them back.
-        let work = jnana_ui::on_tokio(cx, async move { connection.apply_edits(&target, &columns, &keys, &changes).await });
+        let work = jnana_ui::on_tokio(cx, async move { connection.apply_edits(&plan).await });
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
             _ = this.update_in(cx, |this, window, cx| {

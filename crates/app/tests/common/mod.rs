@@ -264,6 +264,7 @@ pub fn orders_details() -> jnana_db::TableDetails {
         primary_key,
         foreign_key: false,
         default: None,
+        bind_type: None,
     };
     jnana_db::TableDetails {
         schema: "public".into(),

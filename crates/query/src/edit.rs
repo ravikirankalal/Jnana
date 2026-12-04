@@ -1,10 +1,11 @@
 //! Edit mode of a table tab's grid: the pending changes ([`EditSession`]),
-//! the strip over the grid, the Review dialog with the exact SQL, and the
-//! prompt when leaving edit mode with changes.
+//! the strip over the grid, the Review dialog with the plan that runs (SQL
+//! with placeholders and its bound values, plus a literal preview for
+//! copying), and the prompt when leaving edit mode with changes.
 //!
-//! Nothing reaches the server until Review › Apply, which runs every change
-//! in one transaction ([`jnana_db::Connection::apply_edits`]); an error rolls
-//! it all back and the dialog says so.
+//! Nothing reaches the server until Review › Apply, which runs the reviewed
+//! plan in one transaction ([`jnana_db::UserSession::apply_edits`]); an
+//! error rolls it all back and the dialog says so.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,8 +19,10 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _,
     Window, div, prelude::FluentBuilder as _, px, rems,
 };
-use jnana_db::Engine;
-use jnana_db::sql::{RowChange, TableRef};
+use gpui_kit::Task;
+use gpui_kit::component::tab::{Tab, TabBar};
+use jnana_db::sql::{EditPlan, RowChange, TableRef};
+use jnana_db::{BindError, Engine, LiteralStyle};
 use jnana_ui::AppIcon;
 
 /// The changes made in edit mode and not yet applied. Rows are data rows
@@ -161,12 +164,30 @@ pub enum ReviewEvent {
     Apply,
 }
 
-/// The Review dialog's body: what will run, and how the last Apply ended.
+/// What the Review dialog's SQL box shows (copy C2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewView {
+    /// What runs: each statement with its placeholders, then its values.
+    SqlAndValues,
+    /// The literal preview, for copying (never run).
+    Literal,
+}
+
+/// How long "Copied" stays before Copy comes back (the inspector's pattern).
+const COPIED_FOR: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The Review dialog's body: the plan that runs on Apply, and how the last
+/// Apply ended.
 pub struct ReviewPanel {
     engine: Engine,
-    /// "3 changes to public.orders on orders (Production), in one transaction."
+    /// "3 changes to public.orders on orders (Production), in one
+    /// transaction. Values are sent separately from the SQL."
     summary: SharedString,
-    sql: SharedString,
+    /// The plan Apply runs; a value that can't be bound stops it here.
+    plan: Result<EditPlan, BindError>,
+    style: LiteralStyle,
+    view: ReviewView,
+    copied: Option<Task<()>>,
     applying: bool,
     error: Option<SharedString>,
 }
@@ -174,8 +195,66 @@ pub struct ReviewPanel {
 impl EventEmitter<ReviewEvent> for ReviewPanel {}
 
 impl ReviewPanel {
-    pub fn new(engine: Engine, summary: impl Into<SharedString>, sql: impl Into<SharedString>) -> Self {
-        Self { engine, summary: summary.into(), sql: sql.into(), applying: false, error: None }
+    pub fn new(engine: Engine, summary: impl Into<SharedString>, plan: Result<EditPlan, BindError>, style: LiteralStyle) -> Self {
+        Self {
+            engine,
+            summary: summary.into(),
+            plan,
+            style,
+            view: ReviewView::SqlAndValues,
+            copied: None,
+            applying: false,
+            error: None,
+        }
+    }
+
+    /// The plan Apply runs (`None` when a value can't be bound).
+    pub fn plan(&self) -> Option<&EditPlan> {
+        self.plan.as_ref().ok()
+    }
+
+    /// The text of the view on show: the SQL and values, or the literal preview.
+    pub fn text(&self, view: ReviewView) -> Option<String> {
+        let plan = self.plan.as_ref().ok()?;
+        Some(match view {
+            ReviewView::SqlAndValues => plan.bound_script_with(self.style),
+            ReviewView::Literal => plan.literal_script(self.style),
+        })
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn view(&self) -> ReviewView {
+        self.view
+    }
+
+    pub fn set_view(&mut self, view: ReviewView, cx: &mut Context<Self>) {
+        self.view = view;
+        cx.notify();
+    }
+
+    /// Whether "Copied" shows in place of Copy.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn copied(&self) -> bool {
+        self.copied.is_some()
+    }
+
+    /// Copies the view on show; Copy reads "Copied" for two seconds.
+    pub fn copy(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = self.text(self.view) else { return };
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+        self.copied = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_FOR).await;
+            _ = this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// The bind error's message, when a value can't be bound (copy C5).
+    pub fn bind_error(&self) -> Option<String> {
+        self.plan.as_ref().err().map(BindError::message)
     }
 
     pub fn set_applying(&mut self, applying: bool, cx: &mut Context<Self>) {
@@ -193,55 +272,149 @@ impl ReviewPanel {
         cx.notify();
     }
 
+    /// One line of the SQL box: SQL highlighted, a values comment muted
+    /// (wrapping under its text, past the `-- `).
+    fn line(&self, line: &str, cx: &App) -> gpui_kit::AnyElement {
+        let theme = cx.theme();
+        if line.starts_with("--") {
+            return div()
+                .w_full()
+                .text_color(theme.muted_foreground)
+                .pl(rems(1.5))
+                .child(div().ml(rems(-1.5)).child(SharedString::from(line.to_string())))
+                .into_any_element();
+        }
+        let keyword = theme.highlight_theme.style("keyword").unwrap_or_default();
+        let number = theme.highlight_theme.style("number").unwrap_or_default();
+        let string = theme.highlight_theme.style("string").unwrap_or_default();
+        let highlights: Vec<_> = jnana_db::sql::tokenize(line, self.engine)
+            .into_iter()
+            .filter_map(|t| match t.kind {
+                jnana_db::sql::TokenKind::Keyword => Some((t.start..t.end, keyword)),
+                jnana_db::sql::TokenKind::Number => Some((t.start..t.end, number)),
+                jnana_db::sql::TokenKind::String => Some((t.start..t.end, string)),
+                _ => None,
+            })
+            .collect();
+        div()
+            .whitespace_nowrap()
+            .child(gpui_kit::StyledText::new(SharedString::from(line.to_string())).with_highlights(highlights))
+            .into_any_element()
+    }
 
+    fn sql_box(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let theme = cx.theme();
+        let text = self.text(self.view).unwrap_or_default();
+        let lines: Vec<gpui_kit::AnyElement> = text.lines().map(|l| self.line(l, cx)).collect();
+        let selected = if self.view == ReviewView::Literal { 1 } else { 0 };
+        let entity = cx.entity().downgrade();
+        let copy = if self.copied.is_some() {
+            h_flex()
+                .id("review-copied")
+                .flex_none()
+                .px_2()
+                .gap_1p5()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.success)
+                .child(Icon::new(AppIcon::Copied).xsmall())
+                .child("Copied")
+                .into_any_element()
+        } else {
+            Button::new("review-copy")
+                .ghost()
+                .xsmall()
+                .icon(AppIcon::Copy)
+                .label("Copy")
+                .tooltip("Copy the SQL shown")
+                .on_click(cx.listener(|this, _, _, cx| this.copy(cx)))
+                .into_any_element()
+        };
+        v_flex()
+            .gap(rems(0.375))
+            .child(
+                v_flex()
+                    .id("review-sql")
+                    .overflow_hidden()
+                    .rounded(theme.radius)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .pr_1()
+                            .bg(theme.tab_bar)
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .child(
+                                TabBar::new("review-view")
+                                    .small()
+                                    .selected_index(selected)
+                                    .child(Tab::new().small().label("SQL and values"))
+                                    .child(Tab::new().small().label("Literal SQL"))
+                                    .on_click(move |ix, _, cx| {
+                                        let view = if *ix == 1 { ReviewView::Literal } else { ReviewView::SqlAndValues };
+                                        _ = entity.update(cx, |this, cx| this.set_view(view, cx));
+                                    }),
+                            )
+                            .child(copy),
+                    )
+                    .child(
+                        v_flex()
+                            .id("review-sql-body")
+                            .max_h(rems(20.))
+                            .overflow_y_scroll()
+                            .px_3()
+                            .py(rems(0.667))
+                            .bg(theme.background)
+                            .font_family(theme.mono_font_family.clone())
+                            // 12.5 px on 20 px lines, as the board's SQL box.
+                            .text_size(rems(0.8333))
+                            .line_height(rems(1.3333))
+                            .children(lines),
+                    ),
+            )
+            .when(self.view == ReviewView::Literal, |this| {
+                this.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("For copying. Jnana runs the SQL with its values bound, not this text."),
+                )
+            })
+            .into_any_element()
+    }
 }
 
 impl Render for ReviewPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bind_error = self.bind_error();
+        let sql_box = bind_error.is_none().then(|| self.sql_box(cx));
         let theme = cx.theme();
-        let keyword = theme.highlight_theme.style("keyword").unwrap_or_default();
-        let number = theme.highlight_theme.style("number").unwrap_or_default();
-        let string = theme.highlight_theme.style("string").unwrap_or_default();
-        let lines: Vec<gpui_kit::AnyElement> = self
-            .sql
-            .lines()
-            .map(|line| {
-                let highlights: Vec<_> = jnana_db::sql::tokenize(line, self.engine)
-                    .into_iter()
-                    .filter_map(|t| match t.kind {
-                        jnana_db::sql::TokenKind::Keyword => Some((t.start..t.end, keyword)),
-                        jnana_db::sql::TokenKind::Number => Some((t.start..t.end, number)),
-                        jnana_db::sql::TokenKind::String => Some((t.start..t.end, string)),
-                        _ => None,
-                    })
-                    .collect();
-                div()
-                    .whitespace_nowrap()
-                    .child(gpui_kit::StyledText::new(SharedString::from(line.to_string())).with_highlights(highlights))
-                    .into_any_element()
-            })
-            .collect();
+        let can_apply = !self.applying && bind_error.is_none();
         v_flex()
             .id("review-changes")
             .gap_4()
             .child(div().text_sm().text_color(theme.muted_foreground).child(self.summary.clone()))
-            .child(
-                v_flex()
-                    .id("review-sql")
-                    .max_h(rems(20.))
-                    .overflow_y_scroll()
-                    .px_3()
-                    .py(rems(0.667))
-                    .rounded(theme.radius)
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.background)
-                    .font_family(theme.mono_font_family.clone())
-                    // 12.5 px on 20 px lines, as the board's SQL box.
-                    .text_size(rems(0.8333))
-                    .line_height(rems(1.3333))
-                    .children(lines),
-            )
+            .children(sql_box)
+            .when_some(bind_error, |this, message| {
+                this.child(
+                    h_flex()
+                        .id("review-bind-error")
+                        .items_start()
+                        .gap_2()
+                        .px_3()
+                        .py(rems(0.667))
+                        .rounded(theme.radius)
+                        .bg(theme.danger.opacity(0.12))
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.danger)
+                        .child(div().flex_none().mt(rems(0.125)).child(Icon::new(AppIcon::Error).small()))
+                        .child(message),
+                )
+            })
             .when_some(self.error.clone(), |this, error| {
                 this.child(
                     v_flex()
@@ -284,7 +457,7 @@ impl Render for ReviewPanel {
                             .primary()
                             .label("Apply")
                             .loading(self.applying)
-                            .disabled(self.applying)
+                            .disabled(!can_apply)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ReviewEvent::Apply))),
                     ),
             )

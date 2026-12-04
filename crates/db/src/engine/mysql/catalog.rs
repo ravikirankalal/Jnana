@@ -10,7 +10,7 @@ use tokio::sync::Mutex;
 use crate::{
     ColumnInfo, DbObject, Engine, ObjectKind, Origin, Tracer,
     inspect::{self, ConstraintInfo, ConstraintKind, IndexInfo, TableDetails},
-    mysql::describe_error,
+    engine::mysql::driver::describe_error,
     sql::{quote_ident, quote_literal},
 };
 
@@ -98,6 +98,7 @@ ORDER BY ORDINAL_POSITION"
                 primary_key: r[3].as_deref() == Some("PRI"),
                 foreign_key: false,
                 default: r[4].clone(),
+                bind_type: None,
             })
             .collect())
     }

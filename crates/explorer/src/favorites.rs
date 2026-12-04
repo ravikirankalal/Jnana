@@ -370,6 +370,7 @@ mod tests {
             primary_key: true,
             foreign_key: false,
             default: None,
+            bind_type: None,
         };
         view.columns.insert(model::object_id("shop", "orders"), crate::Columns::Ready(std::sync::Arc::new(vec![column])));
         let mut nodes = HashMap::new();

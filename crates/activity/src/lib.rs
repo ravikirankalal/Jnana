@@ -54,7 +54,7 @@ impl ActivityView {
     fn reload(&mut self, cx: &mut Context<Self>) {
         let show_internal = AppPrefs::global(cx).is_show_internal();
         let log = Connections::global(cx).read(cx).activity().clone();
-        let mut entries = log.snapshot();
+        let mut entries = log.read(0, usize::MAX).entries;
         if !show_internal {
             entries.retain(|e| e.origin == Origin::User);
         }

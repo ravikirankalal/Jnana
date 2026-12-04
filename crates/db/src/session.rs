@@ -460,41 +460,26 @@ impl TxnStep {
     /// - on MySQL with autocommit off, a write, or a session statement that
     ///   reads tables (`SET @x = (SELECT f())`), opens one too.
     pub fn with(stmt: &str, engine: Engine, autocommit_off: bool) -> Self {
-        let step = Self::explicit(stmt, engine);
-        if step != TxnStep::None {
-            return step;
-        }
-        let class = crate::safety::classify(stmt, engine);
-        let opens = match engine {
-            Engine::Oracle => class == StatementClass::Write,
-            Engine::MySql if autocommit_off => {
-                class == StatementClass::Write
-                    || (class == StatementClass::Session
-                        && crate::safety::lexemes(stmt, engine).iter().any(|l| l.text == "SELECT"))
-            }
-            _ => false,
-        };
-        if opens { TxnStep::Opens } else { TxnStep::None }
+        engine.dialect().txn_step(stmt, autocommit_off)
     }
 
-    /// The step by the statement's own words.
-    fn explicit(stmt: &str, engine: Engine) -> Self {
+    /// The step by the statement's own words (the dialects' shared core).
+    /// `begin_commits`: BEGIN / START TRANSACTION commits an open
+    /// transaction first (MySQL); `chains`: `COMMIT AND CHAIN` and `ROLLBACK
+    /// AND CHAIN` open the next one.
+    pub(crate) fn explicit(stmt: &str, effect: crate::sql::TxnEffect, begin_commits: bool, chains: bool) -> Self {
         let chained = || {
             let w = crate::sql::leading_keywords(stmt, 8);
             w.windows(2).any(|p| p[0] == "AND" && p[1] == "CHAIN")
         };
-        match crate::sql::txn_effect(stmt, engine) {
-            crate::sql::TxnEffect::Opens
-                if engine == Engine::MySql && crate::safety::classify(stmt, engine) == StatementClass::Transaction =>
-            {
-                TxnStep::CommitsAndOpens
-            }
+        match effect {
+            crate::sql::TxnEffect::Opens if begin_commits => TxnStep::CommitsAndOpens,
             crate::sql::TxnEffect::Opens => TxnStep::Opens,
             crate::sql::TxnEffect::None => TxnStep::None,
             crate::sql::TxnEffect::Closes => match crate::sql::first_keyword(stmt).as_str() {
-                "ROLLBACK" if engine != Engine::Oracle && chained() => TxnStep::RollsBackAndOpens,
+                "ROLLBACK" if chains && chained() => TxnStep::RollsBackAndOpens,
                 "ROLLBACK" | "ABORT" => TxnStep::RollsBack,
-                "COMMIT" if engine != Engine::Oracle && chained() => TxnStep::CommitsAndOpens,
+                "COMMIT" if chains && chained() => TxnStep::CommitsAndOpens,
                 _ => TxnStep::Commits,
             },
         }

@@ -16,6 +16,7 @@ use jnana_db::{
 /// in the shape the older tests use).
 trait S1 {
     fn s1(&self) -> Arc<UserSession>;
+    fn conn(&self) -> &Connection;
 
     async fn run_script(&self, sql: &str, limit: usize, req: RunRequest) -> Gated<Vec<StatementResult>> {
         let (handle, done) = self.s1().start_script(sql, limit, req);
@@ -63,6 +64,8 @@ trait S1 {
         self.s1().rollback(txn).await
     }
 
+    /// Plans `changes` as the Review dialog does (catalog types matched to
+    /// the grid's columns by name) and applies the plan.
     async fn apply_edits(
         &self,
         target: &jnana_db::sql::TableRef,
@@ -70,7 +73,30 @@ trait S1 {
         keys: &[usize],
         changes: &[jnana_db::sql::RowChange],
     ) -> anyhow::Result<jnana_db::AppliedEdits> {
-        self.s1().apply_edits(target, columns, keys, changes).await
+        let plan = self.edit_plan(target, columns, keys, changes).await?;
+        self.s1().apply_edits(&plan).await
+    }
+
+    async fn edit_plan(
+        &self,
+        target: &jnana_db::sql::TableRef,
+        columns: &[jnana_db::Column],
+        keys: &[usize],
+        changes: &[jnana_db::sql::RowChange],
+    ) -> anyhow::Result<jnana_db::sql::EditPlan> {
+        let catalog = self
+            .conn()
+            .list_columns(&target.schema, &target.name, jnana_db::MetaRequest::default())
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let edit_columns: Vec<jnana_db::sql::EditColumn> = columns
+            .iter()
+            .map(|c| {
+                let bind_type = catalog.iter().find(|k| k.name == c.name).and_then(|k| k.bind_type.clone());
+                jnana_db::sql::EditColumn::new(c.name.clone(), c.type_name.clone(), bind_type)
+            })
+            .collect();
+        Ok(jnana_db::sql::edit_plan(self.conn().engine(), target, &edit_columns, keys, changes)?)
     }
 
     async fn set_current_schema(&self, schema: &str) -> anyhow::Result<()> {
@@ -96,11 +122,48 @@ trait S1 {
     fn s1_events(&self) -> SessionEvents {
         self.s1().events()
     }
+
+    // S1's state, read from the session (the `Connection` wrappers went in step 7).
+    fn snapshot(&self) -> jnana_db::SessionSnapshot {
+        self.s1().snapshot()
+    }
+
+    fn in_transaction(&self) -> bool {
+        self.snapshot().txn.is_some()
+    }
+
+    fn is_alive(&self) -> bool {
+        self.snapshot().link == jnana_db::Link::Connected
+    }
+
+    fn status(&self) -> jnana_db::Link {
+        self.snapshot().link
+    }
+
+    fn latency(&self) -> Option<Duration> {
+        self.snapshot().latency
+    }
+
+    fn auto_rollback_in(&self) -> Option<Duration> {
+        self.s1().auto_rollback_in()
+    }
+
+    fn server_info(&self) -> jnana_db::ServerInfo {
+        self.s1().server_info()
+    }
+
+    fn current_schema(&self) -> Option<String> {
+        self.s1().current_schema()
+    }
 }
 
 impl S1 for Connection {
     fn s1(&self) -> Arc<UserSession> {
         self.session(SessionId::FIRST).expect("S1 is open")
+    }
+
+    fn conn(&self) -> &Connection {
+        self
     }
 }
 
@@ -442,7 +505,7 @@ async fn exercise(case: Case) -> Arc<Connection> {
     let switch = conn.schema_switch_sql(&current);
     step("set_current_schema", conn.set_current_schema(&current)).await.expect("switch schema");
     assert_eq!(conn.current_schema().as_deref(), Some(current.as_str()));
-    assert!(log.snapshot().iter().any(|e| e.origin == Origin::Internal && e.sql == switch && e.status.is_ok()), "{switch}");
+    assert!(log.since(0).iter().any(|e| e.origin == Origin::Internal && e.sql == switch && e.status.is_ok()), "{switch}");
 
     let snapshot = step("load_schema", load_schema(&conn)).await.expect("load_schema");
     assert!(snapshot.find(case.schema, case.table).is_some());
@@ -477,7 +540,7 @@ async fn exercise(case: Case) -> Arc<Connection> {
     assert!(step("explain two", conn.explain("SELECT 1; SELECT 2", false, RunRequest::default())).await.is_err());
 
     // Activity log has both origins.
-    let entries = log.snapshot();
+    let entries = log.since(0);
     assert!(entries.iter().any(|e| e.origin == Origin::User && e.status.is_ok()));
     assert!(entries.iter().any(|e| e.origin == Origin::User && e.status.is_err()));
     assert!(entries.iter().any(|e| e.origin == Origin::Internal && e.sql.starts_with("-- connect")));
@@ -702,7 +765,7 @@ async fn detects_dropped_session(engine: Engine, kill: impl Fn(&str) -> String) 
     assert_ne!(victim.server_info().session_id, old_session);
     let r = one(&victim, "SELECT 3", 10).await;
     assert_eq!(rows(&r).cell(0, 0), Some("3"));
-    assert!(victim.tracer.log.snapshot().iter().any(|e| e.sql.starts_with("-- reconnect")));
+    assert!(victim.tracer.log.since(0).iter().any(|e| e.sql.starts_with("-- reconnect")));
     // An ordinary server error is classified as such.
     let r = one(&victim, "SELECT * FROM no_such_table", 10).await;
     assert_eq!(r.error_kind, Some(jnana_db::ErrorKind::Server));
@@ -832,7 +895,6 @@ async fn table_query_and_edits(engine: Engine, target: jnana_db::sql::TableRef, 
     ];
     let applied = step("apply", conn.apply_edits(&target, &columns, &[0], &changes)).await.expect("apply edits");
     assert_eq!(applied.statements, 3);
-    assert!(applied.sql.ends_with("COMMIT;"), "{}", applied.sql);
     assert!(!conn.in_transaction());
     let all = TableQuery { sorts: vec![(name(0), false)], ..TableQuery::default() };
     let r = one(&conn, &table_query(engine, &target, &all), 100).await;

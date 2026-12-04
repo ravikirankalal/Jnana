@@ -78,6 +78,7 @@ fn cancel_unavailable_is_shown_and_esc_does_nothing(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = simulated(&ui, cx, 1);
     let caps = Capabilities {
+        engine: jnana_db::Engine::Oracle.capabilities(),
         cancel: CancelPath::Unavailable(CancelUnavailable::NoPrivilege { privilege: "ALTER SYSTEM", user: "nfs_ops".into() }),
         session_limit: 1,
     };

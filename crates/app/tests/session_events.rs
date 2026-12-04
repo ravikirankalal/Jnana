@@ -142,6 +142,7 @@ fn settings_a_fresh_session_did_not_restore_offer_replay(cx: &mut TestAppContext
     assert!(tab.read_with(cx, |t, _| t.not_restored().unwrap().expanded));
     // A refused setting does not stop the rest: "k of K settings restored".
     let result = |sql: &str, err: Option<&str>| jnana_db::StatementResult {
+        kind: jnana_db::StatementKind::Write,
         sql: sql.into(),
         outcome: match err {
             Some(e) => jnana_db::Outcome::Error(e.into()),

@@ -9,9 +9,6 @@
 //!   a running job always runs to its end (metadata work drains, it is never
 //!   aborted, so Oracle's single metadata session never desyncs).
 
-pub(crate) mod mysql;
-pub(crate) mod oracle;
-pub(crate) mod postgres;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -267,9 +264,9 @@ impl MetaQueue {
 
 /// The one metadata session of a connection.
 pub(crate) enum MetaBackend {
-    Postgres(postgres::PgMeta),
-    MySql(mysql::MyMeta),
-    Oracle(oracle::OraMeta),
+    Postgres(crate::engine::postgres::catalog::PgMeta),
+    MySql(crate::engine::mysql::catalog::MyMeta),
+    Oracle(crate::engine::oracle::catalog::OraMeta),
     /// No session: [`FakeMeta`]'s jobs never touch it.
     #[cfg(any(test, feature = "test-support"))]
     Fake,
@@ -361,13 +358,13 @@ GROUP BY 1 ORDER BY 1";
             let mut p = dial.resolved.clone();
             p.database = db.to_string();
             let started = Instant::now();
-            let mut c = crate::postgres::PgSession::options(&p, &dial.endpoint)
+            let mut c = crate::engine::postgres::driver::PgSession::options(&p, &dial.endpoint)
                 .connect()
                 .await
-                .map_err(|e| anyhow::anyhow!(crate::postgres::describe_error(&e)))?;
+                .map_err(|e| anyhow::anyhow!(crate::engine::postgres::driver::describe_error(&e)))?;
             let result = sqlx::raw_sql(pg_sql).fetch_all(&mut c).await;
             let _ = sqlx::Connection::close(c).await;
-            let rows = result.map_err(|e| anyhow::anyhow!(crate::postgres::describe_error(&e)))?;
+            let rows = result.map_err(|e| anyhow::anyhow!(crate::engine::postgres::driver::describe_error(&e)))?;
             t.record(Origin::Internal, &format!("-- in {db}\n{pg_sql}"), started, Ok(format!("{} rows", rows.len())));
             rows.iter()
                 .map(|r| (0..3).map(|i| r.try_get_unchecked::<Option<&str>, _>(i).ok().flatten().map(str::to_string)).collect())
@@ -379,7 +376,7 @@ GROUP BY 1 ORDER BY 1";
             let sql = format!(
                 "SELECT {lit}, CAST(COALESCE(SUM(TABLE_TYPE = 'BASE TABLE'), 0) AS CHAR), CAST(COALESCE(SUM(TABLE_TYPE = 'VIEW'), 0) AS CHAR)
 FROM information_schema.TABLES WHERE TABLE_SCHEMA = {lit}",
-                lit = crate::sql::quote_literal(db, crate::Engine::MySql)
+                lit = crate::engine::Dialect::quote_literal(&crate::engine::mysql::DIALECT, db, Default::default())
             );
             m.meta_query(&sql, t).await?
         }
@@ -783,6 +780,7 @@ impl FakeMeta {
             primary_key: true,
             foreign_key: false,
             default: None,
+            bind_type: None,
         };
         let out = MetaOutput::Columns(Arc::new(vec![id]));
         let key = MetaKey::Columns(schema.into(), table.into());

@@ -7,7 +7,8 @@
 //! numbers, booleans and Oracle dates get their engine's spelling and
 //! everything else is a quoted string.
 
-use super::{quote_ident, quote_literal};
+use super::quote_ident;
+use crate::engine::{Dialect, LiteralStyle};
 use crate::{Engine, ValueKind};
 
 /// A table by schema and name, as the server spells them.
@@ -275,27 +276,13 @@ impl TableQuery {
 /// `SELECT * FROM public.orders WHERE status = 'paid' AND total > 100 ORDER BY total DESC LIMIT 100;`
 /// (`FETCH FIRST 100 ROWS ONLY` on Oracle).
 pub fn table_query(engine: Engine, target: &TableRef, q: &TableQuery) -> String {
-    let mut sql = select_part(engine, target, q);
-    if let Some(limit) = q.limit {
-        match engine {
-            Engine::Oracle => sql.push_str(&format!(" FETCH FIRST {limit} ROWS ONLY")),
-            _ => sql.push_str(&format!(" LIMIT {limit}")),
-        }
-    }
-    sql.push(';');
-    sql
+    engine.dialect().table_query(target, q, None)
 }
 
 /// The next `count` rows of a table query after the first `offset`
 /// ("Load 100 more"): the same filters and sorts, ignoring its limit.
 pub fn table_query_page(engine: Engine, target: &TableRef, q: &TableQuery, offset: usize, count: usize) -> String {
-    let mut sql = select_part(engine, target, q);
-    match engine {
-        Engine::Oracle => sql.push_str(&format!(" OFFSET {offset} ROWS FETCH NEXT {count} ROWS ONLY")),
-        _ => sql.push_str(&format!(" LIMIT {count} OFFSET {offset}")),
-    }
-    sql.push(';');
-    sql
+    engine.dialect().table_query(target, q, Some((offset, count)))
 }
 
 /// Counts the rows a table query matches, ignoring its limit (asked before
@@ -310,18 +297,16 @@ pub fn table_count_query(engine: Engine, target: &TableRef, q: &TableQuery) -> S
     sql
 }
 
-fn select_part(engine: Engine, target: &TableRef, q: &TableQuery) -> String {
+pub(crate) fn select_part<D: Dialect + ?Sized>(d: &D, target: &TableRef, q: &TableQuery) -> String {
+    let engine = d.engine();
     let mut sql = format!("SELECT * FROM {}", target.qualified(engine));
     if let Some(w) = where_clause(engine, q) {
         sql.push_str(" WHERE ");
         sql.push_str(&w);
     }
     if !q.sorts.is_empty() {
-        let keys: Vec<String> = q
-            .sorts
-            .iter()
-            .map(|(c, desc)| format!("{}{}", quote_ident(c, engine), if *desc { " DESC" } else { "" }))
-            .collect();
+        let keys: Vec<String> =
+            q.sorts.iter().map(|(c, desc)| format!("{}{}", d.quote_ident(c), if *desc { " DESC" } else { "" })).collect();
         sql.push_str(" ORDER BY ");
         sql.push_str(&keys.join(", "));
     }
@@ -342,21 +327,14 @@ pub fn where_clause(engine: Engine, q: &TableQuery) -> Option<String> {
 
 /// One filter as SQL.
 pub fn condition(engine: Engine, f: &Filter) -> String {
-    let col = quote_ident(&f.column, engine);
+    let d = engine.dialect();
+    let col = d.quote_ident(&f.column);
     let lit = |v: &str| literal(engine, &f.type_name, Some(v));
     // LIKE patterns: case-insensitive, `!` escapes the wildcards.
     let like = |pattern: String, negate: bool| {
-        let not = if negate { "NOT " } else { "" };
-        let pattern = quote_literal(&pattern, engine);
-        match engine {
-            Engine::Postgres => {
-                let text = ValueKind::from_type_name(&f.type_name) == ValueKind::Text;
-                let col = if text { col.clone() } else { format!("CAST({col} AS TEXT)") };
-                format!("{col} {not}ILIKE {pattern} ESCAPE '!'")
-            }
-            Engine::MySql => format!("{col} {not}LIKE {pattern} ESCAPE '!'"),
-            Engine::Oracle => format!("UPPER({col}) {not}LIKE UPPER({pattern}) ESCAPE '!'"),
-        }
+        let pattern = d.quote_literal(&pattern, LiteralStyle::default());
+        let text = ValueKind::from_type_name(&f.type_name) == ValueKind::Text;
+        d.like_condition(&col, &pattern, negate, text)
     };
     let escaped = escape_like(&f.value);
     match f.op {
@@ -371,14 +349,8 @@ pub fn condition(engine: Engine, f: &Filter) -> String {
         FilterOp::NotContains => like(format!("%{escaped}%"), true),
         FilterOp::StartsWith => like(format!("{escaped}%"), false),
         FilterOp::EndsWith => like(format!("%{escaped}"), false),
-        FilterOp::IsTrue => match engine {
-            Engine::Oracle => format!("{col} = TRUE"),
-            _ => format!("{col} IS TRUE"),
-        },
-        FilterOp::IsFalse => match engine {
-            Engine::Oracle => format!("{col} = FALSE"),
-            _ => format!("{col} IS FALSE"),
-        },
+        FilterOp::IsTrue => d.bool_condition(&col, true),
+        FilterOp::IsFalse => d.bool_condition(&col, false),
         FilterOp::IsNull => format!("{col} IS NULL"),
         FilterOp::IsNotNull => format!("{col} IS NOT NULL"),
     }
@@ -405,21 +377,7 @@ fn escape_like(v: &str) -> String {
 /// - everything else is a quoted string, which PostgreSQL and MySQL convert
 ///   to the column's type.
 pub fn literal(engine: Engine, type_name: &str, value: Option<&str>) -> String {
-    let Some(v) = value else { return "NULL".into() };
-    let upper = type_name.to_ascii_uppercase();
-    match ValueKind::from_type_name(type_name) {
-        ValueKind::Number if is_number(v) => v.trim().to_string(),
-        ValueKind::Bool => match parse_bool(v) {
-            Some(b) if engine == Engine::MySql => (if b { "1" } else { "0" }).into(),
-            Some(b) => (if b { "TRUE" } else { "FALSE" }).into(),
-            None => quote_literal(v, engine),
-        },
-        ValueKind::Temporal if engine == Engine::Oracle => {
-            oracle_temporal(&upper, v.trim()).unwrap_or_else(|| quote_literal(v, engine))
-        }
-        ValueKind::Binary if engine == Engine::Oracle && is_hex(v) => format!("HEXTORAW('{}')", v.trim()),
-        _ => quote_literal(v, engine),
-    }
+    engine.dialect().literal(type_name, value, LiteralStyle::default())
 }
 
 /// Whether `value` suits a column of type `type_name`; the message names
@@ -452,7 +410,7 @@ pub fn is_number(v: &str) -> bool {
     mantissa_ok && exponent_ok
 }
 
-fn parse_bool(v: &str) -> Option<bool> {
+pub(crate) fn parse_bool(v: &str) -> Option<bool> {
     match v.trim().to_ascii_lowercase().as_str() {
         "true" | "t" | "1" | "yes" | "y" => Some(true),
         "false" | "f" | "0" | "no" | "n" => Some(false),
@@ -460,13 +418,13 @@ fn parse_bool(v: &str) -> Option<bool> {
     }
 }
 
-fn is_hex(v: &str) -> bool {
+pub(crate) fn is_hex(v: &str) -> bool {
     let v = v.trim();
     !v.is_empty() && v.len() % 2 == 0 && v.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 /// `2026-11-30`
-fn is_iso_date(v: &str) -> bool {
+pub(crate) fn is_iso_date(v: &str) -> bool {
     let b = v.as_bytes();
     b.len() == 10
         && b[4] == b'-'
@@ -475,7 +433,7 @@ fn is_iso_date(v: &str) -> bool {
 }
 
 /// `2026-11-30 19:21:56`, optionally followed by more (fractions, a zone).
-fn is_iso_datetime_prefix(v: &str) -> bool {
+pub(crate) fn is_iso_datetime_prefix(v: &str) -> bool {
     let b = v.as_bytes();
     b.len() >= 19
         && is_iso_date(&v[..10])
@@ -486,7 +444,7 @@ fn is_iso_datetime_prefix(v: &str) -> bool {
 }
 
 /// Oracle's typed literal for a date or timestamp written as Jnana shows it.
-fn oracle_temporal(upper_type: &str, v: &str) -> Option<String> {
+pub(crate) fn oracle_temporal(upper_type: &str, v: &str) -> Option<String> {
     let v = v.replacen('T', " ", 1);
     let quoted = |s: &str| s.replace('\'', "''");
     if upper_type.starts_with("DATE") {

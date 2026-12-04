@@ -1,8 +1,12 @@
-//! The SQL of grid edits: one UPDATE, DELETE or INSERT per changed row,
-//! with every value written as a literal typed by its column (see
-//! [`super::literal`]), so the Review dialog shows exactly what runs.
+//! Grid edits as a plan: one UPDATE, DELETE or INSERT per changed row, each
+//! a [`BoundStatement`] with the engine's placeholders and its values sent
+//! separately (decision D6 reversed for edits, phase 4 step 6.2). The plan the
+//! Review dialog shows is the one that runs; its literal form
+//! ([`EditPlan::literal_script`]) is for copying only.
 
-use super::{TableRef, literal, quote_ident};
+use super::TableRef;
+use crate::bind::{Bind, BindError, BoundStatement};
+use crate::engine::LiteralStyle;
 use crate::{Column, Engine};
 
 /// One row's pending change. Key values are those of the row's key columns
@@ -27,24 +31,46 @@ impl RowChange {
     }
 }
 
-/// The statements for `changes`, without terminators: updates first, then
-/// deletes, then inserts, each in the order given. An INSERT lists its
-/// columns on the first line and its values on the second.
-pub fn edit_statements(
-    engine: Engine,
-    target: &TableRef,
-    columns: &[Column],
-    key_columns: &[usize],
-    changes: &[RowChange],
-) -> Vec<String> {
-    let mut ordered: Vec<&RowChange> = Vec::with_capacity(changes.len());
-    ordered.extend(changes.iter().filter(|c| matches!(c, RowChange::Update { .. })));
-    ordered.extend(changes.iter().filter(|c| matches!(c, RowChange::Delete { .. })));
-    ordered.extend(changes.iter().filter(|c| matches!(c, RowChange::Insert { .. })));
-    ordered.into_iter().filter_map(|c| edit_statement(engine, target, columns, key_columns, c)).collect()
+/// A column of the edited table: the grid's name and type, and the catalog's
+/// base type when it is known (PostgreSQL casts its placeholders to it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditColumn {
+    pub name: String,
+    pub type_name: String,
+    pub bind_type: Option<String>,
 }
 
-/// The order [`edit_statements`] runs `changes` in, as indexes into it.
+impl EditColumn {
+    pub fn new(name: impl Into<String>, type_name: impl Into<String>, bind_type: Option<String>) -> Self {
+        Self { name: name.into(), type_name: type_name.into(), bind_type }
+    }
+}
+
+impl From<&Column> for EditColumn {
+    fn from(c: &Column) -> Self {
+        Self::new(c.name.clone(), c.type_name.clone(), None)
+    }
+}
+
+/// One statement of a plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditStep {
+    /// Index into the changes given to [`edit_plan`].
+    pub change: usize,
+    pub verb: &'static str,
+    pub statement: BoundStatement,
+}
+
+/// The statements of a set of grid edits, in the order they run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditPlan {
+    pub engine: Engine,
+    pub target: TableRef,
+    pub steps: Vec<EditStep>,
+}
+
+/// The order a plan runs `changes` in, as indexes into it: updates first,
+/// then deletes, then inserts, each in the order given.
 pub fn edit_order(changes: &[RowChange]) -> Vec<usize> {
     let rank = |c: &RowChange| match c {
         RowChange::Update { .. } => 0,
@@ -56,78 +82,174 @@ pub fn edit_order(changes: &[RowChange]) -> Vec<usize> {
     order
 }
 
-/// One change as a statement; `None` for an update that sets nothing.
-pub fn edit_statement(
+/// The plan for `changes`: updates, then deletes, then inserts; an update
+/// that sets nothing is skipped. A value the engine can't bind is an error
+/// before anything is sent.
+pub fn edit_plan(
     engine: Engine,
     target: &TableRef,
-    columns: &[Column],
+    columns: &[EditColumn],
     key_columns: &[usize],
-    change: &RowChange,
-) -> Option<String> {
-    let table = target.qualified(engine);
-    let col = |i: usize| columns.get(i);
-    let name = |i: usize| col(i).map(|c| quote_ident(&c.name, engine)).unwrap_or_default();
-    let lit = |i: usize, v: Option<&str>| literal(engine, col(i).map(|c| c.type_name.as_str()).unwrap_or(""), v);
-    let key_where = |key: &[Option<String>]| {
-        key_columns
-            .iter()
-            .zip(key)
-            .map(|(&i, v)| match v {
-                Some(v) => format!("{} = {}", name(i), lit(i, Some(v))),
-                None => format!("{} IS NULL", name(i)),
-            })
-            .collect::<Vec<_>>()
-            .join(" AND ")
-    };
-    match change {
-        RowChange::Update { key, values } => {
-            if values.is_empty() {
-                return None;
-            }
-            let sets: Vec<String> = values.iter().map(|(i, v)| format!("{} = {}", name(*i), lit(*i, v.as_deref()))).collect();
-            Some(format!("UPDATE {table} SET {} WHERE {}", sets.join(", "), key_where(key)))
-        }
-        RowChange::Delete { key } => Some(format!("DELETE FROM {table} WHERE {}", key_where(key))),
-        RowChange::Insert { values } if values.is_empty() => Some(match engine {
-            Engine::Postgres => format!("INSERT INTO {table} DEFAULT VALUES"),
-            Engine::MySql => format!("INSERT INTO {table} () VALUES ()"),
-            Engine::Oracle => format!("INSERT INTO {table} ({}) VALUES (DEFAULT)", name(0)),
-        }),
-        RowChange::Insert { values } => {
-            let names: Vec<String> = values.iter().map(|(i, _)| name(*i)).collect();
-            let lits: Vec<String> = values.iter().map(|(i, v)| lit(*i, v.as_deref())).collect();
-            Some(format!("INSERT INTO {table} ({})\nVALUES ({})", names.join(", "), lits.join(", ")))
+    changes: &[RowChange],
+) -> Result<EditPlan, BindError> {
+    let mut steps = Vec::with_capacity(changes.len());
+    for i in edit_order(changes) {
+        if let Some(statement) = edit_step(engine, target, columns, key_columns, &changes[i])? {
+            steps.push(EditStep { change: i, verb: changes[i].verb(), statement });
         }
     }
+    Ok(EditPlan { engine, target: target.clone(), steps })
 }
 
-/// The statements as one transaction, as the Review dialog shows it:
-/// `BEGIN;` … `COMMIT;` (Oracle opens its transaction implicitly, so no BEGIN).
-pub fn edit_script(engine: Engine, statements: &[String]) -> String {
-    let mut out = String::new();
-    if engine != Engine::Oracle {
-        out.push_str("BEGIN;\n");
+/// One change as a bound statement; `None` for an update that sets nothing.
+fn edit_step(
+    engine: Engine,
+    target: &TableRef,
+    columns: &[EditColumn],
+    key_columns: &[usize],
+    change: &RowChange,
+) -> Result<Option<BoundStatement>, BindError> {
+    let d = engine.dialect();
+    let table = target.qualified(engine);
+    let col = |i: usize| columns.get(i);
+    let name = |i: usize| col(i).map(|c| d.quote_ident(&c.name)).unwrap_or_default();
+    let mut binds: Vec<Bind> = Vec::new();
+    let mut ph = |i: usize, v: Option<&str>, binds: &mut Vec<Bind>| -> Result<String, BindError> {
+        let c = col(i);
+        let b = Bind::new(
+            c.map(|c| c.name.clone()).unwrap_or_default(),
+            c.map(|c| c.type_name.clone()).unwrap_or_default(),
+            v.map(str::to_string),
+        )
+        .with_bind_type(c.and_then(|c| c.bind_type.clone()));
+        d.check_bind(&b)?;
+        let p = d.placeholder(binds.len() + 1, &b);
+        binds.push(b);
+        Ok(p)
+    };
+    let key_where = |key: &[Option<String>], binds: &mut Vec<Bind>, ph: &mut dyn FnMut(usize, Option<&str>, &mut Vec<Bind>) -> Result<String, BindError>| -> Result<String, BindError> {
+        let mut parts = Vec::with_capacity(key.len());
+        for (&i, v) in key_columns.iter().zip(key) {
+            parts.push(match v {
+                Some(v) => format!("{} = {}", name(i), ph(i, Some(v), binds)?),
+                // A NULL key is matched with IS NULL, with no bind.
+                None => format!("{} IS NULL", name(i)),
+            });
+        }
+        Ok(parts.join(" AND "))
+    };
+    let sql = match change {
+        RowChange::Update { key, values } => {
+            if values.is_empty() {
+                return Ok(None);
+            }
+            let mut sets = Vec::with_capacity(values.len());
+            for (i, v) in values {
+                sets.push(format!("{} = {}", name(*i), ph(*i, v.as_deref(), &mut binds)?));
+            }
+            let w = key_where(key, &mut binds, &mut ph)?;
+            format!("UPDATE {table} SET {} WHERE {w}", sets.join(", "))
+        }
+        RowChange::Delete { key } => {
+            let w = key_where(key, &mut binds, &mut ph)?;
+            format!("DELETE FROM {table} WHERE {w}")
+        }
+        RowChange::Insert { values } if values.is_empty() => d.insert_defaults(&table, &name(0)),
+        RowChange::Insert { values } => {
+            let names: Vec<String> = values.iter().map(|(i, _)| name(*i)).collect();
+            let mut phs = Vec::with_capacity(values.len());
+            for (i, v) in values {
+                phs.push(ph(*i, v.as_deref(), &mut binds)?);
+            }
+            format!("INSERT INTO {table} ({})\nVALUES ({})", names.join(", "), phs.join(", "))
+        }
+    };
+    Ok(Some(BoundStatement { sql, binds }))
+}
+
+impl EditPlan {
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
     }
-    for s in statements {
-        out.push_str(s);
-        out.push_str(";\n");
+
+    /// The statements' SQL with placeholders, in order (what the gate sees).
+    pub fn texts(&self) -> Vec<String> {
+        self.steps.iter().map(|s| s.statement.sql.clone()).collect()
     }
-    out.push_str("COMMIT;");
-    out
+
+    /// What runs, as Review shows it (copy C2): `BEGIN;` (unless the
+    /// engine opens transactions implicitly), each statement with its
+    /// placeholders and, under it, a comment naming each value
+    /// (`-- $1 status = 'cancelled', $2 id = 10`), then `COMMIT;`.
+    pub fn bound_script(&self) -> String {
+        self.bound_script_with(LiteralStyle::default())
+    }
+
+    /// [`EditPlan::bound_script`] with the session's literal style.
+    pub fn bound_script_with(&self, style: LiteralStyle) -> String {
+        let mut out = String::new();
+        if self.engine.capabilities().begins_explicitly {
+            out.push_str("BEGIN;\n");
+        }
+        for s in &self.steps {
+            out.push_str(&s.statement.sql);
+            out.push_str(";\n");
+            if !s.statement.binds.is_empty() {
+                out.push_str("-- ");
+                out.push_str(&s.statement.named_values_line(self.engine, style));
+                out.push('\n');
+            }
+        }
+        out.push_str("COMMIT;");
+        out
+    }
+
+    /// The statements with every value written as a literal, as one
+    /// transaction (`BEGIN;` … `COMMIT;`): for copying only, never run.
+    pub fn literal_script(&self, style: LiteralStyle) -> String {
+        let mut out = String::new();
+        if self.engine.capabilities().begins_explicitly {
+            out.push_str("BEGIN;\n");
+        }
+        for s in &self.steps {
+            out.push_str(&s.statement.literal(self.engine, style));
+            out.push_str(";\n");
+        }
+        out.push_str("COMMIT;");
+        out
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn columns() -> Vec<Column> {
+    fn columns() -> Vec<EditColumn> {
         vec![
-            Column::new("id", "int8"),
-            Column::new("customer_id", "int8"),
-            Column::new("status", "text"),
-            Column::new("total", "numeric(12,2)"),
-            Column::new("placed_at", "timestamptz"),
+            EditColumn::new("id", "int8", None),
+            EditColumn::new("customer_id", "int8", None),
+            EditColumn::new("status", "text", None),
+            EditColumn::new("total", "numeric(12,2)", None),
+            EditColumn::new("placed_at", "timestamptz", None),
         ]
+    }
+
+    fn typed() -> Vec<EditColumn> {
+        vec![
+            EditColumn::new("id", "INT8", Some("bigint".into())),
+            EditColumn::new("customer_id", "INT8", Some("bigint".into())),
+            EditColumn::new("status", "VARCHAR", Some("character varying".into())),
+            EditColumn::new("total", "NUMERIC", Some("numeric".into())),
+            EditColumn::new("placed_at", "TIMESTAMPTZ", Some("timestamp with time zone".into())),
+        ]
+    }
+
+    fn plan(engine: Engine, t: &TableRef, cols: &[EditColumn], keys: &[usize], changes: &[RowChange]) -> EditPlan {
+        edit_plan(engine, t, cols, keys, changes).unwrap()
+    }
+
+    fn one(engine: Engine, t: &TableRef, cols: &[EditColumn], keys: &[usize], change: RowChange) -> Option<BoundStatement> {
+        plan(engine, t, cols, keys, &[change]).steps.pop().map(|s| s.statement)
     }
 
     #[test]
@@ -137,9 +259,9 @@ mod tests {
             RowChange::Delete { key: vec![Some("25".into())] },
             RowChange::Update { key: vec![Some("10".into())], values: vec![(2, Some("cancelled".into()))] },
         ];
-        let stmts = edit_statements(Engine::Postgres, &TableRef::new("public", "orders"), &columns(), &[0], &changes);
+        let p = plan(Engine::Postgres, &TableRef::new("public", "orders"), &columns(), &[0], &changes);
         assert_eq!(
-            edit_script(Engine::Postgres, &stmts),
+            p.literal_script(LiteralStyle::default()),
             "BEGIN;\n\
              UPDATE public.orders SET status = 'cancelled' WHERE id = 10;\n\
              DELETE FROM public.orders WHERE id = 25;\n\
@@ -147,29 +269,183 @@ mod tests {
              COMMIT;"
         );
         assert_eq!(edit_order(&changes), [2, 1, 0]);
+        assert_eq!(p.steps.iter().map(|s| s.change).collect::<Vec<_>>(), [2, 1, 0]);
+        assert_eq!(p.steps.iter().map(|s| s.verb).collect::<Vec<_>>(), ["UPDATE", "DELETE", "INSERT"]);
     }
 
     #[test]
     fn nulls_composite_keys_and_dialects() {
         let cols = columns();
         let t = TableRef::new("shop", "orders");
+        let lit = |e: Engine, s: Option<BoundStatement>| s.unwrap().literal(e, LiteralStyle::default());
         let change = RowChange::Update { key: vec![Some("1".into()), None], values: vec![(2, None), (3, Some("1.5".into()))] };
         assert_eq!(
-            edit_statement(Engine::MySql, &t, &cols, &[0, 4], &change).unwrap(),
+            lit(Engine::MySql, one(Engine::MySql, &t, &cols, &[0, 4], change)),
             "UPDATE `shop`.`orders` SET `status` = NULL, `total` = 1.5 WHERE `id` = 1 AND `placed_at` IS NULL"
         );
         assert_eq!(
-            edit_statement(Engine::MySql, &t, &cols, &[0], &RowChange::Insert { values: vec![] }).unwrap(),
+            lit(Engine::MySql, one(Engine::MySql, &t, &cols, &[0], RowChange::Insert { values: vec![] })),
             "INSERT INTO `shop`.`orders` () VALUES ()"
         );
-        let ora = vec![Column::new("ID", "NUMBER"), Column::new("PLACED", "DATE")];
+        let ora = vec![EditColumn::new("ID", "NUMBER", None), EditColumn::new("PLACED", "DATE", None)];
         let change = RowChange::Update { key: vec![Some("7".into())], values: vec![(1, Some("2026-11-30 19:21:56".into()))] };
         assert_eq!(
-            edit_statement(Engine::Oracle, &TableRef::new("JNANA", "ORDERS"), &ora, &[0], &change).unwrap(),
+            lit(Engine::Oracle, one(Engine::Oracle, &TableRef::new("JNANA", "ORDERS"), &ora, &[0], change)),
             "UPDATE JNANA.ORDERS SET PLACED = TO_DATE('2026-11-30 19:21:56', 'YYYY-MM-DD HH24:MI:SS') WHERE ID = 7"
         );
-        assert_eq!(edit_script(Engine::Oracle, &["DELETE FROM T WHERE ID = 1".into()]), "DELETE FROM T WHERE ID = 1;\nCOMMIT;");
+        let p = plan(Engine::Oracle, &TableRef::new("T", "T"), &ora, &[0], &[RowChange::Delete { key: vec![Some("1".into())] }]);
+        assert_eq!(p.literal_script(LiteralStyle::default()), "DELETE FROM T.T WHERE ID = 1;\nCOMMIT;");
         let empty = RowChange::Update { key: vec![Some("1".into())], values: vec![] };
-        assert!(edit_statement(Engine::Postgres, &t, &cols, &[0], &empty).is_none());
+        assert!(one(Engine::Postgres, &t, &cols, &[0], empty).is_none());
+    }
+
+    #[test]
+    fn placeholders_per_engine() {
+        let t = TableRef::new("public", "orders");
+        let change = || RowChange::Update { key: vec![Some("10".into())], values: vec![(2, Some("cancelled".into()))] };
+        let pg = one(Engine::Postgres, &t, &typed(), &[0], change()).unwrap();
+        assert_eq!(pg.sql, "UPDATE public.orders SET status = CAST($1 AS character varying) WHERE id = CAST($2 AS bigint)");
+        assert!(!pg.sql.contains("varying("), "no modifier in the cast");
+        let bare = one(Engine::Postgres, &t, &columns(), &[0], change()).unwrap();
+        assert_eq!(bare.sql, "UPDATE public.orders SET status = $1 WHERE id = $2");
+        let my = one(Engine::MySql, &t, &columns(), &[0], change()).unwrap();
+        assert_eq!(my.sql, "UPDATE `public`.`orders` SET `status` = ? WHERE `id` = ?");
+        let ora = one(Engine::Oracle, &TableRef::new("JNANA", "ORDERS"), &columns(), &[0], change()).unwrap();
+        assert_eq!(ora.sql, "UPDATE JNANA.ORDERS SET status = :1 WHERE id = :2");
+        assert_eq!(pg.binds.iter().map(|b| b.value.as_deref()).collect::<Vec<_>>(), [Some("cancelled"), Some("10")]);
+        assert_eq!(pg.binds[0].column, "status");
+    }
+
+    #[test]
+    fn a_null_key_has_no_bind() {
+        let s = one(Engine::Postgres, &TableRef::new("public", "orders"), &columns(), &[0, 4], RowChange::Delete {
+            key: vec![Some("3".into()), None],
+        })
+        .unwrap();
+        assert_eq!(s.sql, "DELETE FROM public.orders WHERE id = $1 AND placed_at IS NULL");
+        assert_eq!(s.binds.len(), 1);
+    }
+
+    #[test]
+    fn mysql_booleans_and_oracle_wrappers() {
+        let my = vec![EditColumn::new("id", "INT", None), EditColumn::new("active", "BOOLEAN", None)];
+        let s = one(Engine::MySql, &TableRef::new("shop", "t"), &my, &[0], RowChange::Update {
+            key: vec![Some("1".into())],
+            values: vec![(1, Some("true".into()))],
+        })
+        .unwrap();
+        assert_eq!(s.literal(Engine::MySql, LiteralStyle::default()), "UPDATE `shop`.`t` SET `active` = 1 WHERE `id` = 1");
+        let ora = vec![
+            EditColumn::new("ID", "NUMBER", None),
+            EditColumn::new("D", "DATE", None),
+            EditColumn::new("TS", "TIMESTAMP(6)", None),
+            EditColumn::new("R", "RAW", None),
+        ];
+        let s = one(Engine::Oracle, &TableRef::new("J", "T"), &ora, &[0], RowChange::Update {
+            key: vec![Some("1".into())],
+            values: vec![
+                (1, Some("2026-11-30".into())),
+                (2, Some("2026-11-30 19:21:56".into())),
+                (3, Some("CAFE".into())),
+            ],
+        })
+        .unwrap();
+        assert_eq!(
+            s.sql,
+            "UPDATE J.T SET D = TO_DATE(:1, 'YYYY-MM-DD'), TS = TO_TIMESTAMP(:2, 'YYYY-MM-DD HH24:MI:SS'), R = HEXTORAW(:3) WHERE ID = :4"
+        );
+        assert_eq!(
+            s.literal(Engine::Oracle, LiteralStyle::default()),
+            "UPDATE J.T SET D = DATE '2026-11-30', TS = TIMESTAMP '2026-11-30 19:21:56', R = HEXTORAW('CAFE') WHERE ID = 1"
+        );
+        let err = edit_plan(Engine::Oracle, &TableRef::new("J", "T"), &ora, &[0], &[RowChange::Update {
+            key: vec![Some("1".into())],
+            values: vec![(0, Some("1,5".into()))],
+        }])
+        .unwrap_err();
+        assert_eq!(err, BindError::NotANumber { column: "ID".into(), value: "1,5".into() });
+        assert_eq!(
+            err.message(),
+            "ID needs a number, so these changes weren’t applied. Fix the value in the grid and review again."
+        );
+    }
+
+    #[test]
+    fn values_never_enter_the_sql() {
+        for evil in ["x'); DROP TABLE t; --", "\\'", "$1", "?", ":1"] {
+            for engine in Engine::ALL {
+                let s = one(engine, &TableRef::new("s", "t"), &columns(), &[0], RowChange::Update {
+                    key: vec![Some("1".into())],
+                    values: vec![(2, Some(evil.into()))],
+                })
+                .unwrap();
+                assert!(!s.sql.contains("DROP"), "{engine:?}: {}", s.sql);
+                assert_eq!(s.binds.len(), 2);
+                assert_eq!(s.binds[0].value.as_deref(), Some(evil));
+            }
+        }
+    }
+
+    #[test]
+    fn literal_style_under_no_backslash_escapes() {
+        let s = one(Engine::MySql, &TableRef::new("s", "t"), &columns(), &[0], RowChange::Update {
+            key: vec![Some("1".into())],
+            values: vec![(2, Some("a\\b".into()))],
+        })
+        .unwrap();
+        assert!(s.literal(Engine::MySql, LiteralStyle::default()).contains("'a\\\\b'"));
+        let plain = LiteralStyle::from_sql_mode("STRICT_TRANS_TABLES,NO_BACKSLASH_ESCAPES");
+        assert!(s.literal(Engine::MySql, plain).contains("'a\\b'"));
+    }
+
+    #[test]
+    fn values_lines_and_logged_forms() {
+        let t = TableRef::new("public", "orders");
+        let change = RowChange::Update { key: vec![Some("10".into())], values: vec![(2, Some("cancelled".into()))] };
+        let pg = one(Engine::Postgres, &t, &columns(), &[0], change.clone()).unwrap();
+        let style = LiteralStyle::default();
+        assert_eq!(pg.values_line(Engine::Postgres, style), "$1 = 'cancelled', $2 = 10");
+        assert_eq!(pg.named_values_line(Engine::Postgres, style), "$1 status = 'cancelled', $2 id = 10");
+        assert_eq!(
+            pg.logged(Engine::Postgres, style),
+            "UPDATE public.orders SET status = $1 WHERE id = $2  -- $1 = 'cancelled', $2 = 10"
+        );
+        let my = one(Engine::MySql, &t, &columns(), &[0], change.clone()).unwrap();
+        assert_eq!(my.values_line(Engine::MySql, style), "1 = 'cancelled', 2 = 10");
+        let ora = one(Engine::Oracle, &t, &columns(), &[0], change).unwrap();
+        assert_eq!(ora.values_line(Engine::Oracle, style), ":1 = 'cancelled', :2 = 10");
+        let null = one(Engine::Postgres, &t, &columns(), &[0], RowChange::Update {
+            key: vec![Some("10".into())],
+            values: vec![(2, None)],
+        })
+        .unwrap();
+        assert_eq!(null.values_line(Engine::Postgres, style), "$1 = NULL, $2 = 10");
+        let long = "x".repeat(200);
+        let s = one(Engine::Postgres, &t, &columns(), &[0], RowChange::Update {
+            key: vec![Some("10".into())],
+            values: vec![(2, Some(long.clone()))],
+        })
+        .unwrap();
+        let line = s.values_line(Engine::Postgres, style);
+        assert!(line.contains('…') && line.chars().count() < 140, "{line}");
+        assert!(s.copied(Engine::Postgres, style).contains(&long), "the copy is always full");
+    }
+
+    #[test]
+    fn the_bound_script() {
+        let changes = vec![
+            RowChange::Delete { key: vec![Some("25".into())] },
+            RowChange::Update { key: vec![Some("10".into())], values: vec![(2, Some("cancelled".into()))] },
+        ];
+        let p = plan(Engine::Postgres, &TableRef::new("public", "orders"), &columns(), &[0], &changes);
+        assert_eq!(
+            p.bound_script(),
+            "BEGIN;\n\
+             UPDATE public.orders SET status = $1 WHERE id = $2;\n\
+             -- $1 status = 'cancelled', $2 id = 10\n\
+             DELETE FROM public.orders WHERE id = $1;\n\
+             -- $1 id = 25\n\
+             COMMIT;"
+        );
     }
 }

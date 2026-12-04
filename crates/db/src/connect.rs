@@ -36,7 +36,7 @@ impl Endpoint {
     }
 }
 
-fn host_port(host: &str, port: u16) -> String {
+pub(crate) fn host_port(host: &str, port: u16) -> String {
     if host.contains(':') && !host.starts_with('[') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
 }
 
@@ -64,7 +64,7 @@ impl Stage {
             Stage::Tls => "TLS".into(),
             Stage::SignIn { user } => format!("Sign in as {user}"),
             Stage::Open { target } if target.is_empty() => "Open the server".into(),
-            Stage::Open { target } if engine == Engine::MySql => format!("Select {target}"),
+            Stage::Open { target } if engine.selects_database() => format!("Select {target}"),
             Stage::Open { target } => format!("Open {target}"),
         }
     }
@@ -140,7 +140,7 @@ impl std::fmt::Display for ConnectError {
 impl std::error::Error for ConnectError {}
 
 impl ConnectError {
-    fn new(stage: Stage, kind: ConnectErrorKind, title: impl Into<String>, hint: impl Into<String>, message: impl Into<String>) -> Self {
+    pub(crate) fn new(stage: Stage, kind: ConnectErrorKind, title: impl Into<String>, hint: impl Into<String>, message: impl Into<String>) -> Self {
         let fix = match &kind {
             ConnectErrorKind::PortClosed { suggest_port: Some(p) } => Some(Fix::UsePort(*p)),
             ConnectErrorKind::TlsRequired => Some(Fix::EnableTls),
@@ -241,7 +241,7 @@ impl Transport {
 /// Fills in host, port and service from the TNS alias, if the profile uses one.
 pub(crate) fn resolve(p: &ConnectionProfile) -> Result<ConnectionProfile, ConnectError> {
     let mut r = p.clone();
-    if p.engine != Engine::Oracle {
+    if !p.engine.uses_tns() {
         return Ok(r);
     }
     if let OracleConnectBy::Tns(alias) = &p.engine_settings.oracle.connect_by {
@@ -279,11 +279,7 @@ pub(crate) fn resolve(p: &ConnectionProfile) -> Result<ConnectionProfile, Connec
 
 /// Other ports this engine is commonly found on.
 fn alternate_ports(engine: Engine) -> &'static [u16] {
-    match engine {
-        Engine::Postgres => &[5432, 5433, 5434, 5435],
-        Engine::MySql => &[3306, 3307, 3308, 33060],
-        Engine::Oracle => &[1521, 1522, 1523, 2484],
-    }
+    engine.alternate_ports()
 }
 
 /// A port on `host` (other than `port`) where something answers, from the
@@ -341,16 +337,28 @@ async fn reach(host: &str, port: u16, engine: Option<Engine>) -> Result<TcpStrea
     }
 }
 
-/// Classifies a driver error from signing in and opening the database.
-pub(crate) fn classify(p: &ConnectionProfile, msg: &str) -> ConnectError {
-    let lower = msg.to_ascii_lowercase();
-    let sign_in = Stage::SignIn { user: p.user.clone() };
-    let open = Stage::Open { target: p.database.clone() };
-    let has = |s: &str| lower.contains(s);
-    let user = &p.user;
-    let auth = |extra: &str| {
+/// What an engine's connect classification reads: the message and the
+/// stage errors it builds (see `engine::<name>::classify_connect_error`).
+pub(crate) struct Classify<'a> {
+    pub p: &'a ConnectionProfile,
+    pub msg: &'a str,
+    lower: String,
+}
+
+impl<'a> Classify<'a> {
+    pub(crate) fn new(p: &'a ConnectionProfile, msg: &'a str) -> Self {
+        Self { p, msg, lower: msg.to_ascii_lowercase() }
+    }
+
+    pub(crate) fn has(&self, s: &str) -> bool {
+        self.lower.contains(s)
+    }
+
+    /// Rejected at sign-in; `extra` replaces the default hint.
+    pub(crate) fn auth(&self, extra: &str) -> ConnectError {
+        let user = &self.p.user;
         ConnectError::new(
-            sign_in.clone(),
+            Stage::SignIn { user: user.clone() },
             ConnectErrorKind::AuthFailed,
             format!("Rejected for user {user}."),
             if extra.is_empty() {
@@ -358,9 +366,17 @@ pub(crate) fn classify(p: &ConnectionProfile, msg: &str) -> ConnectError {
             } else {
                 extra.to_string()
             },
-            msg,
+            self.msg,
         )
-    };
+    }
+
+}
+
+/// Classifies a driver error from signing in and opening the database.
+pub(crate) fn classify(p: &ConnectionProfile, msg: &str) -> ConnectError {
+    let lower = msg.to_ascii_lowercase();
+    let sign_in = Stage::SignIn { user: p.user.clone() };
+    let has = |s: &str| lower.contains(s);
     // TLS first: certificate problems surface inside other wording.
     if has("invalid peer certificate") || has("unknownissuer") || has("notvalidforname") || has("certificate verify") || has("bad certificate") {
         let hint = if has("notvalidforname") || has("not valid for name") {
@@ -388,87 +404,8 @@ pub(crate) fn classify(p: &ConnectionProfile, msg: &str) -> ConnectError {
             msg,
         );
     }
-    match p.engine {
-        Engine::Postgres => {
-            if has("28p01") || has("password authentication failed") || has("authentication failed") {
-                return auth("");
-            }
-            if has("28000") {
-                return auth(&format!("The server’s rules (pg_hba.conf) don’t let {user} sign in from here, or the role can’t log in."));
-            }
-            if has("3d000") || (has("database") && has("does not exist")) {
-                return ConnectError::new(
-                    open,
-                    ConnectErrorKind::UnknownDatabase,
-                    format!("There’s no database “{}” on this server.", p.database),
-                    "Check the name, or leave it empty and pick one after connecting.",
-                    msg,
-                );
-            }
-        }
-        Engine::MySql => {
-            // 1044 (also what MySQL says for a database that does not exist
-            // when the user has no global privileges) before 1045: both say
-            // "Access denied for user".
-            if has("error 1044") {
-                return ConnectError::new(
-                    open,
-                    ConnectErrorKind::UnknownDatabase,
-                    format!("“{}” doesn’t exist, or {user} may not use it.", p.database),
-                    "Check the name, or leave it empty and pick one after connecting.",
-                    msg,
-                );
-            }
-            if has("error 1045") || has("access denied for user") {
-                return auth("");
-            }
-            if has("error 1049") || has("unknown database") {
-                return ConnectError::new(
-                    open,
-                    ConnectErrorKind::UnknownDatabase,
-                    format!("There’s no database “{}” on this server.", p.database),
-                    "Check the name, or leave it empty and pick one after connecting.",
-                    msg,
-                );
-            }
-            if has("error 1130") || has("is not allowed to connect") {
-                return auth(&format!("The server doesn’t let {user} connect from this computer."));
-            }
-        }
-        Engine::Oracle => {
-            if has("ora-01017") || has("ora-01005") || has("ora-01004") {
-                return auth("");
-            }
-            if has("ora-28000") {
-                return auth(&format!("The account {user} is locked. Ask the administrator to unlock it."));
-            }
-            if has("ora-28001") {
-                return auth(&format!("The password of {user} has expired. Change it, then connect again."));
-            }
-            if has("ora-12514") || has("ora-12505") {
-                let what = if p.engine_settings.oracle.connect_by == OracleConnectBy::Sid { "SID" } else { "service" };
-                return ConnectError::new(
-                    open,
-                    ConnectErrorKind::UnknownDatabase,
-                    format!("The listener doesn’t know the {what} “{}”.", p.database),
-                    if what == "SID" {
-                        "Check the SID, or connect by service name."
-                    } else {
-                        "Check the service name (such as ORCLPDB1 or FREEPDB1). An older database may need a SID."
-                    },
-                    msg,
-                );
-            }
-            if has("ora-12541") {
-                return ConnectError::new(
-                    Stage::Reach { host: p.host.clone(), port: p.port },
-                    ConnectErrorKind::PortClosed { suggest_port: None },
-                    format!("No Oracle listener on {}.", host_port(&p.host, p.port)),
-                    "Is the database running? Oracle usually listens on 1521.",
-                    msg,
-                );
-            }
-        }
+    if let Some(e) = crate::engine::classify_connect_error(p, msg) {
+        return e;
     }
     if has("timed out") || has("timeout") {
         return ConnectError::new(
@@ -607,7 +544,7 @@ pub(crate) async fn establish_transport(
     }
 
     // TLS.
-    let tls_off = p.tls_mode == TlsMode::Off || (p.engine == Engine::Oracle && !p.tls_mode.requires_tls() && p.engine_settings.oracle.wallet.is_none());
+    let tls_off = p.tls_mode == TlsMode::Off || (p.engine.uses_tns() && !p.tls_mode.requires_tls() && p.engine_settings.oracle.wallet.is_none());
     let mut cert = None;
     if tls_off {
         drop(reached.take());

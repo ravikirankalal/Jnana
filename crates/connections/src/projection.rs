@@ -299,7 +299,7 @@ mod tests {
     fn the_first_state_is_a_status_change() {
         let mut p = Projection::default();
         let id = Uuid::new_v4();
-        let caps = Capabilities { cancel: CancelPath::ControlSession, session_limit: 4 };
+        let caps = Capabilities { engine: jnana_db::Engine::Postgres.capabilities(), cancel: CancelPath::ControlSession, session_limit: 4 };
         let setup = p.apply(id, vec![ConnectionEvent::Capabilities(caps.clone()), opened(S1)], true);
         assert!(setup.sessions);
         assert_eq!(p.connection(id).and_then(|c| c.capabilities.clone()), Some(caps));

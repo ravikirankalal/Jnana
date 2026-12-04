@@ -16,14 +16,40 @@ use crate::run::{RUN, RunDone, RunHandle, RunShared};
 use crate::session::{self, Epoch, Link, RollbackCause, SessionEvents, SessionSnapshot, TxnError, TxnId};
 use crate::stream::{self, StreamEvent, StreamOutcome, StreamSummary};
 use crate::{
-    APPROVED, AppliedEdits, COMMIT_UNKNOWN, Column, ConnectError, Engine, ErrorKind, Exec, Executed, GateStop, Origin, Outcome,
+    APPROVED, AppliedEdits, COMMIT_UNKNOWN, ConnectError, Engine, ErrorKind, Exec, Executed, GateStop, Origin, Outcome,
     ReconnectMode, SESSION_LOST, ServerInfo, SessionBackend, SessionId, SessionSchema, Shared, Stage, StageState,
-    StatementClass, StatementResult, Tracer, UNRECORDED, gate, in_flight_of, plan, safety, sql,
+    StatementClass, StatementResult, Tracer, UNRECORDED, gate, in_flight_of, safety, sql,
 };
 use crate::gate::{Confirmation, Gated, Reason, RefuseReason, Refusal, RunRequest};
 use crate::plan::Plan;
 
 /// One server session of a connection, with its own Session actor.
+/// A statement as `exec` sends it: its text, and for a generated edit its
+/// bound values (the only statements that carry binds).
+#[derive(Clone, Copy)]
+pub(crate) struct Stmt<'a> {
+    pub text: &'a str,
+    pub bound: Option<&'a crate::bind::BoundStatement>,
+}
+
+impl<'a> From<&'a str> for Stmt<'a> {
+    fn from(text: &'a str) -> Self {
+        Self { text, bound: None }
+    }
+}
+
+impl<'a> From<&'a String> for Stmt<'a> {
+    fn from(text: &'a String) -> Self {
+        Self { text, bound: None }
+    }
+}
+
+impl<'a> From<&'a crate::bind::BoundStatement> for Stmt<'a> {
+    fn from(b: &'a crate::bind::BoundStatement) -> Self {
+        Self { text: &b.sql, bound: Some(b) }
+    }
+}
+
 pub struct UserSession {
     pub id: SessionId,
     pub(crate) shared: Arc<Shared>,
@@ -338,7 +364,10 @@ impl UserSession {
         let sql = sql::current_schema_sql(self.engine());
         let row = self.session_row(sql).await?;
         let get = |i: usize| row.get(i).cloned().flatten().filter(|s| !s.is_empty());
-        let read = SessionSchema { current: get(0), search_path: if self.engine() == Engine::Postgres { get(1) } else { None } };
+        let read = SessionSchema {
+            current: get(0),
+            search_path: if self.engine().dialect().current_schema_reads_path() { get(1) } else { None },
+        };
         let current = read.current.clone();
         *self.session_schema.write() = read;
         Ok(current)
@@ -352,7 +381,7 @@ impl UserSession {
         }
         let started = Instant::now();
         let mut sink = stream::Sink::collect(1);
-        let exec = self.backend().execute(sql, &mut sink, None).await;
+        let exec = self.backend().execute(sql, &[], &mut sink, None).await;
         let result = match exec {
             Ok(Exec::Rows) => {
                 let rs = sink.into_result_set();
@@ -518,12 +547,14 @@ impl UserSession {
     /// nothing more is sent but a guard's closing ROLLBACK.
     pub(crate) async fn exec(
         &self,
-        stmt: &str,
+        input: Stmt<'_>,
         sink: &mut stream::Sink<'_>,
         origin: Origin,
         source: gate::Source,
         purpose: session::Purpose,
     ) -> Executed {
+        debug_assert!(input.bound.is_none() || source == gate::Source::Generated, "binds only on generated statements");
+        let stmt = input.text;
         let started = Instant::now();
         let engine = self.engine();
         let class = safety::classify(stmt, engine);
@@ -568,7 +599,7 @@ impl UserSession {
                 Some(b) => {
                     let purpose = if guard == gate::Guard::ReadTxn { session::Purpose::Guard } else { session::Purpose::Statement };
                     let mut s = stream::Sink::collect(0);
-                    let r = Box::pin(self.exec(b, &mut s, Origin::Internal, gate::Source::Internal, purpose)).await;
+                    let r = Box::pin(self.exec(Stmt::from(b), &mut s, Origin::Internal, gate::Source::Internal, purpose)).await;
                     match r.outcome {
                         StreamOutcome::Error(e) | StreamOutcome::Unknown(e) => Err((e, r.kind)),
                         _ => Ok(()),
@@ -586,7 +617,7 @@ impl UserSession {
                         && self.actor.usable()
                     {
                         let mut s = stream::Sink::collect(0);
-                        let _ = Box::pin(self.exec(a, &mut s, Origin::Internal, gate::Source::Internal, session::Purpose::Guard)).await;
+                        let _ = Box::pin(self.exec(Stmt::from(a), &mut s, Origin::Internal, gate::Source::Internal, session::Purpose::Guard)).await;
                     }
                     return Executed {
                         outcome: StreamOutcome::Error(crate::RUN_STOPPED.into()),
@@ -598,14 +629,14 @@ impl UserSession {
                     };
                 }
                 Ok(()) => {
-                    let (outcome, kind) = self.send(stmt, sink, class, origin, purpose, &mut end_gone).await;
+                    let (outcome, kind) = self.send(input, sink, class, origin, purpose, &mut end_gone).await;
                     // `send` refuses (sends nothing) on a replaced session.
                     sent = kind != Some(ErrorKind::Refused);
                     if let Some(a) = after
                         && self.actor.usable()
                     {
                         let mut s = stream::Sink::collect(0);
-                        let _ = Box::pin(self.exec(a, &mut s, Origin::Internal, gate::Source::Internal, session::Purpose::Guard)).await;
+                        let _ = Box::pin(self.exec(Stmt::from(a), &mut s, Origin::Internal, gate::Source::Internal, session::Purpose::Guard)).await;
                     }
                     if kind.is_none()
                         && source != gate::Source::Internal
@@ -643,7 +674,10 @@ impl UserSession {
         if origin == Origin::User && UNRECORDED.try_with(|_| ()).is_err() {
             self.shared.record_history(stmt, elapsed, &status);
         }
-        self.tracer.record(origin, stmt, started, status);
+        match input.bound {
+            Some(bound) => self.tracer.record_bound(origin, bound, started, status),
+            None => self.tracer.record(origin, stmt, started, status),
+        }
         if schema_may_have_changed {
             // Logged after the statement that caused it.
             let _ = self.refresh_current_schema().await;
@@ -657,14 +691,17 @@ impl UserSession {
     /// what was in flight.
     async fn send(
         &self,
-        stmt: &str,
+        input: Stmt<'_>,
         sink: &mut stream::Sink<'_>,
         class: StatementClass,
         origin: Origin,
         purpose: session::Purpose,
         end_gone: &mut bool,
     ) -> (StreamOutcome, Option<ErrorKind>) {
+        let stmt = input.text;
+        let binds = input.bound.map(|b| b.binds.as_slice()).unwrap_or(&[]);
         let engine = self.engine();
+        let caps = engine.capabilities();
         let in_txn = self.snapshot().txn.map(|t| t.id);
         // A run the gate approved runs only on the session it approved it
         // for: checked with the backend's pick, under the session's lock.
@@ -682,8 +719,8 @@ impl UserSession {
         }
         // Oracle has no session statement timeout: cancel from here, through
         // the control lane (only its timer is ever aborted).
-        let watchdog = match (engine, self.profile().statement_timeout) {
-            (Engine::Oracle, Some(limit)) => {
+        let watchdog = match (caps.server_statement_timeout, self.profile().statement_timeout) {
+            (false, Some(limit)) => {
                 let me = self.shared.session(self.id);
                 Some(tokio::spawn(async move {
                     tokio::time::sleep(limit).await;
@@ -694,13 +731,13 @@ impl UserSession {
             }
             _ => None,
         };
-        let early_stop = match engine {
+        let early_stop = if !caps.cancels_early_stop || (caps.cancel_aborts_txn && in_txn.is_some()) {
             // Cancelling inside a transaction would abort it: drained instead.
-            Engine::Postgres if in_txn.is_some() => None,
-            Engine::Postgres | Engine::MySql => Some(self.canceller()),
-            Engine::Oracle => None,
+            None
+        } else {
+            Some(self.canceller())
         };
-        let exec = backend.execute(stmt, sink, early_stop.as_ref()).await;
+        let exec = backend.execute(stmt, binds, sink, early_stop.as_ref()).await;
         if let Some(w) = watchdog {
             w.abort();
         }
@@ -715,11 +752,16 @@ impl UserSession {
         let lost = failed && !backend.ping().await;
         guard.disarm();
         let _ = RUN.try_with(|r| r.statement_ended());
-        let autocommit_off = engine == Engine::MySql && self.profile().confirms_commits();
+        let autocommit_off = caps.confirm_commits_turns_autocommit_off && self.profile().confirms_commits();
         let step = session::TxnStep::with(stmt, engine, autocommit_off);
+        let statement = match input.bound {
+            // Writes and refusals show the values, not bare placeholders.
+            Some(b) => b.logged(engine, self.literal_style()),
+            None => stmt.trim().to_string(),
+        };
         let applied = self.actor.apply(session::Input::StatementFinished {
             run,
-            statement: stmt.trim().to_string(),
+            statement,
             class,
             step,
             origin,
@@ -788,7 +830,7 @@ impl UserSession {
                 continue;
             }
             let mut sink = stream::Sink::collect(0);
-            let r = Box::pin(self.exec(check.restore, &mut sink, Origin::Internal, gate::Source::Internal, session::Purpose::Statement)).await;
+            let r = Box::pin(self.exec(Stmt::from(check.restore), &mut sink, Origin::Internal, gate::Source::Internal, session::Purpose::Statement)).await;
             let restored = match r.outcome {
                 StreamOutcome::Error(e) | StreamOutcome::Unknown(e) => Err(e),
                 _ => match read(check.sql).await {
@@ -814,14 +856,14 @@ impl UserSession {
 
     async fn run_one(&self, stmt: &str, row_limit: usize, origin: Origin, source: gate::Source) -> StatementResult {
         let mut sink = stream::Sink::collect(row_limit);
-        let r = self.exec(stmt, &mut sink, origin, source, session::Purpose::Statement).await;
+        let r = self.exec(Stmt::from(stmt), &mut sink, origin, source, session::Purpose::Statement).await;
         let outcome = match r.outcome {
             StreamOutcome::Rows { .. } => Outcome::Rows(sink.into_result_set()),
             StreamOutcome::Affected(n) => Outcome::Affected(n),
             StreamOutcome::Error(e) => Outcome::Error(e),
             StreamOutcome::Unknown(e) => Outcome::Unknown(e),
         };
-        StatementResult { sql: stmt.to_string(), outcome, elapsed: r.elapsed, error_kind: r.kind, note: r.note }
+        StatementResult { sql: stmt.to_string(), outcome, elapsed: r.elapsed, error_kind: r.kind, note: r.note, kind: self.engine().dialect().statement_kind(stmt) }
     }
 
     /// Runs a script, delivering results as they arrive: for each statement
@@ -850,9 +892,10 @@ impl UserSession {
                         break;
                     }
                     let mut sink = stream::Sink::stream(row_limit, &tx, i);
-                    let r = self.exec(&stmt, &mut sink, Origin::User, source, session::Purpose::Statement).await;
+                    let r = self.exec(Stmt::from(&stmt), &mut sink, Origin::User, source, session::Purpose::Statement).await;
                     let failed = matches!(r.outcome, StreamOutcome::Error(_) | StreamOutcome::Unknown(_));
                     let summary = StreamSummary {
+                        kind: self.engine().dialect().statement_kind(&stmt),
                         sql: stmt,
                         outcome: r.outcome,
                         elapsed: r.elapsed,
@@ -929,28 +972,25 @@ impl UserSession {
             Err(stop) => return Ok(stop.into_gated()),
         };
         let mariadb = self.server_info().version.starts_with("MariaDB");
-        let explain_sql = match (self.engine(), analyze) {
-            (Engine::Oracle, true) => anyhow::bail!(gate::ANALYZE_UNAVAILABLE),
-            (Engine::Oracle, false) => {
-                let plan = self.shared.oracle_explain(&stmt, self.current_schema());
-                // A dropped run stops waiting (its ticket withdraws or drains),
-                // so the run lock is not held behind the metadata queue.
-                let dropped = async {
-                    match RUN.try_with(|r| r.clone()) {
-                        Ok(run) => run.wait_dropped().await,
-                        Err(_) => std::future::pending().await,
-                    }
-                };
-                return tokio::select! {
-                    p = plan => p.map(|p| Gated::Ran((*p).clone())).map_err(|e| anyhow::anyhow!(e)),
-                    () = dropped => anyhow::bail!(crate::RUN_STOPPED),
-                };
-            }
-            (Engine::Postgres, false) => format!("EXPLAIN (FORMAT JSON) {stmt}"),
-            (Engine::Postgres, true) => format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {stmt}"),
-            (Engine::MySql, false) => format!("EXPLAIN FORMAT=JSON {stmt}"),
-            (Engine::MySql, true) if mariadb => format!("ANALYZE FORMAT=JSON {stmt}"),
-            (Engine::MySql, true) => format!("EXPLAIN ANALYZE {stmt}"),
+        let dialect = self.engine().dialect();
+        if analyze && !self.engine().capabilities().explain_analyze {
+            anyhow::bail!(gate::ANALYZE_UNAVAILABLE);
+        }
+        let Some(explain_sql) = dialect.explain_sql(&stmt, analyze, mariadb) else {
+            // Planned through the catalog (Oracle's PLAN_TABLE).
+            let plan = self.shared.oracle_explain(&stmt, self.current_schema());
+            // A dropped run stops waiting (its ticket withdraws or drains),
+            // so the run lock is not held behind the metadata queue.
+            let dropped = async {
+                match RUN.try_with(|r| r.clone()) {
+                    Ok(run) => run.wait_dropped().await,
+                    Err(_) => std::future::pending().await,
+                }
+            };
+            return tokio::select! {
+                p = plan => p.map(|p| Gated::Ran((*p).clone())).map_err(|e| anyhow::anyhow!(e)),
+                () = dropped => anyhow::bail!(crate::RUN_STOPPED),
+            };
         };
         let r = APPROVED.scope(approved, UNRECORDED.scope((), self.run_one(&explain_sql, 10_000, Origin::User, source))).await;
         let raw = match r.outcome {
@@ -958,11 +998,7 @@ impl UserSession {
             Outcome::Affected(_) => anyhow::bail!("The server returned no plan."),
             Outcome::Error(e) | Outcome::Unknown(e) => anyhow::bail!(e),
         };
-        match (self.engine(), analyze) {
-            (Engine::Postgres, _) => plan::parse_postgres(&raw, analyze),
-            (Engine::MySql, true) if !mariadb => plan::parse_mysql_tree(&raw),
-            _ => plan::parse_mysql_json(&raw, analyze),
-        }
+        dialect.parse_plan(&raw, analyze, mariadb)
         .map(Gated::Ran)
     }
 
@@ -989,6 +1025,7 @@ impl UserSession {
                     return Gated::Refused(r);
                 }
                 Err(GateStop::Refused(r)) => results.push(StatementResult {
+                    kind: self.engine().dialect().statement_kind(&stmt),
                     sql: stmt,
                     outcome: Outcome::Error(r.message),
                     elapsed: Duration::ZERO,
@@ -999,6 +1036,7 @@ impl UserSession {
                 Err(GateStop::Confirm(c)) => {
                     debug_assert!(false, "a replayed setting asked for a confirmation: {:?}", c.reasons);
                     results.push(StatementResult {
+                        kind: self.engine().dialect().statement_kind(&stmt),
                         sql: stmt,
                         outcome: Outcome::Error("This setting needs a confirmation, so it was not run.".into()),
                         elapsed: Duration::ZERO,
@@ -1061,7 +1099,7 @@ impl UserSession {
             session::TxnEnd::Rollback(_) => "ROLLBACK",
         };
         let mut sink = stream::Sink::collect(0);
-        let r = self.exec(stmt, &mut sink, origin, gate::Source::Internal, session::Purpose::End { txn, end }).await;
+        let r = self.exec(Stmt::from(stmt), &mut sink, origin, gate::Source::Internal, session::Purpose::End { txn, end }).await;
         match r.outcome {
             StreamOutcome::Unknown(_) if matches!(end, session::TxnEnd::Commit) => Err(TxnError::Failed(COMMIT_UNKNOWN.into())),
             StreamOutcome::Error(e) | StreamOutcome::Unknown(e) => Err(TxnError::Failed(e)),
@@ -1073,40 +1111,27 @@ impl UserSession {
     /// Applies grid edits to `target` in one transaction of this session
     /// (see `sql::edit_script`). Refused while the session has a
     /// transaction of its own. Waits for a run of the session to finish.
-    pub async fn apply_edits(
-        &self,
-        target: &sql::TableRef,
-        columns: &[Column],
-        key_columns: &[usize],
-        changes: &[sql::RowChange],
-    ) -> Result<AppliedEdits> {
+    pub async fn apply_edits(&self, plan: &sql::EditPlan) -> Result<AppliedEdits> {
         let _lock = self.run_lock.lock().await;
         // In Activity, not in History: the user reviewed edits, not SQL.
-        UNRECORDED.scope((), self.apply_edits_in_transaction(target, columns, key_columns, changes)).await
+        UNRECORDED.scope((), self.apply_edits_in_transaction(plan)).await
     }
 
-    async fn apply_edits_in_transaction(
-        &self,
-        target: &sql::TableRef,
-        columns: &[Column],
-        key_columns: &[usize],
-        changes: &[sql::RowChange],
-    ) -> Result<AppliedEdits> {
-        let engine = self.engine();
-        let order = sql::edit_order(changes);
-        let mut statements = Vec::with_capacity(changes.len());
-        let mut kinds = Vec::with_capacity(changes.len());
-        for i in order {
-            if let Some(stmt) = sql::edit_statement(engine, target, columns, key_columns, &changes[i]) {
-                statements.push(stmt);
-                kinds.push(&changes[i]);
-            }
+    /// The literal style of this session, for previews (MySQL: from
+    /// `@@session.sql_mode`, read at connect).
+    pub fn literal_style(&self) -> crate::engine::LiteralStyle {
+        self.backend().literal_style()
+    }
+
+    async fn apply_edits_in_transaction(&self, plan: &sql::EditPlan) -> Result<AppliedEdits> {
+        if plan.is_empty() {
+            return Ok(AppliedEdits { statements: 0 });
         }
-        let script = sql::edit_script(engine, &statements);
-        if statements.is_empty() {
-            return Ok(AppliedEdits { sql: String::new(), statements: 0 });
+        if plan.engine != self.engine() {
+            anyhow::bail!("These changes were reviewed for another engine, so they were not applied.");
         }
-        let approved = match self.gated_run(gate::Source::Generated, &statements, RunRequest::default()).await {
+        let texts = plan.texts();
+        let approved = match self.gated_run(gate::Source::Generated, &texts, RunRequest::default()).await {
             Ok(epoch) => epoch,
             Err(GateStop::Refused(r)) => return Err(r.into()),
             Err(GateStop::Confirm(c)) => {
@@ -1117,33 +1142,31 @@ impl UserSession {
         // BEGIN, every edit and COMMIT on the session the gate approved: a
         // reconnect meanwhile refuses the rest rather than run it in
         // autocommit.
-        APPROVED.scope(approved, self.send_edits(engine, &statements, kinds)).await?;
-        Ok(AppliedEdits { sql: script, statements: statements.len() })
+        APPROVED.scope(approved, self.send_edits(plan)).await?;
+        Ok(AppliedEdits { statements: plan.steps.len() })
     }
 
-    async fn send_edits(&self, engine: Engine, statements: &[String], kinds: Vec<&sql::RowChange>) -> Result<()> {
+    async fn send_edits(&self, plan: &sql::EditPlan) -> Result<()> {
         if self.in_transaction() {
             anyhow::bail!(
                 "A transaction is open on this connection. Commit or roll it back first, so these changes run on their own."
             );
         }
-        if engine != Engine::Oracle
+        let caps = plan.engine.capabilities();
+        if caps.begins_explicitly
             && let Outcome::Error(e) | Outcome::Unknown(e) = self.run_one("BEGIN", 0, Origin::User, gate::Source::Generated).await.outcome
         {
             anyhow::bail!(e);
         }
-        for (stmt, change) in statements.iter().zip(kinds) {
-            let problem = match self.run_one(stmt, 0, Origin::User, gate::Source::Generated).await.outcome {
+        for step in &plan.steps {
+            let problem = match self.run_bound(&step.statement).await.outcome {
                 Outcome::Error(e) | Outcome::Unknown(e) => Some(e),
-                Outcome::Affected(n) => match change {
-                    sql::RowChange::Insert { .. } => None,
-                    sql::RowChange::Update { .. } if n == 0 && engine == Engine::MySql => None,
+                Outcome::Affected(n) => match step.verb {
+                    "INSERT" => None,
+                    "UPDATE" if n == 0 && caps.counts_changed_rows => None,
                     _ if n == 1 => None,
-                    c if n == 0 => Some(format!(
-                        "{} matched no row: it was changed or deleted since it was fetched.",
-                        c.verb()
-                    )),
-                    c => Some(format!("{} matched {n} rows instead of one.", c.verb())),
+                    verb if n == 0 => Some(format!("{verb} matched no row: it was changed or deleted since it was fetched.")),
+                    verb => Some(format!("{verb} matched {n} rows instead of one.")),
                 },
                 Outcome::Rows(_) => None,
             };
@@ -1157,6 +1180,19 @@ impl UserSession {
             anyhow::bail!(e);
         }
         Ok(())
+    }
+
+    /// Runs one generated statement with its bound values (grid edits only).
+    async fn run_bound(&self, stmt: &crate::bind::BoundStatement) -> StatementResult {
+        let mut sink = stream::Sink::collect(0);
+        let r = self.exec(Stmt::from(stmt), &mut sink, Origin::User, gate::Source::Generated, session::Purpose::Statement).await;
+        let outcome = match r.outcome {
+            StreamOutcome::Rows { .. } => Outcome::Rows(sink.into_result_set()),
+            StreamOutcome::Affected(n) => Outcome::Affected(n),
+            StreamOutcome::Error(e) => Outcome::Error(e),
+            StreamOutcome::Unknown(e) => Outcome::Unknown(e),
+        };
+        StatementResult { sql: stmt.sql.clone(), outcome, elapsed: r.elapsed, error_kind: r.kind, note: r.note, kind: self.engine().dialect().statement_kind(&stmt.sql) }
     }
 
     async fn roll_back_edits(&self) {
