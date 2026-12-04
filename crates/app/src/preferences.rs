@@ -1,6 +1,7 @@
-//! Preferences (⌘; and ⌘,): General, Editor, Results, History, Scripts, Keyboard shortcuts, About.
+//! Preferences (⌘; and ⌘,): General, Editor, Results, History, Terminal, Scripts, Keyboard shortcuts, About.
 
 mod history;
+mod terminal;
 
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
@@ -28,16 +29,18 @@ enum Section {
     Editor,
     Results,
     History,
+    Terminal,
     Scripts,
     Shortcuts,
     About,
 }
 
-const SECTIONS: [(Section, &str); 7] = [
+const SECTIONS: [(Section, &str); 8] = [
     (Section::General, "General"),
     (Section::Editor, "Editor"),
     (Section::Results, "Results"),
     (Section::History, "History"),
+    (Section::Terminal, "Terminal"),
     (Section::Scripts, "Scripts"),
     (Section::Shortcuts, "Keyboard shortcuts"),
     (Section::About, "About"),
@@ -49,6 +52,8 @@ struct PreferencesView {
     font_size: Entity<InputState>,
     /// Preferences › History (phase 7).
     history: Entity<history::HistoryPane>,
+    /// Preferences › Terminal (phase 6, decision 14).
+    terminal: Entity<terminal::TerminalPane>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -61,14 +66,23 @@ pub fn open_about(window: &mut Window, cx: &mut App) {
     open_at(Section::About, window, cx);
 }
 
+/// Preferences opened at Terminal: the palette's
+/// `actions::open_terminal_preferences` (explorer-owner) calls it.
+#[allow(dead_code, reason = "called by the palette once explorer-owner wires it")]
+pub fn open_terminal_preferences(window: &mut Window, cx: &mut App) {
+    open_at(Section::Terminal, window, cx);
+}
+
 fn open_at(section: Section, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| {
         let mut view = PreferencesView::new(window, cx);
         view.section = section;
         view
     });
-    // 760×540 as drawn (at Jnana's 15px rem), centred on the scrim.
-    let width = rems(50.75).to_pixels(window.rem_size());
+    // 940×712 as the phase 6 and 7 canvases draw it (Terminal's four-column
+    // table needs the width), at Jnana's 15px rem, centred on the scrim; a
+    // short window keeps a margin.
+    let width = rems(62.5).to_pixels(window.rem_size());
     window.open_dialog(cx, move |dialog, _, _| dialog.w(width).p_0().centered().close_button(false).child(view.clone()));
 }
 
@@ -96,7 +110,8 @@ impl PreferencesView {
             }),
         ];
         let history = cx.new(|cx| history::HistoryPane::new(window, cx));
-        Self { section: Section::Shortcuts, row_limit, font_size, history, _subscriptions: subscriptions }
+        let terminal = cx.new(|cx| terminal::TerminalPane::new(window, cx));
+        Self { section: Section::Shortcuts, row_limit, font_size, history, terminal, _subscriptions: subscriptions }
     }
 
     fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -441,13 +456,16 @@ impl Render for PreferencesView {
             Section::Editor => self.render_editor(),
             Section::Results => self.render_results(cx),
             Section::History => self.history.clone().into_any_element(),
+            Section::Terminal => self.terminal.clone().into_any_element(),
             Section::Scripts => self.render_scripts(cx),
             Section::Shortcuts => self.render_shortcuts(window, cx),
             Section::About => self.render_about(cx),
         };
+        // 712 px tall as drawn, less in a short window.
+        let height = rems(47.5).to_pixels(window.rem_size()).min(window.viewport_size().height * 0.85);
         h_flex()
             .items_stretch()
-            .h(rems(36.))
+            .h(height)
             .child(self.render_nav(cx))
             .child(
                 v_flex()
