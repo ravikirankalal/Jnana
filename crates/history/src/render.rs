@@ -41,7 +41,8 @@ pub(crate) fn source_icon(kind: SourceKind) -> Icon {
         SourceKind::Scratch => Icon::new(AppIcon::Scratch),
         SourceKind::QueryTab => Icon::new(AppIcon::Query),
         SourceKind::Terminal => Icon::new(AppIcon::Terminal),
-        SourceKind::Palette => Icon::new(gpui_kit::assets::IconName::Command),
+        // The palette's own icon, as on the query tab's start page.
+        SourceKind::Palette => Icon::new(AppIcon::Search),
         SourceKind::Unknown => Icon::new(AppIcon::Info),
     }
 }
@@ -793,7 +794,7 @@ impl HistoryTab {
                         h_flex()
                             .gap_1p5()
                             .min_w_0()
-                            .child(Icon::new(gpui_kit::assets::IconName::Layers).xsmall().text_color(theme.success))
+                            .child(Icon::new(AppIcon::ResultHistory).xsmall().text_color(theme.success))
                             .child(div().truncate().child(SharedString::from(note))),
                     )
                     .when_some(previous, |this, prev| {
@@ -915,7 +916,7 @@ impl HistoryTab {
             ResultState::TooLarge => {
                 let rows = limits.map(|l| l.max_result_rows).unwrap_or(100);
                 (
-                    Icon::new(gpui_kit::assets::IconName::Maximize2),
+                    Icon::new(AppIcon::Maximize),
                     "Result too large to keep".into(),
                     format!(
                         "{} is over the {rows}-row limit, so this run keeps its record only. Results are kept up to {rows} rows and 1 MB; Preferences › History sets both.",
