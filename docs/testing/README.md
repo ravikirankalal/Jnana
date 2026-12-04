@@ -62,8 +62,8 @@ There are no pixel goldens: the PNGs are for review against
 
 Known gap: callbacks scheduled with `on_next_frame` or
 `request_animation_frame` never run in a headless window. The palette's
-shared SQL highlighter is one of them, so the harness sets
-`JNANA_WARM_SQL_HIGHLIGHTER=1`, which builds the highlighter in `init`.
+shared SQL highlighter is one of them, so the harness calls
+`jnana::warm_highlighter(cx)` after `init` to build it at once.
 
 ## Visual regression
 
