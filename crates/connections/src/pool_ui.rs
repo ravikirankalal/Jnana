@@ -544,7 +544,7 @@ mod tests {
     }
 
     fn pool(conns: Vec<PooledConn>, waiting: usize) -> PoolSnapshot {
-        PoolSnapshot { limit: 4, conns, waiting: (0..waiting as u64).map(|n| Borrower(100 + n)).collect(), opening: 0 }
+        PoolSnapshot { limit: 4, conns, waiting: (0..waiting as u64).map(|n| Borrower(100 + n)).collect(), opening: 0, terminals: Vec::new() }
     }
 
     #[test]

@@ -79,7 +79,7 @@ fn pool(
         keys.push(SessionKey::new(id, session));
     }
     let waiting = waiting.into_iter().map(|t| Borrower(t.entity_id().as_u64())).collect();
-    events.push(ConnectionEvent::Pool(PoolSnapshot { limit, conns: pooled, waiting, opening: 0 }));
+    events.push(ConnectionEvent::Pool(PoolSnapshot { limit, conns: pooled, waiting, opening: 0, terminals: Vec::new() }));
     ui.act(cx, move |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_connection_events(id, events, cx)));
     cx.run_until_parked();
     keys

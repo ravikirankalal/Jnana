@@ -3,6 +3,7 @@
 
 pub mod bind;
 pub mod connect;
+pub mod console;
 pub mod engine;
 pub mod control;
 pub mod discover;
@@ -56,7 +57,7 @@ pub use meta::{MetaError, MetaPriority, MetaRequest, MetaSlot, MetaTicket};
 #[cfg(any(test, feature = "test-support"))]
 pub use meta::FakeMeta;
 pub use run::{RunCancel, RunDone, RunDropped, RunHandle};
-pub use pool::{Acquire, AcquireError, Borrower, IDLE_CLOSE, Lease, Pin, PoolSnapshot, PooledConn, UiConnection};
+pub use pool::{Acquire, AcquireError, Borrower, IDLE_CLOSE, Lease, Pin, PoolSnapshot, PooledConn, TerminalConn, UiConnection};
 #[cfg(any(test, feature = "test-support"))]
 pub use run::RunProbe;
 pub use user::UserSession;
@@ -759,11 +760,25 @@ impl SessionId {
     pub fn new(n: u8) -> Self {
         Self(n.max(1))
     }
+
+    /// Terminal connection `n` (1-based): ids above every query connection's.
+    pub fn terminal(n: u8) -> Self {
+        Self(TERMINAL_BASE.saturating_add(n.max(1)))
+    }
+
+    /// A terminal tab's own connection ([`Connection::open_terminal`]),
+    /// not a query connection of the pool.
+    pub fn is_terminal(self) -> bool {
+        self.0 > TERMINAL_BASE
+    }
 }
+
+/// Terminal connections are numbered from here up (T1 is 101).
+const TERMINAL_BASE: u8 = 100;
 
 impl std::fmt::Display for SessionId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "S{}", self.0)
+        if self.is_terminal() { write!(f, "T{}", self.0 - TERMINAL_BASE) } else { write!(f, "S{}", self.0) }
     }
 }
 
@@ -1126,6 +1141,8 @@ pub struct Connection {
     upkeep: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Closes idle query connections.
     reaper: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Terminal tabs' own connections (outside the pool's limit).
+    pub(crate) terminals: parking_lot::RwLock<Vec<Arc<UserSession>>>,
 }
 
 /// The session's link, for the status dot.
@@ -1219,6 +1236,7 @@ impl Connection {
             opening: tokio::sync::Mutex::new(false),
             upkeep: Mutex::new(None),
             reaper: Mutex::new(None),
+            terminals: parking_lot::RwLock::new(Vec::new()),
         });
         let _ = conn.shared.owner.set(Arc::downgrade(&conn));
         // The snapshot with S1, published as the subscription's first `Pool`.
@@ -1495,7 +1513,8 @@ impl Connection {
         if let Some(t) = self.reaper.lock().take() {
             t.abort();
         }
-        let sessions = self.sessions();
+        let mut sessions = self.sessions();
+        sessions.extend(self.terminals.write().drain(..));
         for s in &sessions {
             s.abandon_runs();
         }
