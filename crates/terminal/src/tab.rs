@@ -211,8 +211,10 @@ impl TerminalTab {
         let cwd = saved.cwd.clone().or_else(|| std::env::var_os("HOME").map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
         let subscriptions = vec![
             cx.subscribe(&registry, move |this, _, e: &RegistryEvent, cx| this.on_registry(e, cx)),
-            cx.subscribe_in(&editor, window, |_, _, e: &InputEvent, _, cx| {
+            // Typing keeps the prompt line (the transcript's last item) in view.
+            cx.subscribe_in(&editor, window, |this, _, e: &InputEvent, _, cx| {
                 if matches!(e, InputEvent::Change) {
+                    this.scroll.scroll_to_bottom();
                     cx.notify();
                 }
             }),
@@ -988,10 +990,16 @@ impl TerminalTab {
         let on_error = self.console.observe(r, in_txn);
         let text = self.console.format(r, expanded);
         let kind = if failed { LineKind::Error } else { LineKind::Out };
-        let mut lines: Vec<Line> = if text.is_empty() { Vec::new() } else { text.lines().map(|l| Line::new(kind, l)).collect() };
-        if let Some(note) = &r.note {
-            lines.push(Line::new(LineKind::Note, note.clone()));
+        // "Ran as: …" (Oracle's LIMIT rewrite) says what was sent, so it
+        // comes first, muted; the other notes follow the result, one line
+        // each.
+        let notes: Vec<&str> = r.note.as_deref().map(|n| n.lines().collect()).unwrap_or_default();
+        let (ran_as, notes): (Vec<&str>, Vec<&str>) = notes.into_iter().partition(|n| n.starts_with("Ran as"));
+        let mut lines: Vec<Line> = ran_as.into_iter().map(|n| Line::new(LineKind::Muted, n)).collect();
+        if !text.is_empty() {
+            lines.extend(text.lines().map(|l| Line::new(kind, l)));
         }
+        lines.extend(notes.into_iter().map(|n| Line::new(LineKind::Note, n)));
         if let Some(b) = self.block_mut(id) {
             b.statements.push(r.sql.clone());
             if let Outcome::Rows(rows) = &r.outcome {

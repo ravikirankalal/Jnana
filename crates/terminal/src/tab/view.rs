@@ -1,5 +1,7 @@
-//! Drawing a terminal tab (Terminal canvas): the status header, the blocks,
-//! the commit gate, the two-line prompt and the key hints.
+//! Drawing a terminal tab (Terminal canvas): the status header, then one
+//! scrolling transcript as psql shows it in a terminal (each block's prompt
+//! line and output, then the live prompt as the next line, with its right
+//! prompt), the commit gate and the key hints.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Editor;
@@ -12,6 +14,7 @@ use gpui_kit::{
 };
 use jnana_connections::{ConnStatus, ConnectionRegistry};
 use jnana_db::Engine;
+use jnana_db::console::PromptState;
 use jnana_ui::AppIcon;
 
 use super::{TerminalEvent, TerminalTab};
@@ -20,11 +23,59 @@ use crate::prompt::{self, Tone, TxnShown};
 
 /// "Show history" in a block's menu: on once phase 7's history tab lands
 /// (the app answers [`TerminalEvent::ShowHistory`]).
-const SHOW_HISTORY: bool = false;
+const SHOW_HISTORY: bool = true;
 
-/// The width of one character of the block text, in rems (monospace at
-/// text_sm: 0.875rem × about 0.6).
-const CHAR_REMS: f32 = 0.525;
+/// The transcript's rows, as a multiple of the code font's size (the
+/// editor's own leading, so the input and the output line up).
+const LINE_HEIGHT: f32 = 1.5;
+
+/// The width of one monospace character, as a share of the font size.
+const CHAR_WIDTH: f32 = 0.6;
+
+/// The editor's left padding at its smallest size tier, which the prompt
+/// line takes back so the input starts right after the prompt.
+const EDITOR_INSET: Pixels = gpui_kit::px(4.);
+
+/// The gutter's cell on a transcript row, one row high.
+fn gutter_cell(line_h: Pixels) -> gpui_kit::Div {
+    div().w(rems(0.875)).h(line_h).flex_none().flex().items_center().justify_center()
+}
+
+/// A client prompt followed by one space, as a terminal shows it before
+/// the input ("SQL> ", "nfs=> ").
+fn with_space(prompt: &str) -> String {
+    if prompt.is_empty() || prompt.ends_with(char::is_whitespace) { prompt.to_string() } else { format!("{prompt} ") }
+}
+
+/// A prompt in the transcript, muted, with psql's transaction marker
+/// ("nfs=*>", "nfs=!>") in its colour.
+fn prompt_text(prompt: &str, engine: Engine, theme: &gpui_kit::component::Theme) -> gpui_kit::Div {
+    let p = with_space(prompt);
+    let marked = if engine == Engine::Postgres { p.trim_end().rfind(['*', '!']).filter(|i| *i + 2 >= p.trim_end().len()) } else { None };
+    let row = h_flex().flex_none().text_color(theme.muted_foreground);
+    match marked {
+        Some(i) => row
+            .child(p[..i].to_string())
+            .child(div().text_color(if &p[i..i + 1] == "*" { theme.warning } else { theme.danger }).child(p[i..i + 1].to_string()))
+            .child(p[i + 1..].to_string()),
+        None => row.child(p),
+    }
+}
+
+/// The prompts of a past block's input lines: its own prompt on the first,
+/// the client's continuation prompts (from the text before each line) on
+/// the others.
+fn block_prompts(console: &jnana_db::console::Console, state: &PromptState, first: &str, input: &str) -> Vec<String> {
+    let mut out = vec![first.to_string()];
+    let mut upto = 0;
+    for line in input.split_inclusive('\n') {
+        upto += line.len();
+        if line.ends_with('\n') {
+            out.push(console.continuation_prompt(state, &input[..upto]));
+        }
+    }
+    out
+}
 
 /// "⌘L" on macOS, "Ctrl+L" elsewhere.
 fn key(mac: &str, other: &str) -> String {
@@ -117,9 +168,13 @@ impl TerminalTab {
             })
     }
 
-    fn render_block(&self, ix: usize, block: &Block, cx: &Context<Self>) -> AnyElement {
+    /// A past block, as psql in a terminal shows it: the prompt line with the
+    /// statement as typed (continuation prompts on its further lines), then
+    /// the client's output exactly as formatted. Nothing wraps: a block
+    /// wider than the view scrolls sideways on its own. The gutter mark sits
+    /// left of it, the timing right of it.
+    fn render_block(&self, ix: usize, block: &Block, state: &PromptState, line_h: Pixels, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let mono = theme.mono_font_family.clone();
         let selected = self.selected == Some(ix);
         let gutter: AnyElement = match block.mark {
             Mark::Ok => div().size_1p5().rounded_full().bg(theme.muted_foreground).into_any_element(),
@@ -133,10 +188,22 @@ impl TerminalTab {
             (_, Some(at)) => format!("{} · {}", prompt::duration(block.elapsed), at.format("%H:%M:%S")),
             _ => String::new(),
         };
-        let mut input_lines = block.input.lines();
-        let first = input_lines.next().unwrap_or_default().to_string();
-        let rest: Vec<String> = input_lines.map(str::to_string).collect();
-        let indent = " ".repeat(block.prompt.chars().count() + 1);
+        // The statement as typed: the block's prompt on its first line, the
+        // client's continuation prompts on the others.
+        let prompts = block_prompts(&self.console, state, &block.prompt, &block.input);
+        let input_rows: Vec<AnyElement> = block
+            .input
+            .split('\n')
+            .zip(prompts)
+            .map(|(text, p)| {
+                h_flex()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .child(prompt_text(&p, self.engine, theme))
+                    .child(div().text_color(theme.foreground).child(text.to_string()))
+                    .into_any_element()
+            })
+            .collect();
         let (visible, hidden) = block.visible();
         let tab = cx.weak_entity();
         let lines = visible.iter().map(|l| {
@@ -148,7 +215,11 @@ impl TerminalTab {
                 LineKind::Note => theme.warning,
             };
             let text = if l.text.is_empty() { " ".to_string() } else { l.text.clone() };
-            let line = div().whitespace_nowrap().text_color(color).when(l.kind == LineKind::Statement, |d| d.font_weight(gpui_kit::FontWeight::SEMIBOLD));
+            let line = div()
+                .flex_none()
+                .whitespace_nowrap()
+                .text_color(color)
+                .when(l.kind == LineKind::Statement, |d| d.font_weight(gpui_kit::FontWeight::SEMIBOLD));
             match &l.link {
                 Some(path) => {
                     let (path, tab) = (path.clone(), tab.clone());
@@ -176,38 +247,26 @@ impl TerminalTab {
             .items_start()
             .gap_2()
             .px_4()
-            .py_1()
             .when(selected, |d| d.bg(theme.selection))
-            .font_family(mono)
-            .text_sm()
             .on_click(cx.listener(move |this, _, _, cx| this.select_block(Some(ix), cx)))
-            .child(div().w(rems(0.875)).h(rems(1.125)).flex_none().flex().items_center().justify_center().child(gutter))
+            .child(gutter_cell(line_h).child(gutter))
             .child(
+                // The block's own sideways scroll: its rows are its direct
+                // children at their full width (items_start), so a wide
+                // result scrolls instead of wrapping. The wheel's vertical
+                // motion goes on to the transcript.
                 v_flex()
+                    .id(("terminal-block-x", block_id as usize))
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        h_flex()
-                            .items_start()
-                            .gap_2()
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        h_flex()
-                                            .gap_1()
-                                            .child(div().text_color(theme.muted_foreground).child(block.prompt.clone()))
-                                            .child(div().text_color(theme.foreground).child(first)),
-                                    )
-                                    .children(rest.into_iter().map(|l| div().whitespace_nowrap().child(format!("{indent}{l}")))),
-                            )
-                            .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(timing)),
-                    )
+                    .items_start()
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .children(input_rows)
                     .children(lines)
                     .when(hidden > 0, |d| {
                         d.child(
-                            div().pt_1().child(
+                            div().py_1().child(
                                 Button::new(("terminal-more", block_id as usize))
                                     .label(format!("Show more · {hidden} more lines"))
                                     .xsmall()
@@ -222,6 +281,7 @@ impl TerminalTab {
                         )
                     }),
             )
+            .child(div().flex_none().h(line_h).flex().items_center().text_xs().text_color(theme.muted_foreground).child(timing))
             .context_menu(move |menu, window, cx| copy_menu(menu, menu_tab.clone(), ix, format, has_table, has_sql, window, cx))
             .into_any_element()
     }
@@ -248,12 +308,11 @@ impl TerminalTab {
             Engine::MySql => "Type help for commands, \\G for vertical output.",
             Engine::Oracle => "Type HELP for commands; / runs the buffer.",
         };
+        // In the transcript's font, the lines a client prints when it starts;
+        // the prompt follows right under them.
         v_flex()
             .px_4()
-            .py_2()
-            .gap_0p5()
-            .font_family(theme.mono_font_family.clone())
-            .text_sm()
+            .pb_1()
             .text_color(theme.muted_foreground)
             .child(div().text_color(theme.foreground).child(first))
             .child(format!("{pid}SQL only: it never starts programs."))
@@ -305,87 +364,76 @@ impl TerminalTab {
         )
     }
 
-    fn render_prompt(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+    /// The live prompt: the next line of the transcript after the last
+    /// output, as in psql in a terminal. The client's prompt ("SQL> ",
+    /// "nfs=*> ") and the input share one line, font and baseline, with the
+    /// cursor right after the prompt; further input lines continue in place
+    /// beside the continuation prompts. The right prompt (status, user@db,
+    /// transaction, timing) sits muted at the right of the first line and
+    /// hides once the input reaches it.
+    fn render_prompt_line(&self, line_h: Pixels, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let registry = ConnectionRegistry::global(cx).read(cx);
         let profile = registry.profile(self.connection);
         let info = self.server_info(cx);
-        let version = info.as_ref().map(|i| i.version.clone()).unwrap_or_default();
         let user = info.as_ref().map(|i| i.current_user.clone()).filter(|u| !u.is_empty()).or_else(|| profile.map(|p| p.user.clone())).unwrap_or_default();
         let database = info.as_ref().map(|i| i.current_database.clone()).filter(|d| !d.is_empty()).or_else(|| profile.map(|p| p.database.clone())).unwrap_or_default();
-        let segments = prompt::segments(&prompt::engine_label(self.engine, &version), &user, &database, self.txn_shown(cx), self.is_production(cx));
-        let chip = |s: prompt::Segment| {
-            let (bg, fg) = match s.tone {
-                Tone::Primary => (theme.primary, theme.primary_foreground),
-                Tone::Muted => (theme.muted, theme.foreground),
-                Tone::Idle => (theme.success.opacity(if theme.is_dark() { 0.16 } else { 0.12 }), theme.success),
-                Tone::Txn => (theme.warning, theme.background),
-                Tone::Failed => (theme.danger, theme.background),
-                Tone::Production => (jnana_ui::tokens::danger_tint(cx), theme.danger),
-            };
-            div().px_2().h(rems(1.375)).flex().items_center().bg(bg).text_color(fg).child(s.text)
+        let right = prompt::right_prompt(&user, &database, self.txn_shown(cx), self.running.is_some(), self.last_run.map(|(m, d, _)| (m, d)));
+        let prompts: Vec<String> = self.line_prompts(cx).iter().map(|p| with_space(p)).collect();
+        let input = self.input(cx);
+        let rows = prompts.len().clamp(1, 12);
+        let first_used = prompts.first().map_or(0, |p| p.chars().count()) + input.split('\n').next().map_or(0, |l| l.chars().count());
+        let shows_right = prompt::right_prompt_fits(&right, first_used, self.columns);
+        let tone = |t: Tone| match t {
+            Tone::Txn => theme.warning,
+            Tone::Failed | Tone::Production => theme.danger,
+            Tone::Idle => theme.success,
+            Tone::Primary => theme.primary,
+            Tone::Muted => theme.muted_foreground,
         };
-        let right = match (&self.running, self.last_run) {
-            (Some(_), _) => div().text_color(theme.muted_foreground).child("running…  Esc cancels"),
-            (None, Some((mark, d, at))) => {
-                let tail = format!("{} · {}", prompt::duration(d), at.format("%H:%M:%S"));
-                match mark {
-                    Mark::Error => div().text_color(theme.danger).child(format!("✕ {tail}")),
-                    Mark::Refused => div().text_color(theme.warning).child(format!("⊘ refused · {tail}")),
-                    Mark::Cancelled => div().text_color(theme.muted_foreground).child(format!("⊘ cancelled · {tail}")),
-                    _ => div().text_color(theme.muted_foreground).child(format!("✓ {tail}")),
-                }
-            }
-            (None, None) => div(),
-        };
-        // One prompt per input line: the client's first-line prompt, then its
-        // continuation prompts. psql's transaction marker gets its colour.
-        let prompts = self.line_prompts(cx);
-        let lines = prompts.len().clamp(1, 12) as f32;
-        let prompt_column = v_flex().flex_none().text_color(theme.muted_foreground).children(prompts.into_iter().map(|p| {
-            let marked = if self.engine == Engine::Postgres { p.rfind(['*', '!']).filter(|i| *i + 2 >= p.len()) } else { None };
-            let row = h_flex().h(rems(1.375)).whitespace_nowrap();
-            match marked {
-                Some(i) => row
-                    .child(p[..i].to_string())
-                    .child(div().text_color(if &p[i..i + 1] == "*" { theme.warning } else { theme.danger }).child(p[i..i + 1].to_string()))
-                    .child(p[i + 1..].to_string()),
-                None => row.child(p),
-            }
-        }));
-        let _ = window;
-        v_flex()
-            .flex_none()
+        let right_prompt = shows_right.then(|| {
+            h_flex()
+                .absolute()
+                .top_0()
+                .right_4()
+                .h(line_h)
+                .gap(rems(0.75))
+                .whitespace_nowrap()
+                .children(right.into_iter().map(|s| div().text_color(tone(s.tone)).child(s.text)))
+        });
+        h_flex()
+            .id("terminal-prompt-line")
+            .relative()
+            .items_start()
+            .gap_2()
             .px_4()
-            .pt_2()
-            .pb_1()
-            .gap_1()
-            .border_t_1()
-            .border_color(theme.border)
-            .font_family(theme.mono_font_family.clone())
+            .child(gutter_cell(line_h))
             .child(
                 h_flex()
-                    .text_xs()
-                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child(h_flex().gap_0p5().children(segments.into_iter().map(chip)))
-                    .child(div().flex_1())
-                    .child(right.font_weight(gpui_kit::FontWeight::NORMAL)),
-            )
-            .child(
-                h_flex()
+                    .flex_1()
+                    .min_w_0()
                     .items_start()
-                    .gap_2()
-                    .text_sm()
-                    .child(prompt_column)
+                    .child(v_flex().flex_none().children(prompts.iter().map(|p| prompt_text(p, self.engine, theme).whitespace_nowrap())))
                     .child(
-                        div()
-                            .key_context(crate::CONTEXT)
-                            .flex_1()
-                            .min_w_0()
-                            .h(rems(1.375 * lines))
-                            .child(Editor::new(&self.editor).appearance(false).bordered(false).aria_label("Terminal prompt")),
+                        div().key_context(crate::CONTEXT).flex_1().min_w_0().h(line_h * rows as f32).child(
+                            Editor::new(&self.editor)
+                                .appearance(false)
+                                .bordered(false)
+                                // No padding above, 4px at the left (the
+                                // smallest tier), taken back so the first
+                                // character sits right after the prompt.
+                                .xsmall()
+                                .ml(-EDITOR_INSET)
+                                .h(line_h * rows as f32)
+                                .font_family(theme.mono_font_family.clone())
+                                .text_size(theme.mono_font_size)
+                                .line_height(line_h)
+                                .aria_label("Terminal prompt"),
+                        ),
                     ),
             )
+            .children(right_prompt)
+            .into_any_element()
     }
 
     fn render_toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -489,19 +537,25 @@ fn copy_menu(
 
 impl Render for TerminalTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // psql `\x auto` and wide results follow the block area's width (the
-        // tab is at most the window's width; the gutter and padding aside).
+        let theme = cx.theme().clone();
+        let line_h = theme.mono_font_size * LINE_HEIGHT;
+        // psql `\x auto` and the right prompt follow the transcript's width
+        // in characters (the tab is at most the window's width; the gutter
+        // and padding aside).
         let rem = window.rem_size();
         let area = window.viewport_size().width - rem * 3.;
-        self.set_columns((area / (rem * CHAR_REMS)).max(0.) as usize);
-        let theme = cx.theme().clone();
-        let body = if self.blocks.is_empty() {
-            div().child(self.render_empty(cx)).into_any_element()
-        } else {
-            v_flex()
-                .children(self.blocks.iter().enumerate().map(|(ix, b)| self.render_block(ix, b, cx)))
-                .into_any_element()
-        };
+        self.set_columns((area / (theme.mono_font_size * CHAR_WIDTH)).max(0.) as usize);
+        // One transcript, as in a terminal: the blocks (or the client's
+        // opening lines), then the live prompt as the next line. Each is a
+        // direct child, so the scroll handle's items are the blocks by
+        // index and the prompt last.
+        let state = self.prompt_state(cx);
+        let mut transcript: Vec<AnyElement> = Vec::with_capacity(self.blocks.len() + 1);
+        if self.blocks.is_empty() {
+            transcript.push(self.render_empty(cx).into_any_element());
+        }
+        transcript.extend(self.blocks.iter().enumerate().map(|(ix, b)| self.render_block(ix, b, &state, line_h, cx)));
+        transcript.push(self.render_prompt_line(line_h, cx));
         let copy_menu = self.copy_menu.as_ref().map(|(menu, at, _)| deferred(anchored().position(*at).child(menu.clone())).with_priority(1));
         let search = self.search.as_ref().map(|(s, _)| s.clone());
         v_flex()
@@ -523,22 +577,25 @@ impl Render for TerminalTab {
             .text_color(theme.foreground)
             .child(self.render_header(cx))
             .child(
-                div()
+                v_flex()
                     .id("terminal-body")
                     .flex_1()
                     .min_h_0()
                     .py_2()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
+                    .font_family(theme.mono_font_family.clone())
+                    .text_size(theme.mono_font_size)
+                    .line_height(line_h)
                     .on_click(cx.listener(|this, _, window, cx| this.focus_prompt(window, cx)))
-                    .child(body),
+                    .children(transcript),
             )
             .children(self.render_gate(cx))
-            .child(self.render_prompt(window, cx))
             .child(self.render_toolbar(cx))
             .children(copy_menu)
             .when_some(search, |d, s| {
-                d.child(div().absolute().left_4().right_4().bottom(rems(4.5)).h(rems(23.75)).child(s))
+                // Over the transcript's foot, above the key hints.
+                d.child(div().absolute().left_4().right_4().bottom(rems(2.25)).h(rems(23.75)).child(s))
             })
     }
 }

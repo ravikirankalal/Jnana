@@ -1,11 +1,13 @@
-//! The prompt's first line: segments for the engine, user@db, the
-//! transaction and Production, with the last run's timing on the right
-//! (Terminal canvas, prompt line 1). Pure data: the view picks each tone's
-//! colours from the theme.
+//! What the prompt line says besides the client's own prompt: the
+//! powerlevel10k-style right prompt (the last run's status, user@db, the
+//! transaction, the timing) on the same line as the input. Pure data: the
+//! view picks each tone's colours from the theme.
 
 use std::time::Duration;
 
 use jnana_db::Engine;
+
+use crate::block::Mark;
 
 /// How a segment is coloured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +91,50 @@ pub fn segments(engine: &str, user: &str, database: &str, txn: TxnShown, product
     out
 }
 
+/// The right prompt, left to right: the last run's status ("✓", "✕",
+/// "⊘ cancelled", or "running… Esc cancels" while one runs), user@db, the
+/// transaction ("idle", "txn · 1 write", "aborted") and the last run's
+/// timing. Shown muted at the right of the input line; it hides when the
+/// input reaches it ([`right_prompt_fits`]).
+pub fn right_prompt(user: &str, database: &str, txn: TxnShown, running: bool, last: Option<(Mark, Duration)>) -> Vec<Segment> {
+    let mut out = Vec::new();
+    match (running, last) {
+        (true, _) => out.push(Segment { text: "running… Esc cancels".into(), tone: Tone::Muted }),
+        (false, Some((mark, _))) => out.push(match mark {
+            Mark::Error => Segment { text: "✕".into(), tone: Tone::Failed },
+            Mark::Refused => Segment { text: "⊘ refused".into(), tone: Tone::Txn },
+            Mark::Cancelled => Segment { text: "⊘ cancelled".into(), tone: Tone::Muted },
+            _ => Segment { text: "✓".into(), tone: Tone::Idle },
+        }),
+        (false, None) => {}
+    }
+    let who = if database.is_empty() { user.to_string() } else { format!("{user}@{database}") };
+    if !who.is_empty() {
+        out.push(Segment { text: who, tone: Tone::Muted });
+    }
+    out.push(match txn {
+        TxnShown::Idle => Segment { text: "idle".into(), tone: Tone::Muted },
+        TxnShown::Open { writes } => Segment { text: format!("txn · {writes} {}", if writes == 1 { "write" } else { "writes" }), tone: Tone::Txn },
+        TxnShown::Failed => Segment { text: "aborted".into(), tone: Tone::Failed },
+    });
+    if let (false, Some((_, d))) = (running, last) {
+        out.push(Segment { text: duration(d), tone: Tone::Muted });
+    }
+    out
+}
+
+/// The gap between right-prompt segments, in characters.
+pub const RIGHT_GAP: usize = 2;
+
+/// Whether the right prompt still fits beside an input line of `used`
+/// characters (prompt included) in `columns`: it hides once the input
+/// reaches it, as powerlevel10k's does. `columns` 0 (not measured yet):
+/// it shows.
+pub fn right_prompt_fits(segments: &[Segment], used: usize, columns: usize) -> bool {
+    let width: usize = segments.iter().map(|s| s.text.chars().count()).sum::<usize>() + RIGHT_GAP * segments.len().saturating_sub(1);
+    columns == 0 || used + RIGHT_GAP + width <= columns
+}
+
 /// "6 ms", "1.2 s", "2 min 5 s".
 pub fn duration(d: Duration) -> String {
     let ms = d.as_millis();
@@ -113,5 +159,19 @@ mod tests {
         assert_eq!(duration(Duration::from_millis(6)), "6 ms");
         let s = segments("postgres 16", "nfs_ops", "nfs", TxnShown::Open { writes: 1 }, true);
         assert_eq!(s.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["postgres 16", "nfs_ops@nfs", "txn · 1 write", "Production"]);
+    }
+
+    #[test]
+    fn the_right_prompt_has_status_who_txn_and_timing_and_hides_when_reached() {
+        let texts = |s: &[Segment]| s.iter().map(|s| s.text.clone()).collect::<Vec<_>>();
+        let done = right_prompt("NFS", "NFSPODIMPL", TxnShown::Idle, false, Some((Mark::Ok, Duration::from_millis(6))));
+        assert_eq!(texts(&done), ["✓", "NFS@NFSPODIMPL", "idle", "6 ms"]);
+        let running = right_prompt("nfs_ops", "nfs", TxnShown::Open { writes: 2 }, true, Some((Mark::Ok, Duration::from_millis(6))));
+        assert_eq!(texts(&running), ["running… Esc cancels", "nfs_ops@nfs", "txn · 2 writes"]);
+        assert_eq!(texts(&right_prompt("u", "", TxnShown::Failed, false, None)), ["u", "aborted"]);
+        // "✓  NFS@NFSPODIMPL  idle  6 ms" is 29 characters wide.
+        assert!(right_prompt_fits(&done, 5, 36));
+        assert!(!right_prompt_fits(&done, 6, 36), "the input reached it");
+        assert!(right_prompt_fits(&done, 500, 0), "not measured yet");
     }
 }
