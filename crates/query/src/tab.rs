@@ -3,7 +3,7 @@
 
 use gpui_kit::base::TestSupportExt as _;
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -57,6 +57,8 @@ use crate::statements::Statements;
 mod file_tab;
 mod gate_ui;
 mod gutter;
+mod history_ui;
+pub use history_ui::ShowStatementHistory;
 mod session_ui;
 pub use gutter::GutterBadge;
 pub use session_ui::{LostStrip, NotRestored, Replay};
@@ -134,6 +136,9 @@ pub enum QueryTabEvent {
     /// A tab link in the waiting panel: the window brings that tab to the
     /// front.
     ShowTab(gpui_kit::EntityId),
+    /// "Show history" ([`ShowStatementHistory`]): the window opens the run
+    /// history of `key` (the statement at the cursor) on `connection`.
+    ShowHistory { connection: Uuid, key: jnana_db::history::QueryKey },
 }
 
 /// Which output the lower pane shows.
@@ -299,6 +304,9 @@ pub struct QueryTab {
     /// The tab's file went to the Trash: the text is unsaved work that only
     /// ⌘S (or Save all) writes again; autosave never recreates the file.
     file_detached: bool,
+    /// The tab is its connection's scratch tab (the workspace says so when it
+    /// makes one): History records its runs as scratch runs.
+    scratch: bool,
     /// The window the tab lives in, to reload text the watcher reports.
     window_handle: gpui_kit::AnyWindowHandle,
     /// What each run asked for (the SQL of a table query, else the kind), so
@@ -493,6 +501,7 @@ impl QueryTab {
             file_marks: false,
             file: None,
             file_detached: false,
+            scratch: false,
             window_handle: window.window_handle(),
             #[cfg(any(test, feature = "test-support"))]
             run_requests: Vec::new(),
@@ -725,6 +734,18 @@ impl QueryTab {
         cx.notify();
     }
 
+    /// Marks the tab as its connection's scratch tab, so History records its
+    /// runs as scratch runs, not file runs. The workspace calls it when it
+    /// makes the scratch tab.
+    pub fn set_scratch(&mut self, scratch: bool) {
+        self.scratch = scratch;
+    }
+
+    /// Whether the tab is its connection's scratch tab ([`Self::set_scratch`]).
+    pub fn is_scratch(&self) -> bool {
+        self.scratch
+    }
+
     /// Lays out the selection, else the whole editor, with `sqlformat`. The
     /// change is one undo step.
     pub fn format_sql(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -928,7 +949,7 @@ impl QueryTab {
                         let tab = cx.entity().downgrade();
                         this.ask_confirmation(confirmation, window, cx, move |token, window, cx| {
                             _ = tab.update(cx, |tab, cx| {
-                                let req = RunRequest { token: Some(token), expect_epoch, expect_txn, ..RunRequest::default() };
+                                let req = RunRequest { token: Some(token), expect_epoch, expect_txn, ..tab.source_request() };
                                 tab.explain_with(analyze, req, window, cx);
                             });
                         });
@@ -1639,8 +1660,7 @@ impl QueryTab {
                         if this.running.is_some() {
                             return;
                         }
-                        let source_file = this.file_path().map(Path::to_path_buf);
-                        let req = RunRequest { token: Some(token), expect_epoch: r.expect_epoch, expect_txn: r.expect_txn, source_file, ..RunRequest::default() };
+                        let req = RunRequest { token: Some(token), expect_epoch: r.expect_epoch, expect_txn: r.expect_txn, ..this.source_request() };
                         this.launch(r.script, r.total, r.kind, r.base, r.session, r.row_limit, req, window, cx);
                     });
                 });
@@ -3297,6 +3317,7 @@ impl Render for QueryTab {
             }))
             .on_action(cx.listener(|this, action: &RunStatementN, window, cx| this.run_statement_number(action.0, window, cx)))
             .on_action(cx.listener(|this, _: &OpenStatements, window, cx| this.open_statements(window, cx)))
+            .on_action(cx.listener(Self::on_show_statement_history))
             .on_action(cx.listener(Self::on_cancel))
             .on_action(cx.listener(|this, _: &jnana_ui::actions::ToggleEditMode, window, cx| {
                 this.results_ui.update(cx, |c, cx| c.toggle_edit(window, cx));
