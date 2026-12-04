@@ -991,7 +991,7 @@ pub(crate) mod tests {
         ]]);
         let out = f.format(&result("SELECT …", Outcome::Rows(r), 0), true);
         // Exactly psql 16's lines for the same rows.
-        assert_eq!(out, "-[ RECORD 1 ]-------------------------\nid       | 3104\nbatch_date | 2026-12-03\nsettled_at | 2026-12-04 06:12:44+05:30");
+        assert_eq!(out, "-[ RECORD 1 ]-------------------------\nid         | 3104\nbatch_date | 2026-12-03\nsettled_at | 2026-12-04 06:12:44+05:30");
         assert_eq!(record_line(1, 20, 3), "-[ RECORD 1 ]--------+----");
         assert_eq!(record_line(1, 6, 3), "-[ RECORD 1 ]", "the label overhangs both columns");
     }

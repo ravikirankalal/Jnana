@@ -209,3 +209,13 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     error packet); a marker still unanswered by a DATA packet is an error;
     and a DML response without the call's status (Error 4 or Status 9
     message) is an error rather than "0 rows affected".
+25. **PL/SQL OUT binds** (`parse_out_bind_row`, `parse_plsql_response`,
+    `execute_plsql`). Each OUT value is followed by its actual length (sb4),
+    which python-oracledb reads (`_process_column_data`, `if not
+    self.in_fetch`) and the driver did not: with more than one OUT bind
+    every value after the first was misread. Found as DBMS_OUTPUT lines
+    missing in the terminal (live QA, 23ai): the line count came back NULL.
+    A negative length on a BOOLEAN is NULL; another non-zero length is a
+    truncation error. A response larger than one packet is read on: after
+    a full packet, a parse that runs out of data (or ends before an Error,
+    Status or unknown message) reads the next packet and parses again.

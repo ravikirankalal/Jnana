@@ -1789,12 +1789,28 @@ impl Connection {
             return Err(Error::Protocol("PL/SQL execution failed".to_string()));
         }
 
-        // Parse the PL/SQL response
-        let payload = &response[PACKET_HEADER_SIZE..];
+        // Parse the PL/SQL response. jnana patch: a response larger than one
+        // packet (OUT values of more than ~8 kB at the default SDU) used to
+        // fail with "buffer underflow"; the next packets are now read (their
+        // data flags dropped) until the response parses.
+        // Only after a full packet: a short one ends the response, so an
+        // underflow then is a parse error, not a reason to wait for more.
         let caps = inner.capabilities.clone();
-        drop(inner); // Release lock before parsing
-
-        self.parse_plsql_response(payload, &caps, params)
+        let mut payload = response[PACKET_HEADER_SIZE..].to_vec();
+        let mut last_len = response.len();
+        loop {
+            match self.parse_plsql_response(&payload, &caps, params) {
+                Err(Error::BufferUnderflow { .. }) if last_len + 64 >= inner.sdu_size as usize => {
+                    let more = inner.receive().await?;
+                    last_len = more.len();
+                    if more.len() < PACKET_HEADER_SIZE + 2 || more[4] != PacketType::Data as u8 {
+                        return Err(Error::Protocol("the PL/SQL response broke off".to_string()));
+                    }
+                    payload.extend_from_slice(&more[PACKET_HEADER_SIZE + 2..]);
+                }
+                r => return r,
+            }
+        }
     }
 
     /// Execute a batch of DML statements with multiple rows of bind values
@@ -3186,6 +3202,11 @@ impl Connection {
         let mut row_count: u64 = 0;
         let mut cursor_id: Option<u16> = None;
         let mut end_of_response = false;
+        // jnana patch: a Status message or a message type this parser does
+        // not know (e.g. End of response) also ends the response; without
+        // any of them the response continues in the next packet.
+        let mut call_status = false;
+        let mut stopped = false;
         let mut implicit_results = ImplicitResults::new();
 
         // Create column infos for OUT params based on their oracle types
@@ -3211,7 +3232,7 @@ impl Connection {
                 // RowData (7) - OUT parameter values
                 x if x == MessageType::RowData as u8 => {
                     if !out_columns.is_empty() {
-                        let row = self.parse_row_data_single(&mut buf, &out_columns, caps)?;
+                        let row = self.parse_out_bind_row(&mut buf, &out_columns, caps)?;
                         // Extract values from the row into out_values
                         for (idx, value) in row.into_values().into_iter().enumerate() {
                             // Check if this is a cursor
@@ -3266,10 +3287,12 @@ impl Connection {
                     self.parse_return_parameters(&mut buf)?;
                 }
 
-                // Status (9)
+                // Status (9): the call's status (jnana patch: noted, so the
+                // response counts as complete when the data ends here)
                 x if x == MessageType::Status as u8 => {
                     let _call_status = buf.read_ub4()?;
                     let _end_to_end_seq = buf.read_ub2()?;
+                    call_status = true;
                 }
 
                 // ImplicitResultset (27) - result sets from DBMS_SQL.RETURN_RESULT
@@ -3286,9 +3309,15 @@ impl Connection {
 
                 _ => {
                     // Unknown message type - break to avoid parsing errors
+                    stopped = true;
                     break;
                 }
             }
+        }
+        if !end_of_response && !call_status && !stopped {
+            // The data ended before the call's status: more packets follow
+            // (execute_plsql reads the next one and parses again).
+            return Err(Error::BufferUnderflow { needed: 1, available: 0 });
         }
 
         // If no IoVector was received, all params might be IN-only
@@ -3484,6 +3513,7 @@ impl Connection {
     }
 
     /// Parse a single row of data
+    #[allow(dead_code)] // jnana patch: PL/SQL OUT binds use parse_out_bind_row
     fn parse_row_data_single(
         &self,
         buf: &mut ReadBuffer,
@@ -3497,6 +3527,41 @@ impl Connection {
             values.push(value);
         }
 
+        Ok(Row::new(values))
+    }
+
+    /// The OUT bind values of a PL/SQL call (jnana patch). Unlike a fetched
+    /// row, each value is followed by its actual length (sb4), as in
+    /// python-oracledb's `_process_column_data` (`if not self.in_fetch`):
+    /// negative on a BOOLEAN means NULL, any other non-zero length on a
+    /// value means it was truncated. Read as a fetched row, the second
+    /// value started at the first one's length byte, so every value after
+    /// the first was wrong (DBMS_OUTPUT lines were lost).
+    fn parse_out_bind_row(&self, buf: &mut ReadBuffer, columns: &[ColumnInfo], caps: &Capabilities) -> Result<Row> {
+        let mut values = Vec::with_capacity(columns.len());
+        for (i, col) in columns.iter().enumerate() {
+            let mut value = self.parse_column_value(buf, col, caps)?;
+            let header = buf.read_u8()?;
+            let negative = header & 0x80 != 0;
+            let len = (header & 0x7f) as usize;
+            if len > 4 {
+                return Err(Error::Protocol(format!("OUT bind {}: length field of {len} bytes", i + 1)));
+            }
+            let mut actual: u32 = 0;
+            for _ in 0..len {
+                actual = (actual << 8) | buf.read_u8()? as u32;
+            }
+            if negative && col.oracle_type == crate::constants::OracleType::Boolean {
+                value = Value::Null;
+            } else if actual != 0 && !matches!(value, Value::Null) {
+                return Err(Error::Protocol(format!(
+                    "OUT bind {} was truncated: the value has {actual} units, more than its buffer of {}",
+                    i + 1,
+                    col.buffer_size
+                )));
+            }
+            values.push(value);
+        }
         Ok(Row::new(values))
     }
 
