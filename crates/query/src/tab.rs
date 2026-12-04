@@ -137,7 +137,7 @@ pub enum QueryTabEvent {
     /// A tab link in the waiting panel: the window brings that tab to the
     /// front.
     ShowTab(gpui_kit::EntityId),
-    /// "Show history" ([`ShowStatementHistory`]): the window opens the run
+    /// "Show result history" ([`ShowStatementHistory`]): the window opens the run
     /// history of `key` (the statement at the cursor, or the shown result's)
     /// on `connection`; `sql` is that statement, for a history with no runs.
     ShowHistory { connection: Uuid, key: jnana_db::history::QueryKey, sql: String },
@@ -2759,7 +2759,7 @@ impl QueryTab {
         let entries = [
             Entry { id: "start-run", icon: AppIcon::Run, label: "Run a statement", action: Box::new(RunStatement), context: Some(QUERY_CONTEXT) },
             Entry { id: "start-palette", icon: AppIcon::Search, label: "Open a table or command", action: Box::new(OpenPalette), context: None },
-            Entry { id: "start-history", icon: AppIcon::History, label: "Query history", action: Box::new(ShowHistory), context: None },
+            Entry { id: "start-history", icon: AppIcon::History, label: "Recent queries", action: Box::new(ShowHistory), context: None },
             Entry { id: "start-explain", icon: AppIcon::Explain, label: "Explain a statement", action: Box::new(ExplainStatement), context: Some(QUERY_CONTEXT) },
             Entry { id: "start-connection", icon: AppIcon::Add, label: "New connection", action: Box::new(NewConnection), context: None },
         ];

@@ -11,7 +11,7 @@
 //! thread and hands them here.
 
 use jnana_db::ResultSet;
-use jnana_db::history::{ResultDiff, RowChange, RunRecord};
+use jnana_db::history::{KeyRule, ResultDiff, RowChange, RunRecord};
 
 /// The shape of a result, and so of a compare.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -356,12 +356,23 @@ pub struct TableDiff {
     pub removed: usize,
     pub changed: usize,
     pub unchanged: usize,
-    /// "Rows aligned by id (first column)", "Rows aligned by position".
+    /// How rows were matched: the recorded key's label ("Rows matched by the
+    /// primary key (id)"), the column the diff fell back to, or content.
     pub alignment: String,
 }
 
+/// The compare's alignment line. `key`: the newer run's recorded rule; the
+/// diff falls back to another column (or content) when its values repeat.
+pub fn alignment(diff: &ResultDiff, key: &KeyRule) -> String {
+    match &diff.key_column {
+        Some(k) if *k == key.columns().join(", ") => key.label(),
+        Some(k) => format!("Rows matched by {k}"),
+        None => KeyRule::None.label(),
+    }
+}
+
 impl TableDiff {
-    pub fn new(a: &ResultSet, b: &ResultSet, diff: &ResultDiff) -> Self {
+    pub fn new(a: &ResultSet, b: &ResultSet, diff: &ResultDiff, key: &KeyRule) -> Self {
         let columns = merged_columns(a, b)
             .into_iter()
             .map(|(name, ai, bi)| {
@@ -386,11 +397,7 @@ impl TableDiff {
                 RowChange::Changed { old, new, .. } => DiffRow { state: RowState::Changed, a: Some(old), b: Some(new) },
             })
             .collect();
-        let alignment = match &diff.key_column {
-            Some(k) if b.columns.first().is_some_and(|c| &c.name == k) => format!("Rows aligned by {k} (first column)"),
-            Some(k) => format!("Rows aligned by {k}"),
-            None => "Rows aligned by position".into(),
-        };
+        let alignment = alignment(diff, key);
         TableDiff { columns, rows, added: diff.added, removed: diff.removed, changed: diff.changed, unchanged: diff.unchanged, alignment }
     }
 
@@ -438,45 +445,6 @@ pub fn change_summary(changed: usize, added: usize, removed: usize, column_chang
         (Some(r), None) => r,
         (None, Some(c)) => format!("Same rows; {c}"),
         (None, None) => "Same result".into(),
-    }
-}
-
-/// The change line between two kept results, by their shape: "count changed
-/// 1,502 → 1,616", "4 fields changed; 1 column added, 1 removed", or the
-/// table summary.
-pub fn change_line(a: &ResultSet, b: &ResultSet, diff: &ResultDiff) -> String {
-    match compare_shape(Some(a), Some(b)) {
-        Shape::Cell => {
-            let c = cell_compare(a, b);
-            let show = |v: &Option<String>| v.as_deref().map(pretty_number).unwrap_or_else(|| "NULL".into());
-            format!("{} changed {} → {}", c.column, show(&c.a), show(&c.b))
-        }
-        Shape::Row => {
-            let r = row_compare(a, b);
-            let mut text = format!("{} {} changed", r.changed, if r.changed == 1 { "field" } else { "fields" });
-            let mut cols: Vec<String> = Vec::new();
-            if r.added > 0 {
-                cols.push(format!("{} {} added", r.added, if r.added == 1 { "column" } else { "columns" }));
-            }
-            if r.removed > 0 {
-                cols.push(if cols.is_empty() { format!("{} {} removed", r.removed, if r.removed == 1 { "column" } else { "columns" }) } else { format!("{} removed", r.removed) });
-            }
-            if !cols.is_empty() {
-                text = format!("{text}; {}", cols.join(", "));
-            }
-            text
-        }
-        _ => TableDiff::new(a, b, diff).summary(),
-    }
-}
-
-/// "1616" → "1,616"; other text as it is.
-pub fn pretty_number(v: &str) -> String {
-    let t = v.trim();
-    if !t.is_empty() && t.bytes().all(|c| c.is_ascii_digit()) {
-        t.parse::<u64>().map(jnana_db::fmt::count).unwrap_or_else(|_| t.to_string())
-    } else {
-        t.to_string()
     }
 }
 
@@ -533,7 +501,7 @@ pub fn message_compare(a: &RunRecord, b: &RunRecord, now: chrono::DateTime<chron
 
 #[cfg(test)]
 mod tests {
-    use jnana_db::history::diff_results;
+    use jnana_db::history::diff_results_by;
 
     use super::*;
     use crate::fixtures::{result, run};
@@ -599,12 +567,15 @@ mod tests {
     fn a_table_diff_tags_columns_and_rows() {
         let a = result(&[("id", "int4"), ("qty", "int4"), ("gone", "text")], &[&["1", "5", "g"], &["2", "6", "g"], &["3", "7", "g"]]);
         let b = result(&[("id", "int4"), ("qty", "int8"), ("note", "text")], &[&["1", "5", "n"], &["2", "9", "n"], &["4", "1", "n"]]);
-        let diff = diff_results(&a, &b);
-        let t = TableDiff::new(&a, &b, &diff);
+        let key = KeyRule::FirstColumn("id".into());
+        let diff = diff_results_by(&a, &b, &key);
+        let t = TableDiff::new(&a, &b, &diff, &key);
         let tags: Vec<String> = t.columns.iter().map(DiffColumn::tag).collect();
         assert_eq!(tags, ["int4", "retyped int4 → int8", "removed · text", "added · text"]);
         assert_eq!((t.added, t.removed, t.changed, t.unchanged), (1, 1, 1, 1));
-        assert_eq!(t.alignment, "Rows aligned by id (first column)");
+        assert_eq!(t.alignment, "Rows matched by the first column (id)");
+        // No recorded key: the column the diff found is named.
+        assert_eq!(alignment(&diff, &KeyRule::None), "Rows matched by id");
         assert_eq!(t.shown(true).len(), 3);
         let changed = t.rows.iter().find(|r| r.state == RowState::Changed).unwrap();
         let qty = &t.columns[1];
@@ -617,13 +588,6 @@ mod tests {
         assert_eq!(change_summary(3, 1, 0, 0), "3 rows changed, 1 added");
         assert_eq!(change_summary(0, 0, 1, 1), "1 row removed; 1 column change");
         assert_eq!(change_summary(0, 0, 0, 2), "Same rows; 2 column changes");
-    }
-
-    #[test]
-    fn a_cell_change_line_names_the_values() {
-        let a = result(&[("count", "int8")], &[&["1502"]]);
-        let b = result(&[("count", "int8")], &[&["1616"]]);
-        assert_eq!(change_line(&a, &b, &diff_results(&a, &b)), "count changed 1,502 → 1,616");
     }
 
     #[test]

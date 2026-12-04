@@ -191,7 +191,7 @@ impl HistoryTab {
     fn render_sql(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let lines = self.sql().lines().count().clamp(1, SQL_LINES);
-        let meta = text::meta_line(self.summary.as_ref(), &self.connection_name(cx), Local::now());
+        let meta = text::meta_line(self.summary.as_ref(), self.kept, &self.connection_name(cx), Local::now());
         v_flex()
             .flex_none()
             .w_full()
@@ -577,7 +577,7 @@ impl HistoryTab {
         } else {
             None
         };
-        let rows_text = text::run_rows_text(run);
+        let rows_text = text::run_rows_text(run, self.cells.get(&run.id));
         let muted_rows = matches!(run.result, ResultState::TooLarge | ResultState::Off);
         h_flex()
             .id(("run", id.0 as u64))
@@ -715,7 +715,7 @@ impl HistoryTab {
             .child(source_icon(run.source.kind()).xsmall().flex_none().text_color(theme.muted_foreground))
             .child(div().truncate().child(SharedString::from(source_where(&run.source))))
             .into_any_element();
-        let rows = if run.ok { text::run_rows_text(&run) } else { "failed".into() };
+        let rows = if run.ok { text::run_rows_text(&run, self.cells.get(&run.id)).replace(" · not kept", "") } else { "failed".into() };
         let mut right = vec![
             div().font_family(theme.mono_font_family.clone()).text_xs().text_color(theme.muted_foreground).child(SharedString::from(rows)).into_any_element(),
             hairline(cx),
@@ -1084,7 +1084,7 @@ impl HistoryTab {
 
     fn render_cell(&self, view: &CompareView, cell: &crate::compare::CellCompare, trend: &[crate::compare::TrendPoint], cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let show = |v: &Option<String>| v.as_deref().map(crate::compare::pretty_number).unwrap_or_else(|| "NULL".into());
+        let show = |v: &Option<String>| v.as_deref().map(jnana_db::history::pretty_number).unwrap_or_else(|| "NULL".into());
         let change = cell.change.clone().unwrap_or_else(|| "No change".into());
         let change_color = match cell.change.as_deref() {
             Some(c) if c.starts_with('+') => Some(theme.success),

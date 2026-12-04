@@ -3,7 +3,7 @@
 
 use chrono::{DateTime, Datelike as _, Local, NaiveDate};
 use jnana_db::fmt;
-use jnana_db::history::{QuerySummary, RunRecord};
+use jnana_db::history::{QuerySummary, ResultShape, ResultState, RunRecord, pretty_number};
 
 /// Characters of the query the tab's label shows.
 const TITLE_CHARS: usize = 24;
@@ -62,14 +62,56 @@ pub fn runs_label(n: u64) -> String {
     if n == 1 { "1 run".into() } else { format!("{} runs", fmt::count(n)) }
 }
 
-/// What a run row says in its rows column: the rows a read returned, the
-/// rows a write affected, or that it failed.
-pub fn run_rows_text(run: &RunRecord) -> String {
-    match (run.ok, run.rows) {
-        (false, _) => "Error".into(),
-        (true, Some(n)) => rows_label(n),
-        (true, None) => "Done".into(),
+/// What a run row says in its rows column: a cell query's value ("1,616"),
+/// a write's command tag ("UPDATE 412"), the rows a read returned ("5 rows",
+/// "1,279 rows · not kept"), or that it failed. `cell`: the run's value
+/// when its result was one cell ([`jnana_db::history::History::cell_series`]).
+pub fn run_rows_text(run: &RunRecord, cell: Option<&Option<String>>) -> String {
+    if !run.ok {
+        return "Error".into();
     }
+    if run.shape == ResultShape::Cell
+        && let Some(value) = cell
+    {
+        return value.as_deref().map_or_else(|| "NULL".into(), pretty_number);
+    }
+    if run.shape == ResultShape::Message
+        && let Some(command) = &run.command
+    {
+        return command.clone();
+    }
+    let rows = match run.rows {
+        Some(n) => rows_label(n),
+        None => return "Done".into(),
+    };
+    match run.result {
+        ResultState::TooLarge | ResultState::Off | ResultState::Incomplete => format!("{rows} · not kept"),
+        _ => rows,
+    }
+}
+
+/// Under a group's label, what its one result is: "count = 1616", "1 row,
+/// 10 columns · kept once", "5 rows, 6 columns · kept once".
+pub fn group_sub(run: &RunRecord, cell: Option<&Option<String>>) -> String {
+    if run.shape == ResultShape::Cell
+        && let (Some(value), Some(column)) = (cell, run.columns.first())
+    {
+        return format!("{} = {}", column.name, value.as_deref().unwrap_or("NULL"));
+    }
+    let rows = run.rows.map(rows_label).unwrap_or_else(|| "Result".into());
+    match run.columns.len() {
+        0 => format!("{rows} · kept once"),
+        1 => format!("{rows}, 1 column · kept once"),
+        n => format!("{rows}, {n} columns · kept once"),
+    }
+}
+
+/// A Keep results marker on the timeline: "Keep results turned off for
+/// shop-prod · 1 Dec, 10:14".
+pub fn keep_results_marker(keep: bool, at: DateTime<Local>, connection: &str, now: DateTime<Local>) -> crate::timeline::Marker {
+    let when = format!("{}, {}", date_label(at.date_naive(), now.date_naive()), at.format("%H:%M"));
+    let text = format!("Keep results turned {} for {connection} · {when}", if keep { "on" } else { "off" });
+    crate::timeline::Marker { at, text }
 }
 
 /// Elapsed time as everywhere in Jnana: "18.0 ms", "1.82 s".
@@ -77,8 +119,9 @@ pub fn elapsed_label(run: &RunRecord) -> String {
     fmt::duration(run.elapsed)
 }
 
-/// Under the query text: "48 runs since 27 Nov · last run today 14:32".
-pub fn meta_line(summary: Option<&QuerySummary>, connection: &str, now: DateTime<Local>) -> String {
+/// Under the query text: "48 runs since 27 Nov · last run today 14:32 · 3
+/// different results kept" (`kept`: distinct results the runs kept).
+pub fn meta_line(summary: Option<&QuerySummary>, kept: u64, connection: &str, now: DateTime<Local>) -> String {
     let Some(s) = summary.filter(|s| s.run_count > 0) else {
         return format!("Not run on {connection} yet");
     };
@@ -88,13 +131,18 @@ pub fn meta_line(summary: Option<&QuerySummary>, connection: &str, now: DateTime
         "Yesterday" => "yesterday".to_string(),
         other => other.to_string(),
     };
-    format!(
+    let line = format!(
         "{} since {} · last run {} {}",
         runs_label(s.run_count),
         date_label(s.first_run.date_naive(), today),
         last_day,
         s.last_run.format("%H:%M")
-    )
+    );
+    match kept {
+        0 => line,
+        1 => format!("{line} · 1 result kept"),
+        n => format!("{line} · {} different results kept", fmt::count(n)),
+    }
 }
 
 /// The tab's label: "Results · " and the query's first words.
@@ -154,10 +202,33 @@ mod tests {
     #[test]
     fn rows_say_what_the_run_did() {
         let now = at(2026, 12, 4, 15, 0, 0);
-        assert_eq!(run_rows_text(&run(now, true, Some(1))), "1 row");
-        assert_eq!(run_rows_text(&run(now, true, Some(1616))), "1,616 rows");
-        assert_eq!(run_rows_text(&run(now, false, None)), "Error");
-        assert_eq!(run_rows_text(&run(now, true, None)), "Done");
+        assert_eq!(run_rows_text(&run(now, true, Some(1)), None), "1 row");
+        assert_eq!(run_rows_text(&run(now, true, Some(1616)), None), "1,616 rows");
+        assert_eq!(run_rows_text(&run(now, false, None), None), "Error");
+        assert_eq!(run_rows_text(&run(now, true, None), None), "Done");
+        let cell = RunRecord { shape: ResultShape::Cell, ..run(now, true, Some(1)) };
+        assert_eq!(run_rows_text(&cell, Some(&Some("1616".into()))), "1,616");
+        let write = RunRecord { command: Some("UPDATE 412".into()), affected: Some(412), ..run(now, true, Some(412)) };
+        assert_eq!(run_rows_text(&write, None), "UPDATE 412");
+        let large = RunRecord { shape: ResultShape::Table, result: ResultState::TooLarge, ..run(now, true, Some(1279)) };
+        assert_eq!(run_rows_text(&large, None), "1,279 rows · not kept");
+    }
+
+    #[test]
+    fn keep_results_markers_name_the_switch_and_time() {
+        let now = at(2026, 12, 4, 15, 0, 0);
+        let m = keep_results_marker(false, at(2026, 12, 1, 10, 14, 0), "shop-prod", now);
+        assert_eq!(m.text, "Keep results turned off for shop-prod · 1 Dec, 10:14");
+    }
+
+    #[test]
+    fn group_subs_name_the_result() {
+        let now = at(2026, 12, 4, 15, 0, 0);
+        let column = |name: &str| jnana_db::history::ColumnShape { name: name.into(), type_name: "int8".into() };
+        let cell = RunRecord { shape: ResultShape::Cell, columns: vec![column("count")], ..run(now, true, Some(1)) };
+        assert_eq!(group_sub(&cell, Some(&Some("1616".into()))), "count = 1616");
+        let table = RunRecord { shape: ResultShape::Table, columns: vec![column("id"), column("qty")], ..run(now, true, Some(5)) };
+        assert_eq!(group_sub(&table, None), "5 rows, 2 columns · kept once");
     }
 
     #[test]
@@ -172,8 +243,12 @@ mod tests {
             run_count: 48,
             last_ok: true,
         };
-        assert_eq!(meta_line(Some(&summary), "shop", now), "48 runs since 27 Nov · last run today 14:32");
-        assert_eq!(meta_line(None, "shop", now), "Not run on shop yet");
+        assert_eq!(meta_line(Some(&summary), 0, "shop", now), "48 runs since 27 Nov · last run today 14:32");
+        assert_eq!(
+            meta_line(Some(&summary), 3, "shop", now),
+            "48 runs since 27 Nov · last run today 14:32 · 3 different results kept"
+        );
+        assert_eq!(meta_line(None, 0, "shop", now), "Not run on shop yet");
     }
 
     #[test]

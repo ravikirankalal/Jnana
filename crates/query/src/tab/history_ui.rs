@@ -1,15 +1,15 @@
 //! What History records about the tab's runs (phase 7, step 3), and the seam
-//! for "Show history".
+//! for "Show result history".
 //!
 //! - **Where a run came from.** The db layer records every user run by
 //!   itself; the tab only says where it ran from ([`RunSource`]): a file
 //!   tab its file, the connection's scratch tab its scratch file, an
 //!   unsaved query tab its title. Table queries, paging and the other reads
 //!   Jnana makes go through the unrecorded paths and say nothing.
-//! - **Show history.** The statement at the cursor (or the one selected)
-//!   names a query on the tab's connection ([`QueryKey`]). The action emits
-//!   [`QueryTabEvent::ShowHistory`]; the history tab it opens comes later,
-//!   once its canvas is approved.
+//! - **Show result history.** The statement at the cursor (or the one
+//!   selected) names a query on the tab's connection ([`QueryKey`]). The
+//!   action emits [`QueryTabEvent::ShowHistory`] and the window opens the
+//!   Result history tab (`jnana-history`). It has no shortcut (decision 8).
 
 use std::ops::Range;
 use std::path::Path;

@@ -64,6 +64,8 @@ pub struct Inputs<'a> {
     pub changes: &'a HashMap<HistoryRunId, ChangeLine>,
     /// Newest first or any order.
     pub markers: &'a [Marker],
+    /// A cell query's value per run (`History::cell_series`).
+    pub cells: &'a HashMap<HistoryRunId, Option<String>>,
     /// A filter hides runs: change lines, markers and "Show more" hide too,
     /// since they speak of runs that may not show.
     pub filtered: bool,
@@ -105,7 +107,7 @@ pub fn build(input: &Inputs, now: DateTime<Local>) -> Vec<Item> {
             let (count, from, to) = input.streaks.get(&id).copied().unwrap_or((range.len() as u64, oldest.at, newest.at));
             let revealed = runs[range.clone()].iter().any(|r| input.reveal.contains(&r.id));
             let open = input.toggled.get(&id).copied().unwrap_or(revealed);
-            let sub = format!("{} · kept once", text::run_rows_text(newest));
+            let sub = text::group_sub(newest, input.cells.get(&id));
             items.push(Item::Group { id, label: text::group_label(count, from, to, now), sub, open });
             if open {
                 let n = range.len();
@@ -164,7 +166,8 @@ mod tests {
         show_all: &'a HashSet<HistoryRunId>,
         changes: &'a HashMap<HistoryRunId, ChangeLine>,
     ) -> Inputs<'a> {
-        Inputs { runs, streaks: HashMap::new(), toggled, show_all, reveal: &[], changes, markers: &[], filtered: false }
+        let cells: &'a HashMap<HistoryRunId, Option<String>> = Box::leak(Box::default());
+        Inputs { runs, streaks: HashMap::new(), toggled, show_all, reveal: &[], changes, markers: &[], cells, filtered: false }
     }
 
     #[test]

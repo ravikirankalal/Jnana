@@ -16,8 +16,8 @@ use gpui_kit::{
 };
 use jnana_db::ResultSet;
 use jnana_db::history::{
-    History, HistoryRunId, QueryKey, QuerySummary, ResultId, RunFilter, RunRecord, SourceKind, StatusFilter, Streak,
-    diff_results,
+    History, HistoryRunId, KeepResultsChange, KeyRule, QueryKey, QuerySummary, ResultId, RunFilter, RunRecord, SourceKind,
+    StatusFilter, Streak, change_summary, diff_results_by,
 };
 use jnana_query::{FormatOptions, ResultsGrid, TextFormat};
 use uuid::Uuid;
@@ -30,8 +30,11 @@ use crate::timeline::{self, ChangeLine, Item, Marker};
 
 /// Runs read per page.
 pub(crate) const PAGE: usize = 200;
-/// Change lines computed per load: each needs both results.
+/// Change lines computed per load for runs that recorded none: each needs
+/// both results.
 const MAX_CHANGE_LINES: usize = 100;
+/// What [`RunRecord::change`] says when the result did not change.
+const NO_CHANGE: &str = "No change";
 /// After the store reports a change, wait for the writer's batch.
 const SETTLE: Duration = Duration::from_millis(250);
 
@@ -66,13 +69,26 @@ struct Loaded {
     counts: Counts,
     /// The last group's whole streak when the page cut it.
     streak: Option<(HistoryRunId, Streak)>,
+    /// Distinct results the query's runs kept.
+    kept: u64,
+    /// A cell query's value per run.
+    cells: HashMap<HistoryRunId, Option<String>>,
+    /// The connection's Keep results switch changes over the listed runs.
+    keep_changes: Vec<KeepResultsChange>,
 }
 
 fn with_sources(f: &RunFilter, sources: Option<Vec<SourceKind>>) -> RunFilter {
     RunFilter { sources, ..f.clone() }
 }
 
-fn load(history: &History, key: QueryKey, filters: &Filters, limit: usize, now: DateTime<Local>) -> anyhow::Result<Loaded> {
+fn load(
+    history: &History,
+    connection: Uuid,
+    key: QueryKey,
+    filters: &Filters,
+    limit: usize,
+    now: DateTime<Local>,
+) -> anyhow::Result<Loaded> {
     let filter = filters.run_filter(now);
     let summary = history.query(key)?;
     let page = history.runs(key, &filter, None, limit)?;
@@ -95,7 +111,13 @@ fn load(history: &History, key: QueryKey, filters: &Filters, limit: usize, now: 
         }
         _ => None,
     };
-    Ok(Loaded { summary, runs: page.runs, next: page.next, counts, streak })
+    let kept = history.kept_results(key)?;
+    let cells = history.cell_series(key, &filter)?.into_iter().map(|(id, _, value)| (id, value)).collect();
+    // Markers among the listed runs: from the oldest listed run when older
+    // runs are left to read, else from the start.
+    let since = page.next.and_then(|_| page.runs.last().map(|r| r.at));
+    let keep_changes = history.keep_results_changes(connection, since, None)?;
+    Ok(Loaded { summary, runs: page.runs, next: page.next, counts, streak, kept, cells, keep_changes })
 }
 
 /// The selected run's pane.
@@ -168,6 +190,10 @@ pub struct HistoryTab {
     change_texts: HashMap<(ResultId, ResultId), String>,
     pub(crate) streaks: HashMap<HistoryRunId, (u64, DateTime<Local>, DateTime<Local>)>,
     pub(crate) markers: Vec<Marker>,
+    /// Distinct results the query's runs kept (the meta line).
+    pub(crate) kept: u64,
+    /// A cell query's value per listed run (run rows and group subs).
+    pub(crate) cells: HashMap<HistoryRunId, Option<String>>,
     pub(crate) selected: Option<HistoryRunId>,
     /// "Pick a run to compare with …": the run picked first.
     pub(crate) picking: Option<HistoryRunId>,
@@ -241,6 +267,8 @@ impl HistoryTab {
             change_texts: HashMap::new(),
             streaks: HashMap::new(),
             markers: Vec::new(),
+            kept: 0,
+            cells: HashMap::new(),
             selected: None,
             picking: None,
             view: View::Empty,
@@ -381,8 +409,8 @@ impl HistoryTab {
         };
         self.generation += 1;
         let generation = self.generation;
-        let (key, filters) = (self.key, self.filters.clone());
-        let work = cx.background_spawn(async move { load(&history, key, &filters, limit, Local::now()) });
+        let (connection, key, filters) = (self.connection, self.key, self.filters.clone());
+        let work = cx.background_spawn(async move { load(&history, connection, key, &filters, limit, Local::now()) });
         self.load_task = Some(cx.spawn(async move |this, cx| {
             let loaded = work.await;
             _ = this.update(cx, |this, cx| {
@@ -421,6 +449,11 @@ impl HistoryTab {
         self.next_page = loaded.next;
         self.counts = loaded.counts;
         self.streaks = loaded.streak.map(|(id, s)| (id, (s.count, s.from, s.to))).into_iter().collect();
+        self.kept = loaded.kept;
+        self.cells = loaded.cells;
+        let name = self.connection_name(cx);
+        let now = Local::now();
+        self.markers = loaded.keep_changes.iter().map(|c| text::keep_results_marker(c.keep, c.at, &name, now)).collect();
         // Keep the selection while its run is listed; else the newest run.
         if self.selected.is_none_or(|id| self.run(id).is_none()) {
             self.selected = self.runs.first().map(|r| r.id);
@@ -449,6 +482,7 @@ impl HistoryTab {
             reveal: &reveal,
             changes: &self.changes,
             markers: &self.markers,
+            cells: &self.cells,
             filtered: self.filters.is_filtered(),
         };
         self.items = timeline::build(&input, Local::now());
@@ -456,14 +490,25 @@ impl HistoryTab {
         cx.notify();
     }
 
-    /// The change lines: each needs the two results, read and compared off
-    /// the UI thread. Texts already known are not computed again.
+    /// The change lines: the newer run's recorded change ([`RunRecord::change`]).
+    /// Runs recorded before it was (history imported from before phase 7)
+    /// have none: their two results are read and compared off the UI
+    /// thread, and texts already known are not computed again.
     fn compute_changes(&mut self, cx: &mut Context<Self>) {
         let Some(history) = self.history.clone() else { return };
-        let pairs: Vec<_> = timeline::change_pairs(&self.runs).into_iter().take(MAX_CHANGE_LINES).collect();
+        let pairs: Vec<_> = timeline::change_pairs(&self.runs).into_iter().collect();
         let mut known = HashMap::new();
         let mut wanted = Vec::new();
         for (older, newer, old_result, new_result) in pairs {
+            match self.run(newer).and_then(|r| r.change.as_deref()) {
+                Some(NO_CHANGE) => continue,
+                Some(text) => {
+                    known.insert(newer, ChangeLine { older, newer, text: text.to_string() });
+                    continue;
+                }
+                None if wanted.len() >= MAX_CHANGE_LINES => continue,
+                None => {}
+            }
             match self.change_texts.get(&(old_result, new_result)) {
                 Some(text) => {
                     known.insert(newer, ChangeLine { older, newer, text: text.clone() });
@@ -487,8 +532,10 @@ impl HistoryTab {
                     }
                 }
                 if let (Some(Some(ra)), Some(Some(rb))) = (results.get(&a), results.get(&b)) {
-                    let diff = diff_results(ra, rb);
-                    out.push((older, newer, a, b, compare::change_line(ra, rb, &diff)));
+                    let text = change_summary(ra, rb, &KeyRule::None);
+                    if text != NO_CHANGE {
+                        out.push((older, newer, a, b, text));
+                    }
                 }
             }
             out
@@ -719,8 +766,7 @@ impl HistoryTab {
         let history = self.history.clone();
         let (ra, rb) = (a.result.result(), b.result.result());
         let now = Local::now();
-        let trend_runs: Vec<(HistoryRunId, DateTime<Local>, Option<ResultId>)> =
-            self.runs.iter().map(|r| (r.id, r.at, r.result.result())).collect();
+        let key = self.key;
         let (ac, bc) = (a.clone(), b.clone());
         let work = cx.background_spawn(async move {
             let read = |id: Option<ResultId>| id.zip(history.as_ref()).and_then(|(id, h)| h.result(id).ok().flatten());
@@ -729,23 +775,16 @@ impl HistoryTab {
             match (shape, rsa, rsb) {
                 (Shape::Message, ..) => Computed::Message(compare::message_compare(&ac, &bc, now)),
                 (Shape::Cell, Some(rsa), Some(rsb)) => {
-                    // The value across the kept runs: each distinct result read once.
-                    let mut values: HashMap<ResultId, Option<String>> = HashMap::new();
-                    let mut points = Vec::new();
-                    for (run, at, result) in trend_runs {
-                        let Some(result) = result else { continue };
-                        let value = values
-                            .entry(result)
-                            .or_insert_with(|| read(Some(result)).filter(|rs| compare::shape_of(rs) == Shape::Cell).and_then(|rs| rs.cell(0, 0).map(str::to_string)))
-                            .clone();
-                        points.push((run, at, value));
-                    }
-                    Computed::Cell(compare::cell_compare(&rsa, &rsb), compare::trend_points(points))
+                    // The value across every run of the query that kept one
+                    // cell, read without opening the results.
+                    let series = history.as_ref().and_then(|h| h.cell_series(key, &RunFilter::default()).ok()).unwrap_or_default();
+                    Computed::Cell(compare::cell_compare(&rsa, &rsb), compare::trend_points(series))
                 }
                 (Shape::Row, Some(rsa), Some(rsb)) => Computed::Row(compare::row_compare(&rsa, &rsb)),
                 (_, Some(rsa), Some(rsb)) => {
-                    let diff = diff_results(&rsa, &rsb);
-                    let table = TableDiff::new(&rsa, &rsb, &diff);
+                    // Rows matched by the newer run's recorded key.
+                    let diff = diff_results_by(&rsa, &rsb, &bc.key);
+                    let table = TableDiff::new(&rsa, &rsb, &diff, &bc.key);
                     Computed::Table(Arc::new(table), Arc::new(rsa), Arc::new(rsb))
                 }
                 _ => Computed::Message(compare::message_compare(&ac, &bc, now)),
