@@ -2304,3 +2304,322 @@ fn live_bound_edits() {
         conn.close().await;
     });
 }
+
+// ---------------------------------------------------------------------------
+// Module sweep (5 Dec 2026): type decoding, introspection after DDL, cancel
+// mid-stream, uncommitted state.
+// ---------------------------------------------------------------------------
+
+/// Each cell of `sql`'s only row against `want` (`None`: NULL); every
+/// mismatch is collected, so one run shows them all.
+async fn cells_are(conn: &Connection, what: &str, sql: &str, want: &[(&str, Option<&str>)], bad: &mut Vec<String>) {
+    let r = one(conn, sql, 10).await;
+    let rs = match &r.outcome {
+        Outcome::Rows(rs) => rs,
+        other => {
+            bad.push(format!("{what}: {other:?}"));
+            return;
+        }
+    };
+    for (i, (name, expected)) in want.iter().enumerate() {
+        let got = rs.cell(0, i);
+        if got != *expected {
+            bad.push(format!("{what} {name}: got {got:?}, want {expected:?} (type {})", rs.columns[i].type_name));
+        }
+    }
+}
+
+const UNICODE: &str = "😀 日本語 é ß";
+
+async fn type_decoding(engine: Engine, bad: &mut Vec<String>) {
+    let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+    let what = engine.label();
+    match engine {
+        Engine::Postgres => {
+            one(&conn, "SET TIME ZONE 'Asia/Kolkata'", 0).await;
+            let sql = format!(
+                "SELECT NULL::int AS n, 12345678901234567890.123456789::numeric AS big, (-0.5)::numeric AS neg, \
+                 'NaN'::numeric AS nan, 1e300::float8 AS f, \
+                 TIMESTAMPTZ '2026-12-04 18:31:49.407978+05:30' AS tz, TIMESTAMP '2026-12-04 18:31:49.407978' AS ts, \
+                 DATE '0001-01-01' AS d, '{UNICODE}'::text AS u, '\\xdeadbeef'::bytea AS b, true AS t, false AS f2, \
+                 '{{\"a\":[1,2]}}'::jsonb AS j, ARRAY[1,NULL,3] AS arr, interval '1 day 02:03:04' AS iv, \
+                 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid AS id, ''::text AS empty"
+            );
+            cells_are(&conn, what, &sql, &[
+                ("n", None),
+                ("big", Some("12345678901234567890.123456789")),
+                ("neg", Some("-0.5")),
+                ("nan", Some("NaN")),
+                ("f", Some("1e+300")),
+                ("tz", Some("2026-12-04 18:31:49.407978+05:30")),
+                ("ts", Some("2026-12-04 18:31:49.407978")),
+                ("d", Some("0001-01-01")),
+                ("u", Some(UNICODE)),
+                ("b", Some("\\xdeadbeef")),
+                ("t", Some("true")),
+                ("f2", Some("false")),
+                ("j", Some("{\"a\": [1, 2]}")),
+                ("arr", Some("{1,NULL,3}")),
+                ("iv", Some("1 day 02:03:04")),
+                ("id", Some("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11")),
+                ("empty", Some("")),
+            ], bad).await;
+            cells_are(&conn, what, "SELECT length(repeat('x', 1000000)) AS n, length(s) FROM (SELECT repeat('é', 300000) AS s) t", &[
+                ("n", Some("1000000")),
+                ("len", Some("300000")),
+            ], bad).await;
+            let r = one(&conn, "SELECT repeat('x', 1000000) AS s", 10).await;
+            if rows(&r).cell(0, 0).map(str::len) != Some(1_000_000) {
+                bad.push(format!("{what}: a 1 MB text cell came back as {:?} bytes", rows(&r).cell(0, 0).map(str::len)));
+            }
+        }
+        Engine::MySql => {
+            let sql = format!(
+                "SELECT NULL AS n, CAST('12345678901234567890.123456789' AS DECIMAL(38,9)) AS big, -0.5 AS neg, \
+                 CAST('2026-12-04 18:31:49.407978' AS DATETIME(6)) AS dt, DATE '1000-01-01' AS d, '{UNICODE}' AS u, \
+                 X'DEADBEEF' AS b, TRUE AS t, JSON_ARRAY(1, 2) AS j, CAST(18446744073709551615 AS UNSIGNED) AS bigu, \
+                 TIME '-838:59:59' AS tm, '' AS empty, CAST(-128 AS SIGNED) AS neg_int, X'41' AS b_text"
+            );
+            cells_are(&conn, what, &sql, &[
+                ("n", None),
+                ("big", Some("12345678901234567890.123456789")),
+                ("neg", Some("-0.5")),
+                ("dt", Some("2026-12-04 18:31:49.407978")),
+                ("d", Some("1000-01-01")),
+                ("u", Some(UNICODE)),
+                ("b", Some("0xDEADBEEF")),
+                ("t", Some("1")),
+                ("j", Some("[1, 2]")),
+                ("bigu", Some("18446744073709551615")),
+                ("tm", Some("-838:59:59")),
+                ("empty", Some("")),
+                ("neg_int", Some("-128")),
+                // Binary whose bytes happen to be text is still binary.
+                ("b_text", Some("0x41")),
+            ], bad).await;
+            let r = one(&conn, "SELECT REPEAT('x', 1000000) AS s", 10).await;
+            if rows(&r).cell(0, 0).map(str::len) != Some(1_000_000) {
+                bad.push(format!("{what}: a 1 MB text cell came back as {:?} bytes", rows(&r).cell(0, 0).map(str::len)));
+            }
+        }
+        Engine::Oracle => {
+            let sql = format!(
+                "SELECT NULL AS n, 12345678901234567890.123456789 AS big, -0.5 AS neg, 1e25 AS huge, \
+                 TIMESTAMP '2026-12-04 18:31:49.407978' AS ts, \
+                 TO_TIMESTAMP_TZ('2026-12-04 18:31:49.407978 +05:30', 'YYYY-MM-DD HH24:MI:SS.FF TZH:TZM') AS tz, \
+                 TO_TIMESTAMP_TZ('2026-12-31 23:30:00 -03:00', 'YYYY-MM-DD HH24:MI:SS TZH:TZM') AS tz_west, \
+                 DATE '2026-12-04' AS d, '{UNICODE}' AS u, HEXTORAW('DEADBEEF') AS b, TO_CLOB('clob; {UNICODE}') AS c, \
+                 TO_BLOB(HEXTORAW('DEADBEEF')) AS bl, '' AS empty FROM dual"
+            );
+            cells_are(&conn, what, &sql, &[
+                ("n", None),
+                ("big", Some("12345678901234567890.123456789")),
+                // The driver writes numbers out in full (not SQL*Plus's
+                // `-.5` / `1.0E+25`).
+                ("neg", Some("-0.5")),
+                ("huge", Some("10000000000000000000000000")),
+                ("ts", Some("2026-12-04 18:31:49.407978")),
+                ("tz", Some("2026-12-04 18:31:49.407978 +05:30")),
+                ("tz_west", Some("2026-12-31 23:30:00.000000 -03:00")),
+                ("d", Some("2026-12-04 00:00:00")),
+                ("u", Some(UNICODE)),
+                ("b", Some("DEADBEEF")),
+                ("c", Some(&format!("clob; {UNICODE}"))),
+                ("bl", Some("DEADBEEF")),
+                // Oracle stores '' as NULL.
+                ("empty", None),
+            ], bad).await;
+            let r = one(&conn, "SELECT RPAD(TO_CLOB('x'), 100000, 'x') AS c FROM dual", 10).await;
+            if rows(&r).cell(0, 0).map(str::len) != Some(100_000) {
+                bad.push(format!("{what}: a 100 kB CLOB came back as {:?}", rows(&r).cell(0, 0).map(|c| c.len())));
+            }
+        }
+    }
+    conn.close().await;
+}
+
+/// NULLs, numerics, dates and time zones, unicode, binary, JSON and large
+/// text as each engine's driver turns them into cells.
+#[test]
+fn live_type_decoding() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        let mut bad = Vec::new();
+        type_decoding(Engine::Postgres, &mut bad).await;
+        type_decoding(Engine::MySql, &mut bad).await;
+        if oracle_up() {
+            type_decoding(Engine::Oracle, &mut bad).await;
+        }
+        assert!(bad.is_empty(), "type decoding:\n{}", bad.join("\n"));
+    });
+}
+
+/// The metadata reads see DDL right after it: a new table, an added
+/// column, a dropped table.
+async fn introspection_after_ddl(engine: Engine) {
+    let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+    let (schema, name, add) = match engine {
+        Engine::Postgres => ("public", "jnana_tt_sweep", "ALTER TABLE jnana_tt_sweep ADD COLUMN added_later int"),
+        Engine::MySql => ("shop", "jnana_tt_sweep", "ALTER TABLE jnana_tt_sweep ADD COLUMN added_later int"),
+        Engine::Oracle => ("JNANA", "JNANA_TT_SWEEP", "ALTER TABLE jnana_tt_sweep ADD (added_later NUMBER)"),
+    };
+    let _ = step("drop old", conn.run_script("DROP TABLE IF EXISTS jnana_tt_sweep", 0, RunRequest::default())).await;
+    let create = match engine {
+        Engine::Oracle => "CREATE TABLE jnana_tt_sweep (id NUMBER PRIMARY KEY, label VARCHAR2(20) NOT NULL)",
+        _ => "CREATE TABLE jnana_tt_sweep (id int PRIMARY KEY, label varchar(20) NOT NULL)",
+    };
+    one(&conn, create, 0).await;
+    let names = |cols: &[ColumnInfo]| cols.iter().map(|c| c.name.to_ascii_lowercase()).collect::<Vec<_>>();
+    let objs = step("objects", objects(&conn)).await.expect("objects");
+    assert!(objs.iter().any(|o| o.schema.eq_ignore_ascii_case(schema) && o.name == name), "{}: new table missing", engine.label());
+    let cols = step("columns", columns(&conn, schema, name)).await.expect("columns");
+    assert_eq!(names(&cols), ["id", "label"], "{}", engine.label());
+    assert!(cols[0].primary_key && !cols[1].nullable, "{}: {cols:?}", engine.label());
+    one(&conn, add, 0).await;
+    let cols = step("columns after ALTER", columns(&conn, schema, name)).await.expect("columns");
+    assert_eq!(names(&cols), ["id", "label", "added_later"], "{}: the added column", engine.label());
+    let d = step("details after ALTER", details(&conn, schema, name, ObjectKind::Table)).await.expect("details");
+    assert!(d.ddl.as_ref().is_ok_and(|s| s.to_ascii_lowercase().contains("added_later")), "{}: {:?}", engine.label(), d.ddl);
+    one(&conn, "DROP TABLE jnana_tt_sweep", 0).await;
+    let objs = step("objects after DROP", objects(&conn)).await.expect("objects");
+    assert!(!objs.iter().any(|o| o.name.eq_ignore_ascii_case(name)), "{}: dropped table still listed", engine.label());
+    let cols = step("columns after DROP", columns(&conn, schema, name)).await.expect("columns");
+    assert!(cols.is_empty(), "{}: columns of a dropped table: {cols:?}", engine.label());
+    conn.close().await;
+}
+
+#[test]
+fn live_introspection_after_ddl() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        introspection_after_ddl(Engine::Postgres).await;
+        introspection_after_ddl(Engine::MySql).await;
+        if oracle_up() {
+            introspection_after_ddl(Engine::Oracle).await;
+        }
+    });
+}
+
+/// Cancel while rows are streaming (not during a sleep): the stream ends
+/// soon, the result says it stopped, and the session runs the next
+/// statement.
+async fn cancel_mid_stream(engine: Engine) {
+    let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+    if engine == Engine::Oracle && !oracle_alter_system(&conn).await {
+        eprintln!("Oracle: skipped cancel mid-stream (no ALTER SYSTEM)");
+        conn.close().await;
+        return;
+    }
+    let sql = match engine {
+        Engine::Postgres => "SELECT g, repeat('x', 200) FROM generate_series(1, 20000000) g",
+        // MariaDB stops a recursive CTE after max_recursive_iterations (1000
+        // by default) without an error: cross-join three 1000-row sets.
+        Engine::MySql => {
+            "WITH RECURSIVE d(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM d WHERE n < 999) \
+             SELECT a.n * 1000000 + b.n * 1000 + c.n, REPEAT('x', 200) FROM d a, d b, d c"
+        }
+        Engine::Oracle => "SELECT level, RPAD('x', 200, 'x') FROM dual CONNECT BY level <= 20000000",
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    let (handle, done) = conn.s1().start_streaming(sql, 20_000_000, RunRequest::default(), tx);
+    // Wait for the first rows, then cancel.
+    let mut seen = 0usize;
+    while let Some(ev) = step("first rows", rx.recv()).await {
+        if let StreamEvent::Rows { cells, .. } = ev {
+            seen += cells.len();
+            break;
+        }
+    }
+    assert!(seen > 0, "{}: no rows before the cancel", engine.label());
+    let started = Instant::now();
+    step("cancel", handle.cancel()).await.unwrap_or_else(|e| panic!("{}: cancel failed: {e:#}", engine.label()));
+    let mut summary = None;
+    while let Some(ev) = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.expect("the stream ended after the cancel") {
+        if let StreamEvent::Done { summary: s, .. } = ev {
+            summary = Some(s);
+        }
+    }
+    let _ = step("run done", done).await;
+    drop(handle);
+    assert!(started.elapsed() < Duration::from_secs(10), "{}: the cancel took {:?}", engine.label(), started.elapsed());
+    let s = summary.unwrap_or_else(|| panic!("{}: no Done after the cancel", engine.label()));
+    assert!(
+        !matches!(s.outcome, StreamOutcome::Rows { count: 20_000_000, .. }),
+        "{}: the whole result arrived: {:?}",
+        engine.label(),
+        s.outcome
+    );
+    eprintln!("{}: cancelled mid-stream: {:?} after {:?}", engine.label(), s.outcome, started.elapsed());
+    let ping = match engine {
+        Engine::Oracle => "SELECT 1 FROM dual",
+        _ => "SELECT 1",
+    };
+    assert_eq!(rows(&one(&conn, ping, 10).await).row_count(), 1, "{}: usable after the cancel", engine.label());
+    assert!(conn.snapshot().txn.is_none(), "{}: a read left no transaction", engine.label());
+    conn.close().await;
+}
+
+#[test]
+fn live_cancel_mid_stream() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        cancel_mid_stream(Engine::Postgres).await;
+        cancel_mid_stream(Engine::MySql).await;
+        if oracle_up() {
+            cancel_mid_stream(Engine::Oracle).await;
+        }
+    });
+}
+
+/// Uncommitted writes: visible in the session, invisible to another one,
+/// gone after ROLLBACK, kept after COMMIT; the session's transaction
+/// follows each step.
+async fn uncommitted_state(engine: Engine) {
+    let a = step("connect a", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+    let b = step("connect b", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+    scratch(&a, engine, "jnana_tt_txn").await;
+    let begin = if engine == Engine::Oracle { None } else { Some("BEGIN") };
+    let insert = "INSERT INTO jnana_tt_txn (id, v) VALUES (3, 3)";
+    let n = "SELECT COUNT(*) FROM jnana_tt_txn";
+    if let Some(begin) = begin {
+        one(&a, begin, 0).await;
+    }
+    one(&a, insert, 0).await;
+    let t = a.snapshot().txn.unwrap_or_else(|| panic!("{}: no transaction after the insert", engine.label()));
+    assert_eq!(count(&a, n).await, "3", "{}: own write visible", engine.label());
+    assert_eq!(count(&b, n).await, "2", "{}: uncommitted write hidden from others", engine.label());
+    step("rollback", a.rollback(t.id)).await.expect("rollback");
+    assert!(a.snapshot().txn.is_none(), "{}", engine.label());
+    assert_eq!(count(&a, n).await, "2", "{}: rolled back", engine.label());
+    if let Some(begin) = begin {
+        one(&a, begin, 0).await;
+    }
+    one(&a, insert, 0).await;
+    let t = a.snapshot().txn.expect("transaction");
+    step("commit", a.commit(t.id)).await.expect("commit");
+    assert!(a.snapshot().txn.is_none(), "{}", engine.label());
+    assert_eq!(count(&b, n).await, "3", "{}: committed write visible to others", engine.label());
+    one(&a, "DROP TABLE jnana_tt_txn", 0).await;
+    a.close().await;
+    b.close().await;
+}
+
+#[test]
+fn live_uncommitted_state() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        uncommitted_state(Engine::Postgres).await;
+        uncommitted_state(Engine::MySql).await;
+        if oracle_up() {
+            uncommitted_state(Engine::Oracle).await;
+        }
+    });
+}
