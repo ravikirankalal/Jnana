@@ -113,8 +113,9 @@ fn error_response(id: Value, code: i64, message: &str) -> Value {
 fn forward(id: u64, tool: &str, args: &Value) -> Result<Value, String> {
     let path = super::socket_path().map_err(|_| NOT_RUNNING.to_string())?;
     let mut stream = UnixStream::connect(&path).map_err(|_| NOT_RUNNING.to_string())?;
-    // terminal_send waits up to its wait_ms; leave room above it.
-    let wait = args.get("wait_ms").and_then(Value::as_u64).unwrap_or(30_000);
+    // terminal_send waits up to its wait_ms, wait_idle up to its
+    // timeout_ms; leave room above it.
+    let wait = args.get("wait_ms").or_else(|| args.get("timeout_ms")).and_then(Value::as_u64).unwrap_or(30_000);
     let _ = stream.set_read_timeout(Some(Duration::from_millis(wait.saturating_add(60_000))));
     let request = json!({ "id": id, "tool": tool, "args": args });
     writeln!(stream, "{request}").and_then(|_| stream.flush()).map_err(|e| format!("couldn't reach Jnana: {e}"))?;
@@ -180,6 +181,15 @@ pub fn tool_list() -> Vec<Value> {
             },
         }),
         json!({
+            "name": "focus_terminal",
+            "description": "Brings the terminal's tab to the front and focuses its prompt, so press reaches it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "terminal": terminal },
+                "required": ["terminal"],
+            },
+        }),
+        json!({
             "name": "terminal_type",
             "description": "Puts text in the terminal's prompt as if typed, without running it. Returns the input.",
             "inputSchema": {
@@ -213,12 +223,37 @@ pub fn tool_list() -> Vec<Value> {
             },
         }),
         json!({
+            "name": "terminal_settings",
+            "description": "Lists the terminal's settings (key, group, label, value, default, changed, command, read_only), Colour results and the changed count. With open: true it also opens the settings sheet.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "terminal": terminal.clone(), "open": { "type": "boolean" } },
+            },
+        }),
+        json!({
             "name": "press",
             "description": "Dispatches keystrokes to the focused element, as the keyboard would. Space-separated, e.g. \"ctrl-c\", \"escape\", \"cmd-k\", \"ctrl-`\", \"up\", \"tab\", \"ctrl-r\", \"secondary-l\".",
             "inputSchema": {
                 "type": "object",
                 "properties": { "keys": { "type": "string" } },
                 "required": ["keys"],
+            },
+        }),
+        json!({
+            "name": "dispatch_action",
+            "description": "Builds the action by name (e.g. \"jnana::OpenPalette\"; a bare name gets jnana::) and dispatches it on the window's focused element.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "name": { "type": "string" } },
+                "required": ["name"],
+            },
+        }),
+        json!({
+            "name": "wait_idle",
+            "description": "Returns once the terminal is not running, or after timeout_ms (default 30000). Returns timed_out and elapsed_ms.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "terminal": terminal, "timeout_ms": { "type": "integer" } },
             },
         }),
     ]
@@ -251,8 +286,12 @@ mod tests {
         let unknown = handle(&json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "rm"}}), &mut call).unwrap();
         assert_eq!(unknown["error"]["code"], -32602);
         assert_eq!(handle(&json!({"jsonrpc": "2.0", "id": 7, "method": "resources/list"}), &mut call).unwrap()["error"]["code"], -32601);
+        for (n, tool) in ["focus_terminal", "terminal_settings", "dispatch_action", "wait_idle"].into_iter().enumerate() {
+            let answer = handle(&json!({"jsonrpc": "2.0", "id": 10 + n, "method": "tools/call", "params": {"name": tool, "arguments": {}}}), &mut call).unwrap();
+            assert_eq!(answer["result"]["isError"], false, "{tool}");
+        }
         drop(call);
-        assert_eq!(calls.len(), 2);
+        assert_eq!(calls.len(), 6);
         assert_eq!(calls[0], ("terminal_read".to_string(), json!({"since_block": 2})));
     }
 }

@@ -31,8 +31,20 @@ use crate::Startup;
 pub const ENV: &str = "JNANA_AUTOMATION";
 
 /// The tools the driver answers, in the order `tools/list` gives them.
-pub const TOOLS: [&str; 8] =
-    ["app_state", "add_connection", "connect", "new_terminal", "terminal_type", "terminal_send", "terminal_read", "press"];
+pub const TOOLS: [&str; 12] = [
+    "app_state",
+    "add_connection",
+    "connect",
+    "new_terminal",
+    "focus_terminal",
+    "terminal_type",
+    "terminal_send",
+    "terminal_read",
+    "terminal_settings",
+    "press",
+    "dispatch_action",
+    "wait_idle",
+];
 
 /// `<config dir>/automation.sock` (the config dir honours `JNANA_CONFIG_DIR`).
 pub fn socket_path() -> anyhow::Result<PathBuf> {
@@ -218,6 +230,16 @@ mod tests {
         assert!(e.contains("unknown tool"), "{e}");
         assert!(parse_request("not json").is_err());
         assert!(parse_request(r#"{"id": 3, "tool": "press", "args": "ctrl-c"}"#).is_err());
+    }
+
+    #[test]
+    fn every_documented_tool_is_answered() {
+        for tool in ["focus_terminal", "terminal_settings", "dispatch_action", "wait_idle"] {
+            let r = parse_request(&format!(r#"{{"id": 1, "tool": "{tool}", "args": {{}}}}"#)).unwrap();
+            assert_eq!(r.tool, tool);
+        }
+        let r = parse_request(r#"{"id": 2, "tool": "wait_idle", "args": {"terminal": 7, "timeout_ms": 500}}"#).unwrap();
+        assert_eq!((r.args["terminal"].as_u64(), r.args["timeout_ms"].as_u64()), (Some(7), Some(500)));
     }
 
     #[test]

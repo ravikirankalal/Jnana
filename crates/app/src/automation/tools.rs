@@ -1,12 +1,14 @@
 //! The driver's tools (docs/AUTOMATION.md, first slice, cut to what the
 //! live terminal test needs): app_state, add_connection, connect,
-//! new_terminal, terminal_type, terminal_send, terminal_read, press. Each
-//! runs on the UI thread through the app's own entry points.
+//! new_terminal, terminal_type, terminal_send, terminal_read, press,
+//! focus_terminal, terminal_settings, dispatch_action, wait_idle. Each runs
+//! on the UI thread through the app's own entry points.
 
 use std::time::{Duration, Instant};
 
 use gpui_kit::{App, AppContext as _, AsyncApp, Entity, Keystroke, OperatingSystem, Window};
 use jnana_connections::{ConnStatus, ConnectionRegistry, ProfileStore};
+use jnana_db::console::{SettingInfo, SettingValue};
 use jnana_db::{ConnectionProfile, Engine, Environment};
 use jnana_terminal::{Block, TerminalTab};
 use serde_json::{Value, json};
@@ -35,6 +37,10 @@ pub(super) async fn run(tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp)
         "terminal_send" => terminal_send(args, t, cx).await,
         "terminal_read" => terminal_read(args, t, cx),
         "press" => press(args, t, cx),
+        "focus_terminal" => focus_terminal(args, t, cx),
+        "terminal_settings" => terminal_settings(args, t, cx),
+        "dispatch_action" => dispatch_action(args, t, cx),
+        "wait_idle" => wait_idle(args, t, cx).await,
         other => Err(format!("unknown tool {other}")),
     }
 }
@@ -433,9 +439,127 @@ fn press(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     Ok(json!({ "handled": handled, "keys": keys }))
 }
 
+fn focus_terminal(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let ws = workspace(t, cx)?;
+    if args.get("terminal").is_none_or(Value::is_null) {
+        return Err("\"terminal\" is required".into());
+    }
+    let tab = cx.update(|cx| resolve_terminal(args, &ws, cx))?;
+    in_window(t, cx, |window, cx| ws.update(cx, |w, cx| w.focus_terminal(&tab, window, cx)))?;
+    Ok(cx.update(|cx| json!({ "terminal": tab.entity_id().as_u64(), "title": tab.read(cx).title().to_string() })))
+}
+
+/// A setting value as plain JSON: a bool, a number or the word.
+fn setting_value_json(v: &SettingValue) -> Value {
+    match v {
+        SettingValue::Bool(b) => json!(b),
+        SettingValue::Int(n) => json!(n),
+        SettingValue::Text(s) => json!(s),
+        SettingValue::Choice { value, .. } => json!(value),
+    }
+}
+
+/// One row of `terminal_settings`.
+fn setting_json(s: &SettingInfo) -> Value {
+    json!({
+        "key": s.key,
+        "group": format!("{:?}", s.group),
+        "label": s.label,
+        "value": setting_value_json(&s.value),
+        "default": setting_value_json(&s.default),
+        "changed": s.value != s.default,
+        "command": s.command,
+        "read_only": s.read_only,
+    })
+}
+
+fn terminal_settings(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let ws = workspace(t, cx)?;
+    let tab = cx.update(|cx| resolve_terminal(args, &ws, cx))?;
+    if args.get("open").and_then(Value::as_bool) == Some(true) {
+        in_window(t, cx, |window, cx| {
+            ws.update(cx, |w, cx| w.focus_terminal(&tab, window, cx));
+            tab.update(cx, |tab, cx| tab.open_settings(window, cx));
+        })?;
+    }
+    Ok(cx.update(|cx| {
+        let t = tab.read(cx);
+        json!({
+            "terminal": tab.entity_id().as_u64(),
+            "settings": t.console().setting_list().iter().map(setting_json).collect::<Vec<_>>(),
+            "colour_results": t.colour_results(),
+            "changed": t.changed_settings(),
+            "open": t.settings_open(),
+        })
+    }))
+}
+
+/// The action's registered name: "jnana::OpenPalette" (a bare name gets
+/// the `jnana::` namespace).
+fn action_name(name: &str) -> String {
+    if name.contains("::") { name.to_string() } else { format!("jnana::{name}") }
+}
+
+fn dispatch_action(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let name = action_name(required(args, "name")?);
+    in_window(t, cx, |window, cx| {
+        let action = cx.build_action(&name, None).map_err(|e| format!("no action {name}: {e}"))?;
+        window.dispatch_action(action, cx);
+        Ok(json!({ "dispatched": name }))
+    })?
+}
+
+/// `wait_idle`'s wait when no `timeout_ms` is given.
+const IDLE_TIMEOUT_MS: u64 = 30_000;
+
+async fn wait_idle(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let ws = workspace(t, cx)?;
+    let wait = Duration::from_millis(args.get("timeout_ms").and_then(Value::as_u64).unwrap_or(IDLE_TIMEOUT_MS));
+    let tab = cx.update(|cx| resolve_terminal(args, &ws, cx))?;
+    let started = Instant::now();
+    let timed_out = loop {
+        if !cx.update(|cx| tab.read(cx).is_running()) {
+            break false;
+        }
+        if started.elapsed() > wait {
+            break true;
+        }
+        sleep(cx, POLL).await;
+    };
+    Ok(json!({ "terminal": tab.entity_id().as_u64(), "timed_out": timed_out, "elapsed_ms": started.elapsed().as_millis() as u64 }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jnana_db::console::SettingGroup;
+
+    #[test]
+    fn actions_are_named_with_their_namespace() {
+        assert_eq!(action_name("jnana::OpenPalette"), "jnana::OpenPalette");
+        assert_eq!(action_name("OpenPalette"), "jnana::OpenPalette");
+        assert_eq!(action_name("zed::NoAction"), "zed::NoAction");
+    }
+
+    #[test]
+    fn a_setting_reads_as_plain_json_with_its_changed_flag() {
+        let info = SettingInfo {
+            key: "linesize".into(),
+            group: SettingGroup::Display,
+            label: "Line size".into(),
+            value: SettingValue::Int(200),
+            default: SettingValue::Int(32767),
+            command: "SET LINESIZE 200".into(),
+            read_only: None,
+        };
+        let row = setting_json(&info);
+        assert_eq!((row["value"].clone(), row["default"].clone(), row["changed"].clone()), (json!(200), json!(32767), json!(true)));
+        assert_eq!(row["group"], "Display");
+        let same = SettingInfo { value: SettingValue::Int(32767), ..info };
+        assert_eq!(setting_json(&same)["changed"], false);
+        assert_eq!(setting_value_json(&SettingValue::Choice { value: "auto".into(), options: vec![] }), json!("auto"));
+        assert_eq!(setting_value_json(&SettingValue::Bool(true)), json!(true));
+    }
 
     #[test]
     fn arguments_parse() {

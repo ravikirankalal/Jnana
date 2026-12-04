@@ -114,6 +114,13 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Brings terminal `tab` to the front and focuses its prompt (the
+    /// automation driver's focus_terminal).
+    pub(crate) fn focus_terminal(&mut self, tab: &Entity<TerminalTab>, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_terminal(tab, window, cx);
+        tab.update(cx, |t, cx| t.focus_prompt(window, cx));
+    }
+
     /// Brings the tab with entity id `id` forward when it is a terminal;
     /// whether it was one.
     pub(super) fn show_terminal(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) -> bool {
