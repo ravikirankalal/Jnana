@@ -337,6 +337,9 @@ pub struct StatementResult {
     pub note: Option<String>,
     /// Read, write or DDL, by the session's dialect (for presentation).
     pub kind: engine::StatementKind,
+    /// MySQL: the warnings the server counted for the statement (the
+    /// client's "1 row in set, 1 warning"); 0 elsewhere.
+    pub warnings: u32,
 }
 
 /// The outcome of a COMMIT the link dropped under (the approved "Outcome

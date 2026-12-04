@@ -1254,6 +1254,7 @@ mod tests {
             error_kind: None,
             note: None,
             kind: crate::engine::StatementKind::Ddl,
+            warnings: 0,
         };
         c.observe(&ok("alter session set nls_date_format = 'DD-MON-RR'"), false);
         assert_eq!(c.settings().nls_date_format, "DD-MON-RR");

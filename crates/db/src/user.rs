@@ -1221,6 +1221,7 @@ impl UserSession {
         let stmt = input.text;
         let mut sink = stream::Sink::collect(row_limit);
         let r = self.exec(input, &mut sink, origin, source, session::Purpose::Statement).await;
+        let warnings = sink.warnings();
         let more = sink.take_more();
         let outcome = match r.outcome {
             StreamOutcome::Rows { .. } => Outcome::Rows(sink.into_result_set()),
@@ -1241,10 +1242,10 @@ impl UserSession {
                     stream::More::Done(n) => (Outcome::Affected(n), None),
                     stream::More::Error(e) => (Outcome::Error(e), Some(ErrorKind::Server)),
                 };
-                StatementResult { sql: stmt.to_string(), outcome, elapsed: r.elapsed, error_kind, note: None, kind }
+                StatementResult { sql: stmt.to_string(), outcome, elapsed: r.elapsed, error_kind, note: None, kind, warnings: 0 }
             })
             .collect();
-        let first = StatementResult { sql: stmt.to_string(), outcome, elapsed: r.elapsed, error_kind: r.kind, note: r.note, kind };
+        let first = StatementResult { sql: stmt.to_string(), outcome, elapsed: r.elapsed, error_kind: r.kind, note: r.note, kind, warnings };
         (first, more)
     }
 
@@ -1413,6 +1414,7 @@ impl UserSession {
                     elapsed: Duration::ZERO,
                     error_kind: Some(ErrorKind::Refused),
                     note: None,
+                    warnings: 0,
                 }),
                 // Settings never need a question; a bug if they do.
                 Err(GateStop::Confirm(c)) => {
@@ -1424,6 +1426,7 @@ impl UserSession {
                         elapsed: Duration::ZERO,
                         error_kind: Some(ErrorKind::Refused),
                         note: None,
+                        warnings: 0,
                     });
                 }
             }
@@ -1572,13 +1575,14 @@ impl UserSession {
     async fn run_bound(&self, stmt: &crate::bind::BoundStatement) -> StatementResult {
         let mut sink = stream::Sink::collect(0);
         let r = self.exec(Stmt::from(stmt), &mut sink, Origin::User, gate::Source::Generated, session::Purpose::Statement).await;
+        let warnings = sink.warnings();
         let outcome = match r.outcome {
             StreamOutcome::Rows { .. } => Outcome::Rows(sink.into_result_set()),
             StreamOutcome::Affected(n) => Outcome::Affected(n),
             StreamOutcome::Error(e) => Outcome::Error(e),
             StreamOutcome::Unknown(e) => Outcome::Unknown(e),
         };
-        StatementResult { sql: stmt.sql.clone(), outcome, elapsed: r.elapsed, error_kind: r.kind, note: r.note, kind: self.engine().dialect().statement_kind(&stmt.sql) }
+        StatementResult { sql: stmt.sql.clone(), outcome, elapsed: r.elapsed, error_kind: r.kind, note: r.note, kind: self.engine().dialect().statement_kind(&stmt.sql), warnings }
     }
 
     async fn roll_back_edits(&self) {

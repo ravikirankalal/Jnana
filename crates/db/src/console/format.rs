@@ -200,6 +200,12 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+/// The mysql client's warning count in a footer (", 1 warning",
+/// ", 3 warnings"); empty when none.
+fn my_warnings(n: u32) -> String {
+    if n == 0 { String::new() } else { format!(", {}", plural(n as usize, "warning", "warnings")) }
+}
+
 impl Formatter {
     pub fn engine(&self) -> Engine {
         self.engine
@@ -514,7 +520,7 @@ impl Formatter {
                 let t = Table::of(rs);
                 let n = t.rows.len();
                 let mut out = if n == 0 {
-                    vec![FormattedLine::plain(LineRole::Footer, format!("Empty set {}", self.my_time(r.elapsed)))]
+                    vec![FormattedLine::plain(LineRole::Footer, format!("Empty set{} {}", my_warnings(r.warnings), self.my_time(r.elapsed)))]
                 } else {
                     let s = &self.settings;
                     let mut body = if expanded || s.vertical {
@@ -527,7 +533,7 @@ impl Formatter {
                     };
                     body.push(FormattedLine::plain(
                         LineRole::Footer,
-                        format!("{} in set {}", plural(n, "row", "rows"), self.my_time(r.elapsed)),
+                        format!("{} in set{} {}", plural(n, "row", "rows"), my_warnings(r.warnings), self.my_time(r.elapsed)),
                     ));
                     body
                 };
@@ -539,7 +545,10 @@ impl Formatter {
             Outcome::Affected(n) => vec![if scan::squash_upper(&r.sql).starts_with("USE ") {
                 FormattedLine::plain(LineRole::Other, "Database changed")
             } else {
-                FormattedLine::plain(LineRole::Footer, format!("Query OK, {} affected {}", plural(*n as usize, "row", "rows"), self.my_time(r.elapsed)))
+                FormattedLine::plain(
+                    LineRole::Footer,
+                    format!("Query OK, {} affected{} {}", plural(*n as usize, "row", "rows"), my_warnings(r.warnings), self.my_time(r.elapsed)),
+                )
             }],
             Outcome::Error(e) | Outcome::Unknown(e) => text_lines(e, LineRole::Other),
         }
@@ -1186,6 +1195,7 @@ pub(crate) mod tests {
             error_kind: None,
             note: None,
             kind: crate::engine::StatementKind::Read,
+            warnings: 0,
         }
     }
 
@@ -1267,6 +1277,16 @@ pub(crate) mod tests {
         assert_eq!(f.format(&result("use shop", Outcome::Affected(0), 0), false), "Database changed");
         assert_eq!(f.format(&result("DELETE FROM t", Outcome::Affected(1), 3000), false), "Query OK, 1 row affected (0.003 sec)");
         assert_eq!(f.format(&result("SHOW WARNINGS", Outcome::Rows(rs(&[("Level", "VARCHAR")], &[])), 0), false), "Empty set (0.000 sec)");
+        // F15: the warning count, as the mysql client puts it.
+        let footer = |sql: &str, outcome: Outcome, n: u32| {
+            let out = f.format(&StatementResult { warnings: n, ..result(sql, outcome, 2000) }, false);
+            out.lines().last().unwrap_or_default().to_string()
+        };
+        let one = rs(&[("cast('abc' as signed)", "BIGINT")], &[&[Some("0")]]);
+        assert_eq!(footer("select cast('abc' as signed)", Outcome::Rows(one), 1), "1 row in set, 1 warning (0.002 sec)");
+        assert_eq!(footer("INSERT INTO t VALUES ('x')", Outcome::Affected(1), 1), "Query OK, 1 row affected, 1 warning (0.002 sec)");
+        assert_eq!(footer("UPDATE t SET a = 'x'", Outcome::Affected(3), 3), "Query OK, 3 rows affected, 3 warnings (0.002 sec)");
+        assert_eq!(footer("SELECT 1 FROM dual WHERE 0", Outcome::Rows(rs(&[("1", "INT")], &[])), 2), "Empty set, 2 warnings (0.002 sec)");
     }
 
     #[test]

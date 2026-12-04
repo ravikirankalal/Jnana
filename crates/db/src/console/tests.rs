@@ -185,6 +185,15 @@ fn prompt_commands_say_the_terminal_draws_its_own() {
 }
 
 #[test]
+fn describe_of_a_missing_object_keeps_the_clients_wording() {
+    // F16: these come back as errors (the block's error mark), worded as
+    // each client prints them. mysql's DESCRIBE fails with the server's
+    // own "ERROR 1146 (42S02): Table 'shop.nosuch' doesn't exist".
+    assert_eq!(super::run::ora_not_found("orders"), "ERROR:\nORA-04043: object ORDERS does not exist");
+    assert_eq!(super::run::pg_not_found("nosuch"), "Did not find any relation named \"nosuch\".");
+}
+
+#[test]
 fn psql_autocommit_off_is_not_emulated() {
     let mut c = pg();
     for off in ["\\set AUTOCOMMIT off", "\\set AUTOCOMMIT 0", "\\set AUTOCOMMIT false"] {
@@ -404,6 +413,7 @@ fn sqlplus_whenever_sqlerror() {
         error_kind: None,
         note: None,
         kind: crate::engine::StatementKind::Read,
+        warnings: 0,
     };
     assert_eq!(c.observe(&failed, false), OnError::Stop { then: Some(EndTxn::Rollback) });
     c.parse("WHENEVER SQLERROR CONTINUE");
@@ -430,6 +440,7 @@ fn ok(sql: &str) -> StatementResult {
         error_kind: None,
         note: None,
         kind: crate::engine::StatementKind::Write,
+        warnings: 0,
     }
 }
 
@@ -529,6 +540,7 @@ fn psql_marks_a_failed_transaction() {
         error_kind: None,
         note: None,
         kind: crate::engine::StatementKind::Write,
+        warnings: 0,
     };
     c.observe(&r("UPDATE t SET x = 1", false), true);
     assert!(c.txn_failed());

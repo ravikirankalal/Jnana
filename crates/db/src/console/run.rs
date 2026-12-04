@@ -424,6 +424,11 @@ async fn pg_list(s: &Arc<UserSession>, kind: ListKind, pattern: Option<&str>, ve
     Ok(f.pg_rows(&Table::of(&rs), Some(title), false))
 }
 
+/// psql's `\d name` when nothing matches.
+pub(crate) fn pg_not_found(name: &str) -> String {
+    format!("Did not find any relation named \"{name}\".")
+}
+
 async fn pg_describe(s: &Arc<UserSession>, name: &str, verbose: bool, f: &Formatter) -> Result<String> {
     let filter = pg_filter(Some(name), "n.nspname", "c.relname", "pg_catalog.pg_table_is_visible(c.oid)", "");
     let found = rows(
@@ -434,7 +439,8 @@ async fn pg_describe(s: &Arc<UserSession>, name: &str, verbose: bool, f: &Format
     )
     .await?;
     if found.row_count() == 0 {
-        return Ok(format!("Did not find any relation named \"{name}\"."));
+        // psql fails the command (ON_ERROR_STOP stops on it): an error.
+        bail!(pg_not_found(name));
     }
     let mut plain = f.clone();
     plain.settings.footer = false;
@@ -555,6 +561,11 @@ fn ora_name(name: &str) -> (String, String) {
     }
 }
 
+/// SQL*Plus's DESCRIBE of an object that doesn't exist.
+pub(crate) fn ora_not_found(name: &str) -> String {
+    format!("ERROR:\nORA-04043: object {} does not exist", name.to_ascii_uppercase())
+}
+
 async fn ora_describe(s: &Arc<UserSession>, name: &str) -> Result<String> {
     let (mut owner, mut obj) = ora_name(name);
     let columns = |owner: &str, obj: &str| {
@@ -583,7 +594,8 @@ async fn ora_describe(s: &Arc<UserSession>, name: &str) -> Result<String> {
         if kind.row_count() > 0 {
             return Ok(format!("DESCRIBE of a {} isn't supported in Jnana's terminal yet", cell(&kind, 0, 0).to_ascii_lowercase()));
         }
-        return Ok(format!("ERROR:\nORA-04043: object {} does not exist", name.to_ascii_uppercase()));
+        // A failure, as SQL*Plus counts it: the block gets the error mark.
+        bail!(ora_not_found(name));
     }
     let mut lines: Vec<(String, String, String)> = Vec::new();
     for r in 0..rs.row_count() {
