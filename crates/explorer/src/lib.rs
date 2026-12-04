@@ -465,7 +465,7 @@ impl Explorer {
             return;
         }
         if self.stale.remove(&id) {
-            self.load_objects(id, cx);
+            self.load_objects(id, true, cx);
             return;
         }
         if let Some(snapshot) = schema::cached(&self.connections, id, cx) {
@@ -474,14 +474,17 @@ impl Explorer {
             Self::apply_snapshot(view, snapshot, &conn, current, Self::sidebar_prefs(cx));
             return;
         }
-        self.load_objects(id, cx);
+        self.load_objects(id, false, cx);
     }
 
     /// Loads `id`'s objects through the metadata scheduler: `Soon` for the
     /// active connection, `Later` for a stale one in the background.
-    fn load_objects(&mut self, id: Uuid, cx: &mut Context<Self>) {
+    /// `fresh` (Refresh, a stale or changed schema): the list comes from a
+    /// read that starts after this call, never one already under way.
+    fn load_objects(&mut self, id: Uuid, fresh: bool, cx: &mut Context<Self>) {
         let Some(conn) = self.connections.read(cx).connection(id) else { return };
         let req = if self.active(cx) == Some(id) { MetaRequest::soon() } else { MetaRequest::later() };
+        let req = if fresh { req.fresh() } else { req };
         let ticket = conn.list_objects(req);
         let view = self.views.entry(id).or_default();
         view.error = None;
@@ -607,7 +610,7 @@ impl Explorer {
             view.error = None;
             view.loading = None;
         }
-        self.load_objects(id, cx);
+        self.load_objects(id, true, cx);
         self.rebuild(cx);
     }
 

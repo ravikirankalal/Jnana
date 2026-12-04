@@ -844,9 +844,11 @@ impl QueryTab {
             return;
         }
         // A token belongs to a session: one asked before attaching is not sent.
+        // After attaching, the expectations are the new session's.
         let RunRequest { token, expect_epoch, expect_txn } = req;
         let Some(connection) = self.session_or_attach(id, window, cx, move |this, window, cx| {
-            this.explain_with(analyze, RunRequest { token: None, expect_epoch, expect_txn }, window, cx)
+            let req = RunRequest { token: None, ..this.run_request(cx) };
+            this.explain_with(analyze, req, window, cx)
         }) else {
             return;
         };
@@ -968,6 +970,14 @@ impl QueryTab {
             let attached = task.await;
             _ = this.update_in(cx, |this, window, cx| {
                 this.attaching = None;
+                // The tab moved to another connection while it attached:
+                // nothing that waited runs, and the old attachment goes.
+                if this.connection(cx) != Some(id) {
+                    if attached.is_ok() {
+                        Connections::global(cx).update(cx, |c, cx| c.detach(me, cx));
+                    }
+                    return;
+                }
                 match attached {
                     Ok(_) => then(this, window, cx),
                     Err(AttachError::Choose) => {
@@ -991,9 +1001,54 @@ impl QueryTab {
         self.join_pick.as_ref().map(|p| p.connection)
     }
 
+    /// Drops the tab's run (cancelled, then it drains) before the tab
+    /// changes session: a run never continues on a session the tab left.
+    pub fn leave_run(&mut self, cx: &mut Context<Self>) {
+        self.pending = None;
+        self.explain_run = None;
+        if self.running.take().is_some() {
+            cx.emit(QueryTabEvent::RunningChanged);
+            cx.notify();
+        }
+    }
+
+    /// Moves the tab onto session `key` (Share): its run on the old session
+    /// is dropped first.
+    pub fn move_to_session(&mut self, key: SessionKey, cx: &mut Context<Self>) {
+        self.leave_run(cx);
+        let me = self.me;
+        Connections::global(cx).update(cx, |c, cx| c.join(me, key, cx));
+    }
+
+    /// Leave the group: onto a fresh session; its run on the group's
+    /// session is dropped (cancelled, then it drains).
+    pub fn leave_group(&mut self, cx: &mut Context<Self>) -> Result<(), jnana_connections::LeaveError> {
+        let me = self.me;
+        Connections::global(cx).update(cx, |c, cx| c.leave_group(me, cx))?;
+        self.leave_run(cx);
+        Ok(())
+    }
+
+    /// Switches this tab's own session to `schema`, attaching first when
+    /// the tab has no session yet (so its first run uses it, and no other
+    /// tab's session changes).
+    pub fn set_schema(&mut self, schema: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.connection(cx) else { return };
+        if Connections::global(cx).read(cx).connection(id).is_none() {
+            return;
+        }
+        let again = schema.clone();
+        if self.session_or_attach(id, window, cx, move |this, window, cx| this.set_schema(again, window, cx)).is_none() {
+            return;
+        }
+        let Some(key) = self.session_key(cx) else { return };
+        Connections::global(cx).update(cx, |c, cx| c.set_current_schema(key, schema, cx));
+    }
+
     /// The join picker's choice: the tab joins `key`, then does what waited.
     pub fn join_session(&mut self, key: SessionKey, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut pick) = self.join_pick.take() else { return };
+        self.leave_run(cx);
         let me = self.me;
         Connections::global(cx).update(cx, |c, cx| c.join(me, key, cx));
         cx.emit(QueryTabEvent::SessionPickChanged);

@@ -467,8 +467,8 @@ impl Inspector {
             match result {
                 Ok(read) => entry.store(&read, Instant::now()),
                 // Replaced by a later read in the slot: left unread, asked
-                // again when shown.
-                Err(MetaError::Superseded) => {}
+                // again on the next render.
+                Err(MetaError::Superseded) => self.stale = true,
                 Err(e) => entry.failed[part.index()] = Some(e.to_string().into()),
             }
         }

@@ -772,11 +772,11 @@ mod tests {
         p.confirm_commits = true;
         let old = p.clone();
         p.reconnect = ReconnectMode::Manual;
-        assert_eq!(section_summary(SectionKey::Safety, &p, 0), "Confirm commits · Manual reconnect");
+        assert_eq!(section_summary(SectionKey::Safety, &p, 0), "Confirm commits · Manual reconnect · 4 sessions");
         assert_eq!(advanced_summary(&p), "Confirm commits · Manual reconnect");
         let c = changes(&old, &p);
         assert!(c.iter().any(|c| c.label == "Reconnect" && c.old == "Automatic" && c.new == "Manual"), "{c:?}");
-        assert_eq!(section_summary(SectionKey::Safety, &old, 0), "Confirm commits");
+        assert_eq!(section_summary(SectionKey::Safety, &old, 0), "Confirm commits · 4 sessions");
     }
 
     #[test]

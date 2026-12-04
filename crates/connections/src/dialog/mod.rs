@@ -447,12 +447,19 @@ impl ConnectionDialog {
         // Clamped to 1–16 when the field loses focus.
         subscriptions.push(cx.subscribe_in(&inputs.sessions, window, |this, input, event: &InputEvent, window, cx| match event {
             InputEvent::Blur => {
-                let n = logic::parse_sessions(&Self::value(input, cx), this.profile.max_sessions);
+                let text = Self::value(input, cx);
+                let n = logic::parse_sessions(&text, this.profile.max_sessions);
+                // Already normalized and unchanged: nothing to write, and a
+                // connection result on show stays.
+                if text.trim() == n.to_string() && n == this.profile.max_sessions {
+                    return;
+                }
                 this.profile.max_sessions = n;
                 input.update(cx, |s, cx| s.set_value(n.to_string(), window, cx));
                 this.on_field_changed(cx);
             }
             InputEvent::Change => this.on_field_changed(cx),
+            InputEvent::PressEnter { .. } => this.confirm(window, cx),
             _ => {}
         }));
         subscriptions.push(cx.subscribe_in(&inputs.jump, window, |this, _, event: &InputEvent, window, cx| {

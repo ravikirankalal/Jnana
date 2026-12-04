@@ -500,6 +500,10 @@ impl QueryTab {
 
     /// Run again: sends the statements of the run the lost session refused.
     pub fn run_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Never replaces a run that is going (or waiting for the reconnect).
+        if self.running.is_some() || self.awaiting_reconnect.is_some() {
+            return;
+        }
         self.notice = None;
         let kind = self.run_kind.unwrap_or(RunKind::Statement);
         match kind {

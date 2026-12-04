@@ -343,8 +343,9 @@ impl Workspace {
             let row = if off {
                 row.tooltip(|window, cx| Tooltip::new("Commit or roll back first.").build(window, cx))
             } else {
+                let moving = q.clone();
                 row.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                    Connections::global(cx).update(cx, |c, cx| c.join(tab, key, cx));
+                    moving.update(cx, |t, cx| t.move_to_session(key, cx));
                     this.share_from = None;
                     cx.notify();
                 }))
@@ -429,7 +430,10 @@ impl Workspace {
     /// Leave the group: the tab moves to a fresh session (the group keeps
     /// its session and transaction, so nothing to ask).
     fn leave_group(&mut self, tab: EntityId, _window: &mut Window, cx: &mut Context<Self>) {
-        if let Err(LeaveError::AtLimit { .. }) = Connections::global(cx).update(cx, |c, cx| c.leave_group(tab, cx)) {
+        // Through the tab, so its run on the group's session is dropped.
+        if let Some(t) = self.active_tab().filter(|t| t.entity_id() == tab).cloned()
+            && let Err(LeaveError::AtLimit { .. }) = t.update(cx, |t, cx| t.leave_group(cx))
+        {
             // The button is off at the limit; nothing else to say.
         }
         self.session_list = None;

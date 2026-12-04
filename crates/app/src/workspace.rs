@@ -782,6 +782,11 @@ impl Workspace {
     }
 
     fn drop_queries(&mut self, queries: &[Entity<QueryTab>], cx: &mut Context<Self>) {
+        // Their runs are cancelled now (then drain), whoever still holds
+        // the tab entity.
+        for q in queries {
+            q.update(cx, |t, cx| t.leave_run(cx));
+        }
         // Their sessions: the last tab out closes one (not S1).
         let ids: Vec<gpui_kit::EntityId> = queries.iter().map(|q| q.entity_id()).collect();
         Connections::global(cx).update(cx, |c, cx| {
@@ -1100,7 +1105,49 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Closes the connection's other tabs. Sessions only they hold, with a
+    /// transaction open, are asked about first (once each, in id order);
+    /// the kept tab's session is never asked about.
     fn close_other_tabs(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        let keys = self.sessions_left_by_others(tab, cx);
+        if !keys.is_empty() {
+            let this = cx.entity().downgrade();
+            let tab = tab.clone();
+            jnana_query::txn::guard_each(keys, jnana_query::txn::GuardReason::CloseTab, window, cx, move |window, cx| {
+                _ = this.update(cx, |this, cx| this.close_other_tabs_now(&tab, window, cx));
+            });
+            return;
+        }
+        self.close_other_tabs_now(tab, window, cx);
+    }
+
+    /// The sessions with an open transaction whose every tab would close
+    /// with "Close others".
+    fn sessions_left_by_others(&self, tab: &Entity<QueryTab>, cx: &App) -> Vec<SessionKey> {
+        let Some((connection, _)) = self.conns.locate(tab) else { return Vec::new() };
+        let Some(conn) = self.conns.get(connection) else { return Vec::new() };
+        let connections = Connections::global(cx).read(cx);
+        if connections.session_limit(connection) <= 1 {
+            return Vec::new();
+        }
+        let others: Vec<gpui_kit::EntityId> =
+            conn.queries.iter().filter(|q| q.entity_id() != tab.entity_id()).map(|q| q.entity_id()).collect();
+        let transactions = jnana_query::txn::Transactions::try_global(cx);
+        let mut keys: Vec<SessionKey> = connections
+            .sessions(connection)
+            .into_iter()
+            .filter(|v| !v.tabs.is_empty() && v.tabs.iter().all(|t| others.contains(t)))
+            .filter(|v| {
+                v.state.as_ref().is_some_and(|s| s.txn.is_some())
+                    || transactions.as_ref().is_some_and(|tx| tx.read(cx).open(v.key).is_some())
+            })
+            .map(|v| v.key)
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    fn close_other_tabs_now(&mut self, tab: &Entity<QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
         let removed = self.conns.remove_others(tab);
         if removed.is_empty() {
             return;
@@ -2629,9 +2676,17 @@ fn schema_menu(
                     .child(div().text_xs().text_color(cx.theme().muted_foreground).child(meta.clone()))
             })
             .checked(is_current)
-            .on_click(move |_, _, cx| {
+            .on_click(move |_, window, cx| {
                 let name = item_name.clone();
-                Connections::global(cx).update(cx, |c, cx| c.set_current_schema(key, name, cx));
+                // On the front tab's own session: a tab without one attaches
+                // first, so another tab's session never changes.
+                let front = ws.upgrade().and_then(|ws| ws.read(cx).front_query());
+                match front {
+                    Some(tab) if tab.read(cx).connection(cx) == Some(key.connection) => {
+                        tab.update(cx, |tab, cx| tab.set_schema(name, window, cx));
+                    }
+                    _ => Connections::global(cx).update(cx, |c, cx| c.set_current_schema(key, name, cx)),
+                }
                 _ = ws.update(cx, |_, cx| cx.notify());
             }),
         );
