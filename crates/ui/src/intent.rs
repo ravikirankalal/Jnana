@@ -26,6 +26,9 @@ pub enum Intent {
     GoToTab(TabTarget),
     /// Insert text at the cursor of the query tab in front.
     InsertText(String),
+    /// Open (or bring forward) the history tab of query `key` on
+    /// `connection` (phase 7); `sql` is shown while History has no run of it.
+    ShowHistory { connection: Uuid, key: jnana_db::history::QueryKey, sql: Option<String> },
 }
 
 /// Which tab [`Intent::GoToTab`] brings forward.

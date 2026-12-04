@@ -95,6 +95,11 @@ impl Workspace {
                         self.add_terminal(id, tab, false, window, cx);
                         continue;
                     }
+                    // Read-only: it reads History, never the server.
+                    SavedTab::History { key, sql } => {
+                        self.restore_history(id, *key, sql.clone(), window, cx);
+                        continue;
+                    }
                     SavedTab::Table { schema, name } => {
                         let target = TableTarget::new(schema.clone(), name.clone());
                         cx.new(|cx| {
@@ -163,6 +168,7 @@ impl Workspace {
                         scripts::tab_file(q, cx).map(SavedTab::File)
                     })
                     .chain(self.terminals_of(c.id).iter().map(|t| SavedTab::Terminal(t.read(cx).id())))
+                    .chain(self.saved_histories_of(c.id, cx))
                     .collect(),
             })
             .collect();

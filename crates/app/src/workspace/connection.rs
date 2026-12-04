@@ -152,7 +152,12 @@ impl Workspace {
         let mut changed = false;
         for id in self.open_connections() {
             let Some(profile) = connections.profile(id) else { continue };
-            let now = profile.clone();
+            let mut now = profile.clone();
+            // Keep results applies at once (the registry follows the saved
+            // profile), so it never asks to reconnect.
+            if let Some(then) = self.applied.get(&id) {
+                now.keep_results = then.keep_results;
+            }
             let live = connections.connection(id).is_some();
             match self.applied.get(&id) {
                 // Connected with these settings: remember them.

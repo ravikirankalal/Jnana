@@ -1039,6 +1039,15 @@ impl ConnectionDialog {
                                     })),
                             )
                     })
+                    // Phase 7: on by default everywhere, Production included.
+                    .child(toggle(
+                        "keep-results",
+                        logic::KEEP_RESULTS_LABEL,
+                        logic::KEEP_RESULTS_HINT,
+                        self.profile.keep_results,
+                        |this, on| this.profile.keep_results = on,
+                        cx,
+                    ))
                     .child(
                         field(
                             h_flex()

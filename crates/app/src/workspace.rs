@@ -8,6 +8,7 @@
 
 mod connection;
 mod files;
+mod history_ui;
 mod pool_ui;
 mod restore_ui;
 mod scratch_ui;
@@ -44,7 +45,7 @@ use jnana_db::fmt;
 use jnana_ui::actions::{
     CancelRun, CloseTab, CloseWindow, DockOutput, ExplainAnalyze, ExplainStatement, FormatSql, MaximizeOutput,
     NavigateBack, NavigateForward, NewConnection, NewTab, NextConnectionTab, NextQueryTab, OpenPalette, OpenPreferences,
-    PrevConnectionTab, PrevQueryTab, QUERY_CONTEXT, RenameTab, RunScript, RunStatement, ShowHistory, ToggleActivity,
+    PrevConnectionTab, PrevQueryTab, QUERY_CONTEXT, RenameTab, RunScript, RunStatement, ShowHistory, ShowStatementHistory, ToggleActivity,
     ToggleDetails, ToggleOutput, ToggleSidebar, OpenScriptFile, RefreshSidebar, SaveAll, SaveScript, SaveScriptAs,
     ShowDatabaseView, ShowScriptsView, Quit,
 };
@@ -285,6 +286,7 @@ impl Workspace {
                     tab.update(cx, |tab, cx| tab.insert_at_cursor(text, window, cx));
                 }
             }
+            Intent::ShowHistory { connection, key, sql } => self.show_history(*connection, *key, sql.clone(), window, cx),
         }
     }
 
@@ -820,6 +822,10 @@ impl Workspace {
             match event {
                 QueryTabEvent::ShowConnections(id) => this.show_pool_popover(*id, window, cx),
                 QueryTabEvent::ShowTab(tab) => this.show_tab(*tab, window, cx),
+                // ⌘Y, the editor menu, the receipt's History button.
+                QueryTabEvent::ShowHistory { connection, key, sql } => {
+                    this.show_history(*connection, *key, Some(sql.clone()), window, cx)
+                }
                 _ => {}
             }
             // A run that finished out of sight marks its tab until it is seen.
@@ -2931,6 +2937,18 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)))
             .on_action(cx.listener(|_, _: &ShowHistory, window, cx| {
                 crate::history::open_history(cx.entity().downgrade(), window, cx)
+            }))
+            // A query tab answers ⌘Y itself; in a terminal it is the
+            // selected block's statement (else the last block's).
+            .on_action(cx.listener(|this, _: &ShowStatementHistory, _, cx| {
+                if let Some(terminal) = this.front_terminal() {
+                    terminal.update(cx, |t, cx| {
+                        let ix = t.selected_block().or_else(|| t.blocks().len().checked_sub(1));
+                        if let Some(ix) = ix {
+                            t.show_history(ix, cx);
+                        }
+                    });
+                }
             }))
             .on_action(cx.listener(|this, _: &RunStatement, window, cx| {
                 this.run_command(ShellCommand::RunStatement, window, cx)

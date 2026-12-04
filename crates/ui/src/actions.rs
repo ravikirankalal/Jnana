@@ -76,8 +76,20 @@ actions!(
         /// connection, wrapping (⌘⇧[ / ⌘⇧]).
         PrevQueryTab,
         NextQueryTab,
+        /// Phase 7: the history tab of the statement at the cursor (a query
+        /// tab) or of the selected block (a terminal): ⌘Y on macOS, Ctrl+H
+        /// elsewhere. `jnana_query` re-exports it.
+        ShowStatementHistory,
     ]
 );
+
+/// "Show history": ⌘Y on macOS, Ctrl+H elsewhere (phase 7, decision 7).
+/// Outside a query tab and a terminal the same keys open Query history.
+pub const SHOW_HISTORY_KEYS: &str = if cfg!(target_os = "macos") { "cmd-y" } else { "ctrl-h" };
+
+/// The key context of a terminal tab (`jnana_terminal::CONTEXT`), where
+/// [`ShowStatementHistory`] is bound too; the workspace answers it there.
+const TERMINAL_CONTEXT: &str = "Terminal";
 
 /// Run statement `n` (1-based) of the front tab: ⌘1–⌘9.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, gpui_kit::Action)]
@@ -114,7 +126,11 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-b", Box::new(ToggleSidebar), None, cx),
         key_binding("secondary-j", Box::new(ToggleActivity), None, cx),
         key_binding("secondary-q", Box::new(Quit), None, cx),
-        key_binding("secondary-y", Box::new(ShowHistory), None, cx),
+        // Query history wherever no statement is selected; in a query tab
+        // and a terminal the same keys show the statement's history.
+        key_binding(SHOW_HISTORY_KEYS, Box::new(ShowHistory), None, cx),
+        key_binding(SHOW_HISTORY_KEYS, Box::new(ShowStatementHistory), Some(QUERY_CONTEXT), cx),
+        key_binding(SHOW_HISTORY_KEYS, Box::new(ShowStatementHistory), Some(TERMINAL_CONTEXT), cx),
         key_binding("secondary-shift-w", Box::new(CloseWindow), None, cx),
         key_binding("secondary-enter", Box::new(RunStatement), Some(QUERY_CONTEXT), cx),
         key_binding("secondary-shift-enter", Box::new(RunScript), Some(QUERY_CONTEXT), cx),
@@ -214,6 +230,7 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Save all", Box::new(SaveAll), None),
         ("Close tab", Box::new(CloseTab), None),
         ("New connection", Box::new(NewConnection), None),
+        ("Show history of the statement", Box::new(ShowStatementHistory), Some(QUERY_CONTEXT)),
         ("Query history", Box::new(ShowHistory), None),
         ("Rename tab", Box::new(RenameTab), None),
         ("Previous connection tab", Box::new(PrevConnectionTab), None),
