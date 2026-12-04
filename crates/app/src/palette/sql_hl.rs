@@ -11,18 +11,25 @@
 //! and a 1px underline in that colour; a match past the row's end moves the
 //! start of the shown line to a few words before it, after a muted "… ".
 //!
-//! The ranges are made once per query and theme (the view caches them);
-//! only the selection and the match are laid over them per frame.
+//! The ranges are made once per query and theme, with one shared
+//! highlighter, and kept here across palette openings; only the selection
+//! and the match are laid over them per frame. The view makes at most a few
+//! per frame (`view::HL_PER_FRAME`), top rows first.
 //!
 //! If the terminal or the editor want the same thing, this belongs in
 //! `jnana_ui`.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::Theme;
 use gpui_kit::component::highlighter::SyntaxHighlighter;
-use gpui_kit::component::input::Rope;
+use gpui_kit::component::input::{HighlightStyleResolver, Rope};
 use gpui_kit::{FontWeight, HighlightStyle, Hsla, SharedString, UnderlineStyle, px};
+use jnana_db::QueryKey;
 
 /// One coloured stretch of SQL: the editor's style, and whether it is a
 /// comment (the selected row shows comments in the muted foreground).
@@ -70,12 +77,92 @@ impl QueryHl {
     }
 }
 
+/// Entries the cache keeps at most before it starts over.
+const CACHE_MAX: usize = 2_000;
+
+thread_local! {
+    /// Recent queries' highlights by query, for the highlight theme at the
+    /// address in `.0`: kept across palette openings, made again only when
+    /// the theme changes (its `Arc` is replaced only then).
+    static CACHE: RefCell<(usize, HashMap<QueryKey, Rc<QueryHl>>)> = RefCell::default();
+}
+
+fn theme_id(theme: &Theme) -> usize {
+    Arc::as_ptr(&theme.highlight_theme) as *const () as usize
+}
+
+/// The query's highlights if they were made for this theme.
+pub fn cached(key: &QueryKey, theme: &Theme) -> Option<Rc<QueryHl>> {
+    let id = theme_id(theme);
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.0 != id {
+            *c = (id, HashMap::new());
+        }
+        c.1.get(key).cloned()
+    })
+}
+
+/// Highlights the query and keeps the result.
+pub fn make(key: QueryKey, sql: &str, theme: &Theme) -> Rc<QueryHl> {
+    let hl = Rc::new(QueryHl::new(sql, theme));
+    let id = theme_id(theme);
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.0 != id || c.1.len() >= CACHE_MAX {
+            *c = (id, HashMap::new());
+        }
+        c.1.insert(key, hl.clone());
+    });
+    hl
+}
+
+/// Whether the shared highlighter is made (making it is the slow part).
+pub fn ready() -> bool {
+    HIGHLIGHTER.with(|h| h.borrow().is_some())
+}
+
+/// Makes the shared highlighter.
+pub fn warm() {
+    HIGHLIGHTER.with(|h| {
+        h.borrow_mut().get_or_insert_with(|| SyntaxHighlighter::new("sql"));
+    });
+}
+
 /// `sql` in the editor's colours, every byte covered.
 pub fn highlight(sql: &str, theme: &Theme) -> Spans<Tok> {
+    highlight_with(sql, &*theme.highlight_theme)
+}
+
+thread_local! {
+    /// One SQL highlighter for every recent query: making one compiles the
+    /// grammar's whole highlight query (tens of ms), parsing a statement
+    /// takes well under one.
+    static HIGHLIGHTER: RefCell<Option<SyntaxHighlighter>> = const { RefCell::new(None) };
+}
+
+/// `sql` styled by `resolver`, with the shared highlighter.
+///
+/// `update(None, ..)` on a highlighter that parsed other text reads the
+/// change as the new text inserted before the old: the old tree's nodes all
+/// move to after the new text, so nothing inside it can be reused and the
+/// new text is lexed from scratch. Only at its very end could an old node be
+/// taken over; that would make the tree longer than the text, so such a tree
+/// is thrown away with its highlighter and the text parsed by a new one.
+pub fn highlight_with(sql: &str, resolver: &dyn HighlightStyleResolver) -> Spans<Tok> {
     let rope = Rope::from(sql);
-    let mut highlighter = SyntaxHighlighter::new("sql");
-    highlighter.update(None, &rope, None);
-    tokens(sql, highlighter.styles(&(0..sql.len()), &*theme.highlight_theme))
+    HIGHLIGHTER.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        let highlighter = cell.get_or_insert_with(|| SyntaxHighlighter::new("sql"));
+        highlighter.update(None, &rope, None);
+        let stale = highlighter.tree().is_some_and(|t| t.root_node().end_byte() > sql.len());
+        if stale {
+            let mut fresh = SyntaxHighlighter::new("sql");
+            fresh.update(None, &rope, None);
+            *highlighter = fresh;
+        }
+        tokens(sql, highlighter.styles(&(0..sql.len()), resolver))
+    })
 }
 
 /// The highlighter's styles, comments marked.
@@ -353,9 +440,7 @@ mod tests {
     fn a_leading_comment_stays_on_its_line_with_the_real_highlighter() {
         let sql = "-- Revenue by country, last 7 days\nselect c.country, sum(o.total) as revenue\n  from orders o\n group by c.country;";
         let theme = HighlightTheme::default_light();
-        let mut highlighter = SyntaxHighlighter::new("sql");
-        highlighter.update(None, &Rope::from(sql), None);
-        let toks = tokens(sql, highlighter.styles(&(0..sql.len()), &*theme));
+        let toks = highlight_with(sql, &*theme);
         let (line, moved) = collapse(sql, &toks);
         let select = line.find("select").unwrap();
         assert!(moved.iter().any(|(r, t)| t.comment && r.start == 0), "the comment is marked");
@@ -370,6 +455,47 @@ mod tests {
         assert_eq!(lines[1].text, "select c.country, sum(o.total) as revenue");
         assert!(lines[0].toks.iter().all(|(_, t)| t.comment));
         assert!(lines[1].toks.iter().all(|(_, t)| !t.comment));
+    }
+
+    #[test]
+    fn the_shared_highlighter_styles_each_text_as_a_new_one_would() {
+        let theme = HighlightTheme::default_light();
+        let fresh = |sql: &str| {
+            let mut h = SyntaxHighlighter::new("sql");
+            h.update(None, &Rope::from(sql), None);
+            tokens(sql, h.styles(&(0..sql.len()), &*theme))
+        };
+        // Longer, shorter, a prefix of the one before, one that ends where
+        // the last one's nodes would start, and the same text twice.
+        let texts = [
+            "-- Revenue\nselect c.country, sum(o.total) from orders o join customers c on c.id = o.customer_id;",
+            "select 1",
+            "select 1 from t where name = 'x'",
+            "select 1 from t",
+            "update orders set status = 'shipped' where id = 199871;",
+            "update orders set status = 'shipped' where id = 199871;",
+            "/* block */ delete from order_items where order_id in (1, 2);",
+            "select",
+        ];
+        for sql in texts {
+            assert_eq!(highlight_with(sql, &*theme), fresh(sql), "{sql:?}");
+        }
+    }
+
+    #[test]
+    fn two_hundred_queries_highlight_quickly() {
+        // The Recent view lists up to 200 queries; making a highlighter per
+        // query took about 13 s. Generous bound: debug build, busy machine.
+        let theme = HighlightTheme::default_light();
+        let queries: Vec<String> = (0..200)
+            .map(|i| format!("-- report {i}\nselect c.country, sum(o.total) as revenue_{i}\n  from orders o\n  join customers c on c.id = o.customer_id\n where o.total > {i}\n group by c.country;"))
+            .collect();
+        let started = std::time::Instant::now();
+        for sql in &queries {
+            assert!(!highlight_with(sql, &*theme).is_empty());
+        }
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(2), "200 queries took {took:?}");
     }
 
     #[test]
