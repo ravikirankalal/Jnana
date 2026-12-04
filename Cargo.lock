@@ -4573,6 +4573,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "jnana-terminal"
+version = "0.1.0-alpha.8"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "gpui-kit",
+ "jnana-connections",
+ "jnana-db",
+ "jnana-ui",
+ "log",
+ "lsp-types",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "jnana-ui"
 version = "0.1.0-alpha.8"
 dependencies = [

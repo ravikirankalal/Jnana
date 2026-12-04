@@ -1,0 +1,29 @@
+[package]
+name = "jnana-terminal"
+description = "Terminal tabs: a SQL prompt on a connection's own session, with blocks, history and the clients' file commands."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+jnana-db.workspace = true
+jnana-ui = { path = "../ui" }
+jnana-connections = { path = "../connections" }
+anyhow.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+# Same version gpui-kit uses for its completion types (no new package).
+lsp-types = "=0.97.0"
+log.workspace = true
+
+[features]
+# Runs without a database for the headless UI suite (TerminalTab::simulate).
+test-support = []
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

@@ -116,10 +116,12 @@ pub enum AppIcon {
     Sun,
     /// Switch to the dark theme.
     Moon,
+    /// A terminal tab (Lucide square-terminal).
+    Terminal,
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 54] = [
+    pub const ALL: [AppIcon; 55] = [
         Self::Brand,
         Self::Schema,
         Self::SchemaOpen,
@@ -174,6 +176,7 @@ impl AppIcon {
         Self::Scratch,
         Self::Sun,
         Self::Moon,
+        Self::Terminal,
     ];
 
     /// The icon of a table, view or materialized view.
@@ -244,6 +247,7 @@ impl IconNamed for AppIcon {
             Self::Scratch => Lucide::NotebookPen,
             Self::Sun => Lucide::Sun,
             Self::Moon => Lucide::Moon,
+            Self::Terminal => Lucide::SquareTerminal,
         };
         lucide.path()
     }
