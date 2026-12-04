@@ -10,9 +10,11 @@
 //! - `sources`: where the items come from (cached catalogs only; files are
 //!   walked in the background);
 //! - `commands`: the actions;
+//! - `actions`: a row's actions (↵, ⌘↵, the actions panel) and what they do;
 //! - `preview`: what the preview pane shows;
-//! - `view`: the window content, its keys and actions.
+//! - `view`: the window content and its keys.
 
+mod actions;
 mod commands;
 mod index;
 mod matcher;
