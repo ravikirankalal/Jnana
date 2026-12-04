@@ -199,6 +199,9 @@ pub struct TerminalTab {
     /// Colour results (the settings sheet's Display group): values in
     /// their type's tone. Jnana's, not the client's; kept per terminal.
     colour_results: bool,
+    /// Its default: Preferences › Terminal when the terminal opened (as the
+    /// client's settings' defaults are).
+    colour_default: bool,
     /// Statements in SQL colours (past blocks', those inside errors), by
     /// their text, for the highlight theme they were made with (its address).
     sql_styles: RefCell<(usize, HashMap<String, Rc<view::SqlStyles>>)>,
@@ -243,6 +246,7 @@ impl TerminalTab {
         // A new terminal starts from Preferences › Terminal for its engine;
         // a restored one comes back with the settings it had (#76).
         let mut console = Console::new_with(engine, jnana_ui::AppPrefs::global(cx).prefs().terminal.for_engine(engine));
+        let colour_default = colour_default(engine, cx);
         if let Some(state) = saved.console.clone() {
             console.restore(state);
         }
@@ -287,7 +291,10 @@ impl TerminalTab {
             settings_queue: VecDeque::new(),
             txn_block: None,
             ticking: false,
-            colour_results: saved.display.unwrap_or_default().colour_results,
+            // A restored terminal keeps its own; a new one starts from
+            // Preferences › Terminal.
+            colour_results: saved.display.map_or(colour_default, |d| d.colour_results),
+            colour_default,
             sql_styles: RefCell::default(),
             #[cfg(feature = "test-support")]
             simulated: None,
@@ -1329,6 +1336,11 @@ enum Attach {
     Failed(String),
     #[cfg(feature = "test-support")]
     Simulated,
+}
+
+/// Colour results as Preferences › Terminal sets it for `engine`.
+fn colour_default(engine: Engine, cx: &App) -> bool {
+    jnana_ui::AppPrefs::global(cx).prefs().terminal.for_engine(engine).colour_results
 }
 
 fn placeholder(engine: Engine) -> &'static str {

@@ -152,12 +152,13 @@ pub fn rows(list: Vec<SettingInfo>, engine: Engine, remove: impl Fn(&str) -> Opt
 /// The key of Jnana's own Colour results row (no client command).
 pub const COLOUR_RESULTS: &str = "jnana.colour_results";
 
-/// Jnana's Colour results row, last in the Display group: a switch, on by
-/// default; values in their type's tone. It runs no command and doesn't
-/// count in "N changed" (that counts the client's settings).
-pub fn colour_row(on: bool, engine: Engine) -> Row {
-    let default = SettingValue::Bool(true);
-    let tag = if on { Tag::Default } else { Tag::Changed { default: word(&default, engine) } };
+/// Jnana's Colour results row, last in the Display group: a switch (its
+/// `default` from Preferences › Terminal, on unless changed there); values
+/// in their type's tone. It runs no command and doesn't count in "N
+/// changed" (that counts the client's settings).
+pub fn colour_row(on: bool, default: bool, engine: Engine) -> Row {
+    let tag = if on == default { Tag::Default } else { Tag::Changed { default: word(&SettingValue::Bool(default), engine) } };
+    let default = SettingValue::Bool(default);
     Row {
         key: COLOUR_RESULTS.into(),
         group: SettingGroup::Display,
@@ -275,9 +276,10 @@ mod tests {
 
     #[test]
     fn colour_results_is_a_switch_on_by_default_that_never_counts() {
-        let on = colour_row(true, Engine::Postgres);
+        let on = colour_row(true, true, Engine::Postgres);
         assert_eq!((on.group, on.control.clone(), on.tag.clone(), on.counts), (SettingGroup::Display, Control::Switch(true), Tag::Default, false));
-        let off = colour_row(false, Engine::Oracle);
+        assert_eq!(colour_row(false, false, Engine::MySql).tag, Tag::Default, "off in Preferences");
+        let off = colour_row(false, true, Engine::Oracle);
         assert_eq!(off.tag, Tag::Changed { default: "ON".into() });
         assert!(off.can_reset());
         assert!(matches(&off, "colour"));

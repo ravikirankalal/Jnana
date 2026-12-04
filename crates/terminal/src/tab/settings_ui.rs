@@ -48,7 +48,7 @@ impl TerminalTab {
     /// The settings as the sheet lists them, from the console now.
     pub fn settings_rows(&self) -> Vec<Row> {
         let mut rows = settings::rows(self.console.setting_list(), self.engine, |key| self.console.remove_command(key));
-        rows.push(settings::colour_row(self.colour_results, self.engine));
+        rows.push(settings::colour_row(self.colour_results, self.colour_default, self.engine));
         rows
     }
 
@@ -135,7 +135,7 @@ impl TerminalTab {
         for command in commands {
             self.run_setting(command, window, cx);
         }
-        self.set_colour_results(true, cx);
+        self.set_colour_results(self.colour_default, cx);
         cx.notify();
     }
 
