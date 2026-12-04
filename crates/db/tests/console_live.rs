@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jnana_db::console::{self, Console, FileOp, Meta, PromptState, Step, TerminalSession};
-use jnana_db::{ActivityLog, Borrower, Connection, ConnectionProfile, Engine, Gated, RunRequest, StatementResult};
+use jnana_db::{ActivityLog, Borrower, Connection, ConnectionProfile, Engine, Gated, Outcome, RunRequest, StatementResult};
 
 fn enabled() -> bool {
     let on = std::env::var("JNANA_LIVE_TESTS").is_ok_and(|v| v == "1");
@@ -234,6 +234,14 @@ async fn oracle() {
     has(&out, "        ID NAME");
     has(&out, "---------- ----");
     has(&out, "2 rows selected.");
+    // Oracle has no LIMIT: sent as FETCH FIRST, said on the result.
+    let r = sql(&t, "SELECT id FROM jnana_console_t ORDER BY id LIMIT 1").await;
+    assert_eq!(r.sql, "SELECT id FROM jnana_console_t ORDER BY id LIMIT 1");
+    assert_eq!(r.note.as_deref(), Some("Ran as: … FETCH FIRST 1 ROWS ONLY (Oracle has no LIMIT)"));
+    match &r.outcome {
+        Outcome::Rows(rs) => assert_eq!(rs.row_count(), 1),
+        other => panic!("LIMIT 1: {other:?}"),
+    }
     assert_eq!(exec(&t, &mut c, "SHOW USER", None).await, "USER is \"JNANA\"");
     exec(&t, &mut c, "CREATE OR REPLACE PROCEDURE jnana_console_bad AS BEGIN nope; END;\n/", None).await;
     let out = exec(&t, &mut c, "SHOW ERRORS", None).await;

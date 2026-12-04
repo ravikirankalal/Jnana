@@ -30,23 +30,26 @@ use crate::plan::Plan;
 pub(crate) struct Stmt<'a> {
     pub text: &'a str,
     pub bound: Option<&'a crate::bind::BoundStatement>,
+    /// What the user typed, when `text` is a rewrite of it (the terminal's
+    /// Oracle LIMIT): History records this; Activity shows `text`.
+    pub typed: Option<&'a str>,
 }
 
 impl<'a> From<&'a str> for Stmt<'a> {
     fn from(text: &'a str) -> Self {
-        Self { text, bound: None }
+        Self { text, bound: None, typed: None }
     }
 }
 
 impl<'a> From<&'a String> for Stmt<'a> {
     fn from(text: &'a String) -> Self {
-        Self { text, bound: None }
+        Self { text, bound: None, typed: None }
     }
 }
 
 impl<'a> From<&'a crate::bind::BoundStatement> for Stmt<'a> {
     fn from(b: &'a crate::bind::BoundStatement) -> Self {
-        Self { text: &b.sql, bound: Some(b) }
+        Self { text: &b.sql, bound: Some(b), typed: None }
     }
 }
 
@@ -372,7 +375,27 @@ impl UserSession {
             Ok(epoch) => epoch,
             Err(stop) => return stop.into_gated(),
         };
-        let r = APPROVED.scope(approved, self.run_one(stmt, row_limit, Origin::User, gate::Source::Typed)).await;
+        // Oracle has no LIMIT: a query ending in one is sent with the
+        // row-limiting clause (12c+), and the result says so. History keeps
+        // the statement as typed.
+        let rewritten = if self.engine() == Engine::Oracle {
+            crate::console::limit::oracle_limit(stmt, crate::console::limit::major_version(&self.server_info().version))
+        } else {
+            None
+        };
+        let r = match &rewritten {
+            None => APPROVED.scope(approved, self.run_one(stmt, row_limit, Origin::User, gate::Source::Typed)).await,
+            Some(rw) => {
+                let input = Stmt { text: &rw.sql, bound: None, typed: Some(stmt) };
+                let mut r = APPROVED.scope(approved, self.run_stmt(input, row_limit, Origin::User, gate::Source::Typed)).await;
+                r.sql = stmt.to_string();
+                r.note = Some(match r.note.take() {
+                    Some(n) => format!("{}\n{n}", rw.note),
+                    None => rw.note.clone(),
+                });
+                r
+            }
+        };
         Gated::Ran(r)
     }
 
@@ -791,7 +814,7 @@ impl UserSession {
             origin == Origin::User && status.is_ok() && sql::may_change_session_schema(stmt, engine);
         if recorded {
             let captured = sink.take_capture();
-            self.shared.record_history(stmt, class, elapsed, &outcome, &status, captured);
+            self.shared.record_history(input.typed.unwrap_or(stmt), class, elapsed, &outcome, &status, captured);
         }
         match input.bound {
             Some(bound) => self.tracer.record_bound(origin, bound, started, status),
@@ -974,8 +997,13 @@ impl UserSession {
     }
 
     async fn run_one(&self, stmt: &str, row_limit: usize, origin: Origin, source: gate::Source) -> StatementResult {
+        self.run_stmt(Stmt::from(stmt), row_limit, origin, source).await
+    }
+
+    async fn run_stmt(&self, input: Stmt<'_>, row_limit: usize, origin: Origin, source: gate::Source) -> StatementResult {
+        let stmt = input.text;
         let mut sink = stream::Sink::collect(row_limit);
-        let r = self.exec(Stmt::from(stmt), &mut sink, origin, source, session::Purpose::Statement).await;
+        let r = self.exec(input, &mut sink, origin, source, session::Purpose::Statement).await;
         let outcome = match r.outcome {
             StreamOutcome::Rows { .. } => Outcome::Rows(sink.into_result_set()),
             StreamOutcome::Affected(n) => Outcome::Affected(n),

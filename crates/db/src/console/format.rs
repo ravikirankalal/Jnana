@@ -88,8 +88,11 @@ impl Settings {
             tuples_only: false,
             footer: true,
             title: None,
-            linesize: 80,
-            pagesize: 14,
+            // SQLcl in a terminal, not SQL*Plus's 80 and 14: the terminal
+            // scrolls sideways and never wraps, so one line per row and
+            // the headings once (SET LINESIZE / PAGESIZE still change them).
+            linesize: 32767,
+            pagesize: 50000,
             feedback: Some(1),
             numwidth: 10,
             serveroutput: false,
@@ -1065,5 +1068,20 @@ pub(crate) mod tests {
         let r = rs(&[("A", "VARCHAR2"), ("B", "VARCHAR2")], &[&[Some("aaaaaaaaaaaa"), Some("bbbbbbbbbbbb")]]);
         let out = f.format(&result("SELECT", Outcome::Rows(r), 0), false);
         assert_eq!(out, "A\n------------\nB\n------------\naaaaaaaaaaaa\nbbbbbbbbbbbb\n\n1 row selected.");
+    }
+
+    #[test]
+    fn sqlplus_defaults_one_line_per_row_and_headings_once() {
+        let f = fmt(Engine::Oracle);
+        assert_eq!((f.settings.linesize, f.settings.pagesize), (32767, 50000));
+        let wide = "w".repeat(60);
+        let cells: Vec<[Option<&str>; 2]> = (0..30).map(|_| [Some(wide.as_str()), Some(wide.as_str())]).collect();
+        let rows: Vec<&[Option<&str>]> = cells.iter().map(|r| &r[..]).collect();
+        let r = rs(&[("A", "VARCHAR2"), ("B", "VARCHAR2")], &rows);
+        let out = f.format(&result("SELECT", Outcome::Rows(r), 0), false);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 2 + 30 + 2, "{out}");
+        assert_eq!(lines[2], format!("{wide} {wide}"));
+        assert_eq!(lines.iter().filter(|l| l.starts_with('-')).count(), 1, "headings once:\n{out}");
     }
 }
