@@ -1,6 +1,8 @@
-# Phase 5: connection pool
+# Phase 5a: connection pool
 
 Phase 5 replaces phase 4's "a session per tab" (step 5) with a pool of query connections that the app assigns on its own. The user never chooses a connection but can always see what each one is doing.
+
+Phase 5b (the ⌘K palette, `docs/PHASE5B.md`) runs in parallel.
 
 ## Decisions (project owner, 4 Dec 2026)
 
