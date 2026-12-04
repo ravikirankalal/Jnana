@@ -8,6 +8,7 @@
 //! scope chip, ⌘K the actions panel, ⌘C copies the row's SQL or name, Esc
 //! closes the panel, then the palette.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -43,6 +44,7 @@ use super::matcher;
 use super::memory::{self, Memory};
 use super::preview::{self, Preview, PreviewContext, TableInfo};
 use super::sources::{self, FileEntry, OpenTabs, RecentQuery};
+use super::sql_hl::{self, QueryHl};
 use crate::workspace::Workspace;
 
 /// The palette's key context.
@@ -134,6 +136,9 @@ pub struct PaletteView {
     statement_lines: HashMap<(PathBuf, SharedString), Option<usize>>,
     text_task: Option<Task<()>>,
     _files_task: Option<Task<()>>,
+    /// Recent queries' SQL in the editor's colours, made once per query and
+    /// highlight theme (its address), when a row first shows it.
+    sql_hl: RefCell<(usize, HashMap<QueryKey, Rc<QueryHl>>)>,
     first_render: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -232,6 +237,7 @@ impl PaletteView {
             statement_lines: HashMap::new(),
             text_task: None,
             _files_task: Some(files_task),
+            sql_hl: RefCell::default(),
             first_render: true,
             _subscriptions: subscriptions,
         };
@@ -806,6 +812,35 @@ impl PaletteView {
         StyledText::new(label.clone()).with_highlights(matcher::byte_ranges(label, hits).into_iter().map(|r| (r, hit)))
     }
 
+    /// A recent query's SQL in the editor's colours, made the first time a
+    /// row or the preview shows it, again only when the theme changes.
+    fn query_hl(&self, item: &Item, cx: &App) -> Option<Rc<QueryHl>> {
+        let Target::Query { key, sql, .. } = &item.target else { return None };
+        let theme = cx.theme();
+        let id = Arc::as_ptr(&theme.highlight_theme) as *const () as usize;
+        let mut cache = self.sql_hl.borrow_mut();
+        if cache.0 != id {
+            *cache = (id, HashMap::new());
+        }
+        Some(cache.1.entry(*key).or_insert_with(|| Rc::new(QueryHl::new(sql, theme))).clone())
+    }
+
+    /// The row's name: a recent query's SQL in the editor's colours with the
+    /// match laid over it (board 7.11), else the name with the matched
+    /// characters in the accent colour.
+    fn row_name(&self, item: &Item, hits: &[usize], selected: bool, cx: &App) -> StyledText {
+        match self.query_hl(item, cx) {
+            // The hits are on the label: the same text, collapsed the same way.
+            Some(hl) if hl.line == item.label => {
+                let theme = cx.theme();
+                let matches = matcher::byte_ranges(&hl.line, hits);
+                let (text, styles) = sql_hl::row_line(&hl, &matches, hits, selected, theme.foreground, theme.muted_foreground);
+                StyledText::new(text).with_highlights(styles)
+            }
+            _ => self.name_text(&item.label, hits, cx),
+        }
+    }
+
     fn row_id(item: &Item) -> ElementId {
         use std::hash::{Hash as _, Hasher as _};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -850,7 +885,7 @@ impl PaletteView {
                     .text_base()
                     .text_color(theme.foreground)
                     .when(item.mono, |d| d.font_family(theme.mono_font_family.clone()).text_sm())
-                    .child(self.name_text(&item.label, hits, cx)),
+                    .child(self.row_name(item, hits, selected, cx)),
             )
             .when(item.open, |this| this.child(open_dot(&theme)))
             .child(div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(detail))
@@ -897,7 +932,7 @@ impl PaletteView {
                     .truncate()
                     .text_color(theme.foreground)
                     .when(item.mono, |d| d.font_family(theme.mono_font_family.clone()).text_xs())
-                    .child(self.name_text(&item.label, hits, cx)),
+                    .child(self.row_name(item, hits, selected, cx)),
             )
             .when_some(env, |this, env| {
                 let color = env_color(env, &theme);
@@ -1130,6 +1165,7 @@ impl PaletteView {
                     })
                     .child(div().min_w_0().truncate().child(p.place.clone())),
             );
+        let hl = self.query_hl(item, cx);
         let sql = (!p.sql.is_empty()).then(|| {
             v_flex()
                 .mx(rems(1.0667))
@@ -1143,14 +1179,30 @@ impl PaletteView {
                 .border_color(theme.border)
                 .font_family(mono.clone())
                 .text_xs()
-                .children(p.sql.iter().map(|line| {
-                    let comment = line.trim_start().starts_with("--") || line.starts_with('…');
-                    div()
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_color(if comment { theme.muted_foreground } else { theme.foreground })
-                        .child(if line.is_empty() { SharedString::from(" ") } else { line.clone() })
-                }))
+                .map(|this| match &hl {
+                    // A recent query: the whole statement in the editor's
+                    // colours (board 7.11).
+                    Some(hl) => this.children(hl.lines.iter().map(|line| {
+                        let styles = sql_hl::resolve(&line.toks, false, theme.muted_foreground);
+                        div()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_color(if line.more { theme.muted_foreground } else { theme.foreground })
+                            .child(if line.text.is_empty() {
+                                StyledText::new(" ")
+                            } else {
+                                StyledText::new(line.text.clone()).with_highlights(styles)
+                            })
+                    })),
+                    None => this.children(p.sql.iter().map(|line| {
+                        let comment = line.trim_start().starts_with("--") || line.starts_with('…');
+                        div()
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_color(if comment { theme.muted_foreground } else { theme.foreground })
+                            .child(if line.is_empty() { SharedString::from(" ") } else { line.clone() })
+                    })),
+                })
         });
         let facts = v_flex()
             .gap(rems(0.4))

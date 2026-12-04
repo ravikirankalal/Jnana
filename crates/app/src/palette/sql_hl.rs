@@ -1,0 +1,451 @@
+//! Recent queries' SQL in the editor's colours (board 7.11 of the phase 7
+//! canvas): the row's one line and the preview's lines.
+//!
+//! The SQL is highlighted as written, several lines and all, with the
+//! editor's highlighter and `highlight_theme`; only then is it collapsed onto
+//! one line for the row, its colour ranges moved with it. Highlighting the
+//! collapsed line instead would turn everything after a leading `-- comment`
+//! into comment.
+//!
+//! On the row, a search match keeps its token's colour and gains weight 600
+//! and a 1px underline in that colour; a match past the row's end moves the
+//! start of the shown line to a few words before it, after a muted "… ".
+//!
+//! The ranges are made once per query and theme (the view caches them);
+//! only the selection and the match are laid over them per frame.
+//!
+//! If the terminal or the editor want the same thing, this belongs in
+//! `jnana_ui`.
+
+use std::ops::Range;
+
+use gpui_kit::component::Theme;
+use gpui_kit::component::highlighter::SyntaxHighlighter;
+use gpui_kit::component::input::Rope;
+use gpui_kit::{FontWeight, HighlightStyle, Hsla, SharedString, UnderlineStyle, px};
+
+/// One coloured stretch of SQL: the editor's style, and whether it is a
+/// comment (the selected row shows comments in the muted foreground).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tok {
+    pub style: HighlightStyle,
+    pub comment: bool,
+}
+
+pub type Spans<T> = Vec<(Range<usize>, T)>;
+
+/// About what a recent query's row shows of its line before the ellipsis
+/// (mono, 600px list beside the preview).
+pub const ROW_CHARS: usize = 60;
+/// How far before a late match the shown line starts.
+const LEAD_CHARS: usize = 22;
+/// What a moved line starts with.
+pub const MORE: &str = "… ";
+/// Preview lines at most; a statement is rarely longer.
+pub const PREVIEW_LINES: usize = 400;
+
+/// A recent query's SQL, highlighted once.
+#[derive(Clone, Debug)]
+pub struct QueryHl {
+    /// The one line the row shows (the same text as `sources::one_line`).
+    pub line: SharedString,
+    pub line_toks: Spans<Tok>,
+    pub lines: Vec<PreviewLine>,
+}
+
+/// One line of the preview.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreviewLine {
+    pub text: SharedString,
+    pub toks: Spans<Tok>,
+    /// The "… 9 more lines" line.
+    pub more: bool,
+}
+
+impl QueryHl {
+    pub fn new(sql: &str, theme: &Theme) -> Self {
+        let toks = highlight(sql, theme);
+        let (line, line_toks) = collapse(sql, &toks);
+        Self { line: line.into(), line_toks, lines: preview_lines(sql, &toks, PREVIEW_LINES) }
+    }
+}
+
+/// `sql` in the editor's colours, every byte covered.
+pub fn highlight(sql: &str, theme: &Theme) -> Spans<Tok> {
+    let rope = Rope::from(sql);
+    let mut highlighter = SyntaxHighlighter::new("sql");
+    highlighter.update(None, &rope, None);
+    tokens(sql, highlighter.styles(&(0..sql.len()), &*theme.highlight_theme))
+}
+
+/// The highlighter's styles, comments marked.
+pub fn tokens(sql: &str, styles: Vec<(Range<usize>, HighlightStyle)>) -> Spans<Tok> {
+    styles
+        .into_iter()
+        .filter(|(r, _)| r.start < r.end && r.end <= sql.len())
+        .map(|(r, style)| {
+            let comment = sql.get(r.clone()).is_some_and(is_comment);
+            (r, Tok { style, comment })
+        })
+        .collect()
+}
+
+fn is_comment(text: &str) -> bool {
+    let t = text.trim_start();
+    t.starts_with("--") || t.starts_with("/*")
+}
+
+/// `sql` on one line, words joined by single spaces (as
+/// `sources::one_line`), with `spans` moved onto it.
+pub fn collapse<T: Clone>(sql: &str, spans: &[(Range<usize>, T)]) -> (String, Spans<T>) {
+    let mut out = String::with_capacity(sql.len().min(2_000));
+    // Each word's range in `sql` and where it starts in `out`.
+    let mut words: Vec<(Range<usize>, usize)> = Vec::new();
+    for word in sql.split_whitespace() {
+        if out.len() > 2_000 {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        let start = word.as_ptr() as usize - sql.as_ptr() as usize;
+        words.push((start..start + word.len(), out.len()));
+        out.push_str(word);
+    }
+    // A position in `sql` to one in `out`. In the whitespace between two
+    // words: the end of the first word when right on it, else after the
+    // joining space.
+    let map = |pos: usize| -> usize {
+        let k = words.partition_point(|(r, _)| r.end <= pos);
+        match words.get(k) {
+            None => out.len(),
+            Some((r, at)) if pos >= r.start => at + (pos - r.start),
+            Some((_, at)) => match k.checked_sub(1).map(|j| &words[j]) {
+                Some((prev, prev_at)) if prev.end == pos => prev_at + prev.len(),
+                _ => *at,
+            },
+        }
+    };
+    let moved = spans
+        .iter()
+        .filter_map(|(r, t)| {
+            let (start, end) = (map(r.start), map(r.end));
+            (start < end).then(|| (start..end, t.clone()))
+        })
+        .collect();
+    (out, moved)
+}
+
+/// The byte ranges of the preview's lines: blank lines at the ends dropped,
+/// each line's trailing blanks dropped (as `preview::sql_lines`).
+fn line_ranges(sql: &str) -> Vec<Range<usize>> {
+    let trimmed = sql.trim_matches(|c| c == '\n' || c == '\r');
+    let base = trimmed.as_ptr() as usize - sql.as_ptr() as usize;
+    let mut out = Vec::new();
+    let mut at = base;
+    for line in trimmed.split('\n') {
+        let kept = line.trim_end();
+        out.push(at..at + kept.len());
+        at += line.len() + 1;
+    }
+    out
+}
+
+/// The spans within `line`, relative to its start.
+fn slice<T: Clone>(spans: &[(Range<usize>, T)], line: Range<usize>) -> Spans<T> {
+    spans
+        .iter()
+        .filter_map(|(r, t)| {
+            let (start, end) = (r.start.max(line.start), r.end.min(line.end));
+            (start < end).then(|| (start - line.start..end - line.start, t.clone()))
+        })
+        .collect()
+}
+
+/// The preview's lines, at most `cap` (the last one then says how many more).
+pub fn preview_lines(sql: &str, spans: &[(Range<usize>, Tok)], cap: usize) -> Vec<PreviewLine> {
+    let ranges = line_ranges(sql);
+    let mut out: Vec<PreviewLine> = ranges
+        .iter()
+        .take(cap)
+        .map(|r| PreviewLine { text: sql[r.clone()].to_string().into(), toks: slice(spans, r.clone()), more: false })
+        .collect();
+    if ranges.len() > cap {
+        out.pop();
+        out.push(PreviewLine {
+            text: format!("… {} more lines", ranges.len() - cap + 1).into(),
+            toks: Vec::new(),
+            more: true,
+        });
+    }
+    out
+}
+
+/// The tokens' styles on a row: comments in `muted` when the row is
+/// selected (the editor's comment colour is too faint on the selection
+/// fill), still italic.
+pub fn resolve(toks: &[(Range<usize>, Tok)], selected: bool, muted: Hsla) -> Spans<HighlightStyle> {
+    toks.iter()
+        .map(|(r, t)| {
+            let mut style = t.style;
+            if selected && t.comment {
+                style.color = Some(muted);
+            }
+            (r.clone(), style)
+        })
+        .collect()
+}
+
+/// A matched character's style: its token's colour kept, weight 600 and a
+/// 1px underline in that colour (`plain` where the token has none).
+pub fn matched(style: HighlightStyle, plain: Hsla) -> HighlightStyle {
+    let color = style.color.unwrap_or(plain);
+    HighlightStyle {
+        font_weight: Some(FontWeight::SEMIBOLD),
+        // A hairline, as drawn.
+        underline: Some(UnderlineStyle { thickness: px(1.), color: Some(color), wavy: false }),
+        ..style
+    }
+}
+
+/// `base` over `0..len` (gaps as plain text) with the `matches` ranges
+/// styled by `matched`: sorted and not overlapping, as `StyledText` wants.
+pub fn emphasize(base: &[(Range<usize>, HighlightStyle)], matches: &[Range<usize>], len: usize, plain: Hsla) -> Spans<HighlightStyle> {
+    // Fill the gaps so a match on unstyled text is styled too.
+    let mut full: Spans<HighlightStyle> = Vec::new();
+    let mut at = 0;
+    for (r, s) in base {
+        let r = r.start.max(at)..r.end.min(len);
+        if r.is_empty() {
+            continue;
+        }
+        if r.start > at {
+            full.push((at..r.start, HighlightStyle::default()));
+        }
+        at = r.end;
+        full.push((r, *s));
+    }
+    if at < len {
+        full.push((at..len, HighlightStyle::default()));
+    }
+    let mut out = Vec::new();
+    for (r, s) in full {
+        let mut cuts = vec![r.start, r.end];
+        for m in matches {
+            for p in [m.start, m.end] {
+                if p > r.start && p < r.end {
+                    cuts.push(p);
+                }
+            }
+        }
+        cuts.sort_unstable();
+        cuts.dedup();
+        for w in cuts.windows(2) {
+            let piece = w[0]..w[1];
+            let hit = matches.iter().any(|m| m.start <= piece.start && piece.end <= m.end);
+            out.push((piece, if hit { matched(s, plain) } else { s }));
+        }
+    }
+    // Keep only what differs from plain text: fewer runs to shape.
+    out.retain(|(_, s)| *s != HighlightStyle::default());
+    out
+}
+
+/// Where the row's line starts (a byte offset) so that the match on chars
+/// `hits` shows before the row's ellipsis: `None` when it already does.
+/// The line then starts at a word about [`LEAD_CHARS`] before the match.
+pub fn window_start(text: &str, hits: &[usize]) -> Option<usize> {
+    let (&first, &last) = (hits.first()?, hits.last()?);
+    // The ellipsis takes the last shown character.
+    if last + 2 <= ROW_CHARS || first <= LEAD_CHARS {
+        return None;
+    }
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let target = first - LEAD_CHARS;
+    // The start of the word holding `target`.
+    let mut start = target;
+    while start > 0 && chars[start - 1].1 != ' ' {
+        start -= 1;
+    }
+    // One very long word: cut inside it rather than lose the lead.
+    if start == 0 || first - start > 2 * LEAD_CHARS {
+        start = target;
+    }
+    Some(chars.get(start)?.0)
+}
+
+/// `spans` from byte `start` of their text on, moved right by `by`.
+pub fn shift(spans: &[(Range<usize>, HighlightStyle)], start: usize, by: usize) -> Spans<HighlightStyle> {
+    spans
+        .iter()
+        .filter(|(r, _)| r.end > start)
+        .map(|(r, s)| (r.start.max(start) - start + by..r.end - start + by, *s))
+        .collect()
+}
+
+/// A recent query's row line: the text and its styles, given the matched
+/// byte ranges of `hl.line`.
+pub fn row_line(
+    hl: &QueryHl,
+    matches: &[Range<usize>],
+    hits: &[usize],
+    selected: bool,
+    plain: Hsla,
+    muted: Hsla,
+) -> (SharedString, Spans<HighlightStyle>) {
+    let base = resolve(&hl.line_toks, selected, muted);
+    let styles = emphasize(&base, matches, hl.line.len(), plain);
+    match window_start(&hl.line, hits) {
+        None => (hl.line.clone(), styles),
+        Some(start) => {
+            let text = format!("{MORE}{}", &hl.line[start..]);
+            let mut out = vec![(0..MORE.len(), HighlightStyle { color: Some(muted), ..Default::default() })];
+            out.extend(shift(&styles, start, MORE.len()));
+            (text.into(), out)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::palette::{matcher, sources};
+    use gpui_kit::component::highlighter::HighlightTheme;
+
+    fn tok(color: f32, comment: bool) -> Tok {
+        Tok { style: HighlightStyle { color: Some(gpui_kit::hsla(color, 0.5, 0.5, 1.)), ..Default::default() }, comment }
+    }
+
+    fn texts<'a, T: Clone>(line: &'a str, spans: &[(Range<usize>, T)]) -> Vec<(&'a str, T)> {
+        spans.iter().map(|(r, t)| (&line[r.clone()], t.clone())).collect()
+    }
+
+    #[test]
+    fn collapsing_moves_the_ranges_and_ends_a_comment_with_its_line() {
+        let sql = "-- Revenue by country\nselect c.country,\n       sum(o.total)\n  from orders o;";
+        // As the highlighter gives them: every byte covered, the comment
+        // up to its line's end.
+        let at = |s: &str| sql.find(s).unwrap();
+        let spans = vec![
+            (0..at("\n"), "com"),
+            (at("\n")..at("select"), "ws"),
+            (at("select")..at("select") + 6, "kw"),
+            (at("select") + 6..at("sum"), "id"),
+            (at("sum")..at("sum") + 3, "fn"),
+            (at("sum") + 3..at("from"), "id"),
+            (at("from")..at("from") + 4, "kw"),
+            (at("from") + 4..sql.len(), "id"),
+        ];
+        let (line, moved) = collapse(sql, &spans);
+        assert_eq!(line, sources::one_line(sql), "the row's text is the matched text");
+        assert_eq!(line, "-- Revenue by country select c.country, sum(o.total) from orders o;");
+        let t = texts(&line, &moved);
+        assert_eq!(t[0], ("-- Revenue by country", "com"), "the comment ends where its line did");
+        assert_eq!(t[1], (" ", "ws"));
+        assert_eq!(t[2], ("select", "kw"), "the SQL after the comment is not comment");
+        assert_eq!(t.iter().find(|(_, k)| *k == "fn").unwrap().0, "sum");
+        assert_eq!(t.iter().find(|(s, _)| *s == "from").unwrap().1, "kw");
+        // Sorted and not overlapping.
+        assert!(moved.windows(2).all(|w| w[0].0.end <= w[1].0.start));
+    }
+
+    #[test]
+    fn a_leading_comment_stays_on_its_line_with_the_real_highlighter() {
+        let sql = "-- Revenue by country, last 7 days\nselect c.country, sum(o.total) as revenue\n  from orders o\n group by c.country;";
+        let theme = HighlightTheme::default_light();
+        let mut highlighter = SyntaxHighlighter::new("sql");
+        highlighter.update(None, &Rope::from(sql), None);
+        let toks = tokens(sql, highlighter.styles(&(0..sql.len()), &*theme));
+        let (line, moved) = collapse(sql, &toks);
+        let select = line.find("select").unwrap();
+        assert!(moved.iter().any(|(r, t)| t.comment && r.start == 0), "the comment is marked");
+        for (r, t) in &moved {
+            if r.end > select {
+                assert!(!t.comment, "{:?} after the comment is not comment", &line[r.clone()]);
+            }
+        }
+        // The preview keeps the lines, the comment on the first only.
+        let lines = preview_lines(sql, &toks, PREVIEW_LINES);
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[1].text, "select c.country, sum(o.total) as revenue");
+        assert!(lines[0].toks.iter().all(|(_, t)| t.comment));
+        assert!(lines[1].toks.iter().all(|(_, t)| !t.comment));
+    }
+
+    #[test]
+    fn preview_lines_are_trimmed_and_capped() {
+        let sql = "\nselect 1\n  from t;  \n\n";
+        let lines = preview_lines(sql, &[], PREVIEW_LINES);
+        let texts: Vec<&str> = lines.iter().map(|l| l.text.as_ref()).collect();
+        assert_eq!(texts, vec!["select 1", "  from t;"]);
+        let long: String = (0..20).map(|i| format!("select {i};\n")).collect();
+        let lines = preview_lines(&long, &[], 12);
+        assert_eq!(lines.len(), 12);
+        assert!(lines[11].more);
+        assert_eq!(lines[11].text, "… 9 more lines");
+    }
+
+    #[test]
+    fn a_late_match_moves_the_line_to_just_before_it() {
+        let line = "select c.country, sum(o.total) as revenue from orders o join customers c on c.id = o.customer_id";
+        // Early: the line is shown from its start.
+        let early = matcher::substring("orders", line).unwrap();
+        assert_eq!(window_start(line, &early.hits), None);
+        // Late: past what the row shows.
+        let late = matcher::substring("customer_id", line).unwrap();
+        assert!(late.hits[0] > ROW_CHARS);
+        let start = window_start(line, &late.hits).expect("moved");
+        assert!(line[..start].ends_with(' '), "starts on a word: {:?}", &line[start..]);
+        let lead = line[start..].chars().count() - line[late.hits[0]..].chars().count();
+        assert!(lead <= LEAD_CHARS + 12 && lead >= LEAD_CHARS, "a few words before the match: {lead}");
+        assert!(lead + MORE.chars().count() + late.hits.len() < ROW_CHARS, "the match shows before the ellipsis");
+
+        // The row's line: "… " muted, then the rest, the styles moved along.
+        let plain = gpui_kit::hsla(0., 0., 0., 1.);
+        let muted = gpui_kit::hsla(0., 0., 0.5, 1.);
+        let hl = QueryHl { line: line.into(), line_toks: vec![(0..6, tok(0.6, false))], lines: Vec::new() };
+        let matches = matcher::byte_ranges(line, &late.hits);
+        let (text, styles) = row_line(&hl, &matches, &late.hits, false, plain, muted);
+        assert!(text.starts_with(MORE));
+        assert_eq!(&text[MORE.len()..], &line[start..]);
+        assert_eq!(styles[0], (0..MORE.len(), HighlightStyle { color: Some(muted), ..Default::default() }));
+        let m = &styles.iter().find(|(_, s)| s.underline.is_some()).unwrap().0;
+        assert_eq!(&text[m.clone()], "customer_id");
+    }
+
+    #[test]
+    fn a_match_keeps_its_token_colour() {
+        let kw = tok(0.6, false);
+        let com = tok(0.3, true);
+        let line = "-- hi select orders";
+        let toks = vec![(0..5, com.clone()), (6..12, kw.clone())];
+        let plain = gpui_kit::hsla(0., 0., 0.1, 1.);
+        let muted = gpui_kit::hsla(0., 0., 0.5, 1.);
+        // "lect ord": inside the keyword, then the space, then plain text.
+        let m = matcher::substring("lect ord", line).unwrap();
+        let matches = matcher::byte_ranges(line, &m.hits);
+        let styles = emphasize(&resolve(&toks, false, muted), &matches, line.len(), plain);
+        let got = texts(line, &styles);
+        assert_eq!(got[0], ("-- hi", com.style), "unmatched tokens unchanged");
+        assert_eq!(got[1], ("se", kw.style));
+        let (text, s) = got[2];
+        assert_eq!(text, "lect");
+        assert_eq!(s.color, kw.style.color, "the keyword's colour, not the accent");
+        assert_eq!(s.font_weight, Some(FontWeight::SEMIBOLD));
+        assert_eq!(s.underline.unwrap().color, kw.style.color, "underlined in the same colour");
+        assert_eq!(s.underline.unwrap().thickness, px(1.));
+        let (text, s) = got[3];
+        assert_eq!(text, " ord");
+        assert_eq!(s.color, None, "plain text stays plain");
+        assert_eq!(s.underline.unwrap().color, Some(plain));
+        assert!(styles.windows(2).all(|w| w[0].0.end <= w[1].0.start), "sorted, not overlapping");
+
+        // Selected: the comment turns muted, still italic; the rest keep theirs.
+        let italic = Tok { style: HighlightStyle { font_style: Some(gpui_kit::FontStyle::Italic), ..com.style }, comment: true };
+        let sel = resolve(&[(0..5, italic), (6..12, kw.clone())], true, muted);
+        assert_eq!(sel[0].1.color, Some(muted));
+        assert_eq!(sel[0].1.font_style, Some(gpui_kit::FontStyle::Italic));
+        assert_eq!(sel[1].1, kw.style);
+        assert_eq!(resolve(&toks, false, muted)[0].1, com.style, "only on the selected row");
+    }
+}
