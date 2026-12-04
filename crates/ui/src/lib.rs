@@ -6,6 +6,7 @@ pub mod actions;
 pub mod intent;
 pub mod panes;
 mod assets;
+mod brand;
 mod components;
 mod icons;
 mod layout;
@@ -19,6 +20,7 @@ use std::future::Future;
 use gpui_kit::App;
 
 pub use assets::JnanaAssets;
+pub use brand::{BrandMark, LOADING_TURN};
 pub use components::{EngineBadge, Shortcut};
 pub use icons::AppIcon;
 pub use layout::{OutputDock, PaneLayout};

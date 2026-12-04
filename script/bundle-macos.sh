@@ -15,6 +15,7 @@ APP="dist/Jnana.app"
 
 rm -rf dist && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Jnana"
+cp brand/icons/macos/Jnana.icns "$APP/Contents/Resources/Jnana.icns"
 
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -25,6 +26,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundleDisplayName</key><string>Jnana</string>
   <key>CFBundleIdentifier</key><string>dev.jnana.app</string>
   <key>CFBundleExecutable</key><string>Jnana</string>
+  <key>CFBundleIconFile</key><string>Jnana</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${VERSION%%-*}</string>
   <key>CFBundleVersion</key><string>${VERSION}</string>
