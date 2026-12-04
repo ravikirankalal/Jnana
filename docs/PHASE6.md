@@ -166,6 +166,7 @@ The canvas records which idea comes from which app.
       - Results are coloured by type in the client's own layout. "Colour results" is on by default; off removes only the value tones.
       - Messages are styled by kind.
     - **Table rules** are hairlines tight under the header. An ok block's mark is a success-tone dot.
+    - **Built and approved:** the owner checked it live on build da190dd ("Looks good", 5 Dec).
 
 ## Steps
 
