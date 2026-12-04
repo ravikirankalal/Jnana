@@ -1317,8 +1317,23 @@ fn open_dot(theme: &gpui_kit::component::Theme) -> impl IntoElement {
 /// One keycap for a chord GPUI parses (`secondary-enter` is ⌘↵ on macOS,
 /// Ctrl+Enter elsewhere).
 fn keycap_for(keystroke: &'static str, cx: &App) -> AnyElement {
-    match Keystroke::parse(keystroke) {
-        Ok(k) => Kbd::new(k).outline().into_any_element(),
+    // `Keystroke::parse` keeps `secondary` as a key name; bindings resolve
+    // it per platform, so the keycap does too.
+    let (secondary, rest) = match keystroke.strip_prefix("secondary-") {
+        Some(rest) => (true, rest),
+        None => (false, keystroke),
+    };
+    match Keystroke::parse(rest) {
+        Ok(mut k) => {
+            if secondary {
+                if cfg!(target_os = "macos") {
+                    k.modifiers.platform = true;
+                } else {
+                    k.modifiers.control = true;
+                }
+            }
+            Kbd::new(k).outline().into_any_element()
+        }
         Err(_) => keycap(keystroke, cx),
     }
 }
