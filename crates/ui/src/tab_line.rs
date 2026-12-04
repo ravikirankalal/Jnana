@@ -1,7 +1,8 @@
 //! The active tab's line (canvas 6.15, option A): the selected tab of a
-//! tab bar gets a 2px line along its bottom edge in the primary colour,
-//! lying on the bar's 1px bottom hairline, so the bar's bottom edge reads as
-//! one line that thickens and turns blue under the active tab. While the
+//! tab bar gets a 2px line along its bottom edge, lying on the bar's 1px
+//! bottom hairline, so the bar's bottom edge reads as one line that thickens
+//! and takes colour under the active tab. The colour follows the front
+//! connection's environment, on both bars (canvas 6.16 v14). While the
 //! window is not active it is muted (boards TabsALightBlur, TabsADarkBlur).
 //!
 //! The kit's `Tab` puts its children inside a padded, clipped inner box, but
@@ -39,9 +40,24 @@ const OVERHANG: Pixels = px(4096.);
 /// The element id of the line, for tests.
 pub const ACTIVE_TAB_LINE_ID: &str = "active-tab-line";
 
-/// The line's colour now: primary in the active window, muted otherwise.
-pub fn active_tab_line_color(window: &Window, cx: &App) -> Hsla {
-    if window.is_window_active() { cx.theme().primary } else { cx.theme().muted_foreground }
+/// The line's colour for the front connection's environment (canvas 6.16
+/// v14), the same on the connection strip and the documents bar: red on
+/// Production, yellow on Staging, blue otherwise (Development is an open
+/// point, blue for now).
+pub fn tab_line_env_color(env: Option<jnana_db::Environment>, cx: &App) -> Hsla {
+    use jnana_db::Environment;
+    let theme = cx.theme();
+    match env {
+        Some(Environment::Production) => theme.danger,
+        Some(Environment::Staging) => theme.warning,
+        Some(Environment::Development | Environment::Local) | None => theme.primary,
+    }
+}
+
+/// The line's colour now: [`tab_line_env_color`] in the active window,
+/// muted whatever the environment otherwise.
+pub fn active_tab_line_color(env: Option<jnana_db::Environment>, window: &Window, cx: &App) -> Hsla {
+    if window.is_window_active() { tab_line_env_color(env, cx) } else { cx.theme().muted_foreground }
 }
 
 /// A tab's suffix: `content` centred as before, in a box as tall as the tab,

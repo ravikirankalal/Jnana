@@ -480,6 +480,18 @@ impl Workspace {
         self.conns.active_id()
     }
 
+    /// The front connection's environment, if it has one.
+    pub fn front_environment(&self, cx: &App) -> Option<jnana_db::Environment> {
+        let id = self.conns.active_id()?;
+        ConnectionRegistry::global(cx).read(cx).profile(id).and_then(|p| p.environment)
+    }
+
+    /// The active tab's line colour now, one for the connection strip and the
+    /// documents bar (canvas 6.16 v14).
+    pub fn active_tab_line_color(&self, window: &Window, cx: &App) -> gpui_kit::Hsla {
+        jnana_ui::active_tab_line_color(self.front_environment(cx), window, cx)
+    }
+
     /// Every query tab of every open connection.
     pub fn all_query_tabs(&self) -> Vec<Entity<QueryTab>> {
         self.conns.tabs().iter().flat_map(|c| c.all().cloned()).collect()
@@ -1500,9 +1512,9 @@ impl Workspace {
 
         let theme = cx.theme().clone();
         let active_ix = self.conns.active_index();
-        // The active connection's line (canvas 6.16): blue, muted in an
-        // inactive window; red on Production, where it merges into the rule.
-        let line = jnana_ui::active_tab_line_color(window, cx);
+        // The active connection's line (canvas 6.16 v14): the same colour as
+        // the documents bar's, from the front connection's environment.
+        let line = self.active_tab_line_color(window, cx);
         // Connections behind with a run that finished out of sight.
         let unseen: HashSet<Uuid> = self
             .conns
@@ -1583,9 +1595,7 @@ impl Workspace {
                                         this.request_close_connection(id, window, cx)
                                     })),
                             )),
-                        (active_ix == ix).then(|| {
-                            if info.environment == Some(jnana_db::Environment::Production) { theme.danger } else { line }
-                        }),
+                        (active_ix == ix).then_some(line),
                     ))
                     // A press hides the tooltip until the pointer leaves the
                     // tab: it neither lingers after a click nor covers the
@@ -1648,8 +1658,7 @@ impl Workspace {
             .h_full()
             // The tabs stand on the title bar's bottom hairline (canvas 6.16):
             // bottom-aligned and lowered over its 1px row, so the selected
-            // tab's line lies on that hairline (and on Production joins the
-            // red rule drawn there) flush, with no half-pixel seam.
+            // tab's line lies on that hairline flush, with no half-pixel seam.
             .items_end()
             .relative()
             .top(px(1.))
@@ -1818,8 +1827,9 @@ impl Workspace {
         };
         let titles: Vec<SharedString> = conn.all().map(|q| q.read(cx).title()).collect();
         let labels = self.tab_labels(&titles, conn.front, window, cx);
-        // The selected tab's line (canvas 6.15 A), muted in an inactive window.
-        let line = jnana_ui::active_tab_line_color(window, cx);
+        // The selected tab's line (canvas 6.15 A), in the front connection's
+        // environment colour (6.16 v14), muted in an inactive window.
+        let line = self.active_tab_line_color(window, cx);
         let tabs: Vec<Tab> = conn
             .all()
             .enumerate()
@@ -2976,10 +2986,6 @@ impl Render for Workspace {
                 .child(div().id("first-run").test_support().flex_1().min_h_0().child(start));
         }
         let title_bar = self.render_title_bar(window, cx);
-        let front_is_production = self.conns.active_id().is_some_and(|id| {
-            ConnectionRegistry::global(cx).read(cx).profile(id).and_then(|p| p.environment)
-                == Some(jnana_db::Environment::Production)
-        });
         let documents = self.render_documents(window, cx);
         let status_bar = self.render_status_bar(cx);
         let rail = self.render_rail(cx);
@@ -3101,18 +3107,9 @@ impl Render for Workspace {
                 }));
             }))
             .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, window, cx| this.on_drop_paths(paths, window, cx)))
+            // The title bar keeps its plain hairline in every environment; the
+            // environment shows in the active tabs' lines (canvas 6.16 v14).
             .child(TitleBar::new().child(title_bar))
-            // A production database in front draws one line across the whole
-            // window, the only place the tab bar spends strong colour.
-            // 2px: a physical rule, not layout spacing.
-            .when(front_is_production, |this| {
-                // Drawn over the title bar's own hairline, not under it.
-                // The selected connection tab's red line (canvas 6.16) ends on
-                // this rule; where they overlap, both are danger.
-                this.child(
-                    div().id("production-rule").test_support().w_full().h(px(2.)).mt(px(-1.)).flex_none().bg(cx.theme().danger),
-                )
-            })
             .child(
                 h_flex().flex_1().min_h_0().child(rail).child(div().flex_1().min_w_0().h_full().child(
                     h_resizable("workspace-split")

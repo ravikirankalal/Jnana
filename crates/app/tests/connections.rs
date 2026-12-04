@@ -14,6 +14,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::*;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::TestAppContext;
 use jnana_connections::{ConnectionRegistry, SessionKey};
@@ -403,26 +404,61 @@ fn the_tab_menu_reconnects_and_offers_edit_and_duplicate(cx: &mut TestAppContext
     });
 }
 
+const STG_ID: Uuid = Uuid::from_u128(0x6e66_7373_7467_0000_0000_0000_0000_0001);
+
+/// Brings back `shop (test)` and `nfs-stg` (Staging), Staging in front.
+fn restore_with_staging_in_front(ui: &Ui, cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.id = STG_ID;
+        p.name = "nfs-stg".into();
+        p.host = "127.0.0.1".into();
+        p.port = 1;
+        p.database = "shop".into();
+        p.environment = Some(Environment::Staging);
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+    let session = SavedSession {
+        connections: vec![
+            SavedConnection { id: profile().id, tabs: Vec::new() },
+            SavedConnection { id: STG_ID, tabs: vec![SavedTab::Table { schema: "public".into(), name: "orders".into() }] },
+        ],
+        front: Some(STG_ID),
+    };
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.restore_session(session, window, cx)));
+}
+
+/// Canvas 6.16 v14: one line on the connection strip and one on the
+/// documents bar, both in the front connection's environment colour (one
+/// colour, from one place), muted while the window is inactive.
+fn assert_tab_lines(ui: &Ui, cx: &mut TestAppContext, env: Environment, expected: fn(&gpui_kit::component::Theme) -> gpui_kit::Hsla) {
+    let strip = gpui_kit::ElementId::Name("connection-strip".into());
+    let ws = ui.workspace.clone();
+    ui.look(cx, |window, cx| {
+        let visible: Vec<_> = window.find_all(jnana_ui::ACTIVE_TAB_LINE_ID).into_iter().filter(|e| e.visible()).collect();
+        let in_strip = visible.iter().filter(|e| e.path().contains(&strip)).count();
+        assert_eq!(in_strip, 1, "only the selected connection tab has a line");
+        assert_eq!(visible.len() - in_strip, 1, "only the selected document tab has a line");
+        let ws = ws.read(cx);
+        assert_eq!(ws.front_environment(cx), Some(env));
+        let theme = cx.theme().clone();
+        assert_eq!(jnana_ui::tab_line_env_color(Some(env), cx), expected(&theme), "{env:?}");
+        let now = if window.is_window_active() { expected(&theme) } else { theme.muted_foreground };
+        assert_eq!(ws.active_tab_line_color(window, cx), now, "both bars draw this colour");
+    });
+}
+
 #[gpui_kit::test]
-fn the_production_tab_line_ends_on_the_red_rule(cx: &mut TestAppContext) {
-    // Canvas 6.16: the selected connection tab has the active line, one in
-    // the strip, and on Production it joins the 2px rule with no seam.
+fn the_tab_lines_take_the_front_environment_colour(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.settle_connection(cx);
     restore_with_prod_in_front(&ui, cx);
-    let strip = gpui_kit::ElementId::Name("connection-strip".into());
-    ui.look(cx, |window, _| {
-        let lines: Vec<_> = window
-            .find_all(jnana_ui::ACTIVE_TAB_LINE_ID)
-            .into_iter()
-            .filter(|e| e.visible() && e.path().contains(&strip))
-            .collect();
-        assert_eq!(lines.len(), 1, "only the selected connection tab has the line");
-        let line = lines[0].bounds();
-        let rule = window.find("production-rule").bounds();
-        assert!(
-            line.bottom() >= rule.top() && line.bottom() <= rule.bottom(),
-            "the line meets the rule flush: line {line:?}, rule {rule:?}"
-        );
+    assert_tab_lines(&ui, cx, Environment::Production, |t| t.danger);
+    restore_with_staging_in_front(&ui, cx);
+    assert_tab_lines(&ui, cx, Environment::Staging, |t| t.warning);
+    cx.update(|cx| {
+        assert_eq!(jnana_ui::tab_line_env_color(Some(Environment::Local), cx), cx.theme().primary);
+        assert_eq!(jnana_ui::tab_line_env_color(None, cx), cx.theme().primary);
     });
 }
