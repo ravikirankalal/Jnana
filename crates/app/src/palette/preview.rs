@@ -54,7 +54,36 @@ pub struct Preview {
     pub columns_note: Option<SharedString>,
 }
 
-/// "4: primary key, foreign key, 2 checks".
+/// Longest file location the preview's fact line shows whole.
+const LOCATION_MAX: usize = 44;
+
+/// A file's location for the preview's one line: the whole path when it
+/// fits, else its end, whole folders dropped from the start (`…/orders/
+/// orders_by_day.sql`), so the file name is never the part cut off.
+pub fn file_location(shown: &str) -> String {
+    if shown.chars().count() <= LOCATION_MAX {
+        return shown.to_string();
+    }
+    let sep = std::path::MAIN_SEPARATOR;
+    let parts: Vec<&str> = shown.split(sep).collect();
+    let mut out = parts.last().copied().unwrap_or(shown).to_string();
+    for part in parts[..parts.len().saturating_sub(1)].iter().rev() {
+        let longer = format!("{part}{sep}{out}");
+        if longer.chars().count() + 2 > LOCATION_MAX {
+            break;
+        }
+        out = longer;
+    }
+    format!("…{sep}{out}")
+}
+
+/// The constraints the inspector lists and counts: all but the primary
+/// key, which the column list marks (PK) instead.
+pub fn listed_kinds(constraints: &[(ConstraintKind, Vec<String>)]) -> Vec<ConstraintKind> {
+    constraints.iter().map(|(k, _)| *k).filter(|k| *k != ConstraintKind::PrimaryKey).collect()
+}
+
+/// "3: foreign key, 2 checks".
 pub fn constraint_summary(kinds: &[ConstraintKind]) -> String {
     if kinds.is_empty() {
         return "none".into();
@@ -176,7 +205,7 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
             out.facts.push(fact(
                 "Constraints",
                 info.and_then(|i| i.constraints.as_ref())
-                    .map(|c| constraint_summary(&c.iter().map(|(k, _)| *k).collect::<Vec<_>>()))
+                    .map(|c| constraint_summary(&listed_kinds(c)))
                     .unwrap_or_else(|| pending().into()),
             ));
             if item.open {
@@ -212,7 +241,7 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
             if let Some(text) = cx.text {
                 out.sql = sql_lines(text);
             }
-            out.facts.push(fact("File", crate::scripts::display_path(path)));
+            out.facts.push(fact("File", file_location(&crate::scripts::display_path(path))));
             if !item.meta.is_empty() {
                 out.facts.push(fact("Modified", item.meta.clone()));
             }
@@ -226,7 +255,7 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
                 out.sql = sql_lines(text);
             }
             if let Some(file) = &cx.tab_file {
-                out.facts.push(fact("File", file.clone()));
+                out.facts.push(fact("File", file_location(file)));
             }
             if item.current {
                 out.facts.push(fact("Tab", "Open now"));
@@ -277,6 +306,14 @@ mod tests {
         assert_eq!(constraint_summary(&[K::PrimaryKey, K::ForeignKey, K::Check, K::Check]), "4: primary key, foreign key, 2 checks");
         assert_eq!(constraint_summary(&[K::Unique]), "1: unique");
         assert_eq!(constraint_summary(&[]), "none");
+        if cfg!(unix) {
+            let long = "/tmp/claude-0/-home-user-Jnana/fa6c49f0/scratchpad/pal-scripts/orders/orders_by_day.sql";
+            assert_eq!(file_location(long), "…/pal-scripts/orders/orders_by_day.sql", "the file name stays");
+            assert_eq!(file_location("~/Documents/Jnana/a.sql"), "~/Documents/Jnana/a.sql");
+        }
+        // Counted as the inspector counts them: the primary key is in the columns.
+        let products = vec![(K::PrimaryKey, vec!["id".to_string()]), (K::Unique, vec!["sku".to_string()])];
+        assert_eq!(constraint_summary(&listed_kinds(&products)), "1: unique");
     }
 
     #[test]
