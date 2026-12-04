@@ -1318,8 +1318,10 @@ mod tests {
     fn preferences_rows_and_set() {
         let d = ConsoleDefaults::jnana(Engine::Oracle);
         let rows = d.setting_list(Engine::Oracle);
-        assert_eq!(rows.len(), 13);
+        // SQL*Plus's 13 and Jnana's "Colour results" (decision 16).
+        assert_eq!(rows.len(), 14);
         assert_eq!(rows[0].command, "SET LINESIZE 32767");
+        assert_eq!(rows[5].key, "colour_results", "the last Display row");
         assert!(rows.iter().all(|r| r.read_only.is_none()));
         let my = ConsoleDefaults::jnana(Engine::MySql).setting_list(Engine::MySql);
         assert_eq!(my[0].command, "--vertical (startup option; \\G per statement)");

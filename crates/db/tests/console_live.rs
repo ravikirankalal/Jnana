@@ -322,6 +322,10 @@ async fn oracle() {
     has(&out, " NAME                NOT NULL VARCHAR2(20)");
     let out = exec(&t, &mut c, "LOAD jnana_console_t in.csv", Some("ID,NAME\n1,a\n2,b\n")).await;
     has(&out, "#INFO Number of rows processed: 2");
+    // Jnana's LOAD inserts in the session's transaction (Oracle never
+    // autocommits; SQLcl's own LOAD commits): it stays open until COMMIT.
+    assert!(t.snapshot().txn.is_some(), "the loaded rows wait for COMMIT");
+    exec(&t, &mut c, "COMMIT;", None).await;
     let out = exec(&t, &mut c, "SELECT id, name FROM jnana_console_t ORDER BY id;", None).await;
     has(&out, "        ID NAME");
     has(&out, "---------- ----");
