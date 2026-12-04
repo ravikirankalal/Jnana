@@ -1282,11 +1282,13 @@ impl PaletteView {
         // Tabs, scratch and .sql files: the shown lines in the editor's
         // colours too.
         let text_hl = if hl.is_none() { self.text_hl(item, &p.sql, cx) } else { None };
+        // A long line wraps inside the box, so the whole statement shows
+        // (board 7.11: the full SQL); the line cap counts source lines.
         let line_el = |line: &PreviewLine| {
             let styles = sql_hl::resolve(&line.toks, false, theme.muted_foreground);
             div()
-                .whitespace_nowrap()
-                .overflow_hidden()
+                .w_full()
+                .min_w_0()
                 .text_color(if line.more { theme.muted_foreground } else { theme.foreground })
                 .child(if line.text.is_empty() {
                     StyledText::new(" ")
@@ -1316,8 +1318,8 @@ impl PaletteView {
                     (None, None) => this.children(p.sql.iter().map(|line| {
                         let comment = line.trim_start().starts_with("--") || line.starts_with('…');
                         div()
-                            .whitespace_nowrap()
-                            .overflow_hidden()
+                            .w_full()
+                            .min_w_0()
                             .text_color(if comment { theme.muted_foreground } else { theme.foreground })
                             .child(if line.is_empty() { SharedString::from(" ") } else { line.clone() })
                     })),
@@ -1464,7 +1466,9 @@ impl PaletteView {
                     .gap(rems(0.9333))
                     .child(hint(keycap("↑↓", cx), "Navigate"))
                     .child(hint(keycap_for("tab", cx), "Scope"))
-                    .child(hint(keycap_for("escape", cx), "Close")),
+                    // As text: the ⎋ glyph reads like the history icon
+                    // (DESIGN prefers text key hints).
+                    .child(hint(keycap("esc", cx), "Close")),
             )
             .child(
                 h_flex()

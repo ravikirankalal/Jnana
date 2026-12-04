@@ -60,6 +60,21 @@ pub fn init(cx: &mut App) {
         key_binding("escape", Box::new(CloseActions), context, cx),
         key_binding("secondary-c", Box::new(CopyRow), context, cx),
     ]);
+    // Headless runs (screenshots, UI tests) never get the frame after the
+    // palette opens, where the SQL highlighter is otherwise made.
+    if std::env::var_os("JNANA_WARM_SQL_HIGHLIGHTER").is_some_and(|v| !v.is_empty()) {
+        warm_highlighter(cx);
+    }
+}
+
+/// Makes the shared SQL highlighter now (tens of ms, once per thread), so
+/// Recent queries and SQL previews show highlighted on the palette's first
+/// frame. The app makes it on the frame after the palette first opens;
+/// headless windows never draw that frame, so screenshots and UI tests call
+/// this (or set `JNANA_WARM_SQL_HIGHLIGHTER=1` before `init`).
+#[doc(hidden)]
+pub fn warm_highlighter(_cx: &mut App) {
+    sql_hl::warm();
 }
 
 /// Opens the palette over the window. `open` is the window's tabs; the
