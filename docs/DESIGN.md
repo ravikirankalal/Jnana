@@ -73,7 +73,7 @@ every surface and no glyph means two things.
 
 | Concept | Icon | Where |
 |---|---|---|
-| Jnana | the brand mark, the found-row stack (see [Brand mark and loading animation](#brand-mark-and-loading-animation)); the app still ships the older cylinder glyph `jnana-mark` until it is replaced | first run |
+| Jnana | the brand mark, the found-row stack, drawn by `jnana_ui::BrandMark` (see [Brand mark and loading animation](#brand-mark-and-loading-animation)) | title bar, splash, first run, no connection, About |
 | Schema | `folder` / `folder-open` when expanded | tree |
 | Table | `table` | tree, palette |
 | View | `view` (an eye in an open frame) | tree, palette |
@@ -141,7 +141,17 @@ then comes back round. Nothing else moves.
 | Off screen | For about one eighth of a turn the lit part is behind the cube and no lapis shows; that is intended |
 | Reduced motion | Show the static mark, not the animation (the SVG does this itself) |
 
-Where it is used: app-level waits that have no other progress to show, such as
+Where the mark is used (`jnana_ui::BrandMark`, theme ink and primary): the
+title bar's left end above the rail, 18 px, opening About; the first-run
+screen, 56 px above the heading; "No connection open", 36 px above the
+heading; Preferences › About, 48 px at the top. Not in empty query tabs,
+results, menus, dialogs or the status bar.
+
+**Splash.** When opening takes longer than 200 ms, the window shows the
+loading mark, the name and the version until the workspace is ready, at least
+600 ms, then fades out in 150 ms (`crates/app/src/startup.rs`).
+
+Where the loading animation is used: app-level waits that have no other progress to show, such as
 the startup splash and the first connection of a session, shown at 32 to 96
 px, centred, with a plain text label under it ("Connecting to shop…"). Inline
 and row-level waits (running tab, connection test, a running statement) keep
@@ -197,8 +207,9 @@ Sidebar workspace + document tabs (a "document workspace" shell).
   truncate their names; below 8 rem the strip scrolls and gets an overflow
   menu; narrow tabs show the close button only on the tab in front. Failed and
   lost read from the indicator's shape, with the words in the tooltip and the
-  sidebar and status bar. No brand mark and no search box: `⌘K` opens the
-  palette, which also lists the saved connections.
+  sidebar and status bar. The brand mark heads the title bar's left end, above the
+  rail (it opens About); no search box: `⌘K` opens the palette, which also
+  lists the saved connections.
 * Each connection keeps its own query tabs and remembers which is in front;
   the query `+` and `Ctrl/⌘+T` add one to the connection in front, `Ctrl/⌘+W`
   closes the query tab in front. Opening SQL from the tree, the palette or

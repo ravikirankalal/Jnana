@@ -47,7 +47,20 @@ struct PreferencesView {
 }
 
 pub fn open_preferences(window: &mut Window, cx: &mut App) {
-    let view = cx.new(|cx| PreferencesView::new(window, cx));
+    open_at(Section::Shortcuts, window, cx);
+}
+
+/// Preferences opened at About (the title bar's mark opens it).
+pub fn open_about(window: &mut Window, cx: &mut App) {
+    open_at(Section::About, window, cx);
+}
+
+fn open_at(section: Section, window: &mut Window, cx: &mut App) {
+    let view = cx.new(|cx| {
+        let mut view = PreferencesView::new(window, cx);
+        view.section = section;
+        view
+    });
     // 760×540 as drawn (at Jnana's 15px rem), centred on the scrim.
     let width = rems(50.75).to_pixels(window.rem_size());
     window.open_dialog(cx, move |dialog, _, _| dialog.w(width).p_0().centered().close_button(false).child(view.clone()));
@@ -381,6 +394,7 @@ impl PreferencesView {
             .child(
                 v_flex()
                     .gap_1()
+                    .child(div().pb_3().child(jnana_ui::BrandMark::new("about-mark", gpui_kit::px(48.))))
                     .child(Self::heading("About"))
                     .child(div().text_sm().child(version))
                     .child(

@@ -1271,11 +1271,23 @@ impl Workspace {
                     .disabled(!self.nav.can_go_forward())
                     .on_click(self.listener_for(ShellCommand::NavigateForward, cx)),
             );
+        // The mark heads the rail's column: always there, it says which app
+        // this is. It opens About.
+        let mark = h_flex().flex_none().w(jnana_ui::RAIL_WIDTH).h_full().justify_center().child(
+            Button::new("brand-mark")
+                .ghost()
+                .small()
+                .accessibility_label("About Jnana")
+                .tooltip("About Jnana")
+                .child(jnana_ui::BrandMark::new("brand-mark-glyph", px(18.)))
+                .on_click(|_, window, cx| crate::preferences::open_about(window, cx)),
+        );
         h_flex()
             .flex_1()
             .min_w_0()
             .h_full()
             .pr_2()
+            .child(mark)
             .child(controls)
             .child(self.render_connection_tabs(window, cx))
             .into_any_element()
@@ -2110,6 +2122,7 @@ impl Workspace {
                             v_flex()
                                 .px_3()
                                 .gap_1()
+                                .child(div().pb_3().child(jnana_ui::BrandMark::new("no-connection-mark", px(36.))))
                                 .child(div().text_lg().font_weight(gpui_kit::FontWeight::SEMIBOLD).child("No connection open"))
                                 .child(
                                     div()

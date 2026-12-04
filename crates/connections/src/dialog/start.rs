@@ -386,6 +386,7 @@ impl Render for StartView {
                 .child(
                     v_flex()
                         .gap(cv(6.))
+                        .child(div().pb(cv(14.)).child(jnana_ui::BrandMark::new("start-mark", gpui_kit::px(56.))))
                         .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Where’s your database?"))
                         .child(
                             div()
