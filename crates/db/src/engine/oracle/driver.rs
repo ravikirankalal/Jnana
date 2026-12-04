@@ -7,7 +7,8 @@ use std::time::Instant;
 use anyhow::{Result, anyhow};
 use oracle_rs::{Config, Connection, LobValue, OracleType, Value};
 
-use super::{
+use crate::bind::Bind;
+use crate::{
     connect::Endpoint,
     Column, ConnectionProfile, Engine, Exec, Origin, ServerInfo, Tracer,
     sql::quote_literal,
@@ -304,10 +305,14 @@ FROM dual";
         })
     }
 
-    pub async fn execute(&self, stmt: &str, sink: &mut Sink<'_>) -> Result<Exec> {
+    /// With `binds`: numbers bind as Oracle numbers (so the session's NLS
+    /// settings cannot change them), everything else as strings that the
+    /// placeholder's wrapper converts (`TO_DATE(:1, …)`, `HEXTORAW(:1)`).
+    pub async fn execute(&self, stmt: &str, binds: &[Bind], sink: &mut Sink<'_>) -> Result<Exec> {
+        let values: Vec<Value> = binds.iter().map(bind_value).collect();
         let mut result = {
             let _running = Running::start(&self.running);
-            match self.session.execute(stmt, &[]).await {
+            match self.session.execute(stmt, &values).await {
                 Ok(r) => r,
                 Err(e) => return Ok(Exec::Error(describe_error(&e))),
             }
@@ -401,6 +406,42 @@ FROM dual";
         {
             let _ = h.shutdown();
         }
+    }
+}
+
+/// The driver value of a bound value (see [`OraSession::execute`]).
+fn bind_value(b: &Bind) -> Value {
+    match b.value.as_deref() {
+        None => Value::Null,
+        Some(v) if b.kind == crate::ValueKind::Number => Value::Number(oracle_rs::types::OracleNumber::new(v.trim())),
+        Some(v) => Value::String(crate::engine::oracle::dialect::bound_text(b, v)),
+    }
+}
+
+
+impl crate::engine::SessionDriver for OraSession {
+    fn execute<'a>(
+        &'a self,
+        stmt: &'a str,
+        binds: &'a [Bind],
+        sink: &'a mut Sink<'_>,
+        _early_stop: Option<&'a crate::control::Canceller>,
+    ) -> futures::future::BoxFuture<'a, Result<Exec>> {
+        let b = self;
+        let early_stop = _early_stop; let _ = early_stop;
+        Box::pin(async move { b.execute(stmt, binds, sink).await })
+    }
+
+    fn ping(&self) -> futures::future::BoxFuture<'_, bool> {
+        Box::pin(OraSession::ping(self))
+    }
+
+    fn close(&self) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(OraSession::close(self))
+    }
+
+    fn target(&self) -> crate::control::Target {
+        crate::control::Target::OracleSidSerial(self.sid_serial().to_string())
     }
 }
 

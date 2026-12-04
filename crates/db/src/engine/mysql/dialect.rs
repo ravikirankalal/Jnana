@@ -1,0 +1,242 @@
+//! MySQL's dialect (moved from the `match engine` arms of `sql.rs`,
+//! `safety.rs`, `gate.rs`, `session.rs` and `sql/table_query.rs`).
+
+use crate::bind::Bind;
+use crate::engine::{Dialect, LiteralStyle, common_literal, single_quoted};
+use crate::gate::{Guard, assigns, has_pair, switch_words};
+use crate::safety::{ClassRules, SafetyCheck, StatementClass, classify_by, lexemes, mariadb_before_11_1, quote, words};
+use crate::session::TxnStep;
+use crate::sql::{self, LexRules, TxnEffect};
+use crate::{ConnectionProfile, Engine, Plan};
+
+pub(crate) struct MyDialect;
+
+pub(crate) static LEX: LexRules = LexRules {
+    hash_comments: true,
+    slash_blocks: false,
+    q_quotes: false,
+    backslash_escapes: true,
+    backticks: true,
+    dollar_quotes: false,
+    colon_params: false,
+    executable_comments: true,
+};
+
+const CLASS: ClassRules = ClassRules { select_into_writes: true, begin_is_block: false };
+
+impl Dialect for MyDialect {
+    fn engine(&self) -> Engine {
+        Engine::MySql
+    }
+
+    fn lex_rules(&self) -> &'static LexRules {
+        &LEX
+    }
+
+    fn classify(&self, stmt: &str) -> StatementClass {
+        classify_by(stmt, &LEX, CLASS)
+    }
+
+    /// Autocommit: `BEGIN` / `START TRANSACTION` open a transaction; DDL,
+    /// `RENAME` and `LOCK` commit implicitly.
+    fn txn_effect(&self, stmt: &str) -> TxnEffect {
+        let (common, first, second) = sql::txn_effect_common(stmt);
+        if let Some(e) = common {
+            return e;
+        }
+        match first.as_str() {
+            "BEGIN" => TxnEffect::Opens,
+            "START" if second == "TRANSACTION" => TxnEffect::Opens,
+            "CREATE" | "ALTER" | "DROP" | "TRUNCATE" | "RENAME" | "LOCK" => TxnEffect::Closes,
+            _ => TxnEffect::None,
+        }
+    }
+
+    /// BEGIN commits an open transaction first. With autocommit off (a
+    /// confirm-commits connection, decision D8) a write, or a session
+    /// statement that reads tables (`SET @x = (SELECT f())`), opens one too.
+    fn txn_step(&self, stmt: &str, autocommit_off: bool) -> TxnStep {
+        let effect = self.txn_effect(stmt);
+        let begin_commits = effect == TxnEffect::Opens && self.classify(stmt) == StatementClass::Transaction;
+        let step = TxnStep::explicit(stmt, effect, begin_commits, true);
+        if step != TxnStep::None || !autocommit_off {
+            return step;
+        }
+        let class = self.classify(stmt);
+        let opens = class == StatementClass::Write
+            || (class == StatementClass::Session && lexemes(stmt, Engine::MySql).iter().any(|l| l.text == "SELECT"));
+        if opens { TxnStep::Opens } else { TxnStep::None }
+    }
+
+    /// DDL and `LOCK` / `UNLOCK TABLES`.
+    fn implicit_commit(&self, stmt: &str) -> bool {
+        self.classify(stmt) == StatementClass::Ddl || {
+            let w = words(stmt, Engine::MySql);
+            matches!(w.first().map(String::as_str), Some("LOCK" | "UNLOCK")) && w.get(1).is_some_and(|x| x == "TABLES")
+        }
+    }
+
+    fn switches_read_only_off(&self, stmt: &str) -> bool {
+        const NAMES: [&str; 2] = ["TRANSACTION_READ_ONLY", "TX_READ_ONLY"];
+        const OFF: [&str; 4] = ["0", "OFF", "FALSE", "DEFAULT"];
+        let w = switch_words(stmt, Engine::MySql);
+        let first = w.first().map(String::as_str).unwrap_or("");
+        let second = w.get(1).map(String::as_str).unwrap_or("");
+        let read_write = has_pair(&w, "READ", "WRITE");
+        (first == "SET" && w.iter().take(3).any(|x| x == "TRANSACTION") && read_write)
+            || (first == "START" && second == "TRANSACTION" && read_write)
+            || assigns(&w, &NAMES, &OFF)
+    }
+
+    fn switches_autocommit_on(&self, stmt: &str) -> bool {
+        assigns(&switch_words(stmt, Engine::MySql), &["AUTOCOMMIT"], &["1", "ON", "TRUE", "DEFAULT"])
+    }
+
+    /// A deadlock, error 1213 (read from the `ERROR 1213 (40001): ...` prefix
+    /// the driver renders, so localized messages are recognized too).
+    fn server_rolled_back(&self, message: &str) -> bool {
+        message.starts_with("ERROR 1213 ")
+    }
+
+    /// A failed MySQL COMMIT leaves the transaction as it was.
+    fn failed_commit_rolled_back(&self, _message: &str) -> bool {
+        false
+    }
+
+    /// `USE`, and `DROP DATABASE` / `DROP SCHEMA` (of the current one).
+    fn may_change_session_schema(&self, stmt: &str) -> bool {
+        let w = sql::leading_keywords(stmt, 3);
+        let word = |i: usize| w.get(i).map(String::as_str).unwrap_or("");
+        match word(0) {
+            "USE" => true,
+            "DROP" => matches!(word(1), "DATABASE" | "SCHEMA"),
+            _ => false,
+        }
+    }
+
+    fn guard_statements(&self, guard: Guard) -> (Option<&'static str>, Option<&'static str>) {
+        match guard {
+            Guard::None => (None, None),
+            Guard::ReadTxn => (Some("START TRANSACTION READ ONLY"), Some("ROLLBACK")),
+            Guard::Begin => (Some("START TRANSACTION"), None),
+        }
+    }
+
+    fn quote_ident(&self, ident: &str) -> String {
+        format!("`{}`", ident.replace('`', "``"))
+    }
+
+    /// Backslashes are doubled unless the session runs with `NO_BACKSLASH_ESCAPES`.
+    fn quote_literal(&self, s: &str, style: LiteralStyle) -> String {
+        single_quoted(s, style.mysql_backslash_escapes)
+    }
+
+    fn literal(&self, type_name: &str, value: Option<&str>, style: LiteralStyle) -> String {
+        common_literal(self, type_name, value, style, "1", "0")
+    }
+
+    fn placeholder(&self, _n: usize, _bind: &Bind) -> String {
+        "?".into()
+    }
+
+    fn insert_defaults(&self, table: &str, _first_column: &str) -> String {
+        format!("INSERT INTO {table} () VALUES ()")
+    }
+
+    fn limit_clause(&self, limit: usize) -> String {
+        format!(" LIMIT {limit}")
+    }
+
+    fn page_clause(&self, offset: usize, count: usize) -> String {
+        format!(" LIMIT {count} OFFSET {offset}")
+    }
+
+    fn like_condition(&self, col: &str, pattern: &str, negate: bool, _text_column: bool) -> String {
+        let not = if negate { "NOT " } else { "" };
+        format!("{col} {not}LIKE {pattern} ESCAPE '!'")
+    }
+
+    fn bool_condition(&self, col: &str, value: bool) -> String {
+        format!("{col} IS {}", if value { "TRUE" } else { "FALSE" })
+    }
+
+    fn schema_switch_sql(&self, schema: &str, _search_path: Option<&str>) -> String {
+        format!("USE {}", self.quote_ident(schema))
+    }
+
+    fn current_schema_sql(&self) -> &'static str {
+        "SELECT DATABASE()"
+    }
+
+    /// Ordinary names need no backticks.
+    fn completion_ident(&self, name: &str) -> String {
+        if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') { name.to_string() } else { self.quote_ident(name) }
+    }
+
+    /// Timeout (MariaDB's variable or MySQL's) and the profile's SQL mode.
+    fn setup_statements(&self, p: &ConnectionProfile, mariadb: bool) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(t) = p.statement_timeout {
+            if mariadb {
+                out.push(format!("SET SESSION max_statement_time = {:.3}", t.as_secs_f64().max(0.001)));
+            } else {
+                out.push(format!("SET SESSION max_execution_time = {}", t.as_millis().max(1)));
+            }
+        }
+        let mode = p.engine_settings.mysql.sql_mode.trim();
+        if !mode.is_empty() {
+            out.push(format!("SET SESSION sql_mode = {}", quote(mode)));
+        }
+        out
+    }
+
+    /// Read-only, and autocommit off for confirm-commits connections.
+    fn safety_statements(&self, p: &ConnectionProfile) -> Vec<String> {
+        let mut out = Vec::new();
+        if p.read_only {
+            out.push("SET SESSION TRANSACTION READ ONLY".into());
+        }
+        if p.confirms_commits() {
+            out.push("SET SESSION autocommit = 0".into());
+        }
+        out
+    }
+
+    /// MariaDB before 11.1 names the read-only variable `tx_read_only`.
+    fn safety_checks(&self, p: &ConnectionProfile, version: &str) -> Vec<SafetyCheck> {
+        let mut out = Vec::new();
+        if p.read_only {
+            out.push(SafetyCheck {
+                sql: if mariadb_before_11_1(version) {
+                    "SELECT @@session.tx_read_only"
+                } else {
+                    "SELECT @@session.transaction_read_only"
+                },
+                expect: "1",
+                restore: "SET SESSION TRANSACTION READ ONLY",
+                detail: crate::safety::READ_ONLY_NOT_SET,
+            });
+        }
+        if p.confirms_commits() {
+            out.push(SafetyCheck {
+                sql: "SELECT @@session.autocommit",
+                expect: "0",
+                restore: "SET SESSION autocommit = 0",
+                detail: crate::safety::AUTOCOMMIT_NOT_OFF,
+            });
+        }
+        out
+    }
+
+    fn explain_sql(&self, stmt: &str, analyze: bool, mariadb: bool) -> Option<String> {
+        Some(match (analyze, mariadb) {
+            (false, _) => format!("EXPLAIN FORMAT=JSON {stmt}"),
+            (true, true) => format!("ANALYZE FORMAT=JSON {stmt}"),
+            (true, false) => format!("EXPLAIN ANALYZE {stmt}"),
+        })
+    }
+
+    fn parse_plan(&self, raw: &str, analyze: bool, mariadb: bool) -> anyhow::Result<Plan> {
+        if analyze && !mariadb { super::plan::parse_mysql_tree(raw) } else { super::plan::parse_mysql_json(raw, analyze) }
+    }
+}

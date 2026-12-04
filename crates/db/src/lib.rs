@@ -1,7 +1,9 @@
 //! Database layer: one enum-dispatched backend per engine, a shared result model,
 //! and the activity log that records every statement Jnana sends to a server.
 
+pub mod bind;
 pub mod connect;
+pub mod engine;
 pub mod control;
 pub mod discover;
 pub mod fmt;
@@ -14,9 +16,6 @@ pub mod plan;
 mod profile;
 mod run;
 mod user;
-mod mysql;
-mod oracle;
-mod postgres;
 pub mod sql;
 pub mod store;
 pub mod stream;
@@ -59,6 +58,11 @@ pub use run::{RunCancel, RunDone, RunDropped, RunHandle};
 #[cfg(any(test, feature = "test-support"))]
 pub use run::RunProbe;
 pub use user::UserSession;
+pub use bind::{Bind, BindError, BoundStatement};
+pub use engine::{
+    BindStyle, Catalog, CatalogShape, ContainerLevel, DdlSource, Dialect, EngineCapabilities, LiteralStyle, ObjectChildren,
+    StatementKind,
+};
 
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -124,6 +128,25 @@ impl Engine {
             Engine::MySql => "MY",
             Engine::Oracle => "OR",
         }
+    }
+
+    /// Other ports the engine is commonly found on (the connect hint).
+    pub fn alternate_ports(self) -> &'static [u16] {
+        match self {
+            Engine::Postgres => &[5432, 5433, 5434, 5435],
+            Engine::MySql => &[3306, 3307, 3308, 33060],
+            Engine::Oracle => &[1521, 1522, 1523, 2484],
+        }
+    }
+
+    /// The Open stage selects a database ("Select shop") rather than opening it.
+    pub fn selects_database(self) -> bool {
+        matches!(self, Engine::MySql)
+    }
+
+    /// The profile can name a TNS alias, and TLS comes from a wallet (transport).
+    pub fn uses_tns(self) -> bool {
+        matches!(self, Engine::Oracle)
     }
 
     pub fn default_port(self) -> u16 {
@@ -279,11 +302,10 @@ pub(crate) const RUN_STOPPED: &str = "Not run: the run was stopped.";
 /// A statement sent to a session already closed.
 pub(crate) const SESSION_CLOSED: &str = "Not run: the session was closed.";
 
-/// What [`Connection::apply_edits`] committed.
+/// What [`UserSession::apply_edits`] committed (the plan Review showed is
+/// what ran).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppliedEdits {
-    /// The exact script that ran (see [`sql::edit_script`]).
-    pub sql: String,
     /// Statements run between BEGIN and COMMIT.
     pub statements: usize,
 }
@@ -300,6 +322,8 @@ pub struct StatementResult {
     /// Something to say about a statement that ran (the read-only drift
     /// it caused was restored).
     pub note: Option<String>,
+    /// Read, write or DDL, by the session's dialect (for presentation).
+    pub kind: engine::StatementKind,
 }
 
 /// The outcome of a COMMIT the link dropped under (the approved "Outcome
@@ -398,6 +422,9 @@ pub struct ColumnInfo {
     /// (Oracle); elsewhere false, and the constraints tell.
     pub foreign_key: bool,
     pub default: Option<String>,
+    /// The base type a bound value is cast to, without modifiers
+    /// (PostgreSQL: `format_type(atttypid, NULL)`); `None` elsewhere.
+    pub bind_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -439,16 +466,78 @@ pub struct ActivityEntry {
     /// The user session that ran it; `None` for the metadata and control
     /// lanes. Data only for now (Activity does not show it).
     pub session: Option<SessionId>,
+    /// A bound statement's SQL and values (generated edits): `sql` then has
+    /// the engine's placeholders (decision D5, step 6.2).
+    pub binds: Option<Arc<bind::BoundStatement>>,
+    /// The engine of the connection (to render `binds`); `None` when unknown.
+    pub engine: Option<Engine>,
+}
+
+impl ActivityEntry {
+    /// The statement cell: the first line of the SQL, then the values of a
+    /// bound statement (`  -- $1 = 'cancelled', $2 = 10`, copy C3).
+    pub fn statement_line(&self) -> String {
+        let first = self.sql.lines().next().unwrap_or("").to_string();
+        match (&self.binds, self.engine) {
+            (Some(b), Some(e)) if !b.binds.is_empty() => format!("{first}  -- {}", b.values_line(e, engine::LiteralStyle::default())),
+            _ => first,
+        }
+    }
+
+    /// What Copy cell copies: the full SQL, with a bound statement's values
+    /// comment on its own line.
+    pub fn copied_sql(&self) -> String {
+        match (&self.binds, self.engine) {
+            (Some(b), Some(e)) => b.copied(e, engine::LiteralStyle::default()),
+            _ => self.sql.clone(),
+        }
+    }
+
+    /// A bound statement written with literals ("Copy as literal SQL");
+    /// `None` for a statement without values.
+    pub fn literal_sql(&self) -> Option<String> {
+        match (&self.binds, self.engine) {
+            (Some(b), Some(e)) if !b.binds.is_empty() => Some(b.literal(e, engine::LiteralStyle::default())),
+            _ => None,
+        }
+    }
+}
+
+/// A page of the log read by cursor ([`ActivityLog::read`]).
+#[derive(Debug, Clone, Default)]
+pub struct LogPage {
+    /// Entries after the cursor, oldest first.
+    pub entries: Vec<ActivityEntry>,
+    /// The newest sequence number in the log (the next cursor when the page
+    /// holds everything).
+    pub last_seq: u64,
+    /// Entries after the cursor the ring already dropped.
+    pub missed: u64,
 }
 
 #[derive(Default)]
 struct LogInner {
     entries: std::collections::VecDeque<ActivityEntry>,
     last_seq: u64,
+    /// Highest sequence number dropped by trimming (not by `clear`).
+    trimmed_through: u64,
+    /// Entries kept with `Origin::User`.
+    user: usize,
 }
 
-#[derive(Clone, Default)]
-pub struct ActivityLog(Arc<Mutex<LogInner>>);
+/// The statement log: a ring of the last [`ActivityLog::CAP`] statements,
+/// read by sequence number.
+#[derive(Clone)]
+pub struct ActivityLog {
+    inner: Arc<Mutex<LogInner>>,
+    seq: Arc<tokio::sync::watch::Sender<u64>>,
+}
+
+impl Default for ActivityLog {
+    fn default() -> Self {
+        Self { inner: Arc::default(), seq: Arc::new(tokio::sync::watch::Sender::new(0)) }
+    }
+}
 
 impl ActivityLog {
     const CAP: usize = 5_000;
@@ -456,42 +545,78 @@ impl ActivityLog {
     /// Appends `entry`, overwriting its `seq` with the next sequence number,
     /// which it returns.
     pub fn push(&self, mut entry: ActivityEntry) -> u64 {
-        let mut log = self.0.lock();
-        if log.entries.len() >= Self::CAP {
-            log.entries.drain(..Self::CAP / 10);
-        }
-        log.last_seq += 1;
-        entry.seq = log.last_seq;
-        log.entries.push_back(entry);
-        log.last_seq
+        let seq = {
+            let mut log = self.inner.lock();
+            if log.entries.len() >= Self::CAP {
+                let dropped: Vec<ActivityEntry> = log.entries.drain(..Self::CAP / 10).collect();
+                log.user -= dropped.iter().filter(|e| e.origin == Origin::User).count();
+                if let Some(last) = dropped.last() {
+                    log.trimmed_through = last.seq;
+                }
+            }
+            log.last_seq += 1;
+            entry.seq = log.last_seq;
+            if entry.origin == Origin::User {
+                log.user += 1;
+            }
+            log.entries.push_back(entry);
+            // Published under the lock, so the watch never goes back.
+            self.seq.send_replace(log.last_seq);
+            log.last_seq
+        };
+        seq
     }
 
-    pub fn snapshot(&self) -> Vec<ActivityEntry> {
-        self.0.lock().entries.iter().cloned().collect()
+    /// Entries with `seq > after`, oldest first, at most `max` (the oldest
+    /// ones); `missed` counts entries after `after` the ring already dropped.
+    pub fn read(&self, after: u64, max: usize) -> LogPage {
+        let log = self.inner.lock();
+        let start = log.entries.partition_point(|e| e.seq <= after);
+        LogPage {
+            entries: log.entries.range(start..).take(max).cloned().collect(),
+            last_seq: log.last_seq,
+            missed: log.trimmed_through.saturating_sub(after),
+        }
+    }
+
+    /// The last sequence number, updated on every push and clear
+    /// (runtime-agnostic: awaitable from any executor).
+    pub fn watch(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.seq.subscribe()
+    }
+
+    /// Entries kept: `(user, all)`.
+    pub fn counts(&self) -> (usize, usize) {
+        let log = self.inner.lock();
+        (log.user, log.entries.len())
     }
 
     /// Entries with `seq > seq`, oldest first; clones only those.
     pub fn since(&self, seq: u64) -> Vec<ActivityEntry> {
-        let log = self.0.lock();
-        let start = log.entries.partition_point(|e| e.seq <= seq);
-        log.entries.range(start..).cloned().collect()
+        self.read(seq, usize::MAX).entries
     }
 
     /// Sequence number of the newest entry ever pushed (0 if none).
     pub fn last_seq(&self) -> u64 {
-        self.0.lock().last_seq
+        self.inner.lock().last_seq
     }
 
     pub fn len(&self) -> usize {
-        self.0.lock().entries.len()
+        self.inner.lock().entries.len()
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
+    /// Drops every entry; the sequence keeps growing.
     pub fn clear(&self) {
-        self.0.lock().entries.clear()
+        let mut log = self.inner.lock();
+        log.entries.clear();
+        log.user = 0;
+        // Watchers see a change even though the sequence did not move.
+        let last = log.last_seq;
+        self.seq.send_modify(|s| *s = last);
     }
 }
 
@@ -503,6 +628,8 @@ pub struct Tracer {
     pub connection_id: Option<uuid::Uuid>,
     /// The user session it logs for; `None` for the lanes.
     pub session: Option<SessionId>,
+    /// The connection's engine, to render bound values.
+    pub engine: Option<Engine>,
     /// Told the sequence number of every entry it appends (the session's
     /// `LogAppended`). Never called with the session lock held.
     on_append: Option<Arc<dyn Fn(u64) + Send + Sync>>,
@@ -511,7 +638,13 @@ pub struct Tracer {
 impl Tracer {
     /// A tracer for `connection` that only appends to `log`.
     pub fn new(log: ActivityLog, connection: String, connection_id: Option<uuid::Uuid>) -> Self {
-        Self { log, connection, connection_id, session: None, on_append: None }
+        Self { log, connection, connection_id, session: None, engine: None, on_append: None }
+    }
+
+    /// The same tracer, naming the connection's engine.
+    pub fn with_engine(mut self, engine: Engine) -> Self {
+        self.engine = Some(engine);
+        self
     }
 
     /// A copy logging for user session `id`, announcing entries to `on_append`.
@@ -522,6 +655,22 @@ impl Tracer {
 
 impl Tracer {
     pub fn record(&self, origin: Origin, sql: &str, started: Instant, status: Result<String, String>) {
+        self.push(origin, sql.trim().to_string(), None, started, status);
+    }
+
+    /// Logs a bound statement: its SQL with placeholders, and its values.
+    pub fn record_bound(&self, origin: Origin, stmt: &bind::BoundStatement, started: Instant, status: Result<String, String>) {
+        self.push(origin, stmt.sql.trim().to_string(), Some(Arc::new(stmt.clone())), started, status);
+    }
+
+    fn push(
+        &self,
+        origin: Origin,
+        sql: String,
+        binds: Option<Arc<bind::BoundStatement>>,
+        started: Instant,
+        status: Result<String, String>,
+    ) {
         // Mirror to the `log` facade, so a terminal run shows what failed
         // without opening the Activity panel (see the app's `logging` module).
         let first_line = sql.trim().lines().next().unwrap_or_default();
@@ -535,10 +684,12 @@ impl Tracer {
             connection_id: self.connection_id,
             seq: 0,
             origin,
-            sql: sql.trim().to_string(),
+            sql,
             elapsed: started.elapsed(),
             status,
             session: self.session,
+            binds,
+            engine: self.engine,
         });
         if let Some(on_append) = &self.on_append {
             on_append(seq);
@@ -608,44 +759,52 @@ pub(crate) fn next_session_id(open: &[SessionId], limit: u8) -> Result<SessionId
 
 /// One user session's server connection.
 pub(crate) enum SessionBackend {
-    Postgres(postgres::PgSession),
-    MySql(mysql::MySession),
-    Oracle(oracle::OraSession),
+    Postgres(crate::engine::postgres::driver::PgSession),
+    MySql(crate::engine::mysql::driver::MySession),
+    Oracle(crate::engine::oracle::driver::OraSession),
 }
 
 impl SessionBackend {
-    /// Runs one statement. `early_stop` cancels a fetch the sink stopped
-    /// early (through the control lane).
-    pub(crate) async fn execute(&self, stmt: &str, sink: &mut stream::Sink<'_>, early_stop: Option<&control::Canceller>) -> Result<Exec> {
+    /// The engine's driver behind this session.
+    pub(crate) fn driver(&self) -> &dyn engine::SessionDriver {
         match self {
-            SessionBackend::Postgres(b) => b.execute(stmt, sink, early_stop).await,
-            SessionBackend::MySql(b) => b.execute(stmt, sink, early_stop).await,
-            SessionBackend::Oracle(b) => b.execute(stmt, sink).await,
+            SessionBackend::Postgres(b) => b,
+            SessionBackend::MySql(b) => b,
+            SessionBackend::Oracle(b) => b,
         }
+    }
+
+    /// Runs one statement, with `binds` for its placeholders (generated
+    /// edits only). `early_stop` cancels a fetch the sink stopped early
+    /// (through the control lane).
+    pub(crate) async fn execute(
+        &self,
+        stmt: &str,
+        binds: &[bind::Bind],
+        sink: &mut stream::Sink<'_>,
+        early_stop: Option<&control::Canceller>,
+    ) -> Result<Exec> {
+        self.driver().execute(stmt, binds, sink, early_stop).await
     }
 
     pub(crate) async fn ping(&self) -> bool {
-        match self {
-            SessionBackend::Postgres(b) => b.ping().await,
-            SessionBackend::MySql(b) => b.ping().await,
-            SessionBackend::Oracle(b) => b.ping().await,
-        }
+        self.driver().ping().await
     }
 
     pub(crate) async fn close(&self) {
-        match self {
-            SessionBackend::Postgres(b) => b.close().await,
-            SessionBackend::MySql(b) => b.close().await,
-            SessionBackend::Oracle(b) => b.close().await,
-        }
+        self.driver().close().await
     }
 
     /// What the control lane cancels for this session.
     pub(crate) fn target(&self) -> control::Target {
+        self.driver().target()
+    }
+
+    /// How literals are written for this session (MySQL: its SQL mode).
+    pub(crate) fn literal_style(&self) -> engine::LiteralStyle {
         match self {
-            SessionBackend::Postgres(b) => control::Target::Pid(b.pid()),
-            SessionBackend::MySql(b) => control::Target::Thread(b.thread()),
-            SessionBackend::Oracle(b) => control::Target::OracleSidSerial(b.sid_serial().to_string()),
+            SessionBackend::MySql(b) => b.literal_style(),
+            _ => engine::LiteralStyle::default(),
         }
     }
 }
@@ -804,7 +963,7 @@ impl Shared {
         let to = self.lane_target();
         let r = self.control.cancel(target, &to, tracer).await;
         let path = self.control.path();
-        let caps = Capabilities { cancel: path, session_limit: self.profile.session_limit() };
+        let caps = Capabilities { engine: self.profile.engine.capabilities(), cancel: path, session_limit: self.profile.session_limit() };
         self.set_capabilities(caps);
         r.map(|_| ())
     }
@@ -933,7 +1092,7 @@ impl Connection {
                 s.apply(session::Input::LogAppended { seq });
             }
         });
-        let tracer = Tracer { on_append: Some(on_append), ..Tracer::new(log, profile.display_name(), Some(profile.id)) };
+        let tracer = Tracer { on_append: Some(on_append), ..Tracer::new(log, profile.display_name(), Some(profile.id)).with_engine(profile.engine) };
         let transport = connect::establish_transport(&profile, &progress).await?;
         let dial = transport.dial();
         let label = format!("-- connect {} {}", profile.engine.label(), profile.target());
@@ -947,6 +1106,7 @@ impl Connection {
             reconnecting: tokio::sync::Mutex::new(()),
             control: control::ControlLane::new(profile.engine),
             capabilities: parking_lot::RwLock::new(Capabilities {
+                engine: profile.engine.capabilities(),
                 cancel: control::CancelPath::Unavailable(control::CancelUnavailable::LaneFailed { message: "not opened".into() }),
                 session_limit: limit,
             }),
@@ -964,7 +1124,7 @@ impl Connection {
         // Best effort: a server that refuses the read leaves it unknown.
         let _ = s1.refresh_current_schema().await;
         let cancel = detect_cancel(&shared, &s1).await;
-        *shared.capabilities.write() = Capabilities { cancel, session_limit: limit };
+        *shared.capabilities.write() = Capabilities { engine: profile.engine.capabilities(), cancel, session_limit: limit };
         session::start_upkeep(&s1);
         let conn = Arc::new(Self {
             profile,
@@ -1179,51 +1339,6 @@ impl Connection {
     }
 
     // -----------------------------------------------------------------------
-    // Thin wrappers over S1, for callers that have not moved to sessions.
-    // TODO(step 7): remove; UI crates read the projection by SessionKey.
-    // -----------------------------------------------------------------------
-
-    /// S1's state. TODO(step 7).
-    pub fn snapshot(&self) -> SessionSnapshot {
-        self.first().snapshot()
-    }
-
-    /// S1 has an open transaction. TODO(step 7).
-    pub fn in_transaction(&self) -> bool {
-        self.snapshot().txn.is_some()
-    }
-
-    /// S1's link is up. TODO(step 7).
-    pub fn is_alive(&self) -> bool {
-        self.snapshot().link == Link::Connected
-    }
-
-    /// S1's link. TODO(step 7).
-    pub fn status(&self) -> SessionStatus {
-        self.snapshot().link
-    }
-
-    /// S1's latency. TODO(step 7).
-    pub fn latency(&self) -> Option<Duration> {
-        self.snapshot().latency
-    }
-
-    /// S1's auto-rollback countdown. TODO(step 7).
-    pub fn auto_rollback_in(&self) -> Option<Duration> {
-        self.first().auto_rollback_in()
-    }
-
-    /// S1's server details. TODO(step 7).
-    pub fn server_info(&self) -> ServerInfo {
-        self.first().server_info()
-    }
-
-    /// S1's current schema. TODO(step 7).
-    pub fn current_schema(&self) -> Option<String> {
-        self.first().current_schema()
-    }
-
-    // -----------------------------------------------------------------------
     // Metadata, through the scheduler
     // -----------------------------------------------------------------------
 
@@ -1302,7 +1417,7 @@ impl Connection {
         r: MetaRequest,
     ) -> MetaTicket<Arc<PartialDetails>> {
         let (s, n) = (schema.to_string(), name.to_string());
-        let key_part = if self.engine() == Engine::Oracle { part } else { DetailsPart::Columns };
+        let key_part = if self.engine().capabilities().details_by_part { part } else { DetailsPart::Columns };
         self.submit(
             meta::MetaKey::Part(s.clone(), n.clone(), kind, key_part),
             r,
@@ -1348,7 +1463,7 @@ impl Connection {
     /// Databases on the server, for the "pick database" step. MySQL: its
     /// databases (schemas); Oracle: the current container.
     pub fn list_databases(&self, r: MetaRequest) -> MetaTicket<Arc<Vec<DatabaseInfo>>> {
-        let current = self.server_info().current_database;
+        let current = self.first().server_info().current_database;
         self.submit(
             meta::MetaKey::Databases,
             r,
@@ -1368,8 +1483,8 @@ impl Connection {
     /// short-lived connection to it (as a metadata job); MySQL's schema is
     /// the database itself; Oracle lists the users that own objects.
     pub fn list_schemas(&self, db: &str, r: MetaRequest) -> MetaTicket<Arc<Vec<SchemaInfo>>> {
-        let current_schema = self.current_schema();
-        let current_db = self.server_info().current_database;
+        let current_schema = self.first().current_schema();
+        let current_db = self.first().server_info().current_database;
         let db = db.to_string();
         let shared = Arc::downgrade(&self.shared);
         self.submit(
@@ -1402,15 +1517,7 @@ fn meta_opener(shared: std::sync::Weak<Shared>) -> meta::Opener {
             let dial = shared.transport.read().dial();
             let (p, ep) = (&dial.resolved, &dial.endpoint);
             let b = tokio::time::timeout(connect::SIGN_IN_TIMEOUT, async {
-                Ok::<_, anyhow::Error>(match p.engine {
-                    Engine::Postgres => meta::MetaBackend::Postgres(meta::postgres::PgMeta::new(postgres::PgSession::connect_plain(p, ep).await?)),
-                    Engine::MySql => meta::MetaBackend::MySql(meta::mysql::MyMeta::new(mysql::MySession::connect_plain(p, ep).await?)),
-                    Engine::Oracle => meta::MetaBackend::Oracle(meta::oracle::OraMeta::new(
-                        oracle::OraSession::open(p, ep).await?,
-                        shared.info.current_user.clone(),
-                        &shared.info.version,
-                    )),
-                })
+                engine::open_meta(p, ep, &shared.info).await
             })
             .await
             .map_err(|_| anyhow::anyhow!("The metadata session did not open within {} s.", connect::SIGN_IN_TIMEOUT.as_secs()))??;
@@ -1461,11 +1568,7 @@ pub(crate) async fn open_backend_at(
     label: &str,
 ) -> Result<(SessionBackend, ServerInfo)> {
     let started = Instant::now();
-    let opened = match profile.engine {
-        Engine::Postgres => postgres::PgSession::connect(profile, ep, tracer).await.map(|(b, i)| (SessionBackend::Postgres(b), i)),
-        Engine::MySql => mysql::MySession::connect(profile, ep, tracer).await.map(|(b, i)| (SessionBackend::MySql(b), i)),
-        Engine::Oracle => oracle::OraSession::connect(profile, ep, tracer).await.map(|(b, i)| (SessionBackend::Oracle(b), i)),
-    };
+    let opened = engine::open_session(profile, ep, tracer).await;
     match &opened {
         Ok((_, info)) => tracer.record(Origin::Internal, label, started, Ok(format!("connected · {}", info.version))),
         Err(e) => tracer.record(Origin::Internal, label, started, Err(format!("{e:#}"))),
@@ -1499,7 +1602,7 @@ pub(crate) async fn run_setup(backend: &SessionBackend, p: &ConnectionProfile, i
     for stmt in safety::setup_statements(p, mariadb) {
         let started = Instant::now();
         let mut sink = stream::Sink::collect(0);
-        let status = match backend.execute(&stmt, &mut sink, None).await {
+        let status = match backend.execute(&stmt, &[], &mut sink, None).await {
             Ok(Exec::Error(e)) => Err(e),
             Err(e) => Err(format!("{e:#}")),
             Ok(_) => Ok("set".to_string()),
@@ -1515,7 +1618,7 @@ pub(crate) async fn run_setup(backend: &SessionBackend, p: &ConnectionProfile, i
     for check in safety::safety_checks(p, &info.version) {
         let started = Instant::now();
         let mut sink = stream::Sink::collect(1);
-        let read = match backend.execute(check.sql, &mut sink, None).await {
+        let read = match backend.execute(check.sql, &[], &mut sink, None).await {
             Ok(Exec::Rows) => Ok(sink.into_result_set().cell(0, 0).unwrap_or_default().trim().to_string()),
             Ok(Exec::Affected(_)) => Err("no rows".to_string()),
             Ok(Exec::Error(e)) => Err(e),
@@ -1530,17 +1633,29 @@ pub(crate) async fn run_setup(backend: &SessionBackend, p: &ConnectionProfile, i
             Err(e) => return Err(SetupError { hint: check.detail.into(), message: e }),
         }
     }
+    if p.engine.capabilities().reads_sql_mode {
+        // The literal preview escapes as the server will (open item C9).
+        const SQL_MODE: &str = "SELECT @@session.sql_mode";
+        let started = Instant::now();
+        let mut sink = stream::Sink::collect(1);
+        let read = match backend.execute(SQL_MODE, &[], &mut sink, None).await {
+            Ok(Exec::Rows) => Ok(sink.into_result_set().cell(0, 0).unwrap_or_default().to_string()),
+            Ok(Exec::Affected(_)) => Err("no rows".to_string()),
+            Ok(Exec::Error(e)) => Err(e),
+            Err(e) => Err(format!("{e:#}")),
+        };
+        tracer.record(Origin::Internal, SQL_MODE, started, read.as_ref().map(|_| "1 row".to_string()).map_err(Clone::clone));
+        // A failed read keeps the default style: it only shapes previews.
+        if let (Ok(mode), SessionBackend::MySql(b)) = (read, backend) {
+            b.set_literal_style(engine::LiteralStyle::from_sql_mode(&mode));
+        }
+    }
     Ok(())
 }
 
 /// A ready-to-run preview query for a table, in `engine`'s dialect.
 pub fn preview_sql(engine: Engine, obj: &DbObject, limit: usize) -> String {
-    let q = |s: &str| sql::quote_ident(s, engine);
-    let name = format!("{}.{}", q(&obj.schema), q(&obj.name));
-    match engine {
-        Engine::Oracle => format!("SELECT *\nFROM {name}\nFETCH FIRST {limit} ROWS ONLY"),
-        _ => format!("SELECT *\nFROM {name}\nLIMIT {limit}"),
-    }
+    engine.dialect().preview(&obj.schema, &obj.name, limit, false)
 }
 
 /// Why a gated run stopped before anything was sent.
@@ -1609,6 +1724,8 @@ mod tests {
             elapsed: Duration::ZERO,
             status: Ok(String::new()),
             session: None,
+            binds: None,
+            engine: None,
         }
     }
 
@@ -1626,7 +1743,7 @@ mod tests {
     #[test]
     fn connection_events_keep_each_sessions_order() {
         let fanout = Fanout::default();
-        let caps = Capabilities { cancel: control::CancelPath::ControlSession, session_limit: 3 };
+        let caps = Capabilities { engine: Engine::Postgres.capabilities(), cancel: control::CancelPath::ControlSession, session_limit: 3 };
         let snap = session::SessionCore::new(Instant::now(), None).snapshot();
         let first = vec![
             ConnectionEvent::Capabilities(caps.clone()),
@@ -1670,8 +1787,59 @@ mod tests {
             log.push(entry(&i.to_string()));
         }
         assert!(log.len() <= ActivityLog::CAP);
-        let all = log.snapshot();
+        let all = log.read(0, usize::MAX).entries;
         assert!(all.windows(2).all(|w| w[0].seq < w[1].seq));
         assert_eq!(all.last().unwrap().seq, log.last_seq());
+    }
+
+    #[test]
+    fn the_log_is_read_by_cursor() {
+        let log = ActivityLog::default();
+        let mut watch = log.watch();
+        for s in ["a", "b", "c", "d"] {
+            log.push(entry(s));
+        }
+        assert!(watch.has_changed().unwrap());
+        assert_eq!(*watch.borrow_and_update(), 4);
+        let page = log.read(1, 2);
+        assert_eq!(page.entries.iter().map(|e| e.sql.as_str()).collect::<Vec<_>>(), ["b", "c"]);
+        assert_eq!((page.last_seq, page.missed), (4, 0));
+        assert!(log.read(4, 10).entries.is_empty());
+        // Clear moves the watch although the sequence stays.
+        log.clear();
+        assert!(watch.has_changed().unwrap());
+        assert_eq!(log.counts(), (0, 0));
+        // After a trim, a reader behind it is told how many it missed.
+        let mut internal = entry("i");
+        internal.origin = Origin::Internal;
+        log.push(internal);
+        for i in 0..ActivityLog::CAP {
+            log.push(entry(&i.to_string()));
+        }
+        let page = log.read(4, 10);
+        assert_eq!(page.missed, (ActivityLog::CAP / 10) as u64);
+        assert_eq!(page.entries.len(), 10);
+        assert_eq!(page.entries[0].seq, 5 + (ActivityLog::CAP / 10) as u64);
+        let (user, all) = log.counts();
+        assert_eq!(all, log.len());
+        assert_eq!(user, all, "the internal entry was trimmed");
+    }
+
+    #[test]
+    fn a_bound_entry_shows_its_values() {
+        let stmt = bind::BoundStatement {
+            sql: "UPDATE public.orders SET status = $1 WHERE id = $2".into(),
+            binds: vec![
+                bind::Bind::new("status", "text", Some("cancelled".into())),
+                bind::Bind::new("id", "int8", Some("10".into())),
+            ],
+        };
+        let mut e = entry(&stmt.sql);
+        e.binds = Some(Arc::new(stmt));
+        e.engine = Some(Engine::Postgres);
+        assert_eq!(e.statement_line(), "UPDATE public.orders SET status = $1 WHERE id = $2  -- $1 = 'cancelled', $2 = 10");
+        assert_eq!(e.copied_sql(), "UPDATE public.orders SET status = $1 WHERE id = $2\n-- $1 = 'cancelled', $2 = 10");
+        assert_eq!(e.literal_sql().as_deref(), Some("UPDATE public.orders SET status = 'cancelled' WHERE id = 10"));
+        assert_eq!(entry("SELECT 1").literal_sql(), None);
     }
 }

@@ -124,18 +124,19 @@ pub struct ResultRows {
     order: Arc<Vec<usize>>,
     /// The table an INSERT targets, as written in the SQL.
     table: Option<String>,
-    engine: Engine,
+    /// `None`: no engine known, standard SQL quoting.
+    engine: Option<Engine>,
 }
 
 impl ResultRows {
     pub fn new(columns: Vec<Column>, cells: Arc<Vec<Option<Box<str>>>>, order: Arc<Vec<usize>>) -> Self {
-        Self { columns, cells, order, table: None, engine: Engine::Postgres }
+        Self { columns, cells, order, table: None, engine: None }
     }
 
     /// The source table INSERTs target and the engine whose quoting they use.
     pub fn with_source(mut self, table: Option<String>, engine: Engine) -> Self {
         self.table = table;
-        self.engine = engine;
+        self.engine = Some(engine);
         self
     }
 
@@ -242,9 +243,13 @@ impl ResultRows {
     fn inserts(&self, options: &FormatOptions) -> Vec<String> {
         let engine = self.engine;
         let table = self.table.as_deref().unwrap_or(FALLBACK_TABLE);
-        let target = table.split('.').map(|p| quote_ident(p, engine)).collect::<Vec<_>>().join(".");
+        let quote = |s: &str| match engine {
+            Some(engine) => quote_ident(s, engine),
+            None => jnana_db::sql::quote_ident_standard(s),
+        };
+        let target = table.split('.').map(quote).collect::<Vec<_>>().join(".");
         let head = if options.header {
-            let columns = self.columns.iter().map(|c| quote_ident(&c.name, engine)).collect::<Vec<_>>().join(", ");
+            let columns = self.columns.iter().map(|c| quote(&c.name)).collect::<Vec<_>>().join(", ");
             format!("INSERT INTO {target} ({columns}) VALUES")
         } else {
             format!("INSERT INTO {target} VALUES")
@@ -255,7 +260,7 @@ impl ResultRows {
             format!("({})", values.join(", "))
         };
         let rows: Vec<_> = self.rows().collect();
-        if engine == Engine::Oracle {
+        if engine.is_some_and(|e| !e.capabilities().multi_row_insert) {
             return rows.into_iter().map(|row| format!("{head} {};", tuple(row))).collect();
         }
         let mut lines = Vec::with_capacity(rows.len() + rows.len() / INSERT_BATCH + 1);
@@ -403,11 +408,14 @@ pub fn is_json_number(s: &str) -> bool {
 
 /// A value as an SQL literal: NULL, a bare number for number columns, else a
 /// quoted string the server casts to the column's type.
-fn sql_value(value: Option<&str>, kind: ValueKind, engine: Engine) -> String {
+fn sql_value(value: Option<&str>, kind: ValueKind, engine: Option<Engine>) -> String {
     match value {
         None => "NULL".into(),
         Some(v) if kind == ValueKind::Number && is_sql_number(v) => v.to_string(),
-        Some(v) => quote_literal(v, engine),
+        Some(v) => match engine {
+            Some(engine) => quote_literal(v, engine),
+            None => jnana_db::sql::quote_literal_standard(v),
+        },
     }
 }
 

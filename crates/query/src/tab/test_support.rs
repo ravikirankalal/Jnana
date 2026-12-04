@@ -117,8 +117,23 @@ fn done(stmt: usize, sql: &str, outcome: StreamOutcome) -> StreamEvent {
             error_kind: None,
             note: None,
             sent: true,
+            kind: Engine::Postgres.dialect().statement_kind(sql),
         },
     }
+}
+
+thread_local! {
+    static APPLIED: std::cell::RefCell<Vec<jnana_db::sql::EditPlan>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Records the plan Apply hands to `apply_edits` (the probe of the headless tests).
+pub fn note_applied_plan(plan: &jnana_db::sql::EditPlan) {
+    APPLIED.with(|a| a.borrow_mut().push(plan.clone()));
+}
+
+/// The plans Apply handed to `apply_edits` on this thread, oldest first.
+pub fn applied_plans() -> Vec<jnana_db::sql::EditPlan> {
+    APPLIED.with(|a| a.borrow().clone())
 }
 
 /// The events of statement `stmt` returning `rows` under `columns`

@@ -3,6 +3,7 @@
 //! (read-only mode, statement timeout, engine settings, session SQL).
 
 use super::{ConnectionProfile, Engine, sql};
+use crate::sql::LexRules;
 
 /// What a statement does, as far as its words tell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,22 +43,27 @@ pub(crate) struct Lexeme {
 /// `/*!50000 … */`, MariaDB's `/*M!100100 … */`) is read as its content,
 /// since the server runs it.
 pub(crate) fn lexemes(stmt: &str, engine: Engine) -> Vec<Lexeme> {
+    lexemes_by(stmt, engine.dialect().lex_rules())
+}
+
+/// [`lexemes`] by lexical `rules`.
+pub(crate) fn lexemes_by(stmt: &str, rules: &LexRules) -> Vec<Lexeme> {
     let mut out = Vec::new();
-    lexemes_into(stmt, engine, false, &mut out);
+    lexemes_into(stmt, rules, false, &mut out);
     out
 }
 
-fn lexemes_into(stmt: &str, engine: Engine, executable: bool, out: &mut Vec<Lexeme>) {
-    use sql::{TokenKind, tokenize};
-    for t in tokenize(stmt, engine) {
+fn lexemes_into(stmt: &str, rules: &LexRules, executable: bool, out: &mut Vec<Lexeme>) {
+    use sql::TokenKind;
+    for t in sql::lex(stmt, rules) {
         let text = &stmt[t.start..t.end];
         match t.kind {
             TokenKind::Whitespace => {}
             TokenKind::Comment => {
-                if engine == Engine::MySql
+                if rules.executable_comments
                     && let Some(inner) = executable_comment(text)
                 {
-                    lexemes_into(inner, engine, true, out);
+                    lexemes_into(inner, rules, true, out);
                 }
             }
             TokenKind::String => out.push(Lexeme { kind: t.kind, text: unquote_string(text).to_uppercase(), executable }),
@@ -82,9 +88,13 @@ fn unquote_string(text: &str) -> &str {
     }
 }
 
-fn words(stmt: &str, engine: Engine) -> Vec<String> {
+pub(crate) fn words(stmt: &str, engine: Engine) -> Vec<String> {
+    words_by(stmt, engine.dialect().lex_rules())
+}
+
+pub(crate) fn words_by(stmt: &str, rules: &LexRules) -> Vec<String> {
     use sql::TokenKind;
-    lexemes(stmt, engine)
+    lexemes_by(stmt, rules)
         .into_iter()
         .filter(|l| matches!(l.kind, TokenKind::Keyword | TokenKind::Ident | TokenKind::Function | TokenKind::Type))
         .map(|l| l.text)
@@ -93,9 +103,9 @@ fn words(stmt: &str, engine: Engine) -> Vec<String> {
 
 /// Whether a MySQL executable comment in `stmt` holds words that change data
 /// or the schema (`SELECT 1 /*! ; DELETE FROM t */`).
-fn executable_comment_writes(stmt: &str, engine: Engine) -> bool {
-    engine == Engine::MySql
-        && lexemes(stmt, engine).iter().any(|l| {
+fn executable_comment_writes(stmt: &str, rules: &LexRules) -> bool {
+    rules.executable_comments
+        && lexemes_by(stmt, rules).iter().any(|l| {
             l.executable
                 && matches!(
                     l.text.as_str(),
@@ -114,15 +124,29 @@ const DML: [&str; 4] = ["INSERT", "UPDATE", "DELETE", "MERGE"];
 /// not know, is a [`StatementClass::Write`]; on MySQL an executable comment
 /// (`/*!50000 DELETE FROM t */`) is classified by its content.
 pub fn classify(stmt: &str, engine: Engine) -> StatementClass {
-    let class = classify_words(stmt, engine);
-    if matches!(class, StatementClass::Read | StatementClass::Session) && executable_comment_writes(stmt, engine) {
-        return StatementClass::Write;
-    }
-    class
+    engine.dialect().classify(stmt)
 }
 
-fn classify_words(stmt: &str, engine: Engine) -> StatementClass {
-    let w = words(stmt, engine);
+/// How a dialect reads a few statements differently (see [`classify_by`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ClassRules {
+    /// `SELECT … INTO` creates a table or a file (not in PL/SQL).
+    pub select_into_writes: bool,
+    /// `BEGIN` / `DECLARE` open a PL/SQL block (a write), not a transaction.
+    pub begin_is_block: bool,
+}
+
+/// [`classify`] by lexical and class rules (the dialects' shared core).
+pub(crate) fn classify_by(stmt: &str, rules: &LexRules, class: ClassRules) -> StatementClass {
+    let c = classify_words(stmt, rules, class);
+    if matches!(c, StatementClass::Read | StatementClass::Session) && executable_comment_writes(stmt, rules) {
+        return StatementClass::Write;
+    }
+    c
+}
+
+fn classify_words(stmt: &str, rules: &LexRules, class: ClassRules) -> StatementClass {
+    let w = words_by(stmt, rules);
     let first = w.first().map(String::as_str).unwrap_or("");
     let second = w.get(1).map(String::as_str).unwrap_or("");
     let has_dml = || w.iter().skip(1).any(|x| DML.contains(&x.as_str()));
@@ -132,7 +156,7 @@ fn classify_words(stmt: &str, engine: Engine) -> StatementClass {
         "SELECT" => {
             // SELECT … INTO creates a table (PostgreSQL) or a file (MySQL);
             // in PL/SQL it is not a top-level statement.
-            if w.iter().any(|x| x == "INTO") && engine != Engine::Oracle {
+            if w.iter().any(|x| x == "INTO") && class.select_into_writes {
                 StatementClass::Write
             } else {
                 StatementClass::Read
@@ -146,7 +170,7 @@ fn classify_words(stmt: &str, engine: Engine) -> StatementClass {
             let analyze = w.iter().any(|x| x == "ANALYZE");
             if analyze && (has_dml() || w.iter().any(|x| x == "CREATE")) { StatementClass::Write } else { StatementClass::Read }
         }
-        "BEGIN" | "DECLARE" if engine == Engine::Oracle => StatementClass::Write,
+        "BEGIN" | "DECLARE" if class.begin_is_block => StatementClass::Write,
         "BEGIN" | "START" | "COMMIT" | "ROLLBACK" | "SAVEPOINT" | "RELEASE" | "END" | "ABORT" => StatementClass::Transaction,
         "SET" if second == "TRANSACTION" => StatementClass::Transaction,
         "SET" | "USE" | "RESET" | "DISCARD" | "LISTEN" | "UNLISTEN" => StatementClass::Session,
@@ -165,16 +189,7 @@ pub fn is_write(stmt: &str, engine: Engine) -> bool {
 /// Whether `stmt` commits an open transaction by itself: DDL on MySQL and
 /// Oracle (PostgreSQL DDL is transactional), and MySQL `LOCK TABLES`.
 pub fn implicit_commit(stmt: &str, engine: Engine) -> bool {
-    match engine {
-        Engine::Postgres => false,
-        Engine::MySql => {
-            classify(stmt, engine) == StatementClass::Ddl || {
-                let w = words(stmt, engine);
-                matches!(w.first().map(String::as_str), Some("LOCK" | "UNLOCK")) && w.get(1).is_some_and(|x| x == "TABLES")
-            }
-        }
-        Engine::Oracle => classify(stmt, engine) == StatementClass::Ddl,
-    }
+    engine.dialect().implicit_commit(stmt)
 }
 
 /// The statements of `script` that would commit implicitly, to confirm
@@ -194,7 +209,7 @@ pub fn read_only_message(connection: &str) -> String {
     format!("{connection} is read-only. This statement writes, so it was not run. Turn off Read-only in the connection’s Safety settings to change data here.")
 }
 
-fn quote(s: &str) -> String {
+pub(crate) fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
@@ -203,26 +218,7 @@ fn quote(s: &str) -> String {
 /// SYSTEM`, `DISCARD ALL`…), for the refusal on a confirm-commits
 /// connection; `None` for any other statement or engine.
 pub fn outside_transaction_verb(stmt: &str, engine: Engine) -> Option<String> {
-    if engine != Engine::Postgres {
-        return None;
-    }
-    let w = words(stmt, engine);
-    let at = |i: usize| w.get(i).map(String::as_str).unwrap_or("");
-    let concurrently = w.iter().any(|x| x == "CONCURRENTLY");
-    let verb = match (at(0), at(1)) {
-        ("VACUUM", _) => "VACUUM".to_string(),
-        ("CREATE" | "DROP", "DATABASE" | "TABLESPACE") => format!("{} {}", at(0), at(1)),
-        ("CREATE", "UNIQUE") if at(2) == "INDEX" && concurrently => "CREATE INDEX CONCURRENTLY".into(),
-        ("CREATE" | "DROP", "INDEX") if concurrently => format!("{} INDEX CONCURRENTLY", at(0)),
-        ("REINDEX", "DATABASE" | "SYSTEM") => format!("REINDEX {}", at(1)),
-        ("REINDEX", _) if concurrently => "REINDEX CONCURRENTLY".into(),
-        ("ALTER", "SYSTEM") => "ALTER SYSTEM".into(),
-        ("DISCARD", "ALL") => "DISCARD ALL".into(),
-        ("CLUSTER", "") => "CLUSTER".into(),
-        ("ALTER", "TYPE") if w.windows(2).any(|p| p[0] == "ADD" && p[1] == "VALUE") => "ALTER TYPE … ADD VALUE".into(),
-        _ => return None,
-    };
-    Some(verb)
+    engine.dialect().outside_transaction_verb(stmt)
 }
 
 /// The table a `CREATE [LOCAL] TEMP|TEMPORARY TABLE` statement creates (as
@@ -230,7 +226,7 @@ pub fn outside_transaction_verb(stmt: &str, engine: Engine) -> Option<String> {
 /// tables outlive the session, so they are not counted.
 pub fn temp_table_name(stmt: &str) -> Option<String> {
     use sql::TokenKind;
-    let lex = lexemes(stmt, Engine::Postgres);
+    let lex = lexemes_by(stmt, &LexRules::STANDARD);
     let mut i = 0;
     let word = |i: usize| lex.get(i).map(|l| l.text.as_str()).unwrap_or("");
     if word(i) != "CREATE" {
@@ -252,7 +248,7 @@ pub fn temp_table_name(stmt: &str) -> Option<String> {
         return None;
     }
     // The name as written: find it again in the source to keep its case.
-    let tokens = sql::tokenize(stmt, Engine::Postgres);
+    let tokens = sql::lex(stmt, &LexRules::STANDARD);
     let mut seen = 0;
     for t in tokens {
         if matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment) {
@@ -270,21 +266,7 @@ pub fn temp_table_name(stmt: &str) -> Option<String> {
 /// profile's session SQL, so it cannot undo them): server read-only mode,
 /// and autocommit off for MySQL confirm-commits connections.
 pub fn safety_statements(p: &ConnectionProfile) -> Vec<String> {
-    let mut out = Vec::new();
-    match p.engine {
-        Engine::Postgres if p.read_only => out.push("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY".into()),
-        Engine::MySql => {
-            if p.read_only {
-                out.push("SET SESSION TRANSACTION READ ONLY".into());
-            }
-            if p.confirms_commits() {
-                out.push("SET SESSION autocommit = 0".into());
-            }
-        }
-        // No session-wide read-only mode: the statement check only.
-        _ => {}
-    }
-    out
+    p.engine.dialect().safety_statements(p)
 }
 
 /// The session setup run after every connect and reconnect, in order:
@@ -292,41 +274,7 @@ pub fn safety_statements(p: &ConnectionProfile) -> Vec<String> {
 /// safety statements last ([`safety_statements`]). `mariadb` picks
 /// MariaDB's timeout variable over MySQL's.
 pub fn setup_statements(p: &ConnectionProfile, mariadb: bool) -> Vec<String> {
-    let mut out = Vec::new();
-    match p.engine {
-        Engine::Postgres => {
-            if let Some(t) = p.statement_timeout {
-                out.push(format!("SET statement_timeout = {}", t.as_millis().max(1)));
-            }
-            let path = p.engine_settings.postgres.search_path.trim();
-            if !path.is_empty() {
-                out.push(format!("SET search_path TO {path}"));
-            }
-        }
-        Engine::MySql => {
-            if let Some(t) = p.statement_timeout {
-                if mariadb {
-                    out.push(format!("SET SESSION max_statement_time = {:.3}", t.as_secs_f64().max(0.001)));
-                } else {
-                    out.push(format!("SET SESSION max_execution_time = {}", t.as_millis().max(1)));
-                }
-            }
-            let mode = p.engine_settings.mysql.sql_mode.trim();
-            if !mode.is_empty() {
-                out.push(format!("SET SESSION sql_mode = {}", quote(mode)));
-            }
-        }
-        Engine::Oracle => {
-            // No session-wide read-only or timeout: the statement check and a
-            // client-side cancel cover those.
-            for (name, value) in &p.engine_settings.oracle.nls {
-                let name = name.trim();
-                if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-                    out.push(format!("ALTER SESSION SET {} = {}", name.to_ascii_uppercase(), quote(value)));
-                }
-            }
-        }
-    }
+    let mut out = p.engine.dialect().setup_statements(p, mariadb);
     out.extend(session_sql(p));
     out.extend(safety_statements(p));
     out
@@ -365,54 +313,11 @@ pub const AUTOCOMMIT_NOT_OFF: &str = "Autocommit could not be turned off.";
 /// `version` is the server's (`ServerInfo::version`): MariaDB before 11.1
 /// names the read-only variable `tx_read_only`.
 pub fn safety_checks(p: &ConnectionProfile, version: &str) -> Vec<SafetyCheck> {
-    let mut out = Vec::new();
-    match p.engine {
-        Engine::Postgres if p.read_only => {
-            out.push(SafetyCheck {
-                sql: "SHOW default_transaction_read_only",
-                expect: "on",
-                restore: "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
-                detail: READ_ONLY_NOT_SET,
-            });
-            // The default covers later transactions only: one the profile's
-            // SQL left open (BEGIN) stays read-write. Outside a transaction
-            // this reads the default.
-            out.push(SafetyCheck {
-                sql: "SHOW transaction_read_only",
-                expect: "on",
-                restore: "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
-                detail: READ_ONLY_TXN_OPEN,
-            });
-        }
-        Engine::MySql => {
-            if p.read_only {
-                out.push(SafetyCheck {
-                    sql: if mariadb_before_11_1(version) {
-                        "SELECT @@session.tx_read_only"
-                    } else {
-                        "SELECT @@session.transaction_read_only"
-                    },
-                    expect: "1",
-                    restore: "SET SESSION TRANSACTION READ ONLY",
-                    detail: READ_ONLY_NOT_SET,
-                });
-            }
-            if p.confirms_commits() {
-                out.push(SafetyCheck {
-                    sql: "SELECT @@session.autocommit",
-                    expect: "0",
-                    restore: "SET SESSION autocommit = 0",
-                    detail: AUTOCOMMIT_NOT_OFF,
-                });
-            }
-        }
-        _ => {}
-    }
-    out
+    p.engine.dialect().safety_checks(p, version)
 }
 
 /// Whether `version` (`MariaDB 10.11.6-MariaDB-…`) is a MariaDB older than 11.1.
-fn mariadb_before_11_1(version: &str) -> bool {
+pub(crate) fn mariadb_before_11_1(version: &str) -> bool {
     let Some(rest) = version.strip_prefix("MariaDB ") else { return false };
     let mut parts = rest.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty());
     let major: u32 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);

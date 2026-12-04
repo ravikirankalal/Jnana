@@ -8,11 +8,12 @@ use super::Engine;
 mod edits;
 mod table_query;
 
-pub use edits::{RowChange, edit_order, edit_script, edit_statement, edit_statements};
+pub use edits::{EditColumn, EditPlan, EditStep, RowChange, edit_order, edit_plan};
 pub use table_query::{
     DEFAULT_TABLE_LIMIT, Filter, FilterKind, FilterOp, LIMIT_CHOICES, TableQuery, TableRef, check_value, condition,
     is_number, literal, table_count_query, table_query, table_query_page, where_clause,
 };
+pub(crate) use table_query::{is_hex, oracle_temporal, parse_bool};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
@@ -100,8 +101,55 @@ fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$' || c == '#'
 }
 
+/// The lexical rules of a dialect (see [`crate::engine::Dialect::lex_rules`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LexRules {
+    /// `#` starts a line comment.
+    pub hash_comments: bool,
+    /// A line holding only `/` ends a statement; PL/SQL blocks run to it.
+    pub slash_blocks: bool,
+    /// `q'[ … ]'` strings.
+    pub q_quotes: bool,
+    /// A backslash escapes in every string (not only `E'…'`).
+    pub backslash_escapes: bool,
+    /// Backticks quote identifiers and `"` quotes strings.
+    pub backticks: bool,
+    /// `$tag$ … $tag$` strings and `$1` parameters.
+    pub dollar_quotes: bool,
+    /// `:name` / `:1` parameters.
+    pub colon_params: bool,
+    /// `/*! … */` comments hold statements the server runs.
+    pub executable_comments: bool,
+}
+
+impl LexRules {
+    /// Standard SQL as PostgreSQL extends it: the rules used to read words
+    /// when no engine is known.
+    pub const STANDARD: LexRules = LexRules {
+        hash_comments: false,
+        slash_blocks: false,
+        q_quotes: false,
+        backslash_escapes: false,
+        backticks: false,
+        dollar_quotes: true,
+        colon_params: false,
+        executable_comments: false,
+    };
+
+    /// The rules to read `sql` with when the engine is unknown: backticks
+    /// mean MySQL quoting, otherwise standard double quotes.
+    pub fn hint(sql: &str) -> &'static LexRules {
+        if sql.contains('`') { &crate::engine::mysql::dialect::LEX } else { &LexRules::STANDARD }
+    }
+}
+
 /// Tokenizes `src`. Never fails: unterminated constructs run to end of input.
 pub fn tokenize(src: &str, engine: Engine) -> Vec<Token> {
+    engine.dialect().tokenize(src)
+}
+
+/// Tokenizes `src` by `rules`.
+pub fn lex(src: &str, rules: &LexRules) -> Vec<Token> {
     let bytes = src.as_bytes();
     let mut tokens = Vec::with_capacity(src.len() / 3);
     let mut i = 0;
@@ -124,20 +172,20 @@ pub fn tokenize(src: &str, engine: Engine) -> Vec<Token> {
             }
             tokens.push(Token { kind: TokenKind::Whitespace, start, end: i });
             continue;
-        } else if c == '-' && next == b'-' || c == '#' && engine == Engine::MySql {
+        } else if c == '-' && next == b'-' || c == '#' && rules.hash_comments {
             i = src[i..].find('\n').map_or(src.len(), |p| i + p);
             kind = TokenKind::Comment;
         } else if c == '/' && next == b'*' {
             i = src[i + 2..].find("*/").map_or(src.len(), |p| i + 2 + p + 2);
             kind = TokenKind::Comment;
-        } else if c == '/' && engine == Engine::Oracle && line_start && {
+        } else if c == '/' && rules.slash_blocks && line_start && {
             let rest = &src[i + 1..];
             let eol = rest.find('\n').unwrap_or(rest.len());
             rest[..eol].trim().is_empty()
         } {
             i += 1;
             kind = TokenKind::SlashLine;
-        } else if (c == 'q' || c == 'Q') && engine == Engine::Oracle && next == b'\'' && i + 2 < src.len() {
+        } else if (c == 'q' || c == 'Q') && rules.q_quotes && next == b'\'' && i + 2 < src.len() {
             // Oracle alternative quoting: q'[ ... ]'
             let open = src[i + 2..].chars().next().unwrap();
             let close = match open { '[' => ']', '{' => '}', '(' => ')', '<' => '>', o => o };
@@ -150,7 +198,7 @@ pub fn tokenize(src: &str, engine: Engine) -> Vec<Token> {
                 i += 1;
             }
             i += 1;
-            let backslash_escapes = engine == Engine::MySql || c == 'E' || c == 'e';
+            let backslash_escapes = rules.backslash_escapes || c == 'E' || c == 'e';
             while i < src.len() {
                 let b = bytes[i];
                 if backslash_escapes && b == b'\\' {
@@ -168,7 +216,7 @@ pub fn tokenize(src: &str, engine: Engine) -> Vec<Token> {
             }
             i = i.min(src.len());
             kind = TokenKind::String;
-        } else if c == '"' || c == '`' && engine == Engine::MySql {
+        } else if c == '"' || c == '`' && rules.backticks {
             let q = c as u8;
             i += 1;
             while i < src.len() {
@@ -182,8 +230,8 @@ pub fn tokenize(src: &str, engine: Engine) -> Vec<Token> {
                 }
                 i += 1;
             }
-            kind = if engine == Engine::MySql && c == '"' { TokenKind::String } else { TokenKind::QuotedIdent };
-        } else if c == '$' && engine == Engine::Postgres && (next == b'$' || (next as char).is_alphabetic() || next == b'_') {
+            kind = if rules.backticks && c == '"' { TokenKind::String } else { TokenKind::QuotedIdent };
+        } else if c == '$' && rules.dollar_quotes && (next == b'$' || (next as char).is_alphabetic() || next == b'_') {
             // Dollar quote $tag$ ... $tag$, or a positional parameter like $1.
             let tag_end = src[i + 1..].find('$').map(|p| i + 1 + p);
             let tag_ok = tag_end.is_some_and(|e| src[i + 1..e].chars().all(is_ident_char));
@@ -196,8 +244,8 @@ pub fn tokenize(src: &str, engine: Engine) -> Vec<Token> {
                 i += 1;
                 kind = TokenKind::Punct;
             }
-        } else if c == '$' && engine == Engine::Postgres && next.is_ascii_digit()
-            || (c == ':' && (is_ident_start(next as char) || next.is_ascii_digit()) && engine == Engine::Oracle)
+        } else if c == '$' && rules.dollar_quotes && next.is_ascii_digit()
+            || (c == ':' && (is_ident_start(next as char) || next.is_ascii_digit()) && rules.colon_params)
             || c == '?'
         {
             i += 1;
@@ -254,7 +302,7 @@ pub fn tokenize(src: &str, engine: Engine) -> Vec<Token> {
 
 /// Upper-cased first keyword of a statement, skipping comments and parens.
 pub fn first_keyword(stmt: &str) -> String {
-    for t in tokenize(stmt, Engine::Postgres) {
+    for t in lex(stmt, &LexRules::STANDARD) {
         match t.kind {
             TokenKind::Whitespace | TokenKind::Comment | TokenKind::Punct => continue,
             TokenKind::Keyword | TokenKind::Ident | TokenKind::Type | TokenKind::Function => {
@@ -269,7 +317,7 @@ pub fn first_keyword(stmt: &str) -> String {
 /// The first `n` words of a statement, upper-cased, skipping comments and punctuation.
 pub fn leading_keywords(stmt: &str, n: usize) -> Vec<String> {
     let mut out = Vec::with_capacity(n);
-    for t in tokenize(stmt, Engine::Postgres) {
+    for t in lex(stmt, &LexRules::STANDARD) {
         if out.len() >= n {
             break;
         }
@@ -293,65 +341,43 @@ pub enum TxnEffect {
 }
 
 /// Whether the error `message` of a failed statement means the server rolled
-/// the whole transaction back: a MySQL / MariaDB deadlock, error 1213 (read
-/// from the `ERROR 1213 (40001): ...` prefix the MySQL backend renders, so a
-/// server with localized messages is recognized too). PostgreSQL keeps the
-/// aborted transaction until ROLLBACK; Oracle rolls back only the statement.
+/// the whole transaction back (a MySQL / MariaDB deadlock, error 1213).
+/// PostgreSQL keeps the aborted transaction until ROLLBACK; Oracle rolls
+/// back only the statement.
 pub fn server_rolled_back(engine: Engine, message: &str) -> bool {
-    engine == Engine::MySql && message.starts_with("ERROR 1213 ")
+    engine.dialect().server_rolled_back(message)
 }
 
 /// Whether the error `message` of a failed COMMIT means the server ended the
 /// transaction by rolling it back (a deferred constraint or a serialization
-/// failure found at commit). PostgreSQL always ends the transaction when its
-/// COMMIT fails; Oracle says so with ORA-02091. A failed MySQL COMMIT leaves
-/// it as it was.
+/// failure found at commit).
 pub fn failed_commit_rolled_back(engine: Engine, message: &str) -> bool {
-    match engine {
-        Engine::Postgres => true,
-        Engine::Oracle => message.contains("ORA-02091"),
-        Engine::MySql => false,
-    }
+    engine.dialect().failed_commit_rolled_back(message)
 }
 
-/// Classifies `stmt` for transaction tracking.
-///
-/// PostgreSQL / MySQL run in autocommit mode: only `BEGIN` / `START TRANSACTION`
-/// open a transaction; `COMMIT`, `ROLLBACK`, `END`, `ABORT` close it (MySQL DDL
-/// commits implicitly). Oracle never autocommits: any DML opens one, and
-/// `COMMIT`, `ROLLBACK` or DDL (implicit commit) close it. `ROLLBACK TO
-/// [SAVEPOINT]` never closes.
+/// Classifies `stmt` for transaction tracking (see each engine's dialect).
+/// `ROLLBACK TO [SAVEPOINT]` never closes.
 pub fn txn_effect(stmt: &str, engine: Engine) -> TxnEffect {
-    let w = leading_keywords(stmt, 2);
-    let first = w.first().map(String::as_str).unwrap_or("");
-    let second = w.get(1).map(String::as_str).unwrap_or("");
-    match first {
-        "COMMIT" => return TxnEffect::Closes,
-        "ROLLBACK" if second == "TO" => return TxnEffect::None,
-        "ROLLBACK" => return TxnEffect::Closes,
-        _ => {}
-    }
-    match engine {
-        Engine::Postgres | Engine::MySql => match first {
-            "BEGIN" => TxnEffect::Opens,
-            "START" if second == "TRANSACTION" => TxnEffect::Opens,
-            "END" | "ABORT" if engine == Engine::Postgres => TxnEffect::Closes,
-            "CREATE" | "ALTER" | "DROP" | "TRUNCATE" | "RENAME" | "LOCK" if engine == Engine::MySql => {
-                TxnEffect::Closes
-            }
-            _ => TxnEffect::None,
-        },
-        Engine::Oracle => match first {
-            "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "LOCK" => TxnEffect::Opens,
-            "CREATE" | "ALTER" | "DROP" | "TRUNCATE" | "RENAME" | "GRANT" | "REVOKE" | "COMMENT" => {
-                TxnEffect::Closes
-            }
-            _ => TxnEffect::None,
-        },
-    }
+    engine.dialect().txn_effect(stmt)
 }
 
-/// Does this Oracle statement open a PL/SQL block (terminated by `/`, not `;`)?
+/// The engine-neutral part of [`txn_effect`]: `COMMIT` and `ROLLBACK` close,
+/// `ROLLBACK TO` does nothing; `None` for anything else. Also returns the
+/// first two words for the dialect's own rules.
+pub(crate) fn txn_effect_common(stmt: &str) -> (Option<TxnEffect>, String, String) {
+    let w = leading_keywords(stmt, 2);
+    let first = w.first().cloned().unwrap_or_default();
+    let second = w.get(1).cloned().unwrap_or_default();
+    let effect = match first.as_str() {
+        "COMMIT" => Some(TxnEffect::Closes),
+        "ROLLBACK" if second == "TO" => Some(TxnEffect::None),
+        "ROLLBACK" => Some(TxnEffect::Closes),
+        _ => None,
+    };
+    (effect, first, second)
+}
+
+/// Does this statement open a PL/SQL block (terminated by `/`, not `;`)?
 fn is_plsql_block(words: &[String]) -> bool {
     let w: Vec<&str> = words.iter().map(String::as_str).collect();
     match w.as_slice() {
@@ -373,7 +399,12 @@ pub fn split_statements(src: &str, engine: Engine) -> Vec<String> {
 /// Like [`split_statements`] but returns the byte ranges of each statement in `src`
 /// (without terminator), used for "run statement at cursor".
 pub fn split_with_ranges(src: &str, engine: Engine) -> Vec<std::ops::Range<usize>> {
-    let tokens = tokenize(src, engine);
+    engine.dialect().split(src)
+}
+
+/// [`split_with_ranges`] by lexical `rules`.
+pub fn split_ranges(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> {
+    let tokens = lex(src, rules);
     let mut out = Vec::new();
     let mut start: Option<usize> = None;
     let mut lead_words: Vec<String> = Vec::new();
@@ -410,7 +441,7 @@ pub fn split_with_ranges(src: &str, engine: Engine) -> Vec<std::ops::Range<usize
         }
         if lead_words.len() < 4 && matches!(t.kind, TokenKind::Keyword | TokenKind::Ident | TokenKind::Type | TokenKind::Function) {
             lead_words.push(src[t.start..t.end].to_ascii_uppercase());
-            if engine == Engine::Oracle && is_plsql_block(&lead_words) {
+            if rules.slash_blocks && is_plsql_block(&lead_words) {
                 plsql = true;
             }
         }
@@ -423,7 +454,15 @@ pub fn split_with_ranges(src: &str, engine: Engine) -> Vec<std::ops::Range<usize
 
 /// The statement containing (or immediately preceding) byte offset `cursor`.
 pub fn statement_at(src: &str, cursor: usize, engine: Engine) -> Option<std::ops::Range<usize>> {
-    let ranges = split_with_ranges(src, engine);
+    statement_in(split_with_ranges(src, engine), cursor)
+}
+
+/// [`statement_at`] by lexical `rules` (no engine known: [`LexRules::STANDARD`]).
+pub fn statement_at_by(src: &str, cursor: usize, rules: &LexRules) -> Option<std::ops::Range<usize>> {
+    statement_in(split_ranges(src, rules), cursor)
+}
+
+fn statement_in(ranges: Vec<std::ops::Range<usize>>, cursor: usize) -> Option<std::ops::Range<usize>> {
     ranges
         .iter()
         .find(|r| cursor >= r.start && cursor <= r.end)
@@ -433,30 +472,26 @@ pub fn statement_at(src: &str, cursor: usize, engine: Engine) -> Option<std::ops
 }
 
 pub fn quote_ident(ident: &str, engine: Engine) -> String {
+    engine.dialect().quote_ident(ident)
+}
+
+/// Standard SQL quoting, when no engine is known: a lower-case simple name
+/// as it is, anything else in double quotes.
+pub fn quote_ident_standard(ident: &str) -> String {
     let simple = ident.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c == '_')
         && ident.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
         && !is_keyword(ident);
-    match engine {
-        Engine::MySql => format!("`{}`", ident.replace('`', "``")),
-        Engine::Oracle => {
-            let upper_simple = ident.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-                && ident.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_' || c == '$' || c == '#')
-                && !is_keyword(ident);
-            if upper_simple { ident.to_string() } else { format!("\"{}\"", ident.replace('"', "\"\"")) }
-        }
-        Engine::Postgres => {
-            if simple { ident.to_string() } else { format!("\"{}\"", ident.replace('"', "\"\"")) }
-        }
-    }
+    if simple { ident.to_string() } else { crate::engine::double_quoted(ident) }
 }
 
-/// SQL string literal. MySQL also treats backslash as an escape character.
+/// A standard SQL string literal, when no engine is known.
+pub fn quote_literal_standard(s: &str) -> String {
+    crate::engine::single_quoted(s, false)
+}
+
+/// SQL string literal (MySQL also doubles backslashes, by today's rules).
 pub fn quote_literal(s: &str, engine: Engine) -> String {
-    let mut v = s.replace('\'', "''");
-    if engine == Engine::MySql {
-        v = v.replace('\\', "\\\\");
-    }
-    format!("'{v}'")
+    engine.dialect().quote_literal(s, crate::engine::LiteralStyle::default())
 }
 
 // ---------------------------------------------------------------------------
@@ -476,18 +511,7 @@ pub fn quote_literal(s: &str, engine: Engine) -> String {
 ///
 /// Identifiers are quoted with [`quote_ident`] (always backticks for MySQL).
 pub fn schema_switch_sql(engine: Engine, schema: &str, search_path: Option<&str>) -> String {
-    match engine {
-        Engine::Postgres => {
-            let head = quote_ident(schema, engine);
-            let mut parts = vec![head];
-            if let Some(path) = search_path {
-                parts.extend(split_search_path(path).into_iter().filter(|entry| !search_path_names(entry, schema)));
-            }
-            format!("SET search_path TO {}", parts.join(", "))
-        }
-        Engine::MySql => format!("USE {}", quote_ident(schema, engine)),
-        Engine::Oracle => format!("ALTER SESSION SET CURRENT_SCHEMA = {}", quote_ident(schema, engine)),
-    }
+    engine.dialect().schema_switch_sql(schema, search_path)
 }
 
 /// The entries of a PostgreSQL `search_path` value (`"$user", public`), as
@@ -526,7 +550,7 @@ pub fn split_search_path(path: &str) -> Vec<String> {
 
 /// Whether a `search_path` entry as written names `schema`: a quoted entry
 /// verbatim, an unquoted one case-folded as PostgreSQL folds it.
-fn search_path_names(entry: &str, schema: &str) -> bool {
+pub(crate) fn search_path_names(entry: &str, schema: &str) -> bool {
     match entry.strip_prefix('"').and_then(|e| e.strip_suffix('"')) {
         Some(inner) => inner.replace("\"\"", "\"") == schema,
         None => entry.to_lowercase() == schema,
@@ -542,36 +566,93 @@ fn search_path_names(entry: &str, schema: &str) -> bool {
 /// - MySQL: `USE`, and `DROP DATABASE`/`DROP SCHEMA` (of the current one).
 /// - Oracle: `ALTER SESSION SET CURRENT_SCHEMA`.
 pub fn may_change_session_schema(stmt: &str, engine: Engine) -> bool {
-    let w = leading_keywords(stmt, 3);
-    let word = |i: usize| w.get(i).map(String::as_str).unwrap_or("");
-    let lower = stmt.to_lowercase();
-    match engine {
-        Engine::Postgres => match word(0) {
-            "SET" | "RESET" => {
-                lower.contains("search_path") || word(1) == "SCHEMA" || (word(0) == "RESET" && word(1) == "ALL")
-            }
-            "DISCARD" => word(1) == "ALL",
-            "ROLLBACK" | "ABORT" => true,
-            "SELECT" => lower.contains("set_config") && lower.contains("search_path"),
-            _ => false,
-        },
-        Engine::MySql => match word(0) {
-            "USE" => true,
-            "DROP" => matches!(word(1), "DATABASE" | "SCHEMA"),
-            _ => false,
-        },
-        Engine::Oracle => word(0) == "ALTER" && word(1) == "SESSION" && lower.contains("current_schema"),
-    }
+    engine.dialect().may_change_session_schema(stmt)
 }
 
 /// The query that reads the session's current schema: one row, the schema
 /// first; for PostgreSQL the `search_path` second.
 pub fn current_schema_sql(engine: Engine) -> &'static str {
-    match engine {
-        Engine::Postgres => "SELECT current_schema(), current_setting('search_path')",
-        Engine::MySql => "SELECT DATABASE()",
-        Engine::Oracle => "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual",
+    engine.dialect().current_schema_sql()
+}
+
+/// The SELECT, FROM, WHERE and ORDER BY of a table query (no limit, no `;`).
+pub(crate) fn select_part<D: crate::engine::Dialect + ?Sized>(d: &D, target: &TableRef, q: &TableQuery) -> String {
+    table_query::select_part(d, target, q)
+}
+
+/// Byte ranges of multi-word clauses the editor's SQL grammar does not
+/// highlight: `FETCH FIRST|NEXT n ROW|ROWS ONLY|WITH TIES` and `OFFSET n
+/// ROW|ROWS` (PostgreSQL and Oracle), plus, when `hierarchical`, Oracle's `CONNECT BY [NOCYCLE]`,
+/// `START WITH` and `PRIOR`. Words are only marked inside those shapes, so a
+/// column named `first` keeps its colour.
+pub(crate) fn clause_keyword_ranges(sql: &str, rules: &LexRules, hierarchical: bool) -> Vec<std::ops::Range<usize>> {
+    let tokens: Vec<_> = lex(sql, rules)
+        .into_iter()
+        .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
+        .collect();
+    let word = |i: usize| tokens.get(i).map(|t| sql[t.start..t.end].to_ascii_uppercase()).unwrap_or_default();
+    let is = |i: usize, options: &[&str]| {
+        tokens.get(i).is_some_and(|t| !matches!(t.kind, TokenKind::String | TokenKind::QuotedIdent)) && options.contains(&word(i).as_str())
+    };
+    let mut marks = Vec::new();
+    let mut mark = |i: usize| marks.push(tokens[i].start..tokens[i].end);
+    let oracle = hierarchical;
+    let mut i = 0;
+    while i < tokens.len() {
+        if is(i, &["FETCH"]) && is(i + 1, &["FIRST", "NEXT"]) {
+            mark(i);
+            mark(i + 1);
+            let mut j = i + 2;
+            if !is(j, &["ROW", "ROWS"]) {
+                j += 1; // the count
+            }
+            if is(j, &["PERCENT"]) {
+                mark(j);
+                j += 1;
+            }
+            if is(j, &["ROW", "ROWS"]) {
+                mark(j);
+                j += 1;
+                if is(j, &["ONLY"]) {
+                    mark(j);
+                    j += 1;
+                } else if is(j, &["WITH"]) && is(j + 1, &["TIES"]) {
+                    mark(j);
+                    mark(j + 1);
+                    j += 2;
+                }
+            }
+            i = j;
+            continue;
+        }
+        if is(i, &["OFFSET"]) && is(i + 2, &["ROW", "ROWS"]) {
+            mark(i);
+            mark(i + 2);
+            i += 3;
+            continue;
+        }
+        if oracle && is(i, &["CONNECT"]) && is(i + 1, &["BY"]) {
+            mark(i);
+            mark(i + 1);
+            i += 2;
+            if is(i, &["NOCYCLE"]) {
+                mark(i);
+                i += 1;
+            }
+            continue;
+        }
+        if oracle && is(i, &["START"]) && is(i + 1, &["WITH"]) {
+            mark(i);
+            mark(i + 1);
+            i += 2;
+            continue;
+        }
+        if oracle && is(i, &["PRIOR"]) {
+            mark(i);
+        }
+        i += 1;
     }
+    marks
 }
 
 #[cfg(test)]

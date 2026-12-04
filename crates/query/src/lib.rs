@@ -1,5 +1,6 @@
 //! Query tabs: the SQL editor, running and cancelling statements, the results
-//! grid and the Messages list. The Activity output is [`jnana_activity`].
+//! grid and the Messages list. The Activity output is the pane the shell
+//! registers (`jnana_ui::panes`).
 
 mod complete;
 mod edit;
@@ -24,8 +25,9 @@ pub use grid::ResultsGrid;
 pub use plan::{PlanGrid, PlanNode};
 pub use file::SaveOutcome;
 pub use jnana_scripts::SaveState;
-pub use statements::{StatementKind, classify as classify_statement};
+pub use statements::StatementKind;
 pub use messages::{Detail, Message, Tone};
+pub use edit::{ReviewPanel, ReviewView};
 pub use tab::{GutterBadge, LostStrip, NotRestored, OutputKind, QueryTab, QueryTabEvent, Replay, TableTarget};
 /// Fixtures for headless UI tests: a run without a database. See
 /// [`QueryTab::replay_run`].

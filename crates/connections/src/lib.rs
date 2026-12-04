@@ -1,25 +1,38 @@
-//! Connections: saved profiles, live sessions and their status, and the shared
-//! activity log. Also owns the New / Edit / Duplicate connection dialog and
-//! the first-run start screen.
+//! Connections, in four models (phase 4 step 7.1): [`ProfileStore`] (saved
+//! profiles), [`ConnectionRegistry`] (live connections, the projection of
+//! their sessions, attachments), [`SchemaCatalog`] (each connection's
+//! objects, versioned) and [`StatementLog`] (the statement ring, read by
+//! sequence number). Also owns the New / Edit / Duplicate connection dialog,
+//! the first-run start screen, the session list and the schema menu.
 
 // The adapter mirrors the whole phase 3 contract; parts the dialog doesn't
 // call yet stay for the swap to `jnana-db`.
 #[allow(dead_code)]
 mod core_api;
+pub mod catalog;
 mod dialog;
+pub mod log;
 mod model;
+pub mod profiles;
 mod projection;
+pub mod schema_menu;
 pub mod sessions;
+pub mod sessions_ui;
 mod status;
 
 pub use dialog::{Mode, Section, StartView, open_connection_dialog};
 pub use jnana_db::SchemaSnapshot;
-pub use model::{ConnStatus, Connections, ConnectionsEvent, MetaSource, SessionView};
+pub use catalog::{CatalogEntry, CatalogEvent, CatalogState, SchemaCatalog};
+pub use jnana_db::LogPage;
+pub use log::{LogEvent, StatementLog};
+pub use model::{ConnStatus, ConnectionRegistry, MetaSource, RegistryEvent, SessionView};
+pub use profiles::{ProfileEvent, ProfileStore};
+pub use schema_menu::SchemaMenu;
 pub use projection::{SessionKey, SessionNotice, TxnEnding};
-pub use sessions::{AttachError, LeaveError, TabRole};
+pub use sessions::{AttachError, LeaveError, TabRole, session_id_label};
 pub use status::StatusIndicator;
 
-/// Loads the saved profiles (see [`Connections`]) and binds the dialog's keys.
+/// Installs the four models (loading the saved profiles) and binds the dialog's keys.
 pub fn init(cx: &mut gpui_kit::App) {
     model::init(cx);
     dialog::bind_keys(cx);

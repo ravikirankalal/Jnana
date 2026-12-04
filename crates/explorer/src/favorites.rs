@@ -205,13 +205,13 @@ pub(crate) fn folder_item(
     nodes.insert(fid.clone(), Node::Favorites { meta: meta.into() });
     let children: Vec<TreeItem> = if expanded {
         let found = resolve(&favorites, objects);
-        let settled = view.loading.is_none();
+        let settled = !view.loading;
         hits.iter()
             .map(|&i| match presence(found[i], settled) {
                 Presence::Found(ix) => object_item(view, &objects[ix], ix, true, nodes),
                 state => {
                     let f = favorites[i];
-                    let oid = model::favorite_id(&model::object_id(f.schema(), f.name()));
+                    let oid = model::favorite_id(&model::object_id(&[f.schema()], f.name()));
                     nodes.insert(oid.clone(), Node::Absent { kind: f.kind(), missing: state == Presence::Missing });
                     TreeItem::new(oid, f.name().to_string())
                 }
@@ -233,7 +233,7 @@ impl Explorer {
     /// next rebuild, if it is what the tree has selected.
     fn rebind_revealed(&mut self, cx: &App) {
         let Some((connection, schema, name)) = self.revealed.as_ref() else { return };
-        let table = model::object_id(schema, name);
+        let table = model::object_id(&[schema], name);
         let selected = self.selected_node(cx).is_some_and(|node| model::canonical_id(&node) == table);
         if selected && self.active(cx) == Some(*connection) {
             self.reveal_pending = true;
@@ -350,13 +350,13 @@ mod tests {
         let (folder, _) = folder_item(&favs, &view, &objects, &Query::default(), &mut nodes).unwrap();
         let ids: Vec<SharedString> = folder.children.iter().map(|c| c.id.clone()).collect();
         let fav_ids: Vec<SharedString> =
-            [("shop", "orders"), ("shop", "gone"), ("audit", "log")].iter().map(|(s, n)| model::favorite_id(&model::object_id(s, n))).collect();
+            [("shop", "orders"), ("shop", "gone"), ("audit", "log")].iter().map(|(s, n)| model::favorite_id(&model::object_id(&[s], n))).collect();
         assert_eq!(ids, fav_ids);
         // A found favorite is the object (index into the snapshot), not the
         // schema's node: that one is neither built nor expanded here.
         assert!(matches!(nodes.get(&ids[0]), Some(Node::Object { index: 1, .. })));
         assert!(matches!(nodes.get(&ids[1]), Some(Node::Absent { missing: true, .. })));
-        assert!(!nodes.contains_key(&model::object_id("shop", "orders")));
+        assert!(!nodes.contains_key(&model::object_id(&["shop"], "orders")));
         assert_eq!(folder.children[0].children[0].id, model::placeholder_id(&ids[0]));
         assert!(folder.children[1].children.is_empty(), "a missing favorite has nothing to open");
 
@@ -370,16 +370,17 @@ mod tests {
             primary_key: true,
             foreign_key: false,
             default: None,
+            bind_type: None,
         };
-        view.columns.insert(model::object_id("shop", "orders"), crate::Columns::Ready(std::sync::Arc::new(vec![column])));
+        view.columns.insert(model::object_id(&["shop"], "orders"), crate::Columns::Ready(std::sync::Arc::new(vec![column])));
         let mut nodes = HashMap::new();
         let (folder, _) = folder_item(&favs, &view, &objects, &Query::default(), &mut nodes).unwrap();
         let col = &folder.children[0].children[0];
-        assert_eq!(col.id, model::favorite_id(&model::column_id("shop", "orders", "ID")));
+        assert_eq!(col.id, model::favorite_id(&model::column_id(&["shop"], "orders", "ID")));
         assert!(matches!(nodes.get(&col.id), Some(Node::Column { primary_key: true, .. })));
 
         // While loading nothing is flagged.
-        view.loading = Some(gpui_kit::Task::ready(()));
+        view.loading = true;
         let mut nodes = HashMap::new();
         folder_item(&favs, &view, &objects, &Query::default(), &mut nodes).unwrap();
         assert!(matches!(nodes.get(&fav_ids[1]), Some(Node::Absent { missing: false, .. })));
@@ -395,8 +396,8 @@ mod tests {
 
     #[test]
     fn a_favorite_binds_to_its_favorites_row_first() {
-        let table = model::object_id("shop", "orders");
-        let section = Some(model::schema_id("shop"));
+        let table = model::object_id(&["shop"], "orders");
+        let section = Some(model::container_id(&["shop"]));
         assert_eq!(
             binding_rows(true, &table, section.clone()),
             [(model::favorite_id(&table), Some(model::favorites_id())), (table.clone(), section.clone())]

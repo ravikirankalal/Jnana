@@ -6,7 +6,9 @@ use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlDatabaseError, MySq
 use sqlx::{AssertSqlSafe, Column as _, ConnectOptions, Either, Executor, Row, SqlSafeStr, Statement as _, TypeInfo, ValueRef};
 use tokio::sync::Mutex;
 
-use super::{
+use crate::bind::Bind;
+
+use crate::{
     connect::Endpoint,
     control::Canceller,
     Column, ConnectionProfile, Exec, Origin, ServerInfo, Tracer,
@@ -21,6 +23,8 @@ pub struct MySession {
     /// `UserSession` is still held.
     session: Mutex<Option<MySqlConnection>>,
     connection_id: u64,
+    /// From `@@session.sql_mode`, read at setup (open item C9).
+    style: parking_lot::Mutex<crate::engine::LiteralStyle>,
 }
 
 pub(crate) fn describe_error(e: &sqlx::Error) -> String {
@@ -50,6 +54,14 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 impl MySession {
+    /// How literals are written for this session (its SQL mode).
+    pub(crate) fn literal_style(&self) -> crate::engine::LiteralStyle {
+        *self.style.lock()
+    }
+
+    pub(crate) fn set_literal_style(&self, style: crate::engine::LiteralStyle) {
+        *self.style.lock() = style;
+    }
     pub(crate) fn options(p: &ConnectionProfile, ep: &Endpoint) -> MySqlConnectOptions {
         let s = &p.engine_settings.mysql;
         let mut opts = MySqlConnectOptions::new()
@@ -109,7 +121,7 @@ impl MySession {
         };
         tracer.record(Origin::Internal, sql, started, Ok("1 row".into()));
         let connection_id = info.session_id.parse().unwrap_or(0);
-        Ok((Self { session: Mutex::new(Some(session)), connection_id }, info))
+        Ok((Self { session: Mutex::new(Some(session)), connection_id, style: Default::default() }, info))
     }
 
     /// The connection id the control lane cancels (see `control`).
@@ -119,12 +131,24 @@ impl MySession {
 
     /// `early_stop`: how to stop a fetch stopped early (the control lane's
     /// cancel, which leaves a MySQL transaction open).
-    pub async fn execute(&self, stmt: &str, sink: &mut Sink<'_>, early_stop: Option<&Canceller>) -> Result<Exec> {
+    ///
+    /// With `binds`, the statement runs as an unnamed prepared statement
+    /// (nothing stays behind on the server) with the values sent as text;
+    /// without, as a simple-protocol query, exactly as typed.
+    pub async fn execute(&self, stmt: &str, binds: &[Bind], sink: &mut Sink<'_>, early_stop: Option<&Canceller>) -> Result<Exec> {
         let mut guard = self.session.lock().await;
         let Some(conn) = guard.as_mut() else { return Ok(Exec::Error(crate::SESSION_CLOSED.into())) };
         let mut affected = 0u64;
         let mut ncols = 0;
-        let mut stream = sqlx::raw_sql(AssertSqlSafe(stmt.to_string())).fetch_many(&mut *conn);
+        let mut stream = if binds.is_empty() {
+            sqlx::raw_sql(AssertSqlSafe(stmt.to_string())).fetch_many(&mut *conn)
+        } else {
+            let mut q = sqlx::query(AssertSqlSafe(stmt.to_string())).persistent(false);
+            for b in binds {
+                q = q.bind(bound_text(b));
+            }
+            sqlx::Executor::fetch_many(&mut *conn, q)
+        };
         loop {
             let item = match stream.try_next().await {
                 Ok(Some(item)) => item,
@@ -172,7 +196,7 @@ impl MySession {
             }
             return Ok(Exec::Rows);
         }
-        if returns_rows(stmt) {
+        if binds.is_empty() && returns_rows(stmt) {
             if let Ok(desc) = (&mut *conn).prepare(AssertSqlSafe(stmt.to_string()).into_sql_str()).await {
                 let columns = desc.columns().iter().map(|c| Column::new(c.name(), c.type_info().name())).collect();
                 sink.set_columns(columns).await;
@@ -195,5 +219,43 @@ impl MySession {
         if let Some(c) = conn {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), sqlx::Connection::close(c)).await;
         }
+    }
+}
+
+/// The text a bound value is sent as: booleans as `1` / `0`, as literals
+/// write them; everything else as the grid holds it, converted by the server.
+fn bound_text(b: &Bind) -> Option<String> {
+    let v = b.value.as_deref()?;
+    if b.kind == crate::ValueKind::Bool
+        && let Some(flag) = crate::sql::parse_bool(v)
+    {
+        return Some(if flag { "1" } else { "0" }.into());
+    }
+    Some(v.to_string())
+}
+
+impl crate::engine::SessionDriver for MySession {
+    fn execute<'a>(
+        &'a self,
+        stmt: &'a str,
+        binds: &'a [Bind],
+        sink: &'a mut Sink<'_>,
+        early_stop: Option<&'a crate::control::Canceller>,
+    ) -> futures::future::BoxFuture<'a, Result<Exec>> {
+        let b = self;
+        
+        Box::pin(async move { b.execute(stmt, binds, sink, early_stop).await })
+    }
+
+    fn ping(&self) -> futures::future::BoxFuture<'_, bool> {
+        Box::pin(MySession::ping(self))
+    }
+
+    fn close(&self) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(MySession::close(self))
+    }
+
+    fn target(&self) -> crate::control::Target {
+        crate::control::Target::Thread(self.thread())
     }
 }

@@ -4,6 +4,16 @@
 - **Reviewer:** architect agent, at the request of the project owner.
 - **Outcome:** approved in direction. The session and transaction core needs rework before more features are built on it.
 - **Follow-up:** Phase 4 implements every item below, in the order given at the end. See `docs/PHASE4.md`.
+- **Status (4 Dec 2026): all findings retired.** Phase 4 built every item; `docs/HLD.html` section 14 lists where each is addressed and what stays open. This document is kept as the record of the review and is no longer updated.
+
+| Finding | Status | Addressed in (HLD) |
+|---|---|---|
+| R1 | Retired | D3, section 7 |
+| R2 | Retired | D2, sections 6 and 8 |
+| R3 | Retired | D8, section 10 |
+| R4 | Retired | D2, section 7 |
+| R5 | Retired; Oracle protocol break open | D1, D3, D7, section 6 |
+| R6 | Retired | Section 4, D5, D6, section 8, section 12 |
 
 ## Verdict
 

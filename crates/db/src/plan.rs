@@ -5,10 +5,15 @@
 //! `PLAN_TABLE` rows. Rows and times of analyzed nodes are totals over all
 //! loops (the servers report per-loop averages).
 
-use anyhow::{Context as _, Result, anyhow};
 use serde_json::Value;
 
 use super::Engine;
+
+#[cfg(test)]
+use crate::engine::mysql::plan::{parse_mysql_json, parse_mysql_tree};
+pub(crate) use crate::engine::oracle::plan::parse_oracle;
+#[cfg(test)]
+use crate::engine::postgres::plan::parse_postgres;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
@@ -40,7 +45,7 @@ pub struct PlanNode {
 }
 
 impl PlanNode {
-    fn new(op: impl Into<String>) -> Self {
+    pub(crate) fn new(op: impl Into<String>) -> Self {
         Self { op: op.into(), ..Default::default() }
     }
 
@@ -54,7 +59,7 @@ impl PlanNode {
     }
 }
 
-fn num(v: Option<&Value>) -> Option<f64> {
+pub(crate) fn num(v: Option<&Value>) -> Option<f64> {
     match v? {
         Value::Number(n) => n.as_f64(),
         Value::String(s) => s.parse().ok(),
@@ -62,312 +67,12 @@ fn num(v: Option<&Value>) -> Option<f64> {
     }
 }
 
-fn text(v: &Value) -> String {
+pub(crate) fn text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Array(a) => a.iter().map(text).collect::<Vec<_>>().join(", "),
         other => other.to_string(),
     }
-}
-
-// ---------------------------------------------------------------------------
-// PostgreSQL
-// ---------------------------------------------------------------------------
-
-pub(crate) fn parse_postgres(raw: &str, analyzed: bool) -> Result<Plan> {
-    let json: Value = serde_json::from_str(raw).context("parsing the PostgreSQL JSON plan")?;
-    let top = json.get(0).ok_or_else(|| anyhow!("empty PostgreSQL plan"))?;
-    let plan = top.get("Plan").ok_or_else(|| anyhow!("PostgreSQL plan without \"Plan\""))?;
-    Ok(Plan {
-        engine: Engine::Postgres,
-        analyzed,
-        raw: serde_json::to_string_pretty(&json).unwrap_or_else(|_| raw.to_string()),
-        root: pg_node(plan),
-        planning_ms: num(top.get("Planning Time")),
-        execution_ms: num(top.get("Execution Time")),
-    })
-}
-
-fn pg_node(v: &Value) -> PlanNode {
-    let mut node = PlanNode::new(v.get("Node Type").map(text).unwrap_or_else(|| "?".into()));
-    let mut detail = Vec::new();
-    for key in ["Join Type", "Strategy", "Scan Direction"] {
-        if let Some(s) = v.get(key).map(text).filter(|s| s != "Inner" && s != "Plain" && s != "Forward") {
-            detail.push(s);
-        }
-    }
-    if let Some(rel) = v.get("Relation Name").map(text) {
-        let alias = v.get("Alias").map(text).filter(|a| *a != rel);
-        detail.push(match alias {
-            Some(a) => format!("on {rel} {a}"),
-            None => format!("on {rel}"),
-        });
-    }
-    if let Some(cte) = v.get("CTE Name").map(text) {
-        detail.push(format!("on {cte}"));
-    }
-    if let Some(idx) = v.get("Index Name").map(text) {
-        detail.push(format!("using {idx}"));
-    }
-    for key in ["Hash Cond", "Merge Cond", "Index Cond", "Recheck Cond", "Join Filter", "Filter", "Sort Key", "Group Key"] {
-        if let Some(s) = v.get(key) {
-            detail.push(format!("{key}: {}", text(s)));
-        }
-    }
-    node.detail = detail.join("; ");
-    node.est_rows = num(v.get("Plan Rows"));
-    node.cost = num(v.get("Total Cost"));
-    let loops = num(v.get("Actual Loops")).unwrap_or(1.0);
-    node.actual_rows = num(v.get("Actual Rows")).map(|r| r * loops);
-    node.time_ms = num(v.get("Actual Total Time")).map(|t| t * loops);
-    if let Some(Value::Array(children)) = v.get("Plans") {
-        node.children = children.iter().map(pg_node).collect();
-    }
-    node
-}
-
-// ---------------------------------------------------------------------------
-// MySQL / MariaDB JSON
-// ---------------------------------------------------------------------------
-
-pub(crate) fn parse_mysql_json(raw: &str, analyzed: bool) -> Result<Plan> {
-    let json: Value = serde_json::from_str(raw).context("parsing the MySQL JSON plan")?;
-    let mut nodes = my_children(&json);
-    let root = if nodes.len() == 1 { nodes.remove(0) } else { PlanNode { op: "Plan".into(), children: nodes, ..Default::default() } };
-    Ok(Plan {
-        engine: Engine::MySql,
-        analyzed,
-        raw: serde_json::to_string_pretty(&json).unwrap_or_else(|_| raw.to_string()),
-        execution_ms: json.get("query_block").and_then(|q| num(q.get("r_total_time_ms"))),
-        planning_ms: json.get("query_optimization").and_then(|q| num(q.get("r_total_time_ms"))),
-        root,
-    })
-}
-
-fn humanize(key: &str) -> String {
-    match key {
-        "query_block" => "Query block".into(),
-        "nested_loop" => "Nested loop".into(),
-        "filesort" => "Sort".into(),
-        "read_sorted_file" => "Read sorted file".into(),
-        k => {
-            let s = k.replace('_', " ");
-            let mut c = s.chars();
-            match c.next() {
-                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-                None => s,
-            }
-        }
-    }
-}
-
-/// Plan nodes for the structural keys of a JSON object.
-fn my_children(v: &Value) -> Vec<PlanNode> {
-    let Value::Object(map) = v else { return Vec::new() };
-    let mut out = Vec::new();
-    for (k, child) in map {
-        match (k.as_str(), child) {
-            ("query_optimization" | "r_engine_stats" | "cost_info" | "used_columns" | "possible_keys", _) => {}
-            ("table", Value::Object(_)) => out.push(my_table(child)),
-            (_, Value::Object(_)) => {
-                let mut node = PlanNode::new(humanize(k));
-                my_fill(&mut node, child);
-                node.children = my_children(child);
-                if let Some(sel) = child.get("select_id") {
-                    node.op = format!("{} #{}", node.op, text(sel));
-                }
-                out.push(node);
-            }
-            (_, Value::Array(items)) if items.iter().any(Value::is_object) => {
-                let mut node = PlanNode::new(humanize(k));
-                for item in items {
-                    node.children.extend(my_children(item));
-                }
-                out.push(node);
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
-/// Costs and timings shared by blocks and tables.
-fn my_fill(node: &mut PlanNode, v: &Value) {
-    node.cost = num(v.get("cost"))
-        .or_else(|| v.get("cost_info").and_then(|c| num(c.get("query_cost")).or_else(|| num(c.get("prefix_cost")))));
-    let loops = num(v.get("r_loops")).unwrap_or(1.0);
-    node.time_ms = num(v.get("r_total_time_ms"))
-        .or_else(|| {
-            let t = num(v.get("r_table_time_ms"))?;
-            Some(t + num(v.get("r_other_time_ms")).unwrap_or(0.0))
-        });
-    if let Some(r) = num(v.get("r_rows")) {
-        node.actual_rows = Some(r * loops);
-    }
-    let mut detail = Vec::new();
-    for key in ["sort_key", "key", "attached_condition", "index_condition"] {
-        if let Some(s) = v.get(key) {
-            detail.push(match key {
-                "key" => format!("using {}", text(s)),
-                "attached_condition" => format!("Filter: {}", text(s)),
-                "index_condition" => format!("Index Cond: {}", text(s)),
-                _ => format!("Sort Key: {}", text(s)),
-            });
-        }
-    }
-    if v.get("using_index").and_then(Value::as_bool) == Some(true) {
-        detail.push("covering index".into());
-    }
-    node.detail = detail.join("; ");
-}
-
-fn my_table(v: &Value) -> PlanNode {
-    let table = v.get("table_name").map(text).unwrap_or_else(|| "?".into());
-    let access = v.get("access_type").map(text).unwrap_or_default();
-    let label = match access.as_str() {
-        "ALL" => "Full scan".to_string(),
-        "range" => "Range scan".into(),
-        "ref" | "ref_or_null" => "Index lookup".into(),
-        "eq_ref" => "Unique lookup".into(),
-        "index" => "Index scan".into(),
-        "const" | "system" => "Constant".into(),
-        "" => "Table".into(),
-        other => other.to_string(),
-    };
-    let mut node = PlanNode::new(format!("{label} on {table}"));
-    my_fill(&mut node, v);
-    node.est_rows = num(v.get("rows")).or_else(|| num(v.get("rows_examined_per_scan")));
-    node.children = my_children(v);
-    node
-}
-
-// ---------------------------------------------------------------------------
-// MySQL 8 EXPLAIN ANALYZE (tree text)
-// ---------------------------------------------------------------------------
-
-/// Parses lines like
-/// `-> Filter: (c.id < 100)  (cost=20.1 rows=99) (actual time=0.03..0.09 rows=99 loops=1)`.
-pub(crate) fn parse_mysql_tree(raw: &str) -> Result<Plan> {
-    let mut stack: Vec<(usize, PlanNode)> = Vec::new();
-    let mut roots: Vec<PlanNode> = Vec::new();
-    fn attach(stack: &mut Vec<(usize, PlanNode)>, roots: &mut Vec<PlanNode>, depth: usize) {
-        while stack.last().is_some_and(|(d, _)| *d >= depth) {
-            let (_, node) = stack.pop().unwrap();
-            match stack.last_mut() {
-                Some((_, parent)) => parent.children.push(node),
-                None => roots.push(node),
-            }
-        }
-    }
-    for line in raw.lines() {
-        let Some(pos) = line.find("-> ") else { continue };
-        let depth = pos / 4;
-        let body = &line[pos + 3..];
-        let (head, stats) = match body.find(" (cost=").or_else(|| body.find(" (actual ")) {
-            Some(i) => (body[..i].trim_end(), &body[i..]),
-            None => (body.trim_end(), ""),
-        };
-        let (op, detail) = match head.split_once(": ") {
-            Some((op, d)) => (op.to_string(), d.to_string()),
-            None => (head.to_string(), String::new()),
-        };
-        let mut node = PlanNode { op, detail, ..Default::default() };
-        let field = |s: &str, key: &str| -> Option<f64> {
-            let i = s.find(key)? + key.len();
-            let end = s[i..].find(|c: char| !(c.is_ascii_digit() || c == '.' || c == 'e' || c == '+' || c == '-')).map_or(s.len(), |e| i + e);
-            s[i..end].parse().ok()
-        };
-        let (est, actual) = match stats.find("(actual ") {
-            Some(i) => (&stats[..i], &stats[i..]),
-            None => (stats, ""),
-        };
-        node.cost = field(est, "cost=");
-        node.est_rows = field(est, "rows=");
-        if !actual.is_empty() {
-            let loops = field(actual, "loops=").unwrap_or(1.0);
-            node.actual_rows = field(actual, "rows=").map(|r| r * loops);
-            node.time_ms = actual
-                .find("actual time=")
-                .and_then(|i| {
-                    let s = &actual[i + "actual time=".len()..];
-                    let s = &s[s.find("..")? + 2..];
-                    field(s, "")
-                })
-                .map(|t| t * loops);
-        }
-        attach(&mut stack, &mut roots, depth);
-        stack.push((depth, node));
-    }
-    attach(&mut stack, &mut roots, 0);
-    let root = match roots.len() {
-        0 => return Err(anyhow!("no plan lines in the EXPLAIN ANALYZE output")),
-        1 => roots.remove(0),
-        _ => PlanNode { op: "Plan".into(), children: roots, ..Default::default() },
-    };
-    Ok(Plan {
-        engine: Engine::MySql,
-        analyzed: true,
-        raw: raw.to_string(),
-        execution_ms: root.time_ms,
-        planning_ms: None,
-        root,
-    })
-}
-
-// ---------------------------------------------------------------------------
-// Oracle PLAN_TABLE
-// ---------------------------------------------------------------------------
-
-/// One PLAN_TABLE row: id, parent_id, operation, options, object_owner,
-/// object_name, cardinality, cost, access_predicates, filter_predicates.
-pub(crate) fn parse_oracle(rows: &[Vec<Option<String>>], raw: String) -> Result<Plan> {
-    struct Row {
-        id: i64,
-        parent: Option<i64>,
-        node: PlanNode,
-    }
-    let mut items: Vec<Row> = Vec::new();
-    for r in rows {
-        let g = |i: usize| r.get(i).cloned().flatten();
-        let id = g(0).and_then(|s| s.parse().ok()).ok_or_else(|| anyhow!("PLAN_TABLE row without id"))?;
-        let op = [g(2), g(3)].into_iter().flatten().collect::<Vec<_>>().join(" ");
-        let mut detail = Vec::new();
-        if let Some(name) = g(5) {
-            detail.push(match g(4) {
-                Some(owner) => format!("{owner}.{name}"),
-                None => name,
-            });
-        }
-        if let Some(a) = g(8) {
-            detail.push(format!("access({a})"));
-        }
-        if let Some(f) = g(9) {
-            detail.push(format!("filter({f})"));
-        }
-        items.push(Row {
-            id,
-            parent: g(1).and_then(|s| s.parse().ok()),
-            node: PlanNode {
-                op,
-                detail: detail.join("; "),
-                est_rows: g(6).and_then(|s| s.parse().ok()),
-                cost: g(7).and_then(|s| s.parse().ok()),
-                ..Default::default()
-            },
-        });
-    }
-    // Children have larger ids than their parent: attach from the end.
-    items.sort_by_key(|r| r.id);
-    while items.len() > 1 {
-        let last = items.pop().unwrap();
-        let parent = last.parent.and_then(|p| items.iter_mut().find(|r| r.id == p));
-        match parent {
-            Some(p) => p.node.children.insert(0, last.node),
-            None => return Err(anyhow!("PLAN_TABLE row {} has no parent", last.id)),
-        }
-    }
-    let root = items.pop().map(|r| r.node).ok_or_else(|| anyhow!("empty Oracle plan"))?;
-    Ok(Plan { engine: Engine::Oracle, analyzed: false, raw, root, planning_ms: None, execution_ms: None })
 }
 
 /// Whether `stmt` only reads (so EXPLAIN ANALYZE cannot change data).

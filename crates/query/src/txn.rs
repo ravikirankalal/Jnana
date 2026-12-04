@@ -34,7 +34,7 @@ use gpui_kit::{
     ParentElement as _, StatefulInteractiveElement as _,
     SharedString, Styled as _, Subscription, Task, Window, div, rems,
 };
-use jnana_connections::{Connections, ConnectionsEvent, SessionKey, TxnEnding};
+use jnana_connections::{ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SessionKey, TxnEnding};
 use jnana_db::{ConnectionProfile, Engine, RollbackCause, TxnError, TxnId, TxnInfo};
 
 /// Whether runs on `profile` wait for Commit: Production always does, and
@@ -413,6 +413,7 @@ pub struct Transactions {
     /// Commits and rollbacks in flight.
     busy: HashMap<SessionKey, Task<()>>,
     _connections: Subscription,
+    _profiles: Subscription,
 }
 
 impl EventEmitter<TxEvent> for Transactions {}
@@ -424,13 +425,21 @@ pub fn init(cx: &mut App) {
     if cx.has_global::<GlobalTransactions>() {
         return;
     }
-    let connections = Connections::global(cx);
+    let connections = ConnectionRegistry::global(cx);
     let entity = cx.new(|cx| Transactions {
         book: Book::default(),
         ticker: None,
         busy: HashMap::new(),
-        _connections: cx.subscribe(&connections, |this: &mut Transactions, connections, event: &ConnectionsEvent, cx| {
+        _connections: cx.subscribe(&connections, |this: &mut Transactions, connections, event: &RegistryEvent, cx| {
             this.on_connections_event(&connections, event, cx)
+        }),
+        // "Confirm commits" may have changed.
+        _profiles: cx.subscribe(&ProfileStore::global(cx), |this: &mut Transactions, _, _: &ProfileEvent, cx| {
+            let connections = ConnectionRegistry::global(cx);
+            let ids: Vec<SessionKey> = this.book.open.keys().copied().collect();
+            for id in ids {
+                this.refresh_from(&connections, id, cx);
+            }
         }),
     });
     cx.set_global(GlobalTransactions(entity));
@@ -470,10 +479,10 @@ impl Transactions {
 
     /// Follows Connections' projection of each session: the only way
     /// transaction state enters the UI.
-    fn on_connections_event(&mut self, connections: &Entity<Connections>, event: &ConnectionsEvent, cx: &mut Context<Self>) {
+    fn on_connections_event(&mut self, connections: &Entity<ConnectionRegistry>, event: &RegistryEvent, cx: &mut Context<Self>) {
         match event {
-            ConnectionsEvent::TxnChanged(id) => self.refresh_from(connections, *id, cx),
-            ConnectionsEvent::TxnEnded(id, ending) => {
+            RegistryEvent::TxnChanged(id) => self.refresh_from(connections, *id, cx),
+            RegistryEvent::TxnEnded(id, ending) => {
                 let how = match ending {
                     TxnEnding::Committed(_) => Ended::Committed,
                     TxnEnding::RolledBack { cause, .. } => Ended::RolledBack(*cause),
@@ -481,22 +490,16 @@ impl Transactions {
                 let notes = self.book.end(*id, ending.txn(), how);
                 self.publish(*id, notes, cx);
             }
-            // "Confirm commits" may have changed.
-            ConnectionsEvent::ProfilesChanged => {
-                let ids: Vec<SessionKey> = self.book.open.keys().copied().collect();
-                for id in ids {
-                    self.refresh_from(connections, id, cx);
-                }
-            }
             _ => {}
         }
     }
 
     /// Reads `connection`'s open transaction from Connections' projection.
-    fn refresh_from(&mut self, connections: &Entity<Connections>, connection: SessionKey, cx: &mut Context<Self>) {
+    fn refresh_from(&mut self, connections: &Entity<ConnectionRegistry>, connection: SessionKey, cx: &mut Context<Self>) {
         let (txn, confirms) = {
             let c = connections.read(cx);
-            (c.txn(connection).cloned(), c.profile(connection.connection).is_some_and(confirms_commits))
+            let confirms = ProfileStore::global(cx).read(cx).profile(connection.connection).is_some_and(confirms_commits);
+            (c.txn(connection).cloned(), confirms)
         };
         let notes = self.book.set(connection, txn.as_ref(), confirms);
         self.publish(connection, notes, cx);
@@ -580,7 +583,7 @@ impl Transactions {
         }
         let tab = self.book.open(connection).filter(|p| p.id() == txn).and_then(|p| p.tab());
         let writes = self.book.open(connection).filter(|p| p.id() == txn).map(|p| (p.statements(), p.rows()));
-        let Some(conn) = Connections::global(cx).read(cx).user_session(connection) else {
+        let Some(conn) = ConnectionRegistry::global(cx).read(cx).user_session(connection) else {
             // The session is gone, and its transaction with it: nothing was
             // committed, whichever was asked.
             if self.book.forget(connection) {
@@ -611,7 +614,7 @@ impl Transactions {
                     Err(TxnError::Gone) => {
                         this.book.end_failed(connection, txn);
                         cx.emit(TxEvent::Gone(connection));
-                        this.refresh_from(&Connections::global(cx), connection, cx);
+                        this.refresh_from(&ConnectionRegistry::global(cx), connection, cx);
                     }
                     Err(TxnError::Failed(message)) => {
                         this.book.end_failed(connection, txn);
@@ -620,7 +623,7 @@ impl Transactions {
                     Err(TxnError::Lost { txn, .. }) => {
                         this.book.end_failed(connection, txn);
                         cx.emit(TxEvent::Lost { connection, txn, commit, writes, tab });
-                        this.refresh_from(&Connections::global(cx), connection, cx);
+                        this.refresh_from(&ConnectionRegistry::global(cx), connection, cx);
                     }
                 }
                 cx.emit(TxEvent::Changed(connection));
@@ -715,7 +718,7 @@ pub fn guard(
     then: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
     let (name, limit) = {
-        let c = Connections::global(cx).read(cx);
+        let c = ConnectionRegistry::global(cx).read(cx);
         (c.profile(connection.connection).map(|p| p.display_name()).unwrap_or_default(), c.session_limit(connection.connection))
     };
     let title: SharedString = guard_title(&name, connection.session.number(), limit).into();
@@ -906,8 +909,97 @@ pub(crate) fn commit_button(id: &'static str) -> Button {
     Button::new(id).warning().small().label("Commit")
 }
 
+
+// ---------------------------------------------------------------------------
+// What the shell asks of transactions (phase 4 step 7.3: it holds no logic)
+// ---------------------------------------------------------------------------
+
+/// Forgets every transaction of connection `id` (its tab closed).
+pub fn forget_connection(id: uuid::Uuid, cx: &mut App) {
+    Transactions::ensure(cx).update(cx, |t, cx| t.forget_connection(id, cx));
+}
+
+/// Whether Jnana tracks an open transaction on session `key`.
+pub fn is_open(key: SessionKey, cx: &App) -> bool {
+    Transactions::try_global(cx).is_some_and(|t| t.read(cx).open(key).is_some())
+}
+
+/// The sessions of `id` with a pending commit.
+pub fn pending_sessions(id: uuid::Uuid, cx: &App) -> Vec<SessionKey> {
+    Transactions::try_global(cx)
+        .map(|t| {
+            let t = t.read(cx);
+            t.open_sessions(id).into_iter().filter(|k| t.pending(*k).is_some()).collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The tab that owns `key`'s pending commit (`Some(None)`: pending, no tab).
+pub fn pending_tab(key: SessionKey, cx: &App) -> Option<Option<gpui_kit::EntityId>> {
+    Transactions::try_global(cx).and_then(|t| t.read(cx).pending(key).map(|p| p.tab()))
+}
+
+/// The Uncommitted pill on a connection tab: warning text on its tint.
+/// The connection tab's "Uncommitted" mark (moved from the shell, copy
+/// unchanged).
+pub fn pending_badge(id: uuid::Uuid, cx: &App) -> impl gpui_kit::IntoElement {
+    use gpui_kit::component::tooltip::Tooltip;
+    let theme = cx.theme();
+    div()
+        .id(gpui_kit::ElementId::Name(format!("uncommitted-{id}").into()))
+        .test_support()
+        .aria_label("Uncommitted")
+        .ml_1p5()
+        .flex_none()
+        .flex()
+        .items_center()
+        // 16px tall, 4px corners, as drawn.
+        .h(rems(1.0667))
+        .px_1p5()
+        .rounded(rems(0.2667))
+        .text_xs()
+        .font_weight(gpui_kit::FontWeight::MEDIUM)
+        .text_color(theme.warning)
+        .bg(jnana_ui::tokens::warning_tint(cx))
+        .child("Uncommitted")
+        .tooltip(|window, cx| {
+            Tooltip::new("A transaction in this connection is waiting for Commit or Roll back").build(window, cx)
+        })
+}
+
+
+/// Why closing a connection needs a yes, or `None` when nothing would be lost.
+pub fn closing_question(running: &[SharedString], in_transaction: bool) -> Option<String> {
+    let running = match running {
+        [] => None,
+        [title] => Some(format!("“{title}” is still running. Closing the connection ends its session.")),
+        many => Some(format!("{} query tabs are still running. Closing the connection ends their session.", many.len())),
+    };
+    let transaction = in_transaction
+        .then_some("A transaction is open. Commit or roll it back first, or close the connection without either.");
+    match (running, transaction) {
+        (None, None) => None,
+        (Some(r), None) => Some(r),
+        (None, Some(t)) => Some(t.to_string()),
+        (Some(r), Some(t)) => Some(format!("{r} {t}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn closing_asks_only_when_work_would_be_lost() {
+        assert_eq!(closing_question(&[], false), None);
+        let one = closing_question(&["orders".into()], false).unwrap();
+        assert!(one.starts_with("“orders” is still running"), "{one}");
+        let many = closing_question(&["a".into(), "b".into()], false).unwrap();
+        assert!(many.starts_with("2 query tabs are still running"), "{many}");
+        let txn = closing_question(&[], true).unwrap();
+        assert!(txn.starts_with("A transaction is open"), "{txn}");
+        let both = closing_question(&["a".into()], true).unwrap();
+        assert!(both.contains("still running") && both.contains("transaction"), "{both}");
+    }
+
     use super::*;
     use jnana_db::Environment;
 

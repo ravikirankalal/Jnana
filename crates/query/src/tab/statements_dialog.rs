@@ -41,7 +41,7 @@ pub(super) struct StatementsView {
     /// Statement texts, for the search.
     text: String,
     selected: usize,
-    engine: jnana_db::Engine,
+    engine: Option<jnana_db::Engine>,
     _subscription: Subscription,
 }
 
@@ -104,7 +104,7 @@ impl StatementsView {
         text: String,
         all: Vec<Entry>,
         selected: usize,
-        engine: jnana_db::Engine,
+        engine: Option<jnana_db::Engine>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {

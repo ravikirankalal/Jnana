@@ -198,8 +198,8 @@ html { scroll-behavior: smooth; }
   <p class="lede">The architecture of Jnana, a desktop SQL client: what it must achieve, the components it is built from, how they interact, and the decisions that shape it.</p>
   <div class="facts">
     <span>Version <b>0.1.0-alpha.7</b></span>
-    <span>Updated <b>3 Dec 2026</b></span>
-    <span>Status <b>describes the current design</b></span>
+    <span>Updated <b>4 Dec 2026</b></span>
+    <span>Status <b>describes the current design, after phase 4</b></span>
   </div>
 </header>
 
@@ -219,6 +219,7 @@ html { scroll-behavior: smooth; }
       <li><a href="#data"><span class="n">11</span>Data and persistence</a></li>
       <li><a href="#quality"><span class="n">12</span>Quality attributes</a></li>
       <li><a href="#deploy"><span class="n">13</span>Deployment</a></li>
+      <li><a href="#review"><span class="n">14</span>Review findings</a></li>
     </ol>
   </nav>
 
@@ -226,7 +227,7 @@ html { scroll-behavior: smooth; }
     <section id="purpose">
       <h2>1. Purpose and scope</h2>
       <p>Jnana is a desktop SQL client for PostgreSQL, MySQL / MariaDB and Oracle. People use it to write and run SQL, browse schemas, inspect tables and edit rows, often against production databases.</p>
-      <p>This document describes the architecture: the components, their responsibilities and interactions, and the decisions behind them. Visual design is in <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/DESIGN.md">DESIGN.md</a>; component ownership is in <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/OWNERSHIP.md">OWNERSHIP.md</a>. An architecture review of this design is in <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/HLD-REVIEW.md">HLD-REVIEW.md</a>; <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/PHASE4.md">PHASE4.md</a> implements it, and this page is updated as each step lands.</p>
+      <p>This document describes the architecture: the components, their responsibilities and interactions, and the decisions behind them. Visual design is in <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/DESIGN.md">DESIGN.md</a>; component ownership is in <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/OWNERSHIP.md">OWNERSHIP.md</a>. An architecture review of this design is in <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/HLD-REVIEW.md">HLD-REVIEW.md</a>; <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/PHASE4.md">PHASE4.md</a> implemented it. Every finding is now retired or carried forward in <a href="#review">section 14</a>.</p>
     </section>
 
     <section id="goals">
@@ -351,7 +352,7 @@ html { scroll-behavior: smooth; }
         <div class="fig">
           <svg viewBox="0 0 760 492" role="img" aria-labelledby="cmp-t cmp-d">
             <title id="cmp-t">Component layers</title>
-            <desc id="cmp-d">Five layers, top to bottom: the window shell; features (Explorer, Query, Activity, Scripts); shared state (Connections, Transactions, UI foundation); the database layer; and the drivers. Dependencies point downward only. The top three layers run on the UI thread, the database layer and drivers on the database runtime. The UI foundation&#x27;s bridge starts database tasks; the session&#x27;s events come back up into Connections. Inside the database layer sit the connection handle, the Session (the one state writer), the policy gate, streaming, cancel, the metadata scheduler, introspection, the statement log, connecting over TLS and SSH, and local storage.</desc>
+            <desc id="cmp-d">Five layers, top to bottom: the window shell; features (Explorer, Query, Activity, Scripts); shared state (Connections, Transactions, UI foundation); the database layer; and the drivers. Dependencies point downward only. Connections is four models: profiles, the connection registry, the schema catalog and the statement log. The top three layers run on the UI thread, the database layer and drivers on the database runtime. The UI foundation&#x27;s bridge starts database tasks; the session&#x27;s events come back up into Connections. Inside the database layer sit the connection handle, the Session (the one state writer), the policy gate, streaming, cancel, the metadata scheduler, the engine modules (dialect, catalog and driver per engine), the statement log, connecting over TLS and SSH, and local storage.</desc>
             <defs><marker id="cmp-m-data" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-data" d="M0 0 L10 5 L0 10 z"/></marker><marker id="cmp-m-ctl" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-ctl" d="M0 0 L10 5 L0 10 z"/></marker><marker id="cmp-m-evt" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-evt" d="M1.5 1 L9 5 L1.5 9"/></marker><marker id="cmp-m-gate" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-gate" d="M0 0 L10 5 L0 10 z"/></marker><marker id="cmp-m-dep" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-dep" d="M1.5 1.5 L9 5 L1.5 8.5"/></marker><symbol id="cmp-i-box" viewBox="0 0 16 16"><g fill="none"><path d="M8 1.5l6 3v7l-6 3-6-3v-7zM2 4.5l6 3 6-3M8 7.5v7"/></g></symbol><symbol id="cmp-i-clock" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.4 1.5"/></g></symbol><symbol id="cmp-i-db" viewBox="0 0 16 16"><g fill="none"><ellipse cx="8" cy="3.6" rx="5.5" ry="2"/><path d="M2.5 3.6v8.8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2V3.6M2.5 8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2"/></g></symbol><symbol id="cmp-i-file" viewBox="0 0 16 16"><g fill="none"><path d="M3.5 1.5h6l3 3v10h-9zM9.5 1.5v3h3M5.5 8.5h5M5.5 11h5"/></g></symbol><symbol id="cmp-i-gear" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="8" r="2.4"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></g></symbol><symbol id="cmp-i-grid" viewBox="0 0 16 16"><g fill="none"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M1.5 6.2h13M1.5 9.8h13M6 2.5v11"/></g></symbol><symbol id="cmp-i-lock" viewBox="0 0 16 16"><g fill="none"><rect x="3" y="7" width="10" height="7.5" rx="1.2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2M8 10v1.6"/></g></symbol><symbol id="cmp-i-log" viewBox="0 0 16 16"><g fill="none"><path d="M3 3.5h10M3 6.5h10M3 9.5h10M3 12.5h6"/></g></symbol><symbol id="cmp-i-shield" viewBox="0 0 16 16"><g fill="none"><path d="M8 1.5l5.5 2v4.3c0 3.2-2.4 5.6-5.5 6.7-3.1-1.1-5.5-3.5-5.5-6.7V3.5z"/><path d="M5.6 8.2l1.7 1.7 3.2-3.4"/></g></symbol><symbol id="cmp-i-stop" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="8" r="6.2"/><path d="M5.7 5.7l4.6 4.6M10.3 5.7l-4.6 4.6"/></g></symbol><symbol id="cmp-i-tree" viewBox="0 0 16 16"><g fill="none"><path d="M3 2.5v10M3 6h4M3 12.5h4"/><rect x="7.5" y="4" width="6" height="4" rx="1"/><rect x="7.5" y="10.5" width="6" height="4" rx="1"/></g></symbol><symbol id="cmp-i-win" viewBox="0 0 16 16"><g fill="none"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 5.8h13"/></g></symbol></defs>
             <rect class="rg" x="118" y="16" width="634" height="56" rx="10"/>
             <text class="rg-t" x="108" y="48.0" text-anchor="end">Shell</text>
@@ -368,7 +369,7 @@ html { scroll-behavior: smooth; }
             <rect class="bx-strong" x="130" y="24" width="614" height="40" rx="4"/>
             <use href="#cmp-i-win" x="140" y="28.0" width="16" height="16" class="ic"/>
             <text class="nm" x="163" y="40.5">Window shell</text>
-            <text class="rl" x="163" y="55.5">composes the window, routes events, palette, session restore</text>
+            <text class="rl" x="163" y="55.5">composes the window, typed intents, palette, session restore</text>
             <text class="tag" x="735" y="39" text-anchor="end">app</text>
             <rect class="bx" x="130" y="96" width="146" height="48" rx="4"/>
             <use href="#cmp-i-tree" x="140" y="104.0" width="16" height="16" class="ic"/>
@@ -386,13 +387,12 @@ html { scroll-behavior: smooth; }
             <use href="#cmp-i-file" x="608" y="104.0" width="16" height="16" class="ic"/>
             <text class="nm" x="631" y="116.5">Scripts</text>
             <text class="rl" x="631" y="131.5">.sql files, autosave</text>
-            <path class="e-dep" d="M372 144 C372 162 512 162 512 146" marker-end="url(#cmp-m-dep)"/>
             <path class="e-dep" d="M388 144 C388 168 668 168 668 146" marker-end="url(#cmp-m-dep)"/>
             <text class="el" x="364" y="160" text-anchor="end">uses</text>
             <rect class="bx" x="130" y="194" width="302" height="48" rx="4"/>
             <use href="#cmp-i-db" x="140" y="202.0" width="16" height="16" class="ic"/>
             <text class="nm" x="163" y="214.5">Connections</text>
-            <text class="rl" x="163" y="229.5">profiles, session projection, schema cache, log</text>
+            <text class="rl" x="163" y="229.5">profiles, registry, schema catalog, log</text>
             <rect class="bx" x="442" y="194" width="146" height="48" rx="4"/>
             <use href="#cmp-i-clock" x="452" y="202.0" width="16" height="16" class="ic"/>
             <text class="nm" x="475" y="214.5">Transactions</text>
@@ -429,14 +429,14 @@ html { scroll-behavior: smooth; }
             <text class="ct" x="660.8" y="346.0">Cancel</text>
             <rect class="chip" x="142" y="364" width="131" height="24" rx="3"/>
             <text class="ct" x="151.0" y="380.0">Metadata scheduler</text>
-            <rect class="chip" x="281.4" y="364" width="100" height="24" rx="3"/>
-            <text class="ct" x="290.4" y="380.0">Introspection</text>
-            <rect class="chip" x="389.29999999999995" y="364" width="100" height="24" rx="3"/>
-            <text class="ct" x="398.3" y="380.0">Statement log</text>
-            <rect class="chip" x="497.19999999999993" y="364" width="68" height="24" rx="3"/>
-            <text class="ct" x="506.2" y="380.0">TLS, SSH</text>
-            <rect class="chip" x="573.5999999999999" y="364" width="100" height="24" rx="3"/>
-            <text class="ct" x="582.6" y="380.0">Local storage</text>
+            <rect class="chip" x="281.4" y="364" width="156" height="24" rx="3"/>
+            <text class="ct" x="290.4" y="380.0">Dialect, catalog, driver</text>
+            <rect class="chip" x="445.3" y="364" width="100" height="24" rx="3"/>
+            <text class="ct" x="454.3" y="380.0">Statement log</text>
+            <rect class="chip" x="553.2" y="364" width="68" height="24" rx="3"/>
+            <text class="ct" x="562.2" y="380.0">TLS, SSH</text>
+            <rect class="chip" x="629.1" y="364" width="100" height="24" rx="3"/>
+            <text class="ct" x="638.1" y="380.0">Local storage</text>
             <rect class="bx-ext" x="130" y="430" width="302" height="42" rx="4"/>
             <use href="#cmp-i-db" x="140" y="435.0" width="16" height="16" class="ic"/>
             <text class="nm" x="163" y="447.5">sqlx</text>
@@ -447,20 +447,20 @@ html { scroll-behavior: smooth; }
             <text class="rl" x="475" y="462.5">pure Rust, vendored and patched</text>
           </svg>
         </div>
-        <figcaption>Dependencies point downward only; within the feature layer, Query uses Activity and Scripts. Each box is a crate in the workspace of the same name, except the shell (app), the UI foundation (ui), the database layer (db) and Transactions, which lives in the query crate. The dashed line is the thread boundary: the bridge starts database tasks, and session events come back up into Connections. The database layer can be used and tested without any UI.</figcaption>
+        <figcaption>Dependencies point downward only; within the feature layer, Query uses Scripts; Query does not depend on Activity, because the shell composes the Activity pane and routes typed intents between features. Each box is a crate in the workspace of the same name, except the shell (app), the UI foundation (ui), the database layer (db) and Transactions, which lives in the query crate. The dashed line is the thread boundary: the bridge starts database tasks, and session events come back up into Connections. The database layer can be used and tested without any UI.</figcaption>
       </figure>
       <div class="tbl"><table>
         <thead><tr><th>Component</th><th>Responsibility</th></tr></thead>
         <tbody>
-          <tr><td>Window shell</td><td>Builds the window from the feature components, routes events between them (open a table, show details, go to a tab), owns navigation, the command palette and session restore.</td></tr>
-          <tr><td>Explorer</td><td>Per-connection schema tree, favorites, and the details panel (columns, indexes, constraints, DDL) read on demand.</td></tr>
+          <tr><td>Window shell</td><td>Builds the window from the feature components, including the Activity pane that Query embeds. Features emit typed intents (open a table, show details, go to a tab) and the shell handles them in one place. It owns navigation, the command palette and session restore.</td></tr>
+          <tr><td>Explorer</td><td>Per-connection schema tree, built from the levels the engine's catalog declares, favorites, and the details panel (columns, indexes, constraints, DDL) read on demand.</td></tr>
           <tr><td>Query</td><td>A query tab: SQL editor, running and cancelling, streaming results into a virtualised grid, table browsing with filters and paging, row editing and review.</td></tr>
-          <tr><td>Activity</td><td>A view over the shared statement log, filtered per connection; Jnana's own statements on request.</td></tr>
+          <tr><td>Activity</td><td>A view over the shared statement log, filtered per connection; Jnana's own statements on request. It pulls only the entries it has not yet seen, by cursor.</td></tr>
           <tr><td>Scripts</td><td>Folders of .sql files per connection: tree, autosave, reload on external change.</td></tr>
-          <tr><td>Connections</td><td>The application's model of databases: saved profiles, the live session of each, its status, the schema cache, the statement log and history. Every feature reads connection state from here.</td></tr>
+          <tr><td>Connections</td><td>The application's model of databases, in four models: the profile store (saved profiles); the connection registry (the live session of each, its status and attachments); the schema catalog per connection (versioned, invalidated when your DDL runs); and the statement log (the database layer's ring, read by sequence number). Every feature reads connection state from here.</td></tr>
           <tr><td>Transactions</td><td>Tracks writes waiting for commit on confirm-commit connections, with their countdown to automatic rollback.</td></tr>
           <tr><td>UI foundation</td><td>Preferences, pane layout, theme, key bindings, and the bridge from UI code to the database runtime.</td></tr>
-          <tr><td>Database layer</td><td>Everything that talks to a server: connecting (TLS, SSH), sessions, running and streaming, cancel, introspection, the statement log, safety classification, and local storage of profiles and history. Hides engine differences behind one interface.</td></tr>
+          <tr><td>Database layer</td><td>Everything that talks to a server: connecting (TLS, SSH), sessions, running and streaming, cancel, introspection, the statement log, safety classification, and local storage of profiles and history. Hides engine differences behind one interface: each engine is a dialect (splitting, classification, quoting, placeholders), a catalog (dictionary readers and tree shape), a session driver, and a static capabilities descriptor.</td></tr>
         </tbody>
       </table></div>
     </section>
@@ -507,18 +507,18 @@ html { scroll-behavior: smooth; }
       <div class="dec">
         <h4><span>D5</span>One statement log for everything sent</h4>
         <dl>
-          <dt>Decision</dt><dd>Every statement passes through one tracer into one shared log, tagged as yours or Jnana's. History keeps only yours.</dd>
+          <dt>Decision</dt><dd>Every statement passes through one tracer into one shared log, tagged as yours or Jnana's and by the lane that sent it (a user session, the metadata session or the control lane). The log is a sequence-numbered ring in the database layer; views read it by cursor, asking for what they have not seen. A generated edit is logged as its SQL with placeholders plus its bound values. History keeps only yours.</dd>
           <dt>Why</dt><dd>Transparency is a goal; a single choke point makes it hold by construction rather than by each feature remembering to log.</dd>
-          <dt>Trade-off</dt><dd>The log is bounded in memory and is not an audit trail.</dd>
+          <dt>Trade-off</dt><dd>The log is bounded in memory (5,000 statements) and is not an audit trail. A view that falls behind the ring simply misses the oldest entries; nothing marks the gap.</dd>
         </dl>
       </div>
 
       <div class="dec">
-        <h4><span>D6</span>Generated SQL is literal and visible</h4>
+        <h4><span>D6</span>Generated edits use bind variables; generated reads stay literal</h4>
         <dl>
-          <dt>Decision</dt><dd>SQL Jnana writes for you (table browsing, filters, row edits) contains literal values, so the text shown is exactly what runs. Jnana's internal dictionary queries use bind variables and log the values.</dd>
-          <dt>Why</dt><dd>Users can copy, audit and reproduce what ran. Internal queries benefit from shared cursors on the server.</dd>
-          <dt>Trade-off</dt><dd>Literal generation must quote correctly for each engine.</dd>
+          <dt>Decision</dt><dd>Generated edits run with bind variables. Review and the Activity log show the SQL with its placeholders and bound values, plus a literal preview for copying. Generated reads (table browsing, filters, paging) stay literal and visible.</dd>
+          <dt>Why</dt><dd>Edits no longer depend on quoting values correctly for each engine, and what you reviewed is the plan that runs. Reads stay literal so the text shown is what ran and can be copied.</dd>
+          <dt>Trade-off</dt><dd>For edits, what runs is not the text you copy: placeholders and casts differ per engine, and the literal form is a preview.</dd>
         </dl>
       </div>
 
@@ -744,18 +744,21 @@ html { scroll-behavior: smooth; }
 
     <section id="state">
       <h2>8. State and change flow</h2>
-      <p>Application state lives in a few shared models on the UI thread. Components do not call each other to stay in sync; they subscribe to the models and react to events.</p>
+      <p>Application state lives in a few shared models on the UI thread. Components do not call each other to stay in sync; they subscribe to the models and react to events. What was once one Connections model is four: the profile store, the connection registry, the schema catalog and the statement log, each with one job and its own events. Features reach each other only through typed intents that the shell handles (open a table, show details, go to a tab).</p>
       <div class="tbl"><table>
         <thead><tr><th>Model</th><th>Owns</th><th>Publishes</th><th>Main subscribers</th></tr></thead>
         <tbody>
-          <tr><td>Connections</td><td>Profiles, which connection is active, schema cache, statement log, and a read-only projection of each session's state (link, running, latency, open transaction) built from its events</td><td>Profiles changed, status changed, active changed, activity changed (at most one per frame), schema changed, transaction changed, transaction ended (with cause), DDL executed, session notice (session lost with what went with it, reconnected with its epoch and the settings not restored, reconnect failed)</td><td>Shell, Explorer, Query, Activity</td></tr>
+          <tr><td>Profile store</td><td>The saved profiles, and their file</td><td>Profiles changed</td><td>Connection registry, Shell</td></tr>
+          <tr><td>Connection registry</td><td>Which connection is active; each connection's status, its sessions and their tab attachments; a read-only projection of every session's state (link, running, latency, open transaction) built from its events; a read-only copy of the profiles, refreshed when the store changes</td><td>Status changed, sessions changed, active changed, session schema changed, transaction changed, transaction ended (with cause), DDL executed, session notice (session lost with what went with it, reconnected with its epoch and the settings not restored, reconnect failed)</td><td>Shell, Explorer, Query</td></tr>
+          <tr><td>Schema catalog</td><td>Per connection, a versioned snapshot of its objects and its state (empty, loading, ready, stale, failed). It loads over the metadata scheduler, reloads about 0.3 s after your DDL (one reload for a script of DDL) and marks other connections' catalogs stale</td><td>Changed (connection, version)</td><td>Explorer</td></tr>
+          <tr><td>Statement log</td><td>A view of the database layer's ring of everything sent, and the history of your statements</td><td>Appended (last sequence number, at most once per frame), cleared</td><td>Activity (pulls by cursor)</td></tr>
           <tr><td>Transactions</td><td>A projection of the sessions' open transactions, plus presentation state only (which tab made which write, pending dialogs, countdown display)</td><td>Pending commit changed, committed, rolled back (by you, on timeout, by the server or on session loss), failed</td><td>Shell (status bar), Query</td></tr>
           <tr><td>Scripts</td><td>Script folders and files</td><td>Folders changed, refresh</td><td>Scripts view, Shell</td></tr>
           <tr><td>Preferences, layout</td><td>User settings, pane sizes</td><td>Changed</td><td>All views</td></tr>
           <tr><td>Query tab (per tab)</td><td>Its SQL, file, run state, results</td><td>Title, running state, file and save state changed</td><td>Shell</td></tr>
         </tbody>
       </table></div>
-      <p>Session state has one writer, the Session in the database layer, and reaches the UI only as events through the per-connection bridge; the status bar, connection state and close guard read the projection, never the connection. There is no polling and no scanning of the statement log. Your DDL is announced by the session when it runs; the Explorer reloads the active connection's schema shortly after and marks other connections' schemas stale. A loss and a reconnect arrive as events of the session (SessionLost, Reconnected with the new epoch and the settings not restored). Notices about a session's recovery go to the tab that last ran on the connection, else its front tab. The one UI timer repaints the countdown and never ends a transaction.</p>
+      <p>Session state has one writer, the Session in the database layer, and reaches the UI only as events through the per-connection bridge; the status bar, connection state and close guard read the projection, never the connection. There is no polling, and no view receives a broadcast per statement: the log announces at most once per frame and Activity reads the entries it has not seen. Your DDL is announced by the session when it runs; the schema catalog reloads the active connection shortly after and marks other connections' catalogs stale, and the Explorer rebuilds when a catalog's version changes. A loss and a reconnect arrive as events of the session (SessionLost, Reconnected with the new epoch and the settings not restored). Notices about a session's recovery go to the tab that last ran on the connection, else its front tab. The one UI timer repaints the countdown and never ends a transaction.</p>
       <figure>
         <div class="fig">
           <svg viewBox="0 0 760 490" role="img" aria-labelledby="ss-t ss-d">
@@ -959,9 +962,9 @@ html { scroll-behavior: smooth; }
       <h3>Browsing and editing a table</h3>
       <ol>
         <li>Opening a table creates a table tab whose query is generated from filters, sort and paging, and shown as SQL.</li>
-        <li>Once the tab has stayed in front, Jnana checks whether the result can be edited (a table with a primary key, all key columns present, a writable connection).</li>
-        <li>Edits are collected, reviewed as generated statements, and applied in one transaction where each statement must change exactly one row.</li>
-        <li>On confirm-commit connections the transaction stays pending, with a countdown to automatic rollback.</li>
+        <li>Jnana checks whether the result can be edited (a table with a primary key, all key columns present, a writable connection).</li>
+        <li>Edits become a plan (<code>edit_plan</code>) of statements with bound values. Review shows that plan: its SQL as it runs, with the values beside each statement, and a Literal SQL tab for copying. Placeholders appear as the engine takes them: <code>$1</code> on PostgreSQL, wrapped in a cast where a type is needed (<code>CAST($1 AS bigint)</code>), <code>?</code> on MySQL (its values numbered in the review) and <code>:1</code> on Oracle. A value that cannot be bound is reported before anything is sent. Apply (<code>apply_edits(&amp;plan)</code>) runs that same plan in one transaction, and each statement must change exactly one row.</li>
+        <li>Grid edits commit at once in their own transaction, also on confirm-commit connections, and are refused while a transaction is open on that session.</li>
       </ol>
 
       <h3>Schema browsing</h3>
@@ -979,7 +982,7 @@ html { scroll-behavior: smooth; }
         <li><b>Server-side controls.</b> Set up last at connect, so the profile's own session SQL cannot undo them, and then checked: read-only connections put the PostgreSQL or MySQL session in read-only mode, and MySQL confirm-commit sessions run with autocommit off. If a check fails, the connect fails. After a statement that changes session settings, the setting is checked again and turned back on if the statement turned it off.</li>
         <li><b>The gate.</b> One policy gate in the database layer (D8) sees every user statement before it is sent. It refuses writes on read-only connections, statements that would switch read-only off (<code>SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE</code>, <code>RESET ALL</code>, <code>DISCARD ALL</code>) and statements that would turn MySQL autocommit on, and, on PostgreSQL confirm-commit connections, statements that cannot run inside a transaction (VACUUM, CREATE INDEX CONCURRENTLY). A whole script is judged before anything runs. It asks first (NeedsConfirmation) for writes without WHERE and for statements that commit on their own (DDL on MySQL and Oracle) on confirm-commit connections.</li>
         <li><b>Guards around a statement.</b> On confirm-commit PostgreSQL and MySQL connections, a read runs inside a server read-only transaction, so a write the classifier missed fails on the server instead of committing. Writes (and PostgreSQL DDL) run inside Jnana's own BEGIN, which stays pending until you commit; a forgotten one rolls back automatically. CALL and PL/SQL blocks count as writes. On Oracle there is no session-wide read-only mode: the lexical check applies, and the connection form recommends a database user with read-only privileges.</li>
-        <li><b>Guarded edits.</b> Grid edits only on tables with a primary key, one row per statement, all or nothing.</li>
+        <li><b>Guarded edits.</b> Grid edits only on tables with a primary key, one row per statement, all or nothing. Values travel bound, never spliced into the SQL, so a quoting mistake cannot change a statement, and the reviewed plan is the one that runs.</li>
         <li><b>Visibility.</b> Every statement and its outcome is in the statement log; server errors are shown verbatim.</li>
       </ol>
       <figure>
@@ -1090,12 +1093,12 @@ html { scroll-behavior: smooth; }
       <div class="tbl"><table>
         <thead><tr><th>Attribute</th><th>How the design addresses it</th></tr></thead>
         <tbody>
-          <tr><td>Performance</td><td>GPU rendering and a virtualised grid; all I/O off the UI thread (D1); streaming with backpressure (D4); demand-driven reads (D7); a separate channel for metadata (D3).</td></tr>
+          <tr><td>Performance</td><td>GPU rendering and a virtualised grid; all I/O off the UI thread (D1); streaming with backpressure (D4); demand-driven reads (D7); a control lane and a metadata lane apart from your statements (D3).</td></tr>
           <tr><td>Reliability</td><td>Keep-alive and in-place reconnect (D2); no automatic re-run of statements; automatic rollback of forgotten transactions.</td></tr>
           <tr><td>Security</td><td>Secrets in the keychain (D9); TLS with certificate verification; SSH tunnels with host-key checks; restrictive file permissions.</td></tr>
           <tr><td>Safety</td><td>Layered model (section 10), enforced lowest in the database layer (D8).</td></tr>
           <tr><td>Observability</td><td>The statement log (D5) for users; levelled logs with statement timings for developers.</td></tr>
-          <tr><td>Portability across engines</td><td>Engine differences (timeouts, cancel, implicit commits, dictionaries) are confined to the database layer's backends.</td></tr>
+          <tr><td>Portability across engines</td><td>Engine differences (timeouts, cancel, implicit commits, dictionaries) are confined to the database layer's engine modules. A fourth engine is one engine module (dialect, catalog, driver, capabilities) plus its profile fields; query, explorer, app and activity do not change.</td></tr>
           <tr><td>Testability</td><td>The database layer runs without UI; UI components run headless in tests with recorded result streams; live tests against real servers; visual regression against reference images.</td></tr>
         </tbody>
       </table></div>
@@ -1104,6 +1107,33 @@ html { scroll-behavior: smooth; }
     <section id="deploy">
       <h2>13. Deployment</h2>
       <p>Jnana ships as a single native binary in a macOS app bundle, built and published by CI on release tags. There is no installer, service or server-side component; the app needs network reach to the databases the user configures and nothing else.</p>
+    </section>
+
+    <section id="review">
+      <h2>14. Review findings</h2>
+      <p>The architecture review (<a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/HLD-REVIEW.md">HLD-REVIEW.md</a>) raised six findings. Phase 4 built the fix for each; all are retired below. What remains is listed after the table.</p>
+      <div class="tbl"><table>
+        <thead><tr><th>Finding</th><th>Status</th><th>Addressed in</th></tr></thead>
+        <tbody>
+          <tr><td>R1. The connection is the unit of session, transaction and queueing</td><td>Retired</td><td>D3, section 7: a user session per tab on confirm-commit connections, shared groups as an opt-in, the limit a profile setting</td></tr>
+          <tr><td>R2. Session state lives in two places, kept in step by polling</td><td>Retired</td><td>D2, sections 6 and 8: the Session is the only writer and publishes events; models are projections; no polling</td></tr>
+          <tr><td>R3. Safety is split across layers and depends on a lexical classifier</td><td>Retired</td><td>D8, section 10: the gate inside execute, server-side controls first, guards around statements</td></tr>
+          <tr><td>R4. Reconnect hides that the session changed</td><td>Retired</td><td>D2, section 7: epochs, loss events, Outcome unknown, only Jnana's setup replayed, manual reconnect for Production</td></tr>
+          <tr><td>R5. Cancel shares a lane with best-effort work, and in-flight work has no owner</td><td>Retired, one part open</td><td>D1, D3, D7, section 6: control lane, metadata scheduler, run handles. The Oracle protocol break is open (below)</td></tr>
+          <tr><td>R6. The engine abstraction won't survive a fourth engine, and Connections is a god object</td><td>Retired</td><td>Section 4, D5, D6, section 8, section 12: engine modules, bound edits, four models, the shell as composition and typed intents</td></tr>
+          <tr><td>Over-engineered: a metadata pool; every component tolerating a replaced backend</td><td>Retired</td><td>One metadata session with the scheduler (section 7); reconnect handled once, in the Session (D2)</td></tr>
+        </tbody>
+      </table></div>
+      <h3>Open after phase 4</h3>
+      <ul>
+        <li><b>Oracle cancel by protocol break.</b> Built behind a flag that stays off until it is verified on a server; until then Oracle cancels through ALTER SYSTEM CANCEL SQL, which needs a privilege (section 7).</li>
+        <li><b>Oracle has no session-wide read-only mode.</b> The lexical check and the advice to use a read-only database user remain the controls (D8, section 10).</li>
+        <li><b>The classifier is lexical.</b> It is backed by server-side controls, but a write it misses on Oracle is not stopped by the server.</li>
+        <li><b>Bound values cover grid edits only.</b> Generated reads, table queries and exports stay literal (D6).</li>
+        <li><b>Shared tab groups are not persisted</b>, and with many tabs the extra sessions count against a server's connection limit (D3).</li>
+        <li><b>The log ring drops its oldest entries without a marker</b> when a view falls more than 5,000 statements behind (D5).</li>
+        <li><b>Tests.</b> The phase 4 headless and live tests are written and run together in the QA phase; this page describes the code as built, not as tested.</li>
+      </ul>
     </section>
   </main>
 </div>

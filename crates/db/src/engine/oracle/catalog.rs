@@ -9,7 +9,7 @@ use oracle_rs::{Connection, LobValue, Value};
 use crate::{
     ColumnInfo, DbObject, Engine, ObjectKind, Origin, Tracer,
     inspect::{self, ConstraintInfo, ConstraintKind, IndexInfo},
-    oracle::{FETCH_BATCH, column_type, describe_error, index_expression, is_not_null_check, traced_sql},
+    engine::oracle::driver::{FETCH_BATCH, column_type, describe_error, index_expression, is_not_null_check, traced_sql},
     plan::Plan,
     sql::quote_ident,
 };
@@ -275,6 +275,7 @@ WHERE c.owner = :1 AND c.table_name = :2 AND c.default_length > 0{not_identity}"
                     ),
                     nullable: r[7].as_deref() == Some("Y"),
                     default: default.map(|d| d.trim().to_string()),
+                    bind_type: None,
                     name,
                 }
             })

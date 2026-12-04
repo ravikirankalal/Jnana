@@ -12,7 +12,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _,
     Styled as _, Window, div, rems,
 };
-use jnana_connections::Connections;
+use jnana_connections::ConnectionRegistry;
 use jnana_scripts::{Autosaver, DiskChange, SaveNewMode, SaveState, ScriptHeader, Scripts};
 use uuid::Uuid;
 
@@ -36,8 +36,9 @@ impl QueryTab {
             }
         };
         let (name, snapshot) = {
-            let connections = Connections::global(cx).read(cx);
-            (connections.profile(connection).map(|p| p.display_name()).unwrap_or_default(), connections.schema(connection))
+            let connections = ConnectionRegistry::global(cx).read(cx);
+            let snapshot = jnana_connections::SchemaCatalog::global(cx).read(cx).snapshot(connection);
+            (connections.profile(connection).map(|p| p.display_name()).unwrap_or_default(), snapshot)
         };
         let find_table = |schema: &str, table: &str| match &snapshot {
             // Not loaded yet: trust the header.
@@ -71,11 +72,7 @@ impl QueryTab {
     /// Ties the tab to `target`: its default table query, and the grid's
     /// table query bar on it. Every table tab is made here.
     pub(super) fn make_table_tab(&mut self, connection: Uuid, target: TableTarget, cx: &mut Context<Self>) {
-        let engine = Connections::global(cx)
-            .read(cx)
-            .profile(connection)
-            .map(|p| p.engine)
-            .unwrap_or(jnana_db::Engine::Postgres);
+        let Some(engine) = ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.engine) else { return };
         let sql = crate::logic::table_query_sql(engine, target.schema(), target.name(), TABLE_QUERY_LIMIT);
         // The grid's table query bar and Edit toggle follow the same table,
         // whichever way the tab opened (Database, a script, Scripts view).
@@ -89,7 +86,7 @@ impl QueryTab {
         let table = self.table.as_ref()?;
         let connection = self.connection?;
         let scripts = Scripts::try_global(cx)?;
-        let database = Connections::global(cx).read(cx).profile(connection)?.database.clone();
+        let database = ConnectionRegistry::global(cx).read(cx).profile(connection)?.database.clone();
         let scripts = scripts.read(cx);
         let (schema, name) = (table.target.schema(), table.target.name());
         Some((

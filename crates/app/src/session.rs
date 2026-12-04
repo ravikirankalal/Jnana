@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use jnana_connections::{ConnStatus, Connections};
+use jnana_connections::{ConnStatus, ConnectionRegistry};
 use jnana_db::Link;
 use jnana_ui::status::ConnState;
 use uuid::Uuid;
@@ -29,7 +29,7 @@ pub fn derive(status: &ConnStatus, link: Option<Link>) -> ConnState {
 }
 
 /// The state of `id` now, from the projection.
-pub fn state_of(connections: &Connections, id: Uuid) -> ConnState {
+pub fn state_of(connections: &ConnectionRegistry, id: Uuid) -> ConnState {
     derive(&connections.status(id), connections.link(id))
 }
 
@@ -69,14 +69,14 @@ impl SessionWatch {
 
     /// Re-reads `id`'s state and notes when it began; returns whether it
     /// changed. Called on `StatusChanged`.
-    pub fn refresh(&mut self, id: Uuid, connections: &Connections) -> bool {
+    pub fn refresh(&mut self, id: Uuid, connections: &ConnectionRegistry) -> bool {
         self.note(id, state_of(connections, id), Instant::now())
     }
 }
 
 /// The round trip of `id`'s last keep-alive ping (or of reaching the host
 /// when it connected): "Connected · 12 ms".
-pub fn latency_of(connections: &Connections, id: Uuid) -> Option<Duration> {
+pub fn latency_of(connections: &ConnectionRegistry, id: Uuid) -> Option<Duration> {
     connections.latency(jnana_connections::SessionKey::first(id))
 }
 

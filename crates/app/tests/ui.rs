@@ -851,10 +851,10 @@ fn bracket_shortcuts_step_through_connection_tabs_and_wrap(cx: &mut TestAppConte
     other.port = 1;
     let second = other.id;
     ui.act(cx, |_, cx| {
-        jnana_connections::Connections::global(cx).update(cx, |c, cx| c.save_profile(other, cx));
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(other, cx));
     });
     let ws = ui.workspace.clone();
-    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_connection(second, window, cx)));
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.handle_intent(&jnana_ui::intent::Intent::OpenConnection(second), window, cx)));
     let front = |cx: &mut TestAppContext| ui.workspace.read_with(cx, |ws, _| ws.front_connection());
     assert_eq!(front(cx), Some(second));
     ui.press(cx, "secondary-]");
@@ -863,7 +863,7 @@ fn bracket_shortcuts_step_through_connection_tabs_and_wrap(cx: &mut TestAppConte
     assert_eq!(front(cx), Some(second), "wraps from the first to the last");
     // Leave the shared settings as they were for the other tests.
     ui.act(cx, |_, cx| {
-        jnana_connections::Connections::global(cx).update(cx, |c, cx| c.delete_profile(second, cx));
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.delete(second, cx));
     });
 }
 
@@ -920,7 +920,7 @@ fn opening_a_script_twice_brings_its_tab_forward(cx: &mut TestAppContext) {
         let path = path.clone();
         move |ui: &Ui, cx: &mut TestAppContext| {
             let (ws, path) = (ws.clone(), path.clone());
-            ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_script(id, &path, window, cx)));
+            ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.handle_intent(&jnana_ui::intent::Intent::OpenFile { path: path.to_path_buf(), connection: Some(id) }, window, cx)));
         }
     };
     open(&ui, cx);
@@ -948,11 +948,11 @@ fn save_all_saves_only_the_front_connections_tabs(cx: &mut TestAppContext) {
     other.host = "127.0.0.1".into();
     other.port = 1;
     let second = other.id;
-    ui.act(cx, |_, cx| jnana_connections::Connections::global(cx).update(cx, |c, cx| c.save_profile(other, cx)));
+    ui.act(cx, |_, cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(other, cx)));
 
     let open = |ui: &Ui, cx: &mut TestAppContext, conn, path: &std::path::Path| {
         let (ws, path) = (ui.workspace.clone(), path.to_path_buf());
-        ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_script(conn, &path, window, cx)));
+        ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.handle_intent(&jnana_ui::intent::Intent::OpenFile { path: path.to_path_buf(), connection: Some(conn) }, window, cx)));
         ui.front(cx)
     };
     let theirs_tab = open(&ui, cx, second, &theirs);
@@ -972,7 +972,7 @@ fn save_all_saves_only_the_front_connections_tabs(cx: &mut TestAppContext) {
     cx.run_until_parked();
     ui.look(cx, |w, _| assert!(!shown(w, "save-status")));
 
-    ui.act(cx, |_, cx| jnana_connections::Connections::global(cx).update(cx, |c, cx| c.delete_profile(second, cx)));
+    ui.act(cx, |_, cx| jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.delete(second, cx)));
 }
 
 #[gpui_kit::test]
@@ -1068,7 +1068,7 @@ fn tabs_follow_a_rename_and_keep_their_text_when_trashed(cx: &mut TestAppContext
     std::fs::write(&path, "SELECT 1;").unwrap();
     let id = profile().id;
     let (ws, open) = (ui.workspace.clone(), path.clone());
-    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_script(id, &open, window, cx)));
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.handle_intent(&jnana_ui::intent::Intent::OpenFile { path: open.to_path_buf(), connection: Some(id) }, window, cx)));
     let tab = ui.front(cx);
     let file = |cx: &mut TestAppContext| tab.read_with(cx, |t, _| t.file_path().map(|p| p.to_path_buf()));
     assert_eq!(file(cx), Some(path.clone()));
@@ -1151,7 +1151,7 @@ fn renaming_a_script_tab_renames_its_file_and_tree_row(cx: &mut TestAppContext) 
     std::fs::write(&from, "SELECT 1;").unwrap();
     ui.act(cx, |_, cx| jnana::scripts::refresh(profile().id, cx));
     let (ws, open) = (ui.workspace.clone(), from.clone());
-    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_script(profile().id, &open, window, cx)));
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.handle_intent(&jnana_ui::intent::Intent::OpenFile { path: open.to_path_buf(), connection: Some(profile().id) }, window, cx)));
     let tab = ui.front(cx);
     ui.look(cx, |w, _| assert!(shown(w, script_row(&from))));
 

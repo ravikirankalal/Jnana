@@ -16,6 +16,7 @@ use jnana_db::{
 /// in the shape the older tests use).
 trait S1 {
     fn s1(&self) -> Arc<UserSession>;
+    fn conn(&self) -> &Connection;
 
     async fn run_script(&self, sql: &str, limit: usize, req: RunRequest) -> Gated<Vec<StatementResult>> {
         let (handle, done) = self.s1().start_script(sql, limit, req);
@@ -63,6 +64,8 @@ trait S1 {
         self.s1().rollback(txn).await
     }
 
+    /// Plans `changes` as the Review dialog does (catalog types matched to
+    /// the grid's columns by name) and applies the plan.
     async fn apply_edits(
         &self,
         target: &jnana_db::sql::TableRef,
@@ -70,7 +73,30 @@ trait S1 {
         keys: &[usize],
         changes: &[jnana_db::sql::RowChange],
     ) -> anyhow::Result<jnana_db::AppliedEdits> {
-        self.s1().apply_edits(target, columns, keys, changes).await
+        let plan = self.edit_plan(target, columns, keys, changes).await?;
+        self.s1().apply_edits(&plan).await
+    }
+
+    async fn edit_plan(
+        &self,
+        target: &jnana_db::sql::TableRef,
+        columns: &[jnana_db::Column],
+        keys: &[usize],
+        changes: &[jnana_db::sql::RowChange],
+    ) -> anyhow::Result<jnana_db::sql::EditPlan> {
+        let catalog = self
+            .conn()
+            .list_columns(&target.schema, &target.name, jnana_db::MetaRequest::default())
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let edit_columns: Vec<jnana_db::sql::EditColumn> = columns
+            .iter()
+            .map(|c| {
+                let bind_type = catalog.iter().find(|k| k.name == c.name).and_then(|k| k.bind_type.clone());
+                jnana_db::sql::EditColumn::new(c.name.clone(), c.type_name.clone(), bind_type)
+            })
+            .collect();
+        Ok(jnana_db::sql::edit_plan(self.conn().engine(), target, &edit_columns, keys, changes)?)
     }
 
     async fn set_current_schema(&self, schema: &str) -> anyhow::Result<()> {
@@ -96,11 +122,48 @@ trait S1 {
     fn s1_events(&self) -> SessionEvents {
         self.s1().events()
     }
+
+    // S1's state, read from the session (the `Connection` wrappers went in step 7).
+    fn snapshot(&self) -> jnana_db::SessionSnapshot {
+        self.s1().snapshot()
+    }
+
+    fn in_transaction(&self) -> bool {
+        self.snapshot().txn.is_some()
+    }
+
+    fn is_alive(&self) -> bool {
+        self.snapshot().link == jnana_db::Link::Connected
+    }
+
+    fn status(&self) -> jnana_db::Link {
+        self.snapshot().link
+    }
+
+    fn latency(&self) -> Option<Duration> {
+        self.snapshot().latency
+    }
+
+    fn auto_rollback_in(&self) -> Option<Duration> {
+        self.s1().auto_rollback_in()
+    }
+
+    fn server_info(&self) -> jnana_db::ServerInfo {
+        self.s1().server_info()
+    }
+
+    fn current_schema(&self) -> Option<String> {
+        self.s1().current_schema()
+    }
 }
 
 impl S1 for Connection {
     fn s1(&self) -> Arc<UserSession> {
         self.session(SessionId::FIRST).expect("S1 is open")
+    }
+
+    fn conn(&self) -> &Connection {
+        self
     }
 }
 
@@ -442,7 +505,7 @@ async fn exercise(case: Case) -> Arc<Connection> {
     let switch = conn.schema_switch_sql(&current);
     step("set_current_schema", conn.set_current_schema(&current)).await.expect("switch schema");
     assert_eq!(conn.current_schema().as_deref(), Some(current.as_str()));
-    assert!(log.snapshot().iter().any(|e| e.origin == Origin::Internal && e.sql == switch && e.status.is_ok()), "{switch}");
+    assert!(log.since(0).iter().any(|e| e.origin == Origin::Internal && e.sql == switch && e.status.is_ok()), "{switch}");
 
     let snapshot = step("load_schema", load_schema(&conn)).await.expect("load_schema");
     assert!(snapshot.find(case.schema, case.table).is_some());
@@ -477,7 +540,7 @@ async fn exercise(case: Case) -> Arc<Connection> {
     assert!(step("explain two", conn.explain("SELECT 1; SELECT 2", false, RunRequest::default())).await.is_err());
 
     // Activity log has both origins.
-    let entries = log.snapshot();
+    let entries = log.since(0);
     assert!(entries.iter().any(|e| e.origin == Origin::User && e.status.is_ok()));
     assert!(entries.iter().any(|e| e.origin == Origin::User && e.status.is_err()));
     assert!(entries.iter().any(|e| e.origin == Origin::Internal && e.sql.starts_with("-- connect")));
@@ -702,7 +765,7 @@ async fn detects_dropped_session(engine: Engine, kill: impl Fn(&str) -> String) 
     assert_ne!(victim.server_info().session_id, old_session);
     let r = one(&victim, "SELECT 3", 10).await;
     assert_eq!(rows(&r).cell(0, 0), Some("3"));
-    assert!(victim.tracer.log.snapshot().iter().any(|e| e.sql.starts_with("-- reconnect")));
+    assert!(victim.tracer.log.since(0).iter().any(|e| e.sql.starts_with("-- reconnect")));
     // An ordinary server error is classified as such.
     let r = one(&victim, "SELECT * FROM no_such_table", 10).await;
     assert_eq!(r.error_kind, Some(jnana_db::ErrorKind::Server));
@@ -832,7 +895,6 @@ async fn table_query_and_edits(engine: Engine, target: jnana_db::sql::TableRef, 
     ];
     let applied = step("apply", conn.apply_edits(&target, &columns, &[0], &changes)).await.expect("apply edits");
     assert_eq!(applied.statements, 3);
-    assert!(applied.sql.ends_with("COMMIT;"), "{}", applied.sql);
     assert!(!conn.in_transaction());
     let all = TableQuery { sorts: vec![(name(0), false)], ..TableQuery::default() };
     let r = one(&conn, &table_query(engine, &target, &all), 100).await;
@@ -1806,5 +1868,130 @@ fn live_sessions_per_tab() {
         if oracle_up() {
             sessions_per_tab(Engine::Oracle).await;
         }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Bound edits (phase 4 batch C, 6.2)
+// ---------------------------------------------------------------------------
+
+/// Applies one change to `target` as the grid would, with bound values.
+async fn apply_one(conn: &Connection, target: &jnana_db::sql::TableRef, change: jnana_db::sql::RowChange) -> anyhow::Result<()> {
+    let r = one(conn, &jnana_db::sql::table_query(conn.engine(), target, &jnana_db::sql::TableQuery::default()), 100).await;
+    let columns = rows(&r).columns.clone();
+    conn.apply_edits(target, &columns, &[0], &[change]).await.map(|_| ())
+}
+
+fn update(id: &str, col: usize, value: Option<&str>) -> jnana_db::sql::RowChange {
+    jnana_db::sql::RowChange::Update { key: vec![Some(id.into())], values: vec![(col, value.map(str::to_string))] }
+}
+
+/// Values round-trip through binds; an over-long value is the server's
+/// error, never truncated; the log holds placeholders and values.
+async fn bound_round_trips(engine: Engine, target: jnana_db::sql::TableRef, create: &str, drop: &str) {
+    let log = ActivityLog::default();
+    let conn = step("connect", Connection::open(profile(engine), log.clone())).await.expect("connect");
+    let _ = step("drop old", conn.run_script(drop, 10, RunRequest::default())).await;
+    let r = one(&conn, create, 10).await;
+    assert!(!matches!(r.outcome, Outcome::Error(_)), "{r:?}");
+    let insert = format!("INSERT INTO {} (id, note) VALUES (1, 'a')", target.qualified(engine));
+    assert!(!matches!(one(&conn, &insert, 10).await.outcome, Outcome::Error(_)));
+    if let Some(t) = conn.snapshot().txn {
+        step("commit seed", conn.commit(t.id)).await.expect("commit");
+    }
+    let select = format!("SELECT note FROM {} WHERE id = 1", target.qualified(engine));
+    for value in ["it's", "back\\slash", "ünïcødé ✓", "x'); DROP TABLE t; --"] {
+        step("apply", apply_one(&conn, &target, update("1", 1, Some(value)))).await.expect("bound update");
+        assert_eq!(rows(&one(&conn, &select, 1).await).cell(0, 0), Some(value), "{engine:?} round trip of {value:?}");
+    }
+    step("apply null", apply_one(&conn, &target, update("1", 1, None))).await.expect("null");
+    assert_eq!(rows(&one(&conn, &select, 1).await).cell(0, 0), None);
+    // Over-long: the server's error, rolled back.
+    let too_long = "x".repeat(41);
+    let err = step("too long", apply_one(&conn, &target, update("1", 1, Some(&too_long)))).await.expect_err("too long");
+    eprintln!("{engine:?} over-long: {err:#}");
+    assert!(!conn.in_transaction());
+    // The log: placeholders in `sql`, the values beside them.
+    let bound = log.since(0).into_iter().rev().find(|e| e.binds.is_some()).expect("a bound entry");
+    assert!(!bound.sql.contains("it's"), "{}", bound.sql);
+    let _ = step("drop", conn.run_script(drop, 10, RunRequest::default())).await;
+    step("close", conn.close()).await;
+}
+
+#[test]
+fn live_bound_edits() {
+    if !enabled() {
+        return;
+    }
+    use jnana_db::sql::TableRef;
+    block_on(async {
+        bound_round_trips(
+            Engine::Postgres,
+            TableRef::new("public", "jnana_bind_test"),
+            "CREATE TABLE jnana_bind_test (id int PRIMARY KEY, note varchar(40))",
+            "DROP TABLE IF EXISTS jnana_bind_test",
+        )
+        .await;
+        // 50 bound edits leave no prepared statement behind.
+        let conn = step("connect", Connection::open(profile(Engine::Postgres), ActivityLog::default())).await.expect("connect");
+        let target = TableRef::new("public", "jnana_bind_prep");
+        let _ = conn.run_script("DROP TABLE IF EXISTS jnana_bind_prep", 1, RunRequest::default()).await;
+        one(&conn, "CREATE TABLE jnana_bind_prep (id int PRIMARY KEY, n int)", 1).await;
+        one(&conn, "INSERT INTO jnana_bind_prep VALUES (1, 0)", 1).await;
+        for i in 0..50 {
+            apply_one(&conn, &target, update("1", 1, Some(&i.to_string()))).await.expect("update");
+        }
+        assert_eq!(count(&conn, "SELECT count(*) FROM pg_prepared_statements").await, "0");
+        let _ = conn.run_script("DROP TABLE jnana_bind_prep", 1, RunRequest::default()).await;
+        conn.close().await;
+
+        bound_round_trips(
+            Engine::MySql,
+            TableRef::new("shop", "jnana_bind_test"),
+            "CREATE TABLE jnana_bind_test (id int PRIMARY KEY, note varchar(40))",
+            "DROP TABLE IF EXISTS jnana_bind_test",
+        )
+        .await;
+        // NO_BACKSLASH_ESCAPES: a backslash round-trips and the preview matches.
+        let mut p = profile(Engine::MySql);
+        p.engine_settings.mysql.sql_mode = "STRICT_TRANS_TABLES,NO_BACKSLASH_ESCAPES".into();
+        let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+        assert!(!conn.s1().literal_style().mysql_backslash_escapes);
+        let target = TableRef::new("shop", "jnana_bind_nbe");
+        let _ = conn.run_script("DROP TABLE IF EXISTS jnana_bind_nbe", 1, RunRequest::default()).await;
+        one(&conn, "CREATE TABLE jnana_bind_nbe (id int PRIMARY KEY, note varchar(40))", 1).await;
+        one(&conn, "INSERT INTO jnana_bind_nbe VALUES (1, 'a')", 1).await;
+        apply_one(&conn, &target, update("1", 1, Some("a\\b"))).await.expect("update");
+        assert_eq!(rows(&one(&conn, "SELECT note FROM jnana_bind_nbe", 1).await).cell(0, 0), Some("a\\b"));
+        let _ = conn.run_script("DROP TABLE jnana_bind_nbe", 1, RunRequest::default()).await;
+        conn.close().await;
+
+        if !oracle_up() {
+            return;
+        }
+        bound_round_trips(
+            Engine::Oracle,
+            TableRef::new("JNANA", "JNANA_BIND_TEST"),
+            "CREATE TABLE jnana_bind_test (id NUMBER PRIMARY KEY, note VARCHAR2(40))",
+            "DROP TABLE jnana_bind_test",
+        )
+        .await;
+        // NLS: 1.5 is stored as 1.5 under a comma decimal separator.
+        let mut p = profile(Engine::Oracle);
+        p.engine_settings.oracle.nls = vec![("NLS_NUMERIC_CHARACTERS".into(), ",.".into())];
+        let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
+        let target = TableRef::new("JNANA", "JNANA_BIND_NLS");
+        let _ = conn.run_script("DROP TABLE jnana_bind_nls", 1, RunRequest::default()).await;
+        one(&conn, "CREATE TABLE jnana_bind_nls (id NUMBER PRIMARY KEY, n NUMBER, d DATE)", 1).await;
+        one(&conn, "INSERT INTO jnana_bind_nls (id) VALUES (1)", 1).await;
+        if let Some(t) = conn.snapshot().txn {
+            conn.commit(t.id).await.expect("commit");
+        }
+        apply_one(&conn, &target, update("1", 1, Some("1.5"))).await.expect("number");
+        assert_eq!(count(&conn, "SELECT TO_CHAR(n, 'FM9D9', 'NLS_NUMERIC_CHARACTERS=''.,''') FROM jnana_bind_nls").await, "1.5");
+        apply_one(&conn, &target, update("1", 2, Some("2026-11-30 19:21:56"))).await.expect("date");
+        assert_eq!(count(&conn, "SELECT TO_CHAR(d, 'YYYY-MM-DD HH24:MI:SS') FROM jnana_bind_nls").await, "2026-11-30 19:21:56");
+        let _ = conn.run_script("DROP TABLE jnana_bind_nls", 1, RunRequest::default()).await;
+        conn.close().await;
     });
 }

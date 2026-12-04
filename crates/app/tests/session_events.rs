@@ -12,7 +12,7 @@ mod common;
 use common::*;
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
-use jnana_connections::Connections;
+use jnana_connections::ConnectionRegistry;
 use jnana_db::{Link, SessionEvent, SessionSnapshot};
 use uuid::Uuid;
 
@@ -27,14 +27,14 @@ fn snap(rev: u64, link: Link) -> SessionSnapshot {
 }
 
 fn push(ui: &Ui, cx: &mut TestAppContext, id: Uuid, events: Vec<SessionEvent>) {
-    ui.act(cx, move |_, cx| Connections::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
+    ui.act(cx, move |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
 }
 
 /// The test connection with a simulated session in place of its failed one.
 fn simulated(ui: &Ui, cx: &mut TestAppContext) -> Uuid {
     ui.settle_connection(cx);
     let id = profile().id;
-    ui.act(cx, move |_, cx| Connections::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
+    ui.act(cx, move |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.simulate_session(id, cx)));
     push(ui, cx, id, vec![SessionEvent::State(snap(0, Link::Connected))]);
     id
 }
@@ -142,6 +142,7 @@ fn settings_a_fresh_session_did_not_restore_offer_replay(cx: &mut TestAppContext
     assert!(tab.read_with(cx, |t, _| t.not_restored().unwrap().expanded));
     // A refused setting does not stop the rest: "k of K settings restored".
     let result = |sql: &str, err: Option<&str>| jnana_db::StatementResult {
+        kind: jnana_db::StatementKind::Write,
         sql: sql.into(),
         outcome: match err {
             Some(e) => jnana_db::Outcome::Error(e.into()),

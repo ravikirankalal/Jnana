@@ -19,7 +19,6 @@ sqlformat.workspace = true
 # Same version gpui-kit uses for its completion types (no new package).
 lsp-types = "=0.97.0"
 jnana-connections = { path = "../connections" }
-jnana-activity = { path = "../activity" }
 jnana-scripts = { path = "../scripts" }
 
 [features]

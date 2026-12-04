@@ -22,7 +22,7 @@ use gpui_kit::{
     ParentElement as _, PathPromptOptions, StatefulInteractiveElement as _,
     SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, rems,
 };
-use jnana_connections::Connections;
+use jnana_connections::ConnectionRegistry;
 use jnana_query::QueryTab;
 use uuid::Uuid;
 
@@ -55,14 +55,14 @@ impl Workspace {
     /// Brings forward the tab of `connection` already showing `path`, or
     /// opens the file in a new tab there.
     pub fn open_script(&mut self, connection: Uuid, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        if Connections::global(cx).read(cx).profile(connection).is_none() {
+        if ConnectionRegistry::global(cx).read(cx).profile(connection).is_none() {
             return;
         }
         let existing = self.conns.get(connection).and_then(|c| {
             c.queries.iter().find(|q| scripts::tab_file(q, cx).as_deref() == Some(path)).cloned()
         });
         self.conns.open(connection);
-        Connections::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
+        ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(connection, cx));
         if let Some(tab) = existing {
             self.conns.show_query(&tab);
             self.sync_open_tables(cx);
@@ -370,7 +370,7 @@ impl Workspace {
         let tab = tabs.remove(0);
         if self.conns.show_query(&tab) {
             if let Some(id) = self.conns.active_id() {
-                Connections::global(cx).update(cx, |c, cx| c.set_active(id, cx));
+                ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(id, cx));
             }
             self.focus_front(window, cx);
             cx.notify();
@@ -497,7 +497,7 @@ impl Workspace {
             && self.conns.show_query(&tab)
         {
             if let Some(conn) = self.conns.active_id() {
-                Connections::global(cx).update(cx, |c, cx| c.set_active(conn, cx));
+                ConnectionRegistry::global(cx).update(cx, |c, cx| c.set_active(conn, cx));
             }
             self.sync_open_tables(cx);
             self.focus_front(window, cx);
@@ -526,7 +526,7 @@ fn flush(tabs: &[Entity<QueryTab>], cx: &mut Context<Workspace>) -> SaveStatus {
 }
 
 fn connection_name(connection: Uuid, cx: &gpui_kit::App) -> String {
-    Connections::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default()
+    ConnectionRegistry::global(cx).read(cx).profile(connection).map(|p| p.display_name()).unwrap_or_default()
 }
 
 fn file_name(path: &Path) -> String {
@@ -540,11 +540,10 @@ fn file_name(path: &Path) -> String {
 fn closing_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Option<jnana_connections::SessionKey> {
     let t = tab.read(cx);
     let id = t.connection(cx)?;
-    let connections = jnana_connections::Connections::global(cx).read(cx);
-    let transactions = jnana_query::txn::Transactions::try_global(cx);
+    let connections = jnana_connections::ConnectionRegistry::global(cx).read(cx);
     if connections.session_limit(id) <= 1 {
         let key = jnana_connections::SessionKey::first(id);
-        let mine = transactions.and_then(|tx| tx.read(cx).pending(key).map(|p| p.tab())) == Some(Some(tab.entity_id()));
+        let mine = jnana_query::txn::pending_tab(key, cx) == Some(Some(tab.entity_id()));
         return mine.then_some(key);
     }
     leaving_ends_transaction(tab, cx)
@@ -556,12 +555,11 @@ fn closing_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Option<jnana_co
 /// behind with no tab, so S1 counts too.
 pub(super) fn leaving_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Option<jnana_connections::SessionKey> {
     let key = tab.read(cx).session_key(cx)?;
-    let connections = jnana_connections::Connections::global(cx).read(cx);
+    let connections = jnana_connections::ConnectionRegistry::global(cx).read(cx);
     if connections.session_limit(key.connection) <= 1 {
         return None;
     }
-    let transactions = jnana_query::txn::Transactions::try_global(cx);
     let last = connections.tabs_of(key) == vec![tab.entity_id()];
-    let open = transactions.is_some_and(|tx| tx.read(cx).open(key).is_some()) || connections.txn(key).is_some();
+    let open = jnana_query::txn::is_open(key, cx) || connections.txn(key).is_some();
     (last && open).then_some(key)
 }

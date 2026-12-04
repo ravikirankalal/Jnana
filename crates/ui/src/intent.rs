@@ -1,0 +1,37 @@
+//! Typed navigation intents (phase 4 step 7.3): features say where the user
+//! wants to go, the shell goes there in one place
+//! (`Workspace::handle_intent`).
+
+use std::path::PathBuf;
+
+use gpui_kit::{EntityId, SharedString};
+use uuid::Uuid;
+
+/// Where the user asked to go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Intent {
+    /// Open (or bring forward) the table tab of a table.
+    OpenTable { connection: Uuid, schema: SharedString, name: SharedString },
+    /// A new query tab on `connection` holding `sql`; `run` runs it at once.
+    OpenSql { connection: Uuid, sql: String, run: bool },
+    /// Open a script file, on `connection` when given.
+    OpenFile { path: PathBuf, connection: Option<Uuid> },
+    /// Bring the connection's tab forward, opening it when needed.
+    OpenConnection(Uuid),
+    /// Show a table's details in the inspector.
+    ShowDetails { connection: Uuid, schema: SharedString, name: SharedString },
+    /// Close the inspector.
+    HideDetails,
+    /// Bring a query tab forward.
+    GoToTab(TabTarget),
+    /// Insert text at the cursor of the query tab in front.
+    InsertText(String),
+}
+
+/// Which tab [`Intent::GoToTab`] brings forward.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TabTarget {
+    /// The table tab used last.
+    LastTableTab,
+    Tab(EntityId),
+}

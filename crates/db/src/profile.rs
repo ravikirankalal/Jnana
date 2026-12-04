@@ -476,6 +476,22 @@ pub enum OracleConnectAs {
 }
 
 impl ConnectionProfile {
+    /// Whether `other` connects exactly as this one does: everything but
+    /// the name, role and colour, so editing those does not ask for a
+    /// reconnect.
+    pub fn connect_settings_eq(&self, other: &ConnectionProfile) -> bool {
+        // By value: `Debug` redacts the password, so a changed password
+        // would compare equal.
+        let strip = |p: &ConnectionProfile| {
+            let mut p = p.clone();
+            p.name.clear();
+            p.environment = None;
+            p.color = None;
+            p
+        };
+        strip(self) == strip(other)
+    }
+
     pub fn new(engine: Engine) -> Self {
         Self {
             id: uuid::Uuid::new_v4(),

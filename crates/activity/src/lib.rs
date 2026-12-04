@@ -1,16 +1,23 @@
 //! The Activity view: every statement Jnana sent to a server, by you or by
-//! Jnana itself, newest first. Reads the shared [`jnana_db::ActivityLog`] and
-//! refreshes when [`Connections`] reports new activity.
+//! Jnana itself, newest first (decision D5).
+//!
+//! It reads the [`StatementLog`] by cursor: on [`LogEvent::Appended`] it
+//! reads only what it has not seen, and only when it has been painted since
+//! its last read; a view nobody shows reads when it is next drawn. The "show
+//! internal" preference filters what it holds, without a new read.
 
+use std::collections::VecDeque;
+
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{
     FontWeight,
     App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription, Window,
+    IntoElement, ParentElement as _, Pixels, Render, SharedString, Styled as _, StyledText, Subscription, Window,
     div, prelude::FluentBuilder as _,
 };
-use jnana_connections::{Connections, ConnectionsEvent};
+use jnana_connections::{LogEvent, StatementLog};
 use jnana_db::{ActivityEntry, Origin};
 use jnana_ui::actions::{CopyCell, CopyRow, RESULTS_CONTEXT};
 use jnana_ui::{AppIcon, AppPrefs};
@@ -18,8 +25,21 @@ use jnana_ui::{AppIcon, AppPrefs};
 /// Characters of a statement shown in its single-line cell.
 const STATEMENT_CHARS: usize = 400;
 
+/// Entries a view keeps (the ring's capacity).
+const KEPT: usize = 5_000;
+
 pub struct ActivityView {
     table: Entity<TableState<ActivityGrid>>,
+    /// Everything read so far, newest first (at most [`KEPT`]).
+    all: VecDeque<ActivityEntry>,
+    /// The last sequence number read.
+    cursor: u64,
+    /// Drawn since the last read: an append reads at once.
+    painted: bool,
+    /// An append arrived while not drawn: read when next drawn.
+    behind: bool,
+    /// Reads done (the headless tests' probe).
+    reads: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -34,16 +54,31 @@ impl ActivityView {
                 .col_movable(false)
                 .sortable(false)
         });
-        let connections = Connections::global(cx);
-        let mut subscriptions = vec![cx.subscribe(&connections, |this, _, event, cx| {
-            if matches!(event, ConnectionsEvent::ActivityChanged) {
-                this.reload(cx);
-            }
-        })];
-        subscriptions.push(cx.observe_global::<AppPrefs>(|this, cx| this.reload(cx)));
-        let mut view = Self { table, _subscriptions: subscriptions };
-        view.reload(cx);
+        let log = StatementLog::global(cx);
+        let subscriptions = vec![
+            cx.subscribe(&log, |this, _, event, cx| match event {
+                LogEvent::Appended { .. } => {
+                    if this.painted {
+                        this.read_new(cx);
+                    } else {
+                        this.behind = true;
+                    }
+                }
+                LogEvent::Cleared => this.clear(cx),
+            }),
+            // Re-filtered locally: no new read.
+            cx.observe_global::<AppPrefs>(|this, cx| this.refilter(cx)),
+        ];
+        let mut view = Self { table, all: VecDeque::new(), cursor: 0, painted: false, behind: false, reads: 0, _subscriptions: subscriptions };
+        view.read_new(cx);
         view
+    }
+
+    /// Entries the log holds that this view shows (the Activity tab's
+    /// badge): from the log's counts, so a pane not drawn yet counts too.
+    pub fn logged_count(cx: &App) -> usize {
+        let (user, all) = StatementLog::global(cx).read(cx).counts();
+        if AppPrefs::global(cx).is_show_internal() { all } else { user }
     }
 
     /// Number of entries shown.
@@ -51,14 +86,44 @@ impl ActivityView {
         self.table.read(cx).delegate().entries.len()
     }
 
-    fn reload(&mut self, cx: &mut Context<Self>) {
-        let show_internal = AppPrefs::global(cx).is_show_internal();
-        let log = Connections::global(cx).read(cx).activity().clone();
-        let mut entries = log.snapshot();
-        if !show_internal {
-            entries.retain(|e| e.origin == Origin::User);
+    /// Reads done so far (test support).
+    pub fn reads(&self) -> usize {
+        self.reads
+    }
+
+    /// Reads what the log holds after the cursor.
+    fn read_new(&mut self, cx: &mut Context<Self>) {
+        self.painted = false;
+        self.behind = false;
+        self.reads += 1;
+        let log = StatementLog::global(cx);
+        loop {
+            // The ring dropped entries this view never read: no marker (C7).
+            let page = log.read(cx).read(self.cursor, KEPT);
+            let n = page.entries.len();
+            self.cursor = page.entries.last().map_or(page.last_seq.max(self.cursor), |e| e.seq);
+            for e in page.entries {
+                self.all.push_front(e);
+            }
+            if n < KEPT {
+                break;
+            }
         }
-        entries.reverse();
+        self.all.truncate(KEPT);
+        self.refilter(cx);
+    }
+
+    /// The log was cleared: drop what the view holds. The cursor stays: a
+    /// statement logged right after the clear has a later sequence number,
+    /// so the next read still finds it.
+    fn clear(&mut self, cx: &mut Context<Self>) {
+        self.all.clear();
+        self.refilter(cx);
+    }
+
+    fn refilter(&mut self, cx: &mut Context<Self>) {
+        let show_internal = AppPrefs::global(cx).is_show_internal();
+        let entries: Vec<ActivityEntry> = self.all.iter().filter(|e| show_internal || e.origin == Origin::User).cloned().collect();
         self.table.update(cx, |table, cx| {
             table.delegate_mut().entries = entries;
             cx.notify();
@@ -99,6 +164,15 @@ impl Focusable for ActivityView {
 
 impl Render for ActivityView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.painted = true;
+        if self.behind {
+            // Behind since it was last drawn: read now, out of render.
+            self.behind = false;
+            let me = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                _ = me.update(cx, |this, cx| this.read_new(cx));
+            });
+        }
         let empty = self.count(cx) == 0;
         div()
             .id("activity")
@@ -174,6 +248,23 @@ fn one_line(sql: &str, max_chars: usize) -> String {
     out
 }
 
+/// The statement cell's text: the statement on one line, or for a bound
+/// statement its first line then `  -- $1 = …` (copy C3), with the byte range
+/// of the values part (drawn muted).
+fn statement_cell(e: &ActivityEntry) -> (String, Option<std::ops::Range<usize>>) {
+    if let (Some(b), Some(engine)) = (e.binds.as_ref().filter(|b| !b.binds.is_empty()), e.engine) {
+        // The values from the bound statement itself, never found by
+        // searching the SQL (a quoted name may hold "  -- ").
+        let first = one_line(e.sql.lines().next().unwrap_or(""), STATEMENT_CHARS);
+        let values = format!("  -- {}", b.values_line(engine, jnana_db::LiteralStyle::default()));
+        let text = format!("{first}{values}");
+        let start = first.len();
+        let end = text.len();
+        return (text, (end > start).then_some(start..end));
+    }
+    (one_line(&e.sql, STATEMENT_CHARS), None)
+}
+
 impl ActivityGrid {
     fn result_text(entry: &ActivityEntry) -> String {
         match &entry.status {
@@ -189,7 +280,7 @@ impl ActivityGrid {
             0 => e.at.format("%H:%M:%S%.3f").to_string(),
             1 => origin_label(e.origin).to_string(),
             2 => e.connection.clone(),
-            3 => e.sql.clone(),
+            3 => e.copied_sql(),
             4 => jnana_db::fmt::duration(e.elapsed),
             _ => match &e.status {
                 Ok(s) | Err(s) => s.clone(),
@@ -254,12 +345,18 @@ impl TableDelegate for ActivityGrid {
                 .text_color(theme.muted_foreground)
                 .child(SharedString::from(e.connection.clone()))
                 .into_any_element(),
-            3 => div()
-                .w_full()
-                .truncate()
-                .font_family(mono)
-                .child(SharedString::from(one_line(&e.sql, STATEMENT_CHARS)))
-                .into_any_element(),
+            3 => {
+                // A bound statement: its first line, then its values, muted (C3).
+                let (text, values) = statement_cell(e);
+                let muted = theme.muted_foreground;
+                let highlights = values.map(|r| (r, gpui_kit::HighlightStyle { color: Some(muted), ..Default::default() }));
+                div()
+                    .w_full()
+                    .truncate()
+                    .font_family(mono)
+                    .child(StyledText::new(SharedString::from(text)).with_highlights(highlights))
+                    .into_any_element()
+            }
             4 => div()
                 .w_full()
                 .text_right()
@@ -286,7 +383,7 @@ impl TableDelegate for ActivityGrid {
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
         let e = self.entries.get(row_ix)?;
         Some(match col_ix {
-            3 => one_line(&e.sql, STATEMENT_CHARS).into(),
+            3 => statement_cell(e).0.into(),
             5 if e.status.is_err() => format!("Failed: {}", Self::result_text(e)).into(),
             5 => Self::result_text(e).into(),
             c => self.copy_text(row_ix, c).into(),
@@ -296,11 +393,61 @@ impl TableDelegate for ActivityGrid {
     fn cell_text(&self, row_ix: usize, col_ix: usize, _: &App) -> String {
         self.copy_text(row_ix, col_ix)
     }
+
+    /// A row with bound values offers its statement with literals (C3).
+    fn context_menu(
+        &mut self,
+        row_ix: usize,
+        menu: gpui_kit::component::menu::PopupMenu,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> gpui_kit::component::menu::PopupMenu {
+        let Some(literal) = self.entries.get(row_ix).and_then(ActivityEntry::literal_sql) else { return menu };
+        menu.item(PopupMenuItem::new("Copy as literal SQL").on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(literal.clone()));
+        }))
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::one_line;
+    use std::sync::Arc;
+
+    use super::{one_line, statement_cell};
+    use jnana_db::{ActivityEntry, Bind, BoundStatement, Engine, Origin};
+
+    #[test]
+    fn a_bound_statement_shows_its_values() {
+        let stmt = BoundStatement {
+            sql: "UPDATE public.orders SET status = $1 WHERE id = $2".into(),
+            binds: vec![Bind::new("status", "text", Some("cancelled".into())), Bind::new("id", "int8", Some("10".into()))],
+        };
+        let e = ActivityEntry {
+            at: chrono::Local::now(),
+            connection: "orders".into(),
+            connection_id: None,
+            seq: 1,
+            origin: Origin::User,
+            sql: stmt.sql.clone(),
+            elapsed: std::time::Duration::ZERO,
+            status: Ok("1 row".into()),
+            session: None,
+            binds: Some(Arc::new(stmt)),
+            engine: Some(Engine::Postgres),
+        };
+        let (text, values) = statement_cell(&e);
+        assert_eq!(text, "UPDATE public.orders SET status = $1 WHERE id = $2  -- $1 = 'cancelled', $2 = 10");
+        assert_eq!(&text[values.unwrap()], "  -- $1 = 'cancelled', $2 = 10");
+        // A quoted name holding "  -- " is not taken for the values.
+        let mut odd = e.clone();
+        let sql = "UPDATE public.\"order  -- archive\" SET status = $1 WHERE id = $2".to_string();
+        odd.sql = sql.clone();
+        odd.binds = Some(Arc::new(BoundStatement { sql: sql.clone(), binds: e.binds.as_ref().unwrap().binds.clone() }));
+        let (text, values) = statement_cell(&odd);
+        assert_eq!(text, format!("{sql}  -- $1 = 'cancelled', $2 = 10"));
+        assert_eq!(values.unwrap().start, sql.len());
+        assert_eq!(e.literal_sql().as_deref(), Some("UPDATE public.orders SET status = 'cancelled' WHERE id = 10"));
+    }
 
     #[test]
     fn statements_fold_to_one_line() {

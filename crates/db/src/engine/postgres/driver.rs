@@ -6,7 +6,9 @@ use sqlx::postgres::{PgConnectOptions, PgConnection, PgDatabaseError, PgSslMode}
 use sqlx::{AssertSqlSafe, Column as _, ConnectOptions, Either, Executor, Row, SqlSafeStr, Statement as _, TypeInfo, ValueRef};
 use tokio::sync::Mutex;
 
-use super::{
+use crate::bind::Bind;
+
+use crate::{
     connect::Endpoint,
     control::Canceller,
     Column, ConnectionProfile, Exec, Origin, ServerInfo, Tracer,
@@ -25,7 +27,7 @@ pub struct PgSession {
 
 /// Formats a Postgres error with SQLSTATE, detail and hint — everything the
 /// server told us, nothing hidden.
-pub(super) fn describe_error(e: &sqlx::Error) -> String {
+pub(crate) fn describe_error(e: &sqlx::Error) -> String {
     if let Some(db) = e.as_database_error() {
         if let Some(pg) = db.try_downcast_ref::<PgDatabaseError>() {
             let mut s = format!("{} {}: {}", pg.severity_str(), pg.code(), pg.message());
@@ -124,12 +126,24 @@ impl PgSession {
     /// `early_stop`: how to cancel a fetch stopped early (the control lane);
     /// `None` inside a transaction, where a cancel would abort it, so the
     /// rest is drained instead.
-    pub async fn execute(&self, stmt: &str, sink: &mut Sink<'_>, early_stop: Option<&Canceller>) -> Result<Exec> {
+    ///
+    /// With `binds`, the statement runs as an unnamed prepared statement
+    /// (nothing stays behind on the server) with the values sent as text;
+    /// without, as a simple-protocol query, exactly as typed.
+    pub async fn execute(&self, stmt: &str, binds: &[Bind], sink: &mut Sink<'_>, early_stop: Option<&Canceller>) -> Result<Exec> {
         let mut guard = self.session.lock().await;
         let Some(conn) = guard.as_mut() else { return Ok(Exec::Error(crate::SESSION_CLOSED.into())) };
         let mut affected = 0u64;
         let mut bools: Vec<bool> = Vec::new();
-        let mut stream = sqlx::raw_sql(AssertSqlSafe(stmt.to_string())).fetch_many(&mut *conn);
+        let mut stream = if binds.is_empty() {
+            sqlx::raw_sql(AssertSqlSafe(stmt.to_string())).fetch_many(&mut *conn)
+        } else {
+            let mut q = sqlx::query(AssertSqlSafe(stmt.to_string())).persistent(false);
+            for b in binds {
+                q = q.bind(bound_text(b));
+            }
+            sqlx::Executor::fetch_many(&mut *conn, q)
+        };
         loop {
             let item = match stream.try_next().await {
                 Ok(Some(item)) => item,
@@ -179,7 +193,7 @@ impl PgSession {
             }
             return Ok(Exec::Rows);
         }
-        if returns_rows(stmt) {
+        if binds.is_empty() && returns_rows(stmt) {
             // Zero rows: the text protocol gave us no row to read columns from.
             if let Ok(desc) = (&mut *conn).prepare(AssertSqlSafe(stmt.to_string()).into_sql_str()).await {
                 let columns = desc.columns().iter().map(|c| Column::new(c.name(), c.type_info().name())).collect();
@@ -203,5 +217,36 @@ impl PgSession {
         if let Some(c) = conn {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), sqlx::Connection::close(c)).await;
         }
+    }
+}
+
+/// The text a bound value is sent as (the placeholder's CAST converts it).
+fn bound_text(b: &Bind) -> Option<String> {
+    b.value.clone()
+}
+
+impl crate::engine::SessionDriver for PgSession {
+    fn execute<'a>(
+        &'a self,
+        stmt: &'a str,
+        binds: &'a [Bind],
+        sink: &'a mut Sink<'_>,
+        early_stop: Option<&'a crate::control::Canceller>,
+    ) -> futures::future::BoxFuture<'a, Result<Exec>> {
+        let b = self;
+        
+        Box::pin(async move { b.execute(stmt, binds, sink, early_stop).await })
+    }
+
+    fn ping(&self) -> futures::future::BoxFuture<'_, bool> {
+        Box::pin(PgSession::ping(self))
+    }
+
+    fn close(&self) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(PgSession::close(self))
+    }
+
+    fn target(&self) -> crate::control::Target {
+        crate::control::Target::Pid(self.pid())
     }
 }

@@ -1,0 +1,274 @@
+//! Oracle's dialect (moved from the `match engine` arms of `sql.rs`,
+//! `safety.rs`, `gate.rs`, `session.rs` and `sql/table_query.rs`).
+
+use std::ops::Range;
+
+use crate::bind::Bind;
+use crate::engine::{Dialect, LiteralStyle, common_literal, double_quoted, single_quoted};
+use crate::gate::Guard;
+use crate::safety::{ClassRules, SafetyCheck, StatementClass, classify_by, quote};
+use crate::session::TxnStep;
+use crate::sql::{self, LexRules, TxnEffect, is_hex, oracle_temporal};
+use crate::{ConnectionProfile, Engine, Plan, ValueKind};
+
+pub(crate) struct OraDialect;
+
+pub(crate) static LEX: LexRules = LexRules {
+    hash_comments: false,
+    slash_blocks: true,
+    q_quotes: true,
+    backslash_escapes: false,
+    backticks: false,
+    dollar_quotes: false,
+    colon_params: true,
+    executable_comments: false,
+};
+
+const CLASS: ClassRules = ClassRules { select_into_writes: false, begin_is_block: true };
+
+impl Dialect for OraDialect {
+    fn engine(&self) -> Engine {
+        Engine::Oracle
+    }
+
+    fn lex_rules(&self) -> &'static LexRules {
+        &LEX
+    }
+
+    fn classify(&self, stmt: &str) -> StatementClass {
+        classify_by(stmt, &LEX, CLASS)
+    }
+
+    /// Never autocommits: any DML opens a transaction; `COMMIT`, `ROLLBACK`
+    /// or DDL (implicit commit) close it.
+    fn txn_effect(&self, stmt: &str) -> TxnEffect {
+        let (common, first, _) = sql::txn_effect_common(stmt);
+        if let Some(e) = common {
+            return e;
+        }
+        match first.as_str() {
+            "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "LOCK" => TxnEffect::Opens,
+            "CREATE" | "ALTER" | "DROP" | "TRUNCATE" | "RENAME" | "GRANT" | "REVOKE" | "COMMENT" => TxnEffect::Closes,
+            _ => TxnEffect::None,
+        }
+    }
+
+    /// Any successful write opens a transaction (PL/SQL blocks, `CALL`,
+    /// unknown statements), since nothing autocommits. No `AND CHAIN`.
+    fn txn_step(&self, stmt: &str, _autocommit_off: bool) -> TxnStep {
+        let step = TxnStep::explicit(stmt, self.txn_effect(stmt), false, false);
+        if step != TxnStep::None {
+            return step;
+        }
+        if self.classify(stmt) == StatementClass::Write { TxnStep::Opens } else { TxnStep::None }
+    }
+
+    fn implicit_commit(&self, stmt: &str) -> bool {
+        self.classify(stmt) == StatementClass::Ddl
+    }
+
+    /// ORA-02091: the COMMIT rolled the transaction back.
+    fn failed_commit_rolled_back(&self, message: &str) -> bool {
+        message.contains("ORA-02091")
+    }
+
+    /// `ALTER SESSION SET CURRENT_SCHEMA`.
+    fn may_change_session_schema(&self, stmt: &str) -> bool {
+        let w = sql::leading_keywords(stmt, 3);
+        let word = |i: usize| w.get(i).map(String::as_str).unwrap_or("");
+        word(0) == "ALTER" && word(1) == "SESSION" && stmt.to_lowercase().contains("current_schema")
+    }
+
+    /// Oracle opens transactions implicitly: nothing is wrapped.
+    fn guard_statements(&self, _guard: Guard) -> (Option<&'static str>, Option<&'static str>) {
+        (None, None)
+    }
+
+    fn quote_ident(&self, ident: &str) -> String {
+        let upper_simple = ident.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+            && ident.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_' || c == '$' || c == '#')
+            && !sql::is_keyword(ident);
+        if upper_simple { ident.to_string() } else { double_quoted(ident) }
+    }
+
+    fn quote_literal(&self, s: &str, _style: LiteralStyle) -> String {
+        single_quoted(s, false)
+    }
+
+    /// Dates and timestamps as `DATE '…'`, `TO_DATE('…', …)` or `TIMESTAMP '…'`;
+    /// hex RAW values as `HEXTORAW('…')`.
+    fn literal(&self, type_name: &str, value: Option<&str>, style: LiteralStyle) -> String {
+        if let Some(v) = value {
+            match ValueKind::from_type_name(type_name) {
+                ValueKind::Temporal => {
+                    return oracle_temporal(&type_name.to_ascii_uppercase(), v.trim())
+                        .unwrap_or_else(|| self.quote_literal(v, style));
+                }
+                ValueKind::Binary if is_hex(v) => return format!("HEXTORAW('{}')", v.trim()),
+                _ => {}
+            }
+        }
+        common_literal(self, type_name, value, style, "TRUE", "FALSE")
+    }
+
+    /// `:n`; dates and timestamps wrapped as `literal` writes them, by the
+    /// value's shape (`TO_DATE(:n, …)`, `TO_TIMESTAMP(:n, …)`), RAW as `HEXTORAW(:n)`.
+    fn placeholder(&self, n: usize, bind: &Bind) -> String {
+        let p = format!(":{n}");
+        let Some(v) = bind.value.as_deref() else { return p };
+        match bind.kind {
+            ValueKind::Temporal => match temporal_format(&bind.type_name, v) {
+                Some((func, fmt)) => format!("{func}({p}, '{fmt}')"),
+                None => p,
+            },
+            ValueKind::Binary if is_hex(v) => format!("HEXTORAW({p})"),
+            _ => p,
+        }
+    }
+
+    /// Numbers bind as Oracle numbers, so a value must be one.
+    fn check_bind(&self, b: &Bind) -> Result<(), crate::bind::BindError> {
+        match b.value.as_deref() {
+            Some(v) if b.kind == ValueKind::Number && !crate::sql::is_number(v) => {
+                Err(crate::bind::BindError::NotANumber { column: b.column.clone(), value: v.to_string() })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn insert_defaults(&self, table: &str, first_column: &str) -> String {
+        format!("INSERT INTO {table} ({first_column}) VALUES (DEFAULT)")
+    }
+
+    fn limit_clause(&self, limit: usize) -> String {
+        format!(" FETCH FIRST {limit} ROWS ONLY")
+    }
+
+    fn page_clause(&self, offset: usize, count: usize) -> String {
+        format!(" OFFSET {offset} ROWS FETCH NEXT {count} ROWS ONLY")
+    }
+
+    fn like_condition(&self, col: &str, pattern: &str, negate: bool, _text_column: bool) -> String {
+        let not = if negate { "NOT " } else { "" };
+        format!("UPPER({col}) {not}LIKE UPPER({pattern}) ESCAPE '!'")
+    }
+
+    fn bool_condition(&self, col: &str, value: bool) -> String {
+        format!("{col} = {}", if value { "TRUE" } else { "FALSE" })
+    }
+
+    fn schema_switch_sql(&self, schema: &str, _search_path: Option<&str>) -> String {
+        format!("ALTER SESSION SET CURRENT_SCHEMA = {}", self.quote_ident(schema))
+    }
+
+    fn current_schema_sql(&self) -> &'static str {
+        "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual"
+    }
+
+    fn extra_keyword_ranges(&self, sql: &str) -> Vec<Range<usize>> {
+        sql::clause_keyword_ranges(sql, &LEX, true)
+    }
+
+    /// No session-wide read-only or timeout: the statement check and a
+    /// client-side cancel cover those. The profile's NLS settings.
+    fn setup_statements(&self, p: &ConnectionProfile, _mariadb: bool) -> Vec<String> {
+        let mut out = Vec::new();
+        for (name, value) in &p.engine_settings.oracle.nls {
+            let name = name.trim();
+            if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                out.push(format!("ALTER SESSION SET {} = {}", name.to_ascii_uppercase(), quote(value)));
+            }
+        }
+        out
+    }
+
+    fn safety_checks(&self, _p: &ConnectionProfile, _version: &str) -> Vec<SafetyCheck> {
+        Vec::new()
+    }
+
+    /// Oracle plans through `PLAN_TABLE` on the metadata session.
+    fn explain_sql(&self, _stmt: &str, _analyze: bool, _mariadb: bool) -> Option<String> {
+        None
+    }
+
+    fn parse_plan(&self, _raw: &str, _analyze: bool, _mariadb: bool) -> anyhow::Result<Plan> {
+        anyhow::bail!("Oracle plans are read from PLAN_TABLE")
+    }
+}
+
+/// The conversion a bound date or timestamp needs, as [`oracle_temporal`]
+/// chooses it by the value's shape: `(function, format)`.
+fn temporal_format(type_name: &str, v: &str) -> Option<(&'static str, &'static str)> {
+    let literal = oracle_temporal(&type_name.to_ascii_uppercase(), v.trim())?;
+    Some(if literal.starts_with("DATE '") {
+        ("TO_DATE", "YYYY-MM-DD")
+    } else if literal.starts_with("TO_DATE(") {
+        ("TO_DATE", "YYYY-MM-DD HH24:MI:SS")
+    } else if v.trim().len() == 10 {
+        ("TO_TIMESTAMP", "YYYY-MM-DD")
+    } else {
+        // A zoned value (`… +02:00`, `… Europe/Paris`) keeps its zone, as the
+        // literal `TIMESTAMP '…'` does.
+        let v = v.trim();
+        let (time, zone) = v.get(19..).map_or(("", ""), |rest| match rest.find([' ', '+', '-']) {
+            Some(i) => (&rest[..i], rest[i..].trim()),
+            None => (rest, ""),
+        });
+        let fraction = time.starts_with('.');
+        let offset = zone.len() == 6
+            && zone.starts_with(['+', '-'])
+            && zone.as_bytes()[3] == b':'
+            && zone.chars().enumerate().all(|(i, c)| i == 0 || i == 3 || c.is_ascii_digit());
+        match (fraction, zone.is_empty(), offset) {
+            (true, true, _) => ("TO_TIMESTAMP", "YYYY-MM-DD HH24:MI:SS.FF"),
+            (false, true, _) => ("TO_TIMESTAMP", "YYYY-MM-DD HH24:MI:SS"),
+            (true, false, true) => ("TO_TIMESTAMP_TZ", "YYYY-MM-DD HH24:MI:SS.FF TZH:TZM"),
+            (false, false, true) => ("TO_TIMESTAMP_TZ", "YYYY-MM-DD HH24:MI:SS TZH:TZM"),
+            (true, false, false) => ("TO_TIMESTAMP_TZ", "YYYY-MM-DD HH24:MI:SS.FF TZR"),
+            (false, false, false) => ("TO_TIMESTAMP_TZ", "YYYY-MM-DD HH24:MI:SS TZR"),
+        }
+    })
+}
+
+/// The value an Oracle bind sends for `v` (see the driver): what a date
+/// wrapper expects (the `T` of ISO times is a space; a DATE takes seconds only).
+pub(crate) fn bound_text(b: &Bind, v: &str) -> String {
+    if b.kind == ValueKind::Temporal {
+        let v = v.trim().replacen('T', " ", 1);
+        if b.type_name.to_ascii_uppercase().starts_with("DATE")
+            && let Some(seconds) = v.get(..19)
+            && v.len() > 19
+        {
+            // A non-ASCII cut point keeps the whole text: Oracle rejects it.
+            return seconds.to_string();
+        }
+        return v;
+    }
+    match b.kind {
+        ValueKind::Number | ValueKind::Binary => v.trim().to_string(),
+        _ => v.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoned_timestamps_keep_their_zone() {
+        let b = |v: &str| Bind::new("TS", "TIMESTAMP(6) WITH TIME ZONE", Some(v.into()));
+        let ph = |v: &str| OraDialect.placeholder(1, &b(v));
+        assert_eq!(ph("2026-11-30 09:26:56.66 +02:00"), "TO_TIMESTAMP_TZ(:1, 'YYYY-MM-DD HH24:MI:SS.FF TZH:TZM')");
+        assert_eq!(ph("2026-11-30 09:26:56 -05:00"), "TO_TIMESTAMP_TZ(:1, 'YYYY-MM-DD HH24:MI:SS TZH:TZM')");
+        assert_eq!(ph("2026-11-30 09:26:56 Europe/Paris"), "TO_TIMESTAMP_TZ(:1, 'YYYY-MM-DD HH24:MI:SS TZR')");
+        assert_eq!(ph("2026-11-30 09:26:56.5"), "TO_TIMESTAMP(:1, 'YYYY-MM-DD HH24:MI:SS.FF')");
+    }
+
+    #[test]
+    fn a_date_cut_never_splits_a_character() {
+        let b = Bind::new("D", "DATE", Some("2026-01-01 00:00:0é".into()));
+        assert_eq!(bound_text(&b, "2026-01-01 00:00:0é"), "2026-01-01 00:00:0é");
+        let b = Bind::new("D", "DATE", Some("2026-01-01 00:00:00.123".into()));
+        assert_eq!(bound_text(&b, "2026-01-01 00:00:00.123"), "2026-01-01 00:00:00");
+    }
+}

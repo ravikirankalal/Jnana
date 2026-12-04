@@ -11,7 +11,7 @@ use common::*;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, TestAppContext};
 use jnana::ShellCommand;
-use jnana_connections::{Connections, SessionKey, TabRole};
+use jnana_connections::{ConnectionRegistry, SessionKey, TabRole};
 use jnana_db::{
     CancelPath, CancelUnavailable, Capabilities, ConnectionEvent, Epoch, Link, RunHandle, SessionEvent, SessionId,
     SessionSnapshot, ServerInfo,
@@ -29,11 +29,14 @@ fn simulated(ui: &Ui, cx: &mut TestAppContext, limit: u8) -> Uuid {
     ui.settle_connection(cx);
     let id = profile().id;
     ui.act(cx, move |_, cx| {
-        Connections::global(cx).update(cx, |c, cx| {
-            let mut p = c.profile(id).cloned().expect("profile");
-            p.confirm_commits = limit > 1;
-            p.max_sessions = limit;
-            c.save_profile(p, cx);
+        let mut p = jnana_connections::ProfileStore::global(cx).read(cx).profile(id).cloned().expect("profile");
+        p.confirm_commits = limit > 1;
+        p.max_sessions = limit;
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+    // The registry follows the store once its event is delivered.
+    ui.act(cx, move |_, cx| {
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
             c.simulate_session(id, cx);
             c.push_session_events(id, vec![SessionEvent::State(snap(0, Link::Connected))], cx);
         })
@@ -43,7 +46,7 @@ fn simulated(ui: &Ui, cx: &mut TestAppContext, limit: u8) -> Uuid {
 
 fn attach(ui: &Ui, cx: &mut TestAppContext, tab: &Entity<QueryTab>, id: Uuid) -> SessionKey {
     let me = tab.entity_id();
-    let task = cx.update(|cx| Connections::global(cx).update(cx, |c, cx| c.attach(me, id, TabRole::Query, cx)));
+    let task = cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.attach(me, id, TabRole::Query, cx)));
     let key = cx.foreground_executor().block_test(task).expect("attached");
     cx.run_until_parked();
     let _ = ui;
@@ -78,11 +81,12 @@ fn cancel_unavailable_is_shown_and_esc_does_nothing(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = simulated(&ui, cx, 1);
     let caps = Capabilities {
+        engine: jnana_db::Engine::Oracle.capabilities(),
         cancel: CancelPath::Unavailable(CancelUnavailable::NoPrivilege { privilege: "ALTER SYSTEM", user: "nfs_ops".into() }),
         session_limit: 1,
     };
     ui.act(cx, move |_, cx| {
-        Connections::global(cx).update(cx, |c, cx| c.push_connection_events(id, vec![ConnectionEvent::Capabilities(caps)], cx))
+        ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_connection_events(id, vec![ConnectionEvent::Capabilities(caps)], cx))
     });
     let tab = new_tab(&ui, cx);
     ui.type_text(cx, "SELECT 1;\nSELECT 2;\nSELECT 3;\nUPDATE t SET a = 1;\n");
@@ -122,7 +126,7 @@ fn tabs_carry_their_session_tags_and_the_connection_its_count(cx: &mut TestAppCo
     let (bt, ct) = (ui.title(cx, &b), ui.title(cx, &c));
     let key2 = SessionKey::new(id, SessionId::new(2));
     let me = c.entity_id();
-    ui.act(cx, move |_, cx| Connections::global(cx).update(cx, |conns, cx| conns.join(me, key2, cx)));
+    ui.act(cx, move |_, cx| ConnectionRegistry::global(cx).update(cx, |conns, cx| conns.join(me, key2, cx)));
     assert_eq!(label_of(&ui, cx, tag(&c)), Some(format!("Session 2, shared by {bt} and {ct}")));
     // c is in front: the status bar names its group.
     assert_eq!(label_of(&ui, cx, "status-session".into()).as_deref(), Some("Session 2 · shared by 2 tabs"));
@@ -169,7 +173,7 @@ fn a_notice_of_s2_goes_to_s2_s_tab(cx: &mut TestAppContext) {
     // a is in front, on S1.
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(ShellCommand::PrevQueryTab, window, cx)));
     let lost = SessionEvent::SessionLost { epoch: Epoch::FIRST, txn: None, in_flight: None, settings: vec![], temp_objects: vec![] };
-    ui.act(cx, move |_, cx| Connections::global(cx).update(cx, |c, cx| c.push_events_of(key2, vec![lost], cx)));
+    ui.act(cx, move |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_events_of(key2, vec![lost], cx)));
     assert!(b.read_with(cx, |t, _| t.lost_strip().is_some()), "S2's tab got the notice");
     assert!(a.read_with(cx, |t, _| t.lost_strip().is_none()), "not the front tab of S1");
 }
@@ -180,7 +184,7 @@ fn sessions_opened_and_closed_follow_the_connection_s_events(cx: &mut TestAppCon
     let id = simulated(&ui, cx, 4);
     let s2 = SessionId::new(2);
     ui.act(cx, move |_, cx| {
-        Connections::global(cx).update(cx, |c, cx| {
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
             c.push_connection_events(
                 id,
                 vec![
@@ -191,11 +195,11 @@ fn sessions_opened_and_closed_follow_the_connection_s_events(cx: &mut TestAppCon
             )
         })
     });
-    assert_eq!(cx.update(|cx| Connections::global(cx).read(cx).sessions(id).len()), 2);
+    assert_eq!(cx.update(|cx| ConnectionRegistry::global(cx).read(cx).sessions(id).len()), 2);
     ui.act(cx, move |_, cx| {
-        Connections::global(cx).update(cx, |c, cx| c.push_connection_events(id, vec![ConnectionEvent::SessionClosed { session: s2 }], cx))
+        ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_connection_events(id, vec![ConnectionEvent::SessionClosed { session: s2 }], cx))
     });
-    assert_eq!(cx.update(|cx| Connections::global(cx).read(cx).sessions(id).len()), 1);
+    assert_eq!(cx.update(|cx| ConnectionRegistry::global(cx).read(cx).sessions(id).len()), 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -217,7 +221,7 @@ fn settle_until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContex
 fn clicking_through_ten_tables_reads_at_most_one_running_and_one_queued(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = simulated(&ui, cx, 1);
-    let fake = cx.update(|cx| Connections::global(cx).update(cx, |c, _| c.simulate_metadata(id)));
+    let fake = cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, _| c.simulate_metadata(id)));
     let inspector = ui.workspace.read_with(cx, |ws, _| ws.inspector().clone());
     for n in 0..10 {
         let name = format!("t{n}");
@@ -254,7 +258,7 @@ fn open_txn(ui: &Ui, cx: &mut TestAppContext, key: SessionKey, txn: u64, tab: &E
     };
     let state = SessionSnapshot { txn: Some(info), ..snap(txn, Link::Connected) };
     let events = vec![SessionEvent::TxnOpened(jnana_db::TxnId::for_test(txn)), SessionEvent::State(state)];
-    ui.act(cx, move |_, cx| Connections::global(cx).update(cx, |c, cx| c.push_events_of(key, events, cx)));
+    ui.act(cx, move |_, cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_events_of(key, events, cx)));
     let tab_id = tab.entity_id();
     cx.update(|cx| {
         jnana_query::txn::Transactions::ensure(cx).update(cx, |t, cx| {
@@ -309,7 +313,7 @@ fn closing_a_solo_tab_with_a_transaction_asks_and_one_tab_of_a_group_does_not(cx
     let c = new_tab(&ui, cx);
     let k2 = attach(&ui, cx, &b, id);
     let me = c.entity_id();
-    ui.act(cx, move |_, cx| Connections::global(cx).update(cx, |conns, cx| conns.join(me, k2, cx)));
+    ui.act(cx, move |_, cx| ConnectionRegistry::global(cx).update(cx, |conns, cx| conns.join(me, k2, cx)));
     open_txn(&ui, cx, k2, 2, &b);
     let before = ui.tabs(cx).len();
     ui.act(cx, |window, cx| ui.workspace.update(cx, |ws, cx| ws.run_command(ShellCommand::CloseTab, window, cx)));

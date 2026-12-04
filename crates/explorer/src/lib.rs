@@ -12,7 +12,6 @@
 mod favorites;
 mod inspector;
 mod model;
-mod schema;
 
 pub use favorites::favorites_first;
 
@@ -35,16 +34,17 @@ use gpui_kit::{
     Render, SharedString, StyledText, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     WeakEntity, Window, WindowId, actions, div, prelude::FluentBuilder as _, relative, rems,
 };
-use jnana_connections::{ConnStatus, Connections, ConnectionsEvent};
+use jnana_connections::{CatalogEvent, CatalogState, ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog};
 use jnana_db::{ColumnInfo, DbObject, ObjectKind, SidebarGroup, SidebarPrefs, SidebarSort, fmt, sql::quote_ident};
 use jnana_ui::{AppIcon, AppPrefs, Shortcut, actions::{OpenPalette, ToggleDetails, key_binding}};
 use jnana_connections::SessionKey;
 use jnana_db::MetaRequest;
 use uuid::Uuid;
 
-pub use inspector::{InspectedObject, Inspector, InspectorEvent};
+pub use inspector::{InspectedObject, Inspector};
+pub use jnana_ui::intent::Intent;
 use model::{Query, SchemaGroup};
-use schema::Snapshot;
+type Snapshot = jnana_connections::SchemaSnapshot;
 
 actions!(
     explorer,
@@ -66,15 +66,6 @@ pub const TREE_CONTEXT: &str = "ExplorerTree";
 /// Rows a preview query fetches.
 const PREVIEW_LIMIT: usize = 100;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ExplorerEvent {
-    OpenQuery { connection: Uuid, sql: String, run: bool },
-    /// Open (or bring forward) the table tab of `schema.name` (double-click,
-    /// Enter, Preview rows).
-    OpenTable { connection: Uuid, schema: SharedString, name: SharedString },
-    /// Show this table or view in the inspector (⌘I, row menu › Table details).
-    ShowDetails { connection: Uuid, schema: SharedString, name: SharedString },
-}
 
 struct KeysBound;
 impl Global for KeysBound {}
@@ -108,7 +99,10 @@ struct SchemaView {
     /// The snapshot `groups` was built from.
     snapshot: Option<Arc<Snapshot>>,
     groups: Vec<SchemaGroup>,
-    loading: Option<Task<()>>,
+    /// The catalog's version `groups` were built from.
+    version: u64,
+    /// The catalog is reading the objects.
+    loading: bool,
     error: Option<SharedString>,
     columns: HashMap<SharedString, Columns>,
     expanded: HashSet<SharedString>,
@@ -138,7 +132,7 @@ enum Node {
 }
 
 pub struct Explorer {
-    connections: Entity<Connections>,
+    connections: Entity<ConnectionRegistry>,
     filter: Entity<InputState>,
     query: Query,
     tree: Entity<TreeState>,
@@ -146,12 +140,9 @@ pub struct Explorer {
     nodes: HashMap<SharedString, Node>,
     /// Objects shown in the tree under the current filter.
     shown_objects: usize,
-    /// Debounced reload after DDL ran on the active connection.
-    pending_reload: Option<Task<()>>,
-    /// Connections whose shared snapshot predates DDL run on them; they load
-    /// from the server, not the cache, when they next become active.
-    stale: HashSet<Uuid>,
-    /// Connections seen as lost, so their return can trigger a reload.
+    catalog: Entity<SchemaCatalog>,
+    /// Connections seen as lost, for the notice over the tree (the catalog
+    /// keeps their objects and reloads them on return).
     lost: HashSet<Uuid>,
     /// Tables open in a query tab of the connection in front, lower-case,
     /// both bare ("orders") and qualified ("public.orders").
@@ -169,19 +160,22 @@ pub struct Explorer {
     _subscriptions: Vec<Subscription>,
 }
 
-/// How long to wait after a schema change before reloading, so a script of
-/// DDL statements causes one reload.
-const DDL_RELOAD_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
-
-impl EventEmitter<ExplorerEvent> for Explorer {}
+impl EventEmitter<Intent> for Explorer {}
 
 impl Explorer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let connections = Connections::global(cx);
+        let connections = ConnectionRegistry::global(cx);
+        let catalog = SchemaCatalog::global(cx);
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter, or ? to search"));
         let tree = cx.new(|cx| TreeState::new(cx));
         let subscriptions = vec![
             cx.subscribe(&connections, Self::on_connections_event),
+            cx.subscribe(&catalog, Self::on_catalog_event),
+            cx.subscribe(&ProfileStore::global(cx), |this, profiles, _: &ProfileEvent, cx| {
+                let known: HashSet<Uuid> = profiles.read(cx).profiles().iter().map(|p| p.id).collect();
+                this.views.retain(|id, _| known.contains(id));
+                cx.notify();
+            }),
             cx.subscribe(&tree, Self::on_tree_event),
             cx.subscribe_in(&filter, window, |this, input, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -213,8 +207,7 @@ impl Explorer {
             views: HashMap::new(),
             nodes: HashMap::new(),
             shown_objects: 0,
-            pending_reload: None,
-            stale: HashSet::new(),
+            catalog: catalog.clone(),
             lost: HashSet::new(),
             open_tables: HashSet::new(),
             menu_open: None,
@@ -227,6 +220,14 @@ impl Explorer {
         this.ensure_loaded(cx);
         this.rebuild(cx);
         this
+    }
+
+    /// The container level the active connection's catalog declares (the
+    /// schema level when none is active).
+    fn container_level(&self, cx: &App) -> &'static jnana_db::ContainerLevel {
+        self.active(cx)
+            .and_then(|id| self.connections.read(cx).profile(id).map(|p| p.engine.capabilities().catalog.container()))
+            .unwrap_or(&jnana_db::engine::SCHEMA_LEVEL)
     }
 
     fn active(&self, cx: &App) -> Option<Uuid> {
@@ -275,12 +276,12 @@ impl Explorer {
         let Some(view) = self.views.get(&connection) else { return };
         let Some(snapshot) = view.snapshot.clone() else { return };
         self.reveal_pending = false;
-        let objects = schema::objects(&snapshot);
+        let objects = &snapshot.objects;
         let Some(index) = objects.iter().position(|o| o.schema == schema.as_ref() && o.name == name.as_ref()) else {
             return;
         };
         let section = view.groups.iter().find(|g| g.objects.contains(&index)).map(|g| g.id());
-        let table = model::object_id(&schema, &name);
+        let table = model::object_id(&[&schema], &name);
         // The shell shows this table in the inspector already.
         self.followed = Some(table.clone());
         // Opened from one of its rows (or already bound): that row stays.
@@ -337,7 +338,7 @@ impl Explorer {
     fn show_details(&mut self, node: &SharedString, cx: &mut Context<Self>) {
         let Some((connection, obj)) = self.any_object(node, cx) else { return };
         self.followed = Some(model::canonical_id(node));
-        cx.emit(ExplorerEvent::ShowDetails { connection, schema: obj.schema.into(), name: obj.name.into() });
+        cx.emit(Intent::ShowDetails { connection, schema: obj.schema.into(), name: obj.name.into() });
     }
 
     /// The Group and sort choices (saved with the preferences).
@@ -370,42 +371,26 @@ impl Explorer {
         self.rebuild(cx);
     }
 
-    fn on_connections_event(&mut self, _: Entity<Connections>, event: &ConnectionsEvent, cx: &mut Context<Self>) {
+    fn on_connections_event(&mut self, _: Entity<ConnectionRegistry>, event: &RegistryEvent, cx: &mut Context<Self>) {
         match event {
-            ConnectionsEvent::ProfilesChanged => {
-                let known: HashSet<Uuid> = self.connections.read(cx).profiles().iter().map(|p| p.id).collect();
-                self.views.retain(|id, _| known.contains(id));
-                cx.notify();
-            }
-            ConnectionsEvent::StatusChanged(id) => {
-                // Read from the Connections projection of the session's events.
+            RegistryEvent::StatusChanged(id) => {
+                // The notice over the tree: lost, or reconnecting after a loss.
                 let (status, lost) = {
                     let c = self.connections.read(cx);
                     (c.status(*id), c.is_lost(*id))
                 };
-                let (action, still_lost) = model::link_action(&status, lost, self.lost.contains(id));
-                if still_lost {
+                let keep = match status {
+                    ConnStatus::Connected => lost,
+                    ConnStatus::Connecting => lost || self.lost.contains(id),
+                    _ => false,
+                };
+                if keep {
                     self.lost.insert(*id);
                 } else {
                     self.lost.remove(id);
                 }
-                match action {
-                    // Connected, or reconnecting a lost session: keep the tree and its expansion.
-                    model::LinkAction::Keep => {}
-                    model::LinkAction::Reload => {
-                        // Back after a reconnect: the schema may have changed meanwhile.
-                        self.stale.insert(*id);
-                        if let Some(view) = self.views.get_mut(id) {
-                            view.snapshot = None;
-                            view.groups.clear();
-                            view.columns.clear();
-                            view.loading = None;
-                            view.error = None;
-                        }
-                    }
-                    model::LinkAction::Drop => {
-                        self.views.remove(id);
-                    }
+                if matches!(status, ConnStatus::Idle | ConnStatus::Failed(_)) {
+                    self.views.remove(id);
                 }
                 self.ensure_loaded(cx);
                 if self.active(cx) == Some(*id) {
@@ -413,32 +398,17 @@ impl Explorer {
                 }
                 cx.notify();
             }
-            ConnectionsEvent::ActiveChanged(_) => {
+            RegistryEvent::ActiveChanged(id) => {
                 self.ensure_loaded(cx);
                 self.rebuild(cx);
-            }
-            ConnectionsEvent::SchemaChanged(id) => {
-                // Someone (maybe us) stored or dropped a snapshot: follow it.
-                let cached = schema::cached(&self.connections, *id, cx);
-                if let Some(view) = self.views.get_mut(id) {
-                    let same = match (&cached, &view.snapshot) {
-                        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                        (None, None) => true,
-                        _ => false,
-                    };
-                    if !same {
-                        view.snapshot = None;
-                        view.groups.clear();
-                    }
-                }
-                self.ensure_loaded(cx);
-                if self.active(cx) == Some(*id) {
-                    self.rebuild(cx);
+                // Objects loaded while it was in the background dropped the
+                // columns of its open tables: read them again.
+                if let Some(id) = *id {
+                    self.reload_expanded_columns(id, cx);
                 }
             }
-            ConnectionsEvent::DdlExecuted(id) => self.on_ddl_executed(*id, cx),
             // The session's schema leads the tree and opens.
-            ConnectionsEvent::SessionSchemaChanged(id) => {
+            RegistryEvent::SessionSchemaChanged(id) => {
                 let prefs = Self::sidebar_prefs(cx);
                 let Some(conn) = self.connections.read(cx).connection(*id) else { return };
                 let current = self.current_schema(*id, cx);
@@ -455,59 +425,74 @@ impl Explorer {
         }
     }
 
-    /// Makes sure the active, connected connection has its tables: from the
-    /// shared cache when present, else loaded from the server.
-    fn ensure_loaded(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.active(cx) else { return };
-        let Some(conn) = self.connections.read(cx).connection(id) else { return };
-        let view = self.views.entry(id).or_default();
-        if view.snapshot.is_some() || view.loading.is_some() || view.error.is_some() {
+    /// The catalog of a connection changed: rebuild from it when its
+    /// version is not the one the tree was built from.
+    fn on_catalog_event(&mut self, _: Entity<SchemaCatalog>, event: &CatalogEvent, cx: &mut Context<Self>) {
+        let CatalogEvent::Changed { connection, version } = *event;
+        if self.views.get(&connection).is_some_and(|v| v.version == version) {
             return;
         }
-        if self.stale.remove(&id) {
-            self.load_objects(id, true, cx);
-            return;
+        self.sync_view(connection, cx);
+        if self.active(cx) == Some(connection) {
+            self.rebuild(cx);
+            self.reload_expanded_columns(connection, cx);
         }
-        if let Some(snapshot) = schema::cached(&self.connections, id, cx) {
-            let current = self.connections.read(cx).current_schema(SessionKey::first(id)).map(|s| s.to_string());
-            let view = self.views.entry(id).or_default();
-            Self::apply_snapshot(view, snapshot, &conn, current, Self::sidebar_prefs(cx));
-            return;
-        }
-        self.load_objects(id, false, cx);
+        cx.notify();
     }
 
-    /// Loads `id`'s objects through the metadata scheduler: `Soon` for the
-    /// active connection, `Later` for a stale one in the background.
-    /// `fresh` (Refresh, a stale or changed schema): the list comes from a
-    /// read that starts after this call, never one already under way.
-    fn load_objects(&mut self, id: Uuid, fresh: bool, cx: &mut Context<Self>) {
-        let Some(conn) = self.connections.read(cx).connection(id) else { return };
-        let req = if self.active(cx) == Some(id) { MetaRequest::soon() } else { MetaRequest::later() };
-        let req = if fresh { req.fresh() } else { req };
-        let ticket = conn.list_objects(req);
+    /// Makes sure the active, connected connection has its tables: asks the
+    /// catalog (`Soon`; it loads when empty, stale or failed) and shows what
+    /// it holds.
+    fn ensure_loaded(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.active(cx) else { return };
+        if self.connections.read(cx).metadata(id).is_none() {
+            return;
+        }
+        self.catalog.update(cx, |c, cx| c.ensure(id, jnana_db::MetaPriority::Soon, cx));
+        self.sync_view(id, cx);
+    }
+
+    /// Takes `id`'s state from the catalog: loading, the error, and a new
+    /// snapshot (grouped again; the columns of open tables read again).
+    fn sync_view(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let Some(conn) = self.connections.read(cx).connection(id) else {
+            // A simulated connection (headless tests) has no server details.
+            if let Some(entry) = self.catalog.read(cx).get(id).cloned() {
+                let view = self.views.entry(id).or_default();
+                view.version = entry.version;
+                view.loading = entry.state == CatalogState::Loading;
+            }
+            return;
+        };
+        let current = self.current_schema(id, cx);
+        let prefs = Self::sidebar_prefs(cx);
+        let entry = self.catalog.read(cx).get(id).cloned();
         let view = self.views.entry(id).or_default();
-        view.error = None;
-        view.loading = Some(cx.spawn(async move |this, cx| {
-            let result = ticket.await;
-            _ = this.update(cx, |this, cx| {
-                let current = this.current_schema(id, cx);
-                let Some(view) = this.views.get_mut(&id) else { return };
-                view.loading = None;
-                match result {
-                    Ok(objects) => {
-                        let snapshot = schema::snapshot_from((*objects).clone());
-                        Self::apply_snapshot(view, snapshot.clone(), &conn, current, Self::sidebar_prefs(cx));
-                        // Emits SchemaChanged, which finds the view already current.
-                        schema::store(&this.connections, id, snapshot, cx);
-                    }
-                    Err(e) => view.error = Some(e.to_string().into()),
-                }
-                this.rebuild(cx);
-                this.reload_expanded_columns(id, cx);
-            });
-        }));
-        cx.notify();
+        let Some(entry) = entry else {
+            view.snapshot = None;
+            view.groups.clear();
+            view.loading = false;
+            view.error = None;
+            return;
+        };
+        view.version = entry.version;
+        view.loading = entry.state == CatalogState::Loading;
+        view.error = match &entry.state {
+            CatalogState::Failed(e) => Some(e.clone()),
+            _ => None,
+        };
+        match entry.snapshot {
+            Some(snapshot) if !view.snapshot.as_ref().is_some_and(|s| Arc::ptr_eq(s, &snapshot)) => {
+                // New objects: columns of open tables are read again.
+                view.columns.clear();
+                Self::apply_snapshot(view, snapshot, &conn, current, prefs);
+            }
+            Some(_) => {}
+            None => {
+                view.snapshot = None;
+                view.groups.clear();
+            }
+        }
     }
 
     /// S1's current schema, as last read (the tree leads with it).
@@ -522,10 +507,10 @@ impl Explorer {
         current: Option<String>,
         prefs: SidebarPrefs,
     ) {
-        let objects = schema::objects(&snapshot);
+        let objects = &snapshot.objects;
         let by_schema = model::group_by_schema(objects, None);
         let preferred = model::preferred_schema(conn.engine(), &conn.info, current.as_deref(), &by_schema);
-        view.groups = model::build_groups(objects, prefs.group_by, prefs.sort_by, preferred.as_deref());
+        view.groups = model::build_groups(objects, conn.engine().capabilities().catalog, prefs.group_by, prefs.sort_by, preferred.as_deref());
         // Something opens: the session's schema on first load and when the
         // session moves to another; the first section when none is open
         // (after switching the grouping).
@@ -533,7 +518,7 @@ impl Explorer {
         let schema_moved = view.current_schema.is_some() && view.current_schema != current;
         match (prefs.group_by, &preferred) {
             (SidebarGroup::Schema, Some(p)) if none_open || schema_moved => {
-                view.expanded.insert(model::schema_id(p));
+                view.expanded.insert(model::container_id(&[p]));
             }
             (_, _) if none_open => {
                 if let Some(g) = view.groups.first() {
@@ -564,41 +549,10 @@ impl Explorer {
         }
     }
 
-    /// The user's DDL succeeded on connection `id` (the session's
-    /// `DdlExecuted`): the active connection reloads its tables after a short
-    /// delay; another one reloads from the server when it next becomes active.
-    fn on_ddl_executed(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        let active = self.active(cx);
-        let loaded = self.views.get(&id).is_some_and(|v| v.snapshot.is_some());
-        match model::ddl_action(id, active, loaded) {
-            model::DdlAction::Nothing => {}
-            model::DdlAction::MarkStale => {
-                // Keeps its expansion.
-                self.stale.insert(id);
-                if let Some(view) = self.views.get_mut(&id) {
-                    view.snapshot = None;
-                    view.groups.clear();
-                    view.columns.clear();
-                }
-            }
-            model::DdlAction::ReloadSoon => {
-                self.pending_reload = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(DDL_RELOAD_DELAY).await;
-                    _ = this.update(cx, |this, cx| {
-                        this.pending_reload = None;
-                        if this.active(cx) == Some(id) {
-                            this.refresh(cx);
-                        }
-                    });
-                }));
-            }
-        }
-    }
-
     /// Whether the active connection's tables are loading (the sidebar's
     /// refresh button spins meanwhile).
     pub fn is_refreshing(&self, cx: &App) -> bool {
-        self.active(cx).and_then(|id| self.views.get(&id)).is_some_and(|v| v.loading.is_some())
+        self.active(cx).and_then(|id| self.views.get(&id)).is_some_and(|v| v.loading)
     }
 
     /// Reloads the active connection's tables and row estimates, and the
@@ -608,9 +562,9 @@ impl Explorer {
         if let Some(view) = self.views.get_mut(&id) {
             view.columns.clear();
             view.error = None;
-            view.loading = None;
         }
-        self.load_objects(id, true, cx);
+        self.catalog.update(cx, |c, cx| c.reload(id, cx));
+        self.sync_view(id, cx);
         self.rebuild(cx);
     }
 
@@ -673,7 +627,7 @@ impl Explorer {
         let Some(Node::Object { index, .. }) = self.nodes.get(node) else { return None };
         let id = self.active(cx)?;
         let snapshot = self.views.get(&id)?.snapshot.as_ref()?;
-        Some((id, schema::objects(snapshot).get(*index)?.clone()))
+        Some((id, snapshot.objects.get(*index)?.clone()))
     }
 
     fn load_columns(&mut self, node: SharedString, cx: &mut Context<Self>) {
@@ -717,7 +671,7 @@ impl Explorer {
             && let Some(snapshot) = &view.snapshot
             && engine.is_some()
         {
-            let objects = schema::objects(snapshot);
+            let objects = &snapshot.objects;
             let filtering = !self.query.is_empty();
             let favorites = favorites::of(id, cx);
             if let Some((folder, hits)) = favorites::folder_item(&favorites, view, objects, &self.query, &mut nodes) {
@@ -759,7 +713,7 @@ impl Explorer {
     /// A new, empty query tab on the active connection (schema header "+").
     fn new_query(&mut self, cx: &mut Context<Self>) {
         if let Some(connection) = self.active(cx) {
-            cx.emit(ExplorerEvent::OpenQuery { connection, sql: String::new(), run: false });
+            cx.emit(Intent::OpenSql { connection, sql: String::new(), run: false });
         }
     }
 
@@ -768,7 +722,7 @@ impl Explorer {
         let Some((connection, obj)) = self.any_object(node, cx) else { return };
         let Some(engine) = self.connections.read(cx).profile(connection).map(|p| p.engine) else { return };
         let sql = jnana_db::preview_sql(engine, &obj, PREVIEW_LIMIT);
-        cx.emit(ExplorerEvent::OpenQuery { connection, sql, run: false });
+        cx.emit(Intent::OpenSql { connection, sql, run: false });
     }
 
     fn selected_node(&self, cx: &App) -> Option<SharedString> {
@@ -778,7 +732,7 @@ impl Explorer {
     /// Opens the table's table tab (or brings it forward).
     fn preview(&mut self, node: &SharedString, cx: &mut Context<Self>) {
         let Some((connection, obj)) = self.object(node, cx) else { return };
-        cx.emit(ExplorerEvent::OpenTable { connection, schema: obj.schema.into(), name: obj.name.into() });
+        cx.emit(Intent::OpenTable { connection, schema: obj.schema.into(), name: obj.name.into() });
     }
 
     fn copy(&self, node: &SharedString, qualified: bool, cx: &mut Context<Self>) {
@@ -1034,6 +988,7 @@ impl Explorer {
     fn render_group_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let prefs = Self::sidebar_prefs(cx);
         let weak = cx.weak_entity();
+        let level = self.container_level(cx);
         Button::new("explorer-group-sort")
             .ghost()
             .small()
@@ -1047,7 +1002,7 @@ impl Explorer {
                     })
                 };
                 menu.label("Group by")
-                    .item(choice("Schema", prefs.group_by == SidebarGroup::Schema, |p| p.group_by = SidebarGroup::Schema))
+                    .item(choice(level.title, prefs.group_by == SidebarGroup::Schema, |p| p.group_by = SidebarGroup::Schema))
                     .item(choice("Object type", prefs.group_by == SidebarGroup::ObjectType, |p| {
                         p.group_by = SidebarGroup::ObjectType
                     }))
@@ -1131,7 +1086,7 @@ fn object_item(
     favorite: bool,
     nodes: &mut HashMap<SharedString, Node>,
 ) -> TreeItem {
-    let key = model::object_id(&obj.schema, &obj.name);
+    let key = model::object_id(&[&obj.schema], &obj.name);
     let place = |id: SharedString| if favorite { model::favorite_id(&id) } else { id };
     let oid = place(key.clone());
     let meta: SharedString = match obj.kind {
@@ -1153,7 +1108,7 @@ fn object_item(
             Some(Columns::Ready(cols)) => cols
                 .iter()
                 .map(|c| {
-                    let id = place(model::column_id(&obj.schema, &obj.name, &c.name));
+                    let id = place(model::column_id(&[&obj.schema], &obj.name, &c.name));
                     let meta = if c.primary_key { format!("{} · PK", c.data_type) } else { c.data_type.clone() };
                     nodes.insert(id.clone(), Node::Column { meta: meta.into(), primary_key: c.primary_key });
                     TreeItem::new(id, c.name.clone())
@@ -1182,6 +1137,8 @@ fn render_section(
     cx: &mut App,
 ) -> ListItem {
     let item = entry.item();
+    // "Refresh schema": the noun of the container level the catalog declares.
+    let noun = explorer.upgrade().map_or(jnana_db::engine::SCHEMA_LEVEL.noun, |e| e.read(cx).container_level(cx).noun);
     let theme = cx.theme();
     let muted = theme.muted_foreground;
     let meta = match node {
@@ -1204,7 +1161,7 @@ fn render_section(
             .tooltip(move |window, cx| {
                 let schema = tip_schema.clone();
                 Tooltip::element(move |_, cx| {
-                    v_flex().gap_0p5().child("Refresh schema").child(
+                    v_flex().gap_0p5().child(format!("Refresh {noun}")).child(
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
@@ -1218,7 +1175,7 @@ fn render_section(
                     .ghost()
                     .xsmall()
                     .icon(AppIcon::Refresh)
-                    .accessibility_label(SharedString::from(format!("Refresh schema {schema}")))
+                    .accessibility_label(SharedString::from(format!("Refresh {noun} {schema}")))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         _ = weak.update(cx, |this, cx| this.refresh(cx));

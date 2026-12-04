@@ -213,7 +213,7 @@ pub fn script_stopped(ran: usize, total: usize) -> Option<Message> {
 mod tests {
     use super::*;
     fn result(sql: &str, outcome: StreamOutcome) -> StreamSummary {
-        StreamSummary { sql: sql.into(), outcome, elapsed: Duration::from_micros(12_400), first_rows_after: None, error_kind: None, note: None, sent: true }
+        StreamSummary { kind: jnana_db::Engine::Postgres.dialect().statement_kind(sql), sql: sql.into(), outcome, elapsed: Duration::from_micros(12_400), first_rows_after: None, error_kind: None, note: None, sent: true }
     }
 
     #[test]

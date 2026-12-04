@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::TestAppContext;
-use jnana_connections::{Connections, SessionKey};
+use jnana_connections::{ConnectionRegistry, SessionKey};
 use jnana_db::{
     ConnectionProfile, Engine, Environment, Link, RollbackCause, SessionEvent, SessionSnapshot, TxnId, TxnInfo,
     TxnOrigin, Writes,
@@ -39,7 +39,7 @@ fn add_prod(cx: &mut TestAppContext) -> Uuid {
         p.database = "shop".into();
         p.environment = Some(Environment::Production);
         p.read_only = true;
-        Connections::global(cx).update(cx, |c, cx| c.save_profile(p, cx));
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
     });
     PROD_ID
 }
@@ -75,7 +75,7 @@ fn snap(rev: u64, txn: Option<TxnInfo>) -> SessionSnapshot {
 }
 
 fn push(cx: &mut TestAppContext, id: Uuid, events: Vec<SessionEvent>) {
-    cx.update(|cx| Connections::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
+    cx.update(|cx| ConnectionRegistry::global(cx).update(cx, |c, cx| c.push_session_events(id, events, cx)));
     cx.run_until_parked();
 }
 
@@ -91,8 +91,11 @@ fn confirming_session(ui: &Ui, cx: &mut TestAppContext) -> (Uuid, gpui_kit::Enti
         p.port = 1;
         p.database = "shop".into();
         p.confirm_commits = true;
-        Connections::global(cx).update(cx, |c, cx| {
-            c.save_profile(p, cx);
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.save(p, cx));
+    });
+    // The registry follows the store once its event is delivered.
+    ui.act(cx, |_, cx| {
+        ConnectionRegistry::global(cx).update(cx, |c, cx| {
             c.activate_idle(CONFIRM_ID, cx);
             c.simulate_session(CONFIRM_ID, cx);
         });
@@ -356,7 +359,7 @@ fn restored_table_tabs_run_their_query_only_once_shown(cx: &mut TestAppContext) 
     let target = hidden.read_with(cx, |t, _| t.table_target().cloned()).expect("a table tab");
     let ws = ui.workspace.clone();
     let (schema, name) = (target.schema().to_string(), target.name().to_string());
-    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_table_tab(prod, schema.into(), name.into(), window, cx)));
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.handle_intent(&jnana_ui::intent::Intent::OpenTable { connection: prod, schema: schema.into(), name: name.into() }, window, cx)));
     assert_eq!(ui.front(cx), hidden);
     ui.look(cx, |_, _| ());
     cx.run_until_parked();
@@ -372,7 +375,7 @@ fn a_read_only_connection_says_so_and_disables_edit(cx: &mut TestAppContext) {
     ui.settle_connection(cx);
     let prod = add_prod(cx);
     let ws = ui.workspace.clone();
-    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_table_tab(prod, "public".into(), "orders".into(), window, cx)));
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.handle_intent(&jnana_ui::intent::Intent::OpenTable { connection: prod, schema: "public".into(), name: "orders".into() }, window, cx)));
     ui.look(cx, |window, _| assert!(shown(window, "path-read-only"), "the quiet Read-only label"));
     let tab = ui.front(cx);
     let availability = tab.read_with(cx, |t, cx| t.results_controls().read(cx).edit_availability(cx));

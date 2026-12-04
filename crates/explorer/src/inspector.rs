@@ -4,7 +4,7 @@
 //! The shell mounts it under the query tab bar and calls [`Inspector::show`]
 //! for the table of the table tab in front (or, with a regular tab in front,
 //! of the last table tab used, naming it with [`Inspector::set_from_tab`]);
-//! it emits [`InspectorEvent`] for what only the shell can do (open a query
+//! it emits [`Intent`]s for what only the shell can do (open a query
 //! tab, hide the pane, go to a tab, insert into the editor). Details load on the
 //! connection's metadata side ([`jnana_db::Connection::table_details_part`]),
 //! so they arrive while a statement runs, and only the part the open tab
@@ -33,7 +33,8 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, WeakEntity, Window, WindowId, div, prelude::FluentBuilder as _, relative, rems,
 };
-use jnana_connections::{ConnStatus, Connections, ConnectionsEvent, SchemaSnapshot};
+use jnana_ui::intent::{Intent, TabTarget};
+use jnana_connections::{CatalogEvent, ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog, SchemaSnapshot};
 use jnana_db::{DetailsPart, MetaError, MetaRequest, MetaSlot, ObjectKind, PartialDetails, TableDetails, fmt};
 use jnana_ui::AppIcon;
 use uuid::Uuid;
@@ -41,19 +42,6 @@ use uuid::Uuid;
 /// The object the inspector shows: connection, schema, name.
 pub type InspectedObject = (Uuid, SharedString, SharedString);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InspectorEvent {
-    /// DDL › Open in tab: open `sql` in a new query tab on `connection`,
-    /// without running it.
-    OpenSql { connection: Uuid, sql: String },
-    /// The header's × was clicked: hide the pane.
-    Close,
-    /// "Go to tab": bring the table tab the details come from to the front.
-    GoToTab,
-    /// Insert `text` (a column name, quoted when it must be) into the editor
-    /// of the tab in front, at its cursor.
-    InsertText(String),
-}
 
 /// How long "Copied N names" stays before the button comes back.
 const COPIED_FOR: Duration = Duration::from_secs(2);
@@ -190,7 +178,7 @@ impl InspectorTab {
 }
 
 pub struct Inspector {
-    connections: Entity<Connections>,
+    connections: Entity<ConnectionRegistry>,
     object: Option<InspectedObject>,
     /// From the cached schema until the details arrive.
     kind: ObjectKind,
@@ -223,13 +211,27 @@ pub struct Inspector {
     _subscriptions: Vec<Subscription>,
 }
 
-impl EventEmitter<InspectorEvent> for Inspector {}
+impl EventEmitter<Intent> for Inspector {}
 
 impl Inspector {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let connections = Connections::global(cx);
+        let connections = ConnectionRegistry::global(cx);
         let ddl = cx.new(|cx| EditorState::new(window, cx).language("sql").line_number(false).soft_wrap(true));
-        let subscriptions = vec![cx.subscribe(&connections, Self::on_connections_event)];
+        let subscriptions = vec![
+            cx.subscribe(&connections, Self::on_connections_event),
+            cx.subscribe(&SchemaCatalog::global(cx), |this, _, event: &CatalogEvent, cx| {
+                let CatalogEvent::Changed { connection, .. } = *event;
+                this.on_schema_changed(connection, cx);
+            }),
+            cx.subscribe(&ProfileStore::global(cx), |this, profiles, _: &ProfileEvent, cx| {
+                let Some((id, _, _)) = this.object.clone() else { return };
+                if profiles.read(cx).profile(id).is_none() {
+                    this.object = None;
+                    this.forget_connection(id, cx);
+                    cx.notify();
+                }
+            }),
+        ];
         Self {
             connections,
             object: None,
@@ -338,22 +340,18 @@ impl Inspector {
 
     /// Insert at cursor: the column name, quoted when the engine needs it.
     fn insert_name(&mut self, name: &str, cx: &mut Context<Self>) {
-        let engine = self
-            .object
-            .as_ref()
-            .and_then(|o| self.connections.read(cx).profile(o.0).map(|p| p.engine))
-            .unwrap_or(jnana_db::Engine::Postgres);
-        cx.emit(InspectorEvent::InsertText(jnana_db::sql::quote_ident(name, engine)));
+        let engine = self.object.as_ref().and_then(|o| self.connections.read(cx).profile(o.0).map(|p| p.engine));
+        let text = match engine {
+            Some(engine) => jnana_db::sql::quote_ident(name, engine),
+            None => name.to_string(),
+        };
+        cx.emit(Intent::InsertText(text));
     }
 
-    fn on_connections_event(&mut self, _: Entity<Connections>, event: &ConnectionsEvent, cx: &mut Context<Self>) {
-        if let ConnectionsEvent::SchemaChanged(changed) = event {
-            self.on_schema_changed(*changed, cx);
-            return;
-        }
+    fn on_connections_event(&mut self, _: Entity<ConnectionRegistry>, event: &RegistryEvent, cx: &mut Context<Self>) {
         let Some((id, _, _)) = self.object.clone() else { return };
         match event {
-            ConnectionsEvent::StatusChanged(changed) if *changed == id => {
+            RegistryEvent::StatusChanged(changed) if *changed == id => {
                 match self.connections.read(cx).status(id) {
                     ConnStatus::Connected if self.blocked.is_some() => {
                         self.stale = true;
@@ -369,16 +367,11 @@ impl Inspector {
                     }
                 }
             }
-            ConnectionsEvent::ProfilesChanged if self.connections.read(cx).profile(id).is_none() => {
-                self.object = None;
-                self.forget_connection(id, cx);
-                cx.notify();
-            }
             _ => {}
         }
     }
 
-    /// The explorer stored or dropped the tables of connection `id`. A
+    /// The catalog of connection `id` changed (stored, invalidated or dropped). A
     /// snapshot replacing another means DDL ran or the explorer's Refresh
     /// was clicked: the details kept for `id` go, and the open tab's part
     /// is read again. The first snapshot (the tables listed after
@@ -386,7 +379,7 @@ impl Inspector {
     /// unless the object turns out to be of another kind than assumed (a
     /// view taken for a table).
     fn on_schema_changed(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        let Some(snapshot) = self.connections.read(cx).schema(id) else {
+        let Some(snapshot) = SchemaCatalog::global(cx).read(cx).snapshot(id) else {
             // Disconnected: start afresh when it is back.
             self.schemas_seen.remove(&id);
             self.forget_connection(id, cx);
@@ -418,8 +411,8 @@ impl Inspector {
         self.stale = false;
         let Some(object) = self.object.clone() else { return };
         let (id, schema, name) = object.clone();
+        let snapshot = SchemaCatalog::global(cx).read(cx).snapshot(id);
         let connections = self.connections.read(cx);
-        let snapshot = connections.schema(id);
         let Some(conn) = connections.metadata(id) else {
             self.blocked = Some("Not connected".into());
             cx.notify();
@@ -515,7 +508,7 @@ impl Inspector {
 
     fn open_ddl(&mut self, cx: &mut Context<Self>) {
         if let (Some(text), Some((connection, _, _))) = (self.ddl_text(), self.object.clone()) {
-            cx.emit(InspectorEvent::OpenSql { connection, sql: text });
+            cx.emit(Intent::OpenSql { connection, sql: text, run: false });
         }
     }
 
@@ -571,7 +564,7 @@ impl Inspector {
                             .xsmall()
                             .icon(AppIcon::Close)
                             .tooltip("Close details")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(InspectorEvent::Close))),
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Intent::HideDetails))),
                     ),
             )
     }
@@ -699,7 +692,7 @@ impl Inspector {
                         .xsmall()
                         .accessibility_label("Go to tab")
                         .child(div().text_color(theme.primary).child("Go to tab"))
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(InspectorEvent::GoToTab))),
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Intent::GoToTab(TabTarget::LastTableTab)))),
                 )
                 .into_any_element(),
         )
@@ -963,7 +956,7 @@ impl Inspector {
             .object
             .as_ref()
             .and_then(|o| self.connections.read(cx).profile(o.0))
-            .is_some_and(|p| p.engine == jnana_db::Engine::Postgres);
+            .is_some_and(|p| p.engine.capabilities().ddl_source == jnana_db::DdlSource::Composed);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let bar = h_flex()
