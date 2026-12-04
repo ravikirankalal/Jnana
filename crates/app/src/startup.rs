@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::{ActiveTheme as _, TitleBar, h_flex, v_flex};
 use gpui_kit::{
-    Animation, AnimationExt as _, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    Animation, AnimationExt as _, AppContext as _, Context, Div, Entity, Stateful, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, Styled as _, Window, div, px,
 };
 use jnana_ui::BrandMark;
@@ -73,7 +73,7 @@ impl Startup {
         cx.notify();
     }
 
-    fn render_splash(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_splash(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
         v_flex()
             .id("splash")

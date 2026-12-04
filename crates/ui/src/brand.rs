@@ -20,7 +20,6 @@ use gpui_kit::{
 const COS30: f32 = 0.866_025_4;
 const ROW: f32 = 0.30;
 const GAP: f32 = 0.05;
-const SPLIT: f32 = 0.5;
 /// Seam width relative to the cube's height (6 units on a 208-unit cube).
 const SEAM: f32 = 6.0 / 208.0;
 /// Length of the lit part along the middle row's band, in face widths.

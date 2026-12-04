@@ -12,7 +12,7 @@ fn main() {
     logging::init();
     gpui_kit::application()
         .with_assets(jnana_ui::JnanaAssets)
-        .run(|cx: &mut App| {
+        .run(move |cx: &mut App| {
             gpui_kit::init(cx);
             jnana::init(cx);
 
