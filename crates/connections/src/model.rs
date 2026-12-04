@@ -5,7 +5,7 @@ use std::time::Duration;
 use gpui_kit::{App, AppContext as _, Context, Entity, EntityId, EventEmitter, Global, SharedString, Task};
 use jnana_db::{
     Acquire, AcquireError, Borrower, Capabilities, Connection, ConnectionEvent, ConnectionProfile, Lease, Link, PoolSnapshot,
-    PooledConn, ServerInfo, SessionId, SessionSnapshot, Store, TxnInfo, UiConnection, UserSession,
+    PooledConn, ServerInfo, SessionSnapshot, Store, TxnInfo, UiConnection, UserSession,
 };
 use jnana_ui::{AppPrefs, on_tokio};
 use uuid::Uuid;
@@ -334,7 +334,7 @@ impl ConnectionRegistry {
         let caps = Capabilities { engine, cancel: jnana_db::CancelPath::ControlSession, session_limit: limit };
         self.projection.apply(
             id,
-            vec![ConnectionEvent::Capabilities(caps), ConnectionEvent::SessionOpened { session: SessionId::FIRST, info: ServerInfo::default() }],
+            vec![ConnectionEvent::Capabilities(caps), ConnectionEvent::SessionOpened { session: jnana_db::SessionId::FIRST, info: ServerInfo::default() }],
             true,
         );
         cx.emit(RegistryEvent::StatusChanged(id));

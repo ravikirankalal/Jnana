@@ -2224,7 +2224,11 @@ impl Workspace {
             .border_b_1()
             .border_color(theme.border)
             .child(
+                // The title and the buttons stay whole; the name and the
+                // state's words take what is left and truncate (clipped) in
+                // a narrow sidebar instead of running under the buttons.
                 h_flex()
+                    .flex_1()
                     .min_w_0()
                     .gap(rems(0.375))
                     .items_baseline()
@@ -2238,18 +2242,27 @@ impl Workspace {
                             .font_weight(gpui_kit::FontWeight::MEDIUM)
                             .child("Database"),
                     )
-                    .children(name.map(|n| div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(n)))
+                    .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .gap(rems(0.375))
+                                .items_baseline()
+                                .children(name.map(|n| div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(n)))
                     // The session's state in words, as on the tab and in the status bar.
                     .children(note.map(|(note, color)| {
                         div()
                             .id("sidebar-connection-state")
                             .test_support()
                             .aria_label(note)
-                            .flex_none()
+                            .min_w_0()
+                            .truncate()
                             .text_xs()
                             .text_color(color)
                             .child(note)
                     })),
+                    ),
             )
             // A connect that failed: open the dialog where it is fixed.
             .when_some(connection.zip(fix), |this, (id, section)| {
@@ -2257,6 +2270,8 @@ impl Workspace {
                     Button::new("sidebar-edit-connection")
                         .ghost()
                         .xsmall()
+                        .compact()
+                        .flex_none()
                         .label(section.command_label())
                         .on_click(move |_, window, cx| crate::dialogs::edit_connection(id, section, window, cx)),
                 )
@@ -2266,6 +2281,8 @@ impl Workspace {
                     Button::new("sidebar-reconnect")
                         .ghost()
                         .xsmall()
+                        .compact()
+                        .flex_none()
                         .label("Reconnect")
                         .text_color(theme.primary)
                         .on_click(cx.listener(move |this, _, window, cx| this.request_reconnect(id, window, cx))),
@@ -2818,9 +2835,11 @@ impl Render for Workspace {
                 this.run_command(ShellCommand::RunStatement, window, cx)
             }))
             .on_action(cx.listener(|this, _: &RunScript, window, cx| this.run_command(ShellCommand::RunScript, window, cx)))
-            .on_action(cx.listener(|this, _: &CancelRun, _, cx| {
+            .on_action(cx.listener(|this, _: &CancelRun, window, cx| {
                 if this.dismiss_pool_popover(cx) {
-                    // Esc closes the Connections popover first.
+                    // Esc closes the Connections popover first; the tab in
+                    // front gets the keyboard back.
+                    this.focus_front(window, cx);
                 } else if let Some(tab) = this.active_tab().filter(|t| t.read(cx).waiting_for().is_some()).cloned() {
                     tab.update(cx, |t, cx| t.end_wait(cx));
                 } else if this.active_tab().is_some_and(|t| t.read(cx).is_running()) {
