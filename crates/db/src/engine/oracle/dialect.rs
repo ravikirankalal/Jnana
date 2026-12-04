@@ -42,11 +42,13 @@ impl Dialect for OraDialect {
     /// Never autocommits: any DML opens a transaction; `COMMIT`, `ROLLBACK`
     /// or DDL (implicit commit) close it.
     fn txn_effect(&self, stmt: &str) -> TxnEffect {
-        let (common, first, _) = sql::txn_effect_common(stmt);
+        let (common, first, second) = sql::txn_effect_common(stmt);
         if let Some(e) = common {
             return e;
         }
         match first.as_str() {
+            // ALTER SESSION changes session settings and commits nothing.
+            "ALTER" if second == "SESSION" => TxnEffect::None,
             "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "LOCK" => TxnEffect::Opens,
             "CREATE" | "ALTER" | "DROP" | "TRUNCATE" | "RENAME" | "GRANT" | "REVOKE" | "COMMENT" => TxnEffect::Closes,
             _ => TxnEffect::None,

@@ -417,6 +417,9 @@ pub fn split_ranges(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> 
     };
     for t in &tokens {
         match t.kind {
+            // MySQL runs an executable comment (`/*! … */`, `/*M!… */`):
+            // it is statement text, not a comment to drop.
+            TokenKind::Comment if rules.executable_comments && is_executable_comment(&src[t.start..t.end]) => {}
             TokenKind::Whitespace | TokenKind::Comment => {
                 continue;
             }
@@ -450,6 +453,12 @@ pub fn split_ranges(src: &str, rules: &LexRules) -> Vec<std::ops::Range<usize>> 
     flush(&mut start, last_end, &mut out);
     out.retain(|r| !src[r.clone()].trim().is_empty());
     out
+}
+
+/// Whether `comment` is a MySQL executable comment (`/*! … */`, MariaDB's
+/// `/*M!… */`), which the server runs.
+pub(crate) fn is_executable_comment(comment: &str) -> bool {
+    comment.starts_with("/*!") || comment.starts_with("/*M!")
 }
 
 /// The statement containing (or immediately preceding) byte offset `cursor`.
@@ -658,6 +667,13 @@ pub(crate) fn clause_keyword_ranges(sql: &str, rules: &LexRules, hierarchical: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mysql_executable_comment_is_a_statement() {
+        let src = "/*!50000 DELETE FROM t */; /* note */ SELECT 1; /*M!100100 SET x = 1 */";
+        assert_eq!(split_statements(src, Engine::MySql), ["/*!50000 DELETE FROM t */", "SELECT 1", "/*M!100100 SET x = 1 */"]);
+        assert_eq!(split_statements("/*!50000 DELETE FROM t */", Engine::Postgres), Vec::<String>::new());
+    }
 
     #[test]
     fn a_deadlock_is_recognized_by_its_number() {
