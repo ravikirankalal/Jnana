@@ -191,12 +191,21 @@ pub fn unsupported_message(command: &str) -> String {
     if sets_prompt(command) {
         return OWN_PROMPT.into();
     }
+    if command == "\\set AUTOCOMMIT off" {
+        return AUTOCOMMIT_OFF.into();
+    }
     format!("{command} isn't supported in Jnana's terminal yet")
 }
 
 /// [`unsupported_message`] for a prompt-setting command (the terminal adds
 /// the full stop, as for the others).
 pub const OWN_PROMPT: &str = "Jnana's terminal uses its own prompt";
+
+/// [`unsupported_message`] for psql's `\set AUTOCOMMIT off`, which psql
+/// emulates client-side (a `BEGIN` before each statement): Jnana's terminal
+/// does not, so each statement still commits unless a transaction is open.
+pub const AUTOCOMMIT_OFF: &str =
+    "\\set AUTOCOMMIT off isn't supported in Jnana's terminal: each statement commits; start a transaction with BEGIN";
 
 /// psql `\set PROMPT1|2|3`, SQL*Plus `SET SQLPROMPT`, mysql `prompt` / `\R`
 /// (as [`Step::Unsupported`] names them).

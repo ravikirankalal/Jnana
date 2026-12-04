@@ -185,6 +185,22 @@ fn prompt_commands_say_the_terminal_draws_its_own() {
 }
 
 #[test]
+fn psql_autocommit_off_is_not_emulated() {
+    let mut c = pg();
+    for off in ["\\set AUTOCOMMIT off", "\\set AUTOCOMMIT 0", "\\set AUTOCOMMIT false"] {
+        match &c.parse(off)[..] {
+            [Step::Unsupported { command }] => {
+                assert_eq!(command, "\\set AUTOCOMMIT off");
+                assert_eq!(unsupported_message(command), super::AUTOCOMMIT_OFF);
+            }
+            other => panic!("{off}: {other:?}"),
+        }
+    }
+    // On is what the terminal does anyway.
+    assert!(c.parse("\\set AUTOCOMMIT on").is_empty());
+}
+
+#[test]
 fn psql_prints_notices_before_the_result() {
     let mut c = pg();
     // Every statement reads its notices (from memory, no round trip).

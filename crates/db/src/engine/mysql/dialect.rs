@@ -241,3 +241,67 @@ impl Dialect for MyDialect {
         if analyze && !mariadb { super::plan::parse_mysql_tree(raw) } else { super::plan::parse_mysql_json(raw, analyze) }
     }
 }
+
+/// What a `SET` does to the session's autocommit: `None` when it assigns no
+/// session `autocommit`; `Some(Some(on))` for a literal value (`1`, `ON`,
+/// `TRUE` / `0`, `OFF`, `FALSE`); `Some(None)` for another value (`DEFAULT`,
+/// a variable, an expression), which only the server knows. Reads every
+/// assignment of a multi-assignment SET: `autocommit`, `SESSION` /
+/// `LOCAL autocommit`, `@@autocommit`, `@@session.` / `@@local.autocommit`
+/// (a `GLOBAL` / `PERSIST` one leaves the session alone; a scope keyword
+/// holds for the assignments after it). The last assignment wins.
+pub(crate) fn autocommit_set(stmt: &str) -> Option<Option<bool>> {
+    let lx = lexemes(stmt, Engine::MySql);
+    if lx.first().map(|l| l.text.as_str()) != Some("SET") {
+        return None;
+    }
+    // Assignments, split at top-level commas.
+    let mut parts: Vec<Vec<&crate::safety::Lexeme>> = vec![Vec::new()];
+    let mut depth = 0i32;
+    for l in &lx[1..] {
+        match l.text.as_str() {
+            "(" => depth += 1,
+            ")" => depth -= 1,
+            "," if depth == 0 => {
+                parts.push(Vec::new());
+                continue;
+            }
+            _ => {}
+        }
+        parts.last_mut().expect("a part").push(l);
+    }
+    let mut session_scope = true;
+    let mut found = None;
+    for part in parts {
+        let mut toks: &[&crate::safety::Lexeme] = &part;
+        match toks.first().map(|l| l.text.as_str()) {
+            Some("GLOBAL" | "PERSIST" | "PERSIST_ONLY") => {
+                session_scope = false;
+                toks = &toks[1..];
+            }
+            Some("SESSION" | "LOCAL") => {
+                session_scope = true;
+                toks = &toks[1..];
+            }
+            _ => {}
+        }
+        // The target up to `=` / `:=`, glued (`@@SESSION.AUTOCOMMIT`).
+        let Some(eq) = toks.iter().position(|l| matches!(l.text.as_str(), "=" | ":=")) else { continue };
+        let target: String = toks[..eq].iter().map(|l| l.text.trim_end_matches(':')).collect();
+        let session = match target.as_str() {
+            "AUTOCOMMIT" => session_scope,
+            "@@AUTOCOMMIT" | "@@SESSION.AUTOCOMMIT" | "@@LOCAL.AUTOCOMMIT" => true,
+            _ => continue,
+        };
+        if !session {
+            continue;
+        }
+        let value: Vec<&str> = toks[eq + 1..].iter().map(|l| l.text.as_str()).collect();
+        found = Some(match value[..] {
+            ["1" | "ON" | "TRUE"] => Some(true),
+            ["0" | "OFF" | "FALSE"] => Some(false),
+            _ => None,
+        });
+    }
+    found
+}

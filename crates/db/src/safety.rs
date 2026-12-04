@@ -549,6 +549,45 @@ mod tests {
     }
 
     #[test]
+    fn mysql_typed_autocommit_settings() {
+        use crate::engine::mysql::dialect::autocommit_set;
+        for off in [
+            "set autocommit = 0",
+            "SET SESSION autocommit=OFF",
+            "SET LOCAL autocommit = false",
+            "SET @@autocommit = 0",
+            "SET @@session.autocommit = 'OFF'",
+            "SET @@local.autocommit := 0",
+            "SET sql_safe_updates = 1, autocommit = 0",
+            "SET autocommit = 1, @@session.autocommit = 0",
+        ] {
+            assert_eq!(autocommit_set(off), Some(Some(false)), "{off}");
+        }
+        for on in ["SET autocommit = 1", "set session autocommit = ON", "SET @@autocommit = TRUE", "SET names utf8mb4, autocommit = 1"] {
+            assert_eq!(autocommit_set(on), Some(Some(true)), "{on}");
+        }
+        // Only the server knows these values.
+        assert_eq!(autocommit_set("SET autocommit = DEFAULT"), Some(None));
+        assert_eq!(autocommit_set("SET autocommit = @saved"), Some(None));
+        // Not the session's autocommit.
+        for none in [
+            "SET GLOBAL autocommit = 0",
+            "SET @@global.autocommit = 0",
+            "SET GLOBAL sql_mode = '', autocommit = 0",
+            "SET @autocommit = 0",
+            "SET SESSION sql_safe_updates = 1",
+            "SELECT @@autocommit",
+            "SET TRANSACTION READ ONLY",
+        ] {
+            assert_eq!(autocommit_set(none), None, "{none}");
+        }
+        // On a confirm-commits connection the gate refuses a literal one
+        // (`gate::switches_autocommit_on`); the safety re-check restores
+        // the others (`DEFAULT`, a variable).
+        assert!(crate::gate::switches_autocommit_on("SET autocommit = 1", Engine::MySql));
+    }
+
+    #[test]
     fn mysql_confirm_commits_turns_autocommit_off_last() {
         let mut m = ConnectionProfile::new(Engine::MySql);
         m.confirm_commits = true;

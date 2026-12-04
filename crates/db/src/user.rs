@@ -88,7 +88,15 @@ pub struct UserSession {
     /// PostgreSQL: the notices the last user statement raised, in order
     /// (also when it failed). Replaced by every user statement.
     last_notices: parking_lot::Mutex<Vec<crate::Notice>>,
+    /// MySQL: the session's autocommit as read from the server after a
+    /// statement that set it (`SET autocommit = 0`); `None`: as the profile
+    /// set it up (off on a confirm-commits connection). Cleared when the
+    /// session is replaced.
+    autocommit_on: parking_lot::Mutex<Option<bool>>,
 }
+
+/// The note on a `SET autocommit = 1` that committed the open transaction.
+pub const AUTOCOMMIT_COMMITTED: &str = "Turning autocommit on committed the open transaction.";
 
 const _: () = {
     const fn assert_send_sync<T: Send + Sync>() {}
@@ -159,6 +167,7 @@ impl UserSession {
             last_warnings: std::sync::atomic::AtomicU32::new(0),
             more_results: parking_lot::Mutex::new(Vec::new()),
             last_notices: parking_lot::Mutex::new(Vec::new()),
+            autocommit_on: parking_lot::Mutex::new(None),
         });
         let _ = me.set(Arc::downgrade(&user));
         user
@@ -456,6 +465,19 @@ impl UserSession {
         Gated::Ran(r)
     }
 
+    /// MySQL: whether autocommit is off on the session, so the next write
+    /// opens a transaction: as the user last set it (`SET autocommit = 0`),
+    /// else as the profile set it up (a confirm-commits connection).
+    pub fn autocommit_off(&self) -> bool {
+        if self.engine() != Engine::MySql {
+            return false;
+        }
+        match *self.autocommit_on.lock() {
+            Some(on) => !on,
+            None => self.engine().capabilities().confirm_commits_turns_autocommit_off && self.profile().confirms_commits(),
+        }
+    }
+
     /// MySQL: the warnings the last user statement on this session raised.
     pub(crate) fn last_warnings(&self) -> u32 {
         self.last_warnings.load(Ordering::Relaxed)
@@ -702,8 +724,10 @@ impl UserSession {
         // The new server details (pid / thread / SID) for the projection.
         self.shared.fanout.publish(crate::ConnectionEvent::SessionOpened { session: self.id, info });
         *self.address.write() = address;
-        // A fresh session starts from the server's default schema again.
+        // A fresh session starts from the server's default schema again,
+        // and with the profile's autocommit.
         *self.session_schema.write() = SessionSchema::default();
+        *self.autocommit_on.lock() = None;
         let _ = self.refresh_current_schema().await;
         let _ = tokio::time::timeout(Duration::from_secs(2), old.close()).await;
         Ok(())
@@ -1055,8 +1079,26 @@ impl UserSession {
         let lost = failed && !backend.ping().await;
         guard.disarm();
         let _ = RUN.try_with(|r| r.statement_ended());
-        let autocommit_off = caps.confirm_commits_turns_autocommit_off && self.profile().confirms_commits();
-        let step = session::TxnStep::with(stmt, engine, autocommit_off);
+        let autocommit_off = self.autocommit_off();
+        let mut step = session::TxnStep::with(stmt, engine, autocommit_off);
+        // MySQL: a SET of the session's autocommit (typed, or Jnana's
+        // restore after one): the server says what it is now. Turning it on
+        // with a transaction open committed that transaction.
+        if engine == Engine::MySql && !failed && crate::engine::mysql::dialect::autocommit_set(stmt).is_some() {
+            match self.session_row("SELECT @@session.autocommit").await {
+                Ok(row) => {
+                    let on = row.first().cloned().flatten().is_some_and(|v| v.trim() != "0");
+                    *self.autocommit_on.lock() = Some(on);
+                    if autocommit_off && on && in_txn.is_some() {
+                        step = session::TxnStep::Commits;
+                        sink.set_note(AUTOCOMMIT_COMMITTED.into());
+                    }
+                }
+                // Unknown: the next statement's own step still applies;
+                // the link check below sets a dead session aside.
+                Err(_) => {}
+            }
+        }
         let statement = match input.bound {
             // Writes and refusals show the values, not bare placeholders.
             Some(b) => b.logged(engine, self.literal_style()),
