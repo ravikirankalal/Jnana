@@ -168,7 +168,24 @@ pub struct ConsoleDefaults {
     pub warnings: bool,
     pub delimiter: String,
     pub abort_source_on_error: bool,
+    // Jnana's own (decision 16)
+    /// Numbers, booleans, dates and JSON drawn in their colours (on by
+    /// default; older files read as on).
+    #[serde(default = "colour_results_default")]
+    pub colour_results: bool,
 }
+
+fn colour_results_default() -> bool {
+    true
+}
+
+/// The defaults row's command column for "Colour results": Jnana's own
+/// setting, not a client command.
+pub const COLOUR_RESULTS_COMMAND: &str = "Jnana: numbers, booleans, dates and JSON in their colours";
+
+/// Jnana's "Colour results" row: listed with the defaults only (a
+/// terminal's own settings never show it), at the end of Display.
+const COLOUR_RESULTS_ROW: Row = row("colour_results", SettingGroup::Display, "Colour results", Kind::Bool);
 
 impl Default for ConsoleDefaults {
     /// Jnana's defaults (decision 14), the same for every engine.
@@ -201,6 +218,7 @@ impl Default for ConsoleDefaults {
             warnings: true,
             delimiter: ";".into(),
             abort_source_on_error: false,
+            colour_results: true,
         }
     }
 }
@@ -604,6 +622,7 @@ impl ConsoleDefaults {
             warnings: false,
             delimiter: ";".into(),
             abort_source_on_error: s.abort_source_on_error,
+            colour_results: true,
         }
     }
 
@@ -640,6 +659,7 @@ impl ConsoleDefaults {
             "warnings" => Bool(self.warnings),
             "delimiter" => Text(self.delimiter.clone()),
             "abort_source_on_error" => Bool(self.abort_source_on_error),
+            "colour_results" => Bool(self.colour_results),
             _ => return None,
         })
     }
@@ -650,11 +670,17 @@ impl ConsoleDefaults {
     /// defaults"). Values Jnana fixes are left out.
     pub fn setting_list(&self, engine: Engine) -> Vec<SettingInfo> {
         let jnana = Self::jnana(engine);
-        rows(engine)
+        // Jnana's own "Colour results" closes the Display group.
+        let base = rows(engine);
+        let at = base.iter().rposition(|r| r.group == SettingGroup::Display).map_or(0, |i| i + 1);
+        base[..at]
             .iter()
+            .chain(std::iter::once(&COLOUR_RESULTS_ROW))
+            .chain(&base[at..])
             .filter_map(|r| {
                 let value = self.value(r.key)?;
                 let command = match STARTUP.iter().find(|(k, ..)| *k == r.key) {
+                    _ if r.key == COLOUR_RESULTS_ROW.key => COLOUR_RESULTS_COMMAND.to_string(),
                     Some((_, _, option)) if r.key == "vertical" => format!("{option} (startup option; \\G per statement)"),
                     Some((_, _, option)) => format!("{option} (startup option)"),
                     None => command(engine, r.key, &value).unwrap_or_default(),
@@ -675,6 +701,10 @@ impl ConsoleDefaults {
     /// Sets one default from Preferences › Terminal; the error is shown
     /// under the field.
     pub fn set(&mut self, engine: Engine, key: &str, value: &SettingValue) -> Result<(), String> {
+        if key == COLOUR_RESULTS_ROW.key {
+            self.colour_results = value.as_bool().ok_or_else(|| "On or off".to_string())?;
+            return Ok(());
+        }
         let Some(r) = rows(engine).iter().find(|r| r.key == key) else {
             return Err(format!("{key} is not a {} terminal setting", engine.label()));
         };
@@ -1306,6 +1336,39 @@ mod tests {
         assert_eq!((t.oracle.linesize, t.oracle.pagesize), (200, 50000));
         assert_eq!(Console::new_with(Engine::Oracle, &t.oracle).settings().linesize, 200);
         assert!(!ConsoleDefaults::native(Engine::Oracle).serveroutput, "SQL*Plus starts with SERVEROUTPUT off");
+    }
+
+    #[test]
+    fn colour_results_is_a_display_default_on_everywhere() {
+        // Decision 16: on by default; files saved before it read as on.
+        let old: TerminalDefaults = serde_json::from_str(r#"{"oracle":{"linesize":200},"mysql":{}}"#).expect("parse");
+        assert!(old.oracle.colour_results && old.mysql.colour_results && old.postgres.colour_results);
+        for engine in [Engine::Oracle, Engine::Postgres, Engine::MySql] {
+            let mut d = ConsoleDefaults::jnana(engine);
+            assert!(d.colour_results, "{engine:?}");
+            let list = d.setting_list(engine);
+            let at = list.iter().position(|s| s.key == "colour_results").unwrap_or_else(|| panic!("{engine:?}: no row"));
+            let row = &list[at];
+            assert_eq!((row.group, row.label.as_str()), (SettingGroup::Display, "Colour results"));
+            assert_eq!((&row.value, &row.default), (&SettingValue::Bool(true), &SettingValue::Bool(true)));
+            assert_eq!(row.command, COLOUR_RESULTS_COMMAND);
+            // The last Display row: the group stays in one piece.
+            assert!(list[..at].iter().all(|s| s.group == SettingGroup::Display), "{engine:?}");
+            assert!(list[at + 1..].iter().all(|s| s.group != SettingGroup::Display), "{engine:?}");
+            // Switched off, per engine, and shown as changed.
+            assert_eq!(d.set(engine, "colour_results", &SettingValue::Bool(false)), Ok(()));
+            assert!(!d.colour_results);
+            assert!(find(&d.setting_list(engine), "colour_results").is_changed());
+            assert!(d.set(engine, "colour_results", &SettingValue::Text("blue".into())).is_err());
+            // A terminal's own settings never list it, nor take it.
+            let c = Console::new_with(engine, &d);
+            assert!(c.setting_list().iter().all(|s| s.key != "colour_results"), "{engine:?}");
+            assert_eq!(c.command_for("colour_results", &SettingValue::Bool(true)), None);
+        }
+        let mut t = TerminalDefaults::default();
+        t.for_engine_mut(Engine::MySql).colour_results = false;
+        let back: TerminalDefaults = serde_json::from_str(&serde_json::to_string(&t).expect("serialize")).expect("parse");
+        assert!(!back.mysql.colour_results && back.oracle.colour_results);
     }
 
     #[test]
