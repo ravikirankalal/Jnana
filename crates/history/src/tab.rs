@@ -236,15 +236,23 @@ impl HistoryTab {
     pub fn with_history(history: Option<Arc<History>>, connection: Uuid, key: QueryKey, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let editor = cx.new(|cx| EditorState::new(window, cx).language("sql").line_number(true).soft_wrap(true).folding(false));
         let dates = cx.new(|cx| DatePickerState::range(window, cx));
-        let subscriptions = vec![cx.subscribe(&dates, |this, _, event: &DatePickerEvent, cx| {
-            let DatePickerEvent::Change(value) = event;
-            let (Some(a), Some(b)) = (value.start(), value.end()) else { return };
-            let a = chrono::NaiveDate::from_ymd_opt(a.year() as i32, a.month() as u32, a.day() as u32);
-            let b = chrono::NaiveDate::from_ymd_opt(b.year() as i32, b.month() as u32, b.day() as u32);
-            let (Some(a), Some(b)) = (a, b) else { return };
-            this.choosing_dates = false;
-            this.set_time(TimeRange::Between(a, b), cx);
-        })];
+        let subscriptions = vec![
+            cx.subscribe(&dates, |this, _, event: &DatePickerEvent, cx| {
+                let DatePickerEvent::Change(value) = event;
+                let (Some(a), Some(b)) = (value.start(), value.end()) else { return };
+                let a = chrono::NaiveDate::from_ymd_opt(a.year() as i32, a.month() as u32, a.day() as u32);
+                let b = chrono::NaiveDate::from_ymd_opt(b.year() as i32, b.month() as u32, b.day() as u32);
+                let (Some(a), Some(b)) = (a, b) else { return };
+                this.choosing_dates = false;
+                this.set_time(TimeRange::Between(a, b), cx);
+            }),
+            // Preferences › Clear history, once the clear has committed.
+            cx.observe_global::<jnana_ui::HistoryCleared>(|this, cx| {
+                if jnana_ui::HistoryCleared::global(cx).covers(this.connection) {
+                    this.history_cleared(cx);
+                }
+            }),
+        ];
         let mut tab = Self {
             connection,
             key,
@@ -393,6 +401,35 @@ impl HistoryTab {
                 }
             }
         }));
+    }
+
+    /// The store was cleared (Preferences › Clear history, for this
+    /// connection or for all): forgets every run, result and change line
+    /// read so far, closes Compare and reads again with the filters kept.
+    /// With no runs left the tab shows its empty state with the query's
+    /// text; runs recorded since show as usual.
+    pub fn history_cleared(&mut self, cx: &mut Context<Self>) {
+        // The text stays: the store forgets the query along with its runs.
+        if self.opened_sql.is_none() && !self.sql().trim().is_empty() {
+            self.opened_sql = Some(self.sql().to_string());
+        }
+        self.runs.clear();
+        self.next_page = None;
+        self.kept = 0;
+        self.cells.clear();
+        self.markers.clear();
+        self.changes.clear();
+        self.change_texts.clear();
+        self.changes_task = None;
+        self.streaks.clear();
+        self.toggled.clear();
+        self.show_all.clear();
+        self.selected = None;
+        self.picking = None;
+        self.view = View::Empty;
+        self.pending_single = false;
+        self.rebuild(cx);
+        self.read(PAGE, cx);
     }
 
     /// Reads the runs the filters let through (as many as are shown, at

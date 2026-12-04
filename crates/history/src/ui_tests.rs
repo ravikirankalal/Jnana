@@ -168,6 +168,34 @@ fn a_query_that_never_ran_shows_its_text_and_opens_in_a_query_tab(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn a_cleared_history_empties_the_tab_and_keeps_the_filters_and_text(cx: &mut TestAppContext) {
+    let (history, connection, key) = store();
+    let (tab, cx) = open(cx, Some(history.clone()), connection, key);
+    let filters = Filters { outcome: StatusFilter::Ok, ..Filters::default() };
+    tab.update(cx, |t, cx| t.set_filters(filters.clone(), cx));
+    cx.run_until_parked();
+    let (newest, oldest) = tab.read_with(cx, |t, _| (t.runs()[0].id, t.runs()[3].id));
+    tab.update_in(cx, |t, window, cx| t.compare(newest, oldest, window, cx));
+    cx.run_until_parked();
+    // Another connection's clear leaves the tab as it is.
+    cx.update(|_, cx| jnana_ui::HistoryCleared::notify(Some(Uuid::new_v4()), cx));
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, _| t.is_comparing()));
+    // This connection's clear, as Preferences sends it once committed.
+    history.clear_connection(connection).expect("clear");
+    cx.update(|_, cx| jnana_ui::HistoryCleared::notify(Some(connection), cx));
+    cx.run_until_parked();
+    tab.read_with(cx, |t, _| {
+        assert!(t.runs().is_empty());
+        assert!(!t.is_comparing());
+        assert_eq!(t.selected(), None);
+        assert_eq!(t.filters(), &filters);
+        assert_eq!(t.sql(), SQL);
+        assert_eq!(t.title().as_ref(), "Results · select count(*) from cu…");
+    });
+}
+
+#[gpui_kit::test]
 fn arrows_move_the_selection_down_the_timeline(cx: &mut TestAppContext) {
     let (history, connection, key) = store();
     let (tab, cx) = open(cx, Some(history), connection, key);
