@@ -1059,6 +1059,7 @@ impl TerminalTab {
 
     fn end_block(&mut self, id: u64, mark: Mark, cx: &mut Context<Self>) {
         let spool = self.spool.clone();
+        let echoes = self.console.spool_echoes();
         let Some(b) = self.block_mut(id) else { return };
         b.mark = mark;
         if mark == Mark::Cancelled {
@@ -1066,10 +1067,13 @@ impl TerminalTab {
         }
         let now = chrono::Local::now();
         b.finished = Some(now);
-        let (elapsed, text) = (b.elapsed, format!("{} {}\n{}", b.prompt, b.input, b.output_text()));
-        // The output file gets what the block shows, prompt and input first,
-        // the way the clients' spool files read. `\o` itself isn't written.
-        let writes_spool = !b.files().iter().any(|f| Some(f) == spool.as_ref());
+        // The output file gets what the block shows: mysql's tee and
+        // SQL*Plus's SPOOL put the prompt and input first; psql's `\o`
+        // writes the output alone (nothing when there is none). `\o`
+        // itself isn't written.
+        let (elapsed, text) = (b.elapsed, spool_text(&b.prompt, &b.input, &b.output_text(), echoes));
+        let writes_spool = text.is_some() && !b.files().iter().any(|f| Some(f) == spool.as_ref());
+        let text = text.unwrap_or_default();
         if let Some(path) = spool.filter(|_| writes_spool)
             && let Err(e) = files::append_output(&path, &text)
         {
@@ -1129,7 +1133,11 @@ impl TerminalTab {
         let (ran_as, notes): (Vec<&str>, Vec<&str>) = notes.into_iter().partition(|n| n.starts_with("Ran as"));
         let mut lines: Vec<Line> = ran_as.into_iter().map(|n| Line::new(LineKind::Muted, n)).collect();
         if !text.is_empty() {
-            lines.extend(text.lines().map(|l| Line::new(kind, l)));
+            // Substitution's "Ran as: …" (`:var`, `&var`) is muted, as the
+            // LIMIT note is; the result follows.
+            let out: Vec<&str> = text.lines().collect();
+            let shown = ran_as_lines(&out);
+            lines.extend(out.iter().enumerate().map(|(i, l)| Line::new(if i < shown { LineKind::Muted } else { kind }, *l)));
         }
         lines.extend(notes.into_iter().map(|n| Line::new(LineKind::Note, n)));
         if let Some(b) = self.block_mut(id) {
@@ -1342,15 +1350,19 @@ async fn run_sql(
         }
     };
     // Decision 10: server-side files go through as SQL, with a warning on Production.
-    let (engine, production, title, row_limit) = this
-        .read_with(cx, |t, cx| (t.engine, t.is_production(cx), t.title(), ConnectionRegistry::global(cx).read(cx).row_limit(cx)))
+    // `typed`: what the user typed when the console wrapped it (bind
+    // variables, EXEC), so the transaction and History list that.
+    let (engine, production, title, row_limit, typed) = this
+        .read_with(cx, |t, cx| {
+            (t.engine, t.is_production(cx), t.title(), ConnectionRegistry::global(cx).read(cx).row_limit(cx), t.console.typed_for(text).map(str::to_string))
+        })
         .ok()?;
     if production && let Some(w) = console::server_side_file(engine, text) {
         push(this, id, vec![Line::new(LineKind::Note, w)], Mark::Ok, cx)?;
     }
     let gated = match &session {
         Some(session) => {
-            let (handle, done) = session.start_console(text, row_limit, record::request(&title, token, q.file.clone()));
+            let (handle, done) = session.start_console_typed(text, typed.as_deref(), row_limit, record::request(&title, token, q.file.clone()));
             this.update(cx, |t, _| {
                 if let Some(r) = t.running.as_mut().filter(|r| r.block == id) {
                     r.handle = Some(handle);
@@ -1678,6 +1690,27 @@ async fn run_file(
     Some(Flow::Next(Vec::new()))
 }
 
+/// What a finished block appends to the output file: with `echoes` (mysql
+/// tee, SQL*Plus SPOOL) the prompt and input, then the output; without
+/// (psql `\o`) the output alone, and nothing when it printed nothing.
+fn spool_text(prompt: &str, input: &str, output: &str, echoes: bool) -> Option<String> {
+    if echoes {
+        Some(format!("{prompt} {input}\n{output}"))
+    } else {
+        (!output.is_empty()).then(|| output.to_string())
+    }
+}
+
+/// How many of a formatted result's first lines are substitution's "Ran
+/// as: …" (`Console::format`): its first line and the continuation lines
+/// it indents by eight spaces.
+fn ran_as_lines(lines: &[&str]) -> usize {
+    match lines.first() {
+        Some(first) if first.starts_with("Ran as: ") => 1 + lines[1..].iter().take_while(|l| l.starts_with("        ")).count(),
+        _ => 0,
+    }
+}
+
 /// A simulated run's answer (headless tests); never without the feature.
 #[cfg(feature = "test-support")]
 async fn simulated(this: &WeakEntity<TerminalTab>, text: &str, cx: &mut AsyncWindowContext) -> Option<Gated<StatementResult>> {
@@ -1696,6 +1729,21 @@ async fn simulated(_: &WeakEntity<TerminalTab>, _: &str, _: &mut AsyncWindowCont
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn psql_o_writes_the_output_alone_and_the_others_echo() {
+        assert_eq!(spool_text("shop=#", "select 1;", " ?column?", false).as_deref(), Some(" ?column?"));
+        assert_eq!(spool_text("shop=#", "\\set x 1", "", false), None, "psql writes nothing for no output");
+        assert_eq!(spool_text("SQL>", "select 1 from dual;", "1", true).as_deref(), Some("SQL> select 1 from dual;\n1"));
+    }
+
+    #[test]
+    fn ran_as_and_its_continuation_lines_are_counted() {
+        assert_eq!(ran_as_lines(&["Ran as: select 42", " ?column?", "----------"]), 1);
+        assert_eq!(ran_as_lines(&["Ran as: select *", "        from t", "ID"]), 2);
+        assert_eq!(ran_as_lines(&[" ?column?", "Ran as: x"]), 0);
+        assert_eq!(ran_as_lines(&[]), 0);
+    }
 
     #[test]
     fn the_worst_mark_wins() {
