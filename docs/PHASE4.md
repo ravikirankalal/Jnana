@@ -71,6 +71,7 @@ Phase 4 implements the architecture review in `docs/HLD-REVIEW.md` (findings R1�
 - Step 1 review fixes (PR #59): run jnana-db `session::tests` and `sql::tests`, the oracle-rs piggyback test (`cargo test --manifest-path crates/db/vendor/oracle-rs/Cargo.toml`), app `tests/connections.rs::the_guards_answer_never_covers_a_transaction_opened_since`, and `live`.
 - By hand (no automated test): a late failure of an old reconnect never marks the new session Failed; moving a tab during "Reconnect and run again" doesn't replay on the other database; runs are refused while a tab waits for reconnect.
 - Headless explorer DDL-reload tests (need an explorer test hook).
+- Batch C: run its unit, headless (`crates/app/tests/batch_c.rs`, SchemaCatalog DDL test in connections) and live tests (`live_bound_edits`); check PostgreSQL columns without a catalog type (`bind_type: None` binds as text with bare `$n`, likely fails for non-text columns); watch for test-setup timing regressions (profile saved in one `act`, session simulated in the next); goldens must be unchanged (group-sort, sidebar-row-menu, schema-menu, main-results, status-row); compare at 2x against ReviewBinds, ReviewLiteral, ReviewCopiedLight, ReviewBindError, ActivityBinds (note the CAST placeholders); by hand: explorer lost notice while reconnecting, share/join pickers drawn from the connections crate.
 - PR #61 review (accepted/rejected list: PR comment 7401247103): run run.rs (refused registration, cancel retry), meta.rs slot waiters, inspect.rs VIRTUAL; live: lanes with exact session counts on all three engines, Oracle version ≥18 + ControlSession path, MariaDB CHECK clauses on two tables with same-named columns, PG PK with INCLUDE, Oracle explain in a non-default schema; Oracle break: set ORACLE_BREAK_VERIFIED=true in a test build and run `oracle_break_interrupts_sleep_and_session_stays_usable`; app: leave group when the open fails, close a tab while its session opens, disconnect while a guard dialog is up, reconnect a lost S2 while S1 holds a transaction. Deferred: cancel-by-pid can race into the next statement (needs per-statement tagging).
 - Batch B: run all its unit, live and headless tests; the Oracle no-privilege live case needs `JNANA_ORACLE_NOPRIV=user/password`; flip `ORACLE_BREAK_VERIFIED` only if the break test passes; compare at 2x against Shell `sessions`, `joinPicker`, `sharePicker`, `noCancel` and SessionsSetting.
 - PR #60 review: run the new gate (`WITH … UPDATE`), Run again (`StreamSummary.sent`) and status-Reconnect tests. Known gaps to decide in QA: a writable CTE without WHERE (`WITH x AS (DELETE FROM t RETURNING id) SELECT …`) is not confirmed; a SET rolled back inside a transaction is still offered in "not restored" after a reconnect (CodeRabbit 4791357516, deferred).
@@ -2247,6 +2248,11 @@ Each chunk ends with one check request (`touch .build/queue/<owner>`, then read 
   - The code commits them at once, in their own transaction, and refuses them while a transaction is open. HLD 9 says the transaction stays pending.
   - Proposal: keep the code's behaviour and fix the HLD. Changing it would be new behaviour, out of scope.
 
+### As built (batch C)
+- Built in a separate cloud session on `phase4/batch-C`: 7aec171, de156ac, 8e9708c, 0de33dc, e1551e0. `cargo check --workspace --all-targets` clean; review greps clean.
+- Deviations (accepted under the standing instruction): Review and Activity show the SQL that actually runs, so PostgreSQL placeholders read `CAST($1 AS bigint)` rather than the mockup's bare `$1`; `Bind` carries `type_name` for the literal preview; `LiteralStyle::default()` is hand-written (MySQL backslash doubling); `ConnectionRegistry` keeps a read-only profile copy refreshed from `ProfileStore` events, and `hold`/`pending_schema` live in the registry; moved helpers renamed (`txn::closing_question`, `txn::pending_badge`, `SchemaMenu`); a small `workspace/sessions_ui.rs` glue file remains; extra capability fields and `Dialect::check_bind`; `Cargo.lock` changed by the jnana-activity move; SchemaCatalog debounce uses the GPUI test clock; two explorer tests (`ddl_action`, `link_action`) replaced by `CatalogCore` tests.
+- Choices under the standing instruction: C10 wording unchanged; C6 MySQL keeps "Schema"; C7 no marker; C3 row menu shows only "Copy as literal SQL" on rows with values, no tooltip; Review values line `-- $1 status = 'cancelled'`, MySQL numbered `1 = …`; C5 copy as drafted.
+
 ## Tracker
 
 Each ticket is a GitHub issue labelled `phase-4` and `owner:<name>` (number in brackets); owner subagents are defined in `.claude/agents/`.
@@ -2269,22 +2275,23 @@ Each ticket is a GitHub issue labelled `phase-4` and `owner:<name>` (number in b
 | 3.2 (#38) | shell-owner, query-owner (batch A) | built, tests not run | 9196af9, 210dc4c, 53c7084. Lost strip, outcome unknown, not restored + Replay, manual reconnect, Session lost |
 | 3.3 (#39) | orchestrator | done | HLD 7, 8 (6f1878a) |
 | batch A | orchestrator | merged (PR #60, squash 8083d69) | 9 of 10 review findings fixed; check clean; tests in QA |
+| batch B | orchestrator | merged (PR #61, squash 5f4c289) | review fixes in; check clean; tests in QA |
 | 4.0 (#40) | orchestrator | done | decisions + mockups approved 3 Dec |
-| 4.1 (#41) | batch B session | built, tests not run | 81bd205. Control lane, metadata scheduler, RunHandle (cancel on drop, then drain); Oracle break behind ORACLE_BREAK_VERIFIED = false |
-| 4.2 (#42) | batch B session | built, tests not run | a4c43cd. Tabs own RunHandles; readers use the scheduler |
-| 4.3 (#43) | batch B session | built, tests not run | a4c43cd. Cancel unavailable: disabled button + tooltip, busy badge, status bar |
+| 4.1 (#41) | batch B session | merged, tests not run | 81bd205. Control lane, metadata scheduler, RunHandle (cancel on drop, then drain); Oracle break behind ORACLE_BREAK_VERIFIED = false |
+| 4.2 (#42) | batch B session | merged, tests not run | a4c43cd. Tabs own RunHandles; readers use the scheduler |
+| 4.3 (#43) | batch B session | merged, tests not run | a4c43cd. Cancel unavailable: disabled button + tooltip, busy badge, status bar |
 | 4.4 (#44) | orchestrator (docs agent) | done | aed5bbb. HLD D1, D3, 6, 7 |
 | 5.0 (#45) | orchestrator | done | decisions + mockups approved 3 Dec; pickers 5.1/5.2 approved |
-| 5.1 (#46) | batch B session | built, tests not run | 81bd205. UserSession per tab up to max_sessions (default 4, 1..=16) |
-| 5.2 (#47) | batch B session | built, tests not run | a4c43cd. Attach before first run; per-session transactions, strip and guard |
-| 5.3 (#48) | batch B session | built, tests not run | a4c43cd, 918ea89. Per-session status, tags, session list, pickers, dialog field |
+| 5.1 (#46) | batch B session | merged, tests not run | 81bd205. UserSession per tab up to max_sessions (default 4, 1..=16) |
+| 5.2 (#47) | batch B session | merged, tests not run | a4c43cd. Attach before first run; per-session transactions, strip and guard |
+| 5.3 (#48) | batch B session | merged, tests not run | a4c43cd, 918ea89. Per-session status, tags, session list, pickers, dialog field |
 | 5.4 (#49) | orchestrator | to do | |
-| 6.0 (#50) | orchestrator | to do | decision |
-| 6.1 (#51) | db-owner | to do | |
-| 6.2 (#52) | db-owner, query-owner | to do | |
-| 6.3 (#53) | explorer-owner | to do | |
-| 6.4 (#54) | orchestrator | to do | |
-| 7.1 (#55) | shell-owner | to do | |
-| 7.2 (#56) | query-owner | to do | |
-| 7.3 (#57) | shell-owner | to do | |
+| 6.0 (#50) | orchestrator | done | bind variables for generated edits (reverses D6) |
+| 6.1 (#51) | batch C session | built, tests not run | 7aec171, de156ac. Engines under `crates/db/src/engine/<name>/` (dialect, catalog, driver, plan) |
+| 6.2 (#52) | batch C session | built, tests not run | 7aec171. `edit_plan` → `EditPlan`; `apply_edits(&plan)` runs what Review showed, bound |
+| 6.3 (#53) | batch C session | built, tests not run | de156ac. Tree from `CatalogShape`; node ids unchanged |
+| 6.4 (#54) | orchestrator (docs agent) | done | 4cf1fa6. HLD 4, D6, 9, 12 |
+| 7.1 (#55) | batch C session | built, tests not run | 8e9708c. ProfileStore, ConnectionRegistry, SchemaCatalog, StatementLog |
+| 7.2 (#56) | batch C session | built, tests not run | 7aec171, 8e9708c. ActivityView reads by cursor; Query no longer depends on Activity |
+| 7.3 (#57) | batch C session | built, tests not run | 0de33dc. `Intent` + `Workspace::handle_intent` |
 | 7.4 (#58) | orchestrator | to do | |
