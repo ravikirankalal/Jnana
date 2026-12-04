@@ -654,7 +654,12 @@ impl HistoryTab {
                     Some(rs) => {
                         let grid = ResultsGrid::new(rs, window, cx);
                         view.table = Some(cx.new(|cx| {
-                            TableState::new(grid, window, cx).row_selectable(true).col_movable(false).col_selectable(false).sortable(true)
+                            TableState::new(grid, window, cx)
+                                .cell_selectable(true)
+                                .row_selectable(true)
+                                .col_movable(false)
+                                .col_selectable(false)
+                                .sortable(true)
                         }));
                     }
                     None => view.missing = true,
@@ -902,6 +907,27 @@ impl HistoryTab {
         }
     }
 
+    /// ⌘C in the kept result's grid: the selected cell, else the selected
+    /// row. ⌘⇧C (`whole_row`): the row of the selection.
+    pub(crate) fn copy_cell(&mut self, whole_row: bool, cx: &mut Context<Self>) {
+        let View::Single(view) = &self.view else { return };
+        let Some(table) = &view.table else { return };
+        let state = table.read(cx);
+        let grid = state.delegate();
+        let text = match state.selected_cell() {
+            Some((row, _)) if whole_row => grid.row_tsv(row),
+            Some((row, col)) => match grid.data_col(col) {
+                Some(c) => grid.value(row, c).unwrap_or_default().to_string(),
+                None => grid.row_tsv(row),
+            },
+            None => match state.selected_row() {
+                Some(row) => grid.row_tsv(row),
+                None => return,
+            },
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+    }
+
     fn note_copied(&mut self, what: &'static str, cx: &mut Context<Self>) {
         self.copied = Some(what);
         self.copied_task = Some(cx.spawn(async move |this, cx| {
@@ -975,7 +1001,12 @@ fn side_grids(t: &TableCompare, window: &mut Window, cx: &mut App) -> (Entity<Ta
         let grid = SideGrid::new(side, t.diff.clone(), t.a.clone(), t.b.clone(), t.only_changes, window);
         cx.new(|cx| TableState::new(grid, window, cx).row_selectable(true).col_movable(false).sortable(false))
     };
-    (make(Side::A, window, cx), make(Side::B, window, cx))
+    let (a, b) = (make(Side::A, window, cx), make(Side::B, window, cx));
+    // A and B scroll together: their rows line up one for one, so they
+    // share one vertical scroll position.
+    let handle = a.read(cx).vertical_scroll_handle.clone();
+    b.update(cx, |b, _| b.vertical_scroll_handle = handle);
+    (a, b)
 }
 
 /// A file name from the tab's title.

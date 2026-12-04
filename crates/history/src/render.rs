@@ -17,7 +17,7 @@ use gpui_kit::{
 use jnana_db::history::{ResultState, RunRecord, RunSource, SourceKind, StatusFilter};
 use jnana_query::ExportFormat;
 use jnana_ui::AppIcon;
-use jnana_ui::actions::{CopyResults, OpenPreferences};
+use jnana_ui::actions::{CopyCell, CopyResults, CopyRow, OpenPreferences, RESULTS_CONTEXT};
 
 use crate::compare::FieldState;
 use crate::filter::{OUTCOMES, TimeRange, outcome_label};
@@ -96,6 +96,13 @@ impl Render for HistoryTab {
             .id("history-tab")
             .key_context(HISTORY_CONTEXT)
             .track_focus(&self.focus_handle)
+            // A click anywhere puts the tab's keys (↑ ↓, Esc) in reach, unless
+            // something inside (the grid, the query text) took focus.
+            .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                if !this.focus_handle.contains_focused(window, cx) {
+                    this.focus_handle.focus(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 if !this.dismiss(window, cx) {
                     cx.propagate();
@@ -796,9 +803,16 @@ impl HistoryTab {
                     }),
             )
             .child(
-                div().flex_1().min_h_0().child(
-                    DataTable::new(table).small().stripe(true).bordered(false).accessibility_label("Kept result, read-only"),
-                ),
+                // The query tab's grid keys: ⌘C copies the cell, ⌘⇧C the row.
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .key_context(RESULTS_CONTEXT)
+                    .on_action(cx.listener(|this, _: &CopyCell, _, cx| this.copy_cell(false, cx)))
+                    .on_action(cx.listener(|this, _: &CopyRow, _, cx| this.copy_cell(true, cx)))
+                    .child(
+                        DataTable::new(table).small().stripe(true).bordered(false).accessibility_label("Kept result, read-only"),
+                    ),
             )
             .child(
                 h_flex()
@@ -884,7 +898,7 @@ impl HistoryTab {
             state => (
                 Icon::new(AppIcon::Info),
                 if missing { "Result no longer kept".into() } else { state.label().unwrap_or("No result kept").to_string() },
-                "The run's record is kept: when, where, how long and how many rows.".into(),
+                "The run’s record is kept: when, where, how long and how many rows.".into(),
             ),
         };
         let buttons: Vec<AnyElement> = match run.result {
