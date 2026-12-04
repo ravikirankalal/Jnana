@@ -240,6 +240,8 @@ pub(crate) struct PoolCore {
     affinity: HashMap<Borrower, SessionId>,
     /// The time of the current step (see [`PoolCore::at`]).
     now: Instant,
+    /// How long a free connection stays open unused ([`IDLE_CLOSE`]).
+    idle_close: Duration,
 }
 
 impl PoolCore {
@@ -252,11 +254,22 @@ impl PoolCore {
             next_wait: 0,
             affinity: HashMap::new(),
             now: Instant::now(),
+            idle_close: IDLE_CLOSE,
         }
     }
 
     pub fn limit(&self) -> u8 {
         self.limit
+    }
+
+    /// How long a free connection stays open unused.
+    pub fn idle_close(&self) -> Duration {
+        self.idle_close
+    }
+
+    /// Changes [`Self::idle_close`] (tests; [`IDLE_CLOSE`] otherwise).
+    pub fn set_idle_close(&mut self, after: Duration) {
+        self.idle_close = after;
     }
 
     /// Open connections plus those being opened or closed: what counts
@@ -493,7 +506,7 @@ impl PoolCore {
             .slots
             .iter()
             .filter(|(_, s)| s.holder.is_none() && !s.closing && s.uses == 0)
-            .filter_map(|(id, s)| s.idle_since.filter(|t| now.saturating_duration_since(*t) >= IDLE_CLOSE).map(|t| (t, *id)))
+            .filter_map(|(id, s)| s.idle_since.filter(|t| now.saturating_duration_since(*t) >= self.idle_close).map(|t| (t, *id)))
             .collect();
         stale.sort();
         let mut out = Vec::new();
@@ -512,7 +525,7 @@ impl PoolCore {
         if self.live() <= 1 {
             return None;
         }
-        self.slots.values().filter(|s| s.holder.is_none() && !s.closing).filter_map(|s| s.idle_since).min().map(|t| t + IDLE_CLOSE)
+        self.slots.values().filter(|s| s.holder.is_none() && !s.closing).filter_map(|s| s.idle_since).min().map(|t| t + self.idle_close)
     }
 
     /// Connection `id` was closed (by the pool, or found closed). Frees its
@@ -1028,6 +1041,15 @@ mod tests {
         let Grant::Wait(wc) = p.request(C) else { panic!("the open counts against the limit") };
         p.withdraw(wb);
         assert_eq!(p.opened(wb, s(2), now), vec![Effect::Assign(wc, s(2))]);
+    }
+
+    #[test]
+    fn the_idle_timeout_can_be_shortened() {
+        let (mut p, now) = pool(4);
+        p.add_idle(s(2), now);
+        p.set_idle_close(Duration::from_secs(2));
+        assert_eq!(p.next_reap(), Some(now + Duration::from_secs(2)));
+        assert_eq!(p.reap(now + Duration::from_secs(2)).len(), 1, "one closes, one stays open");
     }
 
     #[test]

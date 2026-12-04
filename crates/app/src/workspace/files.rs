@@ -535,9 +535,18 @@ fn file_name(path: &Path) -> String {
 
 /// The query connection whose open transaction closing `tab` would end:
 /// the one the tab holds, pinned by that transaction (the pool closes it
-/// when the tab lets it go).
+/// when the tab lets it go); else one whose pending writes are the tab's
+/// own, as the transaction book recorded them.
 fn closing_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Option<jnana_connections::SessionKey> {
-    leaving_ends_transaction(tab, cx)
+    leaving_ends_transaction(tab, cx).or_else(|| {
+        let id = tab.read(cx).connection(cx)?;
+        let connections = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+        connections
+            .sessions(id)
+            .into_iter()
+            .map(|v| v.key)
+            .find(|key| jnana_query::txn::pending_tab(*key, cx) == Some(Some(tab.entity_id())))
+    })
 }
 
 /// The query connection `tab` holds with a transaction open on it: closing

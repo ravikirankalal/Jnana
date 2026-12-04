@@ -1229,10 +1229,14 @@ impl Connection {
     fn start_reaper(self: &Arc<Self>) {
         let shared = Arc::downgrade(&self.shared);
         let task = runtime().spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(15));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
-                tick.tick().await;
+                // Every 15 s, or sooner when idle connections close sooner
+                // (a timeout set for tests).
+                let every = shared
+                    .upgrade()
+                    .map(|s| s.pool.lock().core.idle_close() / 4)
+                    .map_or(Duration::from_secs(15), |d| d.clamp(Duration::from_millis(100), Duration::from_secs(15)));
+                tokio::time::sleep(every).await;
                 let Some(shared) = shared.upgrade() else { break };
                 let now = shared.clock.now();
                 if shared.pool.lock().core.next_reap().is_some_and(|due| due <= now) {
@@ -1335,6 +1339,13 @@ impl Connection {
 
     /// A new limit for the pool, applied at once (Edit connection ›
     /// Connections): free connections above it close; busy ones when freed.
+    /// How long a free query connection stays open unused before the pool
+    /// closes it (one always stays open); [`IDLE_CLOSE`] unless changed,
+    /// as the live tests do.
+    pub fn set_idle_close(&self, after: Duration) {
+        self.shared.pool.lock().core.set_idle_close(after);
+    }
+
     pub fn set_pool_limit(&self, limit: u8) {
         let now = self.shared.clock.now();
         self.shared.pool_step(|c| c.set_limit(limit, now));

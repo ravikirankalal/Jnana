@@ -11,6 +11,7 @@ use jnana_db::{
     SessionEvents, SessionId, StatementResult, StreamEvent, StreamOutcome, TableDetails, TxnError, TxnId, TxnOrigin,
     UserSession, ValueKind,
 };
+use jnana_db::{Borrower, Lease, Pin, PooledConn};
 
 /// The connection's first session, where these tests run (the session API
 /// in the shape the older tests use).
@@ -109,10 +110,6 @@ trait S1 {
 
     fn search_path(&self) -> Option<String> {
         self.s1().search_path()
-    }
-
-    async fn replay_settings(&self, epoch: Epoch, req: RunRequest) -> Gated<Vec<StatementResult>> {
-        self.s1().replay_settings(epoch, req).await
     }
 
     async fn reconnect(&self) -> anyhow::Result<()> {
@@ -1260,17 +1257,16 @@ fn live_keep_alive_marks_lost() {
         let conn = step("connect", Connection::open(p, ActivityLog::default())).await.expect("connect");
         let killer = step("connect", Connection::open(profile(Engine::Postgres), ActivityLog::default())).await.expect("connect");
         assert!(step("ping", conn.s1().ping()).await.is_some());
-        one(&killer, &format!("SELECT pg_terminate_backend({})", conn.info.session_id), 10).await;
+        let sid = conn.server_info().session_id;
         let mut events = conn.s1_events();
+        one(&killer, &format!("SELECT pg_terminate_backend({sid})"), 10).await;
         wait_for(&mut events, "keep-alive notices", |e| matches!(e, SessionEvent::State(s) if s.link == Link::Lost)).await;
-        // Nothing reconnects until the next use, which reconnects once.
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        assert_eq!(conn.status(), jnana_db::SessionStatus::Lost);
-        let r = one(&conn, "SELECT 1", 10).await;
-        assert!(error(&r).contains("did not run"), "{r:?}");
-        assert_eq!(conn.status(), jnana_db::SessionStatus::Connected);
-        let r = one(&conn, "SELECT 1", 10).await;
-        assert_eq!(rows(&r).cell(0, 0), Some("1"));
+        // Phase 5a: no tab held it, so the lost connection is closed and
+        // replaced quietly (one always stays open); nothing says "did not run".
+        until("replaced", || conn.pool().open() == 1 && conn.sessions().iter().all(|s| s.server_info().session_id != sid)).await;
+        let tab = Tab::new(&conn, 1);
+        let r = tab.one("SELECT 1").await;
+        assert_eq!(rows(&r).cell(0, 0), Some("1"), "{r:?}");
         step("close", conn.close()).await;
         step("close", killer.close()).await;
     });
@@ -1497,9 +1493,8 @@ fn live_oracle_safety() {
     });
 }
 
-/// Kills `victim`'s session from `killer`.
-async fn kill(engine: Engine, killer: &Connection, victim: &Connection) {
-    let id = victim.server_info().session_id;
+/// Kills server session `id` (a pid, a MySQL thread, an Oracle "sid,serial").
+async fn kill_session(engine: Engine, killer: &Connection, id: &str) {
     let sql = match engine {
         Engine::Postgres => format!("SELECT pg_terminate_backend({id})"),
         Engine::MySql => format!("KILL {id}"),
@@ -1507,6 +1502,61 @@ async fn kill(engine: Engine, killer: &Connection, victim: &Connection) {
     };
     let r = one(killer, &sql, 10).await;
     assert!(!matches!(r.outcome, Outcome::Error(_)), "the kill failed: {r:?}");
+}
+
+/// Waits (within [`STEP`]) until `done` holds: the pool settles on the
+/// database runtime.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    step(what, async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+}
+
+/// A query tab as the app borrows (phase 5a): each run takes a query
+/// connection from the pool (the one it holds, else a free one, else it
+/// waits), and gives it back when the run ends unless a transaction or
+/// session state pins it to the tab.
+struct Tab<'a> {
+    conn: &'a Connection,
+    who: Borrower,
+}
+
+impl<'a> Tab<'a> {
+    fn new(conn: &'a Connection, n: u64) -> Self {
+        Tab { conn, who: Borrower(n) }
+    }
+
+    async fn lease(&self) -> Lease {
+        step("acquire", self.conn.acquire(self.who)).await.expect("a connection")
+    }
+
+    async fn gated(&self, sql: &str, req: RunRequest) -> Gated<Vec<StatementResult>> {
+        let lease = self.lease().await;
+        // The run counts its own use: the lease goes back at once.
+        let (handle, done) = lease.start_script(sql, 10, req);
+        drop(lease);
+        let r = step(sql, done).await.expect("the run ran");
+        drop(handle);
+        r
+    }
+
+    async fn one(&self, sql: &str) -> StatementResult {
+        let r = match self.gated(sql, RunRequest::default()).await {
+            Gated::Ran(r) => r,
+            Gated::NeedsConfirmation(c) => self.gated(sql, RunRequest::with_token(Some(c.token))).await.ran().expect("confirmed"),
+            Gated::Refused(r) => panic!("{sql}: refused: {r}"),
+        };
+        assert_eq!(r.len(), 1, "{sql}: {r:?}");
+        r.into_iter().next().expect("one")
+    }
+
+    /// The connection the tab holds now (running on it, or pinned).
+    fn held(&self) -> Option<PooledConn> {
+        self.conn.pool().held_by(self.who).cloned()
+    }
 }
 
 async fn loss(engine: Engine) {
@@ -1526,71 +1576,92 @@ async fn loss(engine: Engine) {
         Engine::Oracle => "BEGIN DBMS_SESSION.SLEEP(5); END;",
     };
 
-    // Killed while a statement runs in autocommit: its outcome is unknown.
+    // Killed while a tab's statement runs in autocommit: its outcome is
+    // unknown. Nothing pinned the connection, so it closes and the tab's
+    // next run gets a fresh one (phase 5a).
     let conn = step("connect", Connection::open(profile(engine), log.clone())).await.expect("connect");
-    let mut events = conn.s1_events();
-    let runner = conn.clone();
-    let task = jnana_db::spawn(async move { runner.run_script(sleep, 10, RunRequest::default()).await.ran().expect("ran") });
+    let a = Tab::new(&conn, 1);
+    let lease = a.lease().await;
+    let sid = lease.server_info().session_id;
+    let mut events = lease.events();
+    let (handle, done) = lease.start_script(sleep, 10, RunRequest::default());
+    drop(lease);
     tokio::time::sleep(Duration::from_millis(1000)).await;
-    kill(engine, &admin, &conn).await;
-    let r = step("in flight", task).await.expect("task");
+    kill_session(engine, &admin, &sid).await;
+    let r = step("in flight", done).await.expect("ran").ran().expect("ran");
+    drop(handle);
     assert!(matches!(r[0].outcome, Outcome::Unknown(_)), "{r:?}");
     let seen = typed(&drain(&mut events));
     assert!(
         seen.iter().any(|e| matches!(e, SessionEvent::SessionLost { in_flight: Some(InFlight::Unknown { .. }), .. })),
         "{seen:?}"
     );
+    until("replaced", || conn.sessions().iter().all(|s| s.server_info().session_id != sid)).await;
+    assert_eq!(rows(&a.one(ping).await).row_count(), 1, "a fresh connection");
 
-    // Killed with a transaction of 2 writes: lost with it; a new epoch;
-    // Commit of the old one says Lost. A SET before is not restored.
+    // Killed with a transaction of 2 writes after a SET: the SET pins the
+    // connection to its tab, so it reconnects in place with a new epoch;
+    // Commit of the old one says Lost. The SET is not restored.
     let set = match engine {
         Engine::Postgres => "SET application_name = 'jnana_loss'",
         Engine::MySql => "SET @jnana_loss = 1",
         Engine::Oracle => "ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY'",
     };
-    one(&conn, set, 10).await;
-    let epoch = conn.snapshot().epoch;
+    let b = Tab::new(&conn, 2);
+    b.one(set).await;
+    let held = b.held().expect("the SET pins it");
+    assert!(matches!(held.pin, Some(Pin::State(_))), "{held:?}");
+    let s = conn.session(held.session).expect("open");
+    let epoch = s.snapshot().epoch;
     if engine != Engine::Oracle {
-        one(&conn, "BEGIN", 10).await;
+        b.one("BEGIN").await;
     }
-    one(&conn, &format!("UPDATE {table} SET v = 5 WHERE id = 1"), 10).await;
-    one(&conn, &format!("UPDATE {table} SET v = 6 WHERE id = 2"), 10).await;
-    let txn = conn.snapshot().txn.expect("open").id;
-    kill(engine, &admin, &conn).await;
+    b.one(&format!("UPDATE {table} SET v = 5 WHERE id = 1")).await;
+    b.one(&format!("UPDATE {table} SET v = 6 WHERE id = 2")).await;
+    assert_eq!(b.held().map(|c| c.session), Some(held.session), "B keeps its connection");
+    let txn = s.snapshot().txn.expect("open").id;
+    let mut events = s.events();
+    kill_session(engine, &admin, &s.server_info().session_id).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    drain(&mut events);
-    let r = one(&conn, ping, 10).await;
+    let r = b.one(ping).await;
     assert!(matches!(r.outcome, Outcome::Unknown(_)), "{r:?}");
     let seen = typed(&drain(&mut events));
     assert!(
         seen.iter().any(|e| matches!(e, SessionEvent::SessionLost { txn: Some(t), .. } if t.id == txn && t.statements == 2)),
         "{seen:?}"
     );
-    let now = conn.snapshot();
+    let now = s.snapshot();
     assert_eq!(now.epoch.get(), epoch.get() + 1);
     assert_eq!(now.not_restored, [set]);
-    assert!(matches!(step("commit old", conn.commit(txn)).await, Err(TxnError::Lost { txn: t, epoch: e }) if t == txn && e == epoch));
+    assert!(matches!(step("commit old", s.commit(txn)).await, Err(TxnError::Lost { txn: t, epoch: e }) if t == txn && e == epoch));
     // Replay restores the setting.
-    let replayed = step("replay", conn.replay_settings(now.epoch, RunRequest::default())).await.ran().expect("ran");
+    let replayed = step("replay", s.replay_settings(now.epoch, RunRequest::default())).await.ran().expect("ran");
     assert!(replayed.iter().all(|r| !matches!(r.outcome, Outcome::Error(_))), "{replayed:?}");
-    assert!(conn.snapshot().not_restored.is_empty());
+    assert!(s.snapshot().not_restored.is_empty());
     if engine == Engine::Postgres {
-        assert_eq!(count(&conn, "SHOW application_name").await, "jnana_loss");
+        // B's last connection, by affinity.
+        assert_eq!(rows(&b.one("SHOW application_name").await).cell(0, 0), Some("jnana_loss"));
     }
     step("close", conn.close()).await;
 
-    // A manual profile stays lost until Reconnect.
+    // A manual profile: a pinned connection stays lost, with its tab,
+    // until Reconnect.
     let mut p = profile(engine);
     p.reconnect = ReconnectMode::Manual;
     let conn = step("connect", Connection::open(p, log.clone())).await.expect("connect");
-    kill(engine, &admin, &conn).await;
+    let c = Tab::new(&conn, 3);
+    c.one(set).await;
+    let held = c.held().expect("the SET pins it");
+    let s = conn.session(held.session).expect("open");
+    kill_session(engine, &admin, &s.server_info().session_id).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let r = one(&conn, ping, 10).await;
+    let r = c.one(ping).await;
     assert!(matches!(r.outcome, Outcome::Unknown(_)), "{r:?}");
-    assert_eq!(conn.snapshot().link, Link::Lost, "no reconnect by itself");
-    assert_eq!(refusal(gated(&conn, ping).await), RefuseReason::SessionLost);
-    step("reconnect", conn.reconnect()).await.expect("reconnect");
-    assert_eq!(conn.snapshot().link, Link::Connected);
+    assert_eq!(s.snapshot().link, Link::Lost, "no reconnect by itself");
+    assert_eq!(c.held().map(|x| x.session), Some(held.session), "still the tab's");
+    assert_eq!(refusal(c.gated(ping, RunRequest::default()).await), RefuseReason::SessionLost);
+    step("reconnect", conn.reconnect_lost()).await.expect("reconnect");
+    assert_eq!(s.snapshot().link, Link::Connected);
     step("close", conn.close()).await;
     one(&admin, &format!("DROP TABLE {table}"), 0).await;
     step("close", admin.close()).await;
@@ -1835,10 +1906,28 @@ async fn sessions_per_tab(engine: Engine) {
     let conn = step("connect", Connection::open(p, log.clone())).await.expect("connect");
     let mut events = conn.events();
     assert!(matches!(events.try_recv(), Some(ConnectionEvent::Capabilities(c)) if c.session_limit == 3));
-    let s2 = step("open S2", conn.open_session()).await.expect("S2");
-    let s3 = step("open S3", conn.open_session()).await.expect("S3");
-    assert_eq!((s2.id.number(), s3.id.number()), (2, 3));
-    assert!(matches!(step("open a 4th", conn.open_session()).await, Err(jnana_db::OpenSessionError::Limit { limit: 3 })));
+    // Three tabs borrow three connections (S1, then two opened for them).
+    let (ta, tb, tc) = (Tab::new(&conn, 1), Tab::new(&conn, 2), Tab::new(&conn, 3));
+    let la = ta.lease().await;
+    let lb = tb.lease().await;
+    let lc = tc.lease().await;
+    let (s2, s3): (Arc<UserSession>, Arc<UserSession>) = ((*lb).clone(), (*lc).clone());
+    assert_eq!((la.id.number(), s2.id.number(), s3.id.number()), (1, 2, 3));
+    // The limit holds: a 4th and a 5th tab wait, first in, first out.
+    let (td, te) = (Tab::new(&conn, 4), Tab::new(&conn, 5));
+    let wd = conn.acquire(td.who);
+    let we = conn.acquire(te.who);
+    assert!(!wd.is_ready() && !we.is_ready());
+    assert_eq!(conn.pool().waiting, vec![td.who, te.who]);
+    assert_eq!(conn.pool().open(), 3);
+    let s1 = la.id;
+    drop(la);
+    let ld = step("D's turn", wd).await.expect("granted");
+    assert_eq!(ld.id, s1, "the first in line gets the connection given back");
+    until("E still waits", || conn.pool().waiting == vec![te.who]).await;
+    drop(we);
+    until("E left the line", || conn.pool().waiting.is_empty()).await;
+    drop(ld);
 
     let run = |s: &Arc<UserSession>, sql: String| {
         let s = s.clone();
@@ -1899,12 +1988,18 @@ async fn sessions_per_tab(engine: Engine) {
             .collect();
         assert_eq!(lost, vec![s2.id], "{seen:?}");
     }
+    // B lets go: a lost connection closes (it would be replaced if needed).
+    drop(lb);
+    until("S2 closed", || conn.session(s2.id).is_none() || s2.snapshot().link == Link::Connected).await;
 
-    // Closing S3 with an open transaction commits nothing.
+    // S3's open transaction pins it to C; C closing (release) closes it and
+    // commits nothing.
     run(&s3, format!("UPDATE {table} SET v = 99 WHERE id = 2")).await;
-    step("close S3", conn.close_session(s3.id)).await;
+    drop(lc);
+    until("pinned to C", || tc.held().is_some_and(|c| c.pin == Some(Pin::Transaction))).await;
+    conn.release(tc.who);
+    until("S3 closed", || conn.session(s3.id).is_none()).await;
     assert_eq!(count(&admin, &format!("SELECT v FROM {table} WHERE id = 2")).await, "7");
-    assert_eq!(conn.sessions().len(), 2);
     conn.close().await;
     admin.close().await;
 }
@@ -1919,6 +2014,119 @@ fn live_sessions_per_tab() {
         sessions_per_tab(Engine::MySql).await;
         if oracle_up() {
             sessions_per_tab(Engine::Oracle).await;
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// The query connection pool (phase 5a)
+// ---------------------------------------------------------------------------
+
+/// The pool on a real server: affinity, pins by a transaction and by a
+/// session-state statement, the limit and its line, release, the UI
+/// connection outside the limit, and idle reaping keeping one open.
+async fn pool_live(engine: Engine) {
+    let log = ActivityLog::default();
+    let admin = step("connect admin", Connection::open(profile(engine), log.clone())).await.expect("connect");
+    let table = "jnana_pool";
+    scratch(&admin, engine, table).await;
+    let mut p = profile(engine);
+    p.max_sessions = 2;
+    let conn = step("connect", Connection::open(p, log.clone())).await.expect("connect");
+    let ping = if engine == Engine::Postgres { "SELECT 1" } else { "SELECT 1 FROM DUAL" };
+    let (a, b, c) = (Tab::new(&conn, 1), Tab::new(&conn, 2), Tab::new(&conn, 3));
+
+    // Affinity: each tab gets back the connection it used last.
+    let la = a.lease().await;
+    let a_id = la.id;
+    let b_id = b.lease().await.id;
+    assert_ne!(a_id, b_id);
+    drop(la);
+    for _ in 0..2 {
+        assert_eq!(b.lease().await.id, b_id);
+        assert_eq!(a.lease().await.id, a_id);
+    }
+    assert!(a.held().is_none() && b.held().is_none(), "free between runs");
+
+    // A transaction pins A's connection until Commit.
+    if engine != Engine::Oracle {
+        a.one("BEGIN").await;
+    }
+    a.one(&format!("UPDATE {table} SET v = 3 WHERE id = 1")).await;
+    let held = a.held().expect("pinned");
+    assert_eq!((held.session, held.pin.clone()), (a_id, Some(Pin::Transaction)));
+    assert_eq!(rows(&b.one(ping).await).row_count(), 1, "B runs on its own connection");
+    assert_eq!(b.held(), None);
+    let s = conn.session(a_id).expect("open");
+    let txn = s.snapshot().txn.expect("open").id;
+    step("commit", s.commit(txn)).await.expect("commit");
+    until("Commit releases it", || a.held().is_none()).await;
+
+    // A session-state statement pins B's connection until its tab closes.
+    let set = match engine {
+        Engine::Postgres => "SET search_path TO public",
+        Engine::MySql => "SET @jnana_pool = 1",
+        Engine::Oracle => "ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD'",
+    };
+    b.one(set).await;
+    let held = b.held().expect("pinned");
+    assert!(matches!(&held.pin, Some(Pin::State(why)) if why.starts_with("SET") || why.starts_with("ALTER SESSION")), "{held:?}");
+    assert_eq!(held.session, b_id);
+
+    // At the limit (B pinned, A running) a third tab waits for A's.
+    let la = a.lease().await;
+    assert_eq!(la.id, a_id);
+    let wc = conn.acquire(c.who);
+    assert!(!wc.is_ready(), "both connections are taken");
+    assert_eq!(conn.pool().waiting, vec![c.who]);
+    drop(la);
+    let lc = step("C's turn", wc).await.expect("granted");
+    assert_eq!(lc.id, a_id);
+
+    // The UI connection is outside the limit: the schema reads while every
+    // query connection is taken.
+    assert_eq!(conn.pool().open(), 2);
+    let objs = step("schema read", objects(&conn)).await.expect("read");
+    assert!(!objs.is_empty());
+    assert_eq!(conn.pool().open(), 2, "the read took no query connection");
+    let mut events = conn.events();
+    let ui = std::iter::from_fn(|| events.try_recv()).find_map(|e| match e {
+        ConnectionEvent::UiConnection(u) => Some(u),
+        _ => None,
+    });
+    assert!(ui.is_some_and(|u| u.open && u.session_id.is_some()), "the UI connection is open, with its own id");
+    drop(lc);
+
+    // B's tab closes: the connection with its state closes with it.
+    conn.release(b.who);
+    until("B's connection closed", || conn.session(b_id).is_none()).await;
+
+    // Idle connections close (here after 1 s), keeping one open.
+    let ld = Tab::new(&conn, 4).lease().await;
+    let le = Tab::new(&conn, 5).lease().await;
+    assert_eq!(conn.pool().open(), 2);
+    drop((ld, le));
+    conn.set_idle_close(Duration::from_secs(1));
+    until("reaped", || conn.pool().open() == 1).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(conn.pool().open(), 1, "one stays open");
+    assert_eq!(rows(&a.one(ping).await).row_count(), 1);
+
+    conn.close().await;
+    one(&admin, &format!("DROP TABLE {table}"), 0).await;
+    admin.close().await;
+}
+
+#[test]
+fn live_pool() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        pool_live(Engine::Postgres).await;
+        pool_live(Engine::MySql).await;
+        if oracle_up() {
+            pool_live(Engine::Oracle).await;
         }
     });
 }

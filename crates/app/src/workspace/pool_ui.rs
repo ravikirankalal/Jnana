@@ -4,6 +4,7 @@
 
 use std::rc::Rc;
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::{
@@ -50,8 +51,17 @@ impl Workspace {
     pub(super) fn render_pool_segment(&self, id: Uuid, me: WeakEntity<Self>, cx: &App) -> Option<AnyElement> {
         let open = self.pool_popover == Some(id);
         let (showing, editing, dismissing) = (me.clone(), me.clone(), me.clone());
-        let toggle = Rc::new(move |_: &mut Window, cx: &mut App| {
-            _ = me.update(cx, |this, cx| this.toggle_pool_popover(id, cx));
+        // Open, the popover takes the keyboard from the tab (Esc closes it);
+        // closed, the tab in front gets it back.
+        let toggle = Rc::new(move |window: &mut Window, cx: &mut App| {
+            _ = me.update(cx, |this, cx| {
+                this.toggle_pool_popover(id, cx);
+                if this.pool_popover.is_some() {
+                    this.focus_handle.focus(window, cx);
+                } else {
+                    this.focus_front(window, cx);
+                }
+            });
         });
         let segment = pool_ui::segment(id, open, toggle, cx)?;
         let popover = open.then(|| {
@@ -105,6 +115,7 @@ impl Workspace {
         Some(
             pool_ui::pin_glyph(&pin, &theme)
                 .id(ElementId::Name(format!("tab-pin-{}", tab.as_u64()).into()))
+                .test_support()
                 .ml_1()
                 .role(gpui_kit::Role::Image)
                 .aria_label(label)
