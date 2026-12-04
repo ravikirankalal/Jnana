@@ -583,6 +583,12 @@ impl UserSession {
             let _ = tokio::time::timeout(Duration::from_secs(2), backend.close()).await;
             return Ok(());
         }
+        // A terminal's Oracle session gets DBMS_OUTPUT before it is swapped
+        // in, as when the terminal opened: no statement runs on it with
+        // DBMS_OUTPUT off, so no output is lost after a reconnect.
+        if self.id.is_terminal() && self.engine() == Engine::Oracle {
+            crate::console::enable_dbms_output_on(self, &backend).await;
+        }
         let address = backend.target();
         let mut old = None;
         // The swap and the new epoch go together (see `Session::apply_with`).

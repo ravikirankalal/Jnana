@@ -37,6 +37,7 @@ use crate::{Engine, Outcome, StatementResult};
 pub use data::{DataFormat, DataKind, Header, parse_records, write_records};
 pub use run::{Copied, copy_in, copy_out, describe, server_output};
 pub use terminal::TerminalSession;
+pub(crate) use terminal::enable_dbms_output_on;
 pub use format::{ColumnFormat, Expanded, Formatter, PgFormat, Settings, SqlFormat};
 
 // ---------------------------------------------------------------------------

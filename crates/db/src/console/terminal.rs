@@ -113,10 +113,17 @@ impl Connection {
 /// `DBMS_OUTPUT.ENABLE(NULL)` on a new Oracle terminal session (logged as
 /// Internal; best effort).
 pub(crate) async fn enable_dbms_output(user: &UserSession) {
+    enable_dbms_output_on(user, &user.backend()).await;
+}
+
+/// [`enable_dbms_output`] on `backend`: a terminal's new server session
+/// after a reconnect, before it is swapped in (so no statement runs on it
+/// with DBMS_OUTPUT off).
+pub(crate) async fn enable_dbms_output_on(user: &UserSession, backend: &crate::SessionBackend) {
     let sql = "BEGIN DBMS_OUTPUT.ENABLE(NULL); END;";
     let started = Instant::now();
     let mut sink = crate::stream::Sink::collect(0);
-    let r = user.backend().execute(sql, &[], &mut sink, None).await;
+    let r = backend.execute(sql, &[], &mut sink, None).await;
     let status = match r {
         Ok(crate::Exec::Error(e)) => Err(e),
         Ok(_) => Ok("enabled".to_string()),
