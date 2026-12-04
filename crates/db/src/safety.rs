@@ -262,6 +262,74 @@ pub fn temp_table_name(stmt: &str) -> Option<String> {
     None
 }
 
+/// Why `stmt` ties the query connection it ran on to the tab that ran it
+/// (phase 5a pin rules): it leaves state that exists only on that
+/// connection. `SET name` (not `SET TRANSACTION` or `SET LOCAL`, which end
+/// with the transaction), MySQL user variables (`SET @name`), `USE db`,
+/// Oracle `ALTER SESSION SET name`, temporary tables, `LOCK`, PostgreSQL
+/// `LISTEN` and `PREPARE`. `RESET` and `DISCARD` pin nothing. The reason
+/// is short, for "Pinned to pid N: SET search_path".
+pub fn session_pin(stmt: &str) -> Option<String> {
+    use sql::TokenKind;
+    let tokens: Vec<(usize, &str)> = sql::lex(stmt, &LexRules::STANDARD)
+        .into_iter()
+        .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
+        .map(|t| (t.start, &stmt[t.start..t.end]))
+        .collect();
+    let word = |i: usize| tokens.get(i).map(|t| t.1).unwrap_or("");
+    let upper = |i: usize| word(i).to_ascii_uppercase();
+    // A name as written from token `i`: `search_path`, `@batch`,
+    // `@@session.time_zone` (stops at `=`, `TO`, a space).
+    let name = |i: usize| -> Option<String> {
+        let (start, _) = tokens.get(i)?;
+        let n: String = stmt[*start..].chars().take_while(|c| c.is_alphanumeric() || "_$#@.".contains(*c)).collect();
+        (!n.is_empty()).then_some(n)
+    };
+    match upper(0).as_str() {
+        "SET" => {
+            let i = match upper(1).as_str() {
+                "TRANSACTION" | "LOCAL" | "" => return None,
+                "SESSION" if upper(2) == "CHARACTERISTICS" => return Some("SET SESSION CHARACTERISTICS".into()),
+                "SESSION" if upper(2) == "TRANSACTION" => return None,
+                // MySQL `SET GLOBAL`: the server's, not this session's.
+                "GLOBAL" | "PERSIST" | "PERSIST_ONLY" => return None,
+                "SESSION" => 2,
+                _ => 1,
+            };
+            let n = name(i)?;
+            if let Some(var) = n.strip_prefix("@@") {
+                let lower = var.to_ascii_lowercase();
+                if lower.starts_with("global.") || lower.starts_with("persist") {
+                    return None;
+                }
+                let var = if lower.starts_with("session.") { &var["session.".len()..] } else { var };
+                return Some(format!("SET {var}"));
+            }
+            Some(format!("SET {n}"))
+        }
+        "USE" => Some(format!("USE {}", name(1)?)),
+        "ALTER" if upper(1) == "SESSION" => match upper(2).as_str() {
+            "SET" => Some(format!("ALTER SESSION SET {}", name(3)?)),
+            _ => Some("ALTER SESSION".into()),
+        },
+        "LOCK" => Some(match upper(1).as_str() {
+            "TABLES" => "LOCK TABLES".into(),
+            _ => "LOCK TABLE".into(),
+        }),
+        "LISTEN" => Some(format!("LISTEN {}", name(1)?)),
+        "PREPARE" => Some(format!("PREPARE {}", name(1)?)),
+        "CREATE" => {
+            let shown = |t: String| Some(format!("temporary table {t}"));
+            if let Some(t) = temp_table_name(stmt) {
+                return shown(t);
+            }
+            // Oracle 18c private temporary tables live with the session.
+            (upper(1) == "PRIVATE" && upper(2) == "TEMPORARY" && upper(3) == "TABLE").then(|| word(4).to_string()).and_then(shown)
+        }
+        _ => None,
+    }
+}
+
 /// The safety statements of `p`, run last in the setup (after the
 /// profile's session SQL, so it cannot undo them): server read-only mode,
 /// and autocommit off for MySQL confirm-commits connections.
@@ -356,6 +424,46 @@ pub fn drift_message(check: &SafetyCheck) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn session_pin_reasons() {
+        assert_eq!(session_pin("SET search_path TO nfs, public").as_deref(), Some("SET search_path"));
+        assert_eq!(session_pin("set search_path = nfs").as_deref(), Some("SET search_path"));
+        assert_eq!(session_pin("SET SESSION sql_mode = 'ANSI'").as_deref(), Some("SET sql_mode"));
+        assert_eq!(session_pin("SET @batch = 42").as_deref(), Some("SET @batch"));
+        assert_eq!(session_pin("SET @@session.time_zone = '+00:00'").as_deref(), Some("SET time_zone"));
+        assert_eq!(session_pin("SET ROLE recon_analyst").as_deref(), Some("SET ROLE"));
+        assert_eq!(session_pin("USE shop").as_deref(), Some("USE shop"));
+        assert_eq!(session_pin("ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD'").as_deref(), Some("ALTER SESSION SET NLS_DATE_FORMAT"));
+        assert_eq!(session_pin("ALTER SESSION SET CURRENT_SCHEMA = NFS_OPS").as_deref(), Some("ALTER SESSION SET CURRENT_SCHEMA"));
+        assert_eq!(session_pin("CREATE TEMP TABLE tmp_late AS SELECT 1").as_deref(), Some("temporary table tmp_late"));
+        assert_eq!(session_pin("CREATE TEMPORARY TABLE t (id int)").as_deref(), Some("temporary table t"));
+        assert_eq!(session_pin("CREATE PRIVATE TEMPORARY TABLE ora$ptt_x (id number)").as_deref(), Some("temporary table ora$ptt_x"));
+        assert_eq!(session_pin("LOCK TABLES orders WRITE").as_deref(), Some("LOCK TABLES"));
+        assert_eq!(session_pin("LOCK TABLE orders IN EXCLUSIVE MODE").as_deref(), Some("LOCK TABLE"));
+        assert_eq!(session_pin("LISTEN orders_changed").as_deref(), Some("LISTEN orders_changed"));
+        assert_eq!(session_pin("-- set it\nSET search_path TO x").as_deref(), Some("SET search_path"));
+    }
+
+    #[test]
+    fn statements_that_pin_nothing() {
+        for stmt in [
+            "SELECT 1",
+            "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+            "SET LOCAL search_path TO x",
+            "SET GLOBAL max_connections = 10",
+            "SET SESSION TRANSACTION READ ONLY",
+            "SET @@global.time_zone = '+00:00'",
+            "RESET search_path",
+            "DISCARD ALL",
+            "CREATE TABLE t (id int)",
+            "CREATE GLOBAL TEMPORARY TABLE g (id number)",
+            "UPDATE t SET a = 1",
+            "",
+        ] {
+            assert_eq!(session_pin(stmt), None, "{stmt}");
+        }
+    }
     use std::time::Duration;
 
     use super::*;

@@ -159,6 +159,22 @@ impl ControlConn {
         }
     }
 
+    /// Its own server session id (for its Activity lines), best effort.
+    async fn session_id(&mut self) -> Option<String> {
+        match self {
+            ControlConn::Postgres(c) => {
+                sqlx::query_scalar::<_, Option<String>>("SELECT pg_backend_pid()::text").fetch_one(c).await.ok().flatten()
+            }
+            ControlConn::MySql(c) => {
+                sqlx::query_scalar::<_, Option<String>>("SELECT CAST(CONNECTION_ID() AS CHAR)").fetch_one(c).await.ok().flatten()
+            }
+            ControlConn::Oracle(c) => {
+                let r = c.query("SELECT SYS_CONTEXT('USERENV', 'SID') FROM dual", &[]).await.ok()?;
+                r.rows.first().and_then(|r| r.get(0)).filter(|v| !v.is_null()).map(|v| v.to_string())
+            }
+        }
+    }
+
     async fn ping(&mut self) -> bool {
         match self {
             ControlConn::Postgres(c) => sqlx::Connection::ping(c).await.is_ok(),
@@ -194,6 +210,8 @@ pub(crate) struct ControlLane {
     engine: Engine,
     conn: tokio::sync::Mutex<Option<ControlConn>>,
     path: parking_lot::RwLock<CancelPath>,
+    /// The lane's server session id, for its Activity lines ("Cancel").
+    pid: crate::PidCell,
 }
 
 /// What [`ControlLane::cancel`] did.
@@ -213,20 +231,23 @@ impl ControlLane {
             path: parking_lot::RwLock::new(CancelPath::Unavailable(CancelUnavailable::LaneFailed {
                 message: "not opened".into(),
             })),
+            pid: Default::default(),
         }
     }
 
     /// Opens the lane's session at connect, without stages. `Err` is the
     /// driver's message (the path then is `LaneFailed`).
     pub(crate) async fn open(&self, to: &LaneTarget, tracer: &Tracer) -> Result<(), String> {
+        let tracer = &tracer.on_lane(crate::Lane::Cancel, self.pid.clone());
         let started = Instant::now();
         let opened = tokio::time::timeout(Duration::from_secs(30), ControlConn::open(self.engine, &to.profile, &to.endpoint))
             .await
             .map_err(|_| "The control session did not open within 30 s.".to_string())
             .and_then(|r| r.map_err(|e| format!("{e:#}")));
-        let label = format!("-- open control lane {}", to.profile.target());
+        let label = format!("-- connect {} {} (cancel connection)", self.engine.label(), to.profile.target());
         match opened {
-            Ok(c) => {
+            Ok(mut c) => {
+                *self.pid.write() = tokio::time::timeout(LANE_IO, c.session_id()).await.ok().flatten();
                 tracer.record(Origin::Internal, &label, started, Ok("opened".into()));
                 if let Some(old) = self.conn.lock().await.replace(c) {
                     old.close().await;
@@ -252,6 +273,7 @@ impl ControlLane {
     /// `LaneFailed` lane is reopened once first (`to`); on success the
     /// caller publishes the new capabilities.
     pub(crate) async fn cancel(&self, target: &Target, to: &LaneTarget, tracer: &Tracer) -> Result<Sent, CancelError> {
+        let tracer = &tracer.on_lane(crate::Lane::Cancel, self.pid.clone());
         let mut reopened = false;
         match self.path() {
             CancelPath::Break => return Err(CancelError::Failed("the break is sent by the session".into())),

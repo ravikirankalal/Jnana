@@ -64,6 +64,8 @@ pub struct UserSession {
     /// What the control lane cancels for this session.
     address: parking_lot::RwLock<Target>,
     tracer: Tracer,
+    /// Its server id for its Activity lines (changes on reconnect).
+    pid: crate::PidCell,
     /// Runs started on the session (for close).
     runs: Mutex<Vec<Weak<RunShared>>>,
     /// Closing: queued runs never start.
@@ -83,7 +85,29 @@ impl UserSession {
     /// [`session::start_upkeep`].
     pub(crate) fn new(id: SessionId, shared: Arc<Shared>, backend: SessionBackend, info: ServerInfo, latency: Option<Duration>) -> Arc<Self> {
         let fanout = shared.clone();
-        let publish: session::Publish = Arc::new(move |e| fanout.fanout.session(id, e));
+        // The pool settles the connection again when what pins it may have
+        // changed (a transaction ended, the session was lost or replaced);
+        // from a task, never under the session's lock.
+        let me: Arc<std::sync::OnceLock<Weak<UserSession>>> = Arc::default();
+        let settle = me.clone();
+        let publish: session::Publish = Arc::new(move |e| {
+            fanout.fanout.session(id, e);
+            if matches!(
+                e,
+                session::SessionEvent::TxnCommitted(_)
+                    | session::SessionEvent::TxnRolledBack { .. }
+                    | session::SessionEvent::SessionLost { .. }
+                    | session::SessionEvent::Reconnected { .. }
+                    | session::SessionEvent::ReconnectFailed { .. }
+            ) && let Some(user) = settle.get().cloned()
+            {
+                crate::runtime().spawn(async move {
+                    if let Some(user) = user.upgrade() {
+                        user.shared.pool_settle(&user);
+                    }
+                });
+            }
+        });
         let actor = Arc::new(session::Session::with(
             session::TxnPolicy::of(&shared.profile),
             shared.clock.clone(),
@@ -98,9 +122,10 @@ impl UserSession {
                 s.apply(session::Input::LogAppended { seq });
             }
         });
-        let tracer = shared.tracer.for_session(id, on_append);
+        let pid: crate::PidCell = Arc::new(parking_lot::RwLock::new(Some(info.session_id.clone()).filter(|s| !s.is_empty())));
+        let tracer = shared.tracer.for_session(id, on_append).on_lane(crate::Lane::Query, pid.clone());
         let address = backend.target();
-        Arc::new(Self {
+        let user = Arc::new(Self {
             id,
             shared,
             actor,
@@ -110,10 +135,32 @@ impl UserSession {
             session_schema: Default::default(),
             address: parking_lot::RwLock::new(address),
             tracer,
+            pid,
             runs: Mutex::new(Vec::new()),
             closing: AtomicBool::new(false),
             timeout_warned: AtomicBool::new(false),
-        })
+        });
+        let _ = me.set(Arc::downgrade(&user));
+        user
+    }
+
+    /// What pins this connection to its tab now (read outside the pool's lock).
+    pub(crate) fn pool_facts(&self) -> crate::pool::Facts {
+        let snap = self.snapshot();
+        crate::pool::Facts { txn: snap.txn.is_some(), state: self.actor.state_pin(), lost: snap.link == Link::Lost }
+    }
+
+    /// A lease or run on this connection ended: the pool settles it.
+    pub(crate) fn pool_use_ended(&self) {
+        let facts = self.pool_facts();
+        let now = self.shared.clock.now();
+        self.shared.pool_step(|c| c.use_ended(self.id, &facts, now));
+    }
+
+    /// Why this connection holds state of the user's that exists only here
+    /// (`SET search_path`, a temporary table…), pinning it to its tab.
+    pub fn state_pin(&self) -> Option<String> {
+        self.actor.state_pin()
     }
 
     pub(crate) fn backend(&self) -> Arc<SessionBackend> {
@@ -243,7 +290,14 @@ impl UserSession {
         let handle = RunHandle::new(shared.clone(), self.id);
         let (tx, rx) = tokio::sync::oneshot::channel();
         let me = self.clone();
+        // The run keeps the connection busy (out of the pool) until it ends.
+        self.shared.pool_step(|c| {
+            c.use_started(self.id);
+            Vec::new()
+        });
+        let in_use = InUse(self.clone());
         crate::runtime().spawn(async move {
+            let _in_use = in_use;
             let guard = tokio::select! {
                 g = me.run_lock.lock() => Some(g),
                 _ = shared.wait_dropped() => None,
@@ -340,7 +394,19 @@ impl UserSession {
     /// Makes `schema` the session's current schema with
     /// [`UserSession::schema_switch_sql`], logged as Internal activity, then
     /// reads the current schema back. Waits for a running statement first.
+    /// The connection then stays pinned to the tab holding it (its schema
+    /// is no longer the others').
     pub async fn set_current_schema(&self, schema: &str) -> Result<()> {
+        self.switch_schema(schema, true).await
+    }
+
+    /// [`UserSession::set_current_schema`] for the connection's own choice
+    /// (the database picked when connecting): it pins nothing.
+    pub async fn set_default_schema(&self, schema: &str) -> Result<()> {
+        self.switch_schema(schema, false).await
+    }
+
+    async fn switch_schema(&self, schema: &str, pin: bool) -> Result<()> {
         let _lock = self.run_lock.lock().await;
         let stmt = self.schema_switch_sql(schema);
         // Built from the user's pick: generated SQL, through the gate (a
@@ -355,7 +421,14 @@ impl UserSession {
         let _ = self.refresh_current_schema().await;
         match result.outcome {
             Outcome::Error(e) | Outcome::Unknown(e) => Err(anyhow::anyhow!(e)),
-            _ => Ok(()),
+            _ => {
+                // The connection now differs from the others in the pool:
+                // it stays with the tab that switched it.
+                if pin && let Some(reason) = safety::session_pin(&stmt) {
+                    self.actor.pin_state(reason);
+                }
+                Ok(())
+            }
         }
     }
 
@@ -463,6 +536,7 @@ impl UserSession {
         });
         let old = old.expect("swapped");
         *self.info.write() = info.clone();
+        *self.pid.write() = Some(info.session_id.clone()).filter(|s| !s.is_empty());
         // The new server details (pid / thread / SID) for the projection.
         self.shared.fanout.publish(crate::ConnectionEvent::SessionOpened { session: self.id, info });
         *self.address.write() = address;
@@ -1229,7 +1303,7 @@ impl UserSession {
     /// Closes the session: cancels its runs and waits for them to drain
     /// (at most `drain`), rolls back an open transaction (Internal, cause
     /// SessionLost), logs off.
-    pub(crate) async fn close(&self, drain: Duration) {
+    pub(crate) async fn close(&self, drain: Duration, label: &str) {
         let started = Instant::now();
         self.abandon_runs();
         let lock = tokio::time::timeout(drain, self.run_lock.lock()).await.ok();
@@ -1244,7 +1318,17 @@ impl UserSession {
         let _ = tokio::time::timeout(Duration::from_secs(2), self.backend().close()).await;
         self.actor.stop_upkeep();
         self.actor.apply(session::Input::Close);
-        self.tracer.record(Origin::Internal, &format!("-- close session {}", self.id), started, Ok("closed".into()));
+        self.tracer.record(Origin::Internal, label, started, Ok("closed".into()));
         drop(lock);
+    }
+}
+
+/// A run's use of its connection: the pool settles it when the run ends,
+/// however it ends.
+struct InUse(Arc<UserSession>);
+
+impl Drop for InUse {
+    fn drop(&mut self) {
+        self.0.pool_use_ended();
     }
 }
