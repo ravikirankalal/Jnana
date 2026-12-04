@@ -11,6 +11,9 @@ use uuid::Uuid;
 pub enum ProfileEvent {
     /// A profile was added, changed or deleted.
     Changed,
+    /// The user deleted a profile (after `Changed`), keeping its scratch
+    /// file or not; [`ProfileStore::deleted_name`] has what it was called.
+    Deleted { id: Uuid, keep_scratch: bool },
 }
 
 /// The saved connection profiles. One entity, stored as a global.
@@ -18,6 +21,8 @@ pub struct ProfileStore {
     profiles: Vec<ConnectionProfile>,
     store: Option<Store>,
     store_error: Option<SharedString>,
+    /// What the profiles deleted this run were called.
+    deleted: Vec<(Uuid, String)>,
 }
 
 pub(crate) struct GlobalProfilesRef(pub(crate) Entity<ProfileStore>);
@@ -33,7 +38,7 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>) -> Entity<ProfileStore
         Some(Err(e)) => (Vec::new(), Some(format!("Couldn’t read saved connections: {e:#}").into())),
         None => (Vec::new(), None),
     };
-    let entity = cx.new(|_| ProfileStore { profiles, store, store_error });
+    let entity = cx.new(|_| ProfileStore { profiles, store, store_error, deleted: Vec::new() });
     cx.set_global(GlobalProfilesRef(entity.clone()));
     entity
 }
@@ -64,10 +69,25 @@ impl ProfileStore {
 
     /// Deletes a profile and saves the list (the registry disconnects it).
     pub fn delete(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if let Some(p) = self.profile(id) {
+            self.deleted.push((id, p.display_name()));
+        }
         self.profiles.retain(|p| p.id != id);
         self.persist();
         cx.emit(ProfileEvent::Changed);
         cx.notify();
+    }
+
+    /// Deletes a profile as the user asked (Delete connection), keeping its
+    /// scratch file or not: the window does what `keep_scratch` says.
+    pub fn delete_by_user(&mut self, id: Uuid, keep_scratch: bool, cx: &mut Context<Self>) {
+        self.delete(id, cx);
+        cx.emit(ProfileEvent::Deleted { id, keep_scratch });
+    }
+
+    /// What the profile `id`, deleted this run, was called.
+    pub fn deleted_name(&self, id: Uuid) -> Option<&str> {
+        self.deleted.iter().rev().find(|(d, _)| *d == id).map(|(_, name)| name.as_str())
     }
 
     /// Puts `profile` first without saving it (a development connection).

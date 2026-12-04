@@ -75,8 +75,11 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
         None => "Save all".into(),
     };
     // Names the theme it switches to, so ">theme" finds the one that applies.
-    let (theme_label, theme) =
-        if dark { ("Switch to light theme", ThemeMode::Light) } else { ("Switch to dark theme", ThemeMode::Dark) };
+    let (theme_label, theme_icon, theme) = if dark {
+        ("Switch to light theme", AppIcon::Sun, ThemeMode::Light)
+    } else {
+        ("Switch to dark theme", AppIcon::Moon, ThemeMode::Dark)
+    };
     vec![
         command("run-statement", "Run statement", AppIcon::Run, Route::Shell(C::RunStatement), Some(Box::new(RunStatement))),
         command("run-file", "Run file", AppIcon::RunScript, Route::Shell(C::RunScript), Some(Box::new(RunScript))),
@@ -100,6 +103,7 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
         },
         command("new-tab", "New query tab", AppIcon::Add, Route::Shell(C::NewTab), Some(Box::new(NewTab))),
         command("open-script", "Open script…", AppIcon::Query, Route::Shell(C::OpenScriptFile), Some(Box::new(OpenScriptFile))),
+        command("add-folder", "Add folder…", AppIcon::Schema, Route::Shell(C::AddFolder), None),
         command("save-script", "Save script", AppIcon::Query, Route::Shell(C::SaveScript), Some(Box::new(SaveScript))),
         command("save-script-as", "Save script as…", AppIcon::Query, Route::Shell(C::SaveScriptAs), Some(Box::new(SaveScriptAs))),
         command("save-all", save_all, AppIcon::Query, Route::Shell(C::SaveAll), Some(Box::new(SaveAll))),
@@ -116,7 +120,7 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
         command("close-connection", "Close connection…", AppIcon::Close, Route::Shell(C::CloseConnection), None),
         command("history", "Query history…", AppIcon::History, Route::Dispatch, Some(Box::new(ShowHistory))),
         command("preferences", "Preferences…", AppIcon::Preferences, Route::Shell(C::Preferences), Some(Box::new(OpenPreferences))),
-        command("switch-theme", theme_label, AppIcon::Preferences, Route::Theme(theme), None),
+        command("switch-theme", theme_label, theme_icon, Route::Theme(theme), None),
     ]
 }
 

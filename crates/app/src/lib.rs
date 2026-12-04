@@ -11,6 +11,7 @@ mod palette;
 mod preferences;
 pub mod scripts;
 pub mod restore;
+pub mod scratch;
 mod session;
 mod startup;
 pub mod workspace;
@@ -30,6 +31,7 @@ pub fn init(cx: &mut App) {
     jnana_explorer::init(cx);
     palette::init(cx);
     scripts::init(cx);
+    scratch::init(cx);
     // Query tabs embed the Activity pane through the shell (they don't
     // depend on the Activity crate).
     jnana_ui::panes::register_activity(activity_pane, cx);

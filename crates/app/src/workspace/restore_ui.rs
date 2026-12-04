@@ -79,9 +79,12 @@ impl Workspace {
             }
             self.held.insert(id);
             self.restored.push(id);
-            let mut opened = 0;
+            // Its scratch tab first, always there.
+            let mut opened = usize::from(self.ensure_scratch_tab(id, true, window, cx).is_some());
             for tab in &saved.tabs {
                 let query = match tab {
+                    // The scratch tab is already there.
+                    SavedTab::File(path) if crate::scratch::connection_of(path, cx).is_some() => continue,
                     SavedTab::File(path) if path.is_file() => scripts::open_file_tab(path, id, window, cx),
                     SavedTab::File(_) => continue,
                     SavedTab::Table { schema, name } => {

@@ -125,6 +125,8 @@ pub enum Kind {
     Table,
     Query,
     File,
+    /// A connection's scratch file (or one kept from a deleted connection).
+    Scratch,
 }
 
 impl Kind {
@@ -134,7 +136,7 @@ impl Kind {
             Kind::QueryTab | Kind::ConnTab | Kind::SavedConn => Scope::Tabs,
             Kind::Table => Scope::Tables,
             Kind::Query => Scope::Queries,
-            Kind::File => Scope::Files,
+            Kind::File | Kind::Scratch => Scope::Files,
         }
     }
 }
@@ -309,6 +311,9 @@ pub enum Row {
     Prefix(Scope),
     /// "Showing 200 of 1,204 — keep typing to narrow".
     More { shown: usize, total: usize },
+    /// A source with nothing in it yet: what it will hold, before the
+    /// actions offered instead.
+    Note { title: SharedString, help: SharedString },
 }
 
 impl Row {
@@ -415,12 +420,63 @@ fn group_by<K: PartialEq + Clone>(ixs: &[usize], key: impl Fn(usize) -> K) -> Ve
 /// connection in front: its tables and files are listed first.
 pub fn rows(items: &[Item], scope: Scope, query: &str, memory: &Memory, now: i64, front: Option<Uuid>) -> Vec<Row> {
     let query = query.trim();
-    match scope {
+    let rows = match scope {
         Scope::Help => help_rows(),
         Scope::All if query.is_empty() => recent_rows(items),
         Scope::All => typed_rows(items, query, memory, now),
         scope => scope_rows(items, scope, query, memory, now, front),
+    };
+    // Nothing typed and nothing there yet: say what will be, and offer the
+    // way to start. (A typed query that matches nothing has its own line.)
+    if query.is_empty() && !rows.iter().any(Row::selectable) {
+        return empty_rows(items, scope, front).unwrap_or(rows);
     }
+    rows
+}
+
+/// A source's empty state: its note, then the actions it offers (the first
+/// preselected), as drawn.
+fn empty_rows(items: &[Item], scope: Scope, front: Option<Uuid>) -> Option<Vec<Row>> {
+    let front_name = || {
+        items.iter().find(|i| matches!(i.target, Target::Connection(id) if Some(id) == front)).map(|i| i.label.to_string())
+    };
+    let (title, help, offered): (String, &str, &[&str]) = match scope {
+        Scope::All => (
+            "Nothing recent yet".into(),
+            "Tabs, tables, queries and files you open will show up here.",
+            &["action:new-connection", "action:add-folder"],
+        ),
+        Scope::Queries => {
+            ("No queries yet".into(), "Every query you run, on any connection, is kept here.", &["action:new-tab"])
+        }
+        Scope::Tables => (
+            match front_name() {
+                Some(name) => format!("{name} has no tables, views or functions"),
+                None => "No tables, views or functions".into(),
+            },
+            "Create one in a query tab, then refresh the sidebar to see it here.",
+            &["action:new-tab", "pane:refresh-sidebar"],
+        ),
+        Scope::Files => (
+            "No .sql files yet".into(),
+            "Scripts you save, and .sql files in folders you add, show up here.",
+            &["action:add-folder", "action:new-tab"],
+        ),
+        Scope::Actions | Scope::Tabs | Scope::Help => return None,
+    };
+    let mut out = vec![Row::Note { title: title.into(), help: help.into() }];
+    out.extend(
+        offered
+            .iter()
+            .filter_map(|key| items.iter().position(|i| i.key == *key))
+            .map(|item| Row::Item { item, hits: Vec::new(), with_conn: false }),
+    );
+    Some(out)
+}
+
+/// Whether `rows` are a source's empty state.
+pub fn is_empty_state(rows: &[Row]) -> bool {
+    matches!(rows.first(), Some(Row::Note { .. }))
 }
 
 fn help_rows() -> Vec<Row> {
@@ -460,7 +516,8 @@ fn recent_rows(items: &[Item]) -> Vec<Row> {
     queries.truncate(RECENT_CAP);
     push_group(&mut out, items, "Recent queries", plain(queries), Some((count(Scope::Queries), Scope::Queries)));
 
-    let mut files: Vec<usize> = (0..items.len()).filter(|&ix| items[ix].kind == Kind::File).collect();
+    let mut files: Vec<usize> =
+        (0..items.len()).filter(|&ix| matches!(items[ix].kind, Kind::File | Kind::Scratch)).collect();
     by_recency(items, &mut files);
     files.truncate(RECENT_CAP);
     push_group(&mut out, items, "Files", plain(files), Some((count(Scope::Files), Scope::Files)));
@@ -483,7 +540,7 @@ fn typed_rows(items: &[Item], query: &str, memory: &Memory, now: i64) -> Vec<Row
         ("Tabs", &[Kind::QueryTab, Kind::ConnTab]),
         ("Saved connections", &[Kind::SavedConn]),
         ("Recent queries", &[Kind::Query]),
-        ("Files", &[Kind::File]),
+        ("Files", &[Kind::Scratch, Kind::File]),
         ("Actions", &[Kind::Action]),
     ];
     for (label, kinds) in groups {
@@ -558,8 +615,19 @@ fn scope_rows(items: &[Item], scope: Scope, query: &str, memory: &Memory, now: i
             let saved: Vec<usize> = ordered.iter().copied().filter(|&ix| items[ix].kind == Kind::SavedConn).collect();
             push_group(&mut out, items, "Saved connections, not open", with_hits(saved), None);
         }
-        Scope::Tables | Scope::Files => {
-            let label = if scope == Scope::Tables { "Tables" } else { "Files" };
+        Scope::Files => {
+            // Each connection's scratch file first, then the .sql files.
+            let (scratch, files): (Vec<usize>, Vec<usize>) =
+                ordered.iter().copied().partition(|&ix| items[ix].kind == Kind::Scratch);
+            push_group(&mut out, items, "Scratch files", with_hits(scratch), None);
+            let mut groups = group_by(&files, |ix| items[ix].connection);
+            groups.sort_by_key(|(conn, _)| front.is_none() || *conn != front);
+            for (_, group) in groups {
+                push_group(&mut out, items, "Files", with_hits(group), None);
+            }
+        }
+        Scope::Tables => {
+            let label = "Tables";
             let mut groups = group_by(&ordered, |ix| items[ix].connection);
             // The connection you are on first; the others keep their order.
             groups.sort_by_key(|(conn, _)| front.is_none() || *conn != front);
@@ -672,6 +740,7 @@ pub(crate) mod tests {
                 Row::Item { item, .. } => items[*item].label.to_string(),
                 Row::Prefix(s) => format!("{}", s.prefix().unwrap()),
                 Row::More { shown, total } => format!("more {shown}/{total}"),
+                Row::Note { title, .. } => format!("NOTE {title}"),
             })
             .collect()
     }
@@ -877,6 +946,45 @@ pub(crate) mod tests {
         };
         assert_eq!(first_header(Some(b)).as_deref(), Some("crm"));
         assert_eq!(first_header(Some(a)).as_deref(), Some("orders"));
+    }
+
+    #[test]
+    fn an_empty_source_says_what_it_will_hold_and_offers_a_start() {
+        let mut new_conn = item(Kind::Action, "New connection…");
+        new_conn.key = "action:new-connection".into();
+        let mut folder = item(Kind::Action, "Add folder…");
+        folder.key = "action:add-folder".into();
+        let mut new_tab = item(Kind::Action, "New query tab");
+        new_tab.key = "action:new-tab".into();
+        let mut refresh = item(Kind::Action, "Refresh sidebar");
+        refresh.key = "pane:refresh-sidebar".into();
+        let s = Uuid::new_v4();
+        let mut conn = item(Kind::ConnTab, "nfs-dev");
+        conn.target = Target::Connection(s);
+        let items = vec![new_conn, folder, new_tab, refresh];
+        let memory = Memory::default();
+        let names = |rows: &[Row], items: &[Item]| -> Vec<String> {
+            rows.iter()
+                .map(|r| match r {
+                    Row::Note { title, .. } => format!("NOTE {title}"),
+                    r => items[r.item().unwrap()].label.to_string(),
+                })
+                .collect()
+        };
+        let recent = rows(&items, Scope::All, "", &memory, 0, None);
+        assert!(is_empty_state(&recent));
+        assert_eq!(names(&recent, &items), vec!["NOTE Nothing recent yet", "New connection…", "Add folder…"]);
+        assert_eq!(selectable(&recent), vec![1, 2], "the first action is preselected");
+        let queries = rows(&items, Scope::Queries, "", &memory, 0, None);
+        assert_eq!(names(&queries, &items), vec!["NOTE No queries yet", "New query tab"]);
+        let mut with_conn = items.clone();
+        with_conn.push(conn);
+        let tables = rows(&with_conn, Scope::Tables, "", &memory, 0, Some(s));
+        assert_eq!(names(&tables, &with_conn), vec!["NOTE nfs-dev has no tables, views or functions", "New query tab", "Refresh sidebar"]);
+        let files = rows(&items, Scope::Files, "", &memory, 0, None);
+        assert_eq!(names(&files, &items), vec!["NOTE No .sql files yet", "Add folder…", "New query tab"]);
+        // Typed text that matches nothing keeps its own line.
+        assert!(rows(&items, Scope::Files, "zzz", &memory, 0, None).is_empty());
     }
 
     #[test]

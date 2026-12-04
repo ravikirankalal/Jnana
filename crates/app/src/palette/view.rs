@@ -82,6 +82,7 @@ fn kind_word(item: &Item) -> &'static str {
         (Kind::SavedConn, _) => "Connection",
         (Kind::Query, _) => "Recent query",
         (Kind::File, _) => "File",
+        (Kind::Scratch, _) => "Scratch file",
         (Kind::Action, _) => "Action",
     }
 }
@@ -482,7 +483,7 @@ impl PaletteView {
     fn on_toggle_actions(&mut self, _: &ToggleActions, _: &mut Window, cx: &mut Context<Self>) {
         self.panel = match self.panel {
             Some(_) => None,
-            None if self.selected_item().is_some() => Some(0),
+            None if self.selected_item().is_some() && !index::is_empty_state(&self.rows) => Some(0),
             None => None,
         };
         cx.notify();
@@ -621,6 +622,14 @@ impl PaletteView {
                         self.render_item(ix, &self.items[*item], hits, *with_conn, selected, window, cx)
                     }
                     Row::Prefix(scope) => self.render_prefix(ix, *scope, selected, cx),
+                    Row::Note { title, help } => v_flex()
+                        .px(rems(0.5333))
+                        .pt(rems(0.8))
+                        .pb(rems(0.5333))
+                        .gap(rems(0.2667))
+                        .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(cx.theme().foreground).child(title.clone()))
+                        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(help.clone()))
+                        .into_any_element(),
                     Row::More { shown, total } => div()
                         .px(rems(0.5333))
                         .py(rems(0.4))
@@ -1129,8 +1138,17 @@ impl PaletteView {
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let help = matches!(self.selected_row(), Some(Row::Prefix(_)));
+        // An empty state offers actions by name ("New connection"), with no
+        // actions panel.
+        let empty_state = index::is_empty_state(&self.rows);
         let entries = self.selected_item().map(actions_for).unwrap_or_default();
-        let primary: Option<SharedString> = if help { Some("Use prefix".into()) } else { entries.first().map(|e| e.label.clone()) };
+        let primary: Option<SharedString> = if help {
+            Some("Use prefix".into())
+        } else if empty_state {
+            self.selected_item().map(|i| SharedString::from(i.label.trim_end_matches('…').to_string()))
+        } else {
+            entries.first().map(|e| e.label.clone())
+        };
         let secondary = entries.iter().find(|e| e.action == RowAction::Secondary).map(|e| e.label.clone());
         let hint = |key: AnyElement, text: &'static str| h_flex().gap(rems(0.4)).child(key).child(text);
         h_flex()
@@ -1178,7 +1196,7 @@ impl PaletteView {
                                 .on_click(cx.listener(|this, _, window, cx| this.run(RowAction::Secondary, window, cx))),
                         )
                     })
-                    .when(primary.is_some() && !help, |this| {
+                    .when(primary.is_some() && !help && !empty_state, |this| {
                         this.child(div().mx(rems(0.2667)).h(rems(1.0667)).border_l_1().border_color(theme.border)).child(
                             Button::new("palette-actions")
                                 .ghost()

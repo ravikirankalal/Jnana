@@ -243,6 +243,10 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
                     out.facts.push(fact("Statement", statement));
                 }
             }
+            if item.target.live_file().is_none() {
+                let target = super::actions::orphan_target(item);
+                out.facts.push(fact("Opens in", format!("{target}, added at the end")));
+            }
             let day = match super::sources::day_of(*at, cx.local_now) {
                 0 => "Today".to_string(),
                 1 => "Yesterday".to_string(),
@@ -254,6 +258,16 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
                 out.facts.push(fact("Result", format!("{summary} in {}", fmt::duration(*elapsed))));
             } else {
                 out.facts.push(fact("Error", summary.lines().next().unwrap_or_default().to_string()));
+            }
+        }
+        (Kind::Scratch, Target::File { .. }) => {
+            out.place = "scratch file".into();
+            if let Some(text) = cx.text {
+                out.sql = sql_lines(text);
+            }
+            out.facts.push(fact("Stored", "Jnana’s data folder, kept between sessions"));
+            if !item.meta.is_empty() {
+                out.facts.push(fact("Edited", item.meta.clone()));
             }
         }
         (Kind::File, Target::File { path, .. }) => {

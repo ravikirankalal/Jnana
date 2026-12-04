@@ -137,7 +137,7 @@ impl Workspace {
     /// Lets `id`'s held tabs (restored at launch) run again.
     pub(super) fn release_held(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.held.remove(&id);
-        let Some(tabs) = self.conns.get(id).map(|t| t.queries.clone()) else { return };
+        let Some(tabs) = self.conns.get(id).map(|t| t.strip()) else { return };
         for tab in tabs {
             tab.update(cx, |tab, cx| tab.set_held(false, cx));
         }

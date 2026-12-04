@@ -110,10 +110,16 @@ pub enum AppIcon {
     /// A connection that is not connected and waits for a click (the
     /// Restore card's power mark).
     Power,
+    /// A connection's scratch file and its tab.
+    Scratch,
+    /// Switch to the light theme.
+    Sun,
+    /// Switch to the dark theme.
+    Moon,
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 51] = [
+    pub const ALL: [AppIcon; 54] = [
         Self::Brand,
         Self::Schema,
         Self::SchemaOpen,
@@ -165,6 +171,9 @@ impl AppIcon {
         Self::Refreshing,
         Self::StopFile,
         Self::Power,
+        Self::Scratch,
+        Self::Sun,
+        Self::Moon,
     ];
 
     /// The icon of a table, view or materialized view.
@@ -232,6 +241,9 @@ impl IconNamed for AppIcon {
             Self::Refreshing => Lucide::LoaderCircle,
             Self::StopFile => return "icons/jnana-stop.svg".into(),
             Self::Power => return "icons/jnana-power.svg".into(),
+            Self::Scratch => Lucide::NotebookPen,
+            Self::Sun => Lucide::Sun,
+            Self::Moon => Lucide::Moon,
         };
         lucide.path()
     }

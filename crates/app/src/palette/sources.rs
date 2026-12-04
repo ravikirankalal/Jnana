@@ -358,7 +358,41 @@ pub fn gather(open: &OpenTabs, commands: &[PaletteCommand], memory: &Memory, now
             ..base(Kind::Query, key, line)
         });
     }
+
+    // Scratch files (the folder holds a handful: read here, not walked).
+    items.extend(scratch_items(open, &names, memory, now, cx));
     items
+}
+
+/// Each scratch file: its connection's ("shop scratch"), or one kept from a
+/// deleted connection, which opens on the connection in front.
+fn scratch_items(open: &OpenTabs, names: &HashMap<Uuid, String>, memory: &Memory, now: i64, cx: &App) -> Vec<Item> {
+    let mut files = crate::scratch::list(cx);
+    files.sort_by(|a, b| b.modified.cmp(&a.modified).then(a.path.cmp(&b.path)));
+    files
+        .into_iter()
+        .enumerate()
+        .filter_map(|(rank, f)| {
+            let (label, connection, conn_name) = match f.connection {
+                Some(id) => {
+                    let name = names.get(&id)?.clone();
+                    (crate::scratch::title(&name), id, name)
+                }
+                None => (f.kept_title(), open.active?, String::new()),
+            };
+            let key = format!("scratch:{}", f.path.display());
+            Some(Item {
+                meta: f.modified.map(|m| ago(now - m)).unwrap_or_default().into(),
+                connection: f.connection,
+                conn_name: conn_name.into(),
+                icon: AppIcon::Scratch,
+                used: memory.get(&key).map(|u| u.last),
+                rank: rank as u32,
+                target: Target::File { path: f.path, connection },
+                ..base(Kind::Scratch, key, label)
+            })
+        })
+        .collect()
 }
 
 /// Every saved connection's display name.

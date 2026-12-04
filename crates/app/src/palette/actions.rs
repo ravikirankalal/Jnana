@@ -49,13 +49,15 @@ pub fn actions_for(item: &Item) -> Vec<ActionEntry> {
     let copy = Some("secondary-c");
     match item.kind {
         // A recent query goes back to the file it ran from while that file
-        // is there ("Open in monthly.sql"), else to a new tab.
+        // is there ("Open in monthly.sql"), else to its connection's scratch
+        // file ("Open in shop scratch").
         Kind::Query => {
             let name = item.target.live_file().and_then(Path::file_name).map(|n| n.to_string_lossy().to_string());
-            let (open, open_icon, run_label) = match name {
-                Some(name) => (format!("Open in {name}"), AppIcon::Scripts, format!("Run in {name}")),
-                None => ("Open in new tab".to_string(), AppIcon::Add, "Run in new tab".to_string()),
+            let (name, open_icon) = match name {
+                Some(name) => (name, AppIcon::Scripts),
+                None => (orphan_target(item), AppIcon::Scratch),
             };
+            let (open, run_label) = (format!("Open in {name}"), format!("Run in {name}"));
             vec![
                 entry(A::Primary, open, open_icon, enter),
                 entry(A::Secondary, run_label, AppIcon::Run, run),
@@ -71,6 +73,10 @@ pub fn actions_for(item: &Item) -> Vec<ActionEntry> {
         ],
         Kind::File => vec![
             entry(A::Primary, "Open file", AppIcon::Scripts, enter),
+            entry(A::Copy, "Copy path", AppIcon::Copy, copy),
+        ],
+        Kind::Scratch => vec![
+            entry(A::Primary, "Open scratch file", AppIcon::Scratch, enter),
             entry(A::Copy, "Copy path", AppIcon::Copy, copy),
         ],
         Kind::QueryTab => vec![
@@ -195,11 +201,18 @@ fn run_command(ws: &WeakEntity<Workspace>, command: &PaletteCommand, window: &mu
     }
 }
 
-/// Where a recent query goes when it has no file to go back to (it ran in
-/// an unsaved tab, or its file was moved or deleted): a new tab on its
-/// connection, run when `run`. The one place that decides it.
+/// What a recent query with no file to go back to (it ran in an unsaved
+/// tab, or its file was moved or deleted) opens in, as its actions name
+/// it: its connection's scratch file.
+pub fn orphan_target(item: &Item) -> String {
+    crate::scratch::title(&item.conn_name)
+}
+
+/// Where a recent query goes when it has no file to go back to: added at
+/// the end of its connection's scratch file and selected there, run when
+/// `run`. The one place that decides it.
 fn open_without_file(ws: &WeakEntity<Workspace>, connection: Uuid, sql: String, run: bool, window: &mut Window, cx: &mut App) {
-    _ = ws.update(cx, |ws, cx| ws.open_sql_on(connection, sql, run, window, cx));
+    _ = ws.update(cx, |ws, cx| ws.open_in_scratch(connection, &sql, run, window, cx));
 }
 
 /// Brings forward the tab showing `path` on `connection` (opening the file
@@ -237,7 +250,7 @@ fn open_in_file(
                     tab.run_statement(window, cx);
                 }
             }
-            None if run => append_and_run(tab, &sql, window, cx),
+            None if run => crate::workspace::append_sql(tab, &sql, true, window, cx),
             None => {}
         }
     });
@@ -254,28 +267,8 @@ fn run_in_current_tab(ws: &WeakEntity<Workspace>, connection: Uuid, sql: String,
             ws.open_sql_on(connection, sql, true, window, cx);
             return;
         };
-        tab.update(cx, |tab, cx| append_and_run(tab, &sql, window, cx));
+        tab.update(cx, |tab, cx| crate::workspace::append_sql(tab, &sql, true, window, cx));
     });
-}
-
-/// Adds `sql` after the tab's text (a blank line between), selects it and
-/// runs it.
-fn append_and_run(tab: &mut QueryTab, sql: &str, window: &mut Window, cx: &mut gpui_kit::Context<QueryTab>) {
-    let editor = tab.editor().clone();
-    let text = editor.read(cx).value().to_string();
-    let len = text.len();
-    let gap = if text.trim().is_empty() || text.ends_with("\n\n") {
-        ""
-    } else if text.ends_with('\n') {
-        "\n"
-    } else {
-        "\n\n"
-    };
-    editor.update(cx, |e, cx| e.set_selected_range(len..len, cx));
-    tab.insert_at_cursor(&format!("{gap}{sql}"), window, cx);
-    let start = len + gap.len();
-    editor.update(cx, |e, cx| e.set_selected_range(start..start + sql.len(), cx));
-    tab.run_statement(window, cx);
 }
 
 #[cfg(test)]
@@ -287,6 +280,7 @@ mod tests {
 
     fn query(file: Option<QueryFile>) -> Item {
         let mut q = item(Kind::Query, "SELECT 1");
+        q.conn_name = "shop".into();
         q.target = Target::Query {
             connection: Uuid::nil(),
             sql: "SELECT 1".into(),
@@ -305,7 +299,7 @@ mod tests {
 
     #[test]
     fn every_kind_has_a_default_action_first() {
-        for kind in [Kind::Action, Kind::QueryTab, Kind::ConnTab, Kind::SavedConn, Kind::Table, Kind::Query, Kind::File] {
+        for kind in [Kind::Action, Kind::QueryTab, Kind::ConnTab, Kind::SavedConn, Kind::Table, Kind::Query, Kind::File, Kind::Scratch] {
             let entries = actions_for(&item(kind, "x"));
             assert_eq!(entries[0].action, RowAction::Primary, "{kind:?}");
             assert_eq!(entries[0].key, Some("enter"));
@@ -313,8 +307,10 @@ mod tests {
     }
 
     #[test]
-    fn a_query_without_a_file_opens_and_runs_in_a_new_tab() {
-        assert_eq!(labels(&query(None)), vec!["Open in new tab", "Run in new tab", "Copy SQL", "Show in query history"], "as drawn");
+    fn a_query_without_a_file_opens_and_runs_in_its_connection_s_scratch_file() {
+        let q = query(None);
+        assert_eq!(labels(&q), vec!["Open in shop scratch", "Run in shop scratch", "Copy SQL", "Show in query history"], "as drawn");
+        assert_eq!(actions_for(&q)[0].icon, AppIcon::Scratch);
     }
 
     #[test]
@@ -326,7 +322,7 @@ mod tests {
         assert_eq!(actions_for(&here)[0].icon, AppIcon::Scripts);
 
         let gone = query(Some(QueryFile { path, exists: false }));
-        assert_eq!(labels(&gone), labels(&query(None)), "a moved or deleted file falls back to a new tab");
+        assert_eq!(labels(&gone), labels(&query(None)), "a moved or deleted file falls back to the scratch file");
         assert_eq!(gone.target.live_file(), None);
     }
 
