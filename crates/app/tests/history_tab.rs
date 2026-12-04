@@ -1,8 +1,10 @@
-//! Headless UI integration tests for history tabs (phase 7 step 5): Show
-//! history opens one tab per (connection, query) in the connection's strip,
-//! after its terminals; showing the same query again brings that tab to the
-//! front; ⌘W closes the history tab in front; a query tab chosen comes back
-//! in front. No display and no database.
+//! Headless UI integration tests for result history tabs (phase 7,
+//! decisions 7 and 8): Show result history opens one tab per (connection,
+//! query) in the connection's strip, after its terminals, titled
+//! "Results · " and the query's first words; showing the same query again
+//! brings that tab to the front; ⌘W closes the one in front; a query tab
+//! chosen comes back in front; ⌘Y opens Recent queries, never a tab. No
+//! display and no database.
 //!
 //! Run: `cargo test -p jnana --test history_tab`.
 
@@ -38,7 +40,9 @@ fn show_history_opens_one_tab_per_query(cx: &mut TestAppContext) {
     show(&ui, cx, "select status, count(*) from orders group by status");
     let first = front_history(&ui, cx).expect("in front");
     assert_eq!(first.read_with(cx, |t, _| t.connection()), profile().id);
-    assert!(first.read_with(cx, |t, _| t.title().starts_with("select status")), "the query's first words");
+    let (title, tooltip) = first.read_with(cx, |t, _| (t.title(), t.tooltip()));
+    assert!(title.starts_with("Results · select status"), "\"Results · \" and the query's first words: {title}");
+    assert_eq!(tooltip.as_ref(), "Result history: select status, count(*) from orders group by status");
     // The same query, written differently, is the same history.
     show(&ui, cx, "SELECT status, count(*)\n  FROM orders\n GROUP BY status;");
     assert_eq!(histories(&ui, cx), vec![first.clone()], "no second tab for the same query");
@@ -70,6 +74,15 @@ fn close_tab_closes_the_history_tab_in_front(cx: &mut TestAppContext) {
     ui.press(cx, "secondary-w");
     assert_eq!(histories(&ui, cx), vec![first], "the one in front closed");
     assert_eq!(ui.tabs(cx), queries, "no query tab closed");
+}
+
+#[gpui_kit::test]
+fn secondary_y_opens_no_history_tab(cx: &mut TestAppContext) {
+    // Decision 8: ⌘Y is Recent queries (the palette), in a query tab too;
+    // Show result history has no key.
+    let ui = boot(cx);
+    ui.press(cx, "secondary-y");
+    assert!(histories(&ui, cx).is_empty());
 }
 
 #[gpui_kit::test]
