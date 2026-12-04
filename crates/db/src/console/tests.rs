@@ -210,10 +210,24 @@ fn mysql_commands_and_statements() {
     assert_eq!(c.parse("status"), vec![Step::Meta(Meta::Status)]);
     assert_eq!(c.parse("warnings"), vec![Step::Output("Show warnings enabled.".into())]);
     assert_eq!(c.follow_up("SELECT 1"), vec![Meta::Warnings]);
+    // What may return more than one result reads the rest first.
+    assert_eq!(c.follow_up("CALL p()"), vec![Meta::MoreResults, Meta::Warnings]);
+    assert_eq!(c.follow_up("select 1; select 2"), vec![Meta::MoreResults, Meta::Warnings]);
     assert!(c.parse("delimiter //").is_empty());
     assert_eq!(c.parse("CREATE PROCEDURE p() BEGIN SELECT 1; END //"), vec![sql("CREATE PROCEDURE p() BEGIN SELECT 1; END")]);
-    // Several statements before another delimiter: one result set each.
-    assert_eq!(c.parse("select 1 as a; select 2 as b //"), vec![sql("select 1 as a"), sql("select 2 as b")]);
+    // Several statements before another delimiter: one step, as the client
+    // sends them; the session runs them in turn up to the first error.
+    assert_eq!(c.parse("select 1 as a; select 2 as b //"), vec![sql("select 1 as a; select 2 as b")]);
+    assert_eq!(super::my::statements("select 1 as a; select bad; select 2 as b"), ["select 1 as a", "select bad", "select 2 as b"]);
+    assert_eq!(super::my::statements("select 1"), ["select 1"]);
+    for whole in [
+        "CREATE PROCEDURE p() BEGIN SELECT 1; END",
+        "BEGIN NOT ATOMIC SELECT 1; SELECT 2; END",
+        "IF 1 THEN SELECT 1; END IF",
+        "l1: LOOP SELECT 1; LEAVE l1; END LOOP",
+    ] {
+        assert_eq!(super::my::statements(whole), [whole]);
+    }
     assert_eq!(c.parse("BEGIN NOT ATOMIC SELECT 1; SELECT 2; END //"), vec![sql("BEGIN NOT ATOMIC SELECT 1; SELECT 2; END")]);
     assert_eq!(c.parse("IF 1 THEN SELECT 1; END IF //"), vec![sql("IF 1 THEN SELECT 1; END IF")]);
     assert!(matches!(&c.parse("system ls")[..], [Step::Refused { .. }]));

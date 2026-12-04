@@ -232,13 +232,11 @@ pub(crate) fn parse(c: &mut Console, input: &str, script: bool) -> Vec<Step> {
     let mut steps = Vec::new();
     for u in s.units {
         match u {
-            Unit::Sql { text, end } => {
-                // `select 1; select 2 //` with another delimiter: the client
-                // prints each statement's result set on its own.
-                for one in statements(&text) {
-                    steps.push(sql(one, matches!(end, End::Go { expanded: true })));
-                }
-            }
+            // `select 1; select 2 //` with another delimiter is one step, as
+            // the client sends it: the session runs its statements one by one
+            // and stops at the first error ([`statements`]); each result set
+            // prints on its own (`Meta::MoreResults`).
+            Unit::Sql { text, end } => steps.push(sql(text, matches!(end, End::Go { expanded: true }))),
             Unit::Command { text, before } => command(c, &text, before, &mut steps),
             Unit::Kept(text) => steps.push(Step::Input(text)),
         }
@@ -250,12 +248,12 @@ pub(crate) fn parse(c: &mut Console, input: &str, script: bool) -> Vec<Step> {
     steps
 }
 
-/// The statements in `text`, which another `delimiter` ended: split at
-/// `;` where `;` ends a statement, so each result set prints on its own,
-/// as the mysql client prints them. A stored program (`CREATE PROCEDURE
-/// … BEGIN … END`) and a compound statement (`BEGIN NOT ATOMIC`, `IF`,
+/// The statements in one step's text, which another `delimiter` ended:
+/// split at `;` where `;` ends a statement (the server runs them in turn
+/// and stops at the first error). A stored program (`CREATE PROCEDURE …
+/// BEGIN … END`) and a compound statement (`BEGIN NOT ATOMIC`, `IF`,
 /// `LOOP`, a label…) stay whole: their `;`s are inside the body.
-fn statements(text: &str) -> Vec<String> {
+pub(crate) fn statements(text: &str) -> Vec<String> {
     if !text.contains(';') {
         return vec![text.to_string()];
     }

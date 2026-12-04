@@ -81,6 +81,10 @@ pub struct UserSession {
     /// MySQL: the warnings the last user statement raised (its packets'
     /// count; the console's `warnings` reads them only when there are some).
     last_warnings: std::sync::atomic::AtomicU32,
+    /// MySQL: what the last terminal step returned after its result (a
+    /// CALL's further result sets and closing OK, the rest of a delimited
+    /// group up to its first error), in order. Replaced by every step.
+    more_results: parking_lot::Mutex<Vec<StatementResult>>,
 }
 
 const _: () = {
@@ -150,6 +154,7 @@ impl UserSession {
             timeout_warned: AtomicBool::new(false),
             terminal_nls: parking_lot::Mutex::new(Vec::new()),
             last_warnings: std::sync::atomic::AtomicU32::new(0),
+            more_results: parking_lot::Mutex::new(Vec::new()),
         });
         let _ = me.set(Arc::downgrade(&user));
         user
@@ -393,14 +398,49 @@ impl UserSession {
     }
 
     async fn console_as(&self, stmt: &str, typed: Option<&str>, row_limit: usize, req: RunRequest) -> Gated<StatementResult> {
-        let statements = vec![stmt.to_string()];
+        // MySQL: a group of statements sent with one delimiter (`a; b //`)
+        // runs one by one and stops at its first error, as the server does
+        // with the client's multi-statement text. The gate checks each.
+        let group = match self.engine() {
+            Engine::MySql => crate::console::mysql_statements(stmt),
+            _ => Vec::new(),
+        };
+        let statements = if group.len() > 1 { group } else { vec![stmt.to_string()] };
+        self.more_results.lock().clear();
         let approved = match self.gated_run(gate::Source::Typed, &statements, req).await {
             Ok(epoch) => epoch,
             Err(stop) => return stop.into_gated(),
         };
-        // Oracle's LIMIT rewrite happens in `exec`, as for a query tab.
-        let input = Stmt { text: stmt, bound: None, typed: typed.filter(|t| *t != stmt) };
-        let r = APPROVED.scope(approved, self.run_stmt(input, row_limit, Origin::User, gate::Source::Typed)).await;
+        let run = async {
+            if let [_] = statements.as_slice() {
+                // Oracle's LIMIT rewrite happens in `exec`, as for a query tab.
+                let input = Stmt { text: stmt, bound: None, typed: typed.filter(|t| *t != stmt) };
+                return self.run_stmt_all(input, row_limit, Origin::User, gate::Source::Typed).await;
+            }
+            let mut first: Option<StatementResult> = None;
+            let mut more = Vec::new();
+            for s in &statements {
+                // A dropped run: `exec` sends nothing and says so (an error).
+                let (r, extra) = self.run_stmt_all(Stmt::from(s.as_str()), row_limit, Origin::User, gate::Source::Typed).await;
+                let failed = |r: &StatementResult| matches!(r.outcome, crate::Outcome::Error(_) | crate::Outcome::Unknown(_));
+                let stop = failed(&r) || extra.iter().any(failed);
+                match first {
+                    None => first = Some(r),
+                    Some(_) => more.push(r),
+                }
+                more.extend(extra);
+                if stop {
+                    break;
+                }
+            }
+            // The step's result stands for the group typed (its follow-up
+            // reads the rest); History and Activity list each statement.
+            let mut first = first.expect("a group has statements");
+            first.sql = stmt.to_string();
+            (first, more)
+        };
+        let (r, more) = APPROVED.scope(approved, run).await;
+        *self.more_results.lock() = more;
         // A terminal's NLS format, as typed, is kept for its reconnects.
         if self.id.is_terminal()
             && self.engine() == Engine::Oracle
@@ -415,6 +455,15 @@ impl UserSession {
     /// MySQL: the warnings the last user statement on this session raised.
     pub(crate) fn last_warnings(&self) -> u32 {
         self.last_warnings.load(Ordering::Relaxed)
+    }
+
+    /// MySQL: what the last terminal step ([`UserSession::start_console`])
+    /// returned after its result, in order: a CALL's further result sets
+    /// and its closing OK (`Affected`), the rest of a delimited group up to
+    /// and including its first error. Each shows like a result of its own
+    /// (an error one stops the source as any failed step does). Taken once.
+    pub fn take_more_results(&self) -> Vec<StatementResult> {
+        std::mem::take(&mut *self.more_results.lock())
     }
 
     /// Sets one of a terminal's NLS formats (sent again on reconnect).
@@ -1093,16 +1142,47 @@ impl UserSession {
     }
 
     async fn run_stmt(&self, input: Stmt<'_>, row_limit: usize, origin: Origin, source: gate::Source) -> StatementResult {
+        self.run_stmt_all(input, row_limit, origin, source).await.0
+    }
+
+    /// [`UserSession::run_stmt`], with what the statement returned after
+    /// its first result (MySQL: a CALL's further result sets, its closing
+    /// OK, an error part-way), in order, each as a result of `stmt`.
+    async fn run_stmt_all(
+        &self,
+        input: Stmt<'_>,
+        row_limit: usize,
+        origin: Origin,
+        source: gate::Source,
+    ) -> (StatementResult, Vec<StatementResult>) {
         let stmt = input.text;
         let mut sink = stream::Sink::collect(row_limit);
         let r = self.exec(input, &mut sink, origin, source, session::Purpose::Statement).await;
+        let more = sink.take_more();
         let outcome = match r.outcome {
             StreamOutcome::Rows { .. } => Outcome::Rows(sink.into_result_set()),
             StreamOutcome::Affected(n) => Outcome::Affected(n),
             StreamOutcome::Error(e) => Outcome::Error(e),
             StreamOutcome::Unknown(e) => Outcome::Unknown(e),
         };
-        StatementResult { sql: stmt.to_string(), outcome, elapsed: r.elapsed, error_kind: r.kind, note: r.note, kind: self.engine().dialect().statement_kind(stmt) }
+        let kind = self.engine().dialect().statement_kind(stmt);
+        let last = more.len().saturating_sub(1);
+        let more = more
+            .into_iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let (outcome, error_kind) = match m {
+                    stream::More::Rows(rs) => (Outcome::Rows(rs), None),
+                    // Every OK but the last ends an empty result set.
+                    stream::More::Done(_) if i < last => (Outcome::Rows(crate::ResultSet::default()), None),
+                    stream::More::Done(n) => (Outcome::Affected(n), None),
+                    stream::More::Error(e) => (Outcome::Error(e), Some(ErrorKind::Server)),
+                };
+                StatementResult { sql: stmt.to_string(), outcome, elapsed: r.elapsed, error_kind, note: None, kind }
+            })
+            .collect();
+        let first = StatementResult { sql: stmt.to_string(), outcome, elapsed: r.elapsed, error_kind: r.kind, note: r.note, kind };
+        (first, more)
     }
 
     /// Runs a script, delivering results as they arrive: for each statement

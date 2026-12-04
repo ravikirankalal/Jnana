@@ -84,7 +84,10 @@ async fn exec(t: &TerminalSession, c: &mut Console, input: &str, data: Option<&s
                 let typed = c.typed_for(&text).map(str::to_string);
                 let r = sql_as(t, &text, typed.as_deref()).await;
                 c.observe(&r, t.snapshot().txn.is_some());
-                for m in c.follow_up(&text) {
+                // As the terminal: DBMS_OUTPUT above the result, the other
+                // follow-ups (more result sets, warnings) below it.
+                let mut below = Vec::new();
+                for m in c.follow_up(&r.sql) {
                     if m == Meta::ServerOutput {
                         let lines = step("dbms_output", console::server_output(t)).await.expect("dbms_output");
                         if let Some(o) = c.server_output(lines) {
@@ -93,11 +96,12 @@ async fn exec(t: &TerminalSession, c: &mut Console, input: &str, data: Option<&s
                     } else {
                         let o = step("follow-up", console::describe(t, &m, &c.formatter())).await.expect("follow-up");
                         if !o.is_empty() {
-                            out.push(o);
+                            below.push(o);
                         }
                     }
                 }
                 out.push(c.format(&r, expanded));
+                out.extend(below);
             }
             Step::Meta(m) => out.push(step("describe", console::describe(t, &m, &c.formatter())).await.expect("describe")),
             Step::File(FileOp::ReadData { table, columns, format, .. }) => {
@@ -240,6 +244,27 @@ async fn mysql() {
     has(&out, "| a |");
     has(&out, "| b |");
     assert_eq!(out.matches("1 row in set").count(), 2, "{out}");
+    assert!(out.find("| a |") < out.find("| b |"), "out of order:\n{out}");
+    // A group stops at its first error, as the server does: the error,
+    // with nothing after it.
+    let out = exec(&t, &mut c, "select 1 as a; select bad; select 2 as b //", None).await;
+    has(&out, "| a |");
+    has(&out, "ERROR 1054");
+    assert!(!out.contains("| b |"), "ran past the error:\n{out}");
+    assert!(out.trim_end().lines().last().is_some_and(|l| l.contains("ERROR 1054")), "something after the error:\n{out}");
+    // A procedure that returns two result sets: each with its header and
+    // count, in order, then the CALL's own Query OK.
+    exec(&t, &mut c, "DROP PROCEDURE IF EXISTS jnana_two //", None).await;
+    exec(&t, &mut c, "CREATE PROCEDURE jnana_two() BEGIN SELECT 1 AS a; SELECT 2 AS b, 3 AS c; END //", None).await;
+    let out = exec(&t, &mut c, "CALL jnana_two() //", None).await;
+    let (a, b, ok) = (out.find("| a |"), out.find("| b | c |"), out.find("Query OK, 0 rows affected"));
+    assert!(a.is_some() && b.is_some() && ok.is_some(), "a result set is missing:\n{out}");
+    assert!(a < b && b < ok, "out of order:\n{out}");
+    assert_eq!(out.matches("1 row in set").count(), 2, "{out}");
+    // Nothing is left over for the next statement.
+    let out = exec(&t, &mut c, "SELECT 5 AS five //", None).await;
+    assert!(!out.contains("| b |") && !out.contains("Query OK"), "an old result repeated:\n{out}");
+    exec(&t, &mut c, "DROP PROCEDURE jnana_two //", None).await;
     exec(&t, &mut c, "delimiter ;", None).await;
     exec(&t, &mut c, "DROP TABLE jnana_console_t;", None).await;
     closes_on_drop(&conn, t).await;

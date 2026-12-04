@@ -77,6 +77,18 @@ pub(crate) struct Sink<'a> {
     /// What the driver has to say about a statement that ran (Oracle: a
     /// unit created with compilation errors).
     note: Option<String>,
+    /// MySQL: what a statement returned after its first result set (a
+    /// CALL's further SELECTs, its final OK, an error part-way).
+    more: Vec<More>,
+}
+
+/// A result after a statement's first one ([`Sink::push_more`]).
+#[derive(Debug)]
+pub(crate) enum More {
+    Rows(ResultSet),
+    /// An OK packet: rows affected (the last one ends a CALL).
+    Done(u64),
+    Error(String),
 }
 
 /// The copy [`Sink::start_capture`] keeps.
@@ -151,7 +163,25 @@ impl<'a> Sink<'a> {
             capture: None,
             warnings: 0,
             note: None,
+            more: Vec::new(),
         }
+    }
+
+    /// The most rows a result may hold (later result sets are cut there too).
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
+    pub fn push_more(&mut self, m: More) {
+        self.more.push(m);
+    }
+
+    pub fn more_is_empty(&self) -> bool {
+        self.more.is_empty()
+    }
+
+    pub fn take_more(&mut self) -> Vec<More> {
+        std::mem::take(&mut self.more)
     }
 
     /// MySQL: adds a packet's warning count.

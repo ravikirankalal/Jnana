@@ -41,6 +41,7 @@ pub use run::{Copied, copy_in, copy_out, describe, server_output};
 pub use settings::{ConsoleDefaults, ConsoleState, SettingGroup, SettingInfo, SettingValue, TerminalDefaults};
 pub use terminal::TerminalSession;
 pub(crate) use format::compiled_with_errors;
+pub(crate) use my::statements as mysql_statements;
 pub(crate) use settings::nls_setting;
 pub(crate) use terminal::terminal_setup_on;
 pub use format::{ColumnFormat, Expanded, Formatter, LineStyle, PgFormat, Settings, SqlFormat};
@@ -116,6 +117,11 @@ pub enum Meta {
     Status,
     /// mysql `warnings`: the last statement's warnings (empty when none).
     Warnings,
+    /// mysql: what the step returned after its result, each printed on its
+    /// own ([`crate::UserSession::take_more_results`]): a CALL's further
+    /// result sets and closing `Query OK`, the rest of a delimited group up
+    /// to its first error. Empty when there is none.
+    MoreResults,
     /// SQL*Plus `SHOW USER`.
     ShowUser,
     /// SQL*Plus `SHOW ERRORS [type name]`: the named object, else the last
@@ -519,7 +525,20 @@ impl Console {
     /// on, or bind variables to read back).
     pub fn follow_up(&self, sql: &str) -> Vec<Meta> {
         match self.engine {
-            Engine::MySql if self.warnings => vec![Meta::Warnings],
+            Engine::MySql => {
+                let mut metas = Vec::new();
+                // A CALL (EXECUTE of one) or a group (`a; b //`) may return
+                // more than its first result.
+                let first = scan::squash_upper(sql);
+                let first = first.split(' ').next().unwrap_or("");
+                if matches!(first, "CALL" | "EXECUTE") || sql.contains(';') {
+                    metas.push(Meta::MoreResults);
+                }
+                if self.warnings {
+                    metas.push(Meta::Warnings);
+                }
+                metas
+            }
             Engine::Oracle if self.settings.serveroutput || self.binds_pending || ora::is_plsql(sql) => {
                 vec![Meta::ServerOutput]
             }

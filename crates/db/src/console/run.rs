@@ -78,6 +78,10 @@ pub async fn describe(session: &Arc<UserSession>, meta: &Meta, f: &Formatter) ->
         }
         (Meta::ShowErrors { object }, _) => ora_errors(session, object.as_ref()).await?,
         (Meta::ServerOutput, _) => server_output(session).await?.join("\n"),
+        // Each after a blank line, as the mysql client prints them.
+        (Meta::MoreResults, _) => {
+            session.take_more_results().iter().map(|r| format!("\n{}", f.format(r, false))).collect::<Vec<_>>().join("\n")
+        }
     };
     Ok(scan::trim_lines(&out))
 }
