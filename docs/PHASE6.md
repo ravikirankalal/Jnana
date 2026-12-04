@@ -122,7 +122,7 @@ The canvas records which idea comes from which app.
     - The settings are bound to that terminal only: a SET in one terminal never changes another. They persist with the terminal across restarts. Changing one in the view is the same as typing the command.
     - Defaults for a clean render in a terminal are set per engine in Preferences, and every new terminal starts from them. Mockups come first.
 13. **Owner's test findings (4 Dec):**
-    - LIMIT works on Oracle: a top-level `LIMIT` is rewritten to `FETCH FIRST`/`OFFSET`, shown as "Ran as".
+    - LIMIT works on Oracle: a top-level `LIMIT` is rewritten to `FETCH FIRST`/`OFFSET`, shown as "Ran as". Since 4 Dec this covers query tabs too, not just the terminal (Oracle 12c+). History keeps the statement as typed.
     - Results never soft-wrap; wide output scrolls horizontally.
     - The tab is one flowing transcript, with the live prompt inline after the last output.
     - The native prompt and the typed text share one line, and the oh-my-zsh segments become a right prompt.
