@@ -237,3 +237,10 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     The byte was skipped, so the terminal printed "Procedure created.".
     It is now kept, and Jnana's driver reads it after each call; SQL*Plus
     prints "Warning: Procedure created with compilation errors.".
+28. **TIMESTAMP WITH TIME ZONE wall time** (`types/date.rs`:
+    `decode_oracle_timestamp`, `encode_oracle_timestamp`, new
+    `shift_minutes`). The wire value is UTC with the zone's offset beside
+    it; the decoder kept the UTC fields and only attached the offset, so
+    `18:31:49 +05:30` read as `13:01:49 +05:30` (live QA). As in
+    python-oracledb, the offset is now added to the date and time
+    (calendar-aware), and the encoder subtracts it.
