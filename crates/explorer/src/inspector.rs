@@ -4,7 +4,7 @@
 //! The shell mounts it under the query tab bar and calls [`Inspector::show`]
 //! for the table of the table tab in front (or, with a regular tab in front,
 //! of the last table tab used, naming it with [`Inspector::set_from_tab`]);
-//! it emits [`InspectorEvent`] for what only the shell can do (open a query
+//! it emits [`Intent`]s for what only the shell can do (open a query
 //! tab, hide the pane, go to a tab, insert into the editor). Details load on the
 //! connection's metadata side ([`jnana_db::Connection::table_details_part`]),
 //! so they arrive while a statement runs, and only the part the open tab
@@ -33,6 +33,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, WeakEntity, Window, WindowId, div, prelude::FluentBuilder as _, relative, rems,
 };
+use jnana_ui::intent::{Intent, TabTarget};
 use jnana_connections::{CatalogEvent, ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog, SchemaSnapshot};
 use jnana_db::{DetailsPart, MetaError, MetaRequest, MetaSlot, ObjectKind, PartialDetails, TableDetails, fmt};
 use jnana_ui::AppIcon;
@@ -41,19 +42,6 @@ use uuid::Uuid;
 /// The object the inspector shows: connection, schema, name.
 pub type InspectedObject = (Uuid, SharedString, SharedString);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InspectorEvent {
-    /// DDL › Open in tab: open `sql` in a new query tab on `connection`,
-    /// without running it.
-    OpenSql { connection: Uuid, sql: String },
-    /// The header's × was clicked: hide the pane.
-    Close,
-    /// "Go to tab": bring the table tab the details come from to the front.
-    GoToTab,
-    /// Insert `text` (a column name, quoted when it must be) into the editor
-    /// of the tab in front, at its cursor.
-    InsertText(String),
-}
 
 /// How long "Copied N names" stays before the button comes back.
 const COPIED_FOR: Duration = Duration::from_secs(2);
@@ -223,7 +211,7 @@ pub struct Inspector {
     _subscriptions: Vec<Subscription>,
 }
 
-impl EventEmitter<InspectorEvent> for Inspector {}
+impl EventEmitter<Intent> for Inspector {}
 
 impl Inspector {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -357,7 +345,7 @@ impl Inspector {
             Some(engine) => jnana_db::sql::quote_ident(name, engine),
             None => name.to_string(),
         };
-        cx.emit(InspectorEvent::InsertText(text));
+        cx.emit(Intent::InsertText(text));
     }
 
     fn on_connections_event(&mut self, _: Entity<ConnectionRegistry>, event: &RegistryEvent, cx: &mut Context<Self>) {
@@ -520,7 +508,7 @@ impl Inspector {
 
     fn open_ddl(&mut self, cx: &mut Context<Self>) {
         if let (Some(text), Some((connection, _, _))) = (self.ddl_text(), self.object.clone()) {
-            cx.emit(InspectorEvent::OpenSql { connection, sql: text });
+            cx.emit(Intent::OpenSql { connection, sql: text, run: false });
         }
     }
 
@@ -576,7 +564,7 @@ impl Inspector {
                             .xsmall()
                             .icon(AppIcon::Close)
                             .tooltip("Close details")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(InspectorEvent::Close))),
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Intent::HideDetails))),
                     ),
             )
     }
@@ -704,7 +692,7 @@ impl Inspector {
                         .xsmall()
                         .accessibility_label("Go to tab")
                         .child(div().text_color(theme.primary).child("Go to tab"))
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(InspectorEvent::GoToTab))),
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Intent::GoToTab(TabTarget::LastTableTab)))),
                 )
                 .into_any_element(),
         )

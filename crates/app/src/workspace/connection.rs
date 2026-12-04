@@ -11,7 +11,7 @@ use gpui_kit::{
     Window, div, rems,
 };
 use jnana_connections::{ConnectionRegistry, SessionKey};
-use jnana_query::txn::{self, GuardReason, Transactions};
+use jnana_query::txn::{self, GuardReason};
 use jnana_ui::AppIcon;
 use uuid::Uuid;
 
@@ -25,12 +25,7 @@ pub(crate) fn has_open_transaction(id: Uuid, cx: &App) -> bool {
 
 /// The sessions of `id` that hold a transaction, by id.
 pub(crate) fn sessions_with_transaction(id: Uuid, cx: &App) -> Vec<SessionKey> {
-    let mut keys: Vec<SessionKey> = Transactions::try_global(cx)
-        .map(|t| {
-            let t = t.read(cx);
-            t.open_sessions(id).into_iter().filter(|k| t.pending(*k).is_some()).collect()
-        })
-        .unwrap_or_default();
+    let mut keys: Vec<SessionKey> = txn::pending_sessions(id, cx);
     let connections = ConnectionRegistry::global(cx).read(cx);
     for view in connections.sessions(id) {
         let live = view.state.as_ref().is_some_and(|s| s.txn.is_some() && s.link != jnana_db::Link::Lost);
@@ -69,7 +64,7 @@ impl Workspace {
     /// Ends `id`'s session, asking first while a transaction is open.
     pub fn request_disconnect(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let go = move |cx: &mut App| {
-            Transactions::ensure(cx).update(cx, |t, cx| t.forget_connection(id, cx));
+            txn::forget_connection(id, cx);
             ConnectionRegistry::global(cx).update(cx, |c, cx| c.disconnect(id, cx));
         };
         if !has_open_transaction(id, cx) {
@@ -91,7 +86,7 @@ impl Workspace {
         let connections = ConnectionRegistry::global(cx);
         let replaces_all = self.apply_pending.contains(&id) || connections.read(cx).connection(id).is_none();
         if replaces_all {
-            Transactions::ensure(cx).update(cx, |t, cx| t.forget_connection(id, cx));
+            txn::forget_connection(id, cx);
         }
         if self.apply_pending.remove(&id) {
             // New settings: a fresh session from the saved profile.
@@ -125,14 +120,14 @@ impl Workspace {
         let mut changed = false;
         for id in self.open_connections() {
             let Some(profile) = connections.profile(id) else { continue };
-            let now = super::connection_settings(profile);
+            let now = profile.clone();
             let live = connections.connection(id).is_some();
             match self.applied.get(&id) {
                 // Connected with these settings: remember them.
                 None if live => {
                     self.applied.insert(id, now);
                 }
-                Some(then) if live && *then != now => {
+                Some(then) if live && !then.connect_settings_eq(&now) => {
                     changed |= self.apply_pending.insert(id);
                 }
                 Some(_) if !live => {

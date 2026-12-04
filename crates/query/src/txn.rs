@@ -909,8 +909,97 @@ pub(crate) fn commit_button(id: &'static str) -> Button {
     Button::new(id).warning().small().label("Commit")
 }
 
+
+// ---------------------------------------------------------------------------
+// What the shell asks of transactions (phase 4 step 7.3: it holds no logic)
+// ---------------------------------------------------------------------------
+
+/// Forgets every transaction of connection `id` (its tab closed).
+pub fn forget_connection(id: uuid::Uuid, cx: &mut App) {
+    Transactions::ensure(cx).update(cx, |t, cx| t.forget_connection(id, cx));
+}
+
+/// Whether Jnana tracks an open transaction on session `key`.
+pub fn is_open(key: SessionKey, cx: &App) -> bool {
+    Transactions::try_global(cx).is_some_and(|t| t.read(cx).open(key).is_some())
+}
+
+/// The sessions of `id` with a pending commit.
+pub fn pending_sessions(id: uuid::Uuid, cx: &App) -> Vec<SessionKey> {
+    Transactions::try_global(cx)
+        .map(|t| {
+            let t = t.read(cx);
+            t.open_sessions(id).into_iter().filter(|k| t.pending(*k).is_some()).collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The tab that owns `key`'s pending commit (`Some(None)`: pending, no tab).
+pub fn pending_tab(key: SessionKey, cx: &App) -> Option<Option<gpui_kit::EntityId>> {
+    Transactions::try_global(cx).and_then(|t| t.read(cx).pending(key).map(|p| p.tab()))
+}
+
+/// The Uncommitted pill on a connection tab: warning text on its tint.
+/// The connection tab's "Uncommitted" mark (moved from the shell, copy
+/// unchanged).
+pub fn pending_badge(id: uuid::Uuid, cx: &App) -> impl gpui_kit::IntoElement {
+    use gpui_kit::component::tooltip::Tooltip;
+    let theme = cx.theme();
+    div()
+        .id(gpui_kit::ElementId::Name(format!("uncommitted-{id}").into()))
+        .test_support()
+        .aria_label("Uncommitted")
+        .ml_1p5()
+        .flex_none()
+        .flex()
+        .items_center()
+        // 16px tall, 4px corners, as drawn.
+        .h(rems(1.0667))
+        .px_1p5()
+        .rounded(rems(0.2667))
+        .text_xs()
+        .font_weight(gpui_kit::FontWeight::MEDIUM)
+        .text_color(theme.warning)
+        .bg(jnana_ui::tokens::warning_tint(cx))
+        .child("Uncommitted")
+        .tooltip(|window, cx| {
+            Tooltip::new("A transaction in this connection is waiting for Commit or Roll back").build(window, cx)
+        })
+}
+
+
+/// Why closing a connection needs a yes, or `None` when nothing would be lost.
+pub fn closing_question(running: &[SharedString], in_transaction: bool) -> Option<String> {
+    let running = match running {
+        [] => None,
+        [title] => Some(format!("“{title}” is still running. Closing the connection ends its session.")),
+        many => Some(format!("{} query tabs are still running. Closing the connection ends their session.", many.len())),
+    };
+    let transaction = in_transaction
+        .then_some("A transaction is open. Commit or roll it back first, or close the connection without either.");
+    match (running, transaction) {
+        (None, None) => None,
+        (Some(r), None) => Some(r),
+        (None, Some(t)) => Some(t.to_string()),
+        (Some(r), Some(t)) => Some(format!("{r} {t}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn closing_asks_only_when_work_would_be_lost() {
+        assert_eq!(closing_question(&[], false), None);
+        let one = closing_question(&["orders".into()], false).unwrap();
+        assert!(one.starts_with("“orders” is still running"), "{one}");
+        let many = closing_question(&["a".into(), "b".into()], false).unwrap();
+        assert!(many.starts_with("2 query tabs are still running"), "{many}");
+        let txn = closing_question(&[], true).unwrap();
+        assert!(txn.starts_with("A transaction is open"), "{txn}");
+        let both = closing_question(&["a".into()], true).unwrap();
+        assert!(both.contains("still running") && both.contains("transaction"), "{both}");
+    }
+
     use super::*;
     use jnana_db::Environment;
 

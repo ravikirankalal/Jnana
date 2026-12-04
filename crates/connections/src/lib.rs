@@ -15,7 +15,9 @@ pub mod log;
 mod model;
 pub mod profiles;
 mod projection;
+pub mod schema_menu;
 pub mod sessions;
+pub mod sessions_ui;
 mod status;
 
 pub use dialog::{Mode, Section, StartView, open_connection_dialog};
@@ -25,6 +27,7 @@ pub use jnana_db::LogPage;
 pub use log::{LogEvent, StatementLog};
 pub use model::{ConnStatus, ConnectionRegistry, MetaSource, RegistryEvent, SessionView};
 pub use profiles::{ProfileEvent, ProfileStore};
+pub use schema_menu::SchemaMenu;
 pub use projection::{SessionKey, SessionNotice, TxnEnding};
 pub use sessions::{AttachError, LeaveError, TabRole, session_id_label};
 pub use status::StatusIndicator;

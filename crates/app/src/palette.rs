@@ -6,6 +6,7 @@
 //! `Command` at most [`TABLE_CAP`] tables, so a schema with thousands of tables
 //! opens and filters instantly.
 
+use jnana_ui::intent::Intent;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -255,7 +256,7 @@ fn table_meta(obj: &DbObject) -> String {
 /// listed from (or brings it forward); a new one runs its table query.
 fn open_table(workspace: &WeakEntity<Workspace>, connection: Uuid, obj: &DbObject, window: &mut Window, cx: &mut App) {
     let (schema, name) = (obj.schema.clone().into(), obj.name.clone().into());
-    _ = workspace.update(cx, |ws, cx| ws.open_table_tab(connection, schema, name, window, cx));
+    _ = workspace.update(cx, |ws, cx| ws.handle_intent(&Intent::OpenTable { connection, schema, name }, window, cx));
 }
 
 /// Opens the palette. `open` lists the connections that have a tab; the
@@ -472,7 +473,8 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
                         let Some(connection) = active else { return };
                         let path = script_paths[ix].clone();
                         window.close_dialog(cx);
-                        _ = workspace.update(cx, |ws, cx| ws.open_script(connection, &path, window, cx));
+                        let intent = Intent::OpenFile { path, connection: Some(connection) };
+                        _ = workspace.update(cx, |ws, cx| ws.handle_intent(&intent, window, cx));
                     }
                     Group::Panes | Group::Commands => {
                         let all = if group == Group::Panes { pane_commands(dock) } else { command_list() };
@@ -491,7 +493,7 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: Vec<Uuid>, window: &
                     Group::Connections => {
                         let id = saved[ix].id;
                         window.close_dialog(cx);
-                        _ = workspace.update(cx, |ws, cx| ws.open_connection(id, window, cx));
+                        _ = workspace.update(cx, |ws, cx| ws.handle_intent(&Intent::OpenConnection(id), window, cx));
                     }
                 }
             })

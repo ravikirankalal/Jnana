@@ -201,12 +201,12 @@ impl Ui {
 
     /// Opens (or brings forward) the table tab of `schema.name` on the test
     /// connection, as a double-click on the table in the sidebar does
-    /// (`ExplorerEvent::OpenTable`; the headless suite has no schema tree).
+    /// (`Intent::OpenTable`; the headless suite has no schema tree).
     pub fn open_table(&self, cx: &mut TestAppContext, schema: &str, name: &str) -> Entity<QueryTab> {
         let workspace = self.workspace.clone();
         let (schema, name) = (schema.to_string(), name.to_string());
         self.act(cx, move |window, cx| {
-            workspace.update(cx, |ws, cx| ws.open_table_tab(profile().id, schema.into(), name.into(), window, cx));
+            workspace.update(cx, |ws, cx| ws.handle_intent(&jnana_ui::intent::Intent::OpenTable { connection: profile().id, schema: schema.into(), name: name.into() }, window, cx));
         });
         self.front(cx)
     }

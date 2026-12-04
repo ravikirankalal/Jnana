@@ -541,10 +541,9 @@ fn closing_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Option<jnana_co
     let t = tab.read(cx);
     let id = t.connection(cx)?;
     let connections = jnana_connections::ConnectionRegistry::global(cx).read(cx);
-    let transactions = jnana_query::txn::Transactions::try_global(cx);
     if connections.session_limit(id) <= 1 {
         let key = jnana_connections::SessionKey::first(id);
-        let mine = transactions.and_then(|tx| tx.read(cx).pending(key).map(|p| p.tab())) == Some(Some(tab.entity_id()));
+        let mine = jnana_query::txn::pending_tab(key, cx) == Some(Some(tab.entity_id()));
         return mine.then_some(key);
     }
     leaving_ends_transaction(tab, cx)
@@ -560,8 +559,7 @@ pub(super) fn leaving_ends_transaction(tab: &Entity<QueryTab>, cx: &App) -> Opti
     if connections.session_limit(key.connection) <= 1 {
         return None;
     }
-    let transactions = jnana_query::txn::Transactions::try_global(cx);
     let last = connections.tabs_of(key) == vec![tab.entity_id()];
-    let open = transactions.is_some_and(|tx| tx.read(cx).open(key).is_some()) || connections.txn(key).is_some();
+    let open = jnana_query::txn::is_open(key, cx) || connections.txn(key).is_some();
     (last && open).then_some(key)
 }

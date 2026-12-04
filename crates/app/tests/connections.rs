@@ -359,7 +359,7 @@ fn restored_table_tabs_run_their_query_only_once_shown(cx: &mut TestAppContext) 
     let target = hidden.read_with(cx, |t, _| t.table_target().cloned()).expect("a table tab");
     let ws = ui.workspace.clone();
     let (schema, name) = (target.schema().to_string(), target.name().to_string());
-    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_table_tab(prod, schema.into(), name.into(), window, cx)));
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.handle_intent(&jnana_ui::intent::Intent::OpenTable { connection: prod, schema: schema.into(), name: name.into() }, window, cx)));
     assert_eq!(ui.front(cx), hidden);
     ui.look(cx, |_, _| ());
     cx.run_until_parked();
@@ -375,7 +375,7 @@ fn a_read_only_connection_says_so_and_disables_edit(cx: &mut TestAppContext) {
     ui.settle_connection(cx);
     let prod = add_prod(cx);
     let ws = ui.workspace.clone();
-    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.open_table_tab(prod, "public".into(), "orders".into(), window, cx)));
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.handle_intent(&jnana_ui::intent::Intent::OpenTable { connection: prod, schema: "public".into(), name: "orders".into() }, window, cx)));
     ui.look(cx, |window, _| assert!(shown(window, "path-read-only"), "the quiet Read-only label"));
     let tab = ui.front(cx);
     let availability = tab.read_with(cx, |t, cx| t.results_controls().read(cx).edit_availability(cx));

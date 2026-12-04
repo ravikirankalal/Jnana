@@ -70,8 +70,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
 /// What the Scripts view asks of the workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScriptsViewEvent {
-    /// Open the file in a tab, or bring forward the tab showing it.
-    OpenFile(PathBuf),
     /// A script or folder was renamed in the tree; tabs showing files at or
     /// under `from` should follow to `to`.
     Renamed { from: PathBuf, to: PathBuf },
@@ -193,6 +191,8 @@ pub struct ScriptsView {
 }
 
 impl EventEmitter<ScriptsViewEvent> for ScriptsView {}
+/// Opening a file is navigation: the shell handles it with the other intents.
+impl EventEmitter<jnana_ui::intent::Intent> for ScriptsView {}
 
 impl ScriptsView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -693,7 +693,7 @@ impl ScriptsView {
     }
 
     fn open(&mut self, path: &Path, cx: &mut Context<Self>) {
-        cx.emit(ScriptsViewEvent::OpenFile(path.to_path_buf()));
+        cx.emit(jnana_ui::intent::Intent::OpenFile { path: path.to_path_buf(), connection: None });
     }
 
     fn on_open_script(&mut self, _: &OpenScript, _: &mut Window, cx: &mut Context<Self>) {
@@ -912,7 +912,7 @@ impl ScriptsView {
         match action {
             NameAction::NewScript(_) => {
                 crate::watch::note_contents(&to, b"");
-                cx.emit(ScriptsViewEvent::OpenFile(to.clone()));
+                cx.emit(jnana_ui::intent::Intent::OpenFile { path: to.clone(), connection: None });
             }
             NameAction::NewFolder(_) => {
                 if let Some(conn) = self.connection {
@@ -1709,7 +1709,7 @@ mod tests {
         let opened = Rc::new(RefCell::new(Vec::new()));
         let sink = opened.clone();
         cx.update(|cx| {
-            cx.subscribe(&view, move |_, event: &ScriptsViewEvent, _| sink.borrow_mut().push(event.clone())).detach();
+            cx.subscribe(&view, move |_, event: &jnana_ui::intent::Intent, _| sink.borrow_mut().push(event.clone())).detach();
         });
         let result = view.update(cx, |v, cx| v.apply_name(&NameAction::NewScript(jnana.clone()), "daily", cx));
         assert!(result.is_ok());
@@ -1717,7 +1717,10 @@ mod tests {
         let taken = view.update(cx, |v, cx| v.apply_name(&NameAction::NewScript(jnana.clone()), "a", cx));
         assert!(taken.is_err(), "a.sql exists");
         cx.run_until_parked();
-        assert_eq!(opened.borrow().as_slice(), [ScriptsViewEvent::OpenFile(jnana.join("daily.sql"))]);
+        assert_eq!(
+            opened.borrow().as_slice(),
+            [jnana_ui::intent::Intent::OpenFile { path: jnana.join("daily.sql"), connection: None }]
+        );
         assert!(has(&view, cx, script_id(&jnana.join("daily.sql"))));
 
         let renamed = view.update(cx, |v, cx| v.apply_name(&NameAction::Rename(jnana.join("daily.sql")), "weekly", cx));

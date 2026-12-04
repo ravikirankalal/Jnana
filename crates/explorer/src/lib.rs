@@ -41,7 +41,8 @@ use jnana_connections::SessionKey;
 use jnana_db::MetaRequest;
 use uuid::Uuid;
 
-pub use inspector::{InspectedObject, Inspector, InspectorEvent};
+pub use inspector::{InspectedObject, Inspector};
+pub use jnana_ui::intent::Intent;
 use model::{Query, SchemaGroup};
 type Snapshot = jnana_connections::SchemaSnapshot;
 
@@ -65,15 +66,6 @@ pub const TREE_CONTEXT: &str = "ExplorerTree";
 /// Rows a preview query fetches.
 const PREVIEW_LIMIT: usize = 100;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ExplorerEvent {
-    OpenQuery { connection: Uuid, sql: String, run: bool },
-    /// Open (or bring forward) the table tab of `schema.name` (double-click,
-    /// Enter, Preview rows).
-    OpenTable { connection: Uuid, schema: SharedString, name: SharedString },
-    /// Show this table or view in the inspector (⌘I, row menu › Table details).
-    ShowDetails { connection: Uuid, schema: SharedString, name: SharedString },
-}
 
 struct KeysBound;
 impl Global for KeysBound {}
@@ -168,7 +160,7 @@ pub struct Explorer {
     _subscriptions: Vec<Subscription>,
 }
 
-impl EventEmitter<ExplorerEvent> for Explorer {}
+impl EventEmitter<Intent> for Explorer {}
 
 impl Explorer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -346,7 +338,7 @@ impl Explorer {
     fn show_details(&mut self, node: &SharedString, cx: &mut Context<Self>) {
         let Some((connection, obj)) = self.any_object(node, cx) else { return };
         self.followed = Some(model::canonical_id(node));
-        cx.emit(ExplorerEvent::ShowDetails { connection, schema: obj.schema.into(), name: obj.name.into() });
+        cx.emit(Intent::ShowDetails { connection, schema: obj.schema.into(), name: obj.name.into() });
     }
 
     /// The Group and sort choices (saved with the preferences).
@@ -716,7 +708,7 @@ impl Explorer {
     /// A new, empty query tab on the active connection (schema header "+").
     fn new_query(&mut self, cx: &mut Context<Self>) {
         if let Some(connection) = self.active(cx) {
-            cx.emit(ExplorerEvent::OpenQuery { connection, sql: String::new(), run: false });
+            cx.emit(Intent::OpenSql { connection, sql: String::new(), run: false });
         }
     }
 
@@ -725,7 +717,7 @@ impl Explorer {
         let Some((connection, obj)) = self.any_object(node, cx) else { return };
         let Some(engine) = self.connections.read(cx).profile(connection).map(|p| p.engine) else { return };
         let sql = jnana_db::preview_sql(engine, &obj, PREVIEW_LIMIT);
-        cx.emit(ExplorerEvent::OpenQuery { connection, sql, run: false });
+        cx.emit(Intent::OpenSql { connection, sql, run: false });
     }
 
     fn selected_node(&self, cx: &App) -> Option<SharedString> {
@@ -735,7 +727,7 @@ impl Explorer {
     /// Opens the table's table tab (or brings it forward).
     fn preview(&mut self, node: &SharedString, cx: &mut Context<Self>) {
         let Some((connection, obj)) = self.object(node, cx) else { return };
-        cx.emit(ExplorerEvent::OpenTable { connection, schema: obj.schema.into(), name: obj.name.into() });
+        cx.emit(Intent::OpenTable { connection, schema: obj.schema.into(), name: obj.name.into() });
     }
 
     fn copy(&self, node: &SharedString, qualified: bool, cx: &mut Context<Self>) {
