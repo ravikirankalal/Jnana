@@ -165,7 +165,9 @@ impl ResultRows {
     pub fn render(&self, format: TextFormat, options: &FormatOptions) -> String {
         let lines = match format {
             TextFormat::Tsv => self.delimited(options, '\t', tsv_field),
-            TextFormat::Csv => self.delimited(options, ',', csv_field),
+            // CSV always writes NULL as an empty field ('' is ""), copied or
+            // saved (project owner, 5 Dec); the other formats keep the option.
+            TextFormat::Csv => self.delimited(&FormatOptions { null_as_empty: true, ..options.clone() }, ',', csv_field),
             TextFormat::Json => self.json(options),
             TextFormat::Markdown => self.markdown(options),
             TextFormat::SqlInsert => self.inserts(options),
@@ -242,7 +244,10 @@ impl ResultRows {
     /// Oracle, which has no multi-row VALUES before 23ai, one INSERT per row.
     fn inserts(&self, options: &FormatOptions) -> Vec<String> {
         let engine = self.engine;
-        let table = self.table.as_deref().unwrap_or(FALLBACK_TABLE);
+        // The placeholder name as the engine stores an unquoted one, so it is
+        // written unquoted (Oracle's EXPORTED_ROWS, not "exported_rows").
+        let fallback = crate::logic::fold_unquoted(FALLBACK_TABLE, engine);
+        let table = self.table.as_deref().unwrap_or(&fallback);
         let quote = |s: &str| match engine {
             Some(engine) => quote_ident(s, engine),
             None => jnana_db::sql::quote_ident_standard(s),
@@ -412,10 +417,38 @@ fn sql_value(value: Option<&str>, kind: ValueKind, engine: Option<Engine>) -> St
     match value {
         None => "NULL".into(),
         Some(v) if kind == ValueKind::Number && is_sql_number(v) => v.to_string(),
+        Some(v) if kind == ValueKind::Binary && binary_hex(v, engine).is_some() => {
+            binary_literal(&binary_hex(v, engine).unwrap_or_default(), engine)
+        }
         Some(v) => match engine {
             Some(engine) => quote_literal(v, engine),
             None => jnana_db::sql::quote_literal_standard(v),
         },
+    }
+}
+
+/// The hex digits of a binary value as the engines print it: PostgreSQL
+/// `\xdeadbeef`, MySQL and MariaDB `0xDEADBEEF`, Oracle `DEADBEEF` (bare
+/// hex only there). `None` for anything else (it is then written as text).
+fn binary_hex(v: &str, engine: Option<Engine>) -> Option<String> {
+    let v = v.trim();
+    let prefixed = v.strip_prefix("\\x").or_else(|| v.strip_prefix("0x")).or_else(|| v.strip_prefix("0X"));
+    let digits = match (prefixed, engine) {
+        (Some(d), _) => d,
+        (None, Some(Engine::Oracle)) => v,
+        (None, _) => return None,
+    };
+    (digits.len() % 2 == 0 && digits.bytes().all(|b| b.is_ascii_hexdigit())).then(|| digits.to_ascii_uppercase())
+}
+
+/// A binary literal of `hex` that inserts the bytes, not their text:
+/// PostgreSQL `'\xDEADBEEF'::bytea`, MySQL `X'DEADBEEF'`, Oracle
+/// `HEXTORAW('DEADBEEF')`; standard SQL `X'…'` with no engine.
+fn binary_literal(hex: &str, engine: Option<Engine>) -> String {
+    match engine {
+        Some(Engine::Postgres) => format!("'\\x{hex}'::bytea"),
+        Some(Engine::Oracle) => format!("HEXTORAW('{hex}')"),
+        Some(Engine::MySql) | None => format!("X'{hex}'"),
     }
 }
 
@@ -502,7 +535,8 @@ mod tests {
 
     #[test]
     fn csv_follows_rfc_4180() {
-        assert_eq!(rows().render(TextFormat::Csv, &opts()), "id,Note,total\n2,NULL,NaN\n1,\"it's \"\"x\"\"\",12.50");
+        // Copied too, NULL is an empty field (never the text NULL).
+        assert_eq!(rows().render(TextFormat::Csv, &opts()), "id,Note,total\n2,,NaN\n1,\"it's \"\"x\"\"\",12.50");
         assert_eq!(
             rows().render(TextFormat::Csv, &FormatOptions::file(TextFormat::Csv)),
             "id,Note,total\r\n2,,NaN\r\n1,\"it's \"\"x\"\"\",12.50\r\n"
@@ -590,6 +624,44 @@ mod tests {
             orders().only(&[1]).render(TextFormat::SqlInsert, &opts()),
             "INSERT INTO public.orders (id, customer_id, status, total, placed_at) VALUES\n  (12, 45029, 'shipped', NULL, '2026-11-30 19:21:45+00');"
         );
+    }
+
+    #[test]
+    fn copied_csv_tells_null_from_the_empty_string_and_tsv_keeps_its_option() {
+        let columns = vec![Column::new("a", "text")];
+        let rows = ResultRows::new(columns, Arc::new(vec![None, Some("".into())]), Arc::new(vec![0, 1]));
+        assert_eq!(rows.render(TextFormat::Csv, &FormatOptions { header: false, ..opts() }), "\n\"\"");
+        assert_eq!(rows.render(TextFormat::Tsv, &FormatOptions { header: false, ..opts() }), "NULL\n");
+    }
+
+    #[test]
+    fn binary_values_insert_their_bytes_per_engine() {
+        let one = |value: &str, engine| {
+            ResultRows::new(vec![Column::new("data", if engine == Engine::Oracle { "RAW" } else { "bytea" })], Arc::new(vec![Some(value.into())]), Arc::new(vec![0]))
+                .with_source(Some("blobs".into()), engine)
+                .render(TextFormat::SqlInsert, &FormatOptions { header: false, ..opts() })
+        };
+        assert_eq!(one("\\xdeadbeef", Engine::Postgres), "INSERT INTO blobs VALUES\n  ('\\xDEADBEEF'::bytea);");
+        let mysql = ResultRows::new(vec![Column::new("data", "BLOB")], Arc::new(vec![Some("0xDEADBEEF".into())]), Arc::new(vec![0]))
+            .with_source(Some("blobs".into()), Engine::MySql)
+            .render(TextFormat::SqlInsert, &FormatOptions { header: false, ..opts() });
+        assert_eq!(mysql, "INSERT INTO `blobs` VALUES\n  (X'DEADBEEF');");
+        assert_eq!(one("DEADBEEF", Engine::Oracle), "INSERT INTO \"blobs\" VALUES (HEXTORAW('DEADBEEF'));");
+        // Not hex: written as text rather than guessed at.
+        assert_eq!(one("not hex", Engine::Postgres), "INSERT INTO blobs VALUES\n  ('not hex');");
+        assert_eq!(binary_hex("cafe", Some(Engine::MySql)), None, "MySQL binary values carry 0x");
+    }
+
+    #[test]
+    fn an_unknown_oracle_table_is_named_as_oracle_stores_it() {
+        let rows = ResultRows::new(vec![Column::new("ID", "NUMBER")], Arc::new(vec![Some("1".into())]), Arc::new(vec![0]))
+            .with_source(None, Engine::Oracle);
+        assert_eq!(rows.render(TextFormat::SqlInsert, &opts()), "INSERT INTO EXPORTED_ROWS (ID) VALUES (1);");
+        // A source typed in lower case is folded as Oracle folds it.
+        assert_eq!(crate::logic::export_table_name("select * from shop.orders", Engine::Oracle).as_deref(), Some("SHOP.ORDERS"));
+        assert_eq!(crate::logic::export_table_name("select * from \"Mixed\"", Engine::Oracle).as_deref(), Some("Mixed"));
+        assert_eq!(crate::logic::export_table_name("select * from Public.Orders", Engine::Postgres).as_deref(), Some("public.orders"));
+        assert_eq!(crate::logic::export_table_name("select * from Orders", Engine::MySql).as_deref(), Some("Orders"));
     }
 
     #[test]

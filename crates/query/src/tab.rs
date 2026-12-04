@@ -48,7 +48,7 @@ use crate::complete::SqlCompletions;
 use crate::export::ExportFormat;
 use crate::formats::{FormatOptions, ResultRows, TextFormat};
 use crate::plan::PlanGrid;
-use crate::logic::{RunTally, StepMark, derive_title, extra_keyword_ranges, first_table_name, format_sql};
+use crate::logic::{RunTally, StepMark, derive_title, export_table_name, extra_keyword_ranges, format_sql};
 use crate::messages::{self, Message, Tone};
 use crate::pins;
 use crate::file::ScriptFile;
@@ -2019,7 +2019,7 @@ impl QueryTab {
         let table = self.selected_table()?;
         let output = self.outputs.get(self.selected_output)?;
         let state = table.read(cx);
-        let rows = state.delegate().export_rows().with_source(first_table_name(&output.sql), output.engine);
+        let rows = state.delegate().export_rows().with_source(export_table_name(&output.sql, output.engine), output.engine);
         Some((rows, selected_rows(state, with_cell)))
     }
 
@@ -2160,7 +2160,7 @@ impl QueryTab {
             return;
         }
         let Some(output) = self.outputs.get(self.selected_output) else { return };
-        let rows = table.read(cx).delegate().export_rows().with_source(first_table_name(&output.sql), output.engine);
+        let rows = table.read(cx).delegate().export_rows().with_source(export_table_name(&output.sql, output.engine), output.engine);
         let directory = std::env::var_os("HOME").map(PathBuf::from).or_else(|| std::env::current_dir().ok()).unwrap_or_default();
         let name = format!("{}.{}", file_stem(&self.title), format.extension());
         let path = cx.prompt_for_new_path(&directory, Some(&name));

@@ -3,7 +3,7 @@
 
 use std::cmp::Ordering;
 
-use jnana_db::ValueKind;
+use jnana_db::{Engine, ValueKind};
 use jnana_db::sql::{TokenKind, tokenize};
 
 /// Longest title a tab shows before it is shortened with an ellipsis.
@@ -43,6 +43,27 @@ fn leading_comment(sql: &str) -> Option<String> {
 
 /// The first (possibly qualified) name after FROM, INTO, UPDATE, JOIN or TABLE.
 pub(crate) fn first_table_name(sql: &str) -> Option<String> {
+    first_table_name_by(sql, |part, _quoted| part.to_string())
+}
+
+/// An unquoted name as the server stores it: Oracle upper-cases it,
+/// PostgreSQL lower-cases it, MySQL keeps it as written.
+pub(crate) fn fold_unquoted(name: &str, engine: Option<Engine>) -> String {
+    match engine {
+        Some(Engine::Oracle) => name.to_uppercase(),
+        Some(Engine::Postgres) => name.to_lowercase(),
+        _ => name.to_string(),
+    }
+}
+
+/// [`first_table_name`] with each unquoted part as `engine` stores it, so
+/// quoting it again by the dialect's rule finds the same table (an Oracle
+/// `exported_rows` is `EXPORTED_ROWS`, not `"exported_rows"`).
+pub(crate) fn export_table_name(sql: &str, engine: Engine) -> Option<String> {
+    first_table_name_by(sql, |part, quoted| if quoted { part.to_string() } else { fold_unquoted(part, Some(engine)) })
+}
+
+fn first_table_name_by(sql: &str, part: impl Fn(&str, bool) -> String) -> Option<String> {
     let tokens: Vec<_> = tokenize_unknown(sql)
         .into_iter()
         .filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment))
@@ -68,10 +89,11 @@ pub(crate) fn first_table_name(sql: &str) -> Option<String> {
         if j >= tokens.len() || !is_name(j) {
             continue;
         }
-        let mut name = unquote(text(j));
+        let named = |i: usize| part(&unquote(text(i)), tokens[i].kind == TokenKind::QuotedIdent);
+        let mut name = named(j);
         while j + 2 < tokens.len() && text(j + 1) == "." && is_name(j + 2) {
             name.push('.');
-            name.push_str(&unquote(text(j + 2)));
+            name.push_str(&named(j + 2));
             j += 2;
         }
         return Some(name);

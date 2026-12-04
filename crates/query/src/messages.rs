@@ -161,6 +161,51 @@ pub fn for_drift(note: &str) -> Message {
     Message::new(tone, note.to_string(), None)
 }
 
+/// The severity db gives a DBMS_OUTPUT line (Oracle).
+pub const OUTPUT_SEVERITY: &str = "OUTPUT";
+
+/// What the server said while a statement ran, after its entry: one entry
+/// per notice (PostgreSQL's RAISE, MariaDB's warnings) titled as the
+/// terminal labels it ("WARNING: …", "Warning (Code 1365): …"), its tone by
+/// severity, DETAIL and HINT in the body; a statement's DBMS_OUTPUT lines
+/// (Oracle) as one entry.
+// Wired in the tab once db's StreamSummary carries `notices`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn for_notices(notices: &[jnana_db::Notice]) -> Vec<Message> {
+    let mut out = Vec::new();
+    let mut output: Vec<&str> = Vec::new();
+    let flush = |output: &mut Vec<&str>, out: &mut Vec<Message>| {
+        if !output.is_empty() {
+            out.push(Message::new(Tone::Info, "DBMS_OUTPUT", Some(output.join("\n"))));
+            output.clear();
+        }
+    };
+    for n in notices {
+        if n.severity == OUTPUT_SEVERITY {
+            output.push(&n.message);
+            continue;
+        }
+        flush(&mut output, &mut out);
+        let tone = match n.severity.to_ascii_uppercase().as_str() {
+            "WARNING" => Tone::Warning,
+            "ERROR" => Tone::Error,
+            _ => Tone::Info,
+        };
+        let (first, rest) = n.message.split_once('\n').unwrap_or((&n.message, ""));
+        // MariaDB's messages already carry their label ("Warning (Code n): …").
+        let title = if first.starts_with(n.severity) { first.to_string() } else { format!("{}: {first}", n.severity) };
+        let mut body: Vec<String> = Vec::new();
+        if !rest.is_empty() {
+            body.push(rest.to_string());
+        }
+        body.extend(n.detail.iter().map(|d| format!("DETAIL: {d}")));
+        body.extend(n.hint.iter().map(|h| format!("HINT: {h}")));
+        out.push(Message::new(tone, title, (!body.is_empty()).then(|| body.join("\n"))));
+    }
+    flush(&mut output, &mut out);
+    out
+}
+
 /// How a note that tells what was actually sent starts.
 const RAN_AS: &str = "Ran as:";
 
@@ -363,6 +408,36 @@ mod cancel_copy_tests {
         );
         let (_, lines) = cancel_unavailable_copy("x", &jnana_db::CancelUnavailable::ServerTooOld { version: "12.2.0.1".into() });
         assert_eq!(lines[0], "Stopping a statement needs Oracle 18c or later; this server is 12.2.0.1.");
+    }
+
+    fn notice(severity: &'static str, message: &str) -> jnana_db::Notice {
+        jnana_db::Notice { severity, message: message.into(), detail: None, hint: None }
+    }
+
+    #[test]
+    fn notices_get_their_tone_by_severity_and_output_one_entry() {
+        let mut raised = notice("WARNING", "refund queue is long");
+        raised.hint = Some("Run the sweeper.".into());
+        let ms = for_notices(&[
+            notice("NOTICE", "refund queue: 40000 rows"),
+            raised,
+            notice("Warning", "Warning (Code 1365): Division by 0"),
+            notice("Note", "Note (Code 1051): Unknown table 'shop.t'"),
+            notice(OUTPUT_SEVERITY, "line 1"),
+            notice(OUTPUT_SEVERITY, "line 2"),
+        ]);
+        let got: Vec<_> = ms.iter().map(|m| (m.tone, m.title.as_str(), m.body.as_deref())).collect();
+        assert_eq!(
+            got,
+            vec![
+                (Tone::Info, "NOTICE: refund queue: 40000 rows", None),
+                (Tone::Warning, "WARNING: refund queue is long", Some("HINT: Run the sweeper.")),
+                (Tone::Warning, "Warning (Code 1365): Division by 0", None),
+                (Tone::Info, "Note (Code 1051): Unknown table 'shop.t'", None),
+                (Tone::Info, "DBMS_OUTPUT", Some("line 1\nline 2")),
+            ]
+        );
+        assert!(for_notices(&[]).is_empty());
     }
 }
 
