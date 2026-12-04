@@ -59,10 +59,12 @@ while true; do
   start=$(date +%s)
   echo "running $(now_iso) for: $owners" > "$B/status"
 
+  # --keep-going: one owner's broken crate never hides the diagnostics of the
+  # crates that don't depend on it (scheduling only; fingerprints are unchanged).
   if echo "$owners" | grep -qw full; then
-    cmd=(cargo build --workspace --message-format=short)
+    cmd=(cargo build --workspace --keep-going --message-format=short)
   else
-    cmd=(cargo check --workspace --all-targets --message-format=short)
+    cmd=(cargo check --workspace --all-targets --keep-going --message-format=short)
   fi
   "${cmd[@]}" > "$B/last.log" 2>&1
   rc=$?
