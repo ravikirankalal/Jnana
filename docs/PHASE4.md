@@ -78,6 +78,8 @@ Phase 4 implements the architecture review in `docs/HLD-REVIEW.md` (findings R1�
 - Batch B: run all its unit, live and headless tests; the Oracle no-privilege live case needs `JNANA_ORACLE_NOPRIV=user/password`; flip `ORACLE_BREAK_VERIFIED` only if the break test passes; compare at 2x against Shell `sessions`, `joinPicker`, `sharePicker`, `noCancel` and SessionsSetting.
 - PR #60 review: run the new gate (`WITH … UPDATE`), Run again (`StreamSummary.sent`) and status-Reconnect tests. Known gaps to decide in QA: a writable CTE without WHERE (`WITH x AS (DELETE FROM t RETURNING id) SELECT …`) is not confirmed; a SET rolled back inside a transaction is still offered in "not restored" after a reconnect (CodeRabbit 4791357516, deferred).
 
+- QA round 1 (4 Dec, fixes 08892d8, 43cb9f8, 7173f5d on phase4/batch-C): MySQL executable comments `/*! … */` now reach the gate (a safety gap since batch B); Oracle `ALTER SESSION` no longer counts as committing DDL; table tabs fall back to `Engine::DEFAULT` when the profile is missing (a batch C regression); the remaining failures were stale tests or test support. Open after phase 4: opening the connection dialog at a section (Edit → Safety) doesn't scroll that section into view, because the kit Dialog has no scroll handle.
+
 - `cargo test --workspace --all-targets` passes; live tests pass against local PostgreSQL, MariaDB and Oracle; visual regression passes; the app is checked at 2x against the approved mockups.
 
 ## Steps
