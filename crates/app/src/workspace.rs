@@ -1071,7 +1071,24 @@ impl Workspace {
     }
 
     /// Moves the query tab to another open connection and follows it there.
-    fn move_tab(&mut self, tab: &Entity<QueryTab>, to: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+    /// As the last tab of a session with an open transaction it asks first
+    /// (`GuardReason::LeaveSession`); Cancel keeps it there.
+    pub fn move_tab(&mut self, tab: &Entity<QueryTab>, to: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if tab.read(cx).connection(cx) != Some(to)
+            && let Some(key) = files::leaving_ends_transaction(tab, cx)
+        {
+            let this = cx.entity().downgrade();
+            let tab = tab.clone();
+            let reason = jnana_query::txn::GuardReason::LeaveSession { session: key.session.number() };
+            jnana_query::txn::guard(key, reason, window, cx, move |window, cx| {
+                _ = this.update(cx, |this, cx| this.move_tab_now(&tab, to, window, cx));
+            });
+            return;
+        }
+        self.move_tab_now(tab, to, window, cx);
+    }
+
+    fn move_tab_now(&mut self, tab: &Entity<QueryTab>, to: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if !self.conns.move_query(tab, to) {
             return;
         }

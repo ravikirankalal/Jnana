@@ -73,40 +73,47 @@ fn a_table_tab_has_the_table_query_bar_and_a_header_sort_reruns_it(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn the_edit_check_waits_for_the_tab_to_stay_in_front(cx: &mut TestAppContext) {
+fn switching_through_table_tabs_checks_only_the_front_one_without_a_wait(cx: &mut TestAppContext) {
     let ui = boot(cx);
-    // The suite has no database, so a check that runs finds no connection
-    // and stays "asked"; what matters here is when it runs.
+    ui.settle_connection(cx);
+    // The metadata lane without a server: reads start, and answer when released.
+    let id = profile().id;
+    let fake = cx.update(|cx| jnana_connections::Connections::global(cx).update(cx, |c, _| c.simulate_metadata(id)));
     let check = |cx: &mut TestAppContext, tab: &gpui_kit::Entity<jnana_query::QueryTab>| {
         tab.read_with(cx, |t, cx| t.results_controls().read(cx).edit_check_state())
     };
-    let orders_tab = ui.open_table(cx, "public", "orders");
-    ui.settle_connection(cx);
-    let t = orders_tab.clone();
-    ui.act(cx, move |window, cx| {
-        t.update(cx, |t, cx| t.replay_table_run(jnana_db::Engine::Postgres, orders(0), window, cx))
-    });
-    ui.look(cx, |_, _| ());
-    assert!(orders_tab.read_with(cx, |t, _| t.results_from_table_query()), "the table's own results");
-    assert_eq!(check(cx, &orders_tab), "waiting", "nothing is read the moment the tab shows");
+    let mut tabs = Vec::new();
+    for n in 1..=5 {
+        let tab = ui.open_table(cx, "public", &format!("t{n}"));
+        let t = tab.clone();
+        ui.act(cx, move |window, cx| {
+            t.update(cx, |t, cx| t.replay_table_run(jnana_db::Engine::Postgres, orders(0), window, cx))
+        });
+        // Drawn in front: it asks at once, no wait.
+        ui.look(cx, |_, _| ());
+        assert_eq!(check(cx, &tab), "loading", "t{n} asks the moment it is in front");
+        tabs.push(tab);
+    }
+    // The lane was idle for t1, so its read runs; t2–t4 were passed: each
+    // was replaced in the shared slot before it ran.
+    assert_eq!(fake.started(), vec!["public.t1".to_string()]);
+    assert_eq!(fake.queued(), 1, "one read waits: the front tab's");
+    for tab in &tabs[1..4] {
+        assert_eq!(check(cx, tab), "superseded");
+    }
+    assert_eq!(check(cx, &tabs[4]), "loading");
 
-    // Passed on the way: another tab comes forward before the wait ends,
-    // and orders is still hidden when it ends.
-    ui.open_table(cx, "public", "customers");
-    ui.look(cx, |_, _| ());
-    cx.executor().advance_clock(std::time::Duration::from_secs(2));
-    cx.run_until_parked();
-    assert_eq!(check(cx, &orders_tab), "due", "a hidden tab does not draw, so nothing runs");
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    ui.open_table(cx, "public", "orders");
-    ui.look(cx, |_, _| ());
-    assert_eq!(check(cx, &orders_tab), "waiting", "a tab hidden when its wait ended waits again");
-
-    // Stays in front: the check runs.
-    cx.executor().advance_clock(std::time::Duration::from_secs(1));
-    cx.run_until_parked();
-    ui.look(cx, |_, _| ());
-    assert_eq!(check(cx, &orders_tab), "asked", "a tab that stays in front checks whether it can be edited");
+    // Answers: the front tab's check ends without any clock moving.
+    fake.release();
+    for _ in 0..400 {
+        cx.run_until_parked();
+        if check(cx, &tabs[4]) == "started" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(check(cx, &tabs[4]), "started");
+    assert_eq!(fake.started(), vec!["public.t1".to_string(), "public.t5".to_string()], "nothing read for the tabs passed");
 }
 
 #[gpui_kit::test]

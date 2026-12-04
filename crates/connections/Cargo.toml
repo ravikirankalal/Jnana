@@ -17,7 +17,7 @@ futures.workspace = true
 
 [features]
 # Sessions without a server for headless tests (Connections::simulate_session).
-test-support = []
+test-support = ["jnana-db/test-support"]
 
 [dev-dependencies]
 jnana-db = { workspace = true, features = ["test-support"] }

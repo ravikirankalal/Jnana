@@ -14,7 +14,7 @@ mod status;
 
 pub use dialog::{Mode, Section, StartView, open_connection_dialog};
 pub use jnana_db::SchemaSnapshot;
-pub use model::{ConnStatus, Connections, ConnectionsEvent, SessionView};
+pub use model::{ConnStatus, Connections, ConnectionsEvent, MetaSource, SessionView};
 pub use projection::{SessionKey, SessionNotice, TxnEnding};
 pub use sessions::{AttachError, LeaveError, TabRole};
 pub use status::StatusIndicator;
