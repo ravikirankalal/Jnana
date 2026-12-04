@@ -52,8 +52,11 @@ pub struct Preview {
     pub columns: Option<Vec<ColumnLine>>,
     /// Tables: "Reading columns…" or why they could not be read.
     pub columns_note: Option<SharedString>,
-    /// Recent queries: the Show history button under the facts.
+    /// Recent queries: the Show result history button under the facts.
     pub show_history: bool,
+    /// Recent queries: what ↵ does, under the button ("↵ opens it in
+    /// orders_report.sql, with the statement selected").
+    pub hint: Option<SharedString>,
 }
 
 /// Longest file location the preview's fact line shows whole.
@@ -188,6 +191,7 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
         columns: None,
         columns_note: None,
         show_history: false,
+        hint: None,
     };
     match (&item.kind, &item.target) {
         (Kind::Table, Target::Table { schema, rows, size, object, .. }) => {
@@ -262,8 +266,15 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
             } else {
                 out.facts.push(fact("Error", summary.lines().next().unwrap_or_default().to_string()));
             }
-            // The run count, and the results kept once counted.
-            out.facts.push(fact("History", super::sources::runs_line(*runs, cx.kept)));
+            // The run count on its connection, and the results kept once
+            // counted (decision 8: Result history is what keeps them).
+            let conn = if item.conn_name.as_ref() == "—" { "" } else { item.conn_name.as_ref() };
+            out.facts.push(fact("Results", super::sources::runs_line(*runs, conn, cx.kept)));
+            let target = match item.target.live_file().and_then(std::path::Path::file_name) {
+                Some(name) => name.to_string_lossy().to_string(),
+                None => super::actions::orphan_target(item),
+            };
+            out.hint = Some(format!("↵ opens it in {target}, with the statement selected").into());
         }
         (Kind::Scratch, Target::File { .. }) => {
             out.place = "scratch file".into();
@@ -381,6 +392,7 @@ mod tests {
         use chrono::TimeZone as _;
         let now = chrono::Local.with_ymd_and_hms(2026, 12, 4, 14, 35, 0).unwrap();
         let mut q = crate::palette::index::tests::item(Kind::Query, "select status, count(*) from orders");
+        q.conn_name = "shop".into();
         q.target = Target::Query {
             connection: uuid::Uuid::nil(),
             key: jnana_db::QueryKey([1; 16]),
@@ -404,12 +416,13 @@ mod tests {
         };
         let p = preview(&q, &pcx(Some(3)));
         let fact_of = |p: &Preview, k: &str| p.facts.iter().find(|(key, _)| key.as_ref() == k).map(|(_, v)| v.to_string());
-        assert!(p.show_history, "the History button");
+        assert!(p.show_history, "the Show result history button");
         assert_eq!(p.place, "ran 2 Dec");
         assert_eq!(fact_of(&p, "Ran").as_deref(), Some("2 Dec 09:12, 2 days ago"), "dates read “2 Dec”");
         assert_eq!(fact_of(&p, "Result").as_deref(), Some("5 rows in 18.0 ms"));
-        assert_eq!(fact_of(&p, "History").as_deref(), Some("48 runs, 3 results kept"));
-        assert_eq!(fact_of(&preview(&q, &pcx(None)), "History").as_deref(), Some("48 runs"), "before the count arrives");
+        assert_eq!(fact_of(&p, "Results").as_deref(), Some("48 runs on shop, 3 results kept"), "board 7.2");
+        assert_eq!(fact_of(&preview(&q, &pcx(None)), "Results").as_deref(), Some("48 runs on shop"), "before the count arrives");
+        assert_eq!(p.hint.as_deref(), Some("↵ opens it in shop scratch, with the statement selected"), "no file to go back to");
         assert!(!preview(&crate::palette::index::tests::item(Kind::File, "a.sql"), &pcx(None)).show_history);
     }
 

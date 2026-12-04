@@ -159,10 +159,13 @@ pub fn query_sub(ok: bool, summary: &str, elapsed: Duration, runs: u64) -> Strin
     if runs > 1 { format!("{} runs · {last}", fmt::count(runs)) } else { last }
 }
 
-/// "48 runs", "1 run"; with the results kept once counted: "48 runs, 3
-/// results kept".
-pub fn runs_line(runs: u64, kept: Option<u64>) -> String {
-    let runs_text = if runs == 1 { "1 run".to_string() } else { format!("{} runs", fmt::count(runs)) };
+/// The preview's Results line: "48 runs on shop", "1 run on shop"; with
+/// the results kept once counted: "48 runs on shop, 3 results kept".
+pub fn runs_line(runs: u64, connection: &str, kept: Option<u64>) -> String {
+    let mut runs_text = if runs == 1 { "1 run".to_string() } else { format!("{} runs", fmt::count(runs)) };
+    if !connection.is_empty() {
+        runs_text.push_str(&format!(" on {connection}"));
+    }
     match kept {
         Some(0) | None => runs_text,
         Some(1) => format!("{runs_text}, 1 result kept"),
@@ -241,20 +244,10 @@ pub fn merge_queries(queries: &mut Vec<RecentQuery>, more: Vec<RecentQuery>) -> 
     true
 }
 
-/// How many distinct results History keeps for a query's runs. Pages
-/// through its runs (a stopgap until History counts them itself); run it
-/// on a background thread.
+/// How many results History keeps for a query's runs (History counts
+/// them in one read).
 pub fn kept_results(history: &History, key: QueryKey) -> Option<u64> {
-    let mut kept = HashSet::new();
-    let mut before = None;
-    loop {
-        let page = history.runs(key, &RunFilter::default(), before, 2_000).ok()?;
-        kept.extend(page.runs.iter().filter_map(|r| r.result.result()));
-        match page.next {
-            Some(next) => before = Some(next),
-            None => return Some(kept.len() as u64),
-        }
-    }
+    history.kept_results(key).ok()
 }
 
 /// The palette items for recent queries.
@@ -287,7 +280,6 @@ pub fn query_items(queries: &[RecentQuery], names: &HashMap<Uuid, String>, memor
                 icon: AppIcon::History,
                 used: memory.get(&key).map(|u| u.last),
                 rank: rank as u32,
-                day: day_of(s.last_run, local_now),
                 target: Target::Query {
                     connection: s.connection,
                     key: s.key,
@@ -360,6 +352,8 @@ pub fn gather(
     for (ix, c) in commands.iter().enumerate() {
         let key = format!("{}:{}", if c.pane { "pane" } else { "action" }, c.id);
         items.push(Item {
+            meta: c.meta.clone(),
+            keywords: c.keywords.into(),
             used: used(&key),
             rank: ix as u32,
             target: Target::Command(ix),
@@ -554,6 +548,7 @@ fn base(kind: Kind, key: String, label: impl Into<SharedString>) -> Item {
         bad: false,
         file_note: SharedString::default(),
         meta: SharedString::default(),
+        keywords: SharedString::default(),
         connection: None,
         conn_name: SharedString::default(),
         env: None,
@@ -565,7 +560,6 @@ fn base(kind: Kind, key: String, label: impl Into<SharedString>) -> Item {
         favorite: false,
         used: None,
         rank: 0,
-        day: 0,
         target: Target::Command(0),
     }
 }
@@ -704,10 +698,11 @@ mod tests {
         assert_eq!(query_sub(true, "6 rows", ms, 1), "6 rows · 84.0 ms");
         assert_eq!(query_sub(true, "6 rows", ms, 48), "48 runs · 6 rows · 84.0 ms");
         assert_eq!(query_sub(false, "relation \"x\" does not exist\nLINE 1", ms, 1), "failed: relation \"x\" does not exist");
-        assert_eq!(runs_line(1, None), "1 run");
-        assert_eq!(runs_line(48, Some(3)), "48 runs, 3 results kept");
-        assert_eq!(runs_line(48, Some(1)), "48 runs, 1 result kept");
-        assert_eq!(runs_line(2, Some(0)), "2 runs");
+        assert_eq!(runs_line(1, "shop", None), "1 run on shop");
+        assert_eq!(runs_line(48, "shop", Some(3)), "48 runs on shop, 3 results kept", "board 7.2");
+        assert_eq!(runs_line(48, "shop", Some(1)), "48 runs on shop, 1 result kept");
+        assert_eq!(runs_line(2, "shop", Some(0)), "2 runs on shop");
+        assert_eq!(runs_line(2, "", None), "2 runs");
     }
 
     fn run(id: i64, source: RunSource) -> RunRecord {

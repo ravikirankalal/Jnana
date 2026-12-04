@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use gpui_kit::{App, ClipboardItem, Context, Entity, EntityId, SharedString, WeakEntity, Window};
+use gpui_kit::{App, ClipboardItem, Context, Entity, EntityId, Focusable as _, SharedString, WeakEntity, Window};
 use jnana_connections::ConnectionRegistry;
 use jnana_db::RunSource;
 use jnana_query::QueryTab;
@@ -25,8 +25,11 @@ pub enum RowAction {
     Primary,
     Secondary,
     Copy,
-    /// A recent query's run history, in a history tab (⌘Y).
-    ShowHistory,
+    /// A recent query in a new query tab on its connection, not run.
+    OpenInNewTab,
+    /// A recent query's runs and kept results, in its Result history tab
+    /// (decision 8: no key).
+    ShowResultHistory,
     ShowDetails,
 }
 
@@ -37,13 +40,12 @@ pub struct ActionEntry {
     pub icon: AppIcon,
     /// The keystroke shown, as GPUI parses it.
     pub key: Option<&'static str>,
+    /// A divider above it, setting it apart from the entries before.
+    pub separated: bool,
 }
 
-/// Show history's keystroke (⌘Y), as everywhere else.
-pub const SHOW_HISTORY_KEY: &str = "secondary-y";
-
 fn entry(action: RowAction, label: impl Into<SharedString>, icon: AppIcon, key: Option<&'static str>) -> ActionEntry {
-    ActionEntry { action, label: label.into(), icon, key }
+    ActionEntry { action, label: label.into(), icon, key, separated: false }
 }
 
 /// Every action of an item, the default first.
@@ -62,12 +64,16 @@ pub fn actions_for(item: &Item) -> Vec<ActionEntry> {
                 Some(name) => (name, AppIcon::Scripts),
                 None => (orphan_target(item), AppIcon::Scratch),
             };
-            let (open, run_label) = (format!("Open in {name}"), format!("Run in {name}"));
+            // As drawn on board 7.10 (decision 8).
             vec![
-                entry(A::Primary, open, open_icon, enter),
-                entry(A::Secondary, run_label, AppIcon::Run, run),
+                entry(A::Primary, format!("Open in {name}"), open_icon, enter),
+                entry(A::Secondary, "Open and run", AppIcon::Run, run),
+                entry(A::OpenInNewTab, "Open in new tab", AppIcon::Add, None),
                 entry(A::Copy, "Copy SQL", AppIcon::Copy, copy),
-                entry(A::ShowHistory, "Show history", AppIcon::History, Some(SHOW_HISTORY_KEY)),
+                ActionEntry {
+                    separated: true,
+                    ..entry(A::ShowResultHistory, "Show result history", AppIcon::ResultHistory, None)
+                },
             ]
         }
         Kind::Table => vec![
@@ -125,9 +131,13 @@ pub fn perform(
             };
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
-        (RowAction::ShowHistory, Target::Query { connection, key, sql, .. }) => {
+        (RowAction::ShowResultHistory, Target::Query { connection, key, sql, .. }) => {
             let (connection, key, sql) = (*connection, *key, sql.to_string());
             _ = ws.update(cx, |ws, cx| ws.show_history(connection, key, Some(sql), window, cx));
+        }
+        (RowAction::OpenInNewTab, Target::Query { connection, sql, .. }) => {
+            let (connection, sql) = (*connection, sql.to_string());
+            _ = ws.update(cx, |ws, cx| ws.open_sql_tab(connection, sql, window, cx));
         }
         (RowAction::ShowDetails, Target::Table { connection, schema, name, .. }) => {
             let i = Intent::ShowDetails { connection: *connection, schema: schema.clone(), name: name.clone() };
@@ -214,8 +224,26 @@ fn run_command(ws: &WeakEntity<Workspace>, command: &PaletteCommand, window: &mu
             jnana_ui::AppPrefs::update(cx, |p| p.theme = mode);
             jnana_ui::apply_theme_mode(mode, Some(window), cx);
         }
+        (Route::TerminalSettings, _) => {
+            if let Some(terminal) = front_terminal(ws, cx) {
+                terminal.update(cx, |t, cx| t.open_settings(window, cx));
+            }
+        }
+        (Route::ResetTerminalSettings, _) => {
+            if let Some(terminal) = front_terminal(ws, cx) {
+                terminal.update(cx, |t, cx| t.reset_settings(window, cx));
+            }
+        }
+        (Route::TerminalPreferences, _) => crate::preferences::open_terminal_preferences(window, cx),
+        // The palette switches its own scope and stays open (view::run).
+        (Route::RecentQueries, _) => {}
         (_, None) => {}
     }
+}
+
+/// The terminal in front of the window, if one is.
+fn front_terminal(ws: &WeakEntity<Workspace>, cx: &App) -> Option<Entity<jnana_terminal::TerminalTab>> {
+    ws.upgrade()?.read(cx).front_terminal()
 }
 
 /// What a recent query with no file to go back to (it ran in an unsaved
@@ -276,6 +304,10 @@ fn open_in_file(
             }
             None => {}
         }
+        // The keyboard goes to the statement just selected, whether the tab
+        // was opened or only brought forward.
+        let focus = tab.focus_handle(cx);
+        focus.focus(window, cx);
     });
 }
 
@@ -344,7 +376,11 @@ mod tests {
     #[test]
     fn a_query_without_a_file_opens_and_runs_in_its_connection_s_scratch_file() {
         let q = query(None);
-        assert_eq!(labels(&q), vec!["Open in shop scratch", "Run in shop scratch", "Copy SQL", "Show history"], "as drawn");
+        assert_eq!(
+            labels(&q),
+            vec!["Open in shop scratch", "Open and run", "Open in new tab", "Copy SQL", "Show result history"],
+            "as drawn on board 7.10"
+        );
         assert_eq!(actions_for(&q)[0].icon, AppIcon::Scratch);
     }
 
@@ -352,7 +388,11 @@ mod tests {
     fn a_query_from_a_file_opens_and_runs_there_while_it_exists() {
         let path = std::path::PathBuf::from("reports").join("monthly.sql");
         let here = query(Some(QueryFile { path: path.clone(), exists: true }));
-        assert_eq!(labels(&here), vec!["Open in monthly.sql", "Run in monthly.sql", "Copy SQL", "Show history"], "as drawn");
+        assert_eq!(
+            labels(&here),
+            vec!["Open in monthly.sql", "Open and run", "Open in new tab", "Copy SQL", "Show result history"],
+            "as drawn on board 7.10"
+        );
         assert_eq!(here.target.live_file(), Some(path.as_path()));
         assert_eq!(actions_for(&here)[0].icon, AppIcon::Scripts);
 
@@ -362,13 +402,18 @@ mod tests {
     }
 
     #[test]
-    fn a_recent_query_shows_its_history_with_command_y() {
+    fn a_recent_query_shows_its_result_history_with_no_key() {
         let q = query(None);
-        let show = actions_for(&q).into_iter().find(|e| e.action == RowAction::ShowHistory).expect("Show history is listed");
-        assert_eq!(show.label, "Show history", "as drawn on the phase 7 canvas, replacing “Show in query history”");
-        assert_eq!(show.key, Some("secondary-y"));
-        assert_eq!(show.icon, AppIcon::History);
-        // Only recent queries have a history to show.
-        assert!(!actions_for(&item(Kind::Table, "orders")).iter().any(|e| e.action == RowAction::ShowHistory));
+        let entries = actions_for(&q);
+        let show = entries.iter().find(|e| e.action == RowAction::ShowResultHistory).expect("Show result history is listed");
+        assert_eq!(show.label, "Show result history", "decision 8");
+        assert_eq!(show.key, None, "Result history has no keyboard shortcut");
+        assert_eq!(show.icon, AppIcon::ResultHistory);
+        assert!(show.separated, "set apart, as drawn");
+        assert_eq!(entries.iter().filter(|e| e.separated).count(), 1);
+        let new_tab = entries.iter().find(|e| e.action == RowAction::OpenInNewTab).expect("Open in new tab is listed");
+        assert_eq!(new_tab.key, None);
+        // Only recent queries have results to show.
+        assert!(!actions_for(&item(Kind::Table, "orders")).iter().any(|e| e.action == RowAction::ShowResultHistory));
     }
 }
