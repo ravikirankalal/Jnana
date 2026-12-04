@@ -130,9 +130,9 @@ Phase 7 runs in parallel with phase 6 (`docs/PHASE6.md`). It turns query history
 
 | Step | State |
 |---|---|
-| 1 Plan and mockups | Approved 4 Dec (decision 7) |
-| 2 Store | Built (#72, 2134005; console gaps ef3dc9f, 3d75120): history.db, global SHA-256 dedup with a byte compare, LRU result budget, incremental vacuum, jsonl import. Deviations: `HistoryRunId`, `result_streak` → Option, `result_usage()` added. Tests written, run in QA |
-| 3 Recording | Automatic in the db layer (#72); callers pass their source: query crate done (#73, b2832be, be8fd6a: file, scratch, query tab; Show history seam `QueryTabEvent::ShowHistory`), terminal (#70, terminal-owner), scratch flag in the app (terminal-owner) |
-| 4 History tab | — |
-| 5 Integration | — |
-| 6 QA | — |
+| 1 Plan and mockups | Approved 4 Dec (decisions 7 and 8; canvas version 27). Commits: aba8edd, 9da2778, 55361e2, ab64c2b, 5e89ffd, 638760d, 0d62dd9, 717aa48, 912cade |
+| 2 Store | Built, tests written, not run (QA). #72 (2134005; console gaps ef3dc9f, 3d75120; also a90830c, c275e41, f0584fa, 1161470, a25fc29): `history.db` (schema 2), global SHA-256 dedup with a byte compare, LRU result budget, incremental vacuum, jsonl import, `clear_all` and `clear_connection`. Deviations: `HistoryRunId`, `result_streak` → Option, `result_usage()` added |
+| 3 Recording | Built, tests written, not run (QA). Automatic in the db layer (#72); callers pass their source: query crate (#73: file, scratch, query tab), terminal (#70), palette. Each run records its shape, columns, command tag, rows affected, error, key rule and change summary. Commits: be8fd6a, e157f90, b2832be, 03ca1d0, f409296, 2e458f5 |
+| 4 History tab | Built, tests written, not run (QA). `crates/history`: the Result history tab (read-only), timeline and filters, folded unchanged runs, read-only grid, Compare by shape (cell, row, table, message), icons from `AppIcon`. Commits: 6cea613, 67062f0, b4fccb7, 40faf85, 519d226, c507357, 48f72f6, 6e909b6, 5f530d4 |
+| 5 Integration | Built, tests written, not run (QA). Recent queries in ⌘K `!` and ⌘Y (the Query history dialog retired), "Show result history" row action, Preferences › History (limits, Keep results, Clear history with `HistoryCleared`), `AppIcon` entries. Commits: acd969b, 9c47850, 14c5282, a79dbf3, efef0de, 4791cbd, 100284c, d7fafad, 1b51c28 |
+| 6 QA | Not started: unit and headless tests, the 100,000-run scale test, live databases and the visual check are all still to run |

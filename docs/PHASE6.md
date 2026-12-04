@@ -163,8 +163,8 @@ The canvas records which idea comes from which app.
 
 | Step | State |
 |---|---|
-| 1 Plan and mockups | Approved 4 Dec (https://claude.ai/artifact/L7Nf4taz5kkwGMeS5z1iPc); Refused artboard updated for decision 10 |
-| 2 Console layer | — |
-| 3 Terminal tab | — |
-| 4 Shell integration | — |
-| 5 QA | — |
+| 1 Plan and mockups | Approved 4 Dec (https://claude.ai/artifact/L7Nf4taz5kkwGMeS5z1iPc); Refused artboard updated for decision 10. Commits: ad37ebb, 68e5586, 79f57dd, 3b400e6, f94ee0b, 0f9fde7, 76cd34f |
+| 2 Console layer | Built, tests written, not run (QA). `jnana_db::console` (meta-commands per engine, refusals, file commands, per-terminal settings and snapshot/restore, `ConsoleDefaults` per engine), terminal connections (`Connection::open_terminal`), the Oracle LIMIT → FETCH FIRST rewrite. Commits: 37b39d5, 3f7af34, 9eb7699, 0a1841c, caec476, 5da2ded, 77e30c9, 3a9fd8e, 042e21a, 68d7b98 |
+| 3 Terminal tab | Built, tests written, not run (QA). `crates/terminal`: prompt, editor, completion, ⌃R search, blocks, copy actions, status header, settings sheet, file references, per-terminal saved state. Commits: 67fa1a6, 2e458f5, 00a0187, 1b60083, 1c01877, 06b58e6 |
+| 4 Shell integration | Built, tests written, not run (QA). Tab kind in the strip, `` Ctrl+` `` new terminal, palette actions, pool popover entries, Preferences › Terminal (defaults per engine), session restore. Commits: 3617f29, bfc812d, efef0de, cf61917, 4791cbd |
+| 5 QA | Not started: live tests on all three engines, 2x visual check and app tests all still to run |

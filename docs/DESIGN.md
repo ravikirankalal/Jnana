@@ -14,7 +14,7 @@ disagree, the guides win.
 | Always-available actions | Run (statement at cursor / selection / script), Cancel, switch connection, new tab |
 | Information needed to decide | Which server and session you are on, transaction state, what exactly ran, how long it took, how many rows, whether rows were cut off |
 | States | No connections (first run) · connecting · connected · connection failed · running · cancelled · error · empty result · truncated result · offline (server closed the session) |
-| Keyboard path | `Ctrl/⌘+Enter` run at cursor · `Ctrl/⌘+Shift+Enter` run script · `Esc` while running cancels · `Ctrl/⌘+T` new query tab · `Ctrl/⌘+W` close query tab · `Ctrl/⌘+N` new connection · `Ctrl/⌘+P` jump to table · `Ctrl/⌘+B` toggle sidebar · `Ctrl/⌘+J` toggle Activity |
+| Keyboard path | `Ctrl/⌘+Enter` run at cursor · `Ctrl/⌘+Shift+Enter` run script · `Esc` while running cancels · `Ctrl/⌘+T` new query tab · `Ctrl/⌘+W` close query tab · `Ctrl/⌘+N` new connection · `Ctrl/⌘+K` command palette (find a table, file, tab or action) · `⌘Y` (`Ctrl+H` on Windows and Linux) Recent queries, the palette's `!` scope · `` Ctrl+` `` new terminal · `Ctrl/⌘+B` toggle sidebar · `Ctrl/⌘+J` toggle Activity. Result history has no shortcut |
 
 ## Transparency is the product
 
@@ -69,7 +69,9 @@ kit's rem scale. No raw `px()` except documented hairlines.
 
 One family: Lucide, the set GPUI Kit's components already draw. Code names the
 concept, not the glyph (`jnana_ui::AppIcon`), so a concept looks the same on
-every surface and no glyph means two things.
+every surface and no glyph means two things. The table lists every `AppIcon`
+(65 in `crates/ui/src/icons.rs`); a new concept gets a row here and a variant
+there, together.
 
 | Concept | Icon | Where |
 |---|---|---|
@@ -81,17 +83,23 @@ every surface and no glyph means two things.
 | Primary key | `key-round` | tree column |
 | Run statement | `play` | query-tab row, palette |
 | Run script | `file-play` | palette |
-| Cancel · stopped at the row limit | `square` | query-tab row, running receipt, result receipt |
+| Cancel · stopped at the row limit | `circle-stop` | query-tab row, running receipt, result receipt |
+| Cancel the file run | `jnana-stop` (a filled square) | the Run file button while it runs |
 | Explain · plan | `list-tree` | query-tab row, palette |
 | Export | `download` | result receipt |
-| History | `rotate-ccw-clock` | palette |
-| Search (everything) | `search` | history |
+| Recent queries (query history) | `rotate-ccw-clock` | palette (⌘K `!` scope), query tab, the terminal's ⌃R search |
+| Result history (the results a query kept) | `layers` | Result history tab, "Show result history" (query tab menu, receipt, terminal block, Recent queries row) |
+| Search (everything) | `search` | palette, query tab, find, the terminal's settings sheet |
 | Filter (this list) | `list-filter` | tree filter |
 | Pin column · pinned column | `pin` | result column header (always on a pinned column, on hover otherwise) |
 | Add to favorites · favorite | `star` / `star-fill` on a favorite | tree row (always on a favorite, on hover otherwise), Favorites folder, palette |
 | New · add | `plus` | connection tabs (open a connection), query tabs, palette |
 | Close | `x` | connection tab, query tab, palette |
-| Preferences | `settings` | query-tab row, palette |
+| Preferences (the app's) | `settings` | query-tab row, palette |
+| One surface's own settings | `settings-2` | the terminal's settings sheet, palette |
+| Reset to defaults | `undo-2` | the terminal's settings sheet, palette |
+| Terminal | `square-terminal` | a terminal's tab, palette, Result history (a run from a terminal) |
+| Query tab | `file-code` | query tab, palette |
 | Scratch file | `notebook-pen` | a connection's scratch tab (first in its strip), the palette's Scratch files in `/`, "Open in shop scratch" for a recent query with no file |
 | Switch to light theme | `sun` | palette action (shown in the dark theme) |
 | Switch to dark theme | `moon` | palette action (shown in the light theme) |
@@ -100,6 +108,26 @@ every surface and no glyph means two things.
 | Error | `circle-x` | messages, activity, history, status bar, connection status |
 | Info | `info` | messages |
 | Working | the kit's `Spinner` | connecting, running tab, test |
+| Copy · just copied | `copy` · `check` | copy commands, inspector, Result history |
+| Insert at the cursor | `corner-down-left` | inspector column rows |
+| Raw text view | `braces` | query tab, palette |
+| Reconnect | `refresh-cw` | a failed, dropped or closed connection |
+| A connection waiting for a click | `jnana-power` | the Restore card |
+| Sidebar · Inspector · Output panel · Dock right | `panel-left` · `panel-right` · `panel-bottom` · `columns-2` | window toggles, palette |
+| Activity | `activity` | palette |
+| Maximize · restore | `maximize-2` · `minimize-2` | panes, Result history |
+| Back · forward through tabs visited | `chevron-left` · `chevron-right` | title bar, palette |
+| Format SQL · word wrap · find in the editor | `list-indent-increase` · `text-wrap` · `text-search` | editor toolbar, palette |
+| More commands for a region | `ellipsis` | query tab, Scripts, terminal |
+| Group and sort | `arrow-down-wide-narrow` | the sidebar's Group and sort menu, Result history |
+| Database view · Scripts view · script file | `database` · `file-text` | sidebar rail, palette |
+| Refresh · refreshing | `rotate-cw` · `loader-circle` | sidebar views, schemas, folders; the arc that spins |
+| Read-only | `lock` | Result history tab |
+| Open in a tab of its own | `square-arrow-out-up-right` | Result history (a run's SQL in a new query tab) |
+| Where a query ran from: the palette | `command` | Result history |
+| Disclosure open · closed | `chevron-down` · `chevron-right` | Result history rows |
+| Results not kept (Keep results off) | `eye-off` | Result history |
+| A statement that writes | `pencil` | Result history |
 
 Rules:
 
