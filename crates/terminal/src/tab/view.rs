@@ -1,16 +1,18 @@
-//! Drawing a terminal tab (Terminal canvas): the status header, then one
-//! scrolling transcript as psql shows it in a terminal (each block's prompt
-//! line and output, then the live prompt as the next line, with its right
-//! prompt), the commit gate and the key hints.
+//! Drawing a terminal tab (Terminal canvas, boards 6.1–6.8): the status
+//! header with its Settings button, then one scrolling transcript as psql
+//! shows it in a terminal (the client's opening lines with the keys, each
+//! block's prompt line and output with the commit gate under the block that
+//! opened the transaction, then the live prompt as the next line, with its
+//! right prompt), and the settings sheet beside it when open.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Editor;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, Context, DismissEvent, Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, anchored, deferred, div, point,
-    prelude::FluentBuilder as _, rems,
+    AnyElement, Context, DismissEvent, Focusable as _, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, WeakEntity, Window, anchored, deferred, div,
+    point, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::{ConnStatus, ConnectionRegistry};
 use jnana_db::Engine;
@@ -18,7 +20,7 @@ use jnana_db::console::PromptState;
 use jnana_ui::AppIcon;
 
 use super::{TerminalEvent, TerminalTab};
-use crate::block::{Block, CopyFormat, CopyPart, LineKind, Mark};
+use crate::block::{Block, CopyFormat, CopyPart, Faint, LineKind, Mark, faint_ranges};
 use crate::prompt::{self, Tone, TxnShown};
 
 /// "Show history" in a block's menu: on once phase 7's history tab lands
@@ -97,7 +99,7 @@ impl TerminalTab {
             cx.notify();
         });
         let at = at
-            .or_else(|| self.scroll.bounds_for_item(ix).map(|b| point(b.left() + rems(2.).to_pixels(window.rem_size()), b.bottom())))
+            .or_else(|| self.scroll.bounds_for_item(ix + FIRST_BLOCK_ITEM).map(|b| point(b.left() + rems(2.).to_pixels(window.rem_size()), b.bottom())))
             .unwrap_or_default();
         self.copy_menu = Some((menu, at, sub));
         cx.notify();
@@ -166,6 +168,7 @@ impl TerminalTab {
             .when(production, |d| {
                 d.child(div().px_1p5().rounded(theme.radius).bg(jnana_ui::tokens::danger_tint(cx)).text_color(theme.danger).child("Production"))
             })
+            .child(self.render_settings_button(cx))
     }
 
     /// A past block, as psql in a terminal shows it: the prompt line with the
@@ -173,11 +176,13 @@ impl TerminalTab {
     /// the client's output exactly as formatted. Nothing wraps: a block
     /// wider than the view scrolls sideways on its own. The gutter mark sits
     /// left of it, the timing right of it.
-    fn render_block(&self, ix: usize, block: &Block, state: &PromptState, line_h: Pixels, cx: &Context<Self>) -> AnyElement {
+    fn render_block(&self, ix: usize, block: &Block, state: &PromptState, line_h: Pixels, gate: Option<AnyElement>, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let selected = self.selected == Some(ix);
+        // A block the settings sheet ran is marked in the primary colour.
+        let dot = if block.from_settings { theme.primary } else { rule_color(theme) };
         let gutter: AnyElement = match block.mark {
-            Mark::Ok => div().size_1p5().rounded_full().bg(theme.muted_foreground).into_any_element(),
+            Mark::Ok => div().size_1p5().rounded_full().bg(dot).into_any_element(),
             Mark::Error => div().text_color(theme.danger).child("×").into_any_element(),
             Mark::Refused => div().text_color(theme.warning).child("⊘").into_any_element(),
             Mark::Cancelled => div().text_color(theme.muted_foreground).child("⊘").into_any_element(),
@@ -185,9 +190,11 @@ impl TerminalTab {
         };
         let timing = match (block.mark, block.finished) {
             (Mark::Running, _) => "running…".to_string(),
+            (_, Some(at)) if block.from_settings => format!("Terminal settings · {}", at.format("%H:%M:%S")),
             (_, Some(at)) => format!("{} · {}", prompt::duration(block.elapsed), at.format("%H:%M:%S")),
             _ => String::new(),
         };
+        let timing_color = if block.from_settings { theme.primary } else { theme.muted_foreground };
         // The statement as typed: the block's prompt on its first line, the
         // client's continuation prompts on the others.
         let prompts = block_prompts(&self.console, state, &block.prompt, &block.input);
@@ -206,6 +213,7 @@ impl TerminalTab {
             .collect();
         let (visible, hidden) = block.visible();
         let tab = cx.weak_entity();
+        let faint = |f: Faint| HighlightStyle { color: Some(if f == Faint::Null { theme.muted_foreground } else { rule_color(theme) }), ..Default::default() };
         let lines = visible.iter().map(|l| {
             let color = match l.kind {
                 LineKind::Out | LineKind::Statement => theme.foreground,
@@ -236,6 +244,15 @@ impl TerminalTab {
                     )
                     .into_any_element()
                 }
+                // Client output: NULLs and the table's rules drawn faint.
+                None if l.kind == LineKind::Out => {
+                    let ranges: Vec<_> = faint_ranges(&text).into_iter().map(|(r, f)| (r, faint(f))).collect();
+                    if ranges.is_empty() {
+                        line.child(text).into_any_element()
+                    } else {
+                        line.child(StyledText::new(text).with_highlights(ranges)).into_any_element()
+                    }
+                }
                 None => line.child(text).into_any_element(),
             }
         });
@@ -251,37 +268,44 @@ impl TerminalTab {
             .on_click(cx.listener(move |this, _, _, cx| this.select_block(Some(ix), cx)))
             .child(gutter_cell(line_h).child(gutter))
             .child(
-                // The block's own sideways scroll: its rows are its direct
-                // children at their full width (items_start), so a wide
-                // result scrolls instead of wrapping. The wheel's vertical
-                // motion goes on to the transcript.
                 v_flex()
-                    .id(("terminal-block-x", block_id as usize))
                     .flex_1()
                     .min_w_0()
-                    .items_start()
-                    .overflow_x_scroll()
-                    .restrict_scroll_to_axis()
-                    .children(input_rows)
-                    .children(lines)
-                    .when(hidden > 0, |d| {
-                        d.child(
-                            div().py_1().child(
-                                Button::new(("terminal-more", block_id as usize))
-                                    .label(format!("Show more · {hidden} more lines"))
-                                    .xsmall()
-                                    .ghost()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(b) = this.blocks.iter_mut().find(|b| b.id == block_id) {
-                                            b.show_more();
-                                        }
-                                        cx.notify();
-                                    })),
-                            ),
-                        )
-                    }),
+                    .child(
+                        // The block's own sideways scroll: its rows are its
+                        // direct children at their full width (items_start),
+                        // so a wide result scrolls instead of wrapping. The
+                        // wheel's vertical motion goes on to the transcript.
+                        v_flex()
+                            .id(("terminal-block-x", block_id as usize))
+                            .w_full()
+                            .items_start()
+                            .overflow_x_scroll()
+                            .restrict_scroll_to_axis()
+                            .children(input_rows)
+                            .children(lines)
+                            .when(hidden > 0, |d| {
+                                d.child(
+                                    div().py_1().child(
+                                        Button::new(("terminal-more", block_id as usize))
+                                            .label(format!("Show more · {hidden} more lines"))
+                                            .xsmall()
+                                            .ghost()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(b) = this.blocks.iter_mut().find(|b| b.id == block_id) {
+                                                    b.show_more();
+                                                }
+                                                cx.notify();
+                                            })),
+                                    ),
+                                )
+                            }),
+                    )
+                    // The commit gate, under the block that opened the
+                    // transaction (board 6.2); it doesn't scroll sideways.
+                    .children(gate),
             )
-            .child(div().flex_none().h(line_h).flex().items_center().text_xs().text_color(theme.muted_foreground).child(timing))
+            .child(div().flex_none().h(line_h).flex().items_center().text_xs().text_color(timing_color).child(timing))
             .context_menu(move |menu, window, cx| copy_menu(menu, menu_tab.clone(), ix, format, has_table, has_sql, window, cx))
             .into_any_element()
     }
@@ -308,60 +332,92 @@ impl TerminalTab {
             Engine::MySql => "Type help for commands, \\G for vertical output.",
             Engine::Oracle => "Type HELP for commands; / runs the buffer.",
         };
-        // In the transcript's font, the lines a client prints when it starts;
-        // the prompt follows right under them.
-        v_flex()
+        // The terminal's own keys, which the key-hint bar used to show.
+        let keys = format!(
+            "↵ runs a complete statement · {} history · {} blocks · {} copy · {} clear",
+            key("⌃R", "Ctrl+R"),
+            key("⌘↑↓", "Ctrl+↑↓"),
+            key("⌘C", "Ctrl+C"),
+            key("⌘L", "Ctrl+L")
+        );
+        // In the transcript's font, the lines a client prints when it starts,
+        // always at the top of the transcript, aligned with the blocks'
+        // input (past the gutter).
+        h_flex()
+            .items_start()
+            .gap_2()
             .px_4()
-            .pb_1()
-            .text_color(theme.muted_foreground)
-            .child(div().text_color(theme.foreground).child(first))
-            .child(format!("{pid}SQL only: it never starts programs."))
-            .child(help)
+            .pb(rems(0.4))
+            .child(div().w(rems(0.875)).flex_none())
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(theme.muted_foreground)
+                    .child(div().whitespace_nowrap().text_color(theme.foreground).child(first))
+                    .child(div().whitespace_nowrap().child(format!("{pid}SQL only: it never starts programs.")))
+                    .child(div().whitespace_nowrap().child(help))
+                    .child(div().whitespace_nowrap().child(keys)),
+            )
     }
 
-    fn render_gate(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    /// The gate in the transcript (board 6.2), with the id of the block it
+    /// sits under: the Run-anyway question under the block it holds, the
+    /// commit gate (or the failed transaction's) under the block that opened
+    /// the transaction, else the last block.
+    fn render_gate(&self, cx: &Context<Self>) -> Option<(Option<u64>, AnyElement)> {
         let theme = cx.theme();
         let name = self.connection_name(cx);
         let bar = |danger: bool, title: String, note: String| {
             h_flex()
                 .flex_none()
                 .gap_3()
-                .px_4()
+                .mt(rems(0.4))
+                .mb(rems(0.1333))
+                .px_3()
                 .py_2()
-                .border_t_1()
+                .rounded(theme.radius)
+                .border_1()
                 .border_color(theme.border)
                 .bg(if danger { jnana_ui::tokens::danger_tint(cx) } else { jnana_ui::tokens::warning_tint(cx) })
+                .font_family(theme.font_family.clone())
+                .text_sm()
+                .line_height(rems(1.25))
+                .whitespace_normal()
                 .child(Icon::new(AppIcon::Warning).small().text_color(if danger { theme.danger } else { theme.warning }))
-                .child(v_flex().flex_1().min_w_0().text_sm().child(div().text_color(theme.foreground).child(title)).child(div().text_xs().text_color(theme.muted_foreground).child(note)))
+                .child(v_flex().flex_1().min_w_0().child(div().text_color(theme.foreground).child(title)).child(div().text_xs().text_color(theme.muted_foreground).child(note)))
         };
         if let Some(c) = &self.confirm {
-            let _ = c;
-            return Some(
+            return Some((
+                Some(c.block),
                 bar(false, "Jnana asks before running this.".into(), "Run anyway sends it as typed; Esc leaves it.".into())
                     .child(Button::new("terminal-confirm-cancel").label("Cancel").small().outline().on_click(cx.listener(|this, _, _, cx| this.dismiss_confirm(cx))))
                     .child(Button::new("terminal-confirm-run").label("Run anyway").small().warning().on_click(cx.listener(|this, _, window, cx| this.confirm_run(window, cx))))
                     .into_any_element(),
-            );
+            ));
         }
+        let under = self.txn_block.or_else(|| self.blocks.last().map(|b| b.id));
         let verb = |t: &super::TxnSummary| t.first_write.as_deref().map(jnana_db::sql::first_keyword).filter(|v| !v.is_empty()).unwrap_or_else(|| "The transaction".into());
         if self.txn_shown(cx) == TxnShown::Failed {
             let txn = self.txn(cx);
             let what = txn.as_ref().map(|t| format!("its {} of {} rows", verb(t), t.rows)).unwrap_or_else(|| "it".into());
-            return Some(
+            return Some((
+                under,
                 bar(true, format!("The transaction failed, so {what} can’t be committed."), "Roll back to continue, or type ROLLBACK;".into())
                     .child(Button::new("terminal-rollback").label("Roll back").small().outline().on_click(cx.listener(|this, _, window, cx| this.end_transaction(false, window, cx))))
                     .into_any_element(),
-            );
+            ));
         }
         let confirms = ConnectionRegistry::global(cx).read(cx).profile(self.connection).is_some_and(|p| p.confirms_commits());
         let txn = self.txn(cx).filter(|t| confirms && t.writes > 0)?;
         let marked = if self.is_production(cx) { format!("{name} (Production)") } else { name };
-        Some(
+        Some((
+            under,
             bar(false, format!("{} changed {} rows in {marked}.", verb(&txn), txn.rows), "Nothing is committed until you choose Commit, or type COMMIT; or ROLLBACK;".into())
                 .child(Button::new("terminal-rollback").label("Roll back").small().outline().on_click(cx.listener(|this, _, window, cx| this.end_transaction(false, window, cx))))
                 .child(Button::new("terminal-commit").label("Commit").small().warning().on_click(cx.listener(|this, _, window, cx| this.end_transaction(true, window, cx))))
                 .into_any_element(),
-        )
+        ))
     }
 
     /// The live prompt: the next line of the transcript after the last
@@ -436,32 +492,12 @@ impl TerminalTab {
             .into_any_element()
     }
 
-    fn render_toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let hint = |k: String, label: &str| h_flex().gap_1().child(div().text_color(theme.foreground).child(k)).child(label.to_string());
-        let help = match self.engine {
-            Engine::Postgres => "\\? Commands · \\h SQL help",
-            Engine::MySql => "help Commands · \\G vertical output",
-            Engine::Oracle => "HELP Commands · / runs the buffer",
-        };
-        h_flex()
-            .h_7()
-            .flex_none()
-            .px_4()
-            .gap_4()
-            .border_t_1()
-            .border_color(theme.border)
-            .bg(theme.title_bar)
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(hint("↵".into(), "Runs a complete statement"))
-            .child(hint(key("⌃R", "Ctrl+R"), "History"))
-            .child(hint(key("⌘↑↓", "Ctrl+↑↓"), "Blocks"))
-            .child(hint(key("⌘C", "Ctrl+C"), "Copy"))
-            .child(hint(key("⌘L", "Ctrl+L"), "Clear"))
-            .child(div().flex_1())
-            .child(help)
-    }
+}
+
+/// The colour of a table's rules and an ordinary block's gutter dot: the
+/// editor's line-number colour, fainter than muted text.
+fn rule_color(theme: &gpui_kit::component::Theme) -> Hsla {
+    theme.highlight_theme.style.editor_line_number.unwrap_or(theme.muted_foreground)
 }
 
 /// What each engine calls a session's server id.
@@ -545,16 +581,27 @@ impl Render for TerminalTab {
         let rem = window.rem_size();
         let area = window.viewport_size().width - rem * 3.;
         self.set_columns((area / (theme.mono_font_size * CHAR_WIDTH)).max(0.) as usize);
-        // One transcript, as in a terminal: the blocks (or the client's
-        // opening lines), then the live prompt as the next line. Each is a
-        // direct child, so the scroll handle's items are the blocks by
-        // index and the prompt last.
+        // The settings sheet first: it syncs its fields with the console.
+        let sheet = self.render_settings_sheet(window, cx);
+        // One transcript, as in a terminal: the client's opening lines, the
+        // blocks, then the live prompt as the next line. Each is a direct
+        // child, so the scroll handle's items are the blocks by index after
+        // the opening lines ([`FIRST_BLOCK_ITEM`]).
         let state = self.prompt_state(cx);
-        let mut transcript: Vec<AnyElement> = Vec::with_capacity(self.blocks.len() + 1);
-        if self.blocks.is_empty() {
-            transcript.push(self.render_empty(cx).into_any_element());
+        let (gate_block, mut gate) = match self.render_gate(cx) {
+            Some((block, gate)) => (block, Some(gate)),
+            None => (None, None),
+        };
+        let mut transcript: Vec<AnyElement> = Vec::with_capacity(self.blocks.len() + 3);
+        transcript.push(self.render_empty(cx).into_any_element());
+        for (ix, b) in self.blocks.iter().enumerate() {
+            let here = if gate_block == Some(b.id) { gate.take() } else { None };
+            transcript.push(self.render_block(ix, b, &state, line_h, here, cx));
         }
-        transcript.extend(self.blocks.iter().enumerate().map(|(ix, b)| self.render_block(ix, b, &state, line_h, cx)));
+        if let Some(gate) = gate {
+            // Its block was cleared (⌘L): the gate stays, above the prompt.
+            transcript.push(h_flex().gap_2().px_4().child(div().w(rems(0.875)).flex_none()).child(div().flex_1().min_w_0().child(gate)).into_any_element());
+        }
         transcript.push(self.render_prompt_line(line_h, cx));
         let copy_menu = self.copy_menu.as_ref().map(|(menu, at, _)| deferred(anchored().position(*at).child(menu.clone())).with_priority(1));
         let search = self.search.as_ref().map(|(s, _)| s.clone());
@@ -571,31 +618,49 @@ impl Render for TerminalTab {
             .on_action(cx.listener(Self::on_next_block))
             .on_action(cx.listener(Self::on_search_history))
             .on_action(cx.listener(Self::on_copy_block))
+            .on_action(cx.listener(|this, _: &crate::OpenSettings, window, cx| this.open_settings(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::ResetSettings, window, cx| this.reset_settings(window, cx)))
             .size_full()
             .relative()
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(self.render_header(cx))
             .child(
-                v_flex()
-                    .id("terminal-body")
+                // The transcript, and the settings sheet beside it.
+                h_flex()
                     .flex_1()
                     .min_h_0()
-                    .py_2()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .font_family(theme.mono_font_family.clone())
-                    .text_size(theme.mono_font_size)
-                    .line_height(line_h)
-                    .on_click(cx.listener(|this, _, window, cx| this.focus_prompt(window, cx)))
-                    .children(transcript),
+                    .items_stretch()
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(
+                                v_flex()
+                                    .id("terminal-body")
+                                    .size_full()
+                                    .py_2()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.scroll)
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_size(theme.mono_font_size)
+                                    .line_height(line_h)
+                                    .on_click(cx.listener(|this, _, window, cx| this.focus_prompt(window, cx)))
+                                    .children(transcript),
+                            )
+                            .when_some(search, |d, s| {
+                                // Over the transcript's foot.
+                                d.child(div().absolute().left_4().right_4().bottom_2().h(rems(23.75)).child(s))
+                            }),
+                    )
+                    .children(sheet),
             )
-            .children(self.render_gate(cx))
-            .child(self.render_toolbar(cx))
             .children(copy_menu)
-            .when_some(search, |d, s| {
-                // Over the transcript's foot, above the key hints.
-                d.child(div().absolute().left_4().right_4().bottom(rems(2.25)).h(rems(23.75)).child(s))
-            })
     }
 }
+
+/// The scroll handle's item of the first block: the client's opening lines
+/// come before it.
+pub(super) const FIRST_BLOCK_ITEM: usize = 1;

@@ -181,6 +181,52 @@ pub struct Block {
     /// Lines shown (paging inside the block).
     #[serde(skip, default = "page")]
     pub shown: usize,
+    /// Run from the terminal's settings sheet, not typed: it says so at its
+    /// right ("Terminal settings · 14:07:01") and its gutter mark is primary.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_settings: bool,
+}
+
+/// A part of an output line drawn fainter than the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Faint {
+    /// A NULL as the client prints it: `(null)`, or mysql's `NULL`.
+    Null,
+    /// A table rule: a column separator, or a whole line of rules.
+    Rule,
+}
+
+/// The byte ranges of `text` (an output line) to draw muted: NULLs and the
+/// table's rules, so `(null)` can't be mistaken for a value and the grid
+/// recedes behind the data (decision 14).
+pub fn faint_ranges(text: &str) -> Vec<(std::ops::Range<usize>, Faint)> {
+    const RULES: &[char] = &['-', '+', '─', '┼', '│', '|', '═', '╪', '┬', '┴', '├', '┤', '┌', '┐', '└', '┘', '*'];
+    let trimmed = text.trim();
+    if !trimmed.is_empty() && trimmed.chars().all(|c| RULES.contains(&c) || c == ' ') && trimmed.chars().any(|c| c != '*' && c != ' ') {
+        return vec![(0..text.len(), Faint::Rule)];
+    }
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let word = |i: usize| i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_');
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+        if rest.starts_with("(null)") {
+            out.push((i..i + 6, Faint::Null));
+            i += 6;
+        } else if rest.starts_with("NULL") && (i == 0 || !word(i - 1)) && !word(i + 4) {
+            out.push((i..i + 4, Faint::Null));
+            i += 4;
+        } else if let Some(c) = rest.chars().next() {
+            if c == '│' || c == '|' {
+                out.push((i..i + c.len_utf8(), Faint::Rule));
+            }
+            i += c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
 }
 
 fn page() -> usize {
@@ -200,6 +246,7 @@ impl Block {
             elapsed: Duration::ZERO,
             finished: None,
             shown: PAGE_LINES,
+            from_settings: false,
         }
     }
 
@@ -286,6 +333,17 @@ mod tests {
             columns: vec!["id".into(), "name".into()],
             rows: vec![vec![Some("1".into()), Some("a, \"b\"".into())], vec![Some("2".into()), None]],
         }
+    }
+
+    #[test]
+    fn nulls_and_rules_are_faint() {
+        let text = |s: &str| faint_ranges(s).into_iter().map(|(r, f)| (s[r].to_string(), f)).collect::<Vec<_>>();
+        assert_eq!(text(" 199871 │ (null) │ pending"), [("│".into(), Faint::Rule), ("(null)".into(), Faint::Null), ("│".into(), Faint::Rule)]);
+        assert_eq!(text("| 3381 | NULL | Pune |").iter().filter(|(_, f)| *f == Faint::Null).count(), 1);
+        assert!(text("NULLABLE NOT_NULL").is_empty(), "only the word NULL");
+        assert_eq!(text("-------- ----------"), [("-------- ----------".into(), Faint::Rule)]);
+        assert_eq!(text("────────┼────"), [("────────┼────".into(), Faint::Rule)]);
+        assert!(text("-- vertical output: on (--vertical)").is_empty());
     }
 
     #[test]

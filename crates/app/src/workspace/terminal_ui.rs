@@ -195,6 +195,9 @@ impl Workspace {
                 let key = jnana_db::QueryKey::of(*connection, *engine, sql);
                 self.show_history(*connection, key, Some(sql.clone()), window, cx);
             }
+            // The settings sheet's "Defaults: Preferences › Terminal" (#76);
+            // shell-owner points this at the Terminal section once it exists.
+            TerminalEvent::OpenTerminalPreferences => crate::preferences::open_preferences(window, cx),
             TerminalEvent::TitleChanged | TerminalEvent::RunningChanged | TerminalEvent::StateChanged => {}
         }
         cx.notify();

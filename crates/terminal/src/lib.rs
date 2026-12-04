@@ -11,6 +11,9 @@ pub mod history;
 pub mod prompt;
 pub mod record;
 mod search;
+pub mod settings;
+// TEMPORARY (#76): db-owner's console settings API until it lands.
+mod settings_standin;
 pub mod store;
 mod tab;
 
@@ -49,6 +52,11 @@ actions!(
         SearchHistory,
         /// ⌘C with a block selected: the copy menu.
         CopyBlock,
+        /// This terminal's settings sheet (the status header's Settings,
+        /// ⌘K → Terminal settings).
+        OpenSettings,
+        /// Reset this terminal's settings to the defaults (asks first).
+        ResetSettings,
     ]
 );
 

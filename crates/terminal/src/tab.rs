@@ -11,6 +11,7 @@
 //! this tab performs them: SQL through `start_console`, catalog commands
 //! through `describe`, files here (nothing ever starts a program).
 
+mod settings_ui;
 mod view;
 
 use std::collections::VecDeque;
@@ -54,6 +55,8 @@ pub enum TerminalEvent {
     /// "Show history" on a block: phase 7's history tab for this statement
     /// (`QueryKey::of(connection, engine, sql)`).
     ShowHistory { connection: Uuid, engine: Engine, sql: String },
+    /// The settings sheet's "Defaults: Preferences › Terminal".
+    OpenTerminalPreferences,
 }
 
 /// An open transaction, for the close guard and the commit gate.
@@ -170,6 +173,13 @@ pub struct TerminalTab {
     /// Its title in the strip ("Terminal", "Terminal 2"), set by the shell;
     /// History names its runs by it.
     title: SharedString,
+    /// The settings sheet beside the transcript, while open (#76).
+    sheet: Option<settings_ui::SettingsSheet>,
+    /// Commands the sheet still has to run, one block each (Reset).
+    settings_queue: VecDeque<String>,
+    /// The block whose statement opened the transaction: the commit gate
+    /// sits under it (board 6.2).
+    txn_block: Option<u64>,
     #[cfg(feature = "test-support")]
     simulated: Option<Simulated>,
     _subscriptions: Vec<Subscription>,
@@ -244,6 +254,9 @@ impl TerminalTab {
             last_run: None,
             columns: 0,
             title: "Terminal".into(),
+            sheet: None,
+            settings_queue: VecDeque::new(),
+            txn_block: None,
             #[cfg(feature = "test-support")]
             simulated: None,
             _subscriptions: subscriptions,
@@ -396,7 +409,10 @@ impl TerminalTab {
             return;
         };
         let who = jnana_connections::borrower(cx.entity_id());
-        let open = jnana_ui::on_tokio(cx, async move { conn.open_terminal(who).await });
+        // The session's setup (Oracle's NLS formats) follows this
+        // terminal's console defaults.
+        let defaults = self.console.defaults().clone();
+        let open = jnana_ui::on_tokio(cx, async move { conn.open_terminal(who, &defaults).await });
         let task = cx.spawn(async move |this, cx| {
             let opened = open.await;
             _ = this.update(cx, |this, cx| {
@@ -445,6 +461,15 @@ impl TerminalTab {
             && Some(*key) == self.session_key()
         {
             self.console.txn_ended();
+            self.txn_block = None;
+        }
+        // The registry can learn of the transaction after the block ends.
+        if let RegistryEvent::TxnChanged(key) = e
+            && Some(*key) == self.session_key()
+            && self.txn_block.is_none()
+            && self.txn(cx).is_some()
+        {
+            self.txn_block = self.blocks.last().map(|b| b.id);
         }
         let (status, known) = {
             let registry = ConnectionRegistry::global(cx).read(cx);
@@ -631,6 +656,9 @@ impl TerminalTab {
     fn on_interrupt(&mut self, _: &crate::Interrupt, window: &mut Window, cx: &mut Context<Self>) {
         if self.running.is_some() {
             self.cancel(cx);
+        } else if self.sheet.as_ref().is_some_and(|s| s.confirm.is_some()) {
+            // The reset dialog's Cancel (Esc).
+            self.cancel_reset(cx);
         } else if self.confirm.is_some() {
             self.dismiss_confirm(cx);
         } else if self.search.take().is_some() || self.copy_menu.take().is_some() {
@@ -671,7 +699,7 @@ impl TerminalTab {
     pub fn step_block(&mut self, up: bool, cx: &mut Context<Self>) {
         self.selected = block::step_selection(self.selected, self.blocks.len(), up);
         if let Some(ix) = self.selected {
-            self.scroll.scroll_to_item(ix);
+            self.scroll.scroll_to_item(ix + view::FIRST_BLOCK_ITEM);
         }
         cx.notify();
     }
@@ -817,9 +845,17 @@ impl TerminalTab {
     }
 
     fn launch(&mut self, input: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.launch_as(input, false, window, cx);
+    }
+
+    /// Runs `input` as a new block; `from_settings`: the settings sheet ran
+    /// it, and the block says so.
+    fn launch_as(&mut self, input: String, from_settings: bool, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.next_block;
         self.next_block += 1;
-        self.blocks.push(Block::new(id, self.native_prompt(cx), input.clone()));
+        let mut block = Block::new(id, self.native_prompt(cx), input.clone());
+        block.from_settings = from_settings;
+        self.blocks.push(block);
         self.selected = None;
         let steps: VecDeque<Queued> = self.console.parse(&input).into_iter().map(Queued::typed).collect();
         let task = cx.spawn_in(window, async move |this, cx| {
@@ -865,6 +901,8 @@ impl TerminalTab {
     /// Esc / ⌃C while running: asks the server to cancel; a run that can't
     /// be reached (still waiting, between `\watch` rounds) stops at once.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        // Stopping a Reset stops its remaining commands too.
+        self.settings_queue.clear();
         let Some(running) = self.running.as_mut() else { return };
         running.cancelling = true;
         match &running.handle {
@@ -917,8 +955,19 @@ impl TerminalTab {
             b.elapsed = running.started.elapsed();
         }
         self.end_block(id, mark, cx);
+        // The gate sits under the block that opened the transaction.
+        match self.txn(cx) {
+            Some(_) if self.txn_block.is_none() => self.txn_block = Some(id),
+            Some(_) => {}
+            None => self.txn_block = None,
+        }
         if let Some(text) = self.put_back.take() {
             self.set_input(&text, window, cx);
+        }
+        // The sheet's next command (Reset runs one block per command).
+        if let Some(command) = self.settings_queue.pop_front() {
+            self.launch_as(command, true, window, cx);
+            return;
         }
         if self.focus.contains_focused(window, cx) {
             self.focus_prompt(window, cx);
