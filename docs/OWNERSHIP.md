@@ -20,7 +20,7 @@ crates, reviews, integrates, commits and pushes. Code owners write the code.
 |---|---|---|
 | **db-owner** | `crates/db/**` (incl. `vendor/oracle-rs`), `dev/**` | Engines, sessions, cancel, introspection, activity log, store, formatting, live tests |
 | **shell-owner** | `crates/ui/**`, `crates/connections/**`, `crates/app/**`, `crates/scripts/**` | Theme, tokio bridge, actions + keymap, connection manager + dialog, window shell (title bar, sidebar slot, tabs, status bar), ⌘K palette, Preferences, script folders |
-| **query-owner** | `crates/query/**`, `crates/activity/**` | Query tab (editor, run/cancel, results grid, messages), Activity view |
+| **query-owner** | `crates/query/**`, `crates/activity/**`, `crates/history/**` (phase 7) | Query tab (editor, run/cancel, results grid, messages), Activity view, history tab (timeline, filters, read-only grid, compare) |
 | **explorer-owner** | `crates/explorer/**`, `crates/app/src/palette.rs`, `crates/app/src/palette/**` | Sidebar: connection list + schema tree, filter, preview actions |
 | **terminal-owner** | `crates/terminal/**`; for phase 6 also the terminal's hooks in `crates/app/**` (tab kind, ⌃`, palette actions, pool strip entry) | Terminal tab: prompt, input editor, completion, history search, blocks, copy, status header, file commands' I/O |
 | **orchestrator** | `Cargo.toml`, `Cargo.lock`, `CLAUDE.md`, `docs/**` (except `docs/screenshots`), `.claude/**` | Contracts, integration, review, git |
@@ -170,3 +170,21 @@ pub async fn Connection::open_terminal(&self, borrower) -> Result<TerminalSessio
 Build discipline: owners never run cargo. `script/build-service.sh` is the single builder:
 request with `touch .build/queue/<owner>` (batched, 20 s debounce), read `.build/done/<owner>` and
 `.build/out/<crate>.txt`; `touch .build/queue/full` for a binary build.
+### `jnana-history` (query-owner, phase 7)
+
+The read-only history tab. Reads only through `jnana_db::history` (calls that touch results or diffs run off the UI thread).
+
+```rust
+pub fn init(cx: &mut App);                       // key bindings inside the tab
+pub struct HistoryTab;                           // Entity, Focusable, EventEmitter<HistoryTabEvent>
+impl HistoryTab {
+    pub fn new(connection: Uuid, key: QueryKey, window: &mut Window, cx: &mut Context<Self>) -> Self;
+    pub fn connection(&self) -> Uuid;
+    pub fn key(&self) -> QueryKey;               // one history tab per (connection, key)
+    pub fn title(&self) -> SharedString;         // the query's first words, about 24 characters
+    pub fn tooltip(&self) -> SharedString;       // the full SQL
+}
+pub enum HistoryTabEvent { TitleChanged, OpenInQueryTab { connection: Uuid, sql: String } }
+```
+
+The app (shell-owner) hosts it in the connection's tab strip. It opens it from `QueryTabEvent::ShowHistory`, `TerminalEvent::ShowHistory`, the palette and Recent, brings an existing tab for the same `(connection, key)` to the front, and restores it.

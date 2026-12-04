@@ -95,6 +95,7 @@ Phase 7 runs in parallel with phase 6 (`docs/PHASE6.md`). It turns query history
 3. **Limits:** results up to **100 rows** (and 1 MB); 100,000 runs; 500 MB of results in total. All set in Preferences.
 4. **Identity:** literals are part of the query, so `WHERE id = 5` and `WHERE id = 6` are two queries.
 5. **Identical results are stored once.** Deduplication is global: a result is keyed by a strong hash of its columns and rows, and every run whose result has the same content, of any query on any connection, points at the one stored copy, repeated runs or not. The total budget counts each stored result once.
+7. **Canvas approved 4 Dec** (https://claude.ai/artifact/NnwR94a5zhmZt8WySfDDY9), with Compare by result shape: cell (values, change, trend across kept runs), row (record view, A and B per column), table (diff inside the grid, rows aligned by primary key else first column, always labelled), message (outcome, message, rows affected, elapsed, error). History is on by default for Production too. The design agent's ten answers are approved: ⌘Y Show history; the tab label is the query's first words, one history tab per query and connection; Compare starts from the change line or "Compare with…", older run first; Keep results changes are recorded, earlier results stay until pruned; the switch is in Preferences › History and the connection dialog's Safety section; "Clear history…" (all or one connection) is in Preferences only, with a confirmation; dates read "2 Dec" everywhere, including the palette; a run started from the palette is recorded as Palette; time filter: All time, Today, Last 7 days, Between dates.
 6. **Phases 6 and 7 build in parallel**, on one branch (`phase6/terminal`). Phase 7's recording in the terminal follows the terminal tab; the history tab kind follows the terminal's tab-kind work in `crates/app`.
 
 ## Open questions for the project owner (answered above)
@@ -114,7 +115,7 @@ Phase 7 runs in parallel with phase 6 (`docs/PHASE6.md`). It turns query history
 
 | Step | State |
 |---|---|
-| 1 Plan and mockups | Plan drafted 4 Dec; decisions taken 4 Dec; history tab canvas in progress |
+| 1 Plan and mockups | Approved 4 Dec (decision 7) |
 | 2 Store | Built (#72, 2134005; console gaps ef3dc9f, 3d75120): history.db, global SHA-256 dedup with a byte compare, LRU result budget, incremental vacuum, jsonl import. Deviations: `HistoryRunId`, `result_streak` → Option, `result_usage()` added. Tests written, run in QA |
 | 3 Recording | Automatic in the db layer (#72); callers pass their source: query crate done (#73, b2832be, be8fd6a: file, scratch, query tab; Show history seam `QueryTabEvent::ShowHistory`), terminal (#70, terminal-owner), scratch flag in the app (terminal-owner) |
 | 4 History tab | — |
