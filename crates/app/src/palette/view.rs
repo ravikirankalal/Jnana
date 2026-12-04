@@ -8,7 +8,7 @@
 //! scope chip, ⌘K the actions panel, ⌘C copies the row's SQL or name, Esc
 //! closes the panel, then the palette.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -140,11 +140,9 @@ pub struct PaletteView {
     statement_lines: HashMap<(PathBuf, SharedString), Option<usize>>,
     text_task: Option<Task<()>>,
     _files_task: Option<Task<()>>,
-    /// Recent queries this frame may still highlight (`sql_hl` keeps them);
-    /// the rest show plain until a later frame.
-    hl_budget: Cell<usize>,
-    /// A row or the preview waited for its highlight this frame.
-    hl_pending: Cell<bool>,
+    /// Highlights this frame may still make (`sql_hl` keeps them); the
+    /// rest show plain until a later frame.
+    hl: sql_hl::Budget,
     /// The selected tab's or file's preview lines highlighted, by a hash of
     /// the theme and the lines.
     text_hl: RefCell<Option<(u64, Rc<Vec<PreviewLine>>)>>,
@@ -246,8 +244,7 @@ impl PaletteView {
             statement_lines: HashMap::new(),
             text_task: None,
             _files_task: Some(files_task),
-            hl_budget: Cell::new(0),
-            hl_pending: Cell::new(false),
+            hl: sql_hl::Budget::default(),
             text_hl: RefCell::default(),
             first_render: true,
             _subscriptions: subscriptions,
@@ -834,13 +831,7 @@ impl PaletteView {
         if let Some(hl) = sql_hl::cached(key, theme) {
             return Some(hl);
         }
-        let budget = self.hl_budget.get();
-        if !sql_hl::ready() || (!force && budget == 0) {
-            self.hl_pending.set(true);
-            return None;
-        }
-        self.hl_budget.set(budget.saturating_sub(1));
-        Some(sql_hl::make(*key, sql, theme))
+        self.hl.take(force, sql_hl::ready()).then(|| sql_hl::make(*key, sql, theme))
     }
 
     /// The selected tab's, scratch file's or .sql file's preview lines in
@@ -848,14 +839,7 @@ impl PaletteView {
     /// selected item's preview shows). `None`: not SQL, or shown plain until
     /// the shared highlighter is made.
     fn text_hl(&self, item: &Item, lines: &[SharedString], cx: &App) -> Option<Rc<Vec<PreviewLine>>> {
-        let sql = match &item.target {
-            Target::Tab { .. } => item.kind == Kind::QueryTab,
-            Target::File { path, .. } => {
-                item.kind == Kind::Scratch || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sql"))
-            }
-            _ => false,
-        };
-        if !sql || lines.is_empty() {
+        if !previews_sql(item) || lines.is_empty() {
             return None;
         }
         let theme = cx.theme();
@@ -870,8 +854,7 @@ impl PaletteView {
         if cached.is_some() {
             return cached;
         }
-        if !sql_hl::ready() {
-            self.hl_pending.set(true);
+        if !self.hl.take(true, sql_hl::ready()) {
             return None;
         }
         let hl = Rc::new(sql_hl::text_lines(lines, theme));
@@ -1522,12 +1505,11 @@ impl Render for PaletteView {
         let theme = cx.theme().clone();
         // Recent queries are highlighted a few per frame, top rows first;
         // the rest show plain until a later frame (board 7.11).
-        self.hl_budget.set(HL_PER_FRAME);
-        self.hl_pending.set(false);
+        self.hl.start(HL_PER_FRAME);
         let rows = self.render_rows(window, cx);
         let empty = rows.is_empty();
         let preview = if empty { None } else { self.render_preview(window, cx) };
-        if self.hl_pending.get() {
+        if self.hl.pending() {
             if sql_hl::ready() {
                 window.request_animation_frame();
             } else {
@@ -1597,6 +1579,17 @@ impl Render for PaletteView {
 // ----------------------------------------------------------------------
 // Helpers
 // ----------------------------------------------------------------------
+
+/// Whether `item`'s preview text is SQL, to show in the editor's colours:
+/// query tabs (table tabs too: their editor holds the table's script),
+/// scratch files and `.sql` files. Recent queries have their own path.
+fn previews_sql(item: &Item) -> bool {
+    match &item.target {
+        Target::Tab { .. } => item.kind == Kind::QueryTab,
+        Target::File { path, .. } => item.kind == Kind::Scratch || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sql")),
+        _ => false,
+    }
+}
 
 /// How long after the pick the landing is checked: the palette's exit
 /// transition, plus a frame.
@@ -1732,5 +1725,25 @@ mod tests {
     fn help_and_names_read_as_drawn() {
         assert_eq!(join_or(&["nfs-prod".into(), "shop".into()]), "nfs-prod or shop");
         assert_eq!(join_or(&["a".into(), "b".into(), "c".into()]), "a, b or c");
+    }
+
+    #[test]
+    fn sql_previews_are_tabs_scratch_and_sql_files() {
+        use crate::palette::index::tests::item;
+        let connection = Uuid::nil();
+        let with = |kind: Kind, target: Target| {
+            let mut i = item(kind, "x");
+            i.target = target;
+            i
+        };
+        let file = |name: &str| Target::File { path: PathBuf::from("reports").join(name), connection };
+        assert!(previews_sql(&with(Kind::File, file("a.sql"))));
+        assert!(previews_sql(&with(Kind::File, file("A.SQL"))), "any case");
+        assert!(!previews_sql(&with(Kind::File, file("notes.txt"))), "other files stay plain");
+        assert!(previews_sql(&with(Kind::Scratch, file("shop"))), "scratch, whatever its name");
+        let tab = || Target::Tab { id: EntityId::from(1u64), connection };
+        assert!(previews_sql(&with(Kind::QueryTab, tab())), "query and table tabs");
+        assert!(!previews_sql(&with(Kind::ConnTab, tab())), "a connection tab has no SQL");
+        assert!(!previews_sql(&with(Kind::Table, Target::Connection(connection))));
     }
 }
