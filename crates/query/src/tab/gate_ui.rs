@@ -17,7 +17,6 @@
 //!   committing on its own.
 
 use std::cell::Cell;
-use std::path::Path;
 use std::rc::Rc;
 
 use gpui_kit::component::WindowExt as _;
@@ -74,13 +73,13 @@ impl QueryTab {
     pub(super) fn run_request(&self, cx: &App) -> RunRequest {
         // Only the connection the tab holds: a transaction on any other is
         // another tab's.
-        // History remembers the file the run came from, so a recent query
-        // can open in it again.
-        let source_file = self.file_path().map(Path::to_path_buf);
-        let Some(key) = self.session_key(cx) else { return RunRequest { source_file, ..RunRequest::default() } };
+        // History remembers where the run came from (file, scratch file or
+        // tab), so a recent query can open there again.
+        let base = self.source_request();
+        let Some(key) = self.session_key(cx) else { return base };
         match ConnectionRegistry::global(cx).read(cx).txn(key) {
-            Some(t) => RunRequest { expect_epoch: Some(t.epoch), expect_txn: Some(t.id), source_file, ..RunRequest::default() },
-            None => RunRequest { source_file, ..RunRequest::default() },
+            Some(t) => RunRequest { expect_epoch: Some(t.epoch), expect_txn: Some(t.id), ..base },
+            None => base,
         }
     }
 

@@ -336,13 +336,19 @@ pub const POOL_NOTE_IDLE: &str = "Connections open when a run needs one. Idle on
 pub const POOL_SERVER_HINT: &str = "Each is one more connection on the server, so keep the total within its limit.";
 
 /// Whether saving `new` over `old` on an open connection needs a
-/// reconnect: any change but the query connection limit, which applies at
-/// once ("Save").
+/// reconnect: any change but the query connection limit and Keep results,
+/// which apply at once ("Save").
 pub fn needs_reconnect(old: &ConnectionProfile, new: &ConnectionProfile) -> bool {
     let mut same = old.clone();
     same.max_sessions = new.max_sessions;
+    same.keep_results = new.keep_results;
     same != *new
 }
+
+/// Keep results in the connection dialog's Safety section and in
+/// Preferences › History (phase 7, decision 7).
+pub const KEEP_RESULTS_LABEL: &str = "Keep results";
+pub const KEEP_RESULTS_HINT: &str = "History keeps small read results of this connection on this machine. Run records are kept either way; turning it off keeps no new rows.";
 
 /// The Sessions input's text, clamped to 1–16 (on blur); unreadable text
 /// keeps `current`.
@@ -379,6 +385,9 @@ pub fn section_summary(key: SectionKey, p: &ConnectionProfile, tns_count: usize)
             }
             if let Some(t) = p.statement_timeout {
                 parts.push(format!("{} timeout", timeout_label(t)));
+            }
+            if !p.keep_results {
+                parts.push("Results not kept".into());
             }
             if parts.is_empty() { "Defaults".into() } else { parts.join(" · ") }
         }
@@ -561,6 +570,7 @@ pub fn changes(old: &ConnectionProfile, new: &ConnectionProfile) -> Vec<Change> 
     let on = |b: bool| if b { "On".to_string() } else { "Off".to_string() };
     push("Read-only", on(old.read_only), on(new.read_only));
     push("Confirm commits", on(old.confirm_commits), on(new.confirm_commits));
+    push("Keep results", on(old.keep_results), on(new.keep_results));
     push("Reconnect", old.reconnect.label().into(), new.reconnect.label().into());
     push("Query connections", old.max_sessions.to_string(), new.max_sessions.to_string());
     let rows = |n: Option<usize>| n.map(thousands).unwrap_or_else(|| "Default".into());
@@ -827,5 +837,18 @@ mod tests {
         assert!(!needs_reconnect(&p, &q), "the limit applies at once");
         q.read_only = true;
         assert!(needs_reconnect(&p, &q));
+    }
+
+    #[test]
+    fn keep_results_applies_at_once_and_shows_when_off() {
+        let p = pg();
+        assert!(p.keep_results, "on by default");
+        let mut q = p.clone();
+        q.keep_results = false;
+        assert!(!needs_reconnect(&p, &q), "Keep results applies without a reconnect");
+        let c = changes(&p, &q);
+        assert!(c.iter().any(|c| c.label == "Keep results" && c.old == "On" && c.new == "Off"), "{c:?}");
+        assert!(section_summary(SectionKey::Safety, &q, 0).contains("Results not kept"));
+        assert!(!section_summary(SectionKey::Safety, &p, 0).contains("Results not kept"));
     }
 }

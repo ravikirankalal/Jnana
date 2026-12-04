@@ -1,4 +1,7 @@
-//! Preferences (⌘; and ⌘,): General, Editor, Results, Scripts, Keyboard shortcuts, About.
+//! Preferences (⌘; and ⌘,): General, Editor, Results, History, Terminal, Scripts, Keyboard shortcuts, About.
+
+mod history;
+mod terminal;
 
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
@@ -25,15 +28,19 @@ enum Section {
     General,
     Editor,
     Results,
+    History,
+    Terminal,
     Scripts,
     Shortcuts,
     About,
 }
 
-const SECTIONS: [(Section, &str); 6] = [
+const SECTIONS: [(Section, &str); 8] = [
     (Section::General, "General"),
     (Section::Editor, "Editor"),
     (Section::Results, "Results"),
+    (Section::History, "History"),
+    (Section::Terminal, "Terminal"),
     (Section::Scripts, "Scripts"),
     (Section::Shortcuts, "Keyboard shortcuts"),
     (Section::About, "About"),
@@ -43,6 +50,10 @@ struct PreferencesView {
     section: Section,
     row_limit: Entity<InputState>,
     font_size: Entity<InputState>,
+    /// Preferences › History (phase 7).
+    history: Entity<history::HistoryPane>,
+    /// Preferences › Terminal (phase 6, decision 14).
+    terminal: Entity<terminal::TerminalPane>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -55,15 +66,33 @@ pub fn open_about(window: &mut Window, cx: &mut App) {
     open_at(Section::About, window, cx);
 }
 
-fn open_at(section: Section, window: &mut Window, cx: &mut App) {
+/// Preferences opened at Terminal, on the engine of the connection in
+/// front (the palette's Terminal defaults command).
+pub fn open_terminal_preferences(window: &mut Window, cx: &mut App) {
+    open_at(Section::Terminal, window, cx);
+}
+
+/// Preferences opened at Terminal on `engine`'s tab (a terminal's settings
+/// sheet: "Defaults: Preferences › Terminal").
+pub fn open_terminal_preferences_for(engine: jnana_db::Engine, window: &mut Window, cx: &mut App) {
+    let view = open_at(Section::Terminal, window, cx);
+    let pane = view.read(cx).terminal.clone();
+    pane.update(cx, |pane, cx| pane.select_engine(engine, window, cx));
+}
+
+fn open_at(section: Section, window: &mut Window, cx: &mut App) -> Entity<PreferencesView> {
     let view = cx.new(|cx| {
         let mut view = PreferencesView::new(window, cx);
         view.section = section;
         view
     });
-    // 760×540 as drawn (at Jnana's 15px rem), centred on the scrim.
-    let width = rems(50.75).to_pixels(window.rem_size());
-    window.open_dialog(cx, move |dialog, _, _| dialog.w(width).p_0().centered().close_button(false).child(view.clone()));
+    let dialog_view = view.clone();
+    // 940×712 as the phase 6 and 7 canvases draw it (Terminal's four-column
+    // table needs the width), at Jnana's 15px rem, centred on the scrim; a
+    // short window keeps a margin.
+    let width = rems(62.5).to_pixels(window.rem_size());
+    window.open_dialog(cx, move |dialog, _, _| dialog.w(width).p_0().centered().close_button(false).child(dialog_view.clone()));
+    view
 }
 
 impl PreferencesView {
@@ -89,7 +118,9 @@ impl PreferencesView {
                 }
             }),
         ];
-        Self { section: Section::Shortcuts, row_limit, font_size, _subscriptions: subscriptions }
+        let history = cx.new(|cx| history::HistoryPane::new(window, cx));
+        let terminal = cx.new(|cx| terminal::TerminalPane::new(window, cx));
+        Self { section: Section::Shortcuts, row_limit, font_size, history, terminal, _subscriptions: subscriptions }
     }
 
     fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -413,7 +444,7 @@ impl PreferencesView {
                         dir.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "Unavailable".into()),
                     ))
                     .child(row("Passwords", passwords))
-                    .child(mono_row("Query history", history))
+                    .child(mono_row("History", history))
                     .children(dir.map(|dir| {
                         h_flex().child(
                             Button::new("show-in-folder")
@@ -433,13 +464,17 @@ impl Render for PreferencesView {
             Section::General => self.render_general(cx),
             Section::Editor => self.render_editor(),
             Section::Results => self.render_results(cx),
+            Section::History => self.history.clone().into_any_element(),
+            Section::Terminal => self.terminal.clone().into_any_element(),
             Section::Scripts => self.render_scripts(cx),
             Section::Shortcuts => self.render_shortcuts(window, cx),
             Section::About => self.render_about(cx),
         };
+        // 712 px tall as drawn, less in a short window.
+        let height = rems(47.5).to_pixels(window.rem_size()).min(window.viewport_size().height * 0.85);
         h_flex()
             .items_stretch()
-            .h(rems(36.))
+            .h(height)
             .child(self.render_nav(cx))
             .child(
                 v_flex()

@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Preferences, History</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div role="dialog" aria-label="Preferences" style="{{s.dialog}}">
+    <nav style="{{s.nav}}">
+      <div style="padding: 0 8px 8px; font-weight: 600">Preferences</div>
+      <sc-for list="{{nav}}" as="n" hint-placeholder-count="7"><button type="button" style="{{n.style}}">{{n.label}}</button></sc-for>
+    </nav>
+    <div style="display: flex; flex-direction: column; flex: 1; min-width: 0">
+      <div style="{{s.body}}">
+        <div style="display: flex; flex-direction: column; gap: 4px">
+          <div style="font-size: 15px; font-weight: 600">History</div>
+          <div style="{{s.desc}}">Every run of every query is kept, with small read results. Nothing leaves this machine; history.db is readable only by you.</div>
+        </div>
+
+        <div style="{{s.field}}">
+          <label for="h-runs" style="{{s.label}}">Runs to keep</label>
+          <div style="display: flex; flex-direction: column; gap: 4px">
+            <input id="h-runs" value="100,000" style="{{s.input}} width: 120px">
+            <span style="{{s.desc}}">The oldest runs are removed first.</span>
+          </div>
+        </div>
+        <div style="{{s.field}}">
+          <label for="h-rows" style="{{s.label}}">Keep a result up to</label>
+          <div style="display: flex; flex-direction: column; gap: 4px">
+            <div style="display: flex; align-items: center; gap: 8px"><input id="h-rows" value="100" style="{{s.input}} width: 72px"><span>rows and</span><input aria-label="Megabytes per result" value="1" style="{{s.input}} width: 56px"><span>MB</span></div>
+            <span style="{{s.desc}}">A larger result keeps its run record only: “Result too large to keep”.</span>
+          </div>
+        </div>
+        <div style="{{s.field}}">
+          <label for="h-total" style="{{s.label}}">All kept results</label>
+          <div style="display: flex; flex-direction: column; gap: 4px">
+            <div style="display: flex; align-items: center; gap: 8px"><input id="h-total" value="500" style="{{s.input}} width: 72px"><span>MB</span></div>
+            <span style="{{s.desc}}">The oldest results are removed first. A result shared by many runs is stored once.</span>
+          </div>
+        </div>
+        <div style="{{s.usage}}">
+          <div style="display: flex; flex-direction: column; gap: 6px; flex: 1">
+            <div style="display: flex; justify-content: space-between; font-size: 12px"><span>212 MB of 500 MB used by results</span><span style="{{s.mutedSpan}}">38,412 runs · 1,904 results · history.db 231 MB</span></div>
+            <div role="meter" aria-label="Kept results" aria-valuemin="0" aria-valuemax="500" aria-valuenow="212" style="{{s.track}}"><div style="{{s.fill}}"></div></div>
+          </div>
+          <button type="button" style="{{s.btnOutline}}">Show in folder</button>
+        </div>
+
+        <div style="display: flex; flex-direction: column; gap: 4px; margin-top: 4px">
+          <div style="font-weight: 600">Keep results</div>
+          <div style="{{s.desc}}">Per connection, on by default for every connection, Production included. Run records are kept either way. Turning it off keeps no new rows; results kept before stay until they are removed by the limits above.</div>
+        </div>
+        <div style="{{s.list}}">
+          <sc-for list="{{conns}}" as="c" hint-placeholder-count="4">
+            <label style="{{s.connRow}}">
+              <span style="display: flex; align-items: baseline; gap: 8px"><span style="font-weight: 500">{{c.name}}</span><span style="{{c.envStyle}}">{{c.env}}</span><span style="{{s.metaSm}}">{{c.note}}</span></span>
+              <span style="display: flex; align-items: center; gap: 8px"><span style="{{s.metaSm}}">{{c.state}}</span><span role="switch" aria-checked="{{c.on}}" aria-label="{{c.aria}}" style="{{c.track}}"><span style="{{c.knob}}"></span></span></span>
+            </label>
+          </sc-for>
+        </div>
+      </div>
+      <div style="{{s.foot}}"><span style="{{s.metaSm}}">Changes apply at once.</span><button type="button" style="{{s.btnPrimary}}">Done</button></div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark"],"default":"light"},"$preview":{"width":1000,"height":760}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.theme ?? 'light') === 'dark';
+    const t = dark ? {
+      bg: '#17191E', chrome: '#1B1E24', muted: '#262A32', border: '#2C3039', popover: '#1E2128', fg: '#E4E2DC', mutedFg: '#9AA0AB', primary: '#7D9BF0', onPrimary: '#10131A', sel: 'rgba(125,155,240,0.16)', red: '#F07C72', ochre: '#E0AE5C', scrim: '#0E1014', shadow: 'rgba(0,0,0,0.5)'
+    } : {
+      bg: '#F7F7F4', chrome: '#EFEFEA', muted: '#E5E5DF', border: '#DADAD2', popover: '#FBFBF9', fg: '#1E222B', mutedFg: '#5B616C', primary: '#2D56C8', onPrimary: '#FFFFFF', sel: 'rgba(45,86,200,0.12)', red: '#B3362F', ochre: '#8F5A0D', scrim: '#C9C9C2', shadow: 'rgba(30,34,43,0.22)'
+    };
+    const sans = 'Inter, sans-serif', mono = "'JetBrains Mono', monospace";
+    const btn = 'display: flex; align-items: center; height: 28px; padding: 0 12px; border-radius: 6px; font: inherit; font-size: 13px; cursor: default; ';
+    const s = {
+      root: 'width: 1000px; height: 760px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: ' + sans + '; font-size: 13px; color: ' + t.fg + '; background: ' + t.scrim + ';',
+      dialog: 'width: 840px; height: 712px; display: flex; overflow: hidden; border-radius: 10px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; box-shadow: 0 12px 40px ' + t.shadow + ';',
+      nav: 'width: 188px; flex: none; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; padding: 14px 10px; background: ' + t.chrome + '; border-right: 1px solid ' + t.border + ';',
+      body: 'flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 14px; padding: 20px 26px;',
+      desc: 'font-size: 12px; line-height: 18px; color: ' + t.mutedFg + ';', mutedSpan: 'color: ' + t.mutedFg + ';', metaSm: 'font-size: 11px; color: ' + t.mutedFg + ';',
+      field: 'display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 12px; align-items: start;',
+      label: 'padding-top: 5px; font-weight: 500;',
+      input: 'height: 28px; box-sizing: border-box; padding: 0 8px; border-radius: 6px; border: 1px solid ' + t.border + '; outline: none; text-align: right; font-family: ' + mono + '; font-size: 12.5px; color: ' + t.fg + '; background: ' + t.bg + ';',
+      usage: 'display: flex; align-items: center; gap: 16px; padding: 12px 14px; border-radius: 8px; background: ' + t.chrome + '; border: 1px solid ' + t.border + ';',
+      track: 'height: 6px; border-radius: 3px; overflow: hidden; background: ' + t.muted + ';', fill: 'width: 42.4%; height: 6px; background: ' + t.primary + ';',
+      btnOutline: btn + 'flex: none; border: 1px solid ' + t.border + '; color: ' + t.fg + '; background: ' + t.bg + ';',
+      btnPrimary: btn + 'border: none; font-weight: 500; color: ' + t.onPrimary + '; background: ' + t.primary + ';',
+      list: 'display: flex; flex-direction: column; border-radius: 8px; border: 1px solid ' + t.border + '; overflow: hidden;',
+      connRow: 'display: flex; align-items: center; justify-content: space-between; height: 40px; padding: 0 14px; border-bottom: 1px solid ' + t.border + '; cursor: default;',
+      foot: 'display: flex; align-items: center; justify-content: space-between; height: 52px; flex: none; box-sizing: border-box; padding: 0 16px 0 26px; border-top: 1px solid ' + t.border + ';'
+    };
+    const nav = ['General', 'Editor', 'Results', 'History', 'Scripts', 'Keyboard shortcuts', 'About'].map((label) => ({ label, style: btn + 'height: 28px; padding: 0 8px; border: none; text-align: left; color: ' + t.fg + '; background: ' + (label === 'History' ? t.sel : 'transparent') + '; font-weight: ' + (label === 'History' ? 500 : 400) + ';' }));
+    const sw = (on) => ({ track: 'position: relative; width: 30px; height: 18px; flex: none; box-sizing: border-box; border-radius: 9px; background: ' + (on ? t.primary : t.muted) + '; border: 1px solid ' + (on ? t.primary : t.border) + ';', knob: 'position: absolute; top: 2px; left: ' + (on ? 14 : 2) + 'px; width: 12px; height: 12px; border-radius: 50%; background: ' + (on ? t.onPrimary : t.mutedFg) + ';' });
+    const conns = [
+      ['shop', 'Development', '', true, 'color: ' + t.mutedFg + '; font-size: 11px;', '48 queries, 1.2 MB'],
+      ['legacy-crm', 'Local', '', true, 'color: ' + t.mutedFg + '; font-size: 11px;', '311 queries, 64 MB'],
+      ['hr', 'Staging', '', true, 'color: ' + t.ochre + '; font-size: 11px; font-weight: 500;', '96 queries, 18 MB'],
+      ['shop-prod', 'Production', '', true, 'color: ' + t.red + '; font-size: 11px; font-weight: 500;', '7 queries, 2 KB']
+    ].map((c) => Object.assign({ name: c[0], env: c[1], note: c[5], state: c[3] ? 'On' : 'Off', on: c[3] ? 'true' : 'false', aria: 'Keep results for ' + c[0], envStyle: c[4] }, sw(c[3])));
+    return { s, nav, conns };
+  }
+}
+</script>
+</body>
+</html>

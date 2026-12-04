@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::{EntityId, SharedString};
-use jnana_db::{Environment, ObjectKind};
+use jnana_db::{Environment, ObjectKind, QueryKey};
 use jnana_ui::AppIcon;
 use uuid::Uuid;
 
@@ -151,13 +151,19 @@ pub enum Target {
     /// Bring the connection's tab forward, opening it when needed.
     Connection(Uuid),
     Table { connection: Uuid, schema: SharedString, name: SharedString, object: ObjectKind, rows: Option<i64>, size: Option<i64> },
+    /// A recent query: one per query in History (its latest text and run).
     Query {
         connection: Uuid,
+        /// History's identity of the query (what Show history opens).
+        key: QueryKey,
         sql: SharedString,
+        /// The last run.
         at: chrono::DateTime<chrono::Local>,
         elapsed: Duration,
         summary: SharedString,
         ok: bool,
+        /// Runs History keeps of it.
+        runs: u64,
         /// The script file it ran from, if it ran from one.
         file: Option<QueryFile>,
     },
@@ -205,6 +211,9 @@ pub struct Item {
     pub file_note: SharedString,
     /// The muted column at the right.
     pub meta: SharedString,
+    /// Words that find the item besides its name (not shown): an action's
+    /// keywords.
+    pub keywords: SharedString,
     /// The connection the row names (in its detail, or once in the group
     /// header); `None` for rows that are a connection themselves.
     pub connection: Option<Uuid>,
@@ -227,8 +236,6 @@ pub struct Item {
     /// The order when nothing is typed: lower first (tab visits, history
     /// time, file time, catalog order).
     pub rank: u32,
-    /// Recent queries: 0 today, 1 yesterday, 2 earlier.
-    pub day: u8,
     pub target: Target,
 }
 
@@ -276,7 +283,11 @@ impl Item {
         }
         let mut words = query.split_whitespace();
         let m = self.matches_name(words.next()?)?;
-        let beside = |w: &str| matcher::fuzzy(w, &self.detail).is_some() || matcher::fuzzy(w, &self.conn_name).is_some();
+        let beside = |w: &str| {
+            matcher::fuzzy(w, &self.detail).is_some()
+                || matcher::fuzzy(w, &self.conn_name).is_some()
+                || self.keywords.split(' ').any(|k| matcher::fuzzy(w, k).is_some())
+        };
         words.all(beside).then_some(m)
     }
 
@@ -314,6 +325,55 @@ pub enum Row {
     /// A source with nothing in it yet: what it will hold, before the
     /// actions offered instead.
     Note { title: SharedString, help: SharedString },
+    /// A line that tells, not acts: what to type elsewhere ("SHOW ALL
+    /// prints every setting…"), with its muted detail.
+    Hint { text: SharedString, meta: SharedString },
+}
+
+/// The Recent queries list's header, with the keys that open it: "Recent
+/// queries · ⌘Y" (Ctrl+H off macOS; phase 7 decision 8, board 7.10).
+pub fn recent_queries_label() -> String {
+    format!("Recent queries · {}", chord_text(jnana_ui::actions::SHOW_HISTORY_KEYS))
+}
+
+/// A binding's keystroke as a label reads it: "cmd-y" is ⌘Y on macOS,
+/// "ctrl-h" is Ctrl+H elsewhere.
+pub fn chord_text(keys: &str) -> String {
+    let mac = cfg!(target_os = "macos");
+    let mut parts: Vec<&str> = keys.split('-').collect();
+    let key = parts.pop().unwrap_or_default().to_uppercase();
+    let mods: String = parts
+        .iter()
+        .map(|m| match (*m, mac) {
+            ("cmd" | "secondary", true) => "⌘",
+            ("ctrl", true) => "⌃",
+            ("alt", true) => "⌥",
+            ("shift", true) => "⇧",
+            ("cmd", false) => "Super+",
+            ("ctrl" | "secondary", false) => "Ctrl+",
+            ("alt", false) => "Alt+",
+            ("shift", false) => "Shift+",
+            _ => "",
+        })
+        .collect();
+    format!("{mods}{key}")
+}
+
+/// What the terminal settings search adds after its commands (canvas 6.8,
+/// "Typed in the terminal").
+pub const TERMINAL_SETTINGS_HINT: (&str, &str) = (
+    "SHOW ALL prints every setting into the transcript",
+    "SQL*Plus · \\set and \\pset in psql · status in mysql",
+);
+
+/// Whether a typed query is a search for the terminal's settings: a word
+/// that starts "terminal" ("term" at least) and one that starts "settings"
+/// ("set" at least), in either order.
+pub fn asks_for_terminal_settings(query: &str) -> bool {
+    let query = query.to_lowercase();
+    let words: Vec<&str> = query.split_whitespace().collect();
+    let starts = |whole: &str, min: usize| words.iter().any(|w| w.len() >= min && whole.starts_with(*w));
+    starts("terminal", 4) && starts("settings", 3)
 }
 
 impl Row {
@@ -420,12 +480,19 @@ fn group_by<K: PartialEq + Clone>(ixs: &[usize], key: impl Fn(usize) -> K) -> Ve
 /// connection in front: its tables and files are listed first.
 pub fn rows(items: &[Item], scope: Scope, query: &str, memory: &Memory, now: i64, front: Option<Uuid>) -> Vec<Row> {
     let query = query.trim();
-    let rows = match scope {
+    let mut rows = match scope {
         Scope::Help => help_rows(),
         Scope::All if query.is_empty() => recent_rows(items),
         Scope::All => typed_rows(items, query, memory, now),
         scope => scope_rows(items, scope, query, memory, now, front),
     };
+    // "terminal set": after the commands, what prints the settings when
+    // typed in the terminal itself.
+    if matches!(scope, Scope::All | Scope::Actions) && asks_for_terminal_settings(query) {
+        let (text, meta) = TERMINAL_SETTINGS_HINT;
+        rows.push(Row::Header { label: "Typed in the terminal".into(), conn: None, show_all: None });
+        rows.push(Row::Hint { text: text.into(), meta: meta.into() });
+    }
     // Nothing typed and nothing there yet: say what will be, and offer the
     // way to start. (A typed query that matches nothing has its own line.)
     if query.is_empty() && !rows.iter().any(Row::selectable) {
@@ -636,14 +703,9 @@ fn scope_rows(items: &[Item], scope: Scope, query: &str, memory: &Memory, now: i
             }
         }
         Scope::Queries => {
-            for (day, group) in group_by(&ordered, |ix| items[ix].day) {
-                let label = match day {
-                    0 => "Today",
-                    1 => "Yesterday",
-                    _ => "Earlier",
-                };
-                push_group(&mut out, items, label, with_hits(group), None);
-            }
+            // One list, newest first; each row's time says the day (board
+            // 7.10). The header names the shortcut that opens it.
+            push_group(&mut out, items, recent_queries_label(), with_hits(ordered.clone()), None);
         }
         Scope::All | Scope::Help => {}
     }
@@ -694,6 +756,7 @@ pub(crate) mod tests {
             bad: false,
             file_note: SharedString::default(),
             meta: SharedString::default(),
+            keywords: SharedString::default(),
             connection: None,
             conn_name: SharedString::default(),
             env: None,
@@ -705,7 +768,6 @@ pub(crate) mod tests {
             favorite: false,
             used: None,
             rank: 0,
-            day: 0,
             target: Target::Command(0),
         }
     }
@@ -741,8 +803,48 @@ pub(crate) mod tests {
                 Row::Prefix(s) => format!("{}", s.prefix().unwrap()),
                 Row::More { shown, total } => format!("more {shown}/{total}"),
                 Row::Note { title, .. } => format!("NOTE {title}"),
+                Row::Hint { text, .. } => format!("HINT {text}"),
             })
             .collect()
+    }
+
+    #[test]
+    fn terminal_set_finds_the_terminal_settings_commands_then_what_to_type() {
+        let action = |label: &str, key: &str, keywords: &str| {
+            let mut a = item(Kind::Action, label);
+            a.key = format!("action:{key}");
+            a.keywords = keywords.to_string().into();
+            a
+        };
+        let mut items = vec![
+            action("Terminal settings", "terminal-settings", ""),
+            action("Reset terminal settings to defaults…", "reset-terminal-settings", "defaults"),
+            action("Preferences › Terminal", "terminal-preferences", "settings defaults"),
+            action("New terminal", "new-terminal", "settings"),
+            action("Run statement", "run-statement", ""),
+        ];
+        for (rank, it) in items.iter_mut().enumerate() {
+            it.rank = rank as u32;
+        }
+        let typed = rows(&items, Scope::All, "terminal set", &Memory::default(), 0, None);
+        let shown = labels(&items, &typed);
+        for label in ["Terminal settings", "Reset terminal settings to defaults…", "Preferences › Terminal", "New terminal"] {
+            assert!(shown.iter().any(|l| l.ends_with(label)), "“terminal set” finds {label:?}: {shown:?}");
+        }
+        assert!(!shown.iter().any(|l| l.ends_with("Run statement")));
+        assert_eq!(
+            &shown[shown.len() - 2..],
+            ["# Typed in the terminal", "HINT SHOW ALL prints every setting into the transcript"],
+            "the note comes last"
+        );
+        assert!(!typed.last().unwrap().selectable(), "the note only tells");
+        // The same in the Actions scope; not for a plain "terminal".
+        let scoped = labels(&items, &rows(&items, Scope::Actions, "terminal set", &Memory::default(), 0, None));
+        assert_eq!(scoped.last().map(String::as_str), Some("HINT SHOW ALL prints every setting into the transcript"));
+        let plain = labels(&items, &rows(&items, Scope::All, "terminal", &Memory::default(), 0, None));
+        assert!(!plain.iter().any(|l| l.starts_with("HINT")));
+        assert!(asks_for_terminal_settings("term sett") && asks_for_terminal_settings("settings Terminal"));
+        assert!(!asks_for_terminal_settings("set") && !asks_for_terminal_settings("terminal"));
     }
 
     #[test]
@@ -889,22 +991,29 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn recent_queries_group_by_day_and_keep_time_order() {
+    fn recent_queries_are_one_list_in_time_order_under_their_shortcut() {
         let s = Uuid::new_v4();
         let mut items = Vec::new();
-        for (i, (sql, day)) in
-            [("SELECT * FROM dispute_txn", 0), ("SELECT 1", 0), ("UPDATE dispute_txn SET x = 1", 1), ("SELECT dispute", 2)].iter().enumerate()
-        {
+        for (i, sql) in ["SELECT * FROM dispute_txn", "SELECT 1", "UPDATE dispute_txn SET x = 1", "SELECT dispute"].iter().enumerate() {
             let mut q = on(item(Kind::Query, sql), s, "shop");
             q.rank = i as u32;
-            q.day = *day;
             items.push(q);
         }
         let rows = rows(&items, Scope::Queries, "disp", &Memory::default(), 0, None);
+        let header = format!("# {} · shop", recent_queries_label());
         assert_eq!(
             labels(&items, &rows),
-            vec!["# Today · shop", "SELECT * FROM dispute_txn", "# Yesterday · shop", "UPDATE dispute_txn SET x = 1", "# Earlier · shop", "SELECT dispute"]
+            vec![header.as_str(), "SELECT * FROM dispute_txn", "UPDATE dispute_txn SET x = 1", "SELECT dispute"]
         );
+    }
+
+    #[test]
+    fn the_recent_queries_header_names_its_keys_as_drawn() {
+        if cfg!(target_os = "macos") {
+            assert_eq!(recent_queries_label(), "Recent queries · ⌘Y", "board 7.10");
+        } else {
+            assert_eq!(recent_queries_label(), "Recent queries · Ctrl+H");
+        }
     }
 
     #[test]

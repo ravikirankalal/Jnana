@@ -8,6 +8,7 @@ pub mod panes;
 mod assets;
 mod brand;
 mod components;
+mod history;
 mod icons;
 mod layout;
 mod prefs;
@@ -22,6 +23,7 @@ use gpui_kit::App;
 pub use assets::JnanaAssets;
 pub use brand::{BrandMark, LOADING_TURN};
 pub use components::{EngineBadge, Shortcut};
+pub use history::HistoryCleared;
 pub use icons::AppIcon;
 pub use layout::{OutputDock, PaneLayout};
 pub use prefs::AppPrefs;
@@ -43,6 +45,7 @@ pub fn init(cx: &mut App) {
     let _ = jnana_db::runtime();
     prefs::init(cx);
     layout::init(cx);
+    history::init(cx);
     theme::init(cx);
     actions::bind_keys(cx);
 }

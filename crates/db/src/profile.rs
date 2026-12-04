@@ -88,6 +88,10 @@ pub struct ConnectionProfile {
     /// applies to an open connection at once. Within [`MAX_SESSIONS_RANGE`];
     /// the name stays `max_sessions` for saved files.
     pub max_sessions: u8,
+    /// History keeps this connection's read results (phase 7; on by
+    /// default for every connection, Production included). Run records are
+    /// kept either way.
+    pub keep_results: bool,
 }
 
 /// What happens after the session of a connection is lost.
@@ -316,6 +320,7 @@ impl std::fmt::Debug for ConnectionProfile {
             .field("color", &self.color)
             .field("reconnect", &self.reconnect)
             .field("max_sessions", &self.max_sessions)
+            .field("keep_results", &self.keep_results)
             .finish()
     }
 }
@@ -522,6 +527,7 @@ impl ConnectionProfile {
             color: None,
             reconnect: ReconnectMode::Automatic,
             max_sessions: DEFAULT_MAX_SESSIONS,
+            keep_results: true,
         }
     }
 
@@ -657,10 +663,17 @@ struct ProfileFile {
     /// Before phase 4 batch B: none (4).
     #[serde(default = "default_max_sessions")]
     max_sessions: u8,
+    /// Before phase 7: none (on).
+    #[serde(default = "default_keep_results")]
+    keep_results: bool,
 }
 
 fn default_max_sessions() -> u8 {
     DEFAULT_MAX_SESSIONS
+}
+
+fn default_keep_results() -> bool {
+    true
 }
 
 /// `n` moved into [`MAX_SESSIONS_RANGE`].
@@ -710,6 +723,7 @@ impl From<ProfileFile> for ConnectionProfile {
             color: f.color,
             reconnect: f.reconnect.unwrap_or(ReconnectMode::default_for(f.environment)),
             max_sessions: clamp_sessions(f.max_sessions),
+            keep_results: f.keep_results,
         }
     }
 }
@@ -753,6 +767,17 @@ mod tests {
         assert_eq!(p.max_sessions, 16);
         let p: ConnectionProfile = serde_json::from_str(&with(7)).unwrap();
         assert_eq!(p.max_sessions, 7);
+    }
+
+    #[test]
+    fn keep_results_is_on_by_default_and_saved() {
+        let p: ConnectionProfile = serde_json::from_str(OLD).unwrap();
+        assert!(p.keep_results, "a profile from before phase 7 keeps results, Production too");
+        assert!(ConnectionProfile::new(Engine::Oracle).keep_results);
+        let mut p = p;
+        p.keep_results = false;
+        let back: ConnectionProfile = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert!(!back.keep_results);
     }
 
     #[test]

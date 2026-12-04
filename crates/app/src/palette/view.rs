@@ -8,9 +8,10 @@
 //! scope chip, ⌘K the actions panel, ⌘C copies the row's SQL or name, Esc
 //! closes the panel, then the palette.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::TestSupportExt as _;
@@ -29,19 +30,19 @@ use gpui_kit::{
     actions, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::{CatalogEvent, ConnectionRegistry, SchemaCatalog};
-use jnana_db::{DetailsPart, Environment, MetaError, MetaRequest, MetaSlot, ObjectKind};
+use jnana_db::{DetailsPart, Environment, History, MetaError, MetaRequest, MetaSlot, ObjectKind, QueryKey};
 use jnana_query::QueryTab;
 use jnana_ui::AppIcon;
 use jnana_ui::actions::QUERY_CONTEXT;
 use uuid::Uuid;
 
 use super::actions::{self, RowAction, actions_for};
-use super::commands::PaletteCommand;
+use super::commands::{PaletteCommand, Route};
 use super::index::{self, Item, Kind, Row, Scope, Target};
 use super::matcher;
 use super::memory::{self, Memory};
 use super::preview::{self, Preview, PreviewContext, TableInfo};
-use super::sources::{self, FileEntry, OpenTabs};
+use super::sources::{self, FileEntry, OpenTabs, RecentQuery};
 use crate::workspace::Workspace;
 
 /// The palette's key context.
@@ -99,6 +100,17 @@ pub struct PaletteView {
     commands: Rc<Vec<PaletteCommand>>,
     items: Vec<Item>,
     files: Vec<FileEntry>,
+    /// Where recent queries come from.
+    history: Option<Arc<History>>,
+    /// Recent queries: the newest when the palette opened, plus what typed
+    /// searches found in History since.
+    queries: Vec<RecentQuery>,
+    /// Texts already searched in History this opening.
+    searched: HashSet<String>,
+    search_task: Option<Task<()>>,
+    /// Recent queries: the distinct results History keeps, once counted.
+    kept: HashMap<QueryKey, u64>,
+    kept_task: Option<Task<()>>,
     memory: Memory,
     now: i64,
     rows: Vec<Row>,
@@ -131,14 +143,19 @@ impl PaletteView {
         workspace: WeakEntity<Workspace>,
         open: OpenTabs,
         commands: Vec<PaletteCommand>,
+        scope: Scope,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(Scope::All.placeholder()));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(scope.placeholder()));
         let memory = memory::memory(cx);
         let now = memory::now_secs();
         let commands = Rc::new(commands);
-        let items = sources::gather(&open, &commands, &memory, now, cx);
+        // One indexed read per query, a few hundred at most: fast enough to
+        // have the Recent view whole on the first frame.
+        let history = sources::history(cx);
+        let queries = history.as_deref().map(|h| sources::recent_queries(h, sources::QUERIES)).unwrap_or_default();
+        let items = sources::gather(&open, &commands, &queries, &memory, now, cx);
         let tabs = open.connections.iter().flat_map(|c| c.tabs.iter()).map(|t| (t.entity_id(), t.clone())).collect();
         let roots = sources::file_roots(&open, cx);
         let view = cx.entity().downgrade();
@@ -189,12 +206,18 @@ impl PaletteView {
         let mut this = Self {
             workspace,
             input,
-            scope: Scope::All,
+            scope,
             open: Rc::new(open),
             tabs,
             commands,
             items,
             files: Vec::new(),
+            history,
+            queries,
+            searched: HashSet::new(),
+            search_task: None,
+            kept: HashMap::new(),
+            kept_task: None,
             memory,
             now,
             rows: Vec::new(),
@@ -239,7 +262,7 @@ impl PaletteView {
     /// the selected item selected.
     fn rebuild_items(&mut self, cx: &mut Context<Self>) {
         let keep = self.selected_item().map(|i| i.key.clone());
-        let mut items = sources::gather(&self.open, &self.commands, &self.memory, self.now, cx);
+        let mut items = sources::gather(&self.open, &self.commands, &self.queries, &self.memory, self.now, cx);
         let names = sources::connection_names(cx);
         items.extend(sources::file_items(&self.files, &names, &self.memory, self.now));
         self.items = items;
@@ -283,6 +306,53 @@ impl PaletteView {
             None => {}
         }
         self.rebuild_rows(None, cx);
+        self.search_history(cx);
+    }
+
+    /// Searches History for the typed text (All and Recent queries), so
+    /// queries older than those read at opening are found too; what it
+    /// finds joins the list.
+    fn search_history(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.scope, Scope::All | Scope::Queries) {
+            return;
+        }
+        let text = self.query(cx).trim().to_string();
+        if text.is_empty() || self.searched.contains(&text) {
+            return;
+        }
+        let Some(history) = self.history.clone() else { return };
+        self.search_task = Some(cx.spawn(async move |this, cx| {
+            // Typing on replaces this search before it reads.
+            cx.background_executor().timer(Duration::from_millis(150)).await;
+            let words = text.clone();
+            let found = cx.background_spawn(async move { sources::search_queries(&history, &words, sources::SEARCHED) }).await;
+            _ = this.update(cx, |this, cx| {
+                this.searched.insert(text);
+                if sources::merge_queries(&mut this.queries, found) {
+                    this.rebuild_items(cx);
+                }
+            });
+        }));
+    }
+
+    /// Counts the results History keeps for a recent query's runs, once per
+    /// query and opening (the preview's History line).
+    fn load_kept(&mut self, key: QueryKey, cx: &mut Context<Self>) {
+        if self.kept.contains_key(&key) {
+            return;
+        }
+        let Some(history) = self.history.clone() else { return };
+        self.kept_task = Some(cx.spawn(async move |this, cx| {
+            // Arrowing through the list counts only where it stops.
+            cx.background_executor().timer(Duration::from_millis(120)).await;
+            let kept = cx.background_spawn(async move { sources::kept_results(&history, key) }).await;
+            _ = this.update(cx, |this, cx| {
+                if let Some(n) = kept {
+                    this.kept.insert(key, n);
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     fn set_scope(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
@@ -415,7 +485,8 @@ impl PaletteView {
                     });
                 }));
             }
-            Target::Query { .. } => {
+            Target::Query { key, .. } => {
+                self.load_kept(key, cx);
                 let Some(path) = item.target.live_file().map(Path::to_path_buf) else { return };
                 let Target::Query { sql, .. } = &item.target else { return };
                 let key = (path, sql.clone());
@@ -519,8 +590,19 @@ impl PaletteView {
             return;
         }
         memory::record(&item.key, cx);
+        // Recent queries is this palette's own `!` scope: it stays open.
+        if let Target::Command(ix) = item.target
+            && self.commands.get(ix).is_some_and(|c| matches!(c.route, Route::RecentQueries))
+        {
+            self.input.update(cx, |input, cx| input.set_value("", window, cx));
+            self.set_scope(Scope::Queries, window, cx);
+            return;
+        }
         window.close_dialog(cx);
+        // Closing gives the keyboard back to what had it before the palette.
+        let restored = window.focused(cx);
         actions::perform(action, &item, &self.commands, &self.tabs, self.workspace.clone(), window, cx);
+        keep_landing_focus(restored, window, cx);
     }
 
     // ------------------------------------------------------------------
@@ -544,13 +626,20 @@ impl PaletteView {
                 .text_sm()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.foreground)
-                .child(
-                    div()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_xs()
-                        .text_color(theme.primary)
-                        .child(scope.prefix().map(String::from).unwrap_or_default()),
-                )
+                // Recent queries wears its clock (board 7.10); the other
+                // scopes their prefix.
+                .when(scope == Scope::Queries, |this| {
+                    this.child(Icon::new(AppIcon::History).xsmall().text_color(theme.primary))
+                })
+                .when(scope != Scope::Queries, |this| {
+                    this.child(
+                        div()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_xs()
+                            .text_color(theme.primary)
+                            .child(scope.prefix().map(String::from).unwrap_or_default()),
+                    )
+                })
                 .child(scope.label())
         });
         h_flex()
@@ -629,6 +718,20 @@ impl PaletteView {
                         .gap(rems(0.2667))
                         .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(cx.theme().foreground).child(title.clone()))
                         .child(div().text_xs().text_color(cx.theme().muted_foreground).child(help.clone()))
+                        .into_any_element(),
+                    // A line that tells what to type elsewhere: muted, not
+                    // selectable, as the "Typed in the terminal" row is drawn.
+                    Row::Hint { text, meta } => h_flex()
+                        .flex_none()
+                        // 32px, as drawn.
+                        .h(rems(2.1333))
+                        .px(rems(0.5333))
+                        .gap(rems(0.5333))
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(Icon::new(AppIcon::Terminal).text_color(cx.theme().muted_foreground))
+                        .child(div().flex_1().min_w_0().truncate().child(text.clone()))
+                        .child(div().flex_none().text_xs().child(meta.clone()))
                         .into_any_element(),
                     Row::More { shown, total } => div()
                         .px(rems(0.5333))
@@ -973,6 +1076,10 @@ impl PaletteView {
                     .and_then(|path| self.statement_lines.get(&(path.to_path_buf(), sql.clone())).copied()),
                 _ => None,
             },
+            kept: match &item.target {
+                Target::Query { key, .. } => self.kept.get(key).copied(),
+                _ => None,
+            },
             now: self.now,
             local_now: chrono::Local::now(),
         };
@@ -1065,6 +1172,24 @@ impl PaletteView {
                         .child(div().w(rems(5.6)).flex_none().text_color(theme.muted_foreground).child("Shortcut"))
                         .child(kbd),
                 )
+            })
+            // A recent query's Result history, under its Results line, with
+            // no key (decision 8, board 7.10); then what ↵ does.
+            .when(p.show_history, |this| {
+                this.child(
+                    h_flex().pt(rems(0.2667)).child(
+                        Button::new("palette-show-history")
+                            .outline()
+                            .small()
+                            .tab_stop(false)
+                            .icon(AppIcon::ResultHistory)
+                            .label("Show result history")
+                            .on_click(cx.listener(|this, _, window, cx| this.run(RowAction::ShowResultHistory, window, cx))),
+                    ),
+                )
+            })
+            .when_some(p.hint.clone(), |this, hint| {
+                this.child(div().pt(rems(0.2667)).text_color(theme.muted_foreground).child(hint))
             });
         let columns = (item.kind == Kind::Table).then(|| {
             let count = p.columns.as_ref().map(|c| c.len().to_string()).unwrap_or_default();
@@ -1247,9 +1372,11 @@ impl PaletteView {
                         .when(item.mono, |d| d.font_family(theme.mono_font_family.clone()))
                         .child(item.label.clone()),
                 )
-                .children(entries.into_iter().enumerate().map(|(ix, e)| {
+                .children(entries.into_iter().enumerate().flat_map(|(ix, e)| {
                     let action = e.action;
-                    h_flex()
+                    // A divider sets the entry apart from those before, as drawn.
+                    let divider = e.separated.then(|| div().h_px().my(rems(0.2667)).bg(theme.border).into_any_element());
+                    let row = h_flex()
                         .id(ElementId::Name(format!("palette-action-{}", e.label).into()))
                         .test_support()
                         .role(gpui_kit::Role::MenuItem)
@@ -1266,6 +1393,8 @@ impl PaletteView {
                         .child(Icon::new(e.icon).small().text_color(theme.muted_foreground))
                         .child(div().flex_1().child(e.label.clone()))
                         .children(e.key.map(|k| keycap_for(k, cx)))
+                        .into_any_element();
+                    divider.into_iter().chain([row])
                 }))
                 .into_any_element(),
         )
@@ -1313,6 +1442,14 @@ impl Render for PaletteView {
             .on_action(cx.listener(Self::on_toggle_actions))
             .on_action(cx.listener(Self::on_close_actions))
             .on_action(cx.listener(Self::on_copy_row))
+            // ⌘Y with the palette open: its own Recent queries scope, not a
+            // second palette.
+            .on_action(cx.listener(|this, _: &jnana_ui::actions::ShowHistory, window, cx| {
+                if this.scope != Scope::Queries {
+                    this.input.update(cx, |input, cx| input.set_value("", window, cx));
+                    this.set_scope(Scope::Queries, window, cx);
+                }
+            }))
             .relative()
             .w_full()
             // 588px, as drawn.
@@ -1332,6 +1469,43 @@ impl Render for PaletteView {
 // ----------------------------------------------------------------------
 // Helpers
 // ----------------------------------------------------------------------
+
+/// How long after the pick the landing is checked: the palette's exit
+/// transition, plus a frame.
+pub fn landing_check_delay() -> Duration {
+    *gpui_kit::component::dialog::ANIMATION_DURATION + Duration::from_millis(50)
+}
+
+/// Keeps the keyboard where a pick landed (the tab it brought to the
+/// front, its editor, a history tab) through the palette's exit: once the
+/// dialog has left, focus that is gone, or that went back to what had it
+/// before the palette, returns to the landing. A pick that moved no focus
+/// (Copy) is left alone, and so is focus the user moved elsewhere since.
+fn keep_landing_focus(restored: Option<FocusHandle>, window: &mut Window, cx: &mut App) {
+    let Some(landed) = window.focused(cx) else { return };
+    if restored.as_ref() == Some(&landed) {
+        return;
+    }
+    let landed = landed.downgrade();
+    let restored = restored.map(|h| h.downgrade());
+    window
+        .spawn(cx, async move |cx| {
+            cx.background_executor().timer(landing_check_delay()).await;
+            _ = cx.update(|window, cx| {
+                let Some(landed) = landed.upgrade() else { return };
+                let now = window.focused(cx);
+                let stale = match (&now, restored.and_then(|r| r.upgrade())) {
+                    (None, _) => true,
+                    (Some(now), Some(before)) => *now == before,
+                    (Some(_), None) => false,
+                };
+                if stale && now.as_ref() != Some(&landed) {
+                    landed.focus(window, cx);
+                }
+            });
+        })
+        .detach();
+}
 
 /// "nfs-prod or shop", "a, b or c".
 fn join_or(names: &[String]) -> String {

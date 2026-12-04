@@ -67,6 +67,20 @@ impl ProfileStore {
         cx.notify();
     }
 
+    /// Turns History's Keep results on or off for connection `id` and saves
+    /// the list; an open connection follows from its next statement (the
+    /// registry applies it). Nothing when `id` is unknown or already so.
+    pub fn set_keep_results(&mut self, id: Uuid, on: bool, cx: &mut Context<Self>) {
+        let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) else { return };
+        if profile.keep_results == on {
+            return;
+        }
+        profile.keep_results = on;
+        self.persist();
+        cx.emit(ProfileEvent::Changed);
+        cx.notify();
+    }
+
     /// Deletes a profile and saves the list (the registry disconnects it).
     pub fn delete(&mut self, id: Uuid, cx: &mut Context<Self>) {
         if let Some(p) = self.profile(id) {

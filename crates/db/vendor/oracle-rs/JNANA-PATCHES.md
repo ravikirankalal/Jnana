@@ -199,3 +199,33 @@ Patches 9 to 11 were found against Oracle Database 19c Enterprise Edition
     was taken for payload), so the next message was misread and the call
     could wait for a packet that never comes. It is now skipped with
     `skip_raw_bytes_chunked`, as python-oracledb does.
+24. **A broken-off call never succeeds** (`execute_dml_with_params`,
+    `parse_dml_response`). Cancelling a PL/SQL call with `ALTER SYSTEM
+    CANCEL SQL` (live QA on 23ai: `BEGIN DBMS_SESSION.SLEEP(6); END;`)
+    came back as success with 0 rows affected. Only a BREAK marker started
+    the reset handshake; any other marker fell through and was parsed as an
+    empty DML response, which counted as success. Now every marker during
+    a call runs the handshake (a RESET already received goes straight to the
+    error packet); a marker still unanswered by a DATA packet is an error;
+    and a DML response without the call's status (Error 4 or Status 9
+    message) is an error rather than "0 rows affected".
+25. **PL/SQL OUT binds** (`parse_out_bind_row`, `parse_plsql_response`,
+    `execute_plsql`). Each OUT value is followed by its actual length (sb4),
+    which python-oracledb reads (`_process_column_data`, `if not
+    self.in_fetch`) and the driver did not: with more than one OUT bind
+    every value after the first was misread. Found as DBMS_OUTPUT lines
+    missing in the terminal (live QA, 23ai): the line count came back NULL.
+    A negative length on a BOOLEAN is NULL; another non-zero length is a
+    truncation error. A response larger than one packet is read on: after
+    a full packet, a parse that runs out of data (or ends before an Error,
+    Status or unknown message) reads the next packet and parses again.
+26. **The reset handshake always sends RESET** (`execute_dml_with_params`,
+    `handle_marker_reset`). Patch 24 skipped sending the client's RESET when
+    the server's marker was already a RESET (what `ALTER SYSTEM CANCEL SQL`
+    produces on 23ai: before patch 24 that marker fell through as "0 rows
+    affected"), then waited for the error packet, which the server only
+    sends after the client's RESET: a cancelled call hung (live QA). As in
+    python-oracledb's `_reset`, the RESET is always sent; when the marker
+    that started it is itself a RESET, it counts as the server's (no wait
+    for another), and every further marker is skipped until the DATA packet.
+    `handle_marker_reset` takes the triggering packet for that check.

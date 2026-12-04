@@ -1,0 +1,115 @@
+//! The file side of the clients' file commands (decisions 10 and 11): the
+//! console parses them, the terminal reads and writes the files here. Only
+//! files: nothing here starts a program.
+
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+/// Where a typed path points: absolute as typed; `~/` from the home folder;
+/// relative from the folder of the file being run (`base`), else the
+/// terminal's working folder (`cwd`).
+pub fn resolve(path: &Path, base: Option<&Path>, cwd: &Path) -> PathBuf {
+    if let Ok(rest) = path.strip_prefix("~")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home).join(rest);
+    }
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    base.unwrap_or(cwd).join(path)
+}
+
+/// A script file's text, for `\i`, `source`, `@`.
+pub fn read_text(path: &Path) -> std::io::Result<String> {
+    std::fs::read_to_string(path)
+}
+
+/// Writes `text` to `path`, replacing it (`\w`, `SAVE`).
+pub fn write_text(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, text)
+}
+
+/// Starts an output file for `\o`, `tee`, `SPOOL`: emptied, or kept and
+/// added to (`append`: mysql `tee`, `SPOOL … APPEND`).
+pub fn start_output(path: &Path, append: bool) -> std::io::Result<()> {
+    if append {
+        append_text(path, "")
+    } else {
+        write_text(path, "")
+    }
+}
+
+/// Adds `text` to the end of `path` (made when missing).
+pub fn append_text(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    f.write_all(text.as_bytes())
+}
+
+/// Adds one block's output to the output file, ending it with a newline.
+pub fn append_output(path: &Path, text: &str) -> std::io::Result<()> {
+    if text.ends_with('\n') { append_text(path, text) } else { append_text(path, &format!("{text}\n")) }
+}
+
+/// Paths that complete `prefix` (file path completion): entries of its
+/// folder whose names start with its last part; folders end with `/`.
+pub fn complete_path(prefix: &str, base: &Path) -> Vec<String> {
+    let typed = Path::new(prefix);
+    let (dir, stem) = if prefix.ends_with('/') {
+        (typed.to_path_buf(), String::new())
+    } else {
+        (
+            typed.parent().map(Path::to_path_buf).unwrap_or_default(),
+            typed.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+        )
+    };
+    let folder = resolve(&dir, None, base);
+    let Ok(entries) = std::fs::read_dir(&folder) else { return Vec::new() };
+    let mut out: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') && !stem.starts_with('.') || !name.starts_with(&stem) {
+                return None;
+            }
+            let slash = if e.file_type().ok()?.is_dir() { "/" } else { "" };
+            Some(format!("{}{name}{slash}", if dir.as_os_str().is_empty() { String::new() } else { format!("{}/", dir.display()) }))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_paths_resolve_from_the_running_file() {
+        let cwd = Path::new("/work");
+        assert_eq!(resolve(Path::new("a.sql"), None, cwd), PathBuf::from("/work/a.sql"));
+        assert_eq!(resolve(Path::new("a.sql"), Some(Path::new("/scripts")), cwd), PathBuf::from("/scripts/a.sql"));
+        assert_eq!(resolve(Path::new("/x/a.sql"), Some(Path::new("/scripts")), cwd), PathBuf::from("/x/a.sql"));
+    }
+
+    #[test]
+    fn output_files_start_empty_or_append() {
+        let dir = std::env::temp_dir().join(format!("jnana-term-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("out.txt");
+        start_output(&path, false).unwrap();
+        append_output(&path, "one").unwrap();
+        start_output(&path, true).unwrap();
+        append_output(&path, "two\n").unwrap();
+        assert_eq!(read_text(&path).unwrap(), "one\ntwo\n");
+        start_output(&path, false).unwrap();
+        assert_eq!(read_text(&path).unwrap(), "");
+        assert_eq!(complete_path("ou", &dir), vec!["out.txt".to_string()]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

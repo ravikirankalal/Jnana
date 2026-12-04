@@ -10,11 +10,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
 
 use gpui_kit::{App, Entity, EntityId, SharedString};
 use jnana_connections::{ConnStatus, ConnectionRegistry, SchemaCatalog};
-use jnana_db::{HistoryEntry, MetaPriority, ObjectKind, fmt};
+use jnana_db::{History, MetaPriority, ObjectKind, QueryKey, QuerySummary, RunFilter, RunRecord, RunSource, fmt};
 use jnana_query::QueryTab;
 use jnana_ui::AppIcon;
 use uuid::Uuid;
@@ -23,10 +24,11 @@ use super::commands::PaletteCommand;
 use super::index::{Item, Kind, QueryFile, Target};
 use super::memory::Memory;
 
-/// Recent queries listed at most (the newest, one per statement).
-const QUERIES: usize = 500;
-/// History entries read to find them.
-const HISTORY_READ: usize = 3_000;
+/// Recent queries read when the palette opens (the newest, one per query):
+/// as many as a scope lists. Typing searches History for more.
+pub const QUERIES: usize = 200;
+/// Queries a typed search adds at most.
+pub const SEARCHED: usize = 200;
 /// Files listed at most, across every connection.
 const FILES: usize = 5_000;
 
@@ -87,13 +89,28 @@ pub fn ago(seconds: i64) -> String {
 }
 
 /// When a recent query ran, as its row says it: "12 min ago" today,
-/// "16:40" yesterday, "Monday" this week, else "Mar 3".
+/// "16:40" yesterday, else the date as History writes dates ("2 Dec").
 pub fn ran_at(at: chrono::DateTime<chrono::Local>, now: chrono::DateTime<chrono::Local>) -> String {
     match day_of(at, now) {
         0 => ago((now - at).num_seconds()),
         1 => at.format("%H:%M").to_string(),
-        _ if (now - at).num_days() < 7 => at.format("%A").to_string(),
-        _ => at.format("%b %-d").to_string(),
+        _ => short_date(at, now),
+    }
+}
+
+/// A date as History writes dates: "2 Dec", with the year when it is not
+/// this year's ("2 Dec 2025").
+pub fn short_date(at: chrono::DateTime<chrono::Local>, now: chrono::DateTime<chrono::Local>) -> String {
+    use chrono::Datelike as _;
+    if at.year() == now.year() { at.format("%-d %b").to_string() } else { at.format("%-d %b %Y").to_string() }
+}
+
+/// The day a run was on, for the preview: "Today", "Yesterday" or "2 Dec".
+pub fn day_label(at: chrono::DateTime<chrono::Local>, now: chrono::DateTime<chrono::Local>) -> String {
+    match day_of(at, now) {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        _ => short_date(at, now),
     }
 }
 
@@ -131,13 +148,153 @@ pub fn one_line(sql: &str) -> String {
     out
 }
 
-/// A recent query's second line: "6 rows · 84 ms", or "failed: <error>".
-pub fn query_sub(entry: &HistoryEntry) -> String {
-    if entry.ok {
-        format!("{} · {}", entry.summary, fmt::duration(entry.elapsed))
+/// A recent query's second line: its last run's "6 rows · 84 ms", or
+/// "failed: <error>"; with more than one run kept, "48 runs" first.
+pub fn query_sub(ok: bool, summary: &str, elapsed: Duration, runs: u64) -> String {
+    let last = if ok {
+        format!("{summary} · {}", fmt::duration(elapsed))
     } else {
-        format!("failed: {}", entry.summary.lines().next().unwrap_or_default())
+        format!("failed: {}", summary.lines().next().unwrap_or_default())
+    };
+    if runs > 1 { format!("{} runs · {last}", fmt::count(runs)) } else { last }
+}
+
+/// The preview's Results line: "48 runs on shop", "1 run on shop"; with
+/// the results kept once counted: "48 runs on shop, 3 results kept".
+pub fn runs_line(runs: u64, connection: &str, kept: Option<u64>) -> String {
+    let mut runs_text = if runs == 1 { "1 run".to_string() } else { format!("{} runs", fmt::count(runs)) };
+    if !connection.is_empty() {
+        runs_text.push_str(&format!(" on {connection}"));
     }
+    match kept {
+        Some(0) | None => runs_text,
+        Some(1) => format!("{runs_text}, 1 result kept"),
+        Some(n) => format!("{runs_text}, {} results kept", fmt::count(n)),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Recent queries
+// ---------------------------------------------------------------------------
+
+/// One query from History, with what its row needs of its runs.
+#[derive(Clone, Debug)]
+pub struct RecentQuery {
+    pub summary: QuerySummary,
+    /// The last run (its outcome and time), when History still has it.
+    pub last: Option<RunRecord>,
+    /// The file it opens in: that of the newest run not started from the
+    /// palette (a palette run goes back to the query's own file, so it
+    /// doesn't move the query away from it).
+    pub file: Option<PathBuf>,
+}
+
+/// Runs read per query to find its file past runs from the palette.
+const RUNS_READ: usize = 8;
+
+/// The file a query opens in, from its runs (newest first): the newest
+/// run not from the palette, when it ran from a file.
+pub fn file_of(runs: &[RunRecord]) -> Option<PathBuf> {
+    runs.iter().find(|r| r.source != RunSource::Palette).and_then(|r| r.source.path()).map(Path::to_path_buf)
+}
+
+/// Adds what each query's row needs of its runs.
+fn with_runs(history: &History, summaries: Vec<QuerySummary>) -> Vec<RecentQuery> {
+    summaries
+        .into_iter()
+        .map(|summary| {
+            let runs = history.runs(summary.key, &RunFilter::default(), None, RUNS_READ).map(|p| p.runs).unwrap_or_default();
+            RecentQuery { file: file_of(&runs), last: runs.into_iter().next(), summary }
+        })
+        .collect()
+}
+
+/// The queries run last, newest first (one per query).
+pub fn recent_queries(history: &History, limit: usize) -> Vec<RecentQuery> {
+    match history.recent_queries(None, limit) {
+        Ok(summaries) => with_runs(history, summaries),
+        Err(e) => {
+            log::warn!("palette: recent queries: {e:#}");
+            Vec::new()
+        }
+    }
+}
+
+/// The queries whose text holds every word of `text`, newest first.
+pub fn search_queries(history: &History, text: &str, limit: usize) -> Vec<RecentQuery> {
+    match history.search_queries(text, None, limit) {
+        Ok(summaries) => with_runs(history, summaries),
+        Err(e) => {
+            log::warn!("palette: query search: {e:#}");
+            Vec::new()
+        }
+    }
+}
+
+/// Adds `more` to `queries`, skipping queries already there; keeps them
+/// newest first.
+pub fn merge_queries(queries: &mut Vec<RecentQuery>, more: Vec<RecentQuery>) -> bool {
+    let known: HashSet<QueryKey> = queries.iter().map(|q| q.summary.key).collect();
+    let before = queries.len();
+    queries.extend(more.into_iter().filter(|q| !known.contains(&q.summary.key)));
+    if queries.len() == before {
+        return false;
+    }
+    queries.sort_by(|a, b| b.summary.last_run.cmp(&a.summary.last_run));
+    true
+}
+
+/// How many results History keeps for a query's runs (History counts
+/// them in one read).
+pub fn kept_results(history: &History, key: QueryKey) -> Option<u64> {
+    history.kept_results(key).ok()
+}
+
+/// The palette items for recent queries.
+pub fn query_items(queries: &[RecentQuery], names: &HashMap<Uuid, String>, memory: &Memory) -> Vec<Item> {
+    let local_now = chrono::Local::now();
+    queries
+        .iter()
+        .enumerate()
+        .filter_map(|(rank, q)| {
+            let s = &q.summary;
+            let line = one_line(&s.text);
+            if line.is_empty() {
+                return None;
+            }
+            let key = format!("query:{}", s.key.to_hex());
+            let conn_name: SharedString = names.get(&s.connection).cloned().unwrap_or_else(|| "—".into()).into();
+            let file = q.file.as_ref().map(|path| QueryFile { path: path.clone(), exists: path.is_file() });
+            let (elapsed, summary) = match &q.last {
+                Some(run) => (run.elapsed, run.summary.clone()),
+                None => (Duration::ZERO, String::new()),
+            };
+            Some(Item {
+                sub: query_sub(s.last_ok, &summary, elapsed, s.run_count).into(),
+                file_note: file.as_ref().map(file_note).unwrap_or_default().into(),
+                bad: !s.last_ok,
+                meta: ran_at(s.last_run, local_now).into(),
+                connection: Some(s.connection),
+                conn_name,
+                mono: true,
+                icon: AppIcon::History,
+                used: memory.get(&key).map(|u| u.last),
+                rank: rank as u32,
+                target: Target::Query {
+                    connection: s.connection,
+                    key: s.key,
+                    sql: s.text.clone().into(),
+                    at: s.last_run,
+                    elapsed,
+                    summary: summary.into(),
+                    ok: s.last_ok,
+                    runs: s.run_count,
+                    file,
+                },
+                ..base(Kind::Query, key, line)
+            })
+        })
+        .collect()
 }
 
 /// A recent query's file as its row names it: its folder and name
@@ -170,8 +327,22 @@ pub fn line_of(text: &str, at: usize) -> usize {
     text[..at.min(text.len())].matches('\n').count() + 1
 }
 
+/// The History the palette reads recent queries from (`None` when it
+/// couldn't be opened).
+pub fn history(cx: &App) -> Option<Arc<History>> {
+    jnana_connections::StatementLog::global(cx).read(cx).history()
+}
+
 /// Everything but the files, which [`walk`] finds in the background.
-pub fn gather(open: &OpenTabs, commands: &[PaletteCommand], memory: &Memory, now: i64, cx: &mut App) -> Vec<Item> {
+/// `queries` are the recent queries read from History ([`recent_queries`]).
+pub fn gather(
+    open: &OpenTabs,
+    commands: &[PaletteCommand],
+    queries: &[RecentQuery],
+    memory: &Memory,
+    now: i64,
+    cx: &mut App,
+) -> Vec<Item> {
     let mut items = Vec::new();
     let names = connection_names(cx);
     let used = |key: &str| memory.get(key).map(|u| u.last);
@@ -181,6 +352,8 @@ pub fn gather(open: &OpenTabs, commands: &[PaletteCommand], memory: &Memory, now
     for (ix, c) in commands.iter().enumerate() {
         let key = format!("{}:{}", if c.pane { "pane" } else { "action" }, c.id);
         items.push(Item {
+            meta: c.meta.clone(),
+            keywords: c.keywords.into(),
             used: used(&key),
             rank: ix as u32,
             target: Target::Command(ix),
@@ -318,46 +491,9 @@ pub fn gather(open: &OpenTabs, commands: &[PaletteCommand], memory: &Memory, now
         }
     }
 
-    // Recent queries: the newest run of each statement.
-    let history = jnana_connections::StatementLog::global(cx).read(cx).history();
-    let entries = history.map(|h| h.recent(None, HISTORY_READ)).unwrap_or_default();
-    let local_now = chrono::Local::now();
-    let mut seen = HashSet::new();
-    for entry in entries {
-        if seen.len() >= QUERIES {
-            break;
-        }
-        let line = one_line(&entry.sql);
-        if line.is_empty() || !seen.insert((entry.connection, line.clone())) {
-            continue;
-        }
-        let key = format!("query:{}:{}", entry.connection, line.chars().take(160).collect::<String>());
-        let conn_name: SharedString = names.get(&entry.connection).cloned().unwrap_or_else(|| "—".into()).into();
-        let file = entry.file.as_ref().map(|path| QueryFile { path: path.clone(), exists: path.is_file() });
-        items.push(Item {
-            sub: query_sub(&entry).into(),
-            file_note: file.as_ref().map(file_note).unwrap_or_default().into(),
-            bad: !entry.ok,
-            meta: ran_at(entry.at, local_now).into(),
-            connection: Some(entry.connection),
-            conn_name,
-            mono: true,
-            icon: AppIcon::History,
-            used: used(&key),
-            rank: seen.len() as u32,
-            day: day_of(entry.at, local_now),
-            target: Target::Query {
-                connection: entry.connection,
-                sql: entry.sql.clone().into(),
-                at: entry.at,
-                elapsed: entry.elapsed,
-                summary: entry.summary.clone().into(),
-                ok: entry.ok,
-                file,
-            },
-            ..base(Kind::Query, key, line)
-        });
-    }
+    // Recent queries: one per query, read from History when the palette
+    // opened (and found by a search since).
+    items.extend(query_items(queries, &names, memory));
 
     // Scratch files (the folder holds a handful: read here, not walked).
     items.extend(scratch_items(open, &names, memory, now, cx));
@@ -412,6 +548,7 @@ fn base(kind: Kind, key: String, label: impl Into<SharedString>) -> Item {
         bad: false,
         file_note: SharedString::default(),
         meta: SharedString::default(),
+        keywords: SharedString::default(),
         connection: None,
         conn_name: SharedString::default(),
         env: None,
@@ -423,7 +560,6 @@ fn base(kind: Kind, key: String, label: impl Into<SharedString>) -> Item {
         favorite: false,
         used: None,
         rank: 0,
-        day: 0,
         target: Target::Command(0),
     }
 }
@@ -545,9 +681,87 @@ mod tests {
         let now = chrono::Local.with_ymd_and_hms(2026, 12, 4, 11, 0, 0).unwrap();
         assert_eq!(ran_at(now - chrono::Duration::minutes(12), now), "12 min ago");
         assert_eq!(ran_at(chrono::Local.with_ymd_and_hms(2026, 12, 3, 16, 40, 0).unwrap(), now), "16:40");
-        assert_eq!(ran_at(chrono::Local.with_ymd_and_hms(2026, 11, 30, 9, 0, 0).unwrap(), now), "Monday");
-        assert_eq!(ran_at(chrono::Local.with_ymd_and_hms(2026, 3, 3, 9, 0, 0).unwrap(), now), "Mar 3");
+        // Dates read as History writes them ("2 Dec"), never "Wed Dec 2".
+        assert_eq!(ran_at(chrono::Local.with_ymd_and_hms(2026, 11, 30, 9, 0, 0).unwrap(), now), "30 Nov");
+        assert_eq!(ran_at(chrono::Local.with_ymd_and_hms(2026, 12, 2, 9, 0, 0).unwrap(), now), "2 Dec");
+        assert_eq!(ran_at(chrono::Local.with_ymd_and_hms(2026, 3, 3, 9, 0, 0).unwrap(), now), "3 Mar");
+        assert_eq!(ran_at(chrono::Local.with_ymd_and_hms(2025, 12, 2, 9, 0, 0).unwrap(), now), "2 Dec 2025");
+        assert_eq!(day_label(now - chrono::Duration::hours(1), now), "Today");
+        assert_eq!(day_label(chrono::Local.with_ymd_and_hms(2026, 12, 3, 9, 0, 0).unwrap(), now), "Yesterday");
+        assert_eq!(day_label(chrono::Local.with_ymd_and_hms(2026, 12, 2, 9, 0, 0).unwrap(), now), "2 Dec");
         assert_eq!(day_of(chrono::Local.with_ymd_and_hms(2026, 12, 3, 23, 0, 0).unwrap(), now), 1);
+    }
+
+    #[test]
+    fn a_recent_query_reads_as_its_last_run_and_its_run_count() {
+        let ms = std::time::Duration::from_millis(84);
+        assert_eq!(query_sub(true, "6 rows", ms, 1), "6 rows · 84.0 ms");
+        assert_eq!(query_sub(true, "6 rows", ms, 48), "48 runs · 6 rows · 84.0 ms");
+        assert_eq!(query_sub(false, "relation \"x\" does not exist\nLINE 1", ms, 1), "failed: relation \"x\" does not exist");
+        assert_eq!(runs_line(1, "shop", None), "1 run on shop");
+        assert_eq!(runs_line(48, "shop", Some(3)), "48 runs on shop, 3 results kept", "board 7.2");
+        assert_eq!(runs_line(48, "shop", Some(1)), "48 runs on shop, 1 result kept");
+        assert_eq!(runs_line(2, "shop", Some(0)), "2 runs on shop");
+        assert_eq!(runs_line(2, "", None), "2 runs");
+    }
+
+    fn run(id: i64, source: RunSource) -> RunRecord {
+        RunRecord {
+            id: jnana_db::HistoryRunId(id),
+            query: QueryKey([0; 16]),
+            connection: Uuid::nil(),
+            at: chrono::Local::now(),
+            source,
+            class: None,
+            elapsed: std::time::Duration::from_millis(1),
+            rows: None,
+            ok: true,
+            summary: "1 row".into(),
+            result: jnana_db::ResultState::NotRead,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_query_opens_in_the_file_of_its_newest_run_not_from_the_palette() {
+        let path = PathBuf::from("reports").join("monthly.sql");
+        // Run again from the palette: it still goes back to its file.
+        let runs = [run(3, RunSource::Palette), run(2, RunSource::File(path.clone())), run(1, RunSource::Unknown)];
+        assert_eq!(file_of(&runs), Some(path.clone()));
+        // Run last in a query tab: no file to go back to.
+        let runs = [run(3, RunSource::QueryTab { title: "Query 3".into() }), run(2, RunSource::File(path))];
+        assert_eq!(file_of(&runs), None);
+        assert_eq!(file_of(&[run(1, RunSource::Palette)]), None);
+    }
+
+    fn recent(key: u8, at_min: i64) -> RecentQuery {
+        let at = chrono::Local::now() - chrono::Duration::minutes(at_min);
+        RecentQuery {
+            summary: QuerySummary {
+                key: QueryKey([key; 16]),
+                connection: Uuid::nil(),
+                text: format!("SELECT {key}"),
+                first_run: at,
+                last_run: at,
+                run_count: 1,
+                last_ok: true,
+            },
+            last: None,
+            file: None,
+        }
+    }
+
+    #[test]
+    fn searched_queries_join_once_newest_first() {
+        let mut queries = vec![recent(1, 1), recent(2, 30)];
+        assert!(merge_queries(&mut queries, vec![recent(3, 10), recent(1, 1)]));
+        let keys: Vec<u8> = queries.iter().map(|q| q.summary.key.0[0]).collect();
+        assert_eq!(keys, vec![1, 3, 2]);
+        assert!(!merge_queries(&mut queries, vec![recent(2, 30)]), "nothing new");
+        let items = query_items(&queries, &HashMap::new(), &Memory::default());
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].label, "SELECT 1");
+        assert!(matches!(items[1].target, Target::Query { runs: 1, .. }));
     }
 
     #[test]

@@ -1,0 +1,26 @@
+{
+  "v": 3,
+  "createdOnFiles": {"v": 1, "at": "2026-12-04T17:10:00Z"},
+  "title": "Jnana phase 6: terminal and its settings",
+  "launch": {"view": "canvas"},
+  "pages": [],
+  "boards": {
+    "Main.dc.html": {"x": 0, "y": 0, "w": 1440, "h": 900, "title": "6.1 The terminal, Oracle, dark: one flowing transcript, prompt and typed text on one line, muted right prompt, LIMIT run as FETCH FIRST, wide output scrolls sideways; Settings opens this terminal's settings", "is_interactive": true},
+    "OracleLight.dc.html": {"x": 1520, "y": 0, "w": 1440, "h": 900, "title": "6.1 The terminal, Oracle, light"},
+    "Postgres.dc.html": {"x": 3040, "y": 0, "w": 1440, "h": 900, "title": "6.2 The terminal, Postgres (Production), light: \\x auto, nulls shown, an open transaction and its gate inline"},
+    "MariaDB.dc.html": {"x": 4560, "y": 0, "w": 1440, "h": 900, "title": "6.3 The terminal, MariaDB, dark: boxed table, \\G, warnings shown, tee"},
+    "SettingsOracle.dc.html": {"x": 0, "y": 1020, "w": 1440, "h": 900, "title": "6.4 Terminal settings, Oracle, dark (interactive): change a value and its SET command runs in the transcript", "is_interactive": true},
+    "SettingsPostgres.dc.html": {"x": 1520, "y": 1020, "w": 1440, "h": 900, "title": "6.5 Terminal settings, Postgres, light (interactive): \\x, \\pset, \\timing, \\set, \\o", "is_interactive": true},
+    "SettingsMariaDB.dc.html": {"x": 3040, "y": 1020, "w": 1440, "h": 900, "title": "6.6 Terminal settings, MariaDB, dark (interactive): vertical output, warnings, delimiter, tee", "is_interactive": true},
+    "ResetOracle.dc.html": {"x": 4560, "y": 1020, "w": 1440, "h": 900, "title": "6.7 Reset to defaults, Oracle, light (interactive): the commands it will run, variables kept unless ticked", "is_interactive": true},
+    "EntryPoints.dc.html": {"x": 0, "y": 2040, "w": 1440, "h": 900, "title": "6.8 Opening terminal settings, dark: the status header's Settings button and ⌘K → Terminal settings"},
+    "Prefs.dc.html": {"x": 1520, "y": 2040, "w": 1000, "h": 760, "title": "6.9 Preferences › Terminal, Oracle defaults, light (interactive: engine tabs)", "is_interactive": true},
+    "PrefsPostgres.dc.html": {"x": 2600, "y": 2040, "w": 1000, "h": 760, "title": "6.9 Preferences › Terminal, Postgres defaults, dark", "is_interactive": true},
+    "PrefsMariaDB.dc.html": {"x": 3680, "y": 2040, "w": 1000, "h": 760, "title": "6.9 Preferences › Terminal, MariaDB defaults, light", "is_interactive": true}
+  },
+  "order": ["Main.dc.html", "OracleLight.dc.html", "Postgres.dc.html", "MariaDB.dc.html", "SettingsOracle.dc.html", "SettingsPostgres.dc.html", "SettingsMariaDB.dc.html", "ResetOracle.dc.html", "EntryPoints.dc.html", "Prefs.dc.html", "PrefsPostgres.dc.html", "PrefsMariaDB.dc.html"],
+  "notes": {
+    "intro": {"x": 6080, "y": 0, "w": 440, "size": "m", "fill": "blue", "text": "Jnana phase 6: the terminal tab and its settings (PHASE6.md decisions 12 and 13).\n\nThe terminal (6.1 to 6.3) is one flowing transcript, like psql in iTerm. There is no input box pinned at the bottom: the live prompt is the line after the last output. The client's own prompt and the typed text share one line, and the status, user@db, transaction and timing sit muted at the right of that line. Results never wrap; a wide result scrolls sideways inside its own block.\n\nTerminal settings (6.4 to 6.7) belong to one terminal. A SET typed in one terminal, or a value changed in its settings, never reaches another, and the settings are kept with the terminal across restarts. Changing a value in the view runs its command, so it shows in the transcript as a block.\n\nPreferences › Terminal (6.9) holds the defaults every new terminal starts from: one line per row, headings once, nulls shown, timing on.\n\nThis canvas replaces the Phase 6 canvas as the terminal's reference."}
+  },
+  "designSystems": []
+}

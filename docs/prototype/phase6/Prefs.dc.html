@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Preferences, Terminal</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+  <div role="dialog" aria-label="Preferences" style="{{s.dialog}}">
+    <nav style="{{s.nav}}">
+      <div style="padding: 0 8px 8px; font-weight: 600">Preferences</div>
+      <sc-for list="{{nav}}" as="n" hint-placeholder-count="8"><button type="button" style="{{n.style}}">{{n.label}}</button></sc-for>
+    </nav>
+    <div style="display: flex; flex-direction: column; flex: 1; min-width: 0">
+      <div style="{{s.body}}">
+        <div style="display: flex; flex-direction: column; gap: 4px">
+          <div style="font-size: 15px; font-weight: 600">Terminal</div>
+          <div style="{{s.desc}}">Every new terminal starts from these, chosen for a clean render: one line per row, headings once, nulls shown, timing on. A terminal’s own changes stay in it; a default changed here leaves open terminals as they are.</div>
+        </div>
+
+        <div role="tablist" aria-label="Engine" style="{{s.tabs}}">
+          <sc-for list="{{tabs}}" as="tb" hint-placeholder-count="3">
+            <button type="button" role="tab" aria-selected="{{tb.selected}}" onClick="{{tb.pick}}" style="{{tb.style}}">{{tb.label}}<span style="{{s.tabSub}}">{{tb.sub}}</span></button>
+          </sc-for>
+        </div>
+
+        <div role="table" aria-label="{{tableLabel}}" style="{{s.table}}">
+          <div role="row" style="{{s.headRow}}"><span role="columnheader" style="{{s.cGroup}}">Group</span><span role="columnheader" style="{{s.cName}}">Setting</span><span role="columnheader" style="{{s.cVal}}">Default</span><span role="columnheader" style="{{s.cCmd}}">Command a new terminal starts with</span></div>
+          <sc-for list="{{rows}}" as="r" hint-placeholder-count="10">
+            <div role="row" style="{{r.rowStyle}}">
+              <span role="cell" style="{{s.cGroupV}}">{{r.group}}</span>
+              <span role="cell" style="{{s.cName}}">{{r.label}}</span>
+              <span role="cell" style="{{s.cVal}}">
+                <sc-if value="{{r.isSw}}" hint-placeholder-val="{{ false }}"><span role="switch" aria-checked="{{r.on}}" aria-label="{{r.label}}" style="{{r.track}}"><span style="{{r.knob}}"></span></span><span style="{{s.swText}}">{{r.val}}</span></sc-if>
+                <sc-if value="{{r.isEn}}" hint-placeholder-val="{{ true }}"><button type="button" aria-haspopup="listbox" aria-label="{{r.label}}: {{r.val}}" style="{{s.select}}"><span>{{r.val}}</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" style="{{s.mutedC}}"><path d="m6 9 6 6 6-6"></path></svg></button></sc-if>
+                <sc-if value="{{r.isTx}}" hint-placeholder-val="{{ false }}"><input aria-label="{{r.label}}" value="{{r.val}}" style="{{r.inStyle}}"></sc-if>
+              </span>
+              <code role="cell" title="{{r.cmd}}" style="{{s.cCmdV}}">{{r.cmd}}</code>
+            </div>
+          </sc-for>
+        </div>
+        <div style="{{s.fixed}}">{{fixedNote}}</div>
+      </div>
+      <div style="{{s.foot}}"><button type="button" style="{{s.linkBtn}}">Restore Jnana’s defaults for {{engineName}}</button><span style="display: flex; align-items: center; gap: 12px"><span style="{{s.metaSm}}">Changes apply to new terminals.</span><button type="button" style="{{s.btnPrimary}}">Done</button></span></div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark"],"default":"light"},"engine":{"editor":"enum","options":["oracle","postgres","mariadb"],"default":"oracle"},"$preview":{"width":1000,"height":760}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const dark = (this.props.theme ?? 'light') === 'dark';
+    const engine = (this.state && this.state.engine) || this.props.engine || 'oracle';
+    const t = dark ? {
+      bg: '#17191E', chrome: '#1B1E24', muted: '#262A32', border: '#2C3039', fg: '#E4E2DC', mutedFg: '#9AA0AB', primary: '#7D9BF0', onPrimary: '#10131A', sel: 'rgba(125,155,240,0.16)', scrim: '#0E1014', shadow: 'rgba(0,0,0,0.5)'
+    } : {
+      bg: '#F7F7F4', chrome: '#EFEFEA', muted: '#E5E5DF', border: '#DADAD2', fg: '#1E222B', mutedFg: '#5B616C', primary: '#2D56C8', onPrimary: '#FFFFFF', sel: 'rgba(45,86,200,0.12)', scrim: '#C9C9C2', shadow: 'rgba(30,34,43,0.22)'
+    };
+    const sans = 'Inter, sans-serif', mono = "'JetBrains Mono', monospace";
+    const btn = 'display: flex; align-items: center; height: 28px; padding: 0 12px; border-radius: 6px; font: inherit; font-size: 13px; cursor: default; ';
+    const s = {
+      root: 'width: 1000px; height: 760px; box-sizing: border-box; display: flex; align-items: center; justify-content: center; font-family: ' + sans + '; font-size: 13px; color: ' + t.fg + '; background: ' + t.scrim + ';',
+      dialog: 'width: 940px; height: 712px; display: flex; overflow: hidden; border-radius: 10px; border: 1px solid ' + t.border + '; background: ' + t.bg + '; box-shadow: 0 12px 40px ' + t.shadow + ';',
+      nav: 'width: 188px; flex: none; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; padding: 14px 10px; background: ' + t.chrome + '; border-right: 1px solid ' + t.border + ';',
+      body: 'flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 14px; padding: 20px 26px;',
+      desc: 'font-size: 12px; line-height: 18px; color: ' + t.mutedFg + ';', metaSm: 'font-size: 11px; color: ' + t.mutedFg + ';', mutedC: 'color: ' + t.mutedFg + '; flex: none;',
+      tabs: 'display: flex; gap: 20px; flex: none; border-bottom: 1px solid ' + t.border + ';',
+      tabSub: 'margin-left: 6px; font-size: 11px; font-weight: 400; color: ' + t.mutedFg + ';',
+      table: 'display: flex; flex-direction: column; flex: none; border-radius: 8px; border: 1px solid ' + t.border + '; overflow: hidden;',
+      headRow: 'display: flex; align-items: center; height: 28px; padding: 0 12px; font-size: 11px; font-weight: 500; color: ' + t.mutedFg + '; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      cGroup: 'width: 76px; flex: none;', cGroupV: 'width: 76px; flex: none; font-size: 12px; color: ' + t.mutedFg + ';',
+      cName: 'width: 214px; flex: none; padding-right: 8px; box-sizing: border-box; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;',
+      cVal: 'width: 196px; flex: none; display: flex; align-items: center; gap: 8px;',
+      cCmd: 'flex: 1; min-width: 0;',
+      cCmdV: 'flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-family: ' + mono + '; font-size: 11px; color: ' + t.mutedFg + ';',
+      select: btn + 'justify-content: space-between; gap: 6px; width: 130px; height: 24px; box-sizing: border-box; padding: 0 6px 0 8px; font-family: ' + mono + '; font-size: 12px; color: ' + t.fg + '; border: 1px solid ' + t.border + '; background: ' + t.bg + ';',
+      swText: 'font-size: 12px; color: ' + t.mutedFg + ';',
+      fixed: 'font-size: 12px; line-height: 18px; color: ' + t.mutedFg + ';',
+      linkBtn: btn + 'padding: 0 4px; border: none; background: transparent; color: ' + t.primary + ';',
+      btnPrimary: btn + 'border: none; font-weight: 500; color: ' + t.onPrimary + '; background: ' + t.primary + ';',
+      foot: 'display: flex; align-items: center; justify-content: space-between; height: 52px; flex: none; box-sizing: border-box; padding: 0 16px 0 22px; border-top: 1px solid ' + t.border + ';'
+    };
+    const nav = ['General', 'Editor', 'Results', 'History', 'Terminal', 'Scripts', 'Keyboard shortcuts', 'About'].map((label) => ({ label, style: btn + 'height: 28px; padding: 0 8px; border: none; text-align: left; color: ' + t.fg + '; background: ' + (label === 'Terminal' ? t.sel : 'transparent') + '; font-weight: ' + (label === 'Terminal' ? 500 : 400) + ';' }));
+    const ENG = { postgres: ['Postgres', 'psql'], mariadb: ['MariaDB', 'mariadb client'], oracle: ['Oracle', 'SQL*Plus / SQLcl'] };
+    const tabs = Object.keys(ENG).map((k) => ({ label: ENG[k][0], sub: ENG[k][1], selected: k === engine ? 'true' : 'false', pick: () => this.setState({ engine: k }),
+      style: 'display: flex; align-items: baseline; height: 34px; padding: 0 2px; border: none; margin-bottom: -1px; background: transparent; font: inherit; font-size: 13px; cursor: default; color: ' + (k === engine ? t.fg : t.mutedFg) + '; font-weight: ' + (k === engine ? 500 : 400) + '; border-bottom: 2px solid ' + (k === engine ? t.primary : 'transparent') + ';' }));
+    // [group, setting, kind, default, command]
+    const D = {
+      oracle: [
+        ['Display', 'Line size', 'tx', '32767', 'SET LINESIZE 32767'],
+        ['', 'Page size', 'tx', '50000', 'SET PAGESIZE 50000'],
+        ['', 'Output format', 'en', 'ansiconsole', 'SET SQLFORMAT ansiconsole'],
+        ['', 'Null shown as', 'tx', '(null)', 'SET NULL "(null)"'],
+        ['', 'Column headings', 'sw', 'ON', 'SET HEADING ON'],
+        ['Output', 'Row count feedback', 'en', 'ON', 'SET FEEDBACK ON'],
+        ['', 'Timing', 'sw', 'ON', 'SET TIMING ON'],
+        ['', 'Server output', 'sw', 'ON', 'SET SERVEROUTPUT ON SIZE UNLIMITED'],
+        ['Variables', 'Substitution with &', 'sw', 'ON', 'SET DEFINE ON'],
+        ['', 'Print old and new lines', 'sw', 'OFF', 'SET VERIFY OFF'],
+        ['Behaviour', 'On SQL error', 'en', 'CONTINUE', 'WHENEVER SQLERROR CONTINUE'],
+        ['Session', 'Date format', 'tx', 'YYYY-MM-DD HH24:MI:SS', "ALTER SESSION SET NLS_DATE_FORMAT = 'YYYY-MM-DD HH24:MI:SS'"],
+        ['', 'Timestamps', 'tx', 'YYYY-MM-DD HH24:MI:SS.FF3', "ALTER SESSION SET NLS_TIMESTAMP_FORMAT = 'YYYY-MM-DD HH24:MI:SS.FF3'"]
+      ],
+      postgres: [
+        ['Display', 'Expanded display', 'en', 'off', '\\x off'],
+        ['', 'Format', 'en', 'aligned', '\\pset format aligned'],
+        ['', 'Border', 'en', '1', '\\pset border 1'],
+        ['', 'Line style', 'en', 'unicode', '\\pset linestyle unicode'],
+        ['', 'Null shown as', 'tx', '(null)', "\\pset null '(null)'"],
+        ['', 'Row count footer', 'sw', 'on', '\\pset footer on'],
+        ['Output', 'Timing', 'sw', 'on', '\\timing on'],
+        ['Behaviour', 'Stop a script on error', 'sw', 'off', '\\set ON_ERROR_STOP off'],
+        ['', 'Roll back failed statement', 'en', 'off', '\\set ON_ERROR_ROLLBACK off'],
+        ['', 'Show the queries behind \\d', 'sw', 'off', '\\set ECHO_HIDDEN off']
+      ],
+      mariadb: [
+        ['Display', 'Vertical output for every result', 'sw', 'off', '--vertical (startup option; \\G per statement)'],
+        ['', 'Vertical when wider than the tab', 'sw', 'off', '--auto-vertical-output (startup option)'],
+        ['', 'Binary as hex', 'sw', 'on', '--binary-as-hex (startup option)'],
+        ['Output', 'Show warnings', 'sw', 'on', 'warnings'],
+        ['Variables', 'Delimiter', 'tx', ';', 'delimiter ;'],
+        ['Behaviour', 'Stop source on error', 'sw', 'off', '--abort-source-on-error (startup option)']
+      ]
+    };
+    const FIXED = {
+      oracle: 'Not settings here: COLUMN … FORMAT and DEFINE variables belong to one terminal; AUTOCOMMIT is Jnana’s (Commit and Roll back); SPOOL is per terminal. LINESIZE 32767 because results never wrap: wide output scrolls sideways.',
+      postgres: 'Not settings here: \\set variables and \\o belong to one terminal; AUTOCOMMIT is Jnana’s (BEGIN opens a transaction, Commit and Roll back end it); the pager is off, as Jnana pages long results inside their block.',
+      mariadb: 'Fixed by the client: +---+ table borders, NULL for nulls, and “(0.006 sec)” after every result. AUTOCOMMIT is Jnana’s. tee belongs to one terminal; pager is refused.'
+    };
+    const rows = D[engine].map((r, i) => {
+      const on = r[3] === 'ON' || r[3] === 'on';
+      return {
+        group: r[0], label: r[1], val: r[3], cmd: r[4], isSw: r[2] === 'sw', isEn: r[2] === 'en', isTx: r[2] === 'tx', on: on ? 'true' : 'false',
+        rowStyle: 'display: flex; align-items: center; height: 30px; padding: 0 12px; ' + (i ? 'border-top: 1px solid ' + (r[0] ? t.border : t.chrome) + ';' : ''),
+        track: 'position: relative; width: 30px; height: 18px; flex: none; box-sizing: border-box; border-radius: 9px; background: ' + (on ? t.primary : t.muted) + '; border: 1px solid ' + (on ? t.primary : t.border) + ';',
+        knob: 'position: absolute; top: 2px; left: ' + (on ? 14 : 2) + 'px; width: 12px; height: 12px; border-radius: 50%; background: ' + (on ? t.onPrimary : t.mutedFg) + ';',
+        inStyle: 'width: ' + (r[3].length > 12 ? 188 : 96) + 'px; height: 24px; box-sizing: border-box; padding: 0 8px; border-radius: 6px; border: 1px solid ' + t.border + '; outline: none; font-family: ' + mono + '; font-size: ' + (r[3].length > 22 ? 11 : 12) + 'px; color: ' + t.fg + '; background: ' + t.bg + ';'
+      };
+    });
+    return { s, nav, tabs, rows, fixedNote: FIXED[engine], engineName: ENG[engine][0], tableLabel: ENG[engine][0] + ' defaults for new terminals' };
+  }
+}
+</script>
+</body>
+</html>

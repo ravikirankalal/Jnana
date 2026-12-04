@@ -18,7 +18,7 @@ use crate::stream::{self, StreamEvent, StreamOutcome, StreamSummary};
 use crate::{
     APPROVED, AppliedEdits, COMMIT_UNKNOWN, ConnectError, Engine, ErrorKind, Exec, Executed, GateStop, Origin, Outcome,
     ReconnectMode, SESSION_LOST, ServerInfo, SessionBackend, SessionId, SessionSchema, Shared, Stage, StageState,
-    SOURCE_FILE, StatementClass, StatementResult, Tracer, UNRECORDED, gate, in_flight_of, safety, sql,
+    RUN_SOURCE, StatementClass, StatementResult, Tracer, UNRECORDED, gate, in_flight_of, safety, sql,
 };
 use crate::gate::{Confirmation, Gated, Reason, RefuseReason, Refusal, RunRequest};
 use crate::plan::Plan;
@@ -30,23 +30,26 @@ use crate::plan::Plan;
 pub(crate) struct Stmt<'a> {
     pub text: &'a str,
     pub bound: Option<&'a crate::bind::BoundStatement>,
+    /// What the user typed, when `text` is a rewrite of it (the terminal's
+    /// Oracle LIMIT): History records this; Activity shows `text`.
+    pub typed: Option<&'a str>,
 }
 
 impl<'a> From<&'a str> for Stmt<'a> {
     fn from(text: &'a str) -> Self {
-        Self { text, bound: None }
+        Self { text, bound: None, typed: None }
     }
 }
 
 impl<'a> From<&'a String> for Stmt<'a> {
     fn from(text: &'a String) -> Self {
-        Self { text, bound: None }
+        Self { text, bound: None, typed: None }
     }
 }
 
 impl<'a> From<&'a crate::bind::BoundStatement> for Stmt<'a> {
     fn from(b: &'a crate::bind::BoundStatement) -> Self {
-        Self { text: &b.sql, bound: Some(b) }
+        Self { text: &b.sql, bound: Some(b), typed: None }
     }
 }
 
@@ -72,6 +75,9 @@ pub struct UserSession {
     closing: AtomicBool,
     /// The statement-timeout watchdog said once that it cannot cancel.
     timeout_warned: AtomicBool,
+    /// A terminal's Oracle NLS formats (parameter, value): set when it
+    /// opens, followed by a typed ALTER SESSION, sent again on reconnect.
+    terminal_nls: parking_lot::Mutex<Vec<(&'static str, String)>>,
 }
 
 const _: () = {
@@ -139,6 +145,7 @@ impl UserSession {
             runs: Mutex::new(Vec::new()),
             closing: AtomicBool::new(false),
             timeout_warned: AtomicBool::new(false),
+            terminal_nls: parking_lot::Mutex::new(Vec::new()),
         });
         let _ = me.set(Arc::downgrade(&user));
         user
@@ -276,7 +283,7 @@ impl UserSession {
     /// Runs `work` as an owned run: waits for the run lock (a dropped
     /// handle while waiting never starts it), then runs it to its end. The
     /// task is never aborted.
-    fn start_owned<T, F>(self: &Arc<Self>, work: impl FnOnce(Arc<Self>) -> F + Send + 'static) -> (RunHandle, RunDone<T>)
+    pub(crate) fn start_owned<T, F>(self: &Arc<Self>, work: impl FnOnce(Arc<Self>) -> F + Send + 'static) -> (RunHandle, RunDone<T>)
     where
         T: Send + 'static,
         F: std::future::Future<Output = T> + Send + 'static,
@@ -331,8 +338,8 @@ impl UserSession {
         tx: tokio::sync::mpsc::Sender<StreamEvent>,
     ) -> (RunHandle, RunDone<Gated<()>>) {
         let script = script.to_string();
-        let file = req.source_file.clone();
-        self.start_owned(move |s| async move { SOURCE_FILE.scope(file, s.stream_as(gate::Source::Typed, &script, row_limit, req, tx)).await })
+        let file = req.run_source();
+        self.start_owned(move |s| async move { RUN_SOURCE.scope(file, s.stream_as(gate::Source::Typed, &script, row_limit, req, tx)).await })
     }
 
     /// [`UserSession::start_streaming`] for statements Jnana wrote for the
@@ -353,8 +360,55 @@ impl UserSession {
     /// Runs a script statement by statement, collecting results.
     pub fn start_script(self: &Arc<Self>, script: &str, row_limit: usize, req: RunRequest) -> (RunHandle, RunDone<Gated<Vec<StatementResult>>>) {
         let script = script.to_string();
-        let file = req.source_file.clone();
-        self.start_owned(move |s| async move { SOURCE_FILE.scope(file, s.script_as(gate::Source::Typed, &script, row_limit, req)).await })
+        let file = req.run_source();
+        self.start_owned(move |s| async move { RUN_SOURCE.scope(file, s.script_as(gate::Source::Typed, &script, row_limit, req)).await })
+    }
+
+    /// Runs one statement exactly as given, through the gate: a terminal's
+    /// step (its text is not split again, so a MySQL body written with
+    /// another `delimiter` or a PL/SQL block stays whole). In History.
+    pub fn start_console(self: &Arc<Self>, stmt: &str, row_limit: usize, req: RunRequest) -> (RunHandle, RunDone<Gated<StatementResult>>) {
+        let stmt = stmt.to_string();
+        let file = req.run_source();
+        self.start_owned(move |s| async move { RUN_SOURCE.scope(file, s.console_as(&stmt, row_limit, req)).await })
+    }
+
+    async fn console_as(&self, stmt: &str, row_limit: usize, req: RunRequest) -> Gated<StatementResult> {
+        let statements = vec![stmt.to_string()];
+        let approved = match self.gated_run(gate::Source::Typed, &statements, req).await {
+            Ok(epoch) => epoch,
+            Err(stop) => return stop.into_gated(),
+        };
+        // Oracle's LIMIT rewrite happens in `exec`, as for a query tab.
+        let r = APPROVED.scope(approved, self.run_one(stmt, row_limit, Origin::User, gate::Source::Typed)).await;
+        // A terminal's NLS format, as typed, is kept for its reconnects.
+        if self.id.is_terminal()
+            && self.engine() == Engine::Oracle
+            && !matches!(r.outcome, crate::Outcome::Error(_) | crate::Outcome::Unknown(_))
+            && let Some((param, value)) = crate::console::nls_setting(stmt)
+        {
+            self.set_terminal_nls(param, value);
+        }
+        Gated::Ran(r)
+    }
+
+    /// Sets one of a terminal's NLS formats (sent again on reconnect).
+    pub(crate) fn set_terminal_nls(&self, param: &'static str, value: String) {
+        let mut nls = self.terminal_nls.lock();
+        match nls.iter_mut().find(|(p, _)| *p == param) {
+            Some(e) => e.1 = value,
+            None => nls.push((param, value)),
+        }
+    }
+
+    /// A terminal's NLS formats as ALTER SESSION statements.
+    pub(crate) fn terminal_nls_sql(&self) -> Vec<String> {
+        self.terminal_nls.lock().iter().map(|(p, v)| format!("ALTER SESSION SET {p} = '{}'", v.replace('\'', "''"))).collect()
+    }
+
+    /// Logs a statement Jnana ran on this session outside a run's path.
+    pub(crate) fn trace(&self, origin: Origin, sql: &str, started: Instant, status: Result<String, String>) {
+        self.tracer.record(origin, sql, started, status);
     }
 
     /// [`UserSession::start_script`] kept out of History (paging a table query).
@@ -380,8 +434,8 @@ impl UserSession {
         req: RunRequest,
     ) -> (RunHandle, RunDone<Gated<Option<(Range<usize>, StatementResult)>>>) {
         let src = src.to_string();
-        let file = req.source_file.clone();
-        self.start_owned(move |s| async move { SOURCE_FILE.scope(file, s.statement_at(&src, cursor, row_limit, req)).await })
+        let file = req.run_source();
+        self.start_owned(move |s| async move { RUN_SOURCE.scope(file, s.statement_at(&src, cursor, row_limit, req)).await })
     }
 
     /// The server's plan for one statement (see [`UserSession::explain`]).
@@ -536,6 +590,12 @@ impl UserSession {
             let _ = tokio::time::timeout(Duration::from_secs(2), backend.close()).await;
             return Ok(());
         }
+        // A terminal's Oracle session gets DBMS_OUTPUT before it is swapped
+        // in, as when the terminal opened: no statement runs on it with
+        // DBMS_OUTPUT off, so no output is lost after a reconnect.
+        if self.id.is_terminal() && self.engine() == Engine::Oracle {
+            crate::console::terminal_setup_on(self, &backend).await;
+        }
         let address = backend.target();
         let mut old = None;
         // The swap and the new epoch go together (see `Session::apply_with`).
@@ -638,11 +698,47 @@ impl UserSession {
         purpose: session::Purpose,
     ) -> Executed {
         debug_assert!(input.bound.is_none() || source == gate::Source::Generated, "binds only on generated statements");
+        // Oracle has no LIMIT (decision 13): a query the user typed (a query
+        // tab's statement, selection or script, a terminal's statement) that
+        // ends in one is sent with the row-limiting clause (12c+); the result
+        // says what ran, History keeps the typed text, and an error's
+        // "line L, column C" points into the typed text. Never Jnana's own
+        // statements (table preview, paging, metadata).
+        if source == gate::Source::Typed
+            && origin == Origin::User
+            && input.bound.is_none()
+            && input.typed.is_none()
+            && self.engine() == Engine::Oracle
+            && let Some(rw) =
+                crate::console::limit::oracle_limit(input.text, crate::console::limit::major_version(&self.server_info().version))
+        {
+            let typed = input.text;
+            let sent = Stmt { text: &rw.sql, bound: None, typed: Some(typed) };
+            let mut r = Box::pin(self.exec(sent, sink, origin, source, purpose)).await;
+            if let StreamOutcome::Error(e) | StreamOutcome::Unknown(e) = &mut r.outcome {
+                *e = rw.map_error(e, typed);
+            }
+            r.note = Some(match r.note.take() {
+                Some(n) => format!("{}\n{n}", rw.note),
+                None => rw.note,
+            });
+            return r;
+        }
         let stmt = input.text;
         let started = Instant::now();
         let engine = self.engine();
         let class = safety::classify(stmt, engine);
         let name = self.profile().display_name();
+        // History: a user statement (not one Jnana generated) is recorded;
+        // a read's result is captured within the limits when the
+        // connection keeps results.
+        let recorded = origin == Origin::User && UNRECORDED.try_with(|_| ()).is_err();
+        if recorded
+            && class == StatementClass::Read
+            && let Some(limits) = self.shared.result_capture_limits()
+        {
+            sink.start_capture(limits.max_result_rows, limits.max_result_bytes);
+        }
         // An end (`Purpose::End`) that found its transaction already ended.
         let mut end_gone = false;
         let mut note = None;
@@ -755,8 +851,27 @@ impl UserSession {
         };
         let schema_may_have_changed =
             origin == Origin::User && status.is_ok() && sql::may_change_session_schema(stmt, engine);
-        if origin == Origin::User && UNRECORDED.try_with(|_| ()).is_err() {
-            self.shared.record_history(stmt, elapsed, &status);
+        if recorded {
+            let captured = sink.take_capture();
+            // A LIMIT rewrite's error, with its position in the typed text.
+            let typed_status: Option<Result<String, String>> = match (&status, input.typed) {
+                (Err(e), Some(typed)) if engine == Engine::Oracle => crate::console::limit::oracle_limit(
+                    typed,
+                    crate::console::limit::major_version(&self.server_info().version),
+                )
+                .map(|rw| Err(rw.map_error(e, typed))),
+                _ => None,
+            };
+            self.shared.record_history(
+                input.typed.unwrap_or(stmt),
+                class,
+                elapsed,
+                &outcome,
+                typed_status.as_ref().unwrap_or(&status),
+                captured,
+                sink.columns(),
+                self.current_schema(),
+            );
         }
         match input.bound {
             Some(bound) => self.tracer.record_bound(origin, bound, started, status),
@@ -939,8 +1054,13 @@ impl UserSession {
     }
 
     async fn run_one(&self, stmt: &str, row_limit: usize, origin: Origin, source: gate::Source) -> StatementResult {
+        self.run_stmt(Stmt::from(stmt), row_limit, origin, source).await
+    }
+
+    async fn run_stmt(&self, input: Stmt<'_>, row_limit: usize, origin: Origin, source: gate::Source) -> StatementResult {
+        let stmt = input.text;
         let mut sink = stream::Sink::collect(row_limit);
-        let r = self.exec(Stmt::from(stmt), &mut sink, origin, source, session::Purpose::Statement).await;
+        let r = self.exec(input, &mut sink, origin, source, session::Purpose::Statement).await;
         let outcome = match r.outcome {
             StreamOutcome::Rows { .. } => Outcome::Rows(sink.into_result_set()),
             StreamOutcome::Affected(n) => Outcome::Affected(n),
@@ -1100,7 +1220,7 @@ impl UserSession {
         }
         let mut results = Vec::with_capacity(snap.not_restored.len());
         for stmt in snap.not_restored {
-            let req = RunRequest { token: None, expect_epoch: req.expect_epoch.or(Some(epoch)), expect_txn: None, source_file: None };
+            let req = RunRequest { expect_epoch: req.expect_epoch.or(Some(epoch)), ..RunRequest::default() };
             match self.gated_run(gate::Source::Generated, std::slice::from_ref(&stmt), req).await {
                 Ok(approved) => results.push(
                     APPROVED.scope(approved, UNRECORDED.scope((), self.run_one(&stmt, 0, Origin::User, gate::Source::Generated))).await,

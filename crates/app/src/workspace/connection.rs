@@ -137,6 +137,7 @@ impl Workspace {
     /// Lets `id`'s held tabs (restored at launch) run again.
     pub(super) fn release_held(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.held.remove(&id);
+        self.release_held_terminals(id, cx);
         let Some(tabs) = self.conns.get(id).map(|t| t.strip()) else { return };
         for tab in tabs {
             tab.update(cx, |tab, cx| tab.set_held(false, cx));
@@ -151,7 +152,12 @@ impl Workspace {
         let mut changed = false;
         for id in self.open_connections() {
             let Some(profile) = connections.profile(id) else { continue };
-            let now = profile.clone();
+            let mut now = profile.clone();
+            // Keep results applies at once (the registry follows the saved
+            // profile), so it never asks to reconnect.
+            if let Some(then) = self.applied.get(&id) {
+                now.keep_results = then.keep_results;
+            }
             let live = connections.connection(id).is_some();
             match self.applied.get(&id) {
                 // Connected with these settings: remember them.

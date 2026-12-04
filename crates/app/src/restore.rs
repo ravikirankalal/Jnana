@@ -14,11 +14,17 @@
 //! connection <id>
 //! file <connection id> <path>
 //! table <connection id> <schema>\t<name>
+//! terminal <connection id> <terminal id>
+//! history <connection id> <query key, hex>\t<statement, escaped>
 //! ```
+//!
+//! A history tab's statement is kept on one line: `\`, newlines and tabs
+//! are written `\\`, `\n`, `\r` and `\t`.
 
 use std::path::{Path, PathBuf};
 
 use gpui_kit::App;
+use jnana_db::QueryKey;
 use jnana_ui::AppPrefs;
 use uuid::Uuid;
 
@@ -29,6 +35,46 @@ pub const SESSION_FILE: &str = "session.txt";
 pub enum SavedTab {
     File(PathBuf),
     Table { schema: String, name: String },
+    /// A terminal tab, by its id (which names its saved blocks).
+    Terminal(Uuid),
+    /// A history tab (phase 7): its query, and the statement it shows while
+    /// History has no run of it.
+    History { key: QueryKey, sql: String },
+}
+
+/// `sql` on one line (see the module notes).
+fn escape(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len());
+    for c in sql.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Reads [`escape`]'s output back; an unknown escape keeps its character.
+fn unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 /// An open connection and its tabs, in tab order.
@@ -57,6 +103,10 @@ impl SavedSession {
                 match tab {
                     SavedTab::File(path) => out.push_str(&format!("file {} {}\n", c.id, path.display())),
                     SavedTab::Table { schema, name } => out.push_str(&format!("table {} {schema}\t{name}\n", c.id)),
+                    SavedTab::Terminal(id) => out.push_str(&format!("terminal {} {id}\n", c.id)),
+                    SavedTab::History { key, sql } => {
+                        out.push_str(&format!("history {} {}\t{}\n", c.id, key.to_hex(), escape(sql)))
+                    }
                 }
             }
         }
@@ -75,12 +125,19 @@ impl SavedSession {
                         session.connections.push(SavedConnection { id, tabs: Vec::new() });
                     }
                 }
-                "file" | "table" => {
+                "file" | "table" | "terminal" | "history" => {
                     let Some((id, value)) = rest.split_once(' ') else { continue };
                     let Ok(id) = id.parse::<Uuid>() else { continue };
                     let Some(conn) = session.connections.iter_mut().find(|c| c.id == id) else { continue };
                     let tab = if kind == "file" {
                         SavedTab::File(PathBuf::from(value))
+                    } else if kind == "terminal" {
+                        let Ok(terminal) = value.trim().parse::<Uuid>() else { continue };
+                        SavedTab::Terminal(terminal)
+                    } else if kind == "history" {
+                        let (key, sql) = value.split_once('\t').unwrap_or((value, ""));
+                        let Some(key) = QueryKey::from_hex(key.trim()) else { continue };
+                        SavedTab::History { key, sql: unescape(sql) }
                     } else {
                         let Some((schema, name)) = value.split_once('\t') else { continue };
                         SavedTab::Table { schema: schema.into(), name: name.into() }
@@ -140,6 +197,11 @@ mod tests {
                     tabs: vec![
                         SavedTab::File("/home/me/Jnana/nfs prod/Query 1.sql".into()),
                         SavedTab::Table { schema: "public".into(), name: "orders".into() },
+                        SavedTab::Terminal(Uuid::new_v4()),
+                        SavedTab::History {
+                            key: QueryKey::of(a, jnana_db::Engine::Postgres, "select 1"),
+                            sql: "select status,\n\tcount(*) -- a \\ b\r\n  from orders".into(),
+                        },
                     ],
                 },
                 SavedConnection { id: b, tabs: vec![] },
@@ -155,5 +217,13 @@ mod tests {
         let session = SavedSession::parse(&text);
         assert_eq!(session.connections, vec![SavedConnection { id, tabs: vec![] }]);
         assert_eq!(session.front, None);
+    }
+
+    #[test]
+    fn a_history_line_with_a_bad_key_is_skipped() {
+        let id = Uuid::new_v4();
+        let text = format!("connection {id}\nhistory {id} nothex\tselect 1\n");
+        assert_eq!(SavedSession::parse(&text).connections[0].tabs, vec![]);
+        assert_eq!(unescape(&escape("a\\nb")), "a\\nb", "a literal backslash-n stays two characters");
     }
 }

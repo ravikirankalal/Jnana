@@ -197,9 +197,9 @@ html { scroll-behavior: smooth; }
   <h1>Jnana High-Level Design</h1>
   <p class="lede">The architecture of Jnana, a desktop SQL client: what it must achieve, the components it is built from, how they interact, and the decisions that shape it.</p>
   <div class="facts">
-    <span>Version <b>0.1.0-alpha.7</b></span>
+    <span>Version <b>0.1.0-alpha.8</b></span>
     <span>Updated <b>4 Dec 2026</b></span>
-    <span>Status <b>describes the current design, after phase 4</b></span>
+    <span>Status <b>describes the current design, after phase 6 (the SQL terminal) and phase 7 (query and result history); both are built, with their tests still to run in QA</b></span>
   </div>
 </header>
 
@@ -227,7 +227,7 @@ html { scroll-behavior: smooth; }
     <section id="purpose">
       <h2>1. Purpose and scope</h2>
       <p>Jnana is a desktop SQL client for PostgreSQL, MySQL / MariaDB and Oracle. People use it to write and run SQL, browse schemas, inspect tables and edit rows, often against production databases.</p>
-      <p>This document describes the architecture: the components, their responsibilities and interactions, and the decisions behind them. Visual design is in <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/DESIGN.md">DESIGN.md</a>; component ownership is in <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/OWNERSHIP.md">OWNERSHIP.md</a>. An architecture review of this design is in <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/HLD-REVIEW.md">HLD-REVIEW.md</a>; <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/PHASE4.md">PHASE4.md</a> implemented it. Every finding is now retired or carried forward in <a href="#review">section 14</a>.</p>
+      <p>This document describes the architecture: the components, their responsibilities and interactions, and the decisions behind them. Visual design is in <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/DESIGN.md">DESIGN.md</a>; component ownership is in <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/OWNERSHIP.md">OWNERSHIP.md</a>. An architecture review of this design is in <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/HLD-REVIEW.md">HLD-REVIEW.md</a>; <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/PHASE4.md">PHASE4.md</a> implemented it. Every finding is now retired or carried forward in <a href="#review">section 14</a>. Later phases changed the design in four places: <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/PHASE5A.md">PHASE5A.md</a> (the connection pool), <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/PHASE5B.md">PHASE5B.md</a> (the command palette), <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/PHASE6.md">PHASE6.md</a> (the SQL terminal) and <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/PHASE7.md">PHASE7.md</a> (query and result history). Phases 6 and 7 are built on one branch; their QA has not run yet.</p>
     </section>
 
     <section id="goals">
@@ -350,45 +350,54 @@ html { scroll-behavior: smooth; }
       <h2>4. Components</h2>
       <figure>
         <div class="fig">
-          <svg viewBox="0 0 760 492" role="img" aria-labelledby="cmp-t cmp-d">
+          <svg viewBox="0 0 760 508" role="img" aria-labelledby="cmp-t cmp-d">
             <title id="cmp-t">Component layers</title>
-            <desc id="cmp-d">Five layers, top to bottom: the window shell; features (Explorer, Query, Activity, Scripts); shared state (Connections, Transactions, UI foundation); the database layer; and the drivers. Dependencies point downward only. Connections is four models: profiles, the connection registry, the schema catalog and the statement log. The top three layers run on the UI thread, the database layer and drivers on the database runtime. The UI foundation&#x27;s bridge starts database tasks; the session&#x27;s events come back up into Connections. Inside the database layer sit the connection handle, the Session (the one state writer), the policy gate, streaming, cancel, the metadata scheduler, the engine modules (dialect, catalog and driver per engine), the statement log, connecting over TLS and SSH, and local storage.</desc>
-            <defs><marker id="cmp-m-data" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-data" d="M0 0 L10 5 L0 10 z"/></marker><marker id="cmp-m-ctl" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-ctl" d="M0 0 L10 5 L0 10 z"/></marker><marker id="cmp-m-evt" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-evt" d="M1.5 1 L9 5 L1.5 9"/></marker><marker id="cmp-m-gate" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-gate" d="M0 0 L10 5 L0 10 z"/></marker><marker id="cmp-m-dep" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-dep" d="M1.5 1.5 L9 5 L1.5 8.5"/></marker><symbol id="cmp-i-box" viewBox="0 0 16 16"><g fill="none"><path d="M8 1.5l6 3v7l-6 3-6-3v-7zM2 4.5l6 3 6-3M8 7.5v7"/></g></symbol><symbol id="cmp-i-clock" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.4 1.5"/></g></symbol><symbol id="cmp-i-db" viewBox="0 0 16 16"><g fill="none"><ellipse cx="8" cy="3.6" rx="5.5" ry="2"/><path d="M2.5 3.6v8.8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2V3.6M2.5 8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2"/></g></symbol><symbol id="cmp-i-file" viewBox="0 0 16 16"><g fill="none"><path d="M3.5 1.5h6l3 3v10h-9zM9.5 1.5v3h3M5.5 8.5h5M5.5 11h5"/></g></symbol><symbol id="cmp-i-gear" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="8" r="2.4"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></g></symbol><symbol id="cmp-i-grid" viewBox="0 0 16 16"><g fill="none"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M1.5 6.2h13M1.5 9.8h13M6 2.5v11"/></g></symbol><symbol id="cmp-i-lock" viewBox="0 0 16 16"><g fill="none"><rect x="3" y="7" width="10" height="7.5" rx="1.2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2M8 10v1.6"/></g></symbol><symbol id="cmp-i-log" viewBox="0 0 16 16"><g fill="none"><path d="M3 3.5h10M3 6.5h10M3 9.5h10M3 12.5h6"/></g></symbol><symbol id="cmp-i-shield" viewBox="0 0 16 16"><g fill="none"><path d="M8 1.5l5.5 2v4.3c0 3.2-2.4 5.6-5.5 6.7-3.1-1.1-5.5-3.5-5.5-6.7V3.5z"/><path d="M5.6 8.2l1.7 1.7 3.2-3.4"/></g></symbol><symbol id="cmp-i-stop" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="8" r="6.2"/><path d="M5.7 5.7l4.6 4.6M10.3 5.7l-4.6 4.6"/></g></symbol><symbol id="cmp-i-tree" viewBox="0 0 16 16"><g fill="none"><path d="M3 2.5v10M3 6h4M3 12.5h4"/><rect x="7.5" y="4" width="6" height="4" rx="1"/><rect x="7.5" y="10.5" width="6" height="4" rx="1"/></g></symbol><symbol id="cmp-i-win" viewBox="0 0 16 16"><g fill="none"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 5.8h13"/></g></symbol></defs>
+            <desc id="cmp-d">Five layers, top to bottom: the window shell; features (Explorer, Query, Activity, Scripts, Terminal and History); shared state (Connections, Transactions, UI foundation); the database layer; and the drivers. Dependencies point downward only. Connections is four models: profiles, the connection registry, the schema catalog and the statement log. The top three layers run on the UI thread, the database layer and drivers on the database runtime. The UI foundation&#x27;s bridge starts database tasks; the connection&#x27;s events come back up into Connections. Inside the database layer sit the connection handle, the pool of query connections and its leases, the Session (the one state writer of each connection), the policy gate, streaming, cancel, the UI connection&#x27;s scheduler, the engine modules (dialect, catalog and driver per engine), the statement log, connecting over TLS and SSH, local storage, the engines&#x27; console behaviour and the history store (runs and kept results).</desc>
+            <defs><marker id="cmp-m-data" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-data" d="M0 0 L10 5 L0 10 z"/></marker><marker id="cmp-m-ctl" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-ctl" d="M0 0 L10 5 L0 10 z"/></marker><marker id="cmp-m-evt" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-evt" d="M1.5 1 L9 5 L1.5 9"/></marker><marker id="cmp-m-gate" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-gate" d="M0 0 L10 5 L0 10 z"/></marker><marker id="cmp-m-dep" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-dep" d="M1.5 1.5 L9 5 L1.5 8.5"/></marker><symbol id="cmp-i-box" viewBox="0 0 16 16"><g fill="none"><path d="M8 1.5l6 3v7l-6 3-6-3v-7zM2 4.5l6 3 6-3M8 7.5v7"/></g></symbol><symbol id="cmp-i-clock" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.4 1.5"/></g></symbol><symbol id="cmp-i-db" viewBox="0 0 16 16"><g fill="none"><ellipse cx="8" cy="3.6" rx="5.5" ry="2"/><path d="M2.5 3.6v8.8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2V3.6M2.5 8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2"/></g></symbol><symbol id="cmp-i-file" viewBox="0 0 16 16"><g fill="none"><path d="M3.5 1.5h6l3 3v10h-9zM9.5 1.5v3h3M5.5 8.5h5M5.5 11h5"/></g></symbol><symbol id="cmp-i-gear" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="8" r="2.4"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></g></symbol><symbol id="cmp-i-grid" viewBox="0 0 16 16"><g fill="none"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M1.5 6.2h13M1.5 9.8h13M6 2.5v11"/></g></symbol><symbol id="cmp-i-layers" viewBox="0 0 16 16"><g fill="none"><path d="M8 2L2 5l6 3 6-3-6-3zM2 8l6 3 6-3M2 11l6 3 6-3"/></g></symbol><symbol id="cmp-i-lock" viewBox="0 0 16 16"><g fill="none"><rect x="3" y="7" width="10" height="7.5" rx="1.2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2M8 10v1.6"/></g></symbol><symbol id="cmp-i-log" viewBox="0 0 16 16"><g fill="none"><path d="M3 3.5h10M3 6.5h10M3 9.5h10M3 12.5h6"/></g></symbol><symbol id="cmp-i-shield" viewBox="0 0 16 16"><g fill="none"><path d="M8 1.5l5.5 2v4.3c0 3.2-2.4 5.6-5.5 6.7-3.1-1.1-5.5-3.5-5.5-6.7V3.5z"/><path d="M5.6 8.2l1.7 1.7 3.2-3.4"/></g></symbol><symbol id="cmp-i-stop" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="8" r="6.2"/><path d="M5.7 5.7l4.6 4.6M10.3 5.7l-4.6 4.6"/></g></symbol><symbol id="cmp-i-term" viewBox="0 0 16 16"><g fill="none"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M4.5 6l2.2 2-2.2 2M8.5 10.5h3"/></g></symbol><symbol id="cmp-i-tree" viewBox="0 0 16 16"><g fill="none"><path d="M3 2.5v10M3 6h4M3 12.5h4"/><rect x="7.5" y="4" width="6" height="4" rx="1"/><rect x="7.5" y="10.5" width="6" height="4" rx="1"/></g></symbol><symbol id="cmp-i-win" viewBox="0 0 16 16"><g fill="none"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 5.8h13"/></g></symbol></defs>
             <rect class="rg" x="118" y="16" width="634" height="56" rx="10"/>
             <text class="rg-t" x="108" y="48.0" text-anchor="end">Shell</text>
             <rect class="rg" x="118" y="84" width="634" height="86" rx="10"/>
             <text class="rg-t" x="108" y="131.0" text-anchor="end">Features</text>
             <rect class="rg" x="118" y="182" width="634" height="72" rx="10"/>
             <text class="rg-t" x="108" y="222.0" text-anchor="end">Shared state</text>
-            <rect class="rg" x="118" y="282" width="634" height="128" rx="10"/>
-            <text class="rg-t" x="108" y="350.0" text-anchor="end">Database layer</text>
-            <rect class="rg" x="118" y="422" width="634" height="58" rx="10"/>
-            <text class="rg-t" x="108" y="455.0" text-anchor="end">Drivers</text>
-            <path class="e-dep" d="M22 40 L22 470" marker-end="url(#cmp-m-dep)"/>
+            <rect class="rg" x="118" y="282" width="634" height="144" rx="10"/>
+            <text class="rg-t" x="108" y="354.0" text-anchor="end">Database layer</text>
+            <rect class="rg" x="118" y="438" width="634" height="58" rx="10"/>
+            <text class="rg-t" x="108" y="471.0" text-anchor="end">Drivers</text>
+            <path class="e-dep" d="M22 40 L22 486" marker-end="url(#cmp-m-dep)"/>
             <text class="el" x="16" y="255" text-anchor="middle" transform="rotate(-90 16 255)">depends on</text>
             <rect class="bx-strong" x="130" y="24" width="614" height="40" rx="4"/>
             <use href="#cmp-i-win" x="140" y="28.0" width="16" height="16" class="ic"/>
             <text class="nm" x="163" y="40.5">Window shell</text>
             <text class="rl" x="163" y="55.5">composes the window, typed intents, palette, session restore</text>
             <text class="tag" x="735" y="39" text-anchor="end">app</text>
-            <rect class="bx" x="130" y="96" width="146" height="48" rx="4"/>
-            <use href="#cmp-i-tree" x="140" y="104.0" width="16" height="16" class="ic"/>
-            <text class="nm" x="163" y="116.5">Explorer</text>
-            <text class="rl" x="163" y="131.5">schema tree, details</text>
-            <rect class="bx" x="286" y="96" width="146" height="48" rx="4"/>
-            <use href="#cmp-i-grid" x="296" y="104.0" width="16" height="16" class="ic"/>
-            <text class="nm" x="319" y="116.5">Query</text>
-            <text class="rl" x="319" y="131.5">editor, run, grid, edits</text>
-            <rect class="bx" x="442" y="96" width="146" height="48" rx="4"/>
-            <use href="#cmp-i-log" x="452" y="104.0" width="16" height="16" class="ic"/>
-            <text class="nm" x="475" y="116.5">Activity</text>
-            <text class="rl" x="475" y="131.5">statement log view</text>
-            <rect class="bx" x="598" y="96" width="146" height="48" rx="4"/>
-            <use href="#cmp-i-file" x="608" y="104.0" width="16" height="16" class="ic"/>
-            <text class="nm" x="631" y="116.5">Scripts</text>
-            <text class="rl" x="631" y="131.5">.sql files, autosave</text>
-            <path class="e-dep" d="M388 144 C388 168 668 168 668 146" marker-end="url(#cmp-m-dep)"/>
-            <text class="el" x="364" y="160" text-anchor="end">uses</text>
+            <rect class="bx" x="130" y="96" width="98" height="56" rx="4"/>
+<use href="#cmp-i-tree" x="138" y="104.0" width="16" height="16" class="ic"/>
+<text class="nm" x="159" y="116.5">Explorer</text>
+<text class="rl" x="159" y="131.5">schema tree</text>
+<rect class="bx" x="233" y="96" width="98" height="56" rx="4"/>
+<use href="#cmp-i-grid" x="241" y="104.0" width="16" height="16" class="ic"/>
+<text class="nm" x="262" y="116.5">Query</text>
+<text class="rl" x="262" y="131.5">editor, grid</text>
+<rect class="bx" x="336" y="96" width="98" height="56" rx="4"/>
+<use href="#cmp-i-log" x="344" y="104.0" width="16" height="16" class="ic"/>
+<text class="nm" x="365" y="116.5">Activity</text>
+<text class="rl" x="365" y="131.5">statement</text>
+<text class="rl" x="365" y="144.5">log</text>
+<rect class="bx" x="439" y="96" width="98" height="56" rx="4"/>
+<use href="#cmp-i-file" x="447" y="104.0" width="16" height="16" class="ic"/>
+<text class="nm" x="468" y="116.5">Scripts</text>
+<text class="rl" x="468" y="131.5">.sql files</text>
+<rect class="bx" x="542" y="96" width="98" height="56" rx="4"/>
+<use href="#cmp-i-term" x="550" y="104.0" width="16" height="16" class="ic"/>
+<text class="nm" x="571" y="116.5">Terminal</text>
+<text class="rl" x="571" y="131.5">SQL console</text>
+<rect class="bx" x="645" y="96" width="98" height="56" rx="4"/>
+<use href="#cmp-i-layers" x="653" y="104.0" width="16" height="16" class="ic"/>
+<text class="nm" x="674" y="116.5">History</text>
+<text class="rl" x="674" y="131.5">past results</text>
+<path class="e-dep" d="M282 152 C282 172 488 172 488 154" marker-end="url(#cmp-m-dep)"/>
+<text class="el" x="266" y="164" text-anchor="end">uses</text>
             <rect class="bx" x="130" y="194" width="302" height="48" rx="4"/>
             <use href="#cmp-i-db" x="140" y="202.0" width="16" height="16" class="ic"/>
             <text class="nm" x="163" y="214.5">Connections</text>
@@ -408,59 +417,67 @@ html { scroll-behavior: smooth; }
             <text class="el c-data" x="663" y="262" text-anchor="end">start task, await</text>
             <path class="e-evt" d="M280 290 L280 244" marker-end="url(#cmp-m-evt)"/>
             <text class="el c-evt" x="288" y="262">session events</text>
-            <rect class="bx-strong" x="130" y="290" width="614" height="112" rx="4"/>
+            <rect class="bx-strong" x="130" y="290" width="614" height="128" rx="4"/>
             <text class="nm" x="141" y="350.0"></text>
             <use href="#cmp-i-box" x="141" y="299" width="16" height="16" class="ic"/>
             <text class="nm" x="163" y="311">Database layer</text>
             <text class="rl" x="270" y="311">no UI; hides engine differences; tested without a window</text>
             <text class="tag" x="735" y="305" text-anchor="end">db</text>
-            <rect class="chip" x="142" y="330" width="125" height="24" rx="3"/>
-            <text class="ct" x="151.0" y="346.0">Connection handle</text>
-            <rect class="chip" x="275.1" y="330" width="156" height="24" rx="3"/>
-            <use href="#cmp-i-lock" x="282.1" y="335.5" width="13" height="13" class="ic ic-sm"/>
-            <text class="ct" x="301.1" y="346.0">Session, one writer</text>
-            <rect class="chip-gate" x="438.8" y="330" width="105" height="24" rx="3"/>
-            <use href="#cmp-i-shield" x="445.8" y="335.5" width="13" height="13" class="ic ic-sm"/>
-            <text class="ct" x="464.8" y="346.0">Policy gate</text>
-            <rect class="chip-data" x="552.1" y="330" width="75" height="24" rx="3"/>
-            <text class="ct" x="561.1" y="346.0">Streaming</text>
-            <rect class="chip-ctl" x="634.8" y="330" width="74" height="24" rx="3"/>
-            <use href="#cmp-i-stop" x="641.8" y="335.5" width="13" height="13" class="ic ic-sm"/>
-            <text class="ct" x="660.8" y="346.0">Cancel</text>
-            <rect class="chip" x="142" y="364" width="131" height="24" rx="3"/>
-            <text class="ct" x="151.0" y="380.0">Metadata scheduler</text>
-            <rect class="chip" x="281.4" y="364" width="156" height="24" rx="3"/>
-            <text class="ct" x="290.4" y="380.0">Dialect, catalog, driver</text>
-            <rect class="chip" x="445.3" y="364" width="100" height="24" rx="3"/>
-            <text class="ct" x="454.3" y="380.0">Statement log</text>
-            <rect class="chip" x="553.2" y="364" width="68" height="24" rx="3"/>
-            <text class="ct" x="562.2" y="380.0">TLS, SSH</text>
-            <rect class="chip" x="629.1" y="364" width="100" height="24" rx="3"/>
-            <text class="ct" x="638.1" y="380.0">Local storage</text>
-            <rect class="bx-ext" x="130" y="430" width="302" height="42" rx="4"/>
-            <use href="#cmp-i-db" x="140" y="435.0" width="16" height="16" class="ic"/>
-            <text class="nm" x="163" y="447.5">sqlx</text>
-            <text class="rl" x="163" y="462.5">PostgreSQL, MySQL / MariaDB</text>
-            <rect class="bx-ext" x="442" y="430" width="302" height="42" rx="4"/>
-            <use href="#cmp-i-db" x="452" y="435.0" width="16" height="16" class="ic"/>
-            <text class="nm" x="475" y="447.5">Oracle driver</text>
-            <text class="rl" x="475" y="462.5">pure Rust, vendored and patched</text>
+            <rect class="chip" x="142" y="326" width="125" height="24" rx="3"/>
+<text class="ct" x="151" y="342">Connection handle</text>
+<rect class="chip" x="275" y="326" width="113" height="24" rx="3"/>
+<text class="ct" x="284" y="342">Pool and leases</text>
+<rect class="chip" x="396" y="326" width="156" height="24" rx="3"/>
+<use href="#cmp-i-lock" x="403" y="331.5" width="13" height="13" class="ic ic-sm"/>
+<text class="ct" x="422" y="342">Session, one writer</text>
+<rect class="chip-gate" x="560" y="326" width="105" height="24" rx="3"/>
+<use href="#cmp-i-shield" x="567" y="331.5" width="13" height="13" class="ic ic-sm"/>
+<text class="ct" x="586" y="342">Policy gate</text>
+<rect class="chip-data" x="142" y="356" width="75" height="24" rx="3"/>
+<text class="ct" x="151" y="372">Streaming</text>
+<rect class="chip-ctl" x="225" y="356" width="74" height="24" rx="3"/>
+<use href="#cmp-i-stop" x="232" y="361.5" width="13" height="13" class="ic ic-sm"/>
+<text class="ct" x="251" y="372">Cancel</text>
+<rect class="chip" x="307" y="356" width="169" height="24" rx="3"/>
+<text class="ct" x="316" y="372">UI connection, scheduler</text>
+<rect class="chip" x="484" y="356" width="156" height="24" rx="3"/>
+<text class="ct" x="493" y="372">Dialect, catalog, driver</text>
+<rect class="chip" x="142" y="386" width="100" height="24" rx="3"/>
+<text class="ct" x="151" y="402">Statement log</text>
+<rect class="chip" x="250" y="386" width="68" height="24" rx="3"/>
+<text class="ct" x="259" y="402">TLS, SSH</text>
+<rect class="chip" x="326" y="386" width="100" height="24" rx="3"/>
+<text class="ct" x="335" y="402">Local storage</text>
+<rect class="chip" x="434" y="386" width="72" height="24" rx="3"/>
+<text class="ct" x="443" y="402">Console</text>
+<rect class="chip" x="514" y="386" width="98" height="24" rx="3"/>
+<text class="ct" x="523" y="402">History store</text>
+            <rect class="bx-ext" x="130" y="446" width="302" height="42" rx="4"/>
+            <use href="#cmp-i-db" x="140" y="451.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="163" y="463.5">sqlx</text>
+            <text class="rl" x="163" y="478.5">PostgreSQL, MySQL / MariaDB</text>
+            <rect class="bx-ext" x="442" y="446" width="302" height="42" rx="4"/>
+            <use href="#cmp-i-db" x="452" y="451.0" width="16" height="16" class="ic"/>
+            <text class="nm" x="475" y="463.5">Oracle driver</text>
+            <text class="rl" x="475" y="478.5">pure Rust, vendored and patched</text>
           </svg>
         </div>
-        <figcaption>Dependencies point downward only; within the feature layer, Query uses Scripts; Query does not depend on Activity, because the shell composes the Activity pane and routes typed intents between features. Each box is a crate in the workspace of the same name, except the shell (app), the UI foundation (ui), the database layer (db) and Transactions, which lives in the query crate. The dashed line is the thread boundary: the bridge starts database tasks, and session events come back up into Connections. The database layer can be used and tested without any UI.</figcaption>
+        <figcaption>Dependencies point downward only; within the feature layer, Query uses Scripts; Query does not depend on Activity, because the shell composes the Activity pane and routes typed intents between features. Each box is a crate in the workspace of the same name, except the shell (app, which also holds the command palette, Preferences and the scratch files), the UI foundation (ui), the database layer (db) and Transactions, which lives in the query crate. Terminal (<code>jnana-terminal</code>) and History (<code>jnana-history</code>) are crates of their own. Terminal depends on Connections and the database layer, like Query does, and renders what the database layer&#x27;s console produces. History depends on Connections, the UI foundation, the database layer and Query (it reuses Query&#x27;s result grid and export formats); it reads only through the database layer&#x27;s history store. The shell composes both; they do not depend on each other. The dashed line between the layers is the thread boundary: the bridge starts database tasks, and the connection&#x27;s events come back up into Connections. The database layer can be used and tested without any UI.</figcaption>
       </figure>
       <div class="tbl"><table>
         <thead><tr><th>Component</th><th>Responsibility</th></tr></thead>
         <tbody>
-          <tr><td>Window shell</td><td>Builds the window from the feature components, including the Activity pane that Query embeds. Features emit typed intents (open a table, show details, go to a tab) and the shell handles them in one place. It owns navigation, the command palette and session restore.</td></tr>
+          <tr><td>Window shell</td><td>Builds the window from the feature components, including the Activity pane that Query embeds. Features emit typed intents (open a table, show details, go to a tab) and the shell handles them in one place. It owns navigation, the command palette (one index over actions, queries, files, catalog objects, tabs and connections; D10), the tab strips (each connection&#x27;s scratch tab held first, D11; query, table, terminal and result history tabs after it), Preferences pages for Terminal defaults and History limits, the status bar&#x27;s connection pool strip and popover, and session restore. Recent queries (⌘Y) is the palette in its <code>!</code> scope (D15).</td></tr>
           <tr><td>Explorer</td><td>Per-connection schema tree, built from the levels the engine's catalog declares, favorites, and the details panel (columns, indexes, constraints, DDL) read on demand.</td></tr>
-          <tr><td>Query</td><td>A query tab: SQL editor, running and cancelling, streaming results into a virtualised grid, table browsing with filters and paging, row editing and review.</td></tr>
-          <tr><td>Activity</td><td>A view over the shared statement log, filtered per connection; Jnana's own statements on request. It pulls only the entries it has not yet seen, by cursor.</td></tr>
+          <tr><td>Query</td><td>A query tab: SQL editor, running and cancelling, streaming results into a virtualised grid, table browsing with filters and paging, row editing and review. Each run borrows a query connection from the pool; the tab shows a pin while it keeps one between runs and Waiting while its run is queued.</td></tr>
+          <tr><td>Activity</td><td>A view over the shared statement log, filtered per connection; Jnana's own statements on request. It pulls only the entries it has not yet seen, by cursor. Each statement is tagged with the connection (its server id) that ran it.</td></tr>
           <tr><td>Scripts</td><td>Folders of .sql files per connection: tree, autosave, reload on external change.</td></tr>
-          <tr><td>Connections</td><td>The application's model of databases, in four models: the profile store (saved profiles); the connection registry (the live session of each, its status and attachments); the schema catalog per connection (versioned, invalidated when your DDL runs); and the statement log (the database layer's ring, read by sequence number). Every feature reads connection state from here.</td></tr>
+          <tr><td>Terminal</td><td>A tab kind of its own: a SQL console in the style of psql, the mysql client or SQL*Plus, on a connection of its own. One flowing transcript with an inline prompt (transaction state, right prompt with timing), input editor, completion from the catalog, ↑ and ↓ through the tab's own inputs, ⌃R search of History, one block per statement with its output, copy actions, a status header with a Settings button and the settings sheet, and the file I/O of the clients' file commands. It renders what the database layer's console decides and never starts a program (D12). Its blocks, inputs and settings are saved per terminal (section 11).</td></tr>
+          <tr><td>History</td><td>The result history tab (D15): read-only, one per statement and connection, in the connection's strip. The statement, a timeline of its runs with filters (source, time, outcome), runs that kept the same result folded into one line, the selected run's kept result in a read-only grid or what the run kept instead (an error, a write's record, too large, results off), and Compare by result shape. It has no keyboard shortcut; menus and buttons open it. It reads the history store (D14) off the UI thread and changes nothing in it.</td></tr>
+          <tr><td>Connections</td><td>The application's model of databases, in four models: the profile store (saved profiles); the connection registry (the live connection of each: its status, its pool of query connections and its UI connection); the schema catalog per connection (versioned, invalidated when your DDL runs); and the statement log (the database layer's ring, read by sequence number). Every feature reads connection state from here.</td></tr>
           <tr><td>Transactions</td><td>Tracks writes waiting for commit on confirm-commit connections, with their countdown to automatic rollback.</td></tr>
           <tr><td>UI foundation</td><td>Preferences, pane layout, theme, key bindings, and the bridge from UI code to the database runtime.</td></tr>
-          <tr><td>Database layer</td><td>Everything that talks to a server: connecting (TLS, SSH), sessions, running and streaming, cancel, introspection, the statement log, safety classification, and local storage of profiles and history. Hides engine differences behind one interface: each engine is a dialect (splitting, classification, quoting, placeholders), a catalog (dictionary readers and tree shape), a session driver, and a static capabilities descriptor.</td></tr>
+          <tr><td>Database layer</td><td>Everything that talks to a server: connecting (TLS, SSH), the pool of query connections and their sessions, running and streaming, cancel, introspection over the UI connection, the statement log, safety classification, and local storage of profiles and history. It also holds the engines' console behaviour (<code>jnana_db::console</code>: meta-commands, statement completeness, text output, prompts, per-terminal settings; D12), without UI or file I/O, the dedicated terminal connections, and the history store (<code>history.db</code>, D14). Hides engine differences behind one interface: each engine is a dialect (splitting, classification, quoting, placeholders), a catalog (dictionary readers and tree shape), a session driver, and a static capabilities descriptor.</td></tr>
         </tbody>
       </table></div>
     </section>
@@ -480,18 +497,18 @@ html { scroll-behavior: smooth; }
       <div class="dec">
         <h4><span>D2</span>A stable connection handle over a replaceable backend</h4>
         <dl>
-          <dt>Decision</dt><dd>Each connection is one long-lived handle. The engine backend inside it is replaced on reconnect; everyone holding the handle keeps working. The handle owns a Session, the only writer of the connection's state: link, open transaction, running statement, latency and the timers. It publishes every change as a typed event. Each backend the session holds has an epoch, which goes up by one on every reconnect; a transaction, a pending question or a run belongs to one epoch and is refused if the session has been replaced since.</dd>
-          <dt>Why</dt><dd>Tabs, explorer and inspector never re-acquire a connection after a network drop. State that has one writer cannot disagree with itself, and the UI reads events instead of asking. A loss is never silent: the session publishes what went with the old session (its transaction, the statement in flight, the user's settings and temporary tables).</dd>
+          <dt>Decision</dt><dd>Each connection is one long-lived handle. The engine backend inside it is replaced on reconnect; everyone holding the handle keeps working. The handle owns a Session, the only writer of the connection's state: link, open transaction, running statement, latency and the timers. It publishes every change as a typed event. Each query connection has its own session; each backend a session holds has an epoch, which goes up by one on every reconnect; a transaction, a pending question or a run belongs to one epoch and is refused if the session has been replaced since.</dd>
+          <dt>Why</dt><dd>Tabs, explorer and inspector never re-acquire a connection after a network drop. State that has one writer cannot disagree with itself, and the UI reads events instead of asking. A loss is never silent: the session publishes what went with the old session (its transaction, the statement in flight, the user's settings and temporary tables). An idle query connection that is lost is closed without a notice and replaced when the next run needs one; only a connection that held something (a transaction, a pin) shows the lost notice.</dd>
           <dt>Trade-off</dt><dd>Reconnect is a transition every component must tolerate. A statement that found the session dead is never re-run automatically, because it may have written; a run that was in flight when the link dropped ends as Outcome unknown, since the server may or may not have applied it. A reconnect replays only Jnana's own setup, so settings the user made in the session (SET, USE, ALTER SESSION, SET ROLE) and temporary tables are reported as not restored, with a Replay action for the settings. A profile can make reconnect manual (the default for Production), so the connection stays lost until the user reconnects.</dd>
         </dl>
       </div>
 
       <div class="dec">
-        <h4><span>D3</span>A control lane, a metadata lane and sessions per tab</h4>
+        <h4><span>D3</span>A control connection, a UI connection and a pool of query connections</h4>
         <dl>
-          <dt>Decision</dt><dd>A connection is one transport (host, tunnel, TLS) shared by three kinds of server session. On connections that confirm commits, each tab gets its own user session, up to the profile's limit (default 4, range 1 to 16); tabs can opt in to share one session as a group. Other connections keep one user session shared by all tabs, run one at a time. A session's transaction is a first-class, identified object: commit and rollback name the transaction they mean, and a stale one is refused. A control lane is reserved for cancel and carries nothing else. Jnana's own schema reads go to one metadata session behind a scheduler with priorities, de-duplication and latest-wins slots.</dd>
-          <dt>Why</dt><dd>Session state the user expects (transaction, variables, search path) belongs to the tab that made it, so a Commit in one tab never commits another tab's writes. Cancel and schema browsing do not wait behind a long query, and cancel does not wait behind schema browsing.</dd>
-          <dt>Trade-off</dt><dd>More server sessions: each one is one more connection on the server, and session variables are per tab. Tabs that choose to share a session still share its transaction and queue behind each other. A commit aimed at a transaction that has already ended does nothing and says so. The metadata session is a single one, so heavy browsing queues there, in priority order.</dd>
+          <dt>Decision</dt><dd>A connection is one transport (host, tunnel, TLS) shared by three kinds of server connection. A control connection is reserved for cancel and carries nothing else. One UI connection per profile serves the app's own reads (catalog, columns, completion) behind a scheduler with priorities, de-duplication and latest-wins slots; it does not count in the limit. Query tabs borrow from a pool of query connections, up to the profile's limit (default 4, range 1 to 16, the same for every engine). A run asks the pool for a connection (Acquire) and gets a Lease; the Lease goes back when the run ends. The pool prefers the connection the tab used last (affinity) and queues waits first in, first out. The app decides; the user never picks a connection. A connection stays with its tab while it is pinned: by an open transaction, by a run in progress, or by session state a statement created (SET, USE, ALTER SESSION, a temporary table, LOCK, LISTEN, PREPARE; the same lexical classification as the gate). A transaction is a first-class, identified object: commit and rollback name the transaction they mean, and a stale one is refused. Idle query connections close after 5 minutes, but one stays warm; a reaper checks every 15 s.</dd>
+          <dt>Why</dt><dd>Session state the user expects (transaction, variables, search path) stays with the tab that made it, so a Commit in one tab never commits another tab's writes, while tabs that hold nothing share connections and never pile up server sessions. Cancel and schema browsing do not wait behind a long query, and cancel does not wait behind schema browsing.</dd>
+          <dt>Trade-off</dt><dd>More server connections: up to the limit, plus the UI and control connections. A connection pinned by session state is closed, not reused, when its tab releases it, so the next run opens a fresh one and the state is gone. When all connections are busy or pinned, a run waits (the tab says Waiting, and Cancel leaves the queue). A commit aimed at a transaction that has already ended does nothing and says so. The UI connection is a single one, so heavy browsing queues there, in priority order. Pin rules are lexical, like the classifier.</dd>
         </dl>
       </div>
 
@@ -507,7 +524,7 @@ html { scroll-behavior: smooth; }
       <div class="dec">
         <h4><span>D5</span>One statement log for everything sent</h4>
         <dl>
-          <dt>Decision</dt><dd>Every statement passes through one tracer into one shared log, tagged as yours or Jnana's and by the lane that sent it (a user session, the metadata session or the control lane). The log is a sequence-numbered ring in the database layer; views read it by cursor, asking for what they have not seen. A generated edit is logged as its SQL with placeholders plus its bound values. History keeps only yours.</dd>
+          <dt>Decision</dt><dd>Every statement passes through one tracer into one shared log, tagged as yours or Jnana's and by the connection that sent it (a query connection, shown by its server id, the UI connection or the control connection). The log is a sequence-numbered ring in the database layer; views read it by cursor, asking for what they have not seen. A generated edit is logged as its SQL with placeholders plus its bound values. History is separate (D14): it keeps only yours, and only what you ran. Commit and Roll back and generated SQL are in Activity but not in History. A history run records where it ran from (file, scratch, query tab, terminal or palette). Activity shows the SQL as sent; History keeps the text as typed (D13).</dd>
           <dt>Why</dt><dd>Transparency is a goal; a single choke point makes it hold by construction rather than by each feature remembering to log.</dd>
           <dt>Trade-off</dt><dd>The log is bounded in memory (5,000 statements) and is not an audit trail. A view that falls behind the ring simply misses the oldest entries; nothing marks the gap.</dd>
         </dl>
@@ -525,7 +542,7 @@ html { scroll-behavior: smooth; }
       <div class="dec">
         <h4><span>D7</span>Read the server only when the user is looking</h4>
         <dl>
-          <dt>Decision</dt><dd>Restored tabs connect and query only when shown; details panels cache briefly; readers do not limit themselves: the metadata scheduler's priorities and latest-wins slots decide what is read, so a part or check that is no longer wanted is replaced before it starts.</dd>
+          <dt>Decision</dt><dd>Restored tabs connect and query only when shown; a Production connection is connected only by its Connect click (the palette and tab switching bring its tab forward, nothing more); details panels cache briefly; readers do not limit themselves: the UI connection's scheduler priorities and latest-wins slots decide what is read, so a part or check that is no longer wanted is replaced before it starts.</dd>
           <dt>Why</dt><dd>Production servers and slow dictionaries (Oracle) should not pay for tabs the user only passes through.</dd>
           <dt>Trade-off</dt><dd>A first view of something may wait for a read.</dd>
         </dl>
@@ -543,9 +560,66 @@ html { scroll-behavior: smooth; }
       <div class="dec">
         <h4><span>D9</span>Local files for state, the keychain for secrets</h4>
         <dl>
-          <dt>Decision</dt><dd>Profiles, preferences, layout, history and session restore are small local files written atomically. Passwords live in the OS keychain.</dd>
-          <dt>Why</dt><dd>No server, no database of Jnana's own; files are easy to inspect and back up.</dd>
+          <dt>Decision</dt><dd>Profiles, preferences, layout, palette memory, terminals and session restore are small local files written atomically. Each connection's scratch file is a plain .sql file in the same folder. Passwords live in the OS keychain. The one exception is history (D14): it is a SQLite file, <code>history.db</code>, because it holds many runs and kept results that must be searched without loading them.</dd>
+          <dt>Why</dt><dd>No server; files are easy to inspect and back up. History is the only data large enough to need an embedded database, and it is still a single local file.</dd>
           <dt>Trade-off</dt><dd>No sync between machines.</dd>
+        </dl>
+      </div>
+
+      <div class="dec">
+        <h4><span>D10</span>One index for the command palette</h4>
+        <dl>
+          <dt>Decision</dt><dd>The palette searches one index of actions, recent queries, files, catalog objects (read from the UI connection of every open connection), tabs and saved connections. A hand-written fuzzy matcher ranks matches; a frecency score (uses and last use) per item orders the empty view and breaks ties. A prefix narrows to one kind: <code>&gt;</code> actions, <code>@</code> tabs, <code>#</code> tables and views, <code>/</code> files, <code>!</code> recent queries (the old Query history dialog is gone; ⌘Y opens this scope), <code>?</code> help. A preview pane shows the selected item, and each kind of item has its own actions.</dd>
+          <dt>Why</dt><dd>One place to reach anything, across every open connection, without a feature of its own for each kind.</dd>
+          <dt>Trade-off</dt><dd>The catalog holds tables and views only, so functions are not found. Memory is a small text file (D9), 600 items kept. A recent query row has an extra action, Show result history (D15).</dd>
+        </dl>
+      </div>
+
+      <div class="dec">
+        <h4><span>D11</span>A scratch file per connection</h4>
+        <dl>
+          <dt>Decision</dt><dd>Each connection has exactly one scratch file, created on first use. Its tab is a kind of its own, owned by the tab strip apart from the query list: always first, with no close. Opening a connection opens its scratch tab. A recent query opens or runs in the file it came from if that file still exists, else in the connection&#x27;s scratch file. Deleting a connection asks whether to keep the file.</dd>
+          <dt>Why</dt><dd>A place to type SQL that needs no file name and cannot be lost by closing a tab.</dd>
+          <dt>Trade-off</dt><dd>One more tab per open connection, and a file left behind when the user keeps it.</dd>
+        </dl>
+      </div>
+
+      <div class="dec">
+        <h4><span>D12</span>A SQL terminal on its own connection</h4>
+        <dl>
+          <dt>Status</dt><dd>Built (phase 6); its tests are still to run in QA.</dd>
+          <dt>Decision</dt><dd>A tab kind of its own runs a console in the style of the engine&#x27;s own client. It holds a dedicated connection for as long as the tab lives (<code>Connection::open_terminal</code>), opened outside the pool and not counted in the limit. It has its own upkeep and a session id from 101 up, shown as T1, T2 and so on. The engines&#x27; console behaviour lives in the database layer (<code>jnana_db::console</code>) with no UI and no file I/O: statement completeness, the meta-commands of each engine, text output, prompts, and the terminal&#x27;s settings. The terminal crate renders it and does the file I/O. The terminal is SQL only and never starts a program: shell escapes, HOST, <code>\o |cmd</code>, <code>\copy ... program</code> and similar are refused. The clients&#x27; file commands (execute, read, write, copy in and out) work through the terminal&#x27;s own I/O, and loading data goes through the Production gate.<br>Each terminal has its own settings (display, output, variables, behaviour, session), read and changed through one Console settings API, so the meta-commands and the Settings sheet cannot disagree. Defaults per engine are set in Preferences › Terminal and are applied to a new terminal; the settings are saved and restored with the terminal. On Oracle the session&#x27;s NLS date and number formats are set when the terminal connects and again after a reconnect; bind variables are never touched by a reset. Blocks, inputs and settings persist across restarts, one file per terminal.</dd>
+          <dt>Why</dt><dd>People who know psql, mysql or SQL*Plus get the same habits without a second tool, and the safety model stays whole: the terminal&#x27;s SQL goes through the same gate as any other.</dd>
+          <dt>Trade-off</dt><dd>One more server connection per terminal. Server-side forms such as <code>COPY ... TO PROGRAM</code> and <code>INTO OUTFILE</code> are SQL and are sent as SQL, with a warning on Production.</dd>
+        </dl>
+      </div>
+
+      <div class="dec">
+        <h4><span>D13</span>Oracle has no LIMIT: rewrite what the user typed, show what ran</h4>
+        <dl>
+          <dt>Decision</dt><dd>For a statement the user typed (not Generated, Internal or an explain), on Oracle 12c and later, the session&#x27;s execute rewrites a trailing <code>LIMIT n</code> to <code>FETCH FIRST n ROWS ONLY</code> before it sends the statement. This is in the one place every typed run passes through, so it holds in query tabs, scratch, files and terminals. The result carries a note, &quot;Ran as: &#8230; FETCH FIRST n ROWS ONLY (Oracle has no LIMIT)&quot;. History keeps the typed SQL (D14); Activity shows the SQL that was sent. An error position the server reports is mapped back to the typed text.</dd>
+          <dt>Why</dt><dd>People type LIMIT on every engine. A rewrite in the database layer covers every feature and keeps the safety gate in front of the rewritten statement.</dd>
+          <dt>Trade-off</dt><dd>The text on the wire differs from the text typed, which is why the note and Activity show it. Before 12c there is no rewrite and the server&#x27;s error stands.</dd>
+        </dl>
+      </div>
+
+      <div class="dec">
+        <h4><span>D14</span>History is a SQLite store that keeps results, deduplicated</h4>
+        <dl>
+          <dt>Status</dt><dd>Built (phase 7); its tests, including the scale run, are still to run in QA.</dd>
+          <dt>Decision</dt><dd>History lives in <code>history.db</code> in the config folder (SQLite, schema 2, mode 0600), replacing <code>history.jsonl</code>, which is imported once. A query is identified by its connection and its normalised text (whitespace, comments, keyword case and a trailing semicolon do not count; literals do), so the same query run from two files has one history. Every run records its source (file, scratch, query tab, terminal, palette), time, elapsed time, outcome, and the shape of what it returned (message, cell, row or table) with its columns, the command tag and rows affected, an error if there was one, the key rule used to align rows in Compare (none, primary key, first column) and a summary of what a write changed. Read results within the limits are kept: compressed with zstd and stored once by a SHA-256 hash of their columns and rows, so a result that did not change across many runs, of any query on any connection, is one copy with a reference count. Writes, over-limit results, errors and runs with results off keep the run record only. Limits: 100,000 runs, 100 rows and 1 MB per result, 500 MB of results in all; the oldest runs are pruned first and a result goes when no run points at it. A <em>Keep results</em> switch per connection (on by default, Production included) is changed in Preferences and in the connection dialog, and each change is logged; a run notes whether its result was kept, too large, off, pruned or unavailable. SQL Jnana generates is not recorded. Clear history clears everything or one connection and tells open history tabs through the <code>HistoryCleared</code> global, so they reload.<br>Writes are batched on a background thread, off the UI thread. Reads use their own connection and indexes and never load the whole history.</dd>
+          <dt>Why</dt><dd>A log of lines cannot answer &quot;what did this query return last Tuesday&quot; without reading everything. An embedded database gives indexes and bounded storage, and hashing makes keeping results affordable.</dd>
+          <dt>Trade-off</dt><dd>Two new dependencies, SQLite (bundled, through <code>rusqlite</code>) and <code>zstd</code>, and a longer first build. Results are real data on disk, not encrypted; the file&#x27;s mode is 0600 like the other files that may hold secrets. Literals are part of a query&#x27;s identity, so the same query with a different value is another query.</dd>
+        </dl>
+      </div>
+
+      <div class="dec">
+        <h4><span>D15</span>Two histories, named apart</h4>
+        <dl>
+          <dt>Status</dt><dd>Built (phase 7, decision 8); its tests are still to run in QA.</dd>
+          <dt>Decision</dt><dd><b>Recent queries</b> is the list of statements you ran, newest first, across connections. It is the <code>!</code> scope of the command palette (⌘Y opens it; Ctrl+H elsewhere), and the separate Query history dialog is gone, so there is one list. Picking a row opens the statement in its file, or in a new tab. <b>Result history</b> is the runs of one statement on one connection with their kept results. It is a read-only tab in the connection&#x27;s strip, in its own crate, opened by &quot;Show result history&quot; from a query tab, a terminal block or a Recent queries row, and it has no keyboard shortcut. It shows the statement, a timeline of runs with filters (source, time, outcome), runs with an unchanged result folded into one line, and the selected run&#x27;s result in a read-only grid. Compare takes two runs and shows the difference by shape: cell (values and the trend over kept runs), row (the record, A and B per column), table (the diff inside the grid, rows aligned by primary key else first column, always labelled) and message (outcome, message, rows affected, elapsed, error). Nothing in the tab changes anything; it can copy, export, and open the SQL in a new query tab.</dd>
+          <dt>Why</dt><dd>Testing showed that one &quot;history&quot; did two jobs, finding a statement to run again and looking at what it returned in the past. Each gets its own name, place and icon.</dd>
+          <dt>Trade-off</dt><dd>Two entry points to learn. The Result history tab depends on the query crate for its grid, so the history crate sits above Query.</dd>
         </dl>
       </div>
     </section>
@@ -554,11 +628,11 @@ html { scroll-behavior: smooth; }
       <h2>6. Runtime model</h2>
       <div class="cards">
         <div class="card"><h4>UI thread</h4><p>Owns every piece of UI and application state. Handles input, renders, and applies results. File I/O for scripts and exports goes to GPUI's background executor.</p></div>
-        <div class="card"><h4>Database runtime</h4><p>A small async worker pool shared by all connections. Runs connects, statements, streaming, the metadata scheduler, cancel and periodic upkeep.</p></div>
+        <div class="card"><h4>Database runtime</h4><p>A small async worker pool shared by all connections. Runs connects, statements, streaming, the pool and its reaper, the UI connection&#x27;s scheduler, cancel and periodic upkeep.</p></div>
         <div class="card"><h4>Bridge</h4><p>UI code starts a database task and awaits its result inside a UI task; the result is applied on the UI thread. Rows stream back over a bounded channel. Each connection also has one event task on the UI side that reads the session's event stream and applies it to the shared models.</p></div>
       </div>
-      <div class="note"><b>Cancellation policy.</b> Work on the database runtime is never aborted. Every run (statement, script, explain, table page) returns a handle that its tab owns; the run's result arrives separately. Dropping the handle, which is what closing the tab does, sends one cancel through the control lane if a statement is on the wire, then lets the run drain; a run still waiting for its session's run lock never starts. When the connection cannot cancel, a dropped run only drains. Explicit Cancel (button, Esc) is the same cancel on the handle. Cancel is sent only while the session is running that very run, so it never reaches another tab's statement. Metadata work always drains: dropping a ticket withdraws a queued request, and a running one finishes and its result is discarded. Closing the connection cancels unfinished runs and waits up to 5 s for them to drain before it closes the sockets; this is the only place a call is cut.</div>
-      <p>Background loops: each user session runs one upkeep task in the database layer (keep-alive ping, automatic rollback of an idle transaction); it is the only sender of an automatic ROLLBACK. The control lane and the metadata session are kept alive on their own pings. Its timers run on an injected clock, so tests drive time. The UI does not poll: connection status and transactions arrive as session events. A short UI timer only repaints the pending-commit countdown, and script folders are watched for outside changes.</p>
+      <div class="note"><b>Cancellation policy.</b> Work on the database runtime is never aborted. Every run (statement, script, explain, table page) returns a handle that its tab owns; the run's result arrives separately. Dropping the handle, which is what closing the tab does, sends one cancel through the control lane if a statement is on the wire, then lets the run drain; a run still waiting for a connection leaves the queue, and one waiting for its connection&#x27;s run lock never starts. When the connection cannot cancel, a dropped run only drains. Explicit Cancel (button, Esc) is the same cancel on the handle. Cancel is sent only while the session is running that very run, so it never reaches another tab's statement. Metadata work always drains: dropping a ticket withdraws a queued request, and a running one finishes and its result is discarded. Closing the connection cancels unfinished runs and waits up to 5 s for them to drain before it closes the sockets; this is the only place a call is cut.</div>
+      <p>Background loops: each query connection runs one upkeep task in the database layer (keep-alive ping, automatic rollback of an idle transaction); it is the only sender of an automatic ROLLBACK. One reaper per connection checks the pool every 15 s and closes query connections idle for 5 minutes, keeping one open. The control connection and the UI connection are kept alive on their own pings. Its timers run on an injected clock, so tests drive time. The UI does not poll: connection status and transactions arrive as session events. A short UI timer only repaints the pending-commit countdown, and script folders are watched for outside changes.</p>
     </section>
 
     <section id="connection">
@@ -567,7 +641,7 @@ html { scroll-behavior: smooth; }
         <div class="fig">
           <svg viewBox="0 0 760 352" role="img" aria-labelledby="cn-t cn-d">
             <title id="cn-t">Connection lifecycle</title>
-            <desc id="cn-d">Before it has a session, a connection is Idle, Connecting or Failed: first use connects, all stages passing leads to Connected, a failing stage to Failed, and Failed can retry. Once it has a session, the Session publishes its link: Connected goes to Lost when a ping or a statement finds it dead (event SessionLost); the next use, or the user&#x27;s Reconnect on a manual profile, starts Reconnecting, which reaches Connected with the epoch increased by one (event Reconnected) or stays Lost. Disconnect returns to Idle. Connecting passes through stages: reach the host, SSH hops, TLS, sign in, open the session, apply setup, then open the control and metadata lanes.</desc>
+            <desc id="cn-d">Before it has a session, a connection is Idle, Connecting or Failed: first use connects, all stages passing leads to Connected, a failing stage to Failed, and Failed can retry. Once it has a session, the Session publishes its link: Connected goes to Lost when a ping or a statement finds it dead (event SessionLost); the next use, or the user&#x27;s Reconnect on a manual profile, starts Reconnecting, which reaches Connected with the epoch increased by one (event Reconnected) or stays Lost. Disconnect returns to Idle. Connecting passes through stages: reach the host, SSH hops, TLS, sign in, open the session, apply setup, then open the control connection and the UI connection.</desc>
             <defs><marker id="cn-m-data" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-data" d="M0 0 L10 5 L0 10 z"/></marker><marker id="cn-m-ctl" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-ctl" d="M0 0 L10 5 L0 10 z"/></marker><marker id="cn-m-evt" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-evt" d="M1.5 1 L9 5 L1.5 9"/></marker><marker id="cn-m-gate" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-gate" d="M0 0 L10 5 L0 10 z"/></marker><marker id="cn-m-dep" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-dep" d="M1.5 1.5 L9 5 L1.5 8.5"/></marker><symbol id="cn-i-lock" viewBox="0 0 16 16"><g fill="none"><rect x="3" y="7" width="10" height="7.5" rx="1.2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2M8 10v1.6"/></g></symbol></defs>
             <rect class="rg" x="16" y="40" width="354" height="222" rx="10"/>
             <text class="rg-t" x="28" y="252">Connection, before a session</text>
@@ -631,24 +705,24 @@ html { scroll-behavior: smooth; }
             <text class="ct" x="397.7" y="332.0">setup</text>
             <path class="e-dep" d="M440.20000000000005 328 L456.20000000000005 328" marker-end="url(#cn-m-dep)"/>
             <rect class="chip-dash" x="458.20000000000005" y="316" width="251" height="24" rx="3"/>
-            <text class="ct" x="467.2" y="332.0">control and metadata lanes, no stages</text>
+            <text class="ct" x="467.2" y="332.0">control and UI connections, no stages</text>
           </svg>
         </div>
-        <figcaption>The session reports its link as Connected, Reconnecting, Lost or Closed; the figure's Idle, Connecting and Failed belong to the connection before it has a session. A Lost session reconnects on next use, or, on a profile set to manual reconnect (the default for Production), stays Lost until the user reconnects. Each user session has its own epoch and its own loss: a reconnect starts a new epoch (+1) for that session only, and the others are unaffected until they find their own loss (a dead SSH tunnel marks every session lost; the transport is re-established first, once). The session publishes SessionLost, saying what was lost, when it finds the loss and Reconnected when the new session is up. A transaction open at the loss ends as rolled back (cause: session lost), and a statement in flight ends as Outcome unknown. The new session gets only Jnana's setup again; the user's own settings are reported as not restored, and Replay runs them again. Connecting passes through visible stages: reach the host, open each SSH hop, negotiate TLS, sign in, open the session, apply session setup (read-only mode, timeouts). A restored Production connection stays Idle until the user connects it. Connecting reaches the host once (the transport: tunnel, TLS, endpoint, shared by every session), opens the first user session with the stages above, then opens the control and metadata lanes without stages; a failure of either lane does not fail the connect.</figcaption>
+        <figcaption>The session reports its link as Connected, Reconnecting, Lost or Closed; the figure's Idle, Connecting and Failed belong to the connection before it has a session. A Lost session reconnects on next use, or, on a profile set to manual reconnect (the default for Production), stays Lost until the user reconnects. Each query connection has its own epoch and its own loss: a reconnect starts a new epoch (+1) for that connection only, and the others are unaffected until they find their own loss (a dead SSH tunnel marks every connection lost; the transport is re-established first, once). The session publishes SessionLost, saying what was lost, when it finds the loss and Reconnected when the new session is up. A transaction open at the loss ends as rolled back (cause: session lost), and a statement in flight ends as Outcome unknown. The new session gets only Jnana's setup again; the user's own settings are reported as not restored, and Replay runs them again. Connecting passes through visible stages: reach the host, open each SSH hop, negotiate TLS, sign in, open the session, apply session setup (read-only mode, timeouts). A restored Production connection stays Idle until the user clicks Connect; the palette and tab switching only bring its tab forward. Connecting reaches the host once (the transport: tunnel, TLS, endpoint, shared by every server connection), opens the first query connection with the stages above, then opens the control and UI connections without stages; a failure of either does not fail the connect.</figcaption>
       </figure>
       <div class="tbl"><table>
-        <thead><tr><th>Engine</th><th>User sessions</th><th>Metadata (one session, scheduled)</th><th>Cancel lane</th><th>How cancel capability is detected</th></tr></thead>
+        <thead><tr><th>Engine</th><th>Query connections</th><th>UI connection (one, scheduled)</th><th>Cancel lane</th><th>How cancel capability is detected</th></tr></thead>
         <tbody>
-          <tr><td>PostgreSQL</td><td>One per tab on confirm-commit connections (up to the limit); else one shared</td><td>One session</td><td>Dedicated control session: server-side cancel of the user session's backend</td><td>Open the control session at connect; if it fails, cancel is unavailable (retried on the next cancel)</td></tr>
-          <tr><td>MySQL / MariaDB</td><td>As above</td><td>One session</td><td>Dedicated control session: kill the running query</td><td>As PostgreSQL</td></tr>
-          <tr><td>Oracle</td><td>As above</td><td>One session</td><td>Dedicated control session issuing ALTER SYSTEM CANCEL SQL by session id and serial. The protocol break on the session's own socket replaces it only once verified on a server (not yet)</td><td>Read the session's id and serial and the ALTER SYSTEM privilege on the first session. Unavailable without the privilege, without a readable serial, or on a server older than 18c</td></tr>
+          <tr><td>PostgreSQL</td><td>A pool of up to the limit (default 4), the same on every engine</td><td>One connection</td><td>Dedicated control session: server-side cancel of the query connection's backend</td><td>Open the control session at connect; if it fails, cancel is unavailable (retried on the next cancel)</td></tr>
+          <tr><td>MySQL / MariaDB</td><td>As above</td><td>One connection</td><td>Dedicated control session: kill the running query</td><td>As PostgreSQL</td></tr>
+          <tr><td>Oracle</td><td>As above</td><td>One connection</td><td>Dedicated control session issuing ALTER SYSTEM CANCEL SQL by session id and serial. The protocol break on the session's own socket replaces it only once verified on a server (not yet)</td><td>Read the session's id and serial and the ALTER SYSTEM privilege on the first session. Unavailable without the privilege, without a readable serial, or on a server older than 18c</td></tr>
         </tbody>
       </table></div>
       <figure>
         <div class="fig">
           <svg viewBox="0 0 760 420" role="img" aria-labelledby="ln-t ln-d">
-            <title id="ln-t">One connection: transport, lanes and user sessions</title>
-            <desc id="ln-d">Inside one connection, one transport (host, SSH tunnel, TLS) carries every server session. The control lane carries cancel only; the metadata lane is one session behind a scheduler with priorities, de-duplication and latest-wins slots, fed by the Explorer and details panel. User sessions S1 to the profile&#x27;s limit carry the tabs: S1 opens at connect, others open on demand. Two tabs share S2 as a group and share its transaction. The control session cancels the statement running on a user session on the server.</desc>
+            <title id="ln-t">One connection: transport, control, UI and query connections</title>
+            <desc id="ln-d">Inside one connection, one transport (host, SSH tunnel, TLS) carries every server connection. The control lane carries cancel only; the UI connection is one server connection behind a scheduler with priorities, de-duplication and latest-wins slots, fed by the Explorer, details panel and palette. Query connections Q1 to the profile&#x27;s limit carry the tabs: a run borrows one from the pool, and a tab with an open transaction keeps its connection. Q1 is running orders.sql, Q2 is pinned to report.sql by an open transaction, Q3 is idle and was last used by customers, and Q4 opens when a run needs it. When all are busy a run waits, first in, first out. The control connection cancels the statement running on a query connection on the server.</desc>
             <defs><marker id="ln-m-data" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-data" d="M0 0 L10 5 L0 10 z"/></marker><marker id="ln-m-ctl" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-ctl" d="M0 0 L10 5 L0 10 z"/></marker><marker id="ln-m-evt" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-evt" d="M1.5 1 L9 5 L1.5 9"/></marker><marker id="ln-m-gate" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-gate" d="M0 0 L10 5 L0 10 z"/></marker><marker id="ln-m-dep" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-dep" d="M1.5 1.5 L9 5 L1.5 8.5"/></marker><symbol id="ln-i-db" viewBox="0 0 16 16"><g fill="none"><ellipse cx="8" cy="3.6" rx="5.5" ry="2"/><path d="M2.5 3.6v8.8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2V3.6M2.5 8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2"/></g></symbol><symbol id="ln-i-grid" viewBox="0 0 16 16"><g fill="none"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M1.5 6.2h13M1.5 9.8h13M6 2.5v11"/></g></symbol><symbol id="ln-i-stop" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="8" r="6.2"/><path d="M5.7 5.7l4.6 4.6M10.3 5.7l-4.6 4.6"/></g></symbol><symbol id="ln-i-tab" viewBox="0 0 16 16"><g fill="none"><path d="M1.5 13.5V4.5h5l1.2 2h6.8v7z"/></g></symbol><symbol id="ln-i-thread" viewBox="0 0 16 16"><g fill="none"><path d="M1.5 5h11M1.5 11h11"/><path d="M10.5 3l2.5 2-2.5 2M10.5 9l2.5 2-2.5 2"/></g></symbol><symbol id="ln-i-tree" viewBox="0 0 16 16"><g fill="none"><path d="M3 2.5v10M3 6h4M3 12.5h4"/><rect x="7.5" y="4" width="6" height="4" rx="1"/><rect x="7.5" y="10.5" width="6" height="4" rx="1"/></g></symbol><symbol id="ln-i-win" viewBox="0 0 16 16"><g fill="none"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 5.8h13"/></g></symbol></defs>
             <rect class="rg-thr" x="16" y="34" width="172" height="376" rx="10"/>
             <use href="#ln-i-win" x="28" y="41" width="14" height="14" class="ic ic-sm"/>
@@ -666,41 +740,41 @@ html { scroll-behavior: smooth; }
             <rect class="bx-ctl" x="572" y="66" width="132" height="34" rx="4"/>
             <text class="nm" x="583" y="87.0">control session</text>
             <rect class="lane" x="214" y="112" width="284" height="34" rx="4"/>
-            <text class="nm" x="226" y="134">Metadata lane</text>
+            <text class="nm" x="226" y="134">UI connection</text>
             <text class="rl" x="334.8" y="134">priority, de-dup, latest-wins</text>
             <path class="e-data" d="M498 129 L572 129"/>
             <rect class="bx" x="572" y="112" width="132" height="34" rx="4"/>
-            <text class="nm" x="583" y="133.0">metadata session</text>
+            <text class="nm" x="583" y="133.0">UI session</text>
             <rect class="lane" x="214" y="172" width="284" height="34" rx="4"/>
-            <text class="nm" x="226" y="194">S1</text>
-            <text class="rl" x="256" y="194">opens at connect, stays</text>
+            <text class="nm" x="226" y="194">Q1</text>
+            <text class="rl" x="256" y="194">orders.sql, now</text>
             <path class="e-data" d="M498 189 L572 189"/>
             <rect class="bx" x="572" y="172" width="132" height="34" rx="4"/>
-            <text class="nm" x="583" y="193.0">session 1</text>
-            <rect class="lane-grp" x="214" y="236" width="284" height="34" rx="4"/>
-            <text class="nm" x="226" y="258">S2</text>
-            <text class="rl" x="256" y="258">group of two tabs</text>
+            <text class="nm" x="583" y="193.0">query conn 1</text>
+            <rect class="lane" x="214" y="236" width="284" height="34" rx="4"/>
+            <text class="nm" x="226" y="258">Q2</text>
+            <text class="rl" x="256" y="258">pinned to report.sql</text>
             <path class="e-data" d="M498 253 L572 253"/>
             <rect class="bx" x="572" y="236" width="132" height="34" rx="4"/>
-            <text class="nm" x="583" y="257.0">session 2</text>
+            <text class="nm" x="583" y="257.0">query conn 2</text>
             <rect class="lane" x="214" y="300" width="284" height="34" rx="4"/>
-            <text class="nm" x="226" y="322">S3</text>
-            <text class="rl" x="256" y="322">on demand</text>
+            <text class="nm" x="226" y="322">Q3</text>
+            <text class="rl" x="256" y="322">idle; customers used it last</text>
             <path class="e-data" d="M498 317 L572 317"/>
             <rect class="bx" x="572" y="300" width="132" height="34" rx="4"/>
-            <text class="nm" x="583" y="321.0">session 3</text>
+            <text class="nm" x="583" y="321.0">query conn 3</text>
             <rect class="lane-dash" x="214" y="350" width="284" height="34" rx="4"/>
-            <text class="nm" x="226" y="372">S4</text>
-            <text class="rl" x="256" y="372">opens on first run</text>
+            <text class="nm" x="226" y="372">Q4</text>
+            <text class="rl" x="256" y="372">opens when a run needs it</text>
             <rect class="transport" x="508" y="62" width="24" height="334" rx="4"/>
             <text class="tr-t" x="524" y="229" text-anchor="middle" transform="rotate(-90 524 229)">one transport: host, SSH tunnel, TLS</text>
-            <rect class="chip" x="430" y="177" width="43" height="22" rx="3"/>
-            <text class="ct" x="439.0" y="192.0">idle</text>
+            <rect class="chip-data" x="418" y="177" width="62" height="22" rx="3"/>
+            <text class="ct" x="427.0" y="192.0">running</text>
             <rect class="chip-data" x="410" y="242" width="68" height="22" rx="3"/>
             <text class="ct" x="419.0" y="257.0">txn open</text>
-            <rect class="chip-data" x="418" y="306" width="62" height="22" rx="3"/>
-            <text class="ct" x="427.0" y="321.0">running</text>
-            <text class="rl" x="356" y="400" text-anchor="middle">user sessions: 1 to limit (default 4, max 16)</text>
+            <rect class="chip" x="430" y="306" width="43" height="22" rx="3"/>
+            <text class="ct" x="439.0" y="321.0">idle</text>
+            <text class="rl" x="356" y="400" text-anchor="middle">query connections: 1 to limit (default 4, max 16)</text>
             <path class="brace" d="M210 172 L206 172 L206 384 L210 384"/>
             <rect class="bx-ctl" x="28" y="66" width="150" height="34" rx="4"/>
             <use href="#ln-i-stop" x="38" y="67.0" width="16" height="16" class="ic"/>
@@ -713,32 +787,37 @@ html { scroll-behavior: smooth; }
             <rect class="bx" x="28" y="172" width="150" height="34" rx="4"/>
             <use href="#ln-i-tab" x="38" y="180.5" width="16" height="16" class="ic"/>
             <text class="nm" x="61" y="193.0">orders.sql</text>
-            <rect class="grp" x="22" y="224" width="162" height="70" rx="6"/>
-            <rect class="bx" x="28" y="230" width="150" height="26" rx="4"/>
-            <use href="#ln-i-tab" x="38" y="234.5" width="16" height="16" class="ic"/>
-            <text class="nm" x="61" y="247.0">report.sql</text>
-            <rect class="bx" x="28" y="262" width="150" height="26" rx="4"/>
-            <use href="#ln-i-tab" x="38" y="266.5" width="16" height="16" class="ic"/>
-            <text class="nm" x="61" y="279.0">fix.sql</text>
+            <rect class="bx" x="28" y="236" width="150" height="34" rx="4"/>
+            <use href="#ln-i-tab" x="38" y="244.5" width="16" height="16" class="ic"/>
+            <text class="nm" x="61" y="257.0">report.sql</text>
             <rect class="bx" x="28" y="300" width="150" height="34" rx="4"/>
             <use href="#ln-i-grid" x="38" y="301.0" width="16" height="16" class="ic"/>
             <text class="nm" x="61" y="313.5">customers</text>
             <text class="rl" x="61" y="328.5">table tab</text>
-            <text class="rl" x="100" y="360" text-anchor="middle">next tab joins S4,</text>
-            <text class="rl" x="100" y="375" text-anchor="middle">or asks which to join</text>
+            <text class="rl" x="100" y="360" text-anchor="middle">all busy: a run waits,</text>
+            <text class="rl" x="100" y="375" text-anchor="middle">first in, first out</text>
             <path class="e-ctl" d="M178 83 L212 83" marker-end="url(#ln-m-ctl)"/>
             <path class="e-data" d="M178 129 L212 129" marker-end="url(#ln-m-data)"/>
             <path class="e-data" d="M178 189 L212 189" marker-end="url(#ln-m-data)"/>
-            <path class="e-data" d="M178 243 L212 251" marker-end="url(#ln-m-data)"/>
-            <path class="e-data" d="M178 275 L212 255" marker-end="url(#ln-m-data)"/>
+            <path class="e-data" d="M178 253 L212 253" marker-end="url(#ln-m-data)"/>
             <path class="e-data" d="M178 317 L212 317" marker-end="url(#ln-m-data)"/>
-            <path class="e-ctl" d="M704 83 L726 83 L726 317 L706 317" marker-end="url(#ln-m-ctl)"/>
-            <text class="el c-ctl" x="738" y="200" text-anchor="middle" transform="rotate(-90 738 200)">cancels the running statement</text>
+            <path class="e-ctl" d="M704 83 L726 83 L726 189 L706 189" marker-end="url(#ln-m-ctl)"/>
+            <text class="el c-ctl" x="738" y="136" text-anchor="middle" transform="rotate(-90 738 136)">cancels the running statement</text>
           </svg>
         </div>
-        <figcaption>One connection on a confirm-commit profile. A single transport carries every server session. The control lane carries cancel and nothing else; the metadata lane carries Jnana's own schema reads in priority order; each tab attaches to a user session, up to the profile's limit. report.sql and fix.sql share S2 as a group, and with it S2's transaction. Connections that do not confirm commits keep one user session shared by all tabs, run one at a time.</figcaption>
+        <figcaption>One connection. A single transport carries every server connection. The control lane carries cancel and nothing else; the UI connection carries Jnana&#x27;s own reads in priority order and is not counted in the limit. A run borrows a query connection from the pool (up to the profile&#x27;s limit) and gives it back when it ends; the pool prefers the connection the tab used last. report.sql holds Q2 because its transaction is open. When every query connection is busy or pinned, a run waits its turn.</figcaption>
       </figure>
-      <p><b>Sessions.</b> The first session (S1) opens at connect and stays open while the connection does; others open on demand when a tab first needs one (its first run or table query) and close when their last tab leaves. A tab reuses an idle session with no transaction before a new one is opened. With every session in use, a new query or file tab asks which session to join, and table and restored tabs join the one with no open transaction and the fewest tabs. Groups are not persisted; restored tabs attach again on first use. The tab strip tags attached tabs S1, S2 and so on (grouped tabs are highlighted), and the status bar names the front tab's session and opens the session list. The limit is the profile's Sessions setting in Safety; it is read when the connection opens, so a change applies through Save and reconnect.</p>
+      <p><b>Query connections.</b> The first one opens at connect; the others open when a run needs one and no connection is free, up to the profile&#x27;s limit (the Connections section of the profile dialog, default 4, range 1 to 16, the same on every engine; the profile field keeps its old name, <code>max_sessions</code>, so saved files still load). A changed limit applies at once to an open connection, with no reconnect: lowering it closes idle connections above it first, and busy or pinned ones close when they are released. A run asks the pool for a connection and gets a lease; it prefers the connection that tab used last, then any free one, then opens a new one, then waits. Waits are first in, first out, and a tab that is waiting shows Waiting with a timer, Cancel (which leaves the queue) and Show connections. A connection is closed after 5 minutes idle, except that one stays open, and a lost idle connection is replaced silently. The app picks the connection; the user never does. A tab keeps its connection (it is pinned) for one of three reasons:</p>
+      <div class="tbl"><table>
+        <thead><tr><th>Pin</th><th>Set by</th><th>Released</th></tr></thead>
+        <tbody>
+          <tr><td>Open transaction</td><td>The first write on a confirm-commit connection, or an explicit BEGIN</td><td>Commit or Roll back (the connection then returns to the pool)</td></tr>
+          <tr><td>Run in progress</td><td>A run, script or table query; the connection stays busy for the whole run, streaming included</td><td>The run ends or is cancelled</td></tr>
+          <tr><td>Session state</td><td>A statement that changes the session: SET (not SET TRANSACTION or SET LOCAL), SET @var, USE, ALTER SESSION SET, a temporary table, LOCK, and in PostgreSQL LISTEN and PREPARE. RESET and DISCARD pin nothing</td><td>The tab releases it, which closes the connection, since it cannot be reused; the next run opens a fresh one and the state is gone</td></tr>
+        </tbody>
+      </table></div>
+      <p>The pool is visible. The status bar&#x27;s pool strip reads &quot;Connections N, M idle&quot;, or &quot;n of N busy, k waiting&quot; in ochre when runs are queued. Its popover lists each connection by its server id (the PostgreSQL pid, the MySQL thread id or the Oracle SID), its state and the tab using it, and lists the UI and control connections apart. A pinned tab shows a pin with the reason. These arrive as events of the connection (Pool, with a snapshot of limit, connections, waiting and opening runs, and UiConnection); the registry republishes both as sessions changed. A connection&#x27;s state is only the pool&#x27;s bookkeeping, taken under one lock; the lock order is session, then pool, then event fan-out.</p>
+      <p><b>Terminal connection.</b> A terminal tab opens a connection of its own (<code>Connection::open_terminal</code>) and holds it for the life of the tab. It is not part of the pool and does not count in the limit. It has its own upkeep (keep-alive ping, automatic rollback of an idle transaction) and a session id from 101 up, shown as T1, T2 and so on. The pool popover lists terminals apart, with their server id, and links each to its tab. A new terminal connects at once; after a restart a terminal connects when its tab is focused, and on a Production profile it waits for the Connect click like any other. On Oracle the terminal turns DBMS_OUTPUT on and sets the session&#x27;s NLS formats when it connects and again after a reconnect. Closing a terminal with an open transaction asks first, and closing it rolls the transaction back.</p>
       <p><b>Cancel unavailable.</b> Cancel capability is detected at connect and published with the connection, so the interface knows before a statement runs. When it is unavailable, the status bar shows "Cancel unavailable", the Cancel button is disabled with a tooltip giving the reason (for Oracle without the privilege: the ALTER SYSTEM privilege is missing, the statement runs until it finishes, closing the tab does not stop it, ask your DBA or set a statement timeout), and Esc does nothing.</p>
     </section>
 
@@ -749,16 +828,19 @@ html { scroll-behavior: smooth; }
         <thead><tr><th>Model</th><th>Owns</th><th>Publishes</th><th>Main subscribers</th></tr></thead>
         <tbody>
           <tr><td>Profile store</td><td>The saved profiles, and their file</td><td>Profiles changed</td><td>Connection registry, Shell</td></tr>
-          <tr><td>Connection registry</td><td>Which connection is active; each connection's status, its sessions and their tab attachments; a read-only projection of every session's state (link, running, latency, open transaction) built from its events; a read-only copy of the profiles, refreshed when the store changes</td><td>Status changed, sessions changed, active changed, session schema changed, transaction changed, transaction ended (with cause), DDL executed, session notice (session lost with what went with it, reconnected with its epoch and the settings not restored, reconnect failed)</td><td>Shell, Explorer, Query</td></tr>
-          <tr><td>Schema catalog</td><td>Per connection, a versioned snapshot of its objects and its state (empty, loading, ready, stale, failed). It loads over the metadata scheduler, reloads about 0.3 s after your DDL (one reload for a script of DDL) and marks other connections' catalogs stale</td><td>Changed (connection, version)</td><td>Explorer</td></tr>
-          <tr><td>Statement log</td><td>A view of the database layer's ring of everything sent, and the history of your statements</td><td>Appended (last sequence number, at most once per frame), cleared</td><td>Activity (pulls by cursor)</td></tr>
+          <tr><td>Connection registry</td><td>Which connection is active; each connection's status, its pool of query connections (with who holds each and who waits) and its UI connection; a read-only projection of every session's state (link, running, latency, open transaction) built from its events; a read-only copy of the profiles, refreshed when the store changes</td><td>Status changed, sessions changed, active changed, session schema changed, transaction changed, transaction ended (with cause), DDL executed, session notice (session lost with what went with it, reconnected with its epoch and the settings not restored, reconnect failed)</td><td>Shell, Explorer, Query</td></tr>
+          <tr><td>Schema catalog</td><td>Per connection, a versioned snapshot of its objects and its state (empty, loading, ready, stale, failed). It loads over the UI connection's scheduler, reloads about 0.3 s after your DDL (one reload for a script of DDL) and marks other connections' catalogs stale</td><td>Changed (connection, version)</td><td>Explorer</td></tr>
+          <tr><td>Statement log</td><td>A view of the database layer's ring of everything sent</td><td>Appended (last sequence number, at most once per frame), cleared</td><td>Activity (pulls by cursor)</td></tr>
+          <tr><td>History store</td><td>The runs of your statements and their kept results (<code>history.db</code>, D14); owned by the database layer, which records every typed run itself and writes on a background thread</td><td>History cleared (<code>jnana_ui::HistoryCleared</code>, a global generation counter that Preferences bumps after Clear history; it names one connection or all)</td><td>Result history tabs (reload)</td></tr>
+          <tr><td>Terminal (per tab)</td><td>Its blocks, input and recall list, working folder and console settings; a read-only projection of its session</td><td>Title changed, running changed, state changed (transaction, session or connection), and intents: edit in scratch, open in grid, open a file, show result history, quit</td><td>Shell</td></tr>
           <tr><td>Transactions</td><td>A projection of the sessions' open transactions, plus presentation state only (which tab made which write, pending dialogs, countdown display)</td><td>Pending commit changed, committed, rolled back (by you, on timeout, by the server or on session loss), failed</td><td>Shell (status bar), Query</td></tr>
           <tr><td>Scripts</td><td>Script folders and files</td><td>Folders changed, refresh</td><td>Scripts view, Shell</td></tr>
           <tr><td>Preferences, layout</td><td>User settings, pane sizes</td><td>Changed</td><td>All views</td></tr>
-          <tr><td>Query tab (per tab)</td><td>Its SQL, file, run state, results</td><td>Title, running state, file and save state changed</td><td>Shell</td></tr>
+          <tr><td>Query tab (per tab)</td><td>Its SQL, file, run state, results, the pin it holds and whether it is waiting for a connection</td><td>Title, running state, file and save state changed, pinned or waiting</td><td>Shell</td></tr>
+          <tr><td>Palette memory</td><td>Per item, how often and how lately it was used (frecency), read at start and written on a background thread</td><td>None; the palette reads it when it opens</td><td>Shell (palette)</td></tr>
         </tbody>
       </table></div>
-      <p>Session state has one writer, the Session in the database layer, and reaches the UI only as events through the per-connection bridge; the status bar, connection state and close guard read the projection, never the connection. There is no polling, and no view receives a broadcast per statement: the log announces at most once per frame and Activity reads the entries it has not seen. Your DDL is announced by the session when it runs; the schema catalog reloads the active connection shortly after and marks other connections' catalogs stale, and the Explorer rebuilds when a catalog's version changes. A loss and a reconnect arrive as events of the session (SessionLost, Reconnected with the new epoch and the settings not restored). Notices about a session's recovery go to the tab that last ran on the connection, else its front tab. The one UI timer repaints the countdown and never ends a transaction.</p>
+      <p>Session state has one writer, the Session in the database layer, and reaches the UI only as events through the per-connection bridge; the status bar, connection state and close guard read the projection, never the connection. There is no polling, and no view receives a broadcast per statement: the log announces at most once per frame and Activity reads the entries it has not seen. Your DDL is announced by the session when it runs; the schema catalog reloads the active connection shortly after and marks other connections' catalogs stale, and the Explorer rebuilds when a catalog's version changes. The pool and the UI connection arrive as events of the connection too (Pool, a snapshot of the limit, the connections, the runs waiting and the connections opening; and UiConnection, open or not, its server id and whether it is busy); the registry republishes both as sessions changed, which is all the status bar&#x27;s pool strip and its popover read. A loss and a reconnect arrive as events of the session (SessionLost, Reconnected with the new epoch and the settings not restored). Notices about a session's recovery go to the tab that last ran on the connection, else its front tab. The one UI timer repaints the countdown and never ends a transaction.</p>
       <figure>
         <div class="fig">
           <svg viewBox="0 0 760 490" role="img" aria-labelledby="ss-t ss-d">
@@ -790,7 +872,7 @@ html { scroll-behavior: smooth; }
             <rect class="bx-strong" x="204" y="48" width="200" height="164" rx="6"/>
             <use href="#ss-i-lock" x="214" y="57" width="16" height="16" class="ic"/>
             <text class="nm" x="236" y="70">Session</text>
-            <text class="rl" x="214" y="92">one per user session</text>
+            <text class="rl" x="214" y="92">one per query connection</text>
             <rect class="core" x="224" y="106" width="166" height="34" rx="4"/>
             <text class="mono" x="307" y="128" text-anchor="middle">SessionCore::apply</text>
             <text class="rl" x="214" y="160">only code that writes state:</text>
@@ -875,7 +957,7 @@ html { scroll-behavior: smooth; }
         <div class="fig">
           <svg viewBox="0 0 760 580" role="img" aria-labelledby="run-t run-d">
             <title id="run-t">Running and cancelling a statement</title>
-            <desc id="run-d">1: the query tab starts a run on the database runtime and keeps its handle. 2: the connection checks the epoch and passes the whole script through the policy gate. 3 and 4, only when the gate asks: it returns its reasons with a single-use token and the tab resubmits with the token. 5: the run takes its session&#x27;s run lock and executes on the tab&#x27;s user session. 6: the server returns rows in batches. 7: batches cross to the UI thread over a bounded channel and are appended to the grid. 8: the statement and its outcome are recorded in the statement log. 9: the result arrives. Cancel, from the button, Esc or dropping the handle, goes through the control lane to the server, only while this run is on the wire; the run then drains to its end.</desc>
+            <desc id="run-d">1: the query tab starts a run on the database runtime, borrows a query connection from the pool (waiting its turn if all are busy) and keeps its handle. 2: the connection checks the epoch and passes the whole script through the policy gate. 3 and 4, only when the gate asks: it returns its reasons with a single-use token and the tab resubmits with the token. 5: the run takes the borrowed connection&#x27;s run lock and executes on it. 6: the server returns rows in batches. 7: batches cross to the UI thread over a bounded channel and are appended to the grid. 8: the statement and its outcome are recorded in the statement log. 9: the pool settles, then the result arrives. Cancel, from the button, Esc or dropping the handle, goes through the control lane to the server, only while this run is on the wire; the run then drains to its end.</desc>
             <defs><marker id="run-m-data" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-data" d="M0 0 L10 5 L0 10 z"/></marker><marker id="run-m-ctl" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-ctl" d="M0 0 L10 5 L0 10 z"/></marker><marker id="run-m-evt" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-evt" d="M1.5 1 L9 5 L1.5 9"/></marker><marker id="run-m-gate" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-gate" d="M0 0 L10 5 L0 10 z"/></marker><marker id="run-m-dep" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-dep" d="M1.5 1.5 L9 5 L1.5 8.5"/></marker><symbol id="run-i-db" viewBox="0 0 16 16"><g fill="none"><ellipse cx="8" cy="3.6" rx="5.5" ry="2"/><path d="M2.5 3.6v8.8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2V3.6M2.5 8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2"/></g></symbol><symbol id="run-i-stop" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="8" r="6.2"/><path d="M5.7 5.7l4.6 4.6M10.3 5.7l-4.6 4.6"/></g></symbol><symbol id="run-i-thread" viewBox="0 0 16 16"><g fill="none"><path d="M1.5 5h11M1.5 11h11"/><path d="M10.5 3l2.5 2-2.5 2M10.5 9l2.5 2-2.5 2"/></g></symbol><symbol id="run-i-win" viewBox="0 0 16 16"><g fill="none"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 5.8h13"/></g></symbol></defs>
             <rect class="rg-thr" x="16" y="24" width="140" height="544" rx="10"/>
             <use href="#run-i-win" x="28" y="31" width="14" height="14" class="ic ic-sm"/>
@@ -892,7 +974,7 @@ html { scroll-behavior: smooth; }
             <text class="rl" x="86.0" y="79.5" text-anchor="middle">owns the handle</text>
             <rect class="bx-strong" x="190.0" y="46" width="140" height="44" rx="4"/>
             <text class="nm" x="260.0" y="64.5" text-anchor="middle">Connection</text>
-            <text class="rl" x="260.0" y="79.5" text-anchor="middle">session, gate</text>
+            <text class="rl" x="260.0" y="79.5" text-anchor="middle">pool, gate</text>
             <rect class="bx" x="330.0" y="46" width="100" height="44" rx="4"/>
             <text class="nm" x="380.0" y="64.5" text-anchor="middle">Statement log</text>
             <text class="rl" x="380.0" y="79.5" text-anchor="middle">shared</text>
@@ -900,7 +982,7 @@ html { scroll-behavior: smooth; }
             <text class="nm" x="494.0" y="64.5" text-anchor="middle">Control lane</text>
             <text class="rl" x="494.0" y="79.5" text-anchor="middle">cancel only</text>
             <rect class="bx-ext" x="598.0" y="46" width="132" height="44" rx="4"/>
-            <text class="nm" x="664.0" y="64.5" text-anchor="middle">User session</text>
+            <text class="nm" x="664.0" y="64.5" text-anchor="middle">Query connection</text>
             <text class="rl" x="664.0" y="79.5" text-anchor="middle">server side</text>
             <path class="life" d="M86 90 L86 540"/>
             <path class="life" d="M260 90 L260 540"/>
@@ -909,7 +991,7 @@ html { scroll-behavior: smooth; }
             <path class="life" d="M664 90 L664 540"/>
             <path class="e-data" d="M86 122 L258 122" marker-end="url(#run-m-data)"/>
             <circle class="st st-data" cx="100" cy="109" r="8.5"/><text class="st-n" x="100" y="112.8" text-anchor="middle">1</text>
-            <text class="el c-data" x="114" y="113">start run</text>
+            <text class="el c-data" x="114" y="113">start run, borrow one</text>
             <rect class="gate-act" x="253" y="140" width="14" height="44" rx="2"/>
             <circle class="st st-gate" cx="282" cy="152" r="8.5"/><text class="st-n" x="282" y="155.8" text-anchor="middle">2</text>
             <text class="el c-gate" x="296" y="156">epoch check, then the gate</text>
@@ -924,7 +1006,7 @@ html { scroll-behavior: smooth; }
             <text class="el" x="62" y="224" text-anchor="middle" transform="rotate(-90 62 224)">only if asked</text>
             <path class="e-data" d="M260 290 L662 290" marker-end="url(#run-m-data)"/>
             <circle class="st st-data" cx="274" cy="277" r="8.5"/><text class="st-n" x="274" y="280.8" text-anchor="middle">5</text>
-            <text class="el c-data" x="288" y="281">run lock, then execute on the tab&#x27;s session</text>
+            <text class="el c-data" x="288" y="281">run lock, then execute on the borrowed one</text>
             <path class="e-data" d="M664 326 L262 326" marker-end="url(#run-m-data)"/>
             <circle class="st st-data" cx="650" cy="313" r="8.5"/><text class="st-n" x="650" y="316.8" text-anchor="middle">6</text>
             <text class="el c-data" x="636" y="317" text-anchor="end">rows, fetched in batches</text>
@@ -938,7 +1020,7 @@ html { scroll-behavior: smooth; }
             <text class="el" x="288" y="411">record, outcome</text>
             <path class="e-data" d="M260 456 L88 456" marker-end="url(#run-m-data)"/>
             <circle class="st st-data" cx="246" cy="443" r="8.5"/><text class="st-n" x="246" y="446.8" text-anchor="middle">9</text>
-            <text class="el c-data" x="232" y="447" text-anchor="end">result</text>
+            <text class="el c-data" x="232" y="447" text-anchor="end">settled, then result</text>
             <rect class="cancel-band" x="24" y="476" width="712" height="70" rx="6"/>
             <path class="e-ctl" d="M86 500 L492 500" marker-end="url(#run-m-ctl)"/>
             <use href="#run-i-stop" x="30" y="492" width="16" height="16" class="ic ic-ctl"/>
@@ -949,13 +1031,13 @@ html { scroll-behavior: smooth; }
             </g>
           </svg>
         </div>
-        <figcaption>The numbers follow one run. Blue: the run's call and data path. Ochre: the gate; steps 3 and 4 happen only when it asks for confirmation. Red, dashed: cancel, sent on the control lane so it never queues behind the running statement or behind schema reads.</figcaption>
+        <figcaption>The numbers follow one run, which borrows a connection from the pool at step 1 and gives it back when the run settles (unless a pin keeps it). A run that cannot get one waits in the pool before step 2. The result is sent only after the pool has settled, so the tab never sees its result while the connection is still counted as busy. Blue: the run's call and data path. Ochre: the gate; steps 3 and 4 happen only when it asks for confirmation. Red, dashed: cancel, sent on the control lane so it never queues behind the running statement or behind schema reads.</figcaption>
       </figure>
 
       <h3>Launch and restore</h3>
       <ol>
-        <li>The shell restores the connections and tabs that were open, without connecting any of them.</li>
-        <li>The connection in front connects, unless it is Production, which waits for the user.</li>
+        <li>The shell restores the connections and tabs that were open, without connecting any of them. Each connection&#x27;s scratch tab comes back first in its strip.</li>
+        <li>The connection in front connects, unless it is Production, which waits for the user&#x27;s Connect click. Nothing else connects it: not the palette, not switching to its tab.</li>
         <li>Each restored tab reads the server only when it is first shown.</li>
       </ol>
 
@@ -964,32 +1046,47 @@ html { scroll-behavior: smooth; }
         <li>Opening a table creates a table tab whose query is generated from filters, sort and paging, and shown as SQL.</li>
         <li>Jnana checks whether the result can be edited (a table with a primary key, all key columns present, a writable connection).</li>
         <li>Edits become a plan (<code>edit_plan</code>) of statements with bound values. Review shows that plan: its SQL as it runs, with the values beside each statement, and a Literal SQL tab for copying. Placeholders appear as the engine takes them: <code>$1</code> on PostgreSQL, wrapped in a cast where a type is needed (<code>CAST($1 AS bigint)</code>), <code>?</code> on MySQL (its values numbered in the review) and <code>:1</code> on Oracle. A value that cannot be bound is reported before anything is sent. Apply (<code>apply_edits(&amp;plan)</code>) runs that same plan in one transaction, and each statement must change exactly one row.</li>
-        <li>Grid edits commit at once in their own transaction, also on confirm-commit connections, and are refused while a transaction is open on that session.</li>
+        <li>Grid edits commit at once in their own transaction, also on confirm-commit connections, and are refused while a transaction is open on that connection.</li>
       </ol>
 
       <h3>Schema browsing</h3>
       <ol>
-        <li>The explorer shows the cached schema of the active connection, or loads it over the metadata channel.</li>
+        <li>The explorer shows the cached schema of the active connection, or loads it over the UI connection.</li>
         <li>Your successful DDL invalidates the cache; the active connection reloads, others are marked stale.</li>
         <li>The details panel reads the part on screen (columns, indexes, constraints, DDL) for the table on screen, one read at a time.</li>
       </ol>
+
+      <h3>Finding something with the palette</h3>
+      <ol>
+        <li>The palette opens over the shell and reads its index: actions, recent queries, files, tabs and saved connections, and the catalog objects of every open connection, each read from that connection&#x27;s UI connection (nothing is sent to a server for it).</li>
+        <li>As you type, the matcher ranks the items; frecency orders the empty view and breaks ties. A prefix (<code>&gt;</code> <code>@</code> <code>#</code> <code>/</code> <code>!</code> <code>?</code>) limits the search to one kind. The preview pane shows the selected item.</li>
+        <li>Choosing an item acts on its kind: a tab is brought forward, a table opens in a table tab, a file opens, a recent query opens or runs in the file it came from if that file still exists, else in the connection&#x27;s scratch file. A Production connection that has not been connected only has its tab brought forward; it waits for the Connect click.</li>
+        <li>The choice is added to the palette memory, written to its file on a background thread.</li>
+      </ol>
+
+      <h3>Running a statement in a terminal</h3>
+      <p>The terminal reads a line, and the console (database layer) decides whether it is a statement still being typed, a SQL statement or a meta-command, and turns it into steps. A SQL statement goes through the same policy gate as a statement from a query tab, on the terminal&#x27;s own connection, and its output arrives as one block with its timing and outcome. On Oracle a typed LIMIT is rewritten to FETCH FIRST first (D13). A meta-command that reads settings or the catalog is answered by the console, and one that changes a setting changes the terminal&#x27;s own settings. A file command (execute, read, write, copy in or out) is handled by the terminal, which does the I/O; loading data from a file goes through the Production gate. Anything that would start a program is refused. The run is recorded in History with the source Terminal (D14). Blocks, the recall list and the settings are saved with the terminal, so they are there after a restart.</p>
+
+      <h3>Recording and viewing a run in history</h3>
+      <p>Every typed run passes one point in the database layer, which records it: the session&#x27;s execute hands the run, its source and its outcome to the history store, which queues it for the background writer. The caller only names where the run came from. A read within the limits keeps its result, stored once by hash; a write, a result over the limits or an error keeps the run record only; SQL Jnana generates is not recorded. Show result history, from a query tab, a terminal block or a Recent queries row, opens a read-only tab that reads the store on a background task and shows the runs, their kept results and Compare (D15). Clear history in Preferences deletes the runs and tells open history tabs to reload.</p>
     </section>
 
     <section id="safety">
       <h2>10. Safety model</h2>
       <p>Layers, each meant to hold when the one before it is wrong:</p>
       <ol class="layers">
-        <li><b>Server-side controls.</b> Set up last at connect, so the profile's own session SQL cannot undo them, and then checked: read-only connections put the PostgreSQL or MySQL session in read-only mode, and MySQL confirm-commit sessions run with autocommit off. If a check fails, the connect fails. After a statement that changes session settings, the setting is checked again and turned back on if the statement turned it off.</li>
+        <li><b>Server-side controls.</b> Set up last when each connection opens, so the profile's own session SQL cannot undo them, and then checked: read-only connections put the PostgreSQL or MySQL session in read-only mode, and MySQL confirm-commit sessions run with autocommit off. If a check fails, the connect fails. After a statement that changes session settings, the setting is checked again and turned back on if the statement turned it off.</li>
         <li><b>The gate.</b> One policy gate in the database layer (D8) sees every user statement before it is sent. It refuses writes on read-only connections, statements that would switch read-only off (<code>SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE</code>, <code>RESET ALL</code>, <code>DISCARD ALL</code>) and statements that would turn MySQL autocommit on, and, on PostgreSQL confirm-commit connections, statements that cannot run inside a transaction (VACUUM, CREATE INDEX CONCURRENTLY). A whole script is judged before anything runs. It asks first (NeedsConfirmation) for writes without WHERE and for statements that commit on their own (DDL on MySQL and Oracle) on confirm-commit connections.</li>
         <li><b>Guards around a statement.</b> On confirm-commit PostgreSQL and MySQL connections, a read runs inside a server read-only transaction, so a write the classifier missed fails on the server instead of committing. Writes (and PostgreSQL DDL) run inside Jnana's own BEGIN, which stays pending until you commit; a forgotten one rolls back automatically. CALL and PL/SQL blocks count as writes. On Oracle there is no session-wide read-only mode: the lexical check applies, and the connection form recommends a database user with read-only privileges.</li>
         <li><b>Guarded edits.</b> Grid edits only on tables with a primary key, one row per statement, all or nothing. Values travel bound, never spliced into the SQL, so a quoting mistake cannot change a statement, and the reviewed plan is the one that runs.</li>
-        <li><b>Visibility.</b> Every statement and its outcome is in the statement log; server errors are shown verbatim.</li>
+        <li><b>Visibility.</b> Every statement and its outcome is in the statement log, tagged with the server id of the connection that ran it; server errors are shown verbatim.</li>
       </ol>
+      <p>The pool changes none of these. The gate and the server-side controls apply per connection, so every query connection a pool opens is set up the same way, and a session-state pin never lets a setting made in one tab reach another. A Production connection is connected only by its Connect click, never by the palette, a restored tab or a recent query. In the terminal (D12), the terminal&#x27;s SQL goes through the same gate, loading data from a file is gated like any write, and anything that would start a program is refused (shell escapes, HOST, output piped to a command, <code>\copy ... program</code>, the mysql pager, and the Oracle STARTUP, SHUTDOWN, RECOVER and ARCHIVE LOG). Server-side <code>COPY ... TO PROGRAM</code> and <code>INTO OUTFILE</code> are SQL, so they pass as SQL, with a warning on a Production connection. History keeps results of reads, including on Production, as real data on this machine: <code>history.db</code> is not encrypted, has mode 0600, and each connection has a Keep results switch (D14).</p>
       <figure>
         <div class="fig">
           <svg viewBox="0 0 760 478" role="img" aria-labelledby="sf-t sf-d">
             <title id="sf-t">The safety gate and its guards</title>
-            <desc id="sf-d">A statement, yours or one Jnana generated, reaches the session&#x27;s execute. An epoch check refuses a run, transaction or token from a session that has since been replaced. The policy gate then judges the whole script before anything is sent and answers Allow, Confirm or Refuse. Refuse shows the reason and sends nothing. Confirm shows the reasons with a single-use token, and the tab resubmits with it. Allow passes to the guards: a read-only transaction around reads, or Jnana&#x27;s BEGIN around writes, and on to the user session. On the server, read-only mode and autocommit off are set last at connect and checked; after a statement that changes session settings they are checked again and turned back on.</desc>
+            <desc id="sf-d">A statement, yours or one Jnana generated, reaches the session&#x27;s execute. An epoch check refuses a run, transaction or token from a session that has since been replaced. The policy gate then judges the whole script before anything is sent and answers Allow, Confirm or Refuse. Refuse shows the reason and sends nothing. Confirm shows the reasons with a single-use token, and the tab resubmits with it. Allow passes to the guards: a read-only transaction around reads, or Jnana&#x27;s BEGIN around writes, and on to the query connection. On the server, read-only mode and autocommit off are set last at connect and checked; after a statement that changes session settings they are checked again and turned back on.</desc>
             <defs><marker id="sf-m-data" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-data" d="M0 0 L10 5 L0 10 z"/></marker><marker id="sf-m-ctl" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-ctl" d="M0 0 L10 5 L0 10 z"/></marker><marker id="sf-m-evt" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-evt" d="M1.5 1 L9 5 L1.5 9"/></marker><marker id="sf-m-gate" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-gate" d="M0 0 L10 5 L0 10 z"/></marker><marker id="sf-m-dep" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path class="mk-dep" d="M1.5 1.5 L9 5 L1.5 8.5"/></marker><symbol id="sf-i-clock" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.4 1.5"/></g></symbol><symbol id="sf-i-db" viewBox="0 0 16 16"><g fill="none"><ellipse cx="8" cy="3.6" rx="5.5" ry="2"/><path d="M2.5 3.6v8.8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2V3.6M2.5 8c0 1.1 2.5 2 5.5 2s5.5-.9 5.5-2"/></g></symbol><symbol id="sf-i-file" viewBox="0 0 16 16"><g fill="none"><path d="M3.5 1.5h6l3 3v10h-9zM9.5 1.5v3h3M5.5 8.5h5M5.5 11h5"/></g></symbol><symbol id="sf-i-gear" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="8" r="2.4"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></g></symbol><symbol id="sf-i-key" viewBox="0 0 16 16"><g fill="none"><circle cx="5" cy="8" r="3"/><path d="M8 8h6.5M12.2 8v2.6M14.5 8v2"/></g></symbol><symbol id="sf-i-lock" viewBox="0 0 16 16"><g fill="none"><rect x="3" y="7" width="10" height="7.5" rx="1.2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2M8 10v1.6"/></g></symbol><symbol id="sf-i-shield" viewBox="0 0 16 16"><g fill="none"><path d="M8 1.5l5.5 2v4.3c0 3.2-2.4 5.6-5.5 6.7-3.1-1.1-5.5-3.5-5.5-6.7V3.5z"/><path d="M5.6 8.2l1.7 1.7 3.2-3.4"/></g></symbol><symbol id="sf-i-stop" viewBox="0 0 16 16"><g fill="none"><circle cx="8" cy="8" r="6.2"/><path d="M5.7 5.7l4.6 4.6M10.3 5.7l-4.6 4.6"/></g></symbol><symbol id="sf-i-win" viewBox="0 0 16 16"><g fill="none"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M1.5 5.8h13"/></g></symbol></defs>
             <rect class="rg-thr" x="16" y="24" width="136" height="444" rx="10"/>
             <use href="#sf-i-win" x="28" y="31" width="14" height="14" class="ic ic-sm"/>
@@ -1059,7 +1156,7 @@ html { scroll-behavior: smooth; }
             <use href="#sf-i-shield" x="454" y="357" width="16" height="16" class="ic ic-gate"/>
             <text class="nm" x="476" y="369">Server-side controls</text>
             <text class="rl" x="456" y="386">read-only mode, autocommit off,</text>
-            <text class="rl" x="456" y="400">set last at connect, then checked</text>
+            <text class="rl" x="456" y="400">set last on each connection, then checked</text>
             <path class="e-gate" d="M517 326 L517 346" marker-end="url(#sf-m-gate)"/>
             <text class="el c-gate" x="525" y="339">restore if off</text>
             <path class="e-dep" d="M672 322 L672 346" marker-end="url(#sf-m-dep)"/>
@@ -1079,8 +1176,11 @@ html { scroll-behavior: smooth; }
           <tr><td>Connection profiles</td><td>Config folder</td><td>Until deleted</td></tr>
           <tr><td>Passwords</td><td>OS keychain (file fallback when none)</td><td>Until deleted, or never stored ("ask each time")</td></tr>
           <tr><td>Preferences, layout, favorites</td><td>Config folder</td><td>Until changed</td></tr>
-          <tr><td>History of your statements</td><td>Config folder, append-only, bounded</td><td>Oldest dropped</td></tr>
-          <tr><td>Open connections and tabs</td><td>Config folder</td><td>Rewritten as tabs change; restored at launch</td></tr>
+          <tr><td>History of your statements, and their kept results</td><td>Config folder, <code>history.db</code> (SQLite, schema 2, mode 0600). Each run records its source, outcome and shape; read results of up to 100 rows and 1 MB are kept, compressed and stored once by hash. Commit and Roll back, and SQL Jnana generated, are not recorded. The old <code>history.jsonl</code> is imported once</td><td>At most 100,000 runs and 500 MB of results; oldest pruned first; Clear history in Preferences</td></tr>
+          <tr><td>Open connections and tabs</td><td>Config folder</td><td>Rewritten as tabs change; restored at launch (scratch tabs included)</td></tr>
+          <tr><td>Palette memory</td><td>Config folder, <code>palette.txt</code>: uses, last use and key per item, 600 items kept, written on a background thread</td><td>Least used and oldest dropped</td></tr>
+          <tr><td>Scratch files</td><td>Config folder, <code>scratch/&lt;connection id&gt;.sql</code>, one per connection, created on first use</td><td>User-owned file; kept or removed when the connection is deleted</td></tr>
+          <tr><td>Terminals</td><td>Config folder, <code>terminals/&lt;id&gt;.json</code>, one file per terminal: its blocks, recall list, working folder and console settings. The session file lists which terminals are open</td><td>Bounded (300 blocks, 500 recalled inputs); oldest dropped; removed when the terminal is closed</td></tr>
           <tr><td>Scripts</td><td>Per-connection folders in Documents, or folders the user adds</td><td>User-owned files</td></tr>
           <tr><td>Schema cache, details, statement log</td><td>Memory only</td><td>Bounded; cleared on reconnect or DDL</td></tr>
         </tbody>
@@ -1093,11 +1193,11 @@ html { scroll-behavior: smooth; }
       <div class="tbl"><table>
         <thead><tr><th>Attribute</th><th>How the design addresses it</th></tr></thead>
         <tbody>
-          <tr><td>Performance</td><td>GPU rendering and a virtualised grid; all I/O off the UI thread (D1); streaming with backpressure (D4); demand-driven reads (D7); a control lane and a metadata lane apart from your statements (D3).</td></tr>
-          <tr><td>Reliability</td><td>Keep-alive and in-place reconnect (D2); no automatic re-run of statements; automatic rollback of forgotten transactions.</td></tr>
+          <tr><td>Performance</td><td>GPU rendering and a virtualised grid; all I/O off the UI thread (D1); streaming with backpressure (D4); demand-driven reads (D7); a control connection and a UI connection apart from your statements, and a pool so tabs that hold nothing share connections (D3); idle connections close after 5 minutes.</td></tr>
+          <tr><td>Reliability</td><td>Keep-alive and in-place reconnect (D2); a lost idle connection is replaced silently; no automatic re-run of statements; automatic rollback of forgotten transactions; a run that waits for a connection can always be cancelled.</td></tr>
           <tr><td>Security</td><td>Secrets in the keychain (D9); TLS with certificate verification; SSH tunnels with host-key checks; restrictive file permissions.</td></tr>
           <tr><td>Safety</td><td>Layered model (section 10), enforced lowest in the database layer (D8).</td></tr>
-          <tr><td>Observability</td><td>The statement log (D5) for users; levelled logs with statement timings for developers.</td></tr>
+          <tr><td>Observability</td><td>The statement log (D5) for users, each statement tagged with its connection, and the history of runs and results (D14, D15); the pool strip and popover show who holds each connection and who waits (D3); levelled logs with statement timings for developers.</td></tr>
           <tr><td>Portability across engines</td><td>Engine differences (timeouts, cancel, implicit commits, dictionaries) are confined to the database layer's engine modules. A fourth engine is one engine module (dialect, catalog, driver, capabilities) plus its profile fields; query, explorer, app and activity do not change.</td></tr>
           <tr><td>Testability</td><td>The database layer runs without UI; UI components run headless in tests with recorded result streams; live tests against real servers; visual regression against reference images.</td></tr>
         </tbody>
@@ -1115,24 +1215,27 @@ html { scroll-behavior: smooth; }
       <div class="tbl"><table>
         <thead><tr><th>Finding</th><th>Status</th><th>Addressed in</th></tr></thead>
         <tbody>
-          <tr><td>R1. The connection is the unit of session, transaction and queueing</td><td>Retired</td><td>D3, section 7: a user session per tab on confirm-commit connections, shared groups as an opt-in, the limit a profile setting</td></tr>
+          <tr><td>R1. The connection is the unit of session, transaction and queueing</td><td>Retired</td><td>D3, section 7: first a session per tab with shared groups (phase 4), then replaced in phase 5a by a pool of query connections with leases, pins and a profile limit</td></tr>
           <tr><td>R2. Session state lives in two places, kept in step by polling</td><td>Retired</td><td>D2, sections 6 and 8: the Session is the only writer and publishes events; models are projections; no polling</td></tr>
           <tr><td>R3. Safety is split across layers and depends on a lexical classifier</td><td>Retired</td><td>D8, section 10: the gate inside execute, server-side controls first, guards around statements</td></tr>
           <tr><td>R4. Reconnect hides that the session changed</td><td>Retired</td><td>D2, section 7: epochs, loss events, Outcome unknown, only Jnana's setup replayed, manual reconnect for Production</td></tr>
-          <tr><td>R5. Cancel shares a lane with best-effort work, and in-flight work has no owner</td><td>Retired, one part open</td><td>D1, D3, D7, section 6: control lane, metadata scheduler, run handles. The Oracle protocol break is open (below)</td></tr>
+          <tr><td>R5. Cancel shares a lane with best-effort work, and in-flight work has no owner</td><td>Retired, one part open</td><td>D1, D3, D7, section 6: control lane, UI connection scheduler, run handles. The Oracle protocol break is open (below)</td></tr>
           <tr><td>R6. The engine abstraction won't survive a fourth engine, and Connections is a god object</td><td>Retired</td><td>Section 4, D5, D6, section 8, section 12: engine modules, bound edits, four models, the shell as composition and typed intents</td></tr>
-          <tr><td>Over-engineered: a metadata pool; every component tolerating a replaced backend</td><td>Retired</td><td>One metadata session with the scheduler (section 7); reconnect handled once, in the Session (D2)</td></tr>
+          <tr><td>Over-engineered: a metadata pool; every component tolerating a replaced backend</td><td>Retired</td><td>One UI connection (formerly the metadata session) with the scheduler (section 7); reconnect handled once, in the Session (D2)</td></tr>
         </tbody>
       </table></div>
-      <h3>Open after phase 4</h3>
+      <h3>Open after phase 5</h3>
       <ul>
         <li><b>Oracle cancel by protocol break.</b> Built behind a flag that stays off until it is verified on a server; until then Oracle cancels through ALTER SYSTEM CANCEL SQL, which needs a privilege (section 7).</li>
         <li><b>Oracle has no session-wide read-only mode.</b> The lexical check and the advice to use a read-only database user remain the controls (D8, section 10).</li>
         <li><b>The classifier is lexical.</b> It is backed by server-side controls, but a write it misses on Oracle is not stopped by the server.</li>
         <li><b>Bound values cover grid edits only.</b> Generated reads, table queries and exports stay literal (D6).</li>
-        <li><b>Shared tab groups are not persisted</b>, and with many tabs the extra sessions count against a server's connection limit (D3).</li>
+        <li><b>Server connections multiply.</b> Each open connection can use up to its limit of query connections, plus the UI and control connections (and one per open terminal, D12); on a server with a low connection limit the profile&#x27;s limit has to be lowered (D3). The rules that pin a connection (session state) are lexical, like the classifier, so a statement they miss does not pin.</li>
+        <li><b>The palette index is partial.</b> It finds tables and views, not functions (D10).</li>
         <li><b>The log ring drops its oldest entries without a marker</b> when a view falls more than 5,000 statements behind (D5).</li>
-        <li><b>Tests.</b> The phase 4 headless and live tests are written and run together in the QA phase; this page describes the code as built, not as tested.</li>
+        <li><b>History keeps real data on disk.</b> Results of reads are stored unencrypted in <code>history.db</code> (mode 0600), on Production too, unless Keep results is turned off for the connection (D14). Literals are part of a query&#x27;s identity, so the same query with another value has a history of its own.</li>
+        <li><b>The terminal and the history are built, not yet tested.</b> Phase 6 (D12, D13, <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/PHASE6.md">PHASE6.md</a>) and phase 7 (D14, D15, <a href="https://github.com/ravikirankalal/Jnana/blob/main/docs/PHASE7.md">PHASE7.md</a>) are complete in code; their QA step has not run.</li>
+        <li><b>Tests.</b> Phases 4 and 5 were tested in their QA phases (unit, headless, live databases and 2x visual checks). Phases 6 and 7 have unit and headless tests written with the code; none has been run yet, and the live-database, visual and scale (100,000 runs) checks are still to do.</li>
       </ul>
     </section>
   </main>

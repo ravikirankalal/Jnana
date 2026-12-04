@@ -422,3 +422,62 @@ fn a_table_script_opened_as_a_file_gets_the_table_query_bar(cx: &mut TestAppCont
         "the table query runs when the tab opens"
     );
 }
+
+#[gpui_kit::test]
+fn an_unsaved_tab_runs_from_itself_by_title(cx: &mut TestAppContext) {
+    use jnana_db::history::RunSource;
+
+    let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, FILE.into(), false, window, cx));
+    tab.read_with(cx, |t, cx| {
+        assert_eq!(t.run_source(), RunSource::QueryTab { title: "Daily totals".into() });
+        let req = t.run_request(cx);
+        assert_eq!(req.source, Some(RunSource::QueryTab { title: "Daily totals".into() }));
+        assert_eq!(req.source_file, None);
+    });
+}
+
+#[gpui_kit::test]
+fn a_file_tab_runs_from_its_file_and_the_scratch_tab_from_its_scratch_file(cx: &mut TestAppContext) {
+    use jnana_db::history::RunSource;
+
+    let path = temp_dir("source").join("a.sql");
+    std::fs::write(&path, "SELECT 1;").unwrap();
+    let file = path.clone();
+    let conn = Uuid::new_v4();
+    let (file_tab, cx) = open(cx, move |window, cx| QueryTab::open_file(file, conn, window, cx));
+    file_tab.read_with(cx, |t, cx| {
+        assert_eq!(t.run_source(), RunSource::File(path.clone()));
+        let req = t.run_request(cx);
+        assert_eq!(req.source, Some(RunSource::File(path.clone())));
+        assert_eq!(req.source_file.as_deref(), Some(path.as_path()));
+    });
+    file_tab.update(cx, |t, _| t.set_scratch(true));
+    file_tab.read_with(cx, |t, cx| {
+        assert!(t.is_scratch());
+        assert_eq!(t.run_request(cx).source, Some(RunSource::Scratch(path.clone())));
+    });
+}
+
+#[gpui_kit::test]
+fn a_palette_run_records_the_palette_until_it_is_sent(cx: &mut TestAppContext) {
+    use jnana_db::history::RunSource;
+
+    let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, FILE.into(), false, window, cx));
+    tab.update(cx, |t, _| t.set_next_run_source(RunSource::Palette));
+    tab.read_with(cx, |t, cx| {
+        let req = t.run_request(cx);
+        assert_eq!(req.source, Some(RunSource::Palette));
+        // The tab's own source is unchanged.
+        assert_eq!(t.run_source(), RunSource::QueryTab { title: "Daily totals".into() });
+    });
+    // No connection: nothing is sent, so the palette source stays for the run.
+    tab.update_in(cx, |t, window, cx| t.run_statement(window, cx));
+    assert_eq!(tab.read_with(cx, |t, cx| t.run_request(cx).source), Some(RunSource::Palette));
+}
+
+#[gpui_kit::test]
+fn show_history_needs_a_connection_and_a_statement(cx: &mut TestAppContext) {
+    // No connection (and so no engine): nothing to show.
+    let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, FILE.into(), false, window, cx));
+    assert_eq!(tab.read_with(cx, |t, cx| t.history_target(cx)), None);
+}

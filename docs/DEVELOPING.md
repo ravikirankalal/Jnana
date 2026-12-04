@@ -42,6 +42,30 @@ Sample datasets for local servers are in [`dev/`](../dev/)
 (`seed_postgres.sql`, `seed_mysql.sql`, `seed_oracle.sql`). Oracle Free runs
 well in Docker: `docker run -d -p 1521:1521 -e ORACLE_PASSWORD=… gvenzl/oracle-free:23-slim-faststart`.
 
+All three test servers in Docker, as the live tests expect them (`JNANA_ORACLE_NOPRIV=jnana_nopriv/jnana` runs the no-privilege cancel test):
+
+```sh
+docker run -d --name jnana-postgres --restart unless-stopped -p 5432:5432 \
+  -e POSTGRES_PASSWORD=jnana -e POSTGRES_DB=shop postgres:16-alpine
+docker run -d --name jnana-mariadb --restart unless-stopped -p 3306:3306 \
+  -e MARIADB_ROOT_PASSWORD=jnana -e MARIADB_DATABASE=shop \
+  -e MARIADB_USER=jnana -e MARIADB_PASSWORD=jnana mariadb:11.4
+docker run -d --name oracle --restart unless-stopped -p 1521:1521 \
+  -e ORACLE_PASSWORD=jnana -e APP_USER=jnana -e APP_USER_PASSWORD=jnana \
+  gvenzl/oracle-free:23-slim-faststart
+# once each is up (Oracle logs "DATABASE IS READY TO USE"):
+docker exec -i jnana-postgres psql -q -U postgres -d shop < dev/seed_postgres.sql
+docker exec -i jnana-mariadb mariadb -uroot -pjnana shop < dev/seed_mysql.sql
+docker exec -i oracle sqlplus -s / as sysdba <<'SQL'
+ALTER SESSION SET CONTAINER = FREEPDB1;
+GRANT ALTER SYSTEM TO jnana;
+GRANT SELECT ON sys.v_$session TO jnana;
+CREATE USER jnana_nopriv IDENTIFIED BY jnana;
+GRANT CREATE SESSION TO jnana_nopriv;
+SQL
+docker exec -i oracle sqlplus -s jnana/jnana@localhost:1521/FREEPDB1 < dev/seed_oracle.sql
+```
+
 ### Layout
 
 ```

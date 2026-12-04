@@ -452,6 +452,7 @@ mod tests {
                 .collect(),
             waiting: vec![],
             opening: 0,
+            terminals: vec![],
         })
     }
 

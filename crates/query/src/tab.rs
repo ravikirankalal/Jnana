@@ -3,7 +3,7 @@
 
 use gpui_kit::base::TestSupportExt as _;
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -57,6 +57,9 @@ use crate::statements::Statements;
 mod file_tab;
 mod gate_ui;
 mod gutter;
+mod history_ui;
+use history_ui::editor_context_menu;
+pub use history_ui::ShowStatementHistory;
 mod session_ui;
 pub use gutter::GutterBadge;
 pub use session_ui::{LostStrip, NotRestored, Replay};
@@ -134,6 +137,10 @@ pub enum QueryTabEvent {
     /// A tab link in the waiting panel: the window brings that tab to the
     /// front.
     ShowTab(gpui_kit::EntityId),
+    /// "Show result history" ([`ShowStatementHistory`]): the window opens the run
+    /// history of `key` (the statement at the cursor, or the shown result's)
+    /// on `connection`; `sql` is that statement, for a history with no runs.
+    ShowHistory { connection: Uuid, key: jnana_db::history::QueryKey, sql: String },
 }
 
 /// Which output the lower pane shows.
@@ -222,6 +229,8 @@ struct Relaunch {
     row_limit: usize,
     expect_epoch: Option<Epoch>,
     expect_txn: Option<TxnId>,
+    /// Where the run came from, so the run sent again after a yes keeps it.
+    source: Option<jnana_db::history::RunSource>,
 }
 
 /// The tab's run: it owns its `RunHandle`, so dropping the run (closing
@@ -299,6 +308,16 @@ pub struct QueryTab {
     /// The tab's file went to the Trash: the text is unsaved work that only
     /// ⌘S (or Save all) writes again; autosave never recreates the file.
     file_detached: bool,
+    /// The tab is its connection's scratch tab (the workspace says so when it
+    /// makes one): History records its runs as scratch runs.
+    scratch: bool,
+    /// Where the next run comes from instead of the tab (a palette run):
+    /// kept while the run waits for a connection, cleared once it is sent.
+    next_run_source: Option<jnana_db::history::RunSource>,
+    /// Runs History holds of the shown result's statement (the receipt's
+    /// History button), and the read of it under way.
+    history_count: Option<(jnana_db::history::QueryKey, u64)>,
+    history_count_task: Option<Task<()>>,
     /// The window the tab lives in, to reload text the watcher reports.
     window_handle: gpui_kit::AnyWindowHandle,
     /// What each run asked for (the SQL of a table query, else the kind), so
@@ -493,6 +512,10 @@ impl QueryTab {
             file_marks: false,
             file: None,
             file_detached: false,
+            scratch: false,
+            next_run_source: None,
+            history_count: None,
+            history_count_task: None,
             window_handle: window.window_handle(),
             #[cfg(any(test, feature = "test-support"))]
             run_requests: Vec::new(),
@@ -725,6 +748,18 @@ impl QueryTab {
         cx.notify();
     }
 
+    /// Marks the tab as its connection's scratch tab, so History records its
+    /// runs as scratch runs, not file runs. The workspace calls it when it
+    /// makes the scratch tab.
+    pub fn set_scratch(&mut self, scratch: bool) {
+        self.scratch = scratch;
+    }
+
+    /// Whether the tab is its connection's scratch tab ([`Self::set_scratch`]).
+    pub fn is_scratch(&self) -> bool {
+        self.scratch
+    }
+
     /// Lays out the selection, else the whole editor, with `sqlformat`. The
     /// change is one undo step.
     pub fn format_sql(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -928,7 +963,7 @@ impl QueryTab {
                         let tab = cx.entity().downgrade();
                         this.ask_confirmation(confirmation, window, cx, move |token, window, cx| {
                             _ = tab.update(cx, |tab, cx| {
-                                let req = RunRequest { token: Some(token), expect_epoch, expect_txn, ..RunRequest::default() };
+                                let req = RunRequest { token: Some(token), expect_epoch, expect_txn, ..tab.source_request() };
                                 tab.explain_with(analyze, req, window, cx);
                             });
                         });
@@ -1512,6 +1547,7 @@ impl QueryTab {
         let statements = jnana_db::sql::split_statements(&script, connection.engine());
         let total = statements.len();
         if total == 0 {
+            self.next_run_source = None;
             self.messages = vec![Message::new(Tone::Info, "Nothing to run", Some("The editor holds no statement at the cursor.".into()))];
             self.output_kind = OutputKind::Messages;
             cx.notify();
@@ -1547,7 +1583,10 @@ impl QueryTab {
             row_limit,
             expect_epoch: req.expect_epoch,
             expect_txn: req.expect_txn,
+            source: req.source.clone(),
         };
+        // A palette run's source is this run's alone.
+        self.next_run_source = None;
         // Rows arrive in chunks while the statement runs; the grid grows in place.
         let (tx, mut rx) = tokio::sync::mpsc::channel::<StreamEvent>(16);
         // The table query is Jnana's SQL, not the user's: Activity, not History.
@@ -1639,8 +1678,13 @@ impl QueryTab {
                         if this.running.is_some() {
                             return;
                         }
-                        let source_file = this.file_path().map(Path::to_path_buf);
-                        let req = RunRequest { token: Some(token), expect_epoch: r.expect_epoch, expect_txn: r.expect_txn, source_file };
+                        let req = RunRequest {
+                            token: Some(token),
+                            expect_epoch: r.expect_epoch,
+                            expect_txn: r.expect_txn,
+                            source: r.source.clone(),
+                            ..this.source_request()
+                        };
                         this.launch(r.script, r.total, r.kind, r.base, r.session, r.row_limit, req, window, cx);
                     });
                 });
@@ -1763,6 +1807,7 @@ impl QueryTab {
     fn select_output(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.selected_output = ix;
         self.context_menu = None;
+        self.refresh_history_count(cx);
         self.table_subscription = self.selected_table().map(|table| {
             cx.subscribe_in(&table, window, |this, table, event: &TableEvent, window, cx| match event {
                 TableEvent::RightClickedCell(_, _) => this.open_cell_menu(table.clone(), window, cx),
@@ -2405,7 +2450,8 @@ impl QueryTab {
                             .tooltip_with_action("Show raw results", &ToggleRawResults, Some(QUERY_CONTEXT))
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_raw(window, cx))),
                     )
-                    .child(self.render_copy_button(n, selected, cx));
+                    .child(self.render_copy_button(n, selected, cx))
+                    .children(self.render_history_button(cx));
                 let entity = cx.entity().downgrade();
                 row = row.when(!self.is_narrow(cx), |row| row.child(
                     Button::new("export")
@@ -2427,15 +2473,35 @@ impl QueryTab {
             }
             OutputBody::Affected(n) => {
                 row = row.child(text(format!("{} {}", fmt::count(*n), if *n == 1 { "row affected" } else { "rows affected" }))).child(duration);
+                row = row.children(self.render_history_button(cx));
             }
             OutputBody::Error => {
                 row = row
                     .child(h_flex().px_1().gap_1().text_color(theme.danger).child(Icon::new(AppIcon::Error).xsmall()).child("Failed"))
                     .child(duration);
+                row = row.children(self.render_history_button(cx));
             }
             OutputBody::Pending => return None,
         }
         Some(row)
+    }
+
+    /// "History 48" on the receipt: the run history of the shown result's
+    /// statement. Shown once History has counted at least one run.
+    fn render_history_button(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let count = self.shown_history_count(cx).filter(|n| *n > 0)?;
+        let muted = cx.theme().muted_foreground;
+        Some(
+            Button::new("receipt-history")
+                .ghost()
+                .small()
+                .icon(AppIcon::ResultHistory)
+                .label("Result history")
+                .child(div().text_color(muted).child(SharedString::from(fmt::count(count))))
+                .tooltip("Show result history")
+                .on_click(cx.listener(|this, _, _, cx| this.show_output_history(cx)))
+                .into_any_element(),
+        )
     }
 
     /// "Copy ⌄" and its menu: which rows, the format (choosing one copies),
@@ -2693,7 +2759,7 @@ impl QueryTab {
         let entries = [
             Entry { id: "start-run", icon: AppIcon::Run, label: "Run a statement", action: Box::new(RunStatement), context: Some(QUERY_CONTEXT) },
             Entry { id: "start-palette", icon: AppIcon::Search, label: "Open a table or command", action: Box::new(OpenPalette), context: None },
-            Entry { id: "start-history", icon: AppIcon::History, label: "Query history", action: Box::new(ShowHistory), context: None },
+            Entry { id: "start-history", icon: AppIcon::History, label: "Recent queries", action: Box::new(ShowHistory), context: None },
             Entry { id: "start-explain", icon: AppIcon::Explain, label: "Explain a statement", action: Box::new(ExplainStatement), context: Some(QUERY_CONTEXT) },
             Entry { id: "start-connection", icon: AppIcon::Add, label: "New connection", action: Box::new(NewConnection), context: None },
         ];
@@ -3272,7 +3338,8 @@ impl Render for QueryTab {
                         .bordered(false)
                         .h(relative(1.))
                         .text_size(font_size)
-                        .line_height(relative(EDITOR_LINE_HEIGHT)),
+                        .line_height(relative(EDITOR_LINE_HEIGHT))
+                        .context_menu(editor_context_menu(cx.entity().downgrade())),
                 )
                 // After the editor: its layout of this frame is known when
                 // the badges are placed.
@@ -3297,6 +3364,7 @@ impl Render for QueryTab {
             }))
             .on_action(cx.listener(|this, action: &RunStatementN, window, cx| this.run_statement_number(action.0, window, cx)))
             .on_action(cx.listener(|this, _: &OpenStatements, window, cx| this.open_statements(window, cx)))
+            .on_action(cx.listener(Self::on_show_statement_history))
             .on_action(cx.listener(Self::on_cancel))
             .on_action(cx.listener(|this, _: &jnana_ui::actions::ToggleEditMode, window, cx| {
                 this.results_ui.update(cx, |c, cx| c.toggle_edit(window, cx));

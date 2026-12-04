@@ -28,7 +28,7 @@ pub use jnana_scripts::SaveState;
 pub use statements::StatementKind;
 pub use messages::{Detail, Message, Tone};
 pub use edit::{ReviewPanel, ReviewView};
-pub use tab::{GutterBadge, LostStrip, NotRestored, OutputKind, QueryTab, QueryTabEvent, Replay, TableTarget};
+pub use tab::{GutterBadge, LostStrip, NotRestored, OutputKind, QueryTab, QueryTabEvent, Replay, ShowStatementHistory, TableTarget};
 /// Fixtures for headless UI tests: a run without a database. See
 /// [`QueryTab::replay_run`].
 #[cfg(any(test, feature = "test-support"))]

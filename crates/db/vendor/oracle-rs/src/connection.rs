@@ -741,14 +741,19 @@ impl ConnectionInner {
     /// Handle the reset protocol after receiving a MARKER packet
     /// This sends a reset marker, waits for the reset response, then returns the error packet
     /// Returns Err if the connection is closed after reset (some Oracle versions do this)
-    async fn handle_marker_reset(&mut self) -> Result<bytes::Bytes> {
+    /// `trigger`: the marker packet that started it. jnana patch 26: as
+    /// python-oracledb's `_reset`, the RESET is always sent, and a trigger
+    /// that is itself a RESET marker counts as the server's reset (waiting
+    /// for another one hangs: the server sends no more).
+    async fn handle_marker_reset(&mut self, trigger: &[u8]) -> Result<bytes::Bytes> {
         const MARKER_TYPE_RESET: u8 = 2;
 
         // Send reset marker
         self.send_marker(MARKER_TYPE_RESET).await?;
 
         // Read packets until we get a reset marker back
-        loop {
+        let trigger_is_reset = trigger.len() >= PACKET_HEADER_SIZE + 3 && trigger[PACKET_HEADER_SIZE + 2] == MARKER_TYPE_RESET;
+        while !trigger_is_reset {
             let packet = self.receive().await?;
             if packet.len() < PACKET_HEADER_SIZE {
                 return Err(Error::Protocol("Invalid packet received".to_string()));
@@ -1782,19 +1787,35 @@ impl Connection {
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
             // Handle marker reset protocol and get the error packet
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             // Parse error response to extract the actual Oracle error
             let _: QueryResult = self.parse_error_response(payload)?;
             return Err(Error::Protocol("PL/SQL execution failed".to_string()));
         }
 
-        // Parse the PL/SQL response
-        let payload = &response[PACKET_HEADER_SIZE..];
+        // Parse the PL/SQL response. jnana patch: a response larger than one
+        // packet (OUT values of more than ~8 kB at the default SDU) used to
+        // fail with "buffer underflow"; the next packets are now read (their
+        // data flags dropped) until the response parses.
+        // Only after a full packet: a short one ends the response, so an
+        // underflow then is a parse error, not a reason to wait for more.
         let caps = inner.capabilities.clone();
-        drop(inner); // Release lock before parsing
-
-        self.parse_plsql_response(payload, &caps, params)
+        let mut payload = response[PACKET_HEADER_SIZE..].to_vec();
+        let mut last_len = response.len();
+        loop {
+            match self.parse_plsql_response(&payload, &caps, params) {
+                Err(Error::BufferUnderflow { .. }) if last_len + 64 >= inner.sdu_size as usize => {
+                    let more = inner.receive().await?;
+                    last_len = more.len();
+                    if more.len() < PACKET_HEADER_SIZE + 2 || more[4] != PacketType::Data as u8 {
+                        return Err(Error::Protocol("the PL/SQL response broke off".to_string()));
+                    }
+                    payload.extend_from_slice(&more[PACKET_HEADER_SIZE + 2..]);
+                }
+                r => return r,
+            }
+        }
     }
 
     /// Execute a batch of DML statements with multiple rows of bind values
@@ -2193,7 +2214,7 @@ impl Connection {
         // Check for MARKER packet (indicates error)
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             return self.parse_error_response(payload);
         }
@@ -2494,7 +2515,7 @@ impl Connection {
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
             // Handle marker reset protocol and get the error packet
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             // Parse error response to extract the actual Oracle error
             let _: QueryResult = self.parse_error_response(payload)?;
@@ -2585,7 +2606,7 @@ impl Connection {
         // Check for MARKER packet
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let _: QueryResult = self.parse_error_response(payload)?;
             return Err(Error::Protocol("Scroll operation failed".to_string()));
@@ -2759,7 +2780,7 @@ impl Connection {
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
             // Handle marker reset protocol and get the error packet
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             return self.parse_error_response(payload);
         }
@@ -2817,7 +2838,7 @@ impl Connection {
             // Check for MARKER packet
             let packet_type = define_response[4];
             if packet_type == PacketType::Marker as u8 {
-                let error_response = inner.handle_marker_reset().await?;
+                let error_response = inner.handle_marker_reset(&define_response).await?;
                 let payload = &error_response[PACKET_HEADER_SIZE..];
                 return self.parse_error_response(payload);
             }
@@ -2889,13 +2910,20 @@ impl Connection {
                 1 // Assume BREAK
             };
 
-            if marker_type == 1 {
-                // BREAK marker - send RESET and wait for response
-                self.send_marker(&mut inner, 2).await?;
-
+            // jnana patch: every marker during a call is the server breaking
+            // it (a cancelled call: ALTER SYSTEM CANCEL SQL). Only a BREAK
+            // used to be handled; any other marker fell through and was
+            // parsed as an empty DML response, so the cancelled call reported
+            // success (0 rows affected) instead of ORA-01013. jnana patch 26:
+            // the RESET is always sent (python-oracledb `_reset`); patch 24
+            // skipped it when the server's marker was already a RESET, and
+            // the server then waited for it forever (a cancel hung the run).
+            // A RESET already received skips waiting for the server's.
+            self.send_marker(&mut inner, 2).await?;
+            let mut got_reset = marker_type == 2;
+            if !got_reset {
                 // Wait for RESET marker back or DATA packet with error
                 // The server may send: RESET marker, or BREAK marker followed by DATA, or just close
-                let mut got_reset = false;
                 let mut max_attempts = 5;
                 loop {
                     match inner.receive().await {
@@ -2942,49 +2970,58 @@ impl Connection {
                         }
                     }
                 }
+            }
 
-                // After RESET, try to receive DATA packet with error response
-                // Note: Some Oracle servers "quit immediately" after reset without sending
-                // an error packet. In that case, we'll get EOF which is handled below.
-                if got_reset {
-                    loop {
-                        match inner.receive().await {
-                            Ok(pkt) => {
-                                if pkt.len() < PACKET_HEADER_SIZE + 1 {
-                                    // Too short, connection may be closing
-                                    break;
-                                }
-                                let pkt_type = pkt[4];
-                                if pkt_type == PacketType::Marker as u8 {
-                                    // More markers, keep reading
-                                    continue;
-                                } else if pkt_type == PacketType::Data as u8 {
-                                    // Got DATA packet, use this as the response
-                                    response = pkt;
-                                    break;
-                                } else {
-                                    // Unknown packet type, return error
-                                    return Err(Error::Protocol(format!(
-                                        "Unexpected packet type {} after reset",
-                                        pkt_type
-                                    )));
-                                }
+            // After RESET, try to receive DATA packet with error response
+            // Note: Some Oracle servers "quit immediately" after reset without sending
+            // an error packet. In that case, we'll get EOF which is handled below.
+            if got_reset {
+                loop {
+                    match inner.receive().await {
+                        Ok(pkt) => {
+                            if pkt.len() < PACKET_HEADER_SIZE + 1 {
+                                // Too short, connection may be closing
+                                break;
                             }
-                            Err(_e) => {
-                                // EOF after reset is normal - server may close connection
-                                // without sending error details. Return a descriptive error.
-                                inner.state = ConnectionState::Closed;
-                                return Err(Error::OracleError {
-                                    code: 0,
-                                    message: "Server rejected the operation and closed the connection. \
-                                              This may happen when binding a temporary LOB to an INSERT statement. \
-                                              Try using a different approach (e.g., DBMS_LOB procedures).".to_string(),
-                                });
+                            let pkt_type = pkt[4];
+                            if pkt_type == PacketType::Marker as u8 {
+                                // More markers, keep reading
+                                continue;
+                            } else if pkt_type == PacketType::Data as u8 {
+                                // Got DATA packet, use this as the response
+                                response = pkt;
+                                break;
+                            } else {
+                                // Unknown packet type, return error
+                                return Err(Error::Protocol(format!(
+                                    "Unexpected packet type {} after reset",
+                                    pkt_type
+                                )));
                             }
+                        }
+                        Err(_e) => {
+                            // EOF after reset is normal - server may close connection
+                            // without sending error details. Return a descriptive error.
+                            inner.state = ConnectionState::Closed;
+                            return Err(Error::OracleError {
+                                code: 0,
+                                message: "Server rejected the operation and closed the connection. \
+                                          This may happen when binding a temporary LOB to an INSERT statement. \
+                                          Try using a different approach (e.g., DBMS_LOB procedures).".to_string(),
+                            });
                         }
                     }
                 }
             }
+        }
+
+        // jnana patch: a call the server broke never succeeds. If no DATA
+        // packet followed the break, say so instead of parsing the marker
+        // as an empty (successful) response.
+        if response.len() > 4 && response[4] == PacketType::Marker as u8 {
+            return Err(Error::Protocol(
+                "Oracle broke off the call without an error message (it was cancelled or failed)".to_string(),
+            ));
         }
 
         // Parse the response to extract rows affected (or error)
@@ -3171,6 +3208,11 @@ impl Connection {
         let mut row_count: u64 = 0;
         let mut cursor_id: Option<u16> = None;
         let mut end_of_response = false;
+        // jnana patch: a Status message or a message type this parser does
+        // not know (e.g. End of response) also ends the response; without
+        // any of them the response continues in the next packet.
+        let mut call_status = false;
+        let mut stopped = false;
         let mut implicit_results = ImplicitResults::new();
 
         // Create column infos for OUT params based on their oracle types
@@ -3196,7 +3238,7 @@ impl Connection {
                 // RowData (7) - OUT parameter values
                 x if x == MessageType::RowData as u8 => {
                     if !out_columns.is_empty() {
-                        let row = self.parse_row_data_single(&mut buf, &out_columns, caps)?;
+                        let row = self.parse_out_bind_row(&mut buf, &out_columns, caps)?;
                         // Extract values from the row into out_values
                         for (idx, value) in row.into_values().into_iter().enumerate() {
                             // Check if this is a cursor
@@ -3251,10 +3293,12 @@ impl Connection {
                     self.parse_return_parameters(&mut buf)?;
                 }
 
-                // Status (9)
+                // Status (9): the call's status (jnana patch: noted, so the
+                // response counts as complete when the data ends here)
                 x if x == MessageType::Status as u8 => {
                     let _call_status = buf.read_ub4()?;
                     let _end_to_end_seq = buf.read_ub2()?;
+                    call_status = true;
                 }
 
                 // ImplicitResultset (27) - result sets from DBMS_SQL.RETURN_RESULT
@@ -3271,9 +3315,15 @@ impl Connection {
 
                 _ => {
                     // Unknown message type - break to avoid parsing errors
+                    stopped = true;
                     break;
                 }
             }
+        }
+        if !end_of_response && !call_status && !stopped {
+            // The data ended before the call's status: more packets follow
+            // (execute_plsql reads the next one and parses again).
+            return Err(Error::BufferUnderflow { needed: 1, available: 0 });
         }
 
         // If no IoVector was received, all params might be IN-only
@@ -3469,6 +3519,7 @@ impl Connection {
     }
 
     /// Parse a single row of data
+    #[allow(dead_code)] // jnana patch: PL/SQL OUT binds use parse_out_bind_row
     fn parse_row_data_single(
         &self,
         buf: &mut ReadBuffer,
@@ -3482,6 +3533,41 @@ impl Connection {
             values.push(value);
         }
 
+        Ok(Row::new(values))
+    }
+
+    /// The OUT bind values of a PL/SQL call (jnana patch). Unlike a fetched
+    /// row, each value is followed by its actual length (sb4), as in
+    /// python-oracledb's `_process_column_data` (`if not self.in_fetch`):
+    /// negative on a BOOLEAN means NULL, any other non-zero length on a
+    /// value means it was truncated. Read as a fetched row, the second
+    /// value started at the first one's length byte, so every value after
+    /// the first was wrong (DBMS_OUTPUT lines were lost).
+    fn parse_out_bind_row(&self, buf: &mut ReadBuffer, columns: &[ColumnInfo], caps: &Capabilities) -> Result<Row> {
+        let mut values = Vec::with_capacity(columns.len());
+        for (i, col) in columns.iter().enumerate() {
+            let mut value = self.parse_column_value(buf, col, caps)?;
+            let header = buf.read_u8()?;
+            let negative = header & 0x80 != 0;
+            let len = (header & 0x7f) as usize;
+            if len > 4 {
+                return Err(Error::Protocol(format!("OUT bind {}: length field of {len} bytes", i + 1)));
+            }
+            let mut actual: u32 = 0;
+            for _ in 0..len {
+                actual = (actual << 8) | buf.read_u8()? as u32;
+            }
+            if negative && col.oracle_type == crate::constants::OracleType::Boolean {
+                value = Value::Null;
+            } else if actual != 0 && !matches!(value, Value::Null) {
+                return Err(Error::Protocol(format!(
+                    "OUT bind {} was truncated: the value has {actual} units, more than its buffer of {}",
+                    i + 1,
+                    col.buffer_size
+                )));
+            }
+            values.push(value);
+        }
         Ok(Row::new(values))
     }
 
@@ -4083,6 +4169,9 @@ impl Connection {
         let mut rows_affected: u64 = 0;
         let mut cursor_id: u16 = 0;
         let mut end_of_response = false;
+        // jnana patch: every call ends with the Error (4) message, its
+        // end-of-call status; a response without one is not a success.
+        let mut call_status = false;
 
         // Process messages until end_of_response or out of data
         // Note: If supports_end_of_response is true, we must continue until msg type 29
@@ -4093,6 +4182,7 @@ impl Connection {
                 // Error (4) - may contain error or success info
                 x if x == MessageType::Error as u8 => {
                     let (error_code, error_msg, cid, row_count) = self.parse_error_info_with_rowcount(&mut buf)?;
+                    call_status = true;
                     cursor_id = cid;
                     rows_affected = row_count;
                     if error_code != 0 && error_code != 1403 {
@@ -4114,6 +4204,7 @@ impl Connection {
                 x if x == MessageType::Status as u8 => {
                     let _call_status = buf.read_ub4()?;
                     let _end_to_end_seq = buf.read_ub2()?;
+                    call_status = true;
                 }
 
                 // BitVector (21)
@@ -4140,6 +4231,12 @@ impl Connection {
                     // Unknown message type - continue processing
                 }
             }
+        }
+
+        if !call_status {
+            return Err(Error::Protocol(
+                "Oracle's response ended without the call's status (it was cancelled or failed)".to_string(),
+            ));
         }
 
         Ok(QueryResult {
@@ -4687,7 +4784,7 @@ impl Connection {
         // Check for MARKER packet
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;
@@ -4727,7 +4824,7 @@ impl Connection {
         // Check for MARKER packet (indicates error)
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             // Skip data flags
@@ -4892,7 +4989,7 @@ impl Connection {
         // Check for MARKER packet (indicates error)
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;
@@ -4951,7 +5048,7 @@ impl Connection {
         // Check for MARKER packet (indicates error)
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;
@@ -4991,7 +5088,7 @@ impl Connection {
         // Check for MARKER packet (indicates error)
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;
@@ -5058,7 +5155,7 @@ impl Connection {
         // Check for MARKER packet (indicates error)
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = ReadBuffer::from_slice(payload);
             buf.skip(2)?;
@@ -5151,7 +5248,7 @@ impl Connection {
 
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;
@@ -5188,7 +5285,7 @@ impl Connection {
 
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;
@@ -5223,7 +5320,7 @@ impl Connection {
 
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;
@@ -5258,7 +5355,7 @@ impl Connection {
 
         let packet_type = response[4];
         if packet_type == PacketType::Marker as u8 {
-            let error_response = inner.handle_marker_reset().await?;
+            let error_response = inner.handle_marker_reset(&response).await?;
             let payload = &error_response[PACKET_HEADER_SIZE..];
             let mut buf = crate::buffer::ReadBuffer::from_slice(payload);
             buf.skip(2)?;

@@ -77,6 +77,21 @@ pub struct PoolSnapshot {
     pub waiting: Vec<Borrower>,
     /// Connections being opened.
     pub opening: u8,
+    /// Terminal tabs' own connections: outside the limit, held for the
+    /// tab's life ([`crate::Connection::open_terminal`]).
+    pub terminals: Vec<TerminalConn>,
+}
+
+/// A terminal tab's own connection as the pool publishes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalConn {
+    pub session: SessionId,
+    /// The terminal tab.
+    pub holder: Borrower,
+    /// A statement is running on it.
+    pub busy: bool,
+    /// Busy since.
+    pub busy_since: Option<Instant>,
 }
 
 impl PoolSnapshot {
@@ -242,6 +257,8 @@ pub(crate) struct PoolCore {
     now: Instant,
     /// How long a free connection stays open unused ([`IDLE_CLOSE`]).
     idle_close: Duration,
+    /// Terminal connections (outside the limit): holder, uses, busy since.
+    terminals: BTreeMap<SessionId, (Borrower, u32, Option<Instant>)>,
 }
 
 impl PoolCore {
@@ -255,7 +272,18 @@ impl PoolCore {
             affinity: HashMap::new(),
             now: Instant::now(),
             idle_close: IDLE_CLOSE,
+            terminals: BTreeMap::new(),
         }
+    }
+
+    /// A terminal tab's own connection opened (not counted in the limit).
+    pub fn add_terminal(&mut self, id: SessionId, who: Borrower) {
+        self.terminals.insert(id, (who, 0, None));
+    }
+
+    /// A terminal connection closed.
+    pub fn remove_terminal(&mut self, id: SessionId) {
+        self.terminals.remove(&id);
     }
 
     pub fn limit(&self) -> u8 {
@@ -409,6 +437,13 @@ impl PoolCore {
     /// One more use of `id` (a run starting on a connection already held).
     pub fn use_started(&mut self, id: SessionId) {
         let now = self.now;
+        if let Some(t) = self.terminals.get_mut(&id) {
+            if t.1 == 0 {
+                t.2 = Some(now);
+            }
+            t.1 += 1;
+            return;
+        }
         if let Some(s) = self.slots.get_mut(&id) {
             if s.uses == 0 {
                 s.busy_since = Some(now);
@@ -426,6 +461,13 @@ impl PoolCore {
 
     /// A lease or run on `id` ended; `facts` is what the session holds now.
     pub fn use_ended(&mut self, id: SessionId, facts: &Facts, now: Instant) -> Vec<Effect> {
+        if let Some(t) = self.terminals.get_mut(&id) {
+            t.1 = t.1.saturating_sub(1);
+            if t.1 == 0 {
+                t.2 = None;
+            }
+            return Vec::new();
+        }
         if let Some(s) = self.slots.get_mut(&id) {
             s.uses = s.uses.saturating_sub(1);
             if s.uses == 0 {
@@ -581,6 +623,11 @@ impl PoolCore {
                 .collect(),
             waiting: self.waiters.iter().filter(|w| w.state == WaitState::Queued).map(|w| w.who).collect(),
             opening: self.opening.len().min(u8::MAX as usize) as u8,
+            terminals: self
+                .terminals
+                .iter()
+                .map(|(id, (who, uses, since))| TerminalConn { session: *id, holder: *who, busy: *uses > 0, busy_since: *since })
+                .collect(),
         }
     }
 

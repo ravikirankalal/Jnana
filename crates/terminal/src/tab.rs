@@ -1,0 +1,1654 @@
+//! A terminal tab: a prompt on its connection's own session, one block per
+//! input (decisions 1–11, docs/PHASE6.md).
+//!
+//! The connection: [`jnana_db::Connection::open_terminal`] gives the tab a
+//! dedicated session, held for the tab's whole life and outside the pool's
+//! limit. It opens when the tab is first focused (a new terminal at once; a
+//! restored one when it is focused; a restored Production one only after
+//! Connect), and closes (rolling back) when the tab drops it.
+//!
+//! The console ([`jnana_db::console::Console`]) turns each input into steps;
+//! this tab performs them: SQL through `start_console`, catalog commands
+//! through `describe`, files here (nothing ever starts a program).
+
+mod settings_ui;
+mod view;
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui_kit::component::input::{EditorState, InputEvent, Position};
+use gpui_kit::component::menu::PopupMenu;
+use gpui_kit::{
+    App, AppContext as _, AsyncWindowContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels,
+    Point, ScrollHandle, SharedString, Subscription, Task, WeakEntity, Window,
+};
+use jnana_connections::{ConnStatus, ConnectionRegistry, RegistryEvent, SessionKey};
+use jnana_db::console::{self, Completeness, Console, ConsoleDefaults, EndTxn, FileOp, Meta, OnError, PromptState, Step, TerminalSession};
+use jnana_db::{ConfirmToken, Engine, Gated, Outcome, RunHandle, StatementResult, UserSession};
+use uuid::Uuid;
+
+use crate::block::{self, Block, CopyFormat, CopyPart, Line, LineKind, Mark, Table};
+use crate::history::Recall;
+use crate::prompt::TxnShown;
+use crate::search::{HistorySearch, SearchEvent};
+use crate::{files, record, store};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TerminalEvent {
+    TitleChanged,
+    RunningChanged,
+    /// The transaction, session or connection changed (header, pool strip).
+    StateChanged,
+    /// `\e`, `EDIT`: open the statement in the connection's scratch tab.
+    EditInScratch { connection: Uuid, text: String },
+    /// Open in grid: a query tab running `sql`.
+    OpenInGrid { connection: Uuid, sql: String },
+    /// A file a block links was clicked.
+    OpenFile(PathBuf),
+    /// `\q`, `quit`, `EXIT`: close this tab (asking first with a
+    /// transaction open, as any close does).
+    Quit,
+    /// "Show result history" on a block: phase 7's history tab for this statement
+    /// (`QueryKey::of(connection, engine, sql)`).
+    ShowHistory { connection: Uuid, engine: Engine, sql: String },
+    /// The settings sheet's "Defaults: Preferences › Terminal".
+    OpenTerminalPreferences,
+}
+
+/// An open transaction, for the close guard and the commit gate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TxnSummary {
+    pub writes: usize,
+    pub rows: u64,
+    /// The first statement that changed data.
+    pub first_write: Option<String>,
+    /// The server session holding it.
+    pub pid: Option<String>,
+}
+
+/// What a simulated run answers (headless tests): `None` never finishes,
+/// until cancelled.
+#[cfg(feature = "test-support")]
+pub type Simulated = Rc<dyn Fn(&str) -> Option<Gated<StatementResult>>>;
+
+/// Nested `\i` / `@` files deeper than this stop (a file that runs itself).
+const MAX_DEPTH: u8 = 16;
+/// How often a run waiting for the terminal's connection looks again.
+const OPEN_POLL: Duration = Duration::from_millis(50);
+
+/// One step of an input, with the file it came from.
+#[derive(Debug, Clone)]
+struct Queued {
+    step: Step,
+    /// The `.sql` file being run (relative paths resolve from its folder).
+    file: Option<PathBuf>,
+    depth: u8,
+}
+
+impl Queued {
+    fn typed(step: Step) -> Self {
+        Self { step, file: None, depth: 0 }
+    }
+}
+
+/// What a step leaves for the rest of the input.
+enum Flow {
+    /// Go on, these steps first (a file's statements).
+    Next(Vec<Queued>),
+    /// Stop: an error under WHENEVER SQLERROR / ON_ERROR_STOP, a
+    /// confirmation, a refusal, `\q`.
+    Stop,
+}
+
+struct Running {
+    block: u64,
+    handle: Option<RunHandle>,
+    cancelling: bool,
+    /// The worst outcome so far: Ok, then Refused, then Error.
+    outcome: Mark,
+    started: Instant,
+    _task: Task<()>,
+}
+
+/// A run the gate asked about (an UPDATE without WHERE, DDL that commits
+/// on its own): Run anyway runs the step again with the token.
+struct PendingConfirm {
+    block: u64,
+    queued: Queued,
+    token: ConfirmToken,
+    /// Steps of the input that were left (they are not run).
+    left: usize,
+}
+
+/// Where the terminal's own connection is.
+enum Link {
+    /// Not opened yet (a restored terminal, before it is focused).
+    Closed,
+    /// Waiting for the connection to connect, then opening.
+    Waiting,
+    Opening(#[allow(dead_code)] Task<()>),
+    Open {
+        session: TerminalSession,
+        /// The connection's registry has seen the session.
+        seen: bool,
+    },
+    /// Opening failed: the message, until a run or focus tries again.
+    Failed(String),
+}
+
+pub struct TerminalTab {
+    id: Uuid,
+    connection: Uuid,
+    console: Console,
+    engine: Engine,
+    blocks: Vec<Block>,
+    next_block: u64,
+    selected: Option<usize>,
+    recall: Recall,
+    editor: Entity<EditorState>,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    link: Link,
+    running: Option<Running>,
+    /// `\o file`, `tee`, `SPOOL`: where output also goes.
+    spool: Option<PathBuf>,
+    /// Where relative paths resolve when no file is running.
+    cwd: PathBuf,
+    /// A Production terminal restored at launch: waits for Connect.
+    held: bool,
+    confirm: Option<PendingConfirm>,
+    /// psql: text typed before a meta-command goes back to the prompt.
+    put_back: Option<String>,
+    copy_format: CopyFormat,
+    copy_menu: Option<(Entity<PopupMenu>, Point<Pixels>, Subscription)>,
+    search: Option<(Entity<HistorySearch>, Subscription)>,
+    /// The last finished run: mark, time, when.
+    last_run: Option<(Mark, Duration, chrono::DateTime<chrono::Local>)>,
+    /// The width last given to the console (psql `\x auto`).
+    columns: usize,
+    /// Its title in the strip ("Terminal", "Terminal 2"), set by the shell;
+    /// History names its runs by it.
+    title: SharedString,
+    /// The settings sheet beside the transcript, while open (#76).
+    sheet: Option<settings_ui::SettingsSheet>,
+    /// Commands the sheet still has to run, one block each (Reset).
+    settings_queue: VecDeque<String>,
+    /// The block whose statement opened the transaction: the commit gate
+    /// sits under it (board 6.2).
+    txn_block: Option<u64>,
+    #[cfg(feature = "test-support")]
+    simulated: Option<Simulated>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<TerminalEvent> for TerminalTab {}
+
+impl Focusable for TerminalTab {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl TerminalTab {
+    /// A terminal on `connection`. `id` names its saved blocks: a new id for
+    /// a new terminal (its connection opens now), the saved one when
+    /// restoring (`restored`: it opens when focused, and a Production one
+    /// waits for Connect).
+    pub fn new(id: Uuid, connection: Uuid, restored: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let registry = ConnectionRegistry::global(cx);
+        let profile = registry.read(cx).profile(connection).cloned();
+        let engine = profile.as_ref().map_or(Engine::DEFAULT, |p| p.engine);
+        let production = profile.as_ref().is_some_and(is_production);
+        let editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language("sql")
+                .line_number(false)
+                // Off, so each line keeps its prompt beside it.
+                .soft_wrap(false)
+                .folding(false)
+                .placeholder(placeholder(engine))
+        });
+        let weak = cx.weak_entity();
+        editor.update(cx, |e, _| {
+            e.lsp_mut().completion_provider = Some(Rc::new(crate::complete::TerminalCompletions::new(weak)));
+        });
+        let saved = store::load(id, cx);
+        // A new terminal starts from Preferences › Terminal for its engine;
+        // a restored one comes back with the settings it had (#76).
+        let mut console = Console::new_with(engine, jnana_ui::AppPrefs::global(cx).prefs().terminal.for_engine(engine));
+        if let Some(state) = saved.console.clone() {
+            console.restore(state);
+        }
+        let next_block = saved.blocks.iter().map(|b| b.id).max().unwrap_or(0) + 1;
+        let cwd = saved.cwd.clone().or_else(|| std::env::var_os("HOME").map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
+        let subscriptions = vec![
+            cx.subscribe(&registry, move |this, _, e: &RegistryEvent, cx| this.on_registry(e, cx)),
+            // Typing keeps the prompt line (the transcript's last item) in view.
+            cx.subscribe_in(&editor, window, |this, _, e: &InputEvent, _, cx| {
+                if matches!(e, InputEvent::Change) {
+                    this.scroll.scroll_to_bottom();
+                    cx.notify();
+                }
+            }),
+        ];
+        let mut this = Self {
+            id,
+            connection,
+            console,
+            engine,
+            blocks: saved.blocks,
+            next_block,
+            selected: None,
+            recall: saved.recall,
+            editor,
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            link: Link::Closed,
+            running: None,
+            spool: None,
+            cwd,
+            held: restored && production,
+            confirm: None,
+            put_back: None,
+            copy_format: CopyFormat::default(),
+            copy_menu: None,
+            search: None,
+            last_run: None,
+            columns: 0,
+            title: "Terminal".into(),
+            sheet: None,
+            settings_queue: VecDeque::new(),
+            txn_block: None,
+            #[cfg(feature = "test-support")]
+            simulated: None,
+            _subscriptions: subscriptions,
+        };
+        this.scroll.scroll_to_bottom();
+        if !restored {
+            this.ensure_open(cx);
+        }
+        this
+    }
+
+    pub fn id(&self) -> Uuid {
+        self.id
+    }
+
+    pub fn connection(&self) -> Uuid {
+        self.connection
+    }
+
+    pub fn engine(&self) -> Engine {
+        self.engine
+    }
+
+    pub fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    /// The shell numbers a connection's terminals ("Terminal 2").
+    pub fn set_title(&mut self, title: SharedString, cx: &mut Context<Self>) {
+        if self.title != title {
+            self.title = title;
+            cx.emit(TerminalEvent::TitleChanged);
+            cx.notify();
+        }
+    }
+
+    /// Where relative paths resolve when no file is running.
+    pub fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
+    pub fn editor(&self) -> &Entity<EditorState> {
+        &self.editor
+    }
+
+    pub fn console(&self) -> &Console {
+        &self.console
+    }
+
+    pub fn blocks(&self) -> &[Block] {
+        &self.blocks
+    }
+
+    pub fn selected_block(&self) -> Option<usize> {
+        self.selected
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// A Production terminal restored at launch, waiting for Connect.
+    pub fn is_held(&self) -> bool {
+        self.held
+    }
+
+    pub fn input(&self, cx: &App) -> String {
+        self.editor.read(cx).value().to_string()
+    }
+
+    /// Focuses the prompt; the terminal's connection opens (again) when it
+    /// is not open (decision 8), unless a Production terminal waits for
+    /// Connect.
+    pub fn focus_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |e, cx| e.focus(window, cx));
+        if matches!(self.link, Link::Failed(_)) {
+            self.link = Link::Closed;
+        }
+        self.ensure_open(cx);
+    }
+
+    /// Its connection was connected elsewhere (the Restore card, the
+    /// connection tab): a held terminal no longer waits for Connect; its
+    /// own connection opens when it is focused.
+    pub fn release_hold(&mut self, cx: &mut Context<Self>) {
+        if self.held {
+            self.held = false;
+            cx.emit(TerminalEvent::StateChanged);
+            cx.notify();
+        }
+    }
+
+    /// Connect, on a held Production terminal.
+    pub fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.held = false;
+        self.focus_prompt(window, cx);
+        cx.emit(TerminalEvent::StateChanged);
+        cx.notify();
+    }
+
+    // -----------------------------------------------------------------------
+    // The terminal's own connection
+    // -----------------------------------------------------------------------
+
+    /// The terminal's session, while it is open.
+    pub fn session(&self) -> Option<&Arc<UserSession>> {
+        match &self.link {
+            Link::Open { session, .. } => Some(&**session),
+            _ => None,
+        }
+    }
+
+    /// Its key in the registry ("T1" on the connection).
+    pub fn session_key(&self) -> Option<SessionKey> {
+        self.session().map(|s| SessionKey::new(self.connection, s.id))
+    }
+
+    /// Whether the terminal's connection is opening (or waits for its
+    /// connection to connect first).
+    pub fn is_opening(&self) -> bool {
+        matches!(self.link, Link::Waiting | Link::Opening(_))
+    }
+
+    /// Why the terminal's connection didn't open.
+    pub fn open_error(&self) -> Option<&str> {
+        match &self.link {
+            Link::Failed(m) => Some(m),
+            _ => None,
+        }
+    }
+
+    /// Opens the terminal's connection when it isn't open or opening:
+    /// connects the connection first when it isn't connected.
+    fn ensure_open(&mut self, cx: &mut Context<Self>) {
+        if self.held || !matches!(self.link, Link::Closed | Link::Waiting) {
+            return;
+        }
+        #[cfg(feature = "test-support")]
+        if self.simulated.is_some() {
+            return;
+        }
+        let registry = ConnectionRegistry::global(cx);
+        let Some(conn) = registry.read(cx).connection(self.connection) else {
+            if matches!(registry.read(cx).status(self.connection), ConnStatus::Idle | ConnStatus::Failed(_)) {
+                let id = self.connection;
+                registry.update(cx, |r, cx| r.connect(id, cx));
+            }
+            self.link = Link::Waiting;
+            cx.notify();
+            return;
+        };
+        let who = jnana_connections::borrower(cx.entity_id());
+        let defaults = self.session_defaults();
+        let target = registry.read(cx).profile(self.connection).map(|p| format!("{}:{}/{}", p.host, p.port, p.database)).unwrap_or_default();
+        let open = jnana_ui::on_tokio(cx, async move { conn.open_terminal(who, &defaults).await });
+        let task = cx.spawn(async move |this, cx| {
+            let opened = open.await;
+            _ = this.update(cx, |this, cx| {
+                match opened {
+                    Ok(session) => {
+                        let info = session.server_info();
+                        this.console.set_server_version(&info.version);
+                        // Oracle's _USER and _CONNECT_IDENTIFIER ("Set by
+                        // Jnana" in the settings).
+                        this.console.set_session_names(&info.current_user, &target);
+                        this.link = Link::Open { session, seen: false };
+                    }
+                    Err(e) => this.link = Link::Failed(e.to_string()),
+                }
+                cx.emit(TerminalEvent::StateChanged);
+                cx.notify();
+            });
+        });
+        self.link = Link::Opening(task);
+        cx.notify();
+    }
+
+    /// What the terminal's session is set up with when it opens: the
+    /// defaults it started with, and its NLS formats as they are now (a
+    /// restored terminal keeps a typed ALTER SESSION SET NLS_…).
+    fn session_defaults(&self) -> ConsoleDefaults {
+        let mut defaults = self.console.defaults().clone();
+        let settings = self.console.settings();
+        if !settings.nls_date_format.is_empty() {
+            defaults.nls_date_format = settings.nls_date_format.clone();
+        }
+        if !settings.nls_timestamp_format.is_empty() {
+            defaults.nls_timestamp_format = settings.nls_timestamp_format.clone();
+        }
+        defaults
+    }
+
+    /// Closes the terminal's connection (rolling back an open transaction):
+    /// the tab is closing. The saved blocks are forgotten too unless `keep`.
+    pub fn close(&mut self, keep: bool, cx: &mut Context<Self>) {
+        if let Some(r) = self.running.take() {
+            drop(r);
+        }
+        self.link = Link::Closed;
+        self.held = true;
+        if keep {
+            self.save(cx);
+        } else {
+            self.forget(cx);
+        }
+    }
+
+    fn on_registry(&mut self, e: &RegistryEvent, cx: &mut Context<Self>) {
+        let mine = match e {
+            RegistryEvent::StatusChanged(id) | RegistryEvent::SessionsChanged(id) | RegistryEvent::SessionSchemaChanged(id) => {
+                *id == self.connection
+            }
+            RegistryEvent::TxnChanged(key) | RegistryEvent::TxnEnded(key, _) => key.connection == self.connection,
+            _ => false,
+        };
+        if !mine {
+            return;
+        }
+        if let RegistryEvent::TxnEnded(key, _) = e
+            && Some(*key) == self.session_key()
+        {
+            self.console.txn_ended();
+            self.txn_block = None;
+        }
+        // The registry can learn of the transaction after the block ends.
+        if let RegistryEvent::TxnChanged(key) = e
+            && Some(*key) == self.session_key()
+            && self.txn_block.is_none()
+            && self.txn(cx).is_some()
+        {
+            self.txn_block = self.blocks.last().map(|b| b.id);
+        }
+        let (status, known) = {
+            let registry = ConnectionRegistry::global(cx).read(cx);
+            (registry.status(self.connection), self.session_key().is_some_and(|k| registry.snapshot(k).is_some()))
+        };
+        if matches!(self.link, Link::Waiting) {
+            match status {
+                // Connected: open the terminal's own connection now.
+                ConnStatus::Connected => self.ensure_open(cx),
+                ConnStatus::Failed(m) => self.link = Link::Failed(m),
+                _ => {}
+            }
+        } else if let Link::Open { seen, .. } = &mut self.link {
+            if known {
+                *seen = true;
+            }
+            // The connection was closed, or the server ended the session:
+            // drop it; focusing the tab opens a new one.
+            let gone = matches!(status, ConnStatus::Idle | ConnStatus::Failed(_)) || (*seen && !known);
+            if gone {
+                self.link = Link::Closed;
+                self.console.txn_ended();
+            }
+        }
+        cx.emit(TerminalEvent::StateChanged);
+        cx.notify();
+    }
+
+    /// The server's id of the terminal's session ("30112").
+    pub fn pid(&self, cx: &App) -> Option<String> {
+        let key = self.session_key()?;
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        let id = registry.server_info(key).map(|i| i.session_id.clone()).filter(|s| !s.is_empty());
+        id.or_else(|| self.session().map(|s| s.server_info().session_id).filter(|s| !s.is_empty()))
+    }
+
+    /// The server details of the terminal's session (version, database,
+    /// user), else the connection's first session's.
+    pub fn server_info(&self, cx: &App) -> Option<jnana_db::ServerInfo> {
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        if let Some(key) = self.session_key() {
+            return registry.server_info(key).cloned().or_else(|| self.session().map(|s| s.server_info()));
+        }
+        registry.primary(self.connection).and_then(|k| registry.server_info(k).cloned())
+    }
+
+    /// The open transaction on the terminal's session.
+    pub fn txn(&self, cx: &App) -> Option<TxnSummary> {
+        let key = self.session_key()?;
+        let (writes, rows, first_write) = {
+            let txn = ConnectionRegistry::global(cx).read(cx).txn(key)?;
+            (txn.writes.len(), txn.rows_changed, txn.writes.get(0))
+        };
+        Some(TxnSummary { writes, rows, first_write, pid: self.pid(cx) })
+    }
+
+    pub fn txn_shown(&self, cx: &App) -> TxnShown {
+        match self.txn(cx) {
+            Some(_) if self.console.txn_failed() => TxnShown::Failed,
+            Some(t) => TxnShown::Open { writes: t.writes },
+            None => TxnShown::Idle,
+        }
+    }
+
+    pub fn is_production(&self, cx: &App) -> bool {
+        ConnectionRegistry::global(cx).read(cx).profile(self.connection).is_some_and(is_production)
+    }
+
+    fn connection_name(&self, cx: &App) -> String {
+        ConnectionRegistry::global(cx).read(cx).profile(self.connection).map(|p| p.display_name()).unwrap_or_else(|| "the server".into())
+    }
+
+    /// What the prompt shows besides the console's own state.
+    fn prompt_state(&self, cx: &App) -> PromptState {
+        let registry = ConnectionRegistry::global(cx).read(cx);
+        let profile = registry.profile(self.connection);
+        let info = self.server_info(cx);
+        let database = info.as_ref().map(|i| i.current_database.clone()).filter(|d| !d.is_empty());
+        let database = database.or_else(|| profile.map(|p| p.database.clone()).filter(|d| !d.is_empty()));
+        let user = info.as_ref().map(|i| i.current_user.clone()).filter(|u| !u.is_empty());
+        let user = user.or_else(|| profile.map(|p| p.user.clone())).unwrap_or_default();
+        PromptState { database, user, in_txn: self.txn(cx).is_some(), superuser: false }
+    }
+
+    /// The engine client's prompt now ("nfs=*>").
+    pub fn native_prompt(&self, cx: &App) -> String {
+        self.console.prompt(&self.prompt_state(cx))
+    }
+
+    /// The prompt of each line of the input: the first line's, then the
+    /// client's continuation prompts ("nfs->", "    ->", "  2").
+    pub fn line_prompts(&self, cx: &App) -> Vec<String> {
+        let input = self.input(cx);
+        let state = self.prompt_state(cx);
+        let mut out = vec![self.console.prompt(&state)];
+        let mut upto = 0;
+        for line in input.split_inclusive('\n') {
+            upto += line.len();
+            if line.ends_with('\n') {
+                out.push(self.console.continuation_prompt(&state, &input[..upto]));
+            }
+        }
+        out
+    }
+
+    /// The width of the block area in characters, for psql `\x auto`.
+    fn set_columns(&mut self, columns: usize) {
+        if columns != self.columns && columns > 0 {
+            self.columns = columns;
+            self.console.set_width(columns);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Input
+    // -----------------------------------------------------------------------
+
+    fn set_input(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let line = text.split('\n').count().saturating_sub(1);
+        let character = text.rsplit('\n').next().map_or(0, |l| l.encode_utf16().count());
+        self.editor.update(cx, |e, cx| {
+            e.set_value(text.to_string(), window, cx);
+            e.set_cursor_position(Position { line: line as u32, character: character as u32 }, window, cx);
+        });
+        cx.notify();
+    }
+
+    fn completion_open(&self, cx: &App) -> bool {
+        self.editor.read(cx).completion_menu_state().open
+    }
+
+    fn on_submit(&mut self, _: &crate::Submit, window: &mut Window, cx: &mut Context<Self>) {
+        if self.completion_open(cx) {
+            cx.propagate();
+            return;
+        }
+        let text = self.input(cx);
+        if self.console.completeness(&text) == Completeness::NeedMore {
+            self.editor.update(cx, |e, cx| e.insert("\n", window, cx));
+            return;
+        }
+        self.submit(&text, window, cx);
+    }
+
+    fn on_new_line(&mut self, _: &crate::NewLine, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |e, cx| e.insert("\n", window, cx));
+    }
+
+    /// Runs `text` as typed at the prompt (the prompt is cleared).
+    pub fn submit(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if text.trim().is_empty() || self.running.is_some() || self.held {
+            return;
+        }
+        self.confirm = None;
+        self.recall.push(text);
+        self.set_input("", window, cx);
+        self.launch(text.trim_end().to_string(), window, cx);
+    }
+
+    fn on_history_up(&mut self, _: &crate::HistoryUp, window: &mut Window, cx: &mut Context<Self>) {
+        let at_first_line = self.editor.read(cx).cursor_position().line == 0;
+        if self.completion_open(cx) || !(self.input(cx).trim().is_empty() || self.recall.is_stepping() && at_first_line) {
+            cx.propagate();
+            return;
+        }
+        if let Some(text) = self.recall.older().map(str::to_string) {
+            self.set_input(&text, window, cx);
+        }
+    }
+
+    fn on_history_down(&mut self, _: &crate::HistoryDown, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input(cx);
+        let last_line = self.editor.read(cx).cursor_position().line as usize >= text.split('\n').count().saturating_sub(1);
+        if self.completion_open(cx) || !self.recall.is_stepping() || !last_line {
+            cx.propagate();
+            return;
+        }
+        if let Some(text) = self.recall.newer().map(str::to_string) {
+            self.set_input(&text, window, cx);
+        }
+    }
+
+    /// Esc / ⌃C: stop the run; else close what is open; else clear the input.
+    fn on_interrupt(&mut self, _: &crate::Interrupt, window: &mut Window, cx: &mut Context<Self>) {
+        if self.running.is_some() {
+            self.cancel(cx);
+        } else if self.sheet.as_ref().is_some_and(|s| s.confirm.is_some()) {
+            // The reset dialog's Cancel (Esc).
+            self.cancel_reset(cx);
+        } else if self.confirm.is_some() {
+            self.dismiss_confirm(cx);
+        } else if self.search.take().is_some() || self.copy_menu.take().is_some() {
+            self.focus_prompt(window, cx);
+            cx.notify();
+        } else if !self.editor.read(cx).selected_text().to_string().is_empty() || self.completion_open(cx) {
+            cx.propagate();
+        } else if !self.input(cx).is_empty() {
+            self.recall.reset();
+            self.set_input("", window, cx);
+        } else if self.selected.take().is_some() {
+            cx.notify();
+        } else {
+            cx.propagate();
+        }
+    }
+
+    fn on_clear(&mut self, _: &crate::ClearBlocks, _: &mut Window, cx: &mut Context<Self>) {
+        self.clear(cx);
+    }
+
+    /// ⌘L: forget the blocks (a running one stays).
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.blocks.retain(Block::is_running);
+        self.selected = None;
+        self.save(cx);
+        cx.notify();
+    }
+
+    fn on_prev_block(&mut self, _: &crate::PrevBlock, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_block(true, cx);
+    }
+
+    fn on_next_block(&mut self, _: &crate::NextBlock, _: &mut Window, cx: &mut Context<Self>) {
+        self.step_block(false, cx);
+    }
+
+    pub fn step_block(&mut self, up: bool, cx: &mut Context<Self>) {
+        self.selected = block::step_selection(self.selected, self.blocks.len(), up);
+        if let Some(ix) = self.selected {
+            self.scroll.scroll_to_item(ix + view::FIRST_BLOCK_ITEM);
+        }
+        cx.notify();
+    }
+
+    pub fn select_block(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
+        self.selected = ix.filter(|i| *i < self.blocks.len());
+        cx.notify();
+    }
+
+    // -----------------------------------------------------------------------
+    // Copy, Open in grid, Show history
+    // -----------------------------------------------------------------------
+
+    fn on_copy_block(&mut self, _: &crate::CopyBlock, window: &mut Window, cx: &mut Context<Self>) {
+        let has_text_selection = !self.editor.read(cx).selected_text().to_string().is_empty();
+        match self.selected {
+            Some(ix) if !has_text_selection => self.open_copy_menu(ix, None, window, cx),
+            _ => cx.propagate(),
+        }
+    }
+
+    /// Copies part of block `ix`; a result format is remembered.
+    pub fn copy(&mut self, ix: usize, part: CopyPart, cx: &mut Context<Self>) {
+        let Some(block) = self.blocks.get(ix) else { return };
+        if let CopyPart::Result(f) | CopyPart::Both(f) = part {
+            self.copy_format = f;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(block.copy(part)));
+        self.copy_menu = None;
+        cx.notify();
+    }
+
+    pub fn copy_format(&self) -> CopyFormat {
+        self.copy_format
+    }
+
+    pub fn copy_menu_open(&self) -> bool {
+        self.copy_menu.is_some()
+    }
+
+    /// Open in grid: the block's last statement in a query tab.
+    pub fn open_in_grid(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(sql) = self.blocks.get(ix).and_then(|b| b.statements.last().cloned()) else { return };
+        self.copy_menu = None;
+        cx.emit(TerminalEvent::OpenInGrid { connection: self.connection, sql });
+    }
+
+    /// Show history: the block's last statement in phase 7's history tab.
+    pub fn show_history(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(sql) = self.blocks.get(ix).and_then(|b| b.statements.last().cloned()) else { return };
+        self.copy_menu = None;
+        cx.emit(TerminalEvent::ShowHistory { connection: self.connection, engine: self.engine, sql });
+    }
+
+    // -----------------------------------------------------------------------
+    // ⌃R
+    // -----------------------------------------------------------------------
+
+    fn on_search_history(&mut self, _: &crate::SearchHistory, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_search(window, cx);
+    }
+
+    pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((search, _)) = &self.search {
+            search.update(cx, |s, cx| s.focus(window, cx));
+            return;
+        }
+        let initial = self.input(cx);
+        let connection = self.connection;
+        let search = cx.new(|cx| HistorySearch::new(connection, initial.trim(), window, cx));
+        let sub = cx.subscribe_in(&search, window, |this, _, e: &SearchEvent, window, cx| {
+            this.search = None;
+            match e {
+                SearchEvent::Put(sql) => this.set_input(sql, window, cx),
+                SearchEvent::Run(sql) => {
+                    let sql = sql.clone();
+                    this.focus_prompt(window, cx);
+                    this.submit(&sql, window, cx);
+                }
+                SearchEvent::Close => {}
+            }
+            this.focus_prompt(window, cx);
+            cx.notify();
+        });
+        search.update(cx, |s, cx| s.focus(window, cx));
+        self.search = Some((search, sub));
+        cx.notify();
+    }
+
+    pub fn search(&self) -> Option<&Entity<HistorySearch>> {
+        self.search.as_ref().map(|(s, _)| s)
+    }
+
+    // -----------------------------------------------------------------------
+    // Commit gate and confirmations
+    // -----------------------------------------------------------------------
+
+    /// Commit or Roll back the open transaction (the gate's buttons).
+    pub fn end_transaction(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit(if commit { "COMMIT;" } else { "ROLLBACK;" }, window, cx);
+    }
+
+    pub fn dismiss_confirm(&mut self, cx: &mut Context<Self>) {
+        if let Some(c) = self.confirm.take()
+            && let Some(b) = self.block_mut(c.block)
+        {
+            b.lines.push(Line::muted("Not run."));
+            self.save(cx);
+        }
+        cx.notify();
+    }
+
+    /// Run anyway, after the gate asked.
+    pub fn confirm_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.running.is_some() {
+            return;
+        }
+        let Some(c) = self.confirm.take() else { return };
+        let Some(block) = self.block_mut(c.block) else { return };
+        block.mark = Mark::Running;
+        block.finished = None;
+        let id = c.block;
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let _ = run_step(&this, id, c.queued, Some(c.token), cx).await;
+            _ = this.update_in(cx, |this, window, cx| this.finish(id, window, cx));
+        });
+        self.start_running(id, task, cx);
+    }
+
+    pub fn confirming(&self) -> bool {
+        self.confirm.is_some()
+    }
+
+    // -----------------------------------------------------------------------
+    // Running
+    // -----------------------------------------------------------------------
+
+    fn start_running(&mut self, block: u64, task: Task<()>, cx: &mut Context<Self>) {
+        self.running = Some(Running { block, handle: None, cancelling: false, outcome: Mark::Ok, started: Instant::now(), _task: task });
+        self.scroll.scroll_to_bottom();
+        cx.emit(TerminalEvent::RunningChanged);
+        cx.notify();
+    }
+
+    fn launch(&mut self, input: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.launch_as(input, false, window, cx);
+    }
+
+    /// Runs `input` as a new block; `from_settings`: the settings sheet ran
+    /// it, and the block says so.
+    fn launch_as(&mut self, input: String, from_settings: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.next_block;
+        self.next_block += 1;
+        let mut block = Block::new(id, self.native_prompt(cx), input.clone());
+        block.from_settings = from_settings;
+        self.blocks.push(block);
+        self.selected = None;
+        let steps: VecDeque<Queued> = self.console.parse(&input).into_iter().map(Queued::typed).collect();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let mut queue = steps;
+            while let Some(q) = queue.pop_front() {
+                let left = queue.len();
+                match run_step(&this, id, q, None, cx).await {
+                    None => return,
+                    Some(Flow::Next(more)) => {
+                        for s in more.into_iter().rev() {
+                            queue.push_front(s);
+                        }
+                    }
+                    Some(Flow::Stop) => {
+                        let confirming = this.update(cx, |t, _| t.note_left(id, left)).unwrap_or(false);
+                        if !confirming && left > 0 {
+                            let line = Line::muted(format!("Stopped; the rest of the input was not run ({left} {}).", plural(left, "step", "steps")));
+                            _ = this.update(cx, |t, cx| t.push_lines(id, vec![line], Mark::Ok, cx));
+                        }
+                        break;
+                    }
+                }
+                if this.read_with(cx, |t, _| t.running.as_ref().is_none_or(|r| r.cancelling)).unwrap_or(true) {
+                    break;
+                }
+            }
+            _ = this.update_in(cx, |this, window, cx| this.finish(id, window, cx));
+        });
+        self.start_running(id, task, cx);
+    }
+
+    /// Records how many steps a confirmation left behind; whether one waits.
+    fn note_left(&mut self, block: u64, left: usize) -> bool {
+        match self.confirm.as_mut().filter(|c| c.block == block) {
+            Some(c) => {
+                c.left = left;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Esc / ⌃C while running: asks the server to cancel; a run that can't
+    /// be reached (still waiting, between `\watch` rounds) stops at once.
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        // Stopping a Reset stops its remaining commands too.
+        self.settings_queue.clear();
+        let Some(running) = self.running.as_mut() else { return };
+        running.cancelling = true;
+        match &running.handle {
+            Some(handle) if !handle.is_finished() => {
+                let canceller = handle.canceller();
+                let request = jnana_ui::on_tokio(cx, async move { canceller.cancel().await });
+                cx.spawn(async move |_, _| {
+                    let _ = request.await;
+                })
+                .detach();
+            }
+            _ => {
+                let id = running.block;
+                let elapsed = running.started.elapsed();
+                self.running = None;
+                if let Some(b) = self.block_mut(id) {
+                    b.elapsed = elapsed;
+                }
+                self.end_block(id, Mark::Cancelled, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn block_mut(&mut self, id: u64) -> Option<&mut Block> {
+        self.blocks.iter_mut().find(|b| b.id == id)
+    }
+
+    fn push_lines(&mut self, id: u64, lines: Vec<Line>, outcome: Mark, cx: &mut Context<Self>) {
+        if let Some(r) = self.running.as_mut().filter(|r| r.block == id) {
+            r.outcome = worse(r.outcome, outcome);
+        }
+        if let Some(b) = self.block_mut(id) {
+            b.lines.extend(lines);
+        }
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    fn finish(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(running) = self.running.take_if(|r| r.block == id) else { return };
+        let mark = if running.cancelling {
+            Mark::Cancelled
+        } else if self.confirm.as_ref().is_some_and(|c| c.block == id) {
+            Mark::Refused
+        } else {
+            running.outcome
+        };
+        if let Some(b) = self.block_mut(id) {
+            b.elapsed = running.started.elapsed();
+        }
+        self.end_block(id, mark, cx);
+        // The gate sits under the block that opened the transaction.
+        match self.txn(cx) {
+            Some(_) if self.txn_block.is_none() => self.txn_block = Some(id),
+            Some(_) => {}
+            None => self.txn_block = None,
+        }
+        if let Some(text) = self.put_back.take() {
+            self.set_input(&text, window, cx);
+        }
+        // The sheet's next command (Reset runs one block per command).
+        if let Some(command) = self.settings_queue.pop_front() {
+            self.launch_as(command, true, window, cx);
+            return;
+        }
+        if self.focus.contains_focused(window, cx) {
+            self.focus_prompt(window, cx);
+        }
+    }
+
+    fn end_block(&mut self, id: u64, mark: Mark, cx: &mut Context<Self>) {
+        let spool = self.spool.clone();
+        let Some(b) = self.block_mut(id) else { return };
+        b.mark = mark;
+        if mark == Mark::Cancelled {
+            b.lines.push(Line::muted("Cancelled."));
+        }
+        let now = chrono::Local::now();
+        b.finished = Some(now);
+        let (elapsed, text) = (b.elapsed, format!("{} {}\n{}", b.prompt, b.input, b.output_text()));
+        // The output file gets what the block shows, prompt and input first,
+        // the way the clients' spool files read. `\o` itself isn't written.
+        let writes_spool = !b.files().iter().any(|f| Some(f) == spool.as_ref());
+        if let Some(path) = spool.filter(|_| writes_spool)
+            && let Err(e) = files::append_output(&path, &text)
+        {
+            self.push_lines(id, vec![Line::new(LineKind::Error, format!("Could not write to {}: {e}", path.display()))], Mark::Ok, cx);
+        }
+        self.last_run = Some((mark, elapsed, now));
+        self.save(cx);
+        cx.emit(TerminalEvent::RunningChanged);
+        cx.emit(TerminalEvent::StateChanged);
+        cx.notify();
+    }
+
+    fn save(&self, cx: &App) {
+        store::save(self.id, &self.blocks, &self.recall, Some(&self.cwd), Some(self.console.snapshot()), cx);
+    }
+
+    /// Forgets the saved blocks (the tab was closed, not the app).
+    pub fn forget(&self, cx: &App) {
+        store::forget(self.id, cx);
+    }
+
+    pub fn last_run(&self) -> Option<(Mark, Duration, chrono::DateTime<chrono::Local>)> {
+        self.last_run
+    }
+
+    /// The session a run uses: ready, still opening (wait), or why not.
+    fn run_session(&mut self, cx: &mut Context<Self>) -> Attach {
+        #[cfg(feature = "test-support")]
+        if self.simulated.is_some() {
+            return Attach::Simulated;
+        }
+        if let Some(s) = self.session() {
+            return Attach::Ready(s.clone());
+        }
+        if self.held {
+            return Attach::Failed(format!("{} waits for Connect.", self.connection_name(cx)));
+        }
+        if let Link::Failed(m) = std::mem::replace(&mut self.link, Link::Closed) {
+            return Attach::Failed(format!("Couldn't open the terminal's connection: {m}"));
+        }
+        self.ensure_open(cx);
+        if self.is_opening() { Attach::Wait } else { Attach::Failed("Not connected. Reconnect, then run it again.".into()) }
+    }
+
+    /// Writes a statement's result into block `id`, with what follows it
+    /// (DBMS_OUTPUT before, mysql warnings after); the table, the mark and
+    /// what to do next.
+    fn take_result(&mut self, id: u64, r: &StatementResult, expanded: bool, in_txn: bool, cx: &mut Context<Self>) -> (Vec<Line>, Mark, OnError) {
+        let failed = matches!(r.outcome, Outcome::Error(_) | Outcome::Unknown(_));
+        let on_error = self.console.observe(r, in_txn);
+        let text = self.console.format(r, expanded);
+        let kind = if failed { LineKind::Error } else { LineKind::Out };
+        // "Ran as: …" (Oracle's LIMIT rewrite) says what was sent, so it
+        // comes first, muted; the other notes follow the result, one line
+        // each.
+        let notes: Vec<&str> = r.note.as_deref().map(|n| n.lines().collect()).unwrap_or_default();
+        let (ran_as, notes): (Vec<&str>, Vec<&str>) = notes.into_iter().partition(|n| n.starts_with("Ran as"));
+        let mut lines: Vec<Line> = ran_as.into_iter().map(|n| Line::new(LineKind::Muted, n)).collect();
+        if !text.is_empty() {
+            lines.extend(text.lines().map(|l| Line::new(kind, l)));
+        }
+        lines.extend(notes.into_iter().map(|n| Line::new(LineKind::Note, n)));
+        if let Some(b) = self.block_mut(id) {
+            b.statements.push(r.sql.clone());
+            if let Outcome::Rows(rows) = &r.outcome {
+                b.table = Some(Table::from_result(rows));
+            }
+        }
+        let _ = cx;
+        (lines, if failed { Mark::Error } else { Mark::Ok }, on_error)
+    }
+
+    /// Refused: "Not run: {why}", then the alternative, else that nothing
+    /// was sent.
+    fn refusal_lines(&self, why: &str, instead: &str, cx: &App) -> Vec<Line> {
+        let mut out = vec![Line::new(LineKind::Refused, format!("Not run: {why}"))];
+        out.push(if instead.is_empty() {
+            Line::muted(format!("Nothing was sent to {}.", self.connection_name(cx)))
+        } else {
+            Line::muted(instead.to_string())
+        });
+        out
+    }
+
+    fn gate_lines(&mut self, id: u64, queued: &Queued, c: jnana_db::Confirmation, cx: &mut Context<Self>) -> Vec<Line> {
+        let name = self.connection_name(cx);
+        let mut lines: Vec<Line> = c
+            .reasons
+            .iter()
+            .map(|r| {
+                Line::new(
+                    LineKind::Note,
+                    match r {
+                        jnana_db::Reason::UnboundedWrite { verb, table } => {
+                            format!("{verb} has no WHERE: it changes every row of {}.", table.as_deref().unwrap_or("the table"))
+                        }
+                        jnana_db::Reason::ImplicitCommit { verb, .. } => format!("{verb} commits at once on {name}; it can't be rolled back."),
+                        jnana_db::Reason::AnalyzeRuns { verb } => format!("EXPLAIN ANALYZE runs the {verb}."),
+                    },
+                )
+            })
+            .collect();
+        lines.push(Line::muted("Run anyway, or Esc to leave it."));
+        self.confirm = Some(PendingConfirm { block: id, queued: queued.clone(), token: c.token, left: 0 });
+        lines
+    }
+
+    // -----------------------------------------------------------------------
+    // Test support
+    // -----------------------------------------------------------------------
+
+    /// Runs answer from `answer` instead of a server (headless tests).
+    #[cfg(feature = "test-support")]
+    pub fn simulate(&mut self, answer: Simulated) {
+        self.simulated = Some(answer);
+        self.link = Link::Closed;
+    }
+}
+
+/// What [`TerminalTab::run_session`] found.
+enum Attach {
+    Ready(Arc<UserSession>),
+    Wait,
+    Failed(String),
+    #[cfg(feature = "test-support")]
+    Simulated,
+}
+
+fn placeholder(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Postgres => "Type SQL, or \\? for commands",
+        Engine::MySql => "Type SQL, or help for commands",
+        Engine::Oracle => "Type SQL, or HELP for commands",
+    }
+}
+
+fn plural(n: usize, one: &'static str, many: &'static str) -> &'static str {
+    if n == 1 { one } else { many }
+}
+
+fn worse(a: Mark, b: Mark) -> Mark {
+    let rank = |m: Mark| match m {
+        Mark::Ok | Mark::Running => 0,
+        Mark::Refused => 1,
+        Mark::Error => 2,
+        Mark::Cancelled => 3,
+    };
+    if rank(b) > rank(a) { b } else { a }
+}
+
+fn is_production(p: &jnana_db::ConnectionProfile) -> bool {
+    p.environment == Some(jnana_db::Environment::Production)
+}
+
+/// Waits for the terminal's session; `None` when the tab is gone, else the
+/// session (or `None` in a simulated run) or why there is none.
+async fn attach(this: &WeakEntity<TerminalTab>, cx: &mut AsyncWindowContext) -> Option<Result<Option<Arc<UserSession>>, String>> {
+    loop {
+        match this.update(cx, |t, cx| t.run_session(cx)).ok()? {
+            Attach::Ready(s) => return Some(Ok(Some(s))),
+            Attach::Failed(m) => return Some(Err(m)),
+            #[cfg(feature = "test-support")]
+            Attach::Simulated => return Some(Ok(None)),
+            Attach::Wait => {
+                if this.read_with(cx, |t, _| t.running.as_ref().is_none_or(|r| r.cancelling)).unwrap_or(true) {
+                    return Some(Err("Cancelled before the terminal's connection opened.".into()));
+                }
+                cx.background_executor().timer(OPEN_POLL).await;
+            }
+        }
+    }
+}
+
+/// Runs a future on the database runtime from a window task; `None` when
+/// the tab is already gone.
+async fn on_db<F>(this: &WeakEntity<TerminalTab>, _cx: &mut AsyncWindowContext, fut: F) -> Option<F::Output>
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    this.upgrade()?;
+    // `on_tokio`'s future borrows the context it is given; a `'static` unit
+    // keeps it free of the window's.
+    Some(jnana_ui::on_tokio(&(), fut).await)
+}
+
+fn push(this: &WeakEntity<TerminalTab>, id: u64, lines: Vec<Line>, mark: Mark, cx: &mut AsyncWindowContext) -> Option<()> {
+    this.update(cx, |t, cx| t.push_lines(id, lines, mark, cx)).ok()
+}
+
+/// One step of block `id` (`token`: an answered confirmation); `None` when
+/// the tab is gone.
+async fn run_step(this: &WeakEntity<TerminalTab>, id: u64, q: Queued, token: Option<ConfirmToken>, cx: &mut AsyncWindowContext) -> Option<Flow> {
+    let (cwd, name) = this.read_with(cx, |t, cx| (t.cwd.clone(), t.connection_name(cx))).ok()?;
+    let base = q.file.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+    let resolve = |p: &Path| files::resolve(p, base.as_deref(), &cwd);
+    match q.step.clone() {
+        Step::Sql { text, expanded, output } => {
+            return run_sql(this, id, &q, &text, expanded, output.map(|p| resolve(&p)), token, cx).await;
+        }
+        Step::Watch { text, every, expanded } => return run_watch(this, id, &q, &text, every, expanded, cx).await,
+        Step::Output(text) => {
+            if !text.is_empty() {
+                push(this, id, text.lines().map(Line::out).collect(), Mark::Ok, cx)?;
+            }
+        }
+        Step::Input(text) => {
+            this.update(cx, |t, _| t.put_back = Some(text)).ok()?;
+        }
+        Step::Error(message) => {
+            push(this, id, message.lines().map(|l| Line::new(LineKind::Error, l)).collect(), Mark::Error, cx)?;
+        }
+        Step::Quit => {
+            this.update(cx, |_, cx| cx.emit(TerminalEvent::Quit)).ok()?;
+            return Some(Flow::Stop);
+        }
+        Step::Meta(meta) => return run_meta(this, id, meta, cx).await,
+        Step::Refused { why, instead, .. } => {
+            let lines = this.read_with(cx, |t, cx| t.refusal_lines(&why, &instead, cx)).ok()?;
+            push(this, id, lines, Mark::Refused, cx)?;
+        }
+        Step::Unsupported { command } => {
+            let lines = vec![
+                Line::new(LineKind::Refused, format!("{}.", console::unsupported_message(&command))),
+                Line::muted(format!("Nothing was sent to {name}.")),
+            ];
+            push(this, id, lines, Mark::Refused, cx)?;
+        }
+        Step::Edit { text } => {
+            this.update(cx, |t, cx| {
+                let text = if text.trim().is_empty() {
+                    t.console
+                        .last_statement()
+                        .map(str::to_string)
+                        .or_else(|| t.blocks.iter().rev().find_map(|b| b.statements.last().cloned()))
+                        .unwrap_or_default()
+                } else {
+                    text
+                };
+                cx.emit(TerminalEvent::EditInScratch { connection: t.connection, text });
+                t.push_lines(id, vec![Line::muted(format!("Opened in the {name} scratch tab."))], Mark::Ok, cx);
+            })
+            .ok()?;
+        }
+        Step::File(op) => return run_file(this, id, &q, op, &resolve, token, cx).await,
+    }
+    Some(Flow::Next(Vec::new()))
+}
+
+/// A statement through the gate on the terminal's session.
+#[allow(clippy::too_many_arguments)]
+async fn run_sql(
+    this: &WeakEntity<TerminalTab>,
+    id: u64,
+    q: &Queued,
+    text: &str,
+    expanded: bool,
+    output: Option<PathBuf>,
+    token: Option<ConfirmToken>,
+    cx: &mut AsyncWindowContext,
+) -> Option<Flow> {
+    if text.trim().is_empty() {
+        return Some(Flow::Next(Vec::new()));
+    }
+    let session = match attach(this, cx).await? {
+        Ok(s) => s,
+        Err(m) => {
+            push(this, id, vec![Line::new(LineKind::Error, m)], Mark::Error, cx)?;
+            return Some(Flow::Stop);
+        }
+    };
+    // Decision 10: server-side files go through as SQL, with a warning on Production.
+    let (engine, production, title, row_limit) = this
+        .read_with(cx, |t, cx| (t.engine, t.is_production(cx), t.title(), ConnectionRegistry::global(cx).read(cx).row_limit(cx)))
+        .ok()?;
+    if production && let Some(w) = console::server_side_file(engine, text) {
+        push(this, id, vec![Line::new(LineKind::Note, w)], Mark::Ok, cx)?;
+    }
+    let gated = match &session {
+        Some(session) => {
+            let (handle, done) = session.start_console(text, row_limit, record::request(&title, token, q.file.clone()));
+            this.update(cx, |t, _| {
+                if let Some(r) = t.running.as_mut().filter(|r| r.block == id) {
+                    r.handle = Some(handle);
+                }
+            })
+            .ok()?;
+            match done.await {
+                Ok(g) => g,
+                // The run was dropped before it finished (the tab closed).
+                Err(_) => return Some(Flow::Stop),
+            }
+        }
+        None => simulated(this, text, cx).await?,
+    };
+    let in_txn = session.as_ref().is_some_and(|s| s.snapshot().txn.is_some());
+    match gated {
+        Gated::Ran(r) => {
+            let (mut lines, mark, on_error) = this.update(cx, |t, cx| t.take_result(id, &r, expanded, in_txn, cx)).ok()?;
+            // What the console reads after the statement: DBMS_OUTPUT goes
+            // above the result, mysql warnings below it.
+            if let Some(session) = &session {
+                let follow = this.read_with(cx, |t, _| t.console.follow_up(&r.sql)).ok()?;
+                for meta in follow {
+                    match meta {
+                        Meta::ServerOutput => {
+                            let s = session.clone();
+                            let read = on_db(this, cx, async move { console::server_output(&s).await }).await?;
+                            let shown = this.update(cx, |t, _| read.ok().and_then(|l| t.console.server_output(l))).ok()?;
+                            if let Some(text) = shown {
+                                let mut above: Vec<Line> = text.lines().map(Line::out).collect();
+                                above.append(&mut lines);
+                                lines = above;
+                            }
+                        }
+                        other => {
+                            let (s, f) = (session.clone(), this.read_with(cx, |t, _| t.console.formatter()).ok()?);
+                            if let Ok(text) = on_db(this, cx, async move { console::describe(&s, &other, &f).await }).await?
+                                && !text.is_empty()
+                            {
+                                lines.extend(text.lines().map(Line::out));
+                            }
+                        }
+                    }
+                }
+            }
+            // psql `\g file`: the result goes to the file instead.
+            if let Some(path) = output.filter(|_| mark == Mark::Ok) {
+                let text = lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+                lines = match files::write_text(&path, &format!("{text}\n")) {
+                    Ok(()) => vec![Line::linked(LineKind::Muted, format!("Wrote the result to {}", path.display()), path)],
+                    Err(e) => vec![Line::linked(LineKind::Error, format!("{}: {e}", path.display()), path)],
+                };
+            }
+            push(this, id, lines, mark, cx)?;
+            match on_error {
+                OnError::Continue => Some(Flow::Next(Vec::new())),
+                OnError::Stop { then } => {
+                    if let (Some(end), Some(session)) = (then, &session) {
+                        let sql = match end {
+                            EndTxn::Commit => "COMMIT",
+                            EndTxn::Rollback => "ROLLBACK",
+                        };
+                        let (handle, done) = session.start_console(sql, 0, record::request(&title, None, None));
+                        let ended = done.await;
+                        drop(handle);
+                        if let Ok(Gated::Ran(r)) = ended {
+                            let (lines, mark, _) = this.update(cx, |t, cx| t.take_result(id, &r, false, false, cx)).ok()?;
+                            push(this, id, lines, mark, cx)?;
+                        }
+                    }
+                    Some(Flow::Stop)
+                }
+            }
+        }
+        Gated::NeedsConfirmation(c) => {
+            let lines = this.update(cx, |t, cx| t.gate_lines(id, q, c, cx)).ok()?;
+            push(this, id, lines, Mark::Refused, cx)?;
+            Some(Flow::Stop)
+        }
+        Gated::Refused(r) => {
+            let lines = this.read_with(cx, |t, cx| t.refusal_lines(&r.message, "", cx)).ok()?;
+            push(this, id, lines, Mark::Refused, cx)?;
+            Some(Flow::Stop)
+        }
+    }
+}
+
+/// psql `\watch`: the statement again every `every`, until Esc.
+async fn run_watch(
+    this: &WeakEntity<TerminalTab>,
+    id: u64,
+    q: &Queued,
+    text: &str,
+    every: Duration,
+    expanded: bool,
+    cx: &mut AsyncWindowContext,
+) -> Option<Flow> {
+    loop {
+        let header = format!("{} (every {})", chrono::Local::now().format("%a %d %b %Y %H:%M:%S"), crate::prompt::duration(every));
+        push(this, id, vec![Line::muted(header)], Mark::Ok, cx)?;
+        if let Flow::Stop = run_sql(this, id, q, text, expanded, None, None, cx).await? {
+            return Some(Flow::Stop);
+        }
+        push(this, id, vec![Line::out("")], Mark::Ok, cx)?;
+        cx.background_executor().timer(every).await;
+        if this.read_with(cx, |t, _| t.running.as_ref().is_none_or(|r| r.cancelling || r.block != id)).unwrap_or(true) {
+            return Some(Flow::Stop);
+        }
+    }
+}
+
+/// A catalog or session command, run with `describe`.
+async fn run_meta(this: &WeakEntity<TerminalTab>, id: u64, meta: Meta, cx: &mut AsyncWindowContext) -> Option<Flow> {
+    let session = match attach(this, cx).await? {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            push(this, id, vec![Line::muted("(no server in this run)")], Mark::Ok, cx)?;
+            return Some(Flow::Next(Vec::new()));
+        }
+        Err(m) => {
+            push(this, id, vec![Line::new(LineKind::Error, m)], Mark::Error, cx)?;
+            return Some(Flow::Stop);
+        }
+    };
+    let text = if meta == Meta::ServerOutput {
+        let s = session.clone();
+        match on_db(this, cx, async move { console::server_output(&s).await }).await? {
+            Ok(lines) => Ok(this.update(cx, |t, _| t.console.server_output(lines)).ok()?.unwrap_or_default()),
+            Err(e) => Err(e),
+        }
+    } else {
+        let f = this.read_with(cx, |t, _| t.console.formatter()).ok()?;
+        on_db(this, cx, async move { console::describe(&session, &meta, &f).await }).await?
+    };
+    match text {
+        Ok(text) => push(this, id, text.lines().map(Line::out).collect(), Mark::Ok, cx)?,
+        Err(e) => push(this, id, format!("{e:#}").lines().map(|l| Line::new(LineKind::Error, l)).collect(), Mark::Error, cx)?,
+    }
+    Some(Flow::Next(Vec::new()))
+}
+
+/// A file command: the console parsed it, the terminal does the I/O.
+async fn run_file(
+    this: &WeakEntity<TerminalTab>,
+    id: u64,
+    q: &Queued,
+    op: FileOp,
+    resolve: &dyn Fn(&Path) -> PathBuf,
+    token: Option<ConfirmToken>,
+    cx: &mut AsyncWindowContext,
+) -> Option<Flow> {
+    let failed = |path: &Path, e: std::io::Error| vec![Line::linked(LineKind::Error, format!("{}: {e}", path.display()), path.to_path_buf())];
+    match op {
+        FileOp::Execute { path, relative } => {
+            // Decision 11: relative paths resolve from the folder of the file
+            // being run (`\ir`, `@@`, and `\i`, `@` inside a file alike).
+            let _ = relative;
+            let path = resolve(&path);
+            if q.depth >= MAX_DEPTH {
+                push(this, id, vec![Line::new(LineKind::Error, format!("{}: files nested more than {MAX_DEPTH} deep; stopped.", path.display()))], Mark::Error, cx)?;
+                return Some(Flow::Stop);
+            }
+            match files::read_text(&path) {
+                Err(e) => {
+                    push(this, id, failed(&path, e), Mark::Error, cx)?;
+                    return Some(Flow::Stop);
+                }
+                Ok(text) => {
+                    let steps = this.update(cx, |t, _| t.console.parse_script(&text)).ok()?;
+                    let n = steps.iter().filter(|s| matches!(s, Step::Sql { .. } | Step::Watch { .. })).count();
+                    let header = format!("{} · {n} {}", path.display(), plural(n, "statement", "statements"));
+                    push(this, id, vec![Line::linked(LineKind::Muted, header, path.clone())], Mark::Ok, cx)?;
+                    let mut out = Vec::new();
+                    let mut i = 0;
+                    for s in steps {
+                        if let Step::Sql { text, .. } = &s {
+                            i += 1;
+                            let first = text.lines().next().unwrap_or_default();
+                            let line = format!("{i} of {n}   {first}");
+                            out.push(Queued { step: Step::Output(String::new()), file: Some(path.clone()), depth: q.depth + 1 });
+                            out.push(Queued { step: Step::Output(line), file: Some(path.clone()), depth: q.depth + 1 });
+                        }
+                        out.push(Queued { step: s, file: Some(path.clone()), depth: q.depth + 1 });
+                    }
+                    return Some(Flow::Next(out));
+                }
+            }
+        }
+        FileOp::LoadStatement { path } => {
+            let path = resolve(&path);
+            match files::read_text(&path) {
+                Err(e) => push(this, id, failed(&path, e), Mark::Error, cx)?,
+                Ok(text) => {
+                    this.update(cx, |t, _| t.put_back = Some(text.trim_end().to_string())).ok()?;
+                    push(this, id, vec![Line::linked(LineKind::Muted, format!("Loaded {} into the prompt.", path.display()), path)], Mark::Ok, cx)?;
+                }
+            }
+        }
+        FileOp::WriteOutput { path: None, .. } => {
+            let was = this.update(cx, |t, _| t.spool.take()).ok()?;
+            let text = match was {
+                Some(p) => vec![Line::linked(LineKind::Muted, format!("Output comes back here; {} is closed.", p.display()), p)],
+                None => vec![Line::muted("Output already comes here.")],
+            };
+            push(this, id, text, Mark::Ok, cx)?;
+        }
+        FileOp::WriteOutput { path: Some(path), append } => {
+            let path = resolve(&path);
+            match files::start_output(&path, append) {
+                Err(e) => push(this, id, failed(&path, e), Mark::Error, cx)?,
+                Ok(()) => {
+                    this.update(cx, |t, _| t.spool = Some(path.clone())).ok()?;
+                    let verb = if append { "Output is added to" } else { "Output goes to" };
+                    push(
+                        this,
+                        id,
+                        vec![
+                            Line::linked(LineKind::Out, format!("{verb} {}", path.display()), path),
+                            Line::muted("Results are also written there until the output file is closed."),
+                        ],
+                        Mark::Ok,
+                        cx,
+                    )?;
+                }
+            }
+        }
+        FileOp::WriteStatement { path, text, append } => {
+            let path = resolve(&path);
+            let body = if text.ends_with('\n') { text } else { format!("{text}\n") };
+            let written = if append { files::append_text(&path, &body) } else { files::write_text(&path, &body) };
+            match written {
+                Err(e) => push(this, id, failed(&path, e), Mark::Error, cx)?,
+                Ok(()) => push(this, id, vec![Line::linked(LineKind::Out, format!("Wrote the statement to {}", path.display()), path)], Mark::Ok, cx)?,
+            }
+        }
+        FileOp::WriteData { query, path, format } => {
+            let session = match attach(this, cx).await? {
+                Ok(Some(s)) => s,
+                Ok(None) => return Some(Flow::Next(Vec::new())),
+                Err(m) => {
+                    push(this, id, vec![Line::new(LineKind::Error, m)], Mark::Error, cx)?;
+                    return Some(Flow::Stop);
+                }
+            };
+            let title = this.read_with(cx, |t, _| t.title()).ok()?;
+            let req = record::request(&title, token, q.file.clone());
+            let copied = on_db(this, cx, async move { console::copy_out(&session, &query, &format, req).await }).await?;
+            match copied {
+                Err(e) => push(this, id, format!("{e:#}").lines().map(|l| Line::new(LineKind::Error, l)).collect(), Mark::Error, cx)?,
+                Ok(Gated::Ran(c)) => {
+                    let summary = this.read_with(cx, |t, _| t.console.copied(c.rows, c.elapsed)).ok()?;
+                    let mut lines: Vec<Line> = Vec::new();
+                    match path.map(|p| resolve(&p)) {
+                        // `to stdout`: the data in the block.
+                        None => lines.extend(c.text.lines().map(Line::out)),
+                        Some(path) => match files::write_text(&path, &c.text) {
+                            Err(e) => {
+                                push(this, id, failed(&path, e), Mark::Error, cx)?;
+                                return Some(Flow::Stop);
+                            }
+                            Ok(()) => lines.push(Line::linked(
+                                LineKind::Muted,
+                                format!("Wrote {} {} to {}", c.rows, plural(c.rows as usize, "row", "rows"), path.display()),
+                                path,
+                            )),
+                        },
+                    }
+                    lines.extend(summary.lines().map(Line::out));
+                    push(this, id, lines, Mark::Ok, cx)?;
+                }
+                Ok(Gated::NeedsConfirmation(c)) => {
+                    let lines = this.update(cx, |t, cx| t.gate_lines(id, q, c, cx)).ok()?;
+                    push(this, id, lines, Mark::Refused, cx)?;
+                    return Some(Flow::Stop);
+                }
+                Ok(Gated::Refused(r)) => {
+                    let lines = this.read_with(cx, |t, cx| t.refusal_lines(&r.message, "", cx)).ok()?;
+                    push(this, id, lines, Mark::Refused, cx)?;
+                    return Some(Flow::Stop);
+                }
+            }
+        }
+        FileOp::ReadData { path, table, columns, format } => {
+            let path = resolve(&path);
+            let data = match files::read_text(&path) {
+                Ok(d) => d,
+                Err(e) => {
+                    push(this, id, failed(&path, e), Mark::Error, cx)?;
+                    return Some(Flow::Stop);
+                }
+            };
+            let session = match attach(this, cx).await? {
+                Ok(Some(s)) => s,
+                Ok(None) => return Some(Flow::Next(Vec::new())),
+                Err(m) => {
+                    push(this, id, vec![Line::new(LineKind::Error, m)], Mark::Error, cx)?;
+                    return Some(Flow::Stop);
+                }
+            };
+            push(this, id, vec![Line::linked(LineKind::Muted, format!("Reading {}", path.display()), path.clone())], Mark::Ok, cx)?;
+            let title = this.read_with(cx, |t, _| t.title()).ok()?;
+            // Through the Production gate like any typed write.
+            let req = record::request(&title, token, q.file.clone());
+            let started = Instant::now();
+            let loaded = on_db(this, cx, async move { console::copy_in(&session, &table, &columns, &format, &data, req).await }).await?;
+            match loaded {
+                Err(e) => push(this, id, format!("{e:#}").lines().map(|l| Line::new(LineKind::Error, l)).collect(), Mark::Error, cx)?,
+                Ok(Gated::Ran(n)) => {
+                    let summary = this.read_with(cx, |t, _| t.console.copied(n, started.elapsed())).ok()?;
+                    push(this, id, summary.lines().map(Line::out).collect(), Mark::Ok, cx)?;
+                }
+                Ok(Gated::NeedsConfirmation(c)) => {
+                    let lines = this.update(cx, |t, cx| t.gate_lines(id, q, c, cx)).ok()?;
+                    push(this, id, lines, Mark::Refused, cx)?;
+                    return Some(Flow::Stop);
+                }
+                Ok(Gated::Refused(r)) => {
+                    let lines = this.read_with(cx, |t, cx| t.refusal_lines(&r.message, "", cx)).ok()?;
+                    push(this, id, lines, Mark::Refused, cx)?;
+                    return Some(Flow::Stop);
+                }
+            }
+        }
+    }
+    Some(Flow::Next(Vec::new()))
+}
+
+/// A simulated run's answer (headless tests); never without the feature.
+#[cfg(feature = "test-support")]
+async fn simulated(this: &WeakEntity<TerminalTab>, text: &str, cx: &mut AsyncWindowContext) -> Option<Gated<StatementResult>> {
+    let answer = this.read_with(cx, |t, _| t.simulated.clone()).ok()??;
+    match answer(text) {
+        Some(g) => Some(g),
+        None => std::future::pending().await,
+    }
+}
+
+#[cfg(not(feature = "test-support"))]
+async fn simulated(_: &WeakEntity<TerminalTab>, _: &str, _: &mut AsyncWindowContext) -> Option<Gated<StatementResult>> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_worst_mark_wins() {
+        assert_eq!(worse(Mark::Ok, Mark::Refused), Mark::Refused);
+        assert_eq!(worse(Mark::Error, Mark::Refused), Mark::Error);
+        assert_eq!(worse(Mark::Error, Mark::Cancelled), Mark::Cancelled);
+    }
+
+    #[test]
+    fn placeholders_name_each_clients_help() {
+        assert!(placeholder(Engine::Postgres).contains("\\?"));
+        assert!(placeholder(Engine::MySql).contains("help"));
+        assert!(placeholder(Engine::Oracle).contains("HELP"));
+    }
+}

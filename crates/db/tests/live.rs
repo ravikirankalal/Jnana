@@ -449,8 +449,8 @@ async fn exercise(case: Case) -> Arc<Connection> {
     // Streaming: first chunk right away, then bigger chunks, limit respected.
     let (tx, mut rx) = tokio::sync::mpsc::channel(16);
     let runner = conn.clone();
-    let script = format!("{};\n{}", case.big_select, case.zero_rows);
-    let task = jnana_db::spawn(async move { runner.run_streaming(&script, 5_000, RunRequest::default(), tx).await });
+    let streamed = format!("{};\n{}", case.big_select, case.zero_rows);
+    let task = jnana_db::spawn(async move { runner.run_streaming(&streamed, 5_000, RunRequest::default(), tx).await });
     let mut chunks: Vec<usize> = Vec::new();
     let mut ncols = Vec::new();
     let mut done = Vec::new();
@@ -525,6 +525,26 @@ async fn exercise(case: Case) -> Arc<Connection> {
     let r = one(&conn, &conn.preview_sql(obj, 5), 100).await;
     assert_eq!(rows(&r).row_count(), 5);
 
+    if case.engine == Engine::Oracle {
+        // Oracle has no LIMIT: a query tab's statement, and each statement
+        // of a script, is sent with FETCH FIRST / OFFSET (decision 13); the
+        // result keeps the typed text and says what ran.
+        let typed = "SELECT id FROM customers ORDER BY id LIMIT 2";
+        let Gated::Ran(Some((_, r))) = step("LIMIT at the cursor", conn.run_statement_at(typed, 0, 100, RunRequest::default())).await
+        else {
+            panic!("{typed}: not run")
+        };
+        assert_eq!(r.sql, typed);
+        assert_eq!(rows(&r).row_count(), 2);
+        assert_eq!(r.note.as_deref(), Some("Ran as: … FETCH FIRST 2 ROWS ONLY (Oracle has no LIMIT)"));
+        let rs = script(&conn, "SELECT id FROM customers ORDER BY id LIMIT 1;\nSELECT id FROM customers ORDER BY id LIMIT 1 OFFSET 1", 100).await;
+        assert_eq!(rs.len(), 2);
+        assert!(rs.iter().all(|r| rows(r).row_count() == 1 && r.note.as_deref().is_some_and(|n| n.starts_with("Ran as: …"))), "{rs:?}");
+        assert_ne!(rows(&rs[0]).cell(0, 0), rows(&rs[1]).cell(0, 0), "OFFSET 1 skips the first row");
+        // Activity shows what was sent.
+        assert!(log.since(0).iter().any(|e| e.origin == Origin::User && e.sql.contains("FETCH FIRST 2 ROWS ONLY")));
+    }
+
     // Query plans.
     let plan = explain(&conn, case.typed_select, false).await.expect("explain");
     eprintln!("{}: plan root {:?} ({} nodes)", case.engine.label(), plan.root.op, plan.root.iter().len());
@@ -590,10 +610,18 @@ fn live_postgres() {
         conn.set_history(Some(history.clone()));
         one(&conn, "SELECT 42", 10).await;
         one(&conn, "SELECT * FROM no_such_table", 10).await;
+        // Written in the background.
+        history.flush();
         let recent = history.recent(Some(conn.profile.id), 10);
         assert_eq!(recent.len(), 2, "{recent:?}");
         assert!(!recent[0].ok && recent[0].summary.contains("42P01"));
         assert!(recent[1].ok && recent[1].sql == "SELECT 42");
+        // The read's result is kept; the error's run has none.
+        let key = jnana_db::QueryKey::of(conn.profile.id, Engine::Postgres, "select 42;");
+        let page = history.runs(key, &jnana_db::RunFilter::default(), None, 10).expect("runs");
+        assert_eq!(page.runs.len(), 1);
+        let kept = history.run_result(page.runs[0].id).expect("result").expect("kept");
+        assert_eq!(kept.cell(0, 0), Some("42"));
         conn.set_history(None);
         std::fs::remove_dir_all(&dir).ok();
 
@@ -1501,7 +1529,28 @@ async fn kill_session(engine: Engine, killer: &Connection, id: &str) {
         Engine::Oracle => format!("ALTER SYSTEM KILL SESSION '{id}' IMMEDIATE"),
     };
     let r = one(killer, &sql, 10).await;
-    assert!(!matches!(r.outcome, Outcome::Error(_)), "the kill failed: {r:?}");
+    assert_killed(engine, killer, id, &r).await;
+}
+
+/// Checks a kill statement's result. Oracle answers ORA-00031 "session
+/// marked for kill" when the session can't end at once (it is in a call or
+/// a network wait): the kill is pending, not refused, so this waits (within
+/// [`STEP`]) until the session is gone from v$session.
+async fn assert_killed(engine: Engine, killer: &Connection, id: &str, r: &StatementResult) {
+    match &r.outcome {
+        Outcome::Error(e) if engine == Engine::Oracle && e.contains("ORA-00031") => {
+            let (sid, serial) = id.split_once(',').expect("an Oracle session id is sid,serial");
+            let sql = format!("SELECT count(*) FROM v$session WHERE sid = {sid} AND serial# = {serial}");
+            step("the session marked for kill ends", async {
+                while count(killer, &sql).await != "0" {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await;
+        }
+        Outcome::Error(_) => panic!("the kill failed: {r:?}"),
+        _ => {}
+    }
 }
 
 /// Waits (within [`STEP`]) until `done` holds: the pool settles on the
@@ -1973,7 +2022,7 @@ async fn sessions_per_tab(engine: Engine) {
             Engine::Oracle => format!("ALTER SYSTEM KILL SESSION '{id}' IMMEDIATE"),
         };
         let killed = one(&admin, &kill_sql, 10).await;
-        assert!(!matches!(killed.outcome, Outcome::Error(_)), "{}: the kill failed: {killed:?}", engine.label());
+        assert_killed(engine, &admin, &id, &killed).await;
         assert!(!step("S2 alive?", s2.check_alive()).await, "{}: S2 survived the kill", engine.label());
         assert_eq!(s2.snapshot().link, Link::Lost);
         assert_eq!(s3.snapshot().epoch, Epoch::FIRST);

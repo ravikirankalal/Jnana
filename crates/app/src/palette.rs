@@ -30,6 +30,7 @@ use jnana_connections::ConnectionRegistry;
 use jnana_ui::PaneLayout;
 use jnana_ui::actions::key_binding;
 
+pub use index::Scope;
 pub use sources::{OpenConnection, OpenTabs};
 
 use crate::workspace::Workspace;
@@ -60,14 +61,35 @@ pub fn init(cx: &mut App) {
 }
 
 /// Opens the palette over the window. `open` is the window's tabs; the
-/// workspace passes them in because it calls this while it is being updated.
+/// workspace passes them in because it calls this while it is being
+/// updated. The palette opens once that update is over, so it can read the
+/// workspace too (the terminal in front, for its settings commands).
 pub fn open_palette(workspace: WeakEntity<Workspace>, open: OpenTabs, window: &mut Window, cx: &mut App) {
+    open_palette_in(workspace, Scope::All, open, window, cx);
+}
+
+/// Opens the palette in `scope`, its chip already in the box: ⌘Y opens it
+/// in [`Scope::Queries`], Recent queries (phase 7 decision 8).
+pub fn open_palette_in(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, window: &mut Window, cx: &mut App) {
+    window.defer(cx, move |window, cx| open_now(workspace, scope, open, window, cx));
+}
+
+/// The terminal in front, as the terminal settings commands name it.
+fn front_terminal(workspace: &WeakEntity<Workspace>, cx: &App) -> Option<commands::FrontTerminal> {
+    let terminal = workspace.upgrade()?.read(cx).front_terminal()?;
+    let terminal = terminal.read(cx);
+    let connection = ConnectionRegistry::global(cx).read(cx).profile(terminal.connection()).map(|p| p.display_name());
+    Some(commands::FrontTerminal { name: terminal.title().to_string(), connection: connection.unwrap_or_default() })
+}
+
+fn open_now(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, window: &mut Window, cx: &mut App) {
     let registry = ConnectionRegistry::global(cx).read(cx);
     let front_name = open.active.and_then(|id| registry.profile(id).map(|p| p.display_name()));
     let dock = PaneLayout::global(cx).output_dock();
     let dark = cx.theme().is_dark();
-    let commands = commands::all(front_name.as_deref(), dock, dark);
-    let view = cx.new(|cx| PaletteView::new(workspace, open, commands, window, cx));
+    let terminal = front_terminal(&workspace, cx);
+    let commands = commands::all(front_name.as_deref(), dock, dark, terminal.as_ref());
+    let view = cx.new(|cx| PaletteView::new(workspace, open, commands, scope, window, cx));
     // 960px, as drawn.
     let width = rems(64.).to_pixels(window.rem_size());
     let first = std::cell::Cell::new(true);

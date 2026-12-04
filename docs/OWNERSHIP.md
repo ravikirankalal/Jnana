@@ -20,14 +20,17 @@ crates, reviews, integrates, commits and pushes. Code owners write the code.
 |---|---|---|
 | **db-owner** | `crates/db/**` (incl. `vendor/oracle-rs`), `dev/**` | Engines, sessions, cancel, introspection, activity log, store, formatting, live tests |
 | **shell-owner** | `crates/ui/**`, `crates/connections/**`, `crates/app/**`, `crates/scripts/**` | Theme, tokio bridge, actions + keymap, connection manager + dialog, window shell (title bar, sidebar slot, tabs, status bar), ⌘K palette, Preferences, script folders |
-| **query-owner** | `crates/query/**`, `crates/activity/**` | Query tab (editor, run/cancel, results grid, messages), Activity view |
+| **query-owner** | `crates/query/**`, `crates/activity/**`, `crates/history/**` (phase 7) | Query tab (editor, run/cancel, results grid, messages), Activity view, history tab (timeline, filters, read-only grid, compare) |
 | **explorer-owner** | `crates/explorer/**`, `crates/app/src/palette.rs`, `crates/app/src/palette/**` | Sidebar: connection list + schema tree, filter, preview actions |
+| **terminal-owner** | `crates/terminal/**`; for phase 6 also the terminal's hooks in `crates/app/**` (tab kind, ⌃`, palette actions, pool strip entry) | Terminal tab: prompt, input editor, completion, history search, blocks, copy, status header, file commands' I/O |
 | **orchestrator** | `Cargo.toml`, `Cargo.lock`, `CLAUDE.md`, `docs/**` (except `docs/screenshots`), `.claude/**` | Contracts, integration, review, git |
 
 ## Dependency direction
 
 ```
 app ─┬─> explorer ─┐
+     ├─> terminal ─┤
+     ├─> history ──┤  (history ─> query, for the read-only grid)
      ├─> query ────┼─> connections ─> ui ─> gpui-kit
      ├─> activity ─┘        │
      └──────────────────────┴─> db (no UI)
@@ -117,6 +120,46 @@ pub const TREE_CONTEXT: &str = "ExplorerTree";
 The explorer calls `jnana_connections::open_connection_dialog` for “+”, and
 `Connections::set_active` when a connection row is chosen.
 
+### `jnana-db::console` (db-owner, phase 6)
+
+This module is engine-aware console behaviour with no UI and no file I/O. The terminal does the file I/O itself. Extend it freely, but don't rename it.
+
+```rust
+pub mod console {
+    pub struct Console;                          // one per terminal tab: settings (\x, \timing, \pset, SERVEROUTPUT,
+                                                 // LINESIZE…), variables / DEFINEs, Oracle buffer, MySQL delimiter
+    impl Console {
+        pub fn new(engine: Engine) -> Self;
+        pub fn prompt(&self, s: &PromptState) -> String;     // native: "nfs=>", "nfs=*>", "nfs=!>", "MariaDB [shop]>", "SQL>"
+        pub fn completeness(&self, input: &str) -> Completeness;  // Complete | NeedMore (terminator, \g, "/", delimiter)
+        pub fn parse(&mut self, input: &str) -> Vec<Step>;   // substitution (&, :var) applied
+        pub fn format(&self, result: &QueryResult) -> String; // the engine client's text output (aligned, \x/\G, SQL*Plus)
+    }
+    pub enum Step {
+        Sql { text: String, expanded: bool },
+        Meta(Meta),                  // \d…, DESCRIBE, SHOW, status…: run via `describe` below
+        File(FileOp),                // the terminal performs it, then feeds text back through parse
+        Edit { text: String },       // \e, EDIT: open in the scratch tab
+        Output(String),              // \echo, PROMPT, setting changes
+        Refused { command: String, why: String, instead: String },   // programs, STARTUP, CONNECT…
+        Unsupported { command: String },                            // never sent as SQL
+    }
+    pub enum FileOp { Execute { path, relative }, LoadStatement { path }, ReadData { path, table, format },
+                      WriteOutput { path: Option<PathBuf> }, WriteStatement { path }, WriteData { query, path, format } }
+    pub async fn describe(session, meta: &Meta) -> Result<String>;   // catalog queries, formatted natively
+    pub async fn copy_in(session, table, columns, format, data_text, RunRequest) -> Result<Gated<u64>>;  // the terminal reads the file
+    pub async fn copy_out(session, query, format, RunRequest) -> Result<Gated<Copied { text, rows, elapsed }>>;  // the terminal writes it
+    pub async fn server_output(session) -> Result<Vec<String>>;   // Oracle DBMS_OUTPUT, then console.server_output(lines)
+    // As built (37b39d5, 3f7af34): format(result, expanded); Step also has Input, Error, Watch, Quit;
+    // follow_up / observe / txn_ended / parse_script / continuation_prompt / copied / server_side_file helpers.
+}
+// pool.rs: a dedicated terminal connection, held for the tab's life and never counted in the pool limit;
+// pool snapshots list it under `terminals`.
+pub async fn Connection::open_terminal(&self, borrower) -> Result<TerminalSession, OpenSessionError>;
+// TerminalSession derefs to Arc<UserSession>; drop closes it (rolling back). Runs: session.start_console(text, row_limit, RunRequest).
+// Terminal SessionIds are 101 and up (SessionId::is_terminal()), shown as T1, T2, …
+```
+
 ## Pipeline
 
 | Stage | db-owner | shell-owner | query-owner | explorer-owner |
@@ -128,3 +171,23 @@ The explorer calls `jnana_connections::open_connection_dialog` for “+”, and
 Build discipline: owners never run cargo. `script/build-service.sh` is the single builder:
 request with `touch .build/queue/<owner>` (batched, 20 s debounce), read `.build/done/<owner>` and
 `.build/out/<crate>.txt`; `touch .build/queue/full` for a binary build.
+### `jnana-history` (query-owner, phase 7)
+
+The read-only history tab. Reads only through `jnana_db::history` (calls that touch results or diffs run off the UI thread).
+
+```rust
+pub fn init(cx: &mut App);                       // key bindings inside the tab
+pub struct HistoryTab;                           // Entity, Focusable, EventEmitter<HistoryTabEvent>
+impl HistoryTab {
+    pub fn new(connection: Uuid, key: QueryKey, window: &mut Window, cx: &mut Context<Self>) -> Self;
+    pub fn connection(&self) -> Uuid;
+    pub fn key(&self) -> QueryKey;               // one history tab per (connection, key)
+    pub fn title(&self) -> SharedString;         // the query's first words, about 24 characters
+    pub fn tooltip(&self) -> SharedString;       // the full SQL
+    pub fn set_sql(&mut self, sql: String, cx: &mut Context<Self>);  // shown while the store has no text (never ran)
+}
+// Openers: QueryTabEvent::ShowHistory { connection, key, sql }, TerminalEvent::ShowHistory { connection, engine, sql }.
+pub enum HistoryTabEvent { TitleChanged, OpenInQueryTab { connection: Uuid, sql: String } }
+```
+
+The app (shell-owner) hosts it in the connection's tab strip. It opens it from `QueryTabEvent::ShowHistory`, `TerminalEvent::ShowHistory`, the palette and Recent, brings an existing tab for the same `(connection, key)` to the front, and restores it.

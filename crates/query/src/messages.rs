@@ -154,8 +154,15 @@ pub fn for_lost_commit(txn: TxnId, name: &str, commit: bool, writes: Option<(usi
 
 /// The warning after a statement that turned a safety setting off (D7).
 pub fn for_drift(note: &str) -> Message {
-    Message::new(Tone::Warning, note.to_string(), None)
+    // "Ran as: … FETCH FIRST n ROWS ONLY (Oracle has no LIMIT)" says how the
+    // statement was sent, not that anything drifted: muted, like the
+    // terminal's "Ran as" line.
+    let tone = if note.starts_with(RAN_AS) { Tone::Info } else { Tone::Warning };
+    Message::new(tone, note.to_string(), None)
 }
+
+/// How a note that tells what was actually sent starts.
+const RAN_AS: &str = "Ran as:";
 
 /// "1 write", "3 writes", "42 rows".
 pub fn plural(n: u64, what: &str) -> String {
@@ -229,6 +236,13 @@ mod tests {
         let m = for_summary(&result("select * from nope", StreamOutcome::Error(err.into())), 1000);
         assert_eq!(m.tone, Tone::Error);
         assert_eq!(m.body.as_deref(), Some(err));
+    }
+
+    #[test]
+    fn ran_as_notes_are_neutral_and_drift_warns() {
+        let ran_as = for_drift("Ran as: select * from t FETCH FIRST 10 ROWS ONLY (Oracle has no LIMIT)");
+        assert_eq!(ran_as.tone, Tone::Info);
+        assert_eq!(for_drift("The session's schema changed to HR").tone, Tone::Warning);
     }
 
     #[test]

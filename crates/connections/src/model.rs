@@ -281,12 +281,17 @@ impl ConnectionRegistry {
         for id in gone {
             self.disconnect(id, cx);
         }
-        // A new query connection limit applies at once, without reconnecting.
+        // A new query connection limit applies at once, without reconnecting;
+        // so does Keep results (phase 7), from the next statement, terminals
+        // included (their sessions are on the same connection).
         for p in &self.profiles {
-            if let Some(Session::Connected(conn)) = self.sessions.get(&p.id)
-                && conn.session_limit() != p.session_limit()
-            {
-                conn.set_pool_limit(p.session_limit());
+            if let Some(Session::Connected(conn)) = self.sessions.get(&p.id) {
+                if conn.session_limit() != p.session_limit() {
+                    conn.set_pool_limit(p.session_limit());
+                }
+                if conn.keeps_results() != p.keep_results {
+                    conn.set_keep_results(p.keep_results);
+                }
             }
         }
         if let Some(active) = self.active

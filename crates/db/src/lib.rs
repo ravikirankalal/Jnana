@@ -3,6 +3,7 @@
 
 pub mod bind;
 pub mod connect;
+pub mod console;
 pub mod engine;
 pub mod control;
 pub mod discover;
@@ -27,7 +28,10 @@ pub mod session;
 pub mod ssh;
 mod url;
 
-pub use history::{History, HistoryEntry};
+pub use history::{
+    History, HistoryEntry, HistoryLimits, QueryKey, QuerySummary, ResultDiff, ResultId, ResultState, RunFilter,
+    HistoryRunId, RunPage, RunRecord, RunSource, SourceKind, StatusFilter,
+};
 pub use inspect::{ConstraintInfo, ConstraintKind, DetailsPart, IndexInfo, PartialDetails, TableDetails};
 pub use plan::{Plan, PlanNode};
 pub use profile::{
@@ -56,7 +60,7 @@ pub use meta::{MetaError, MetaPriority, MetaRequest, MetaSlot, MetaTicket};
 #[cfg(any(test, feature = "test-support"))]
 pub use meta::FakeMeta;
 pub use run::{RunCancel, RunDone, RunDropped, RunHandle};
-pub use pool::{Acquire, AcquireError, Borrower, IDLE_CLOSE, Lease, Pin, PoolSnapshot, PooledConn, UiConnection};
+pub use pool::{Acquire, AcquireError, Borrower, IDLE_CLOSE, Lease, Pin, PoolSnapshot, PooledConn, TerminalConn, UiConnection};
 #[cfg(any(test, feature = "test-support"))]
 pub use run::RunProbe;
 pub use user::UserSession;
@@ -301,9 +305,9 @@ tokio::task_local! {
     /// The session epoch the gate approved the current run for: a statement
     /// of it is never sent on a later session.
     pub(crate) static APPROVED: Epoch;
-    /// The script file the current run comes from ([`RunRequest::source_file`]),
+    /// Where the current run comes from ([`RunRequest::run_source`]),
     /// written with each statement it records in History.
-    pub(crate) static SOURCE_FILE: Option<std::path::PathBuf>;
+    pub(crate) static RUN_SOURCE: history::RunSource;
 }
 
 /// A statement not sent because its run's handle was dropped.
@@ -759,11 +763,25 @@ impl SessionId {
     pub fn new(n: u8) -> Self {
         Self(n.max(1))
     }
+
+    /// Terminal connection `n` (1-based): ids above every query connection's.
+    pub fn terminal(n: u8) -> Self {
+        Self(TERMINAL_BASE.saturating_add(n.max(1)))
+    }
+
+    /// A terminal tab's own connection ([`Connection::open_terminal`]),
+    /// not a query connection of the pool.
+    pub fn is_terminal(self) -> bool {
+        self.0 > TERMINAL_BASE
+    }
 }
+
+/// Terminal connections are numbered from here up (T1 is 101).
+const TERMINAL_BASE: u8 = 100;
 
 impl std::fmt::Display for SessionId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "S{}", self.0)
+        if self.is_terminal() { write!(f, "T{}", self.0 - TERMINAL_BASE) } else { write!(f, "S{}", self.0) }
     }
 }
 
@@ -964,6 +982,12 @@ pub(crate) struct Shared {
     /// S1 when connected, for `info` of the lanes.
     pub info: ServerInfo,
     history: Mutex<Option<Arc<History>>>,
+    /// History keeps read results ([`ConnectionProfile::keep_results`],
+    /// changed with [`Connection::set_keep_results`]).
+    keep_results: std::sync::atomic::AtomicBool,
+    /// Primary keys read for History's row keys, by (schema, table)
+    /// (`None`: the table has none); emptied by a DDL statement.
+    primary_keys: Mutex<std::collections::HashMap<(String, String), Option<Vec<String>>>>,
     pub transport: parking_lot::RwLock<connect::Transport>,
     /// One reconnect (and transport re-establishment) at a time.
     pub reconnecting: tokio::sync::Mutex<()>,
@@ -1043,25 +1067,143 @@ impl Shared {
         let _ = self.cancel_with(target, tracer).await;
     }
 
-    pub(crate) fn record_history(&self, stmt: &str, elapsed: Duration, status: &Result<String, String>) {
-        let history = self.history.lock().clone();
-        if let Some(history) = history {
-            let (ok, summary) = match status {
-                Ok(s) => (true, s.clone()),
-                Err(e) => (false, e.lines().next().unwrap_or_default().to_string()),
-            };
-            let entry = HistoryEntry {
-                at: chrono::Local::now(),
-                connection: self.profile.id,
-                sql: stmt.trim().to_string(),
-                elapsed,
-                summary,
-                ok,
-                file: SOURCE_FILE.try_with(|f| f.clone()).ok().flatten(),
-            };
-            // History is a convenience; a full disk must not fail the statement.
-            let _ = history.record(entry);
+    /// The limits to capture a read's result by, when History is set and
+    /// this connection keeps results.
+    pub(crate) fn result_capture_limits(&self) -> Option<history::HistoryLimits> {
+        if !self.keep_results.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
         }
+        self.history.lock().as_ref().map(|h| h.limits())
+    }
+
+    /// Records a user statement's run in History (queued; written in the
+    /// background). `captured`: what the sink kept of a read's result;
+    /// `columns`: the result's columns; `schema`: the session's current
+    /// schema (for the row key of a plain one-table SELECT: the table's
+    /// primary key, read on the metadata lane when it is open).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_history(
+        self: &Arc<Self>,
+        stmt: &str,
+        class: StatementClass,
+        elapsed: Duration,
+        outcome: &StreamOutcome,
+        status: &Result<String, String>,
+        captured: Option<stream::Captured>,
+        columns: &[Column],
+        schema: Option<String>,
+    ) {
+        let history = self.history.lock().clone();
+        let Some(history) = history else { return };
+        let (ok, summary) = match status {
+            Ok(s) => (true, s.clone()),
+            Err(e) => (false, e.lines().next().unwrap_or_default().to_string()),
+        };
+        let rows = match outcome {
+            StreamOutcome::Rows { count, .. } => Some(*count as u64),
+            StreamOutcome::Affected(n) => Some(*n),
+            StreamOutcome::Error(_) | StreamOutcome::Unknown(_) => None,
+        };
+        let keeps = self.keep_results.load(std::sync::atomic::Ordering::Relaxed);
+        let capture = match (outcome, captured) {
+            (StreamOutcome::Rows { .. }, _) if class == StatementClass::Read && !keeps => history::Capture::Off,
+            (StreamOutcome::Rows { .. }, Some(stream::Captured::Complete(r))) if class == StatementClass::Read => {
+                history::Capture::Result(r)
+            }
+            (StreamOutcome::Rows { .. }, Some(stream::Captured::TooLarge)) => history::Capture::TooLarge,
+            (StreamOutcome::Rows { .. }, Some(stream::Captured::Incomplete)) => history::Capture::Incomplete,
+            _ => history::Capture::NotRead,
+        };
+        if class == StatementClass::Ddl {
+            self.primary_keys.lock().clear();
+        }
+        let columns: Vec<history::ColumnShape> = match outcome {
+            StreamOutcome::Rows { .. } => {
+                columns.iter().map(|c| history::ColumnShape { name: c.name.clone(), type_name: c.type_name.clone() }).collect()
+            }
+            _ => Vec::new(),
+        };
+        let mut run = history::NewRun {
+            connection: self.profile.id,
+            engine: Some(self.profile.engine),
+            sql: stmt.trim().to_string(),
+            at: chrono::Local::now(),
+            source: RUN_SOURCE.try_with(Clone::clone).unwrap_or(history::RunSource::Unknown),
+            class: Some(class),
+            elapsed,
+            rows,
+            ok,
+            summary,
+            capture,
+            affected: match outcome {
+                StreamOutcome::Affected(n) => Some(*n),
+                _ => None,
+            },
+            error: status.as_ref().err().cloned(),
+            columns,
+            ..Default::default()
+        };
+        // History is a convenience: queued, never failing the statement.
+        let table = if ok && class == StatementClass::Read && !run.columns.is_empty() {
+            history::single_table(stmt, self.profile.engine)
+        } else {
+            None
+        };
+        let Some((Some(schema), table)) = table.map(|(s, t)| (s.or(schema), t)) else {
+            history.record_run(run);
+            return;
+        };
+        let cached = self.primary_keys.lock().get(&(schema.clone(), table.clone())).cloned();
+        if let Some(pk) = cached {
+            run.key = history::key_rule(&run.columns, pk.as_deref());
+            history.record_run(run);
+            return;
+        }
+        if !self.meta.is_open() {
+            // Not worth opening the metadata session for: the first column.
+            history.record_run(run);
+            return;
+        }
+        // Numbered now (runs keep their order), written once the key is read.
+        let id = history.reserve_run_id();
+        let ticket = self.list_columns(&schema, &table, MetaRequest::later());
+        let me = self.clone();
+        runtime().spawn(async move {
+            let pk = match tokio::time::timeout(Duration::from_secs(5), ticket).await {
+                Ok(Ok(cols)) => {
+                    let pk: Vec<String> = cols.iter().filter(|c| c.primary_key).map(|c| c.name.clone()).collect();
+                    let pk = (!pk.is_empty()).then_some(pk);
+                    me.primary_keys.lock().insert((schema, table), pk.clone());
+                    pk
+                }
+                _ => None,
+            };
+            run.key = history::key_rule(&run.columns, pk.as_deref());
+            history.record_run_as(id, run);
+        });
+    }
+
+    /// The columns of one table or view, on the metadata lane.
+    pub(crate) fn list_columns(&self, schema: &str, table: &str, r: MetaRequest) -> MetaTicket<Arc<Vec<ColumnInfo>>> {
+        let (s, n) = (schema.to_string(), table.to_string());
+        let tracer = self.tracer.clone();
+        let work: meta::JobFn = Arc::new(move |b| {
+            let (s, n, t) = (s.clone(), n.clone(), tracer.clone());
+            Box::pin(async move {
+                let v = match &*b {
+                    meta::MetaBackend::Postgres(m) => m.list_columns(&s, &n, &t).await,
+                    meta::MetaBackend::MySql(m) => m.list_columns(&s, &n, &t).await,
+                    meta::MetaBackend::Oracle(m) => m.list_columns(&s, &n, &t).await,
+                    #[cfg(any(test, feature = "test-support"))]
+                    meta::MetaBackend::Fake => Ok(Vec::new()),
+                }?;
+                Ok(meta::MetaOutput::Columns(Arc::new(v)))
+            })
+        });
+        self.meta.submit(meta::MetaKey::Columns(schema.into(), table.into()), r, work, |o| match o {
+            meta::MetaOutput::Columns(v) => Some(v),
+            _ => None,
+        })
     }
 
     /// Re-establishes the transport when it is down (a dead tunnel), under
@@ -1126,6 +1268,8 @@ pub struct Connection {
     upkeep: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Closes idle query connections.
     reaper: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Terminal tabs' own connections (outside the pool's limit).
+    pub(crate) terminals: parking_lot::RwLock<Vec<Arc<UserSession>>>,
 }
 
 /// The session's link, for the status dot.
@@ -1181,6 +1325,8 @@ impl Connection {
         let shared = Arc::new_cyclic(|weak: &std::sync::Weak<Shared>| Shared {
             info: info.clone(),
             history: Mutex::new(None),
+            keep_results: std::sync::atomic::AtomicBool::new(profile.keep_results),
+            primary_keys: Mutex::default(),
             transport: parking_lot::RwLock::new(transport),
             reconnecting: tokio::sync::Mutex::new(()),
             control: control::ControlLane::new(profile.engine),
@@ -1219,6 +1365,7 @@ impl Connection {
             opening: tokio::sync::Mutex::new(false),
             upkeep: Mutex::new(None),
             reaper: Mutex::new(None),
+            terminals: parking_lot::RwLock::new(Vec::new()),
         });
         let _ = conn.shared.owner.set(Arc::downgrade(&conn));
         // The snapshot with S1, published as the subscription's first `Pool`.
@@ -1300,7 +1447,14 @@ impl Connection {
         v
     }
 
+    /// The open session `id`: a query connection, or a terminal's
+    /// (ids never collide: terminals are 101 and up).
     pub fn session(&self, id: SessionId) -> Option<Arc<UserSession>> {
+        self.pool_session(id).or_else(|| self.terminals.read().iter().find(|s| s.id == id).cloned())
+    }
+
+    /// The open query connection `id` (not a terminal's).
+    fn pool_session(&self, id: SessionId) -> Option<Arc<UserSession>> {
         self.sessions.read().iter().find(|s| s.id == id).cloned()
     }
 
@@ -1407,7 +1561,8 @@ impl Connection {
 
     /// [`Connection::close_session`], logging `label` (why the pool closed it).
     pub(crate) async fn close_session_as(&self, id: SessionId, label: &str) {
-        let Some(user) = self.session(id) else { return };
+        // A terminal closes with its tab (`close_terminal`), never here.
+        let Some(user) = self.pool_session(id) else { return };
         user.close(CLOSE_DRAIN, label).await;
         // Only this instance: a session opened meanwhile may reuse the id.
         let removed = {
@@ -1423,10 +1578,12 @@ impl Connection {
         self.shared.fanout.publish(ConnectionEvent::SessionClosed { session: id });
     }
 
-    /// Reconnects every lost session (the status bar's Reconnect).
+    /// Reconnects every lost session, terminals' included (the status bar's
+    /// Reconnect: an explicit user action).
     pub async fn reconnect_lost(&self) -> Result<(), ConnectError> {
         let mut first_err = None;
-        for s in self.sessions() {
+        let all: Vec<Arc<UserSession>> = self.sessions().into_iter().chain(self.terminals.read().iter().cloned()).collect();
+        for s in all {
             if matches!(s.snapshot().link, Link::Lost) {
                 if let Err(e) = s.reconnect_staged(|_, _| {}).await {
                     first_err.get_or_insert(e);
@@ -1440,7 +1597,11 @@ impl Connection {
     pub fn events(&self) -> ConnectionEvents {
         // Held to the registration: a session opening meanwhile publishes
         // its SessionOpened either before (listed here) or after (received).
+        // Terminals' sessions are listed too (their transactions and links
+        // are projected like the pool's). Lock order: sessions, terminals.
         let sessions = self.sessions.read();
+        let terminals = self.terminals.read();
+        let sessions: Vec<Arc<UserSession>> = sessions.iter().chain(terminals.iter()).cloned().collect();
         // Every session's snapshot, the pool's and the registration happen
         // under their locks, so no event of theirs falls in between (lock
         // order: sessions, then the pool, then the fanout).
@@ -1473,6 +1634,24 @@ impl Connection {
         *self.shared.history.lock() = history;
     }
 
+    /// Whether History keeps this connection's read results (the
+    /// per-connection switch, [`ConnectionProfile::keep_results`]); applies
+    /// from the next statement. Runs are recorded either way.
+    pub fn set_keep_results(&self, on: bool) {
+        let was = self.shared.keep_results.swap(on, std::sync::atomic::Ordering::Relaxed);
+        // A marker on the history timeline ("Keep results turned off").
+        if was != on
+            && let Some(h) = self.shared.history.lock().clone()
+        {
+            h.record_keep_results(self.profile.id, on);
+        }
+    }
+
+    /// See [`Connection::set_keep_results`].
+    pub fn keeps_results(&self) -> bool {
+        self.shared.keep_results.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// The server certificate seen while connecting, when TLS was used.
     pub fn server_certificate(&self) -> Option<CertInfo> {
         self.shared.transport.read().cert.clone()
@@ -1495,7 +1674,8 @@ impl Connection {
         if let Some(t) = self.reaper.lock().take() {
             t.abort();
         }
-        let sessions = self.sessions();
+        let mut sessions = self.sessions();
+        sessions.extend(self.terminals.write().drain(..));
         for s in &sessions {
             s.abandon_runs();
         }
@@ -1564,28 +1744,7 @@ impl Connection {
 
     /// The columns of one table or view.
     pub fn list_columns(&self, schema: &str, table: &str, r: MetaRequest) -> MetaTicket<Arc<Vec<ColumnInfo>>> {
-        let (s, n) = (schema.to_string(), table.to_string());
-        self.submit(
-            meta::MetaKey::Columns(s.clone(), n.clone()),
-            r,
-            move |b, t| {
-                let (s, n) = (s.clone(), n.clone());
-                Box::pin(async move {
-                    let v = match &*b {
-                        meta::MetaBackend::Postgres(m) => m.list_columns(&s, &n, &t).await,
-                        meta::MetaBackend::MySql(m) => m.list_columns(&s, &n, &t).await,
-                        meta::MetaBackend::Oracle(m) => m.list_columns(&s, &n, &t).await,
-                        #[cfg(any(test, feature = "test-support"))]
-                        meta::MetaBackend::Fake => Ok(Vec::new()),
-                    }?;
-                    Ok(meta::MetaOutput::Columns(Arc::new(v)))
-                })
-            },
-            |o| match o {
-                meta::MetaOutput::Columns(v) => Some(v),
-                _ => None,
-            },
-        )
+        self.shared.list_columns(schema, table, r)
     }
 
     /// One part of a table's details, for the inspector tab that shows it:

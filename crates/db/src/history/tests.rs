@@ -1,0 +1,580 @@
+use std::fs;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use chrono::TimeZone as _;
+
+use super::*;
+use crate::store::HISTORY_FILE;
+
+fn temp_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("jnana-history-test-{}", uuid::Uuid::new_v4().simple()))
+}
+
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn open(limits: HistoryLimits) -> (Dir, History) {
+    let dir = Dir(temp_dir());
+    let h = History::open(&dir.0, limits).unwrap();
+    (dir, h)
+}
+
+fn base() -> DateTime<Local> {
+    Local.with_ymd_and_hms(2026, 12, 2, 9, 0, 0).unwrap()
+}
+
+fn answer(rows: usize, salt: &str) -> CapturedResult {
+    let mut cells = Vec::new();
+    for i in 0..rows {
+        cells.push(Some(i.to_string().into()));
+        cells.push(Some(format!("{salt}{i}").into()));
+    }
+    CapturedResult { columns: vec![("id".into(), "INT4".into()), ("name".into(), "TEXT".into())], cells }
+}
+
+fn read(conn: uuid::Uuid, sql: &str, at: i64, result: CapturedResult) -> NewRun {
+    let rows = result.row_count() as u64;
+    NewRun {
+        connection: conn,
+        engine: Some(Engine::Postgres),
+        sql: sql.into(),
+        at: base() + chrono::Duration::seconds(at),
+        source: RunSource::QueryTab { title: "Query 1".into() },
+        class: Some(StatementClass::Read),
+        elapsed: Duration::from_millis(3),
+        rows: Some(rows),
+        ok: true,
+        summary: format!("{rows} rows"),
+        capture: Capture::Result(result),
+        ..Default::default()
+    }
+}
+
+fn write(conn: uuid::Uuid, sql: &str, at: i64) -> NewRun {
+    NewRun {
+        class: Some(StatementClass::Write),
+        summary: "1 affected".into(),
+        rows: Some(1),
+        capture: Capture::NotRead,
+        source: RunSource::File(PathBuf::from("/scripts/fix.sql")),
+        ..read(conn, sql, at, CapturedResult::default())
+    }
+}
+
+fn key(conn: uuid::Uuid, sql: &str) -> QueryKey {
+    QueryKey::of(conn, Engine::Postgres, sql)
+}
+
+#[test]
+fn one_history_per_query_across_sources_and_spellings() {
+    let (_d, h) = open(HistoryLimits::default());
+    let c = uuid::Uuid::new_v4();
+    h.record_run(read(c, "SELECT * FROM orders", 0, answer(2, "a")));
+    let mut from_file = read(c, "select *\n  from ORDERS;", 10, answer(2, "a"));
+    from_file.source = RunSource::File(PathBuf::from("/scripts/daily.sql"));
+    h.record_run(from_file);
+    let mut terminal = read(c, "SELECT * FROM orders WHERE id = 5", 20, answer(1, "a"));
+    terminal.source = RunSource::Terminal { title: "Terminal 1".into() };
+    h.record_run(terminal);
+    h.flush();
+
+    let q = h.query(key(c, "SELECT * FROM orders")).unwrap().expect("one query");
+    assert_eq!(q.run_count, 2);
+    assert_eq!(q.text, "select *\n  from ORDERS;", "the latest original text");
+    assert_eq!(q.first_run, base());
+    let recent = h.recent_queries(Some(c), 10).unwrap();
+    assert_eq!(recent.len(), 2, "id = 5 is its own query");
+    assert_eq!(recent[0].text, "SELECT * FROM orders WHERE id = 5");
+    assert!(h.recent_queries(Some(uuid::Uuid::new_v4()), 10).unwrap().is_empty());
+
+    let page = h.runs(q.key, &RunFilter::default(), None, 10).unwrap();
+    assert_eq!(page.runs.len(), 2);
+    assert_eq!(page.runs[0].source, RunSource::File(PathBuf::from("/scripts/daily.sql")));
+    assert_eq!(page.runs[1].source.kind(), SourceKind::QueryTab);
+    assert_eq!(page.runs[0].class, Some(StatementClass::Read));
+    assert_eq!(page.runs[0].rows, Some(2));
+    assert_eq!(page.runs[0].elapsed, Duration::from_millis(3));
+    assert_eq!(page.next, None);
+    assert_eq!(page.runs[0].result, page.runs[1].result, "same answer, one result");
+}
+
+#[test]
+fn identical_results_are_stored_once_globally() {
+    let (_d, h) = open(HistoryLimits::default());
+    let (c1, c2) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    for i in 0..500 {
+        h.record_run(read(c1, "SELECT id, name FROM customers ORDER BY id", i, answer(20, "n")));
+    }
+    h.flush();
+    let (n, bytes) = h.result_usage().unwrap();
+    assert_eq!(n, 1, "500 runs with the same answer store one result");
+    assert!(bytes > 0);
+
+    // Another query, and another connection, with the same answer share it.
+    h.record_run(read(c1, "SELECT id, name FROM customers WHERE id < 20 ORDER BY id", 600, answer(20, "n")));
+    h.record_run(read(c2, "SELECT id, name FROM people", 601, answer(20, "n")));
+    // Non-consecutive repeats too.
+    h.record_run(read(c1, "SELECT id, name FROM customers ORDER BY id", 602, answer(20, "x")));
+    h.record_run(read(c1, "SELECT id, name FROM customers ORDER BY id", 603, answer(20, "n")));
+    h.flush();
+    assert_eq!(h.result_usage().unwrap().0, 2, "only the one different answer is new");
+
+    let first = h.runs(key(c1, "SELECT id, name FROM customers ORDER BY id"), &RunFilter::default(), None, 1).unwrap();
+    let other = h.runs(key(c2, "SELECT id, name FROM people"), &RunFilter::default(), None, 1).unwrap();
+    let shared = first.runs[0].result.result().expect("kept");
+    assert_eq!(other.runs[0].result.result(), Some(shared));
+    let refs: i64 = h.read.lock().query_row("SELECT refs FROM results WHERE id = ?1", [shared.0], |r| r.get(0)).unwrap();
+    assert_eq!(refs, 503);
+    let rs = h.result(shared).unwrap().unwrap();
+    assert_eq!(rs.row_count(), 20);
+    assert_eq!(rs.cell(3, 1), Some("n3"));
+}
+
+#[test]
+fn a_hash_match_with_other_bytes_is_never_shared() {
+    let (_d, h) = open(HistoryLimits::default());
+    let c = uuid::Uuid::new_v4();
+    h.record_run(read(c, "SELECT 1", 0, answer(1, "a")));
+    h.flush();
+    // Forge a collision: the stored copy's bytes no longer match its hash.
+    let other = codec::compress(&answer(1, "b").encode()).unwrap();
+    {
+        let w = rusqlite::Connection::open(h.path()).unwrap();
+        w.execute("UPDATE results SET data = ?1", [other]).unwrap();
+    }
+    h.record_run(read(c, "SELECT 1", 1, answer(1, "a")));
+    h.flush();
+    let page = h.runs(key(c, "SELECT 1"), &RunFilter::default(), None, 1).unwrap();
+    assert_eq!(page.runs[0].result, ResultState::Unavailable);
+}
+
+#[test]
+fn what_is_kept_by_kind_and_limits() {
+    let limits = HistoryLimits { max_result_rows: 10, max_result_bytes: 2_000, ..HistoryLimits::default() };
+    let (_d, h) = open(limits);
+    let c = uuid::Uuid::new_v4();
+    h.record_run(read(c, "SELECT * FROM a", 0, answer(11, "x")));
+    h.record_run(read(c, "SELECT * FROM b", 1, answer(5, &"y".repeat(500))));
+    h.record_run(write(c, "UPDATE a SET x = 1", 2));
+    let mut failed = read(c, "SELECT * FROM nope", 3, answer(1, "z"));
+    failed.ok = false;
+    failed.summary = "relation \"nope\" does not exist".into();
+    h.record_run(failed);
+    let mut off = read(c, "SELECT * FROM c", 4, answer(1, "z"));
+    off.capture = Capture::Off;
+    h.record_run(off);
+    h.flush();
+    let state = |sql: &str| h.runs(key(c, sql), &RunFilter::default(), None, 1).unwrap().runs[0].result;
+    assert_eq!(state("SELECT * FROM a"), ResultState::TooLarge, "over the row limit");
+    assert_eq!(state("SELECT * FROM b"), ResultState::TooLarge, "over the byte limit");
+    assert_eq!(state("UPDATE a SET x = 1"), ResultState::NotRead);
+    assert_eq!(state("SELECT * FROM nope"), ResultState::NotRead, "errors keep the run only");
+    assert_eq!(state("SELECT * FROM c"), ResultState::Off);
+    assert_eq!(ResultState::TooLarge.label(), Some("Result too large to keep"));
+    assert_eq!(h.result_usage().unwrap().0, 0);
+    let err = h.runs(key(c, "SELECT * FROM nope"), &RunFilter::default(), None, 1).unwrap();
+    assert!(!err.runs[0].ok && err.runs[0].summary.contains("nope"));
+}
+
+#[test]
+fn filters_and_paging() {
+    let (_d, h) = open(HistoryLimits::default());
+    let c = uuid::Uuid::new_v4();
+    for i in 0..30 {
+        let mut r = read(c, "SELECT count(*) FROM orders", i, answer(1, &i.to_string()));
+        if i % 3 == 0 {
+            r.source = RunSource::Terminal { title: "Terminal 2".into() };
+        }
+        if i % 5 == 0 {
+            r.ok = false;
+        }
+        h.record_run(r);
+    }
+    h.flush();
+    let k = key(c, "SELECT count(*) FROM orders");
+    let all = RunFilter::default();
+    assert_eq!(h.count_runs(k, &all).unwrap(), 30);
+    let p1 = h.runs(k, &all, None, 12).unwrap();
+    assert_eq!(p1.runs.len(), 12);
+    let p2 = h.runs(k, &all, p1.next, 12).unwrap();
+    let p3 = h.runs(k, &all, p2.next, 12).unwrap();
+    assert_eq!(p3.runs.len(), 6);
+    assert_eq!(p3.next, None);
+    assert!(p1.runs[11].id > p2.runs[0].id, "newest first, no overlap");
+
+    let terminal = RunFilter { sources: Some(vec![SourceKind::Terminal]), ..RunFilter::default() };
+    assert_eq!(h.count_runs(k, &terminal).unwrap(), 10);
+    let errors = RunFilter { status: StatusFilter::Error, ..RunFilter::default() };
+    assert_eq!(h.count_runs(k, &errors).unwrap(), 6);
+    let ok = RunFilter { status: StatusFilter::Ok, ..RunFilter::default() };
+    assert_eq!(h.count_runs(k, &ok).unwrap(), 24);
+    let window = RunFilter {
+        since: Some(base() + chrono::Duration::seconds(10)),
+        until: Some(base() + chrono::Duration::seconds(20)),
+        ..RunFilter::default()
+    };
+    assert_eq!(h.count_runs(k, &window).unwrap(), 10);
+    let none = RunFilter { sources: Some(vec![]), ..RunFilter::default() };
+    assert_eq!(h.count_runs(k, &none).unwrap(), 0);
+    assert_eq!(h.runs(key(c, "SELECT 'unknown'"), &all, None, 10).unwrap(), RunPage::default());
+}
+
+#[test]
+fn streaks_and_groups_of_unchanged_results() {
+    let (_d, h) = open(HistoryLimits::default());
+    let c = uuid::Uuid::new_v4();
+    let sql = "SELECT status FROM jobs";
+    // a a a b b a (oldest first), then a write breaks nothing (another query).
+    for (i, salt) in ["a", "a", "a", "b", "b", "a"].iter().enumerate() {
+        h.record_run(read(c, sql, i as i64, answer(2, salt)));
+    }
+    h.flush();
+    let k = key(c, sql);
+    let runs = h.runs(k, &RunFilter::default(), None, 10).unwrap().runs;
+    let groups = group_runs(&runs);
+    assert_eq!(groups.iter().map(|g| g.count).collect::<Vec<_>>(), [1, 2, 3]);
+    assert_eq!(groups[2].runs, 3..6);
+    assert_eq!(groups[2].from, base());
+    assert_eq!(groups[2].to, base() + chrono::Duration::seconds(2));
+
+    let oldest = runs.last().unwrap().id;
+    let s = h.result_streak(oldest, &RunFilter::default()).unwrap().unwrap();
+    assert_eq!(s.count, 3);
+    assert_eq!((s.from, s.to), (base(), base() + chrono::Duration::seconds(2)));
+    let s = h.result_streak(runs[0].id, &RunFilter::default()).unwrap().unwrap();
+    assert_eq!(s.count, 1, "the newest 'a' is not next to the others");
+    assert_eq!(h.result_streak(HistoryRunId(999_999), &RunFilter::default()).unwrap(), None);
+
+    let d = h.diff_runs(runs[1].id, runs[0].id).unwrap().expect("both kept");
+    assert_eq!(d.changed, 2, "b → a on both rows");
+    assert_eq!(d.key_column.as_deref(), Some("id"));
+}
+
+#[test]
+fn run_limit_prunes_oldest_and_releases_results() {
+    let limits = HistoryLimits { max_runs: 10, ..HistoryLimits::default() };
+    let (_d, h) = open(limits);
+    let c = uuid::Uuid::new_v4();
+    h.record_run(read(c, "SELECT 'old'", 0, answer(3, "only-old")));
+    for i in 1..20 {
+        h.record_run(read(c, "SELECT 'new'", i, answer(3, "new")));
+    }
+    h.flush();
+    assert_eq!(h.len(), 10);
+    assert!(h.query(key(c, "SELECT 'old'")).unwrap().is_none(), "a query without runs is gone");
+    assert_eq!(h.result_usage().unwrap().0, 1, "the old query's result went with its last run");
+    assert_eq!(h.query(key(c, "SELECT 'new'")).unwrap().unwrap().run_count, 10);
+
+    // Lowering the limit prunes at once.
+    h.set_limits(HistoryLimits { max_runs: 4, ..limits });
+    h.flush();
+    assert_eq!(h.len(), 4);
+    assert_eq!(h.limits().max_runs, 4);
+}
+
+#[test]
+fn result_budget_counts_each_result_once_and_prunes_oldest() {
+    let (_d, h) = open(HistoryLimits::default());
+    let c = uuid::Uuid::new_v4();
+    // Many runs of one result: far below any budget that counts it once.
+    for i in 0..200 {
+        h.record_run(read(c, "SELECT * FROM same", i, answer(50, "same")));
+    }
+    h.flush();
+    let (_, one) = h.result_usage().unwrap();
+    // Distinct results, each about `one` bytes, newest last.
+    for i in 0..10 {
+        h.record_run(read(c, &format!("SELECT * FROM t{i}"), 1_000 + i, answer(50, &format!("t{i}-"))));
+    }
+    h.flush();
+    let (n, total) = h.result_usage().unwrap();
+    assert_eq!(n, 11);
+    // A budget of about four results: the oldest runs give up theirs.
+    let budget = total * 4 / 11;
+    h.set_limits(HistoryLimits { max_total_result_bytes: budget, ..HistoryLimits::default() });
+    h.flush();
+    let (n, total) = h.result_usage().unwrap();
+    assert!(total <= budget, "{total} > {budget}");
+    assert!(n >= 2 && n <= 4, "{n} results left");
+    assert!(one > 0);
+    // Runs are kept, marked pruned; the newest result is still there.
+    assert_eq!(h.len(), 210);
+    let old = h.runs(key(c, "SELECT * FROM same"), &RunFilter::default(), None, 1).unwrap();
+    assert_eq!(old.runs[0].result, ResultState::Pruned);
+    let newest = h.runs(key(c, "SELECT * FROM t9"), &RunFilter::default(), None, 1).unwrap();
+    assert!(matches!(newest.runs[0].result, ResultState::Kept(_)));
+}
+
+#[test]
+fn search_by_words_and_short_words() {
+    let (_d, h) = open(HistoryLimits::default());
+    let c = uuid::Uuid::new_v4();
+    h.record_run(read(c, "SELECT * FROM orders WHERE status = 'paid'", 0, answer(1, "a")));
+    h.record_run(read(c, "select count(*) from customers", 1, answer(1, "b")));
+    h.record_run(write(c, "UPDATE orders SET status = 'x' WHERE id = 7", 2));
+    h.flush();
+    assert_eq!(h.search_queries("ORDERS", None, 10).unwrap().len(), 2);
+    assert_eq!(h.search_queries("count customers", None, 10).unwrap().len(), 1);
+    // ("id" would also match 'paid': words are substrings.)
+    assert_eq!(h.search_queries("orders 7", Some(c), 10).unwrap().len(), 1, "short words too");
+    assert_eq!(h.search_queries("orders id", Some(c), 10).unwrap().len(), 2);
+    assert_eq!(h.search_queries("nothing", None, 10).unwrap().len(), 0);
+    assert_eq!(h.search_queries("paid\"", None, 10).unwrap().len(), 0, "quotes are escaped");
+    assert_eq!(h.search_queries("  ", None, 10).unwrap().len(), 3, "no words: recent");
+    // The old API.
+    assert_eq!(h.search("orders").len(), 2);
+}
+
+#[test]
+fn old_api_and_file_mode() {
+    let dir = Dir(temp_dir());
+    let (a, b) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let entry = |conn, sql: &str| HistoryEntry {
+        at: chrono::Local::now(),
+        connection: conn,
+        sql: sql.into(),
+        elapsed: Duration::from_micros(12_400),
+        summary: "1 row".into(),
+        ok: true,
+        file: Some(PathBuf::from("/scripts/shop/daily.sql")),
+    };
+    {
+        let h = History::open(&dir.0, HistoryLimits::default()).unwrap();
+        assert!(h.is_empty());
+        h.record(entry(a, "SELECT * FROM orders")).unwrap();
+        h.record(entry(b, "select count(*) from customers")).unwrap();
+        h.record(entry(a, "UPDATE orders SET status = 'x'")).unwrap();
+    }
+    // Dropping the store committed the queue; reopening reads it.
+    let h = History::open(&dir.0, HistoryLimits::default()).unwrap();
+    assert_eq!(h.len(), 3);
+    let recent = h.recent(None, 2);
+    assert_eq!(recent[0].sql, "UPDATE orders SET status = 'x'");
+    assert_eq!(recent[1].connection, b);
+    assert_eq!(h.recent(Some(a), 10).len(), 2);
+    assert_eq!(h.recent(Some(a), 10)[0].elapsed, Duration::from_micros(12_400));
+    assert_eq!(recent[0].file, Some(PathBuf::from("/scripts/shop/daily.sql")));
+    assert_eq!(h.recent(None, usize::MAX).len(), 3, "an unbounded read is capped, not refused");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = fs::metadata(h.path()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    h.clear().unwrap();
+    assert!(h.is_empty());
+    assert_eq!(h.result_usage().unwrap(), (0, 0));
+}
+
+#[test]
+fn imports_history_jsonl_once() {
+    let dir = Dir(temp_dir());
+    crate::store::create_private_dir(&dir.0).unwrap();
+    let old = r#"{"at":"2026-11-30T19:40:13.850665748Z","connection":"d4f4cd21-ba42-40bb-b503-b0d862925102","sql":"SELECT 1","elapsed":2.25,"summary":"1 row","ok":true}"#;
+    let with_file = r#"{"at":"2026-11-30T19:41:13Z","connection":"d4f4cd21-ba42-40bb-b503-b0d862925102","sql":"select 1;","elapsed":1.0,"summary":"1 row","ok":true,"file":"/s/a.sql"}"#;
+    fs::write(dir.0.join(HISTORY_FILE), format!("{old}\n{{broken\n{with_file}\n")).unwrap();
+    {
+        let h = History::open(&dir.0, HistoryLimits::default()).unwrap();
+        h.flush();
+        assert_eq!(h.len(), 2, "the broken line is skipped");
+        let q = h.recent_queries(None, 10).unwrap();
+        assert_eq!(q.len(), 1, "one query, two spellings");
+        assert_eq!(q[0].run_count, 2);
+        assert_eq!(q[0].text, "select 1;");
+        let runs = h.runs(q[0].key, &RunFilter::default(), None, 10).unwrap().runs;
+        assert_eq!(runs[0].source, RunSource::File(PathBuf::from("/s/a.sql")));
+        assert_eq!(runs[1].source, RunSource::Unknown);
+        assert_eq!(runs[1].class, None);
+        assert_eq!(runs[1].result, ResultState::NotRead);
+    }
+    let h = History::open(&dir.0, HistoryLimits::default()).unwrap();
+    h.flush();
+    assert_eq!(h.len(), 2, "not imported twice");
+}
+
+#[test]
+fn changes_are_announced() {
+    let (_d, h) = open(HistoryLimits::default());
+    let mut rx = h.changes();
+    let before = *rx.borrow_and_update();
+    h.record_run(write(uuid::Uuid::new_v4(), "DELETE FROM t", 0));
+    h.flush();
+    assert!(rx.has_changed().unwrap());
+    assert!(*rx.borrow() > before);
+}
+
+#[test]
+fn limits_load_with_defaults_for_missing_fields() {
+    let l: HistoryLimits = serde_json::from_str(r#"{"max_result_rows":50}"#).unwrap();
+    assert_eq!(l.max_result_rows, 50);
+    assert_eq!(l.max_runs, 100_000);
+    assert_eq!(l.max_total_result_bytes, 500 * 1024 * 1024);
+    let p: crate::store::Preferences = serde_json::from_str(r#"{"row_limit":5}"#).unwrap();
+    assert_eq!(p.history, HistoryLimits::default());
+}
+
+/// 100,000 runs (the default limit) over 2,000 queries, then listing,
+/// search, paging and one more batch past the limit. Ignored by default;
+/// run in the QA phase with `--ignored`.
+#[test]
+#[ignore]
+fn scale_100k_runs() {
+    let (_d, h) = open(HistoryLimits::default());
+    let conns = [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()];
+    let started = Instant::now();
+    for i in 0..100_000i64 {
+        let q = i % 2_000;
+        let c = conns[(q % 2) as usize];
+        let sql = format!("SELECT * FROM orders WHERE customer_id = {q} ORDER BY id");
+        // Most queries return the same answer each time; some change.
+        let salt = if q % 10 == 0 { format!("{q}-{}", i / 2_000) } else { q.to_string() };
+        h.record_run(read(c, &sql, i, answer(20, &salt)));
+    }
+    h.flush();
+    let write_time = started.elapsed();
+    assert_eq!(h.len(), 100_000);
+    let (results, bytes) = h.result_usage().unwrap();
+    assert!(results < 12_000, "{results} results for 100,000 runs");
+    eprintln!("100k runs written in {write_time:?}; {results} results, {bytes} bytes");
+
+    let t = Instant::now();
+    let recent = h.recent_queries(None, 50).unwrap();
+    assert_eq!(recent.len(), 50);
+    let found = h.search_queries("customer_id = 1234", None, 50).unwrap();
+    assert_eq!(found.len(), 1);
+    let k = found[0].key;
+    let page = h.runs(k, &RunFilter::default(), None, 100).unwrap();
+    assert_eq!(page.runs.len(), 50);
+    let _ = h.result_streak(page.runs[10].id, &RunFilter::default()).unwrap();
+    let _ = h.run_result(page.runs[0].id).unwrap().unwrap();
+    let _ = h.recent(None, DEFAULT_CAP);
+    let reads = t.elapsed();
+    eprintln!("reads in {reads:?}");
+    assert!(reads < Duration::from_secs(2), "reads took {reads:?}");
+
+    // Past the limit: the oldest are pruned as new runs arrive.
+    let t = Instant::now();
+    for i in 0..1_000i64 {
+        h.record_run(write(conns[0], "UPDATE orders SET seen = true", 100_000 + i));
+    }
+    h.flush();
+    assert_eq!(h.len(), 100_000);
+    eprintln!("1,000 runs past the limit in {:?}", t.elapsed());
+}
+
+fn count_of(n: &str) -> CapturedResult {
+    CapturedResult { columns: vec![("count".into(), "INT8".into())], cells: vec![Some(n.into())] }
+}
+
+#[test]
+fn shape_command_error_and_change_are_recorded() {
+    let (_d, h) = open(HistoryLimits::default());
+    let c = uuid::Uuid::new_v4();
+    let count = "SELECT count(*) FROM orders";
+    let first = h.record_run(read(c, count, 1, count_of("1502")));
+    let second = h.record_run(read(c, count, 2, count_of("1502")));
+    let third = h.record_run(read(c, count, 3, count_of("1616")));
+    assert!(first.0 < second.0 && second.0 < third.0, "ids in order");
+    let update = h.record_run(NewRun { affected: Some(412), ..write(c, "UPDATE orders SET x = 1", 4) });
+    let failed = h.record_run(NewRun {
+        ok: false,
+        rows: None,
+        summary: "ERROR 42P01: relation \"nope\" does not exist".into(),
+        error: Some("ERROR 42P01: relation \"nope\" does not exist\nHINT: check the name".into()),
+        capture: Capture::NotRead,
+        ..read(c, "SELECT * FROM nope", 5, CapturedResult::default())
+    });
+    // Rows not kept: the shape and columns still are.
+    let wide = h.record_run(NewRun {
+        capture: Capture::TooLarge,
+        rows: Some(5000),
+        columns: vec![ColumnShape { name: "id".into(), type_name: "INT4".into() }, ColumnShape { name: "name".into(), type_name: "TEXT".into() }],
+        ..read(c, "SELECT id, name FROM customers", 6, CapturedResult::default())
+    });
+    h.flush();
+    let r = |id| h.run(id).unwrap().expect("run");
+    assert_eq!(r(first).shape, ResultShape::Cell);
+    assert_eq!(r(first).command.as_deref(), Some("SELECT 1"));
+    assert_eq!(r(first).key, KeyRule::FirstColumn("count".into()));
+    assert_eq!(r(first).change, None, "nothing came before it");
+    assert_eq!(r(second).change.as_deref(), Some("No change"));
+    assert_eq!(r(third).change.as_deref(), Some("count changed 1,502 → 1,616"));
+    let u = r(update);
+    assert_eq!((u.shape, u.command.as_deref(), u.affected), (ResultShape::Message, Some("UPDATE 1"), Some(412)));
+    let f = r(failed);
+    assert_eq!(f.shape, ResultShape::Message);
+    let e = f.error.expect("error");
+    assert_eq!((e.code.as_deref(), e.sqlstate.as_deref()), (Some("42P01"), Some("42P01")));
+    assert!(e.text.contains("HINT: check the name"), "verbatim");
+    let w = r(wide);
+    assert_eq!((w.shape, w.columns.len(), w.result), (ResultShape::Table, 2, ResultState::TooLarge));
+    assert_eq!(h.kept_results(key(c, count)).unwrap(), 2);
+
+    // The cell series, oldest first, without the error.
+    let series = h.cell_series(key(c, count), &RunFilter::default()).unwrap();
+    let values: Vec<Option<&str>> = series.iter().map(|(_, _, v)| v.as_deref()).collect();
+    assert_eq!(values, [Some("1502"), Some("1502"), Some("1616")]);
+    assert_eq!(series[0].0, first);
+    let d = h.diff_runs(second, third).unwrap().expect("diff");
+    assert_eq!(d.cell.expect("cell").delta, Some(114.0));
+}
+
+#[test]
+fn keep_results_markers_and_clearing_one_connection() {
+    let (_d, h) = open(HistoryLimits::default());
+    let (c1, c2) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    h.record_keep_results(c1, false);
+    h.record_keep_results(c1, false);
+    h.record_keep_results(c1, true);
+    h.record_keep_results(c2, false);
+    h.record_run(read(c1, "SELECT id, name FROM a", 1, answer(3, "x")));
+    h.record_run(read(c2, "SELECT id, name FROM b", 2, answer(3, "x")));
+    h.record_run(read(c1, "SELECT id, name FROM c", 3, answer(4, "y")));
+    h.flush();
+    let marks = h.keep_results_changes(c1, None, None).unwrap();
+    assert_eq!(marks.iter().map(|m| m.keep).collect::<Vec<_>>(), [false, true], "a repeat is not a change");
+    assert_eq!(h.result_usage().unwrap().0, 2);
+
+    h.clear_connection(c1).unwrap();
+    assert!(h.query(key(c1, "SELECT id, name FROM a")).unwrap().is_none());
+    assert!(h.keep_results_changes(c1, None, None).unwrap().is_empty());
+    assert_eq!(h.keep_results_changes(c2, None, None).unwrap().len(), 1);
+    // c2's run still holds the shared result; c1's own result is gone.
+    assert_eq!(h.result_usage().unwrap().0, 1);
+    assert_eq!(h.len(), 1);
+
+    // Ids keep counting after a clear.
+    let next = h.record_run(read(c1, "SELECT id, name FROM a", 4, answer(3, "x")));
+    h.clear_all().unwrap();
+    assert!(h.is_empty());
+    assert_eq!(h.result_usage().unwrap().0, 0);
+    assert!(h.record_run(read(c1, "SELECT 1", 5, count_of("1"))).0 > next.0);
+}
+
+#[test]
+fn a_schema_1_file_gets_the_new_columns() {
+    let dir = Dir(temp_dir());
+    fs::create_dir_all(&dir.0).unwrap();
+    {
+        let conn = rusqlite::Connection::open(dir.0.join(HISTORY_DB)).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE runs (id INTEGER PRIMARY KEY, query_id INTEGER NOT NULL, at INTEGER NOT NULL, \
+             source_kind INTEGER NOT NULL, source_detail TEXT, class INTEGER, elapsed_us INTEGER NOT NULL, rows INTEGER, \
+             ok INTEGER NOT NULL, summary TEXT NOT NULL, result_state INTEGER NOT NULL, result_id INTEGER); \
+             INSERT INTO runs VALUES (7, 1, 0, 0, NULL, NULL, 0, NULL, 1, 'old', 0, NULL);",
+        )
+        .unwrap();
+    }
+    let h = History::open(&dir.0, HistoryLimits::default()).unwrap();
+    let c = uuid::Uuid::new_v4();
+    let id = h.record_run(read(c, "SELECT 1", 1, count_of("1")));
+    assert_eq!(id.0, 8, "numbered after the runs already there");
+    h.flush();
+    assert_eq!(h.run(id).unwrap().expect("run").shape, ResultShape::Cell);
+}

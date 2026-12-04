@@ -1,0 +1,90 @@
+//! Terminal tabs (phase 6): a SQL prompt on its connection, the way the
+//! engine's own client works (psql, mysql, SQL*Plus), drawn by Jnana. One
+//! block per input with its output; ↵ runs a complete statement; ⌃R
+//! searches History; the clients' file commands read and write files, and
+//! nothing ever starts a program (decisions 1–11, docs/PHASE6.md).
+
+pub mod block;
+mod complete;
+pub mod files;
+pub mod history;
+pub mod prompt;
+pub mod record;
+mod search;
+pub mod settings;
+pub mod store;
+mod tab;
+
+/// The engine console (db-owner): parsing, completeness, prompts, native
+/// formatting. The terminal performs its steps.
+pub use jnana_db::console;
+
+use gpui_kit::{App, actions};
+use jnana_ui::actions::key_binding;
+
+pub use block::{Block, CopyFormat, CopyPart, Line, LineKind, Mark, Table};
+pub use search::HistorySearch;
+pub use store::set_dir;
+pub use tab::{TerminalEvent, TerminalTab, TxnSummary};
+
+actions!(
+    jnana_terminal,
+    [
+        /// Open a terminal on the front connection (⌃`).
+        OpenTerminal,
+        /// ↵: run a complete input, else a new line.
+        Submit,
+        /// ⇧↵: always a new line.
+        NewLine,
+        /// Esc / ⌃C: cancel the run, else clear the input.
+        Interrupt,
+        /// ↑ / ↓ on an empty prompt: this tab's inputs.
+        HistoryUp,
+        HistoryDown,
+        /// ⌘L: clear the blocks.
+        ClearBlocks,
+        /// ⌘↑ / ⌘↓: the block before or after.
+        PrevBlock,
+        NextBlock,
+        /// ⌃R: search History.
+        SearchHistory,
+        /// ⌘C with a block selected: the copy menu.
+        CopyBlock,
+        /// This terminal's settings sheet (the status header's Settings,
+        /// ⌘K → Terminal settings).
+        OpenSettings,
+        /// Reset this terminal's settings to the defaults (asks first).
+        ResetSettings,
+    ]
+);
+
+/// Key context of a terminal tab.
+pub const CONTEXT: &str = "Terminal";
+/// The prompt's editor inside a terminal: bindings here outrank the editor's.
+const PROMPT: &str = "Terminal > Input";
+
+pub fn init(cx: &mut App) {
+    store::init(cx);
+    search::init(cx);
+    let mut bindings = vec![key_binding("ctrl-`", Box::new(OpenTerminal), None, cx)];
+    for context in [CONTEXT, PROMPT] {
+        bindings.extend([
+            key_binding("secondary-c", Box::new(CopyBlock), Some(context), cx),
+            key_binding("secondary-l", Box::new(ClearBlocks), Some(context), cx),
+            key_binding("secondary-up", Box::new(PrevBlock), Some(context), cx),
+            key_binding("secondary-down", Box::new(NextBlock), Some(context), cx),
+            key_binding("ctrl-r", Box::new(SearchHistory), Some(context), cx),
+            key_binding("escape", Box::new(Interrupt), Some(context), cx),
+            // After CopyBlock: on Linux ⌃C is also ⌘C, and Interrupt answers
+            // first, passing it on when there is nothing to stop or clear.
+            key_binding("ctrl-c", Box::new(Interrupt), Some(context), cx),
+        ]);
+    }
+    bindings.extend([
+        key_binding("enter", Box::new(Submit), Some(PROMPT), cx),
+        key_binding("shift-enter", Box::new(NewLine), Some(PROMPT), cx),
+        key_binding("up", Box::new(HistoryUp), Some(PROMPT), cx),
+        key_binding("down", Box::new(HistoryDown), Some(PROMPT), cx),
+    ]);
+    cx.bind_keys(bindings);
+}

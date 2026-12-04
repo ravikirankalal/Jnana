@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Recent queries, ⌘Y</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="{{s.root}}">
+
+  <!-- Title bar -->
+  <div style="{{s.titleBar}}">
+    <div style="display: flex; gap: 8px; padding: 0 12px 0 16px; align-items: center"><span aria-hidden="true" style="{{s.light}}"></span><span aria-hidden="true" style="{{s.light}}"></span><span aria-hidden="true" style="{{s.light}}"></span></div>
+    <div style="display: flex; align-items: center; gap: 2px; padding-right: 8px">
+      <button type="button" aria-label="Toggle sidebar" style="{{s.icon}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"></rect><path d="M9 3v18"></path></svg></button>
+      <button type="button" aria-label="Back" style="{{s.icon}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m15 18-6-6 6-6"></path></svg></button>
+      <button type="button" aria-label="Forward" disabled style="{{s.iconOff}}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg></button>
+    </div>
+    <button type="button" style="{{s.connSel}}"><span aria-label="Connected" style="{{s.okDot}}"></span><span>shop</span><span aria-label="Close connection" style="{{s.x}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"></path></svg></span></button>
+    <button type="button" style="{{s.conn}}"><span aria-label="Connected" style="{{s.okDot}}"></span><span>podimpl</span></button>
+    <button type="button" style="{{s.conn}}"><span aria-label="Disconnected" style="{{s.ringDot}}"></span><span>legacy-crm</span></button>
+  </div>
+
+  <div style="display: flex; flex: 1; min-height: 0">
+    <div role="tablist" aria-label="Sidebar views" aria-orientation="vertical" style="{{s.rail}}">
+      <button type="button" role="tab" aria-label="Database" aria-selected="true" style="{{s.railOn}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.5"></ellipse><path d="M4.5 5.5v13c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5v-13M4.5 12c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5"></path></svg></button>
+      <button type="button" role="tab" aria-label="Scripts" aria-selected="false" style="{{s.railOff}}"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.file}}"></path></svg></button>
+    </div>
+
+    <div style="{{s.sidebar}}">
+      <div style="{{s.viewHead}}"><span style="font-weight: 500">Database</span><span style="{{s.meta}}">shop</span></div>
+      <div style="display: flex; flex-direction: column; padding: 6px">
+        <sc-for list="{{tree}}" as="n" hint-placeholder-count="6">
+          <div style="{{n.style}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="{{s.mutedC}}"><path d="{{n.icon}}"></path></svg><span style="flex: 1; min-width: 0">{{n.name}}</span><span style="{{s.meta}}">{{n.meta}}</span></div>
+        </sc-for>
+      </div>
+    </div>
+
+    <div style="flex: 1; min-width: 0; display: flex; flex-direction: column">
+      <div role="tablist" aria-label="Tabs on this connection" style="{{s.tabBar}}">
+        <sc-for list="{{tabs}}" as="tb" hint-placeholder-count="4">
+          <button type="button" role="tab" aria-selected="{{tb.selected}}" title="{{tb.title}}" style="{{tb.style}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="{{tb.iconStyle}}"><path d="{{tb.icon}}"></path></svg><span style="{{s.ellipsis}}">{{tb.label}}</span></button>
+        </sc-for>
+        <button type="button" aria-label="New query tab" style="{{s.plus}}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button>
+      </div>
+
+      <div style="{{s.editor}}">
+        <sc-for list="{{lines}}" as="ln" hint-placeholder-count="8">
+          <div style="{{ln.style}}"><span style="{{s.no}}">{{ln.n}}</span><span style="white-space: pre"><sc-for list="{{ln.toks}}" as="k" hint-placeholder-count="3"><span style="{{k.style}}">{{k.text}}</span></sc-for></span></div>
+        </sc-for>
+      </div>
+
+      <div style="{{s.receipt}}">
+        <span style="{{s.recTab}}">Results</span>
+        <span style="display: flex; align-items: center; gap: 4px; padding-right: 6px"><span style="{{s.monoMuted}}">5 rows</span><span style="{{s.vsep}}"></span><span style="{{s.monoMuted}}">18 ms</span><span style="{{s.vsep}}"></span><button type="button" style="{{s.ghostSm}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.res}}"></path></svg>Result history<span style="{{s.meta}}">48</span></button><button type="button" style="{{s.ghostSm}}">Export…</button></span>
+      </div>
+      <div role="grid" aria-label="Result" style="{{s.grid}}">
+        <div role="row" style="{{s.gHead}}"><span style="{{s.cNum}}"></span><span role="columnheader" style="{{s.cText}}">status<span style="{{s.type}}">text</span></span><span role="columnheader" style="{{s.cInt}}">count<span style="{{s.type}}">int8</span></span></div>
+        <sc-for list="{{rows}}" as="r" hint-placeholder-count="5">
+          <div role="row" style="{{r.style}}"><span style="{{s.cNum}}">{{r.n}}</span><span role="gridcell" style="{{s.cTextV}}">{{r.a}}</span><span role="gridcell" style="{{s.cIntV}}">{{r.b}}</span></div>
+        </sc-for>
+      </div>
+    </div>
+  </div>
+
+  <!-- ⌘Y: the palette in its Recent queries scope -->
+  <div style="{{s.scrim}}">
+    <div role="dialog" aria-label="Recent queries" style="{{s.pal}}">
+      <div style="{{s.palHead}}">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="{{s.mutedC}}"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>
+        <span style="{{s.chip}}"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.hist}}"></path></svg>Recent queries</span>
+        <input aria-label="Search recent queries" value="status" style="{{s.palInput}}">
+        <span style="{{s.esc}}">esc</span>
+      </div>
+      <div style="display: flex; height: 392px">
+        <div role="listbox" aria-label="Recent queries" style="flex: 1; min-width: 0; padding: 6px; display: flex; flex-direction: column">
+          <div style="{{s.group}}">Recent queries · ⌘Y</div>
+          <sc-for list="{{recent}}" as="r" hint-placeholder-count="6">
+            <div role="option" aria-selected="{{r.selected}}" style="{{r.style}}">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="{{s.mutedC}}"><path d="{{I.hist}}"></path></svg>
+              <span style="{{s.sql}}"><sc-for list="{{r.toks}}" as="k" hint-placeholder-count="3"><span style="{{k.style}}">{{k.text}}</span></sc-for></span>
+              <span style="{{s.rowMeta}}">{{r.meta}}</span>
+            </div>
+          </sc-for>
+        </div>
+        <div aria-label="Preview" style="{{s.preview}}">
+          <div style="display: flex; align-items: baseline; gap: 6px"><span style="font-weight: 600">Recent query</span><span style="{{s.meta}}">from orders_report.sql</span></div>
+          <div style="{{s.prevSql}}"><span style="{{s.kwS}}">select</span> status, count(*)
+  <span style="{{s.kwS}}">from</span> orders
+ <span style="{{s.kwS}}">group by</span> status</div>
+          <div style="{{s.facts}}">
+            <div style="{{s.fact}}"><span style="{{s.factK}}">Statement</span><span>Still in the file, line 12</span></div>
+            <div style="{{s.fact}}"><span style="{{s.factK}}">Ran</span><span>Today 14:32 on shop</span></div>
+            <div style="{{s.fact}}"><span style="{{s.factK}}">Result</span><span>5 rows in 18 ms</span></div>
+            <div style="{{s.fact}}"><span style="{{s.factK}}">Results</span><span>48 runs, 3 results kept</span></div>
+          </div>
+          <button type="button" style="{{s.outline}}"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.res}}"></path></svg>Show result history</button>
+        </div>
+      </div>
+      <div style="{{s.palFoot}}"><span>↑↓ to move</span><span>↵ to open</span><span>⌘↵ to open and run</span><span style="flex: 1"></span><span style="{{s.fg}}">Actions ⌘K</span></div>
+
+      <div role="menu" aria-label="Actions" style="{{s.menu}}">
+        <div role="menuitem" style="{{s.mi}}"><span>Open in orders_report.sql</span><span style="{{s.key}}">↵</span></div>
+        <div role="menuitem" style="{{s.mi}}"><span>Open and run</span><span style="{{s.key}}">⌘↵</span></div>
+        <div role="menuitem" style="{{s.mi}}"><span>Open in new tab</span><span style="{{s.key}}"></span></div>
+        <div role="menuitem" style="{{s.mi}}"><span>Copy SQL</span><span style="{{s.key}}">⌘C</span></div>
+        <div style="{{s.sep}}"></div>
+        <div role="menuitem" style="{{s.miOn}}"><span style="display: flex; align-items: center; gap: 8px"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{I.res}}"></path></svg>Show result history</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const t = {
+      bg: '#F7F7F4', chrome: '#EFEFEA', muted: '#E5E5DF', border: '#DADAD2', popover: '#FBFBF9', fg: '#1E222B', mutedFg: '#5B616C', lineNo: '#9A9EA6',
+      primary: '#2D56C8', onPrimary: '#FFFFFF', sel: 'rgba(45,86,200,0.12)', activeLine: '#EFEFE9', stripe: '#F1F1EC', green: '#2E8070',
+      kw: '#2D56C8', str: '#2E7A6B', num: '#8F5A0D', com: '#80858E', scrim: 'rgba(30,34,43,0.28)'
+    };
+    const sans = 'Inter, sans-serif', mono = "'JetBrains Mono', monospace";
+    const I = {
+      file: 'M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z M14 3v5h5 M9 13h6 M9 17h4',
+      scratch: 'M13.4 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7.4 M18.4 2.6a2.1 2.1 0 1 1 3 3L16 11l-4 1 1-4z',
+      term: 'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M7 11l2-2-2-2 M11 13h4',
+      table: 'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M3 9h18 M3 15h18 M12 3v18',
+      folder: 'M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+      view: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6z',
+      hist: 'M3 12a9 9 0 1 0 2.6-6.4L3 8 M3 3v5h5 M12 7v5l3 2',
+      res: 'M12 2 3 6.5l9 4.5 9-4.5z M3 11.5l9 4.5 9-4.5 M3 16.5l9 4.5 9-4.5'
+    };
+    const iconBase = 'display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: none; border-radius: 6px; background: transparent; cursor: default; ';
+    const btn = 'display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: none; border-radius: 6px; background: transparent; font: inherit; cursor: default; white-space: nowrap; ';
+    const tabS = (sel) => 'display: flex; align-items: center; gap: 6px; box-sizing: border-box; height: 32px; max-width: 280px; padding: 0 12px; border: none; margin: 0; font: inherit; font-size: 13px; cursor: default; color: ' + (sel ? t.fg : t.mutedFg) + '; background: ' + (sel ? t.bg : 'transparent') + '; border-left: 1px solid ' + (sel ? t.border : 'transparent') + '; border-right: 1px solid ' + (sel ? t.border : 'transparent') + ';';
+    const s = {
+      root: 'position: relative; width: 1440px; height: 900px; display: flex; flex-direction: column; overflow: hidden; font-family: ' + sans + '; font-size: 13px; color: ' + t.fg + '; background: ' + t.bg + ';',
+      titleBar: 'display: flex; align-items: stretch; height: 38px; flex: none; box-sizing: border-box; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      light: 'width: 12px; height: 12px; border-radius: 50%; background: ' + t.border + ';',
+      connSel: tabS(true) + ' height: 37px;', conn: tabS(false) + ' height: 36px;',
+      okDot: 'width: 7px; height: 7px; border-radius: 50%; flex: none; background: ' + t.green + ';',
+      ringDot: 'width: 7px; height: 7px; box-sizing: border-box; border-radius: 50%; flex: none; border: 1.5px solid ' + t.mutedFg + ';',
+      x: 'display: flex; align-items: center; justify-content: center; width: 18px; height: 18px; color: ' + t.mutedFg + ';',
+      icon: iconBase + 'color: ' + t.mutedFg + ';', iconOff: iconBase + 'color: ' + t.lineNo + ';', plus: iconBase + 'align-self: center; margin-left: 4px; color: ' + t.mutedFg + ';',
+      rail: 'width: 40px; flex: none; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: 4px; padding-top: 6px; background: ' + t.chrome + '; border-right: 1px solid ' + t.border + ';',
+      railOn: iconBase + 'width: 28px; height: 28px; color: ' + t.fg + '; background: ' + t.muted + ';', railOff: iconBase + 'width: 28px; height: 28px; color: ' + t.mutedFg + ';',
+      sidebar: 'width: 248px; flex: none; display: flex; flex-direction: column; background: ' + t.chrome + '; border-right: 1px solid ' + t.border + ';',
+      viewHead: 'height: 32px; flex: none; box-sizing: border-box; display: flex; align-items: center; gap: 6px; padding: 0 12px; border-bottom: 1px solid ' + t.border + ';',
+      meta: 'font-size: 11px; color: ' + t.mutedFg + ';', mutedC: 'color: ' + t.mutedFg + '; flex: none;', fg: 'color: ' + t.fg + ';',
+      ellipsis: 'min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;',
+      tabBar: 'display: flex; align-items: stretch; height: 32px; flex: none; box-sizing: border-box; background: ' + t.chrome + '; border-bottom: 1px solid ' + t.border + ';',
+      editor: 'flex: 1; min-height: 0; padding: 10px 0; font-family: ' + mono + '; font-size: 13px; line-height: 22px; background: ' + t.bg + ';',
+      no: 'width: 22px; flex: none; text-align: right; color: ' + t.lineNo + ';',
+      receipt: 'display: flex; align-items: center; justify-content: space-between; height: 32px; flex: none; background: ' + t.chrome + '; border-top: 1px solid ' + t.border + '; border-bottom: 1px solid ' + t.border + ';',
+      recTab: 'display: flex; align-items: center; height: 32px; padding: 0 12px; font-size: 13px; background: ' + t.bg + '; border-right: 1px solid ' + t.border + ';',
+      monoMuted: 'font-family: ' + mono + '; font-size: 12px; color: ' + t.mutedFg + ';', vsep: 'width: 1px; height: 14px; margin: 0 6px; background: ' + t.border + ';',
+      ghostSm: btn + 'height: 24px; font-size: 12px; color: ' + t.fg + ';',
+      grid: 'height: 236px; flex: none; display: flex; flex-direction: column; font-size: 13px; background: ' + t.bg + ';',
+      gHead: 'display: flex; align-items: stretch; height: 38px; flex: none; font-weight: 500; border-bottom: 1px solid ' + t.border + ';',
+      cNum: 'width: 44px; flex: none; display: flex; align-items: center; justify-content: flex-end; padding-right: 12px; box-sizing: border-box; font-family: ' + mono + '; font-size: 11px; color: ' + t.mutedFg + ';',
+      cText: 'width: 200px; display: flex; flex-direction: column; justify-content: center; padding: 0 10px; border-left: 1px solid ' + t.border + ';',
+      cInt: 'width: 130px; display: flex; flex-direction: column; justify-content: center; align-items: flex-end; padding: 0 10px; border-left: 1px solid ' + t.border + '; border-right: 1px solid ' + t.border + ';',
+      type: 'font-family: ' + mono + '; font-size: 11px; font-weight: 400; color: ' + t.mutedFg + ';',
+      cTextV: 'width: 200px; padding: 0 10px; box-sizing: content-box; border-left: 1px solid ' + t.border + ';',
+      cIntV: 'width: 130px; padding: 0 10px; text-align: right; font-family: ' + mono + '; font-size: 12.5px; border-left: 1px solid ' + t.border + '; border-right: 1px solid ' + t.border + ';',
+      scrim: 'position: absolute; inset: 0; z-index: 10; display: flex; justify-content: center; align-items: flex-start; padding-top: 88px; background: ' + t.scrim + ';',
+      pal: 'position: relative; width: 900px; border-radius: 10px; border: 1px solid ' + t.border + '; background: ' + t.popover + '; box-shadow: 0 18px 50px rgba(0,0,0,0.35);',
+      palHead: 'display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 14px; border-bottom: 1px solid ' + t.border + ';',
+      chip: btn + 'gap: 5px; height: 22px; padding: 0 8px; font-size: 12px; background: ' + t.muted + ';',
+      palInput: 'flex: 1; height: 30px; border: none; background: transparent; color: ' + t.fg + '; font: inherit; font-size: 14px; outline: none;',
+      esc: 'font-family: ' + mono + '; font-size: 11px; padding: 1px 5px; border-radius: 4px; border: 1px solid ' + t.border + '; color: ' + t.mutedFg + ';',
+      group: 'padding: 8px 10px 4px; font-size: 11.5px; font-weight: 600; color: ' + t.mutedFg + ';',
+      sql: 'flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-family: ' + mono + '; font-size: 12px;',
+      rowMeta: 'flex: none; font-size: 11.5px; color: ' + t.mutedFg + ';',
+      preview: 'width: 300px; flex: none; box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-left: 1px solid ' + t.border + ';',
+      prevSql: 'padding: 8px 10px; border-radius: 6px; white-space: pre; font-family: ' + mono + '; font-size: 12px; line-height: 18px; background: ' + t.bg + '; border: 1px solid ' + t.border + ';',
+      kwS: 'color: ' + t.kw + '; font-weight: 500;',
+      facts: 'display: flex; flex-direction: column; gap: 6px;', fact: 'display: flex; gap: 8px; font-size: 12px;', factK: 'width: 70px; flex: none; color: ' + t.mutedFg + ';',
+      outline: btn + 'align-self: flex-start; height: 28px; padding: 0 10px; font-size: 13px; color: ' + t.fg + '; border: 1px solid ' + t.border + '; background: ' + t.bg + ';',
+      palFoot: 'display: flex; gap: 16px; padding: 8px 14px; font-size: 11.5px; color: ' + t.mutedFg + '; border-top: 1px solid ' + t.border + ';',
+      menu: 'position: absolute; right: 312px; bottom: 36px; z-index: 11; width: 260px; box-sizing: border-box; display: flex; flex-direction: column; padding: 4px; border-radius: 8px; background: ' + t.popover + '; border: 1px solid ' + t.border + '; box-shadow: 0 6px 18px rgba(30,34,43,0.16);',
+      mi: 'display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0 8px; border-radius: 5px;',
+      miOn: 'display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0 8px; border-radius: 5px; background: ' + t.sel + ';',
+      key: 'font-size: 12px; color: ' + t.mutedFg + ';', sep: 'height: 1px; margin: 4px 0; background: ' + t.border + ';'
+    };
+    const tree = [['public', I.folder, '5 objects', 0], ['customers', I.table, '≈ 50k', 1], ['order_items', I.table, '0', 1], ['orders', I.table, '≈ 200k', 1], ['products', I.table, '≈ 2.0k', 1], ['revenue_by_country', I.view, 'view', 1]]
+      .map((n) => ({ name: n[0], icon: n[1], meta: n[2], style: 'display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 6px 0 ' + (n[3] ? 22 : 6) + 'px; border-radius: 5px;' }));
+    const tabs = [['Scratch', I.scratch, 'shop scratch'], ['orders_report.sql', I.file, 'orders_report.sql', true], ['Terminal 1', I.term, 'Terminal 1'], ['Results · select status, count(*)…', I.res, 'Result history: select status, count(*) from orders group by status']]
+      .map((x) => ({ label: x[0], icon: x[1], title: x[2], selected: x[3] ? 'true' : 'false', style: tabS(!!x[3]), iconStyle: 'flex: none; color: ' + (x[3] ? t.primary : t.mutedFg) + ';' }));
+    const KW = /^(select|from|where|group|by|order|update|set|and|count|sum|limit|desc)$/i;
+    const toks = (src, hl) => src.split(/(\s+|,|\(|\)|'[^']*')/).filter((x) => x).map((x) => ({ text: x, style: 'color: ' + (hl && x.toLowerCase() === hl ? t.primary + '; font-weight: 500' : x[0] === "'" ? t.str : /^\d/.test(x) ? t.num : x.startsWith('--') ? t.com : KW.test(x) ? t.kw : t.fg) + ';' }));
+    const src = [[10, '-- Orders by status, for the daily report'], [11, ''], [12, 'select status, count(*)'], [13, '  from orders'], [14, ' group by status;'], [15, ''], [16, 'select count(*) from customers;'], [17, ''], [18, '-- Pending orders over 500'], [19, "select id, customer_id, total from orders where status = 'pending' and total > 500;"]];
+    const lines = src.map((l) => ({ n: l[0], toks: l[1].startsWith('--') ? [{ text: l[1], style: 'color: ' + t.com + '; font-style: italic;' }] : toks(l[1]),
+      style: 'display: flex; gap: 14px; padding: 0 16px; white-space: pre;' + (l[0] === 12 ? ' background: ' + t.activeLine + ';' : '') }));
+    const rows = [['cancelled', '61'], ['delivered', '141208'], ['paid', '18402'], ['pending', '5611'], ['shipped', '31977']]
+      .map((r, i) => ({ n: i + 1, a: r[0], b: r[1], style: 'display: flex; align-items: center; height: 30px; ' + (i % 2 ? 'background: ' + t.stripe + ';' : '') }));
+    const recent = [
+      ['select status, count(*) from orders group by status', 'shop · orders_report.sql · 14:32'],
+      ["select * from fm_request where status = 'PENDING' order by created_at desc", 'podimpl · Terminal 2 · 14:03'],
+      ['select status, sum(total) from orders where placed_at > now() - interval \'7 days\' group by status', 'shop · Scratch · 13:58'],
+      ["select id, status from orders where id in (199871, 199645)", 'shop-prod · Terminal 1 · 11:40'],
+      ["update orders set status = 'shipped' where status = 'paid' and id < 180000", 'shop · orders_fulfil.sql · 2 Dec'],
+      ['select status, count(*) from orders group by status', 'shop · Query 3 · 1 Dec']
+    ].map((r, i) => ({ toks: toks(r[0], 'status'), meta: r[1], selected: i ? 'false' : 'true',
+      style: 'display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border-radius: 6px;' + (i ? '' : ' background: ' + t.sel + ';') }));
+    return { s, I, tree, tabs, lines, rows, recent };
+  }
+}
+</script>
+</body>
+</html>

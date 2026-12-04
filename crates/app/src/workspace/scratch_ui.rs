@@ -39,6 +39,8 @@ impl Workspace {
         let tab = scripts::open_file_tab(&path, connection, window, cx);
         tab.update(cx, |tab, cx| {
             tab.set_custom_title(Some(title), cx);
+            // Phase 7: its runs record their source as Scratch, not File.
+            tab.set_scratch(true);
             if held {
                 tab.set_held(true, cx);
             }

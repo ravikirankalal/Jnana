@@ -1,0 +1,386 @@
+//! A terminal's blocks: one per input, its statement and output, with a
+//! gutter mark (decision 4). Plain data, serialised to keep a terminal's
+//! blocks across restarts (decision 8), free of UI so the copy formats and
+//! paging are tested on their own.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+/// How a block ended, shown in its gutter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mark {
+    /// Still running.
+    Running,
+    Ok,
+    Error,
+    /// Not sent: a program, a fixed connection, an unsupported command.
+    Refused,
+    /// Esc or ⌃C stopped it.
+    Cancelled,
+}
+
+/// What an output line is, for its colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LineKind {
+    /// The engine's own text (results, row counts).
+    Out,
+    /// Jnana's quieter remarks ("Nothing was sent to nfs-prod.").
+    Muted,
+    Error,
+    /// Why a command was refused.
+    Refused,
+    /// A note worth reading (a warning on Production).
+    Note,
+    /// A statement of a file being run ("1 of 2   SELECT …").
+    Statement,
+}
+
+/// One line of output; `link` makes it open a file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Line {
+    pub kind: LineKind,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<PathBuf>,
+}
+
+impl Line {
+    pub fn new(kind: LineKind, text: impl Into<String>) -> Self {
+        Self { kind, text: text.into(), link: None }
+    }
+
+    pub fn out(text: impl Into<String>) -> Self {
+        Self::new(LineKind::Out, text)
+    }
+
+    pub fn muted(text: impl Into<String>) -> Self {
+        Self::new(LineKind::Muted, text)
+    }
+
+    pub fn linked(kind: LineKind, text: impl Into<String>, path: PathBuf) -> Self {
+        Self { kind, text: text.into(), link: Some(path) }
+    }
+}
+
+/// A result as text cells, kept for copy and Open in grid.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Table {
+    pub columns: Vec<String>,
+    /// Row-major; `None` is NULL.
+    pub rows: Vec<Vec<Option<String>>>,
+}
+
+impl Table {
+    pub fn from_result(r: &jnana_db::ResultSet) -> Self {
+        let columns = r.columns.iter().map(|c| c.name.clone()).collect();
+        let rows = (0..r.row_count()).map(|i| r.row(i).iter().map(|c| c.as_deref().map(str::to_string)).collect()).collect();
+        Self { columns, rows }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.columns.is_empty()
+    }
+
+    /// Tab-separated, a header line first.
+    pub fn to_tsv(&self) -> String {
+        let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+        let mut out = self.columns.iter().map(|c| clean(c)).collect::<Vec<_>>().join("\t");
+        for row in &self.rows {
+            out.push('\n');
+            out.push_str(&row.iter().map(|c| c.as_deref().map(clean).unwrap_or_default()).collect::<Vec<_>>().join("\t"));
+        }
+        out
+    }
+
+    /// RFC 4180 CSV, a header line first.
+    pub fn to_csv(&self) -> String {
+        let field = |s: &str| {
+            if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() }
+        };
+        let mut out = self.columns.iter().map(|c| field(c)).collect::<Vec<_>>().join(",");
+        for row in &self.rows {
+            out.push('\n');
+            out.push_str(&row.iter().map(|c| c.as_deref().map(field).unwrap_or_default()).collect::<Vec<_>>().join(","));
+        }
+        out
+    }
+
+    /// A Markdown table.
+    pub fn to_markdown(&self) -> String {
+        let cell = |s: &str| s.replace('|', "\\|").replace('\n', " ");
+        let mut out = format!("| {} |\n", self.columns.iter().map(|c| cell(c)).collect::<Vec<_>>().join(" | "));
+        out.push_str(&format!("|{}|", self.columns.iter().map(|_| " --- ").collect::<Vec<_>>().join("|")));
+        for row in &self.rows {
+            out.push_str(&format!(
+                "\n| {} |",
+                row.iter().map(|c| c.as_deref().map(cell).unwrap_or_else(|| "NULL".into())).collect::<Vec<_>>().join(" | ")
+            ));
+        }
+        out
+    }
+}
+
+/// How Copy result writes a result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CopyFormat {
+    /// The text as the block shows it.
+    #[default]
+    Text,
+    Tsv,
+    Csv,
+    Markdown,
+}
+
+impl CopyFormat {
+    pub const ALL: [CopyFormat; 4] = [CopyFormat::Text, CopyFormat::Tsv, CopyFormat::Csv, CopyFormat::Markdown];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CopyFormat::Text => "Text, as shown",
+            CopyFormat::Tsv => "TSV",
+            CopyFormat::Csv => "CSV",
+            CopyFormat::Markdown => "Markdown table",
+        }
+    }
+}
+
+/// What Copy puts on the clipboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyPart {
+    Statement,
+    Result(CopyFormat),
+    Both(CopyFormat),
+}
+
+/// Lines a block shows before "Show more"; each click adds as many.
+pub const PAGE_LINES: usize = 200;
+
+/// One statement and its output.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Block {
+    pub id: u64,
+    /// The plain native prompt it ran at ("nfs=>").
+    pub prompt: String,
+    /// What was typed.
+    pub input: String,
+    pub mark: Mark,
+    pub lines: Vec<Line>,
+    /// The last result, for Copy result and Open in grid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<Table>,
+    /// The statements it sent (Copy statement, Open in grid).
+    #[serde(default)]
+    pub statements: Vec<String>,
+    #[serde(with = "millis", default)]
+    pub elapsed: Duration,
+    /// When it finished ("14:30:21").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished: Option<chrono::DateTime<chrono::Local>>,
+    /// Lines shown (paging inside the block).
+    #[serde(skip, default = "page")]
+    pub shown: usize,
+    /// Run from the terminal's settings sheet, not typed: it says so at its
+    /// right ("Terminal settings · 14:07:01") and its gutter mark is primary.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_settings: bool,
+}
+
+/// A part of an output line drawn fainter than the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Faint {
+    /// A NULL as the client prints it: `(null)`, or mysql's `NULL`.
+    Null,
+    /// A table rule: a column separator, or a whole line of rules.
+    Rule,
+}
+
+/// The byte ranges of `text` (an output line) to draw muted: NULLs and the
+/// table's rules, so `(null)` can't be mistaken for a value and the grid
+/// recedes behind the data (decision 14).
+pub fn faint_ranges(text: &str) -> Vec<(std::ops::Range<usize>, Faint)> {
+    const RULES: &[char] = &['-', '+', '─', '┼', '│', '|', '═', '╪', '┬', '┴', '├', '┤', '┌', '┐', '└', '┘', '*'];
+    let trimmed = text.trim();
+    if !trimmed.is_empty() && trimmed.chars().all(|c| RULES.contains(&c) || c == ' ') && trimmed.chars().any(|c| c != '*' && c != ' ') {
+        return vec![(0..text.len(), Faint::Rule)];
+    }
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let word = |i: usize| i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_');
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+        if rest.starts_with("(null)") {
+            out.push((i..i + 6, Faint::Null));
+            i += 6;
+        } else if rest.starts_with("NULL") && (i == 0 || !word(i - 1)) && !word(i + 4) {
+            out.push((i..i + 4, Faint::Null));
+            i += 4;
+        } else if let Some(c) = rest.chars().next() {
+            if c == '│' || c == '|' {
+                out.push((i..i + c.len_utf8(), Faint::Rule));
+            }
+            i += c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn page() -> usize {
+    PAGE_LINES
+}
+
+impl Block {
+    pub fn new(id: u64, prompt: String, input: String) -> Self {
+        Self {
+            id,
+            prompt,
+            input,
+            mark: Mark::Running,
+            lines: Vec::new(),
+            table: None,
+            statements: Vec::new(),
+            elapsed: Duration::ZERO,
+            finished: None,
+            shown: PAGE_LINES,
+            from_settings: false,
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.mark == Mark::Running
+    }
+
+    /// The lines on screen now, and how many more are hidden.
+    pub fn visible(&self) -> (&[Line], usize) {
+        let n = self.shown.min(self.lines.len());
+        (&self.lines[..n], self.lines.len() - n)
+    }
+
+    pub fn show_more(&mut self) {
+        self.shown = self.shown.saturating_add(PAGE_LINES);
+    }
+
+    /// The output as the block shows it (every line, not only the page).
+    pub fn output_text(&self) -> String {
+        self.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n")
+    }
+
+    /// What Copy puts on the clipboard.
+    pub fn copy(&self, part: CopyPart) -> String {
+        let result = |format: CopyFormat| match (format, &self.table) {
+            (CopyFormat::Text, _) | (_, None) => self.output_text(),
+            (CopyFormat::Tsv, Some(t)) => t.to_tsv(),
+            (CopyFormat::Csv, Some(t)) => t.to_csv(),
+            (CopyFormat::Markdown, Some(t)) => t.to_markdown(),
+        };
+        match part {
+            CopyPart::Statement => self.input.trim().to_string(),
+            CopyPart::Result(f) => result(f),
+            CopyPart::Both(f) => format!("{}\n\n{}", self.input.trim(), result(f)),
+        }
+    }
+
+    /// The files it read or wrote, in order, once each.
+    pub fn files(&self) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = Vec::new();
+        for l in &self.lines {
+            if let Some(p) = &l.link
+                && !out.contains(p)
+            {
+                out.push(p.clone());
+            }
+        }
+        out
+    }
+}
+
+/// The block before (`up`) or after the selected one; from none, the last.
+pub fn step_selection(selected: Option<usize>, len: usize, up: bool) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    Some(match (selected, up) {
+        (None, _) => len - 1,
+        (Some(i), true) => i.saturating_sub(1),
+        (Some(i), false) => (i + 1).min(len - 1),
+    })
+}
+
+mod millis {
+    use std::time::Duration;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(d: &Duration, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_u64(d.as_millis() as u64)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
+        Ok(Duration::from_millis(u64::deserialize(d)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table() -> Table {
+        Table {
+            columns: vec!["id".into(), "name".into()],
+            rows: vec![vec![Some("1".into()), Some("a, \"b\"".into())], vec![Some("2".into()), None]],
+        }
+    }
+
+    #[test]
+    fn nulls_and_rules_are_faint() {
+        let text = |s: &str| faint_ranges(s).into_iter().map(|(r, f)| (s[r].to_string(), f)).collect::<Vec<_>>();
+        assert_eq!(text(" 199871 │ (null) │ pending"), [("│".into(), Faint::Rule), ("(null)".into(), Faint::Null), ("│".into(), Faint::Rule)]);
+        assert_eq!(text("| 3381 | NULL | Pune |").iter().filter(|(_, f)| *f == Faint::Null).count(), 1);
+        assert!(text("NULLABLE NOT_NULL").is_empty(), "only the word NULL");
+        assert_eq!(text("-------- ----------"), [("-------- ----------".into(), Faint::Rule)]);
+        assert_eq!(text("────────┼────"), [("────────┼────".into(), Faint::Rule)]);
+        assert!(text("-- vertical output: on (--vertical)").is_empty());
+    }
+
+    #[test]
+    fn copy_formats() {
+        let t = table();
+        assert_eq!(t.to_tsv(), "id\tname\n1\ta, \"b\"\n2\t");
+        assert_eq!(t.to_csv(), "id,name\n1,\"a, \"\"b\"\"\"\n2,");
+        assert_eq!(t.to_markdown(), "| id | name |\n| --- | --- |\n| 1 | a, \"b\" |\n| 2 | NULL |");
+    }
+
+    #[test]
+    fn copy_parts() {
+        let mut b = Block::new(1, "nfs=>".into(), "select 1;\n".into());
+        b.lines = vec![Line::out(" ?column? "), Line::out("(1 row)")];
+        b.table = Some(table());
+        assert_eq!(b.copy(CopyPart::Statement), "select 1;");
+        assert_eq!(b.copy(CopyPart::Result(CopyFormat::Text)), " ?column? \n(1 row)");
+        assert!(b.copy(CopyPart::Both(CopyFormat::Csv)).starts_with("select 1;\n\nid,name"));
+    }
+
+    #[test]
+    fn paging_inside_a_block() {
+        let mut b = Block::new(1, String::new(), String::new());
+        b.lines = (0..450).map(|i| Line::out(i.to_string())).collect();
+        assert_eq!(b.visible().0.len(), PAGE_LINES);
+        assert_eq!(b.visible().1, 250);
+        b.show_more();
+        b.show_more();
+        assert_eq!(b.visible().1, 0);
+    }
+
+    #[test]
+    fn block_navigation() {
+        assert_eq!(step_selection(None, 3, true), Some(2));
+        assert_eq!(step_selection(Some(0), 3, true), Some(0));
+        assert_eq!(step_selection(Some(1), 3, false), Some(2));
+        assert_eq!(step_selection(Some(2), 3, false), Some(2));
+        assert_eq!(step_selection(None, 0, true), None);
+    }
+}

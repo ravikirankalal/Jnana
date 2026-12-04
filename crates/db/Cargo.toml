@@ -33,6 +33,11 @@ tokio-rustls = "0.26"
 webpki-roots = "0.26"
 rustls-pemfile = "2"
 ring = "0.17"
+# history.db (phase 7). 0.32 shares the libsqlite3-sys 0.30 already in the
+# lock file; bundled SQLite (with FTS5) so no system library is needed.
+rusqlite = { version = "0.32", features = ["bundled"] }
+# Compression of the results kept in history.db.
+zstd = "0.13"
 # SSH tunnels: pure Rust, ring crypto (no aws-lc build), RSA keys supported.
 russh = { version = "=0.65.1", default-features = false, features = ["ring", "rsa"] }
 

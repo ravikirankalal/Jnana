@@ -27,6 +27,22 @@ pub enum Route {
     Tab,
     /// Set the appearance preference to this theme.
     Theme(ThemeMode),
+    /// The terminal in front: its settings sheet (`TerminalTab::open_settings`).
+    TerminalSettings,
+    /// The terminal in front: the reset dialog (`TerminalTab::reset_settings`).
+    ResetTerminalSettings,
+    /// Preferences, on its Terminal page.
+    TerminalPreferences,
+    /// The palette's Recent queries scope (`!`): the palette stays open.
+    RecentQueries,
+}
+
+/// The terminal in front when the palette opened: its title and its
+/// connection's name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrontTerminal {
+    pub name: String,
+    pub connection: String,
 }
 
 /// One palette command: id, label, icon, how it runs, and the action whose
@@ -41,6 +57,11 @@ pub struct PaletteCommand {
     pub context: Option<&'static str>,
     /// A pane command (the Panes group).
     pub pane: bool,
+    /// The muted column at the right ("Terminal 1 on shop").
+    pub meta: SharedString,
+    /// Words that find it besides its label, after a first word that
+    /// matches the label ("terminal set" finds "Preferences › Terminal").
+    pub keywords: &'static str,
 }
 
 fn command(
@@ -50,7 +71,17 @@ fn command(
     route: Route,
     action: Option<Box<dyn Action>>,
 ) -> PaletteCommand {
-    PaletteCommand { id, label: label.into(), icon, route, action, context: None, pane: false }
+    PaletteCommand {
+        id,
+        label: label.into(),
+        icon,
+        route,
+        action,
+        context: None,
+        pane: false,
+        meta: SharedString::default(),
+        keywords: "",
+    }
 }
 
 fn pane(id: &'static str, label: impl Into<SharedString>, icon: AppIcon, route: Route, action: Box<dyn Action>) -> PaletteCommand {
@@ -60,10 +91,43 @@ fn pane(id: &'static str, label: impl Into<SharedString>, icon: AppIcon, route: 
 /// Every command, then every pane command. `connection` names the connection
 /// in front, whose tabs Save all saves; `dock` is where the output panel is,
 /// so the dock command names the other side; `dark` is the theme showing,
-/// so the theme command names the other one.
-pub fn all(connection: Option<&str>, dock: OutputDock, dark: bool) -> Vec<PaletteCommand> {
+/// so the theme command names the other one; `terminal` is the terminal in
+/// front, which the terminal settings commands act on.
+pub fn all(connection: Option<&str>, dock: OutputDock, dark: bool, terminal: Option<&FrontTerminal>) -> Vec<PaletteCommand> {
     let mut out = commands(connection, dark);
+    out.extend(terminal_commands(terminal));
     out.extend(pane_commands(dock));
+    out
+}
+
+/// The terminal settings commands (phase 6 decision 14, canvas 6.8), which
+/// "terminal set" finds with New terminal: Terminal settings and Reset
+/// terminal settings to defaults when a terminal is in front, and
+/// Preferences › Terminal. (New terminal is with the other commands.)
+pub fn terminal_commands(terminal: Option<&FrontTerminal>) -> Vec<PaletteCommand> {
+    let mut out = Vec::new();
+    if let Some(t) = terminal {
+        out.push(PaletteCommand {
+            meta: format!("{} on {}", t.name, t.connection).into(),
+            ..command("terminal-settings", "Terminal settings", AppIcon::Settings, Route::TerminalSettings, None)
+        });
+        out.push(PaletteCommand {
+            meta: t.name.clone().into(),
+            keywords: "defaults",
+            ..command(
+                "reset-terminal-settings",
+                "Reset terminal settings to defaults…",
+                AppIcon::Reset,
+                Route::ResetTerminalSettings,
+                None,
+            )
+        });
+    }
+    out.push(PaletteCommand {
+        meta: "defaults for new terminals".into(),
+        keywords: "settings defaults",
+        ..command("terminal-preferences", "Preferences › Terminal", AppIcon::Preferences, Route::TerminalPreferences, None)
+    });
     out
 }
 
@@ -116,9 +180,39 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
         command("next-query-tab", "Next query tab", AppIcon::Forward, Route::Shell(C::NextQueryTab), Some(Box::new(NextQueryTab))),
         command("back", "Back to previous tab", AppIcon::Back, Route::Shell(C::NavigateBack), Some(Box::new(NavigateBack))),
         command("forward", "Forward to next tab", AppIcon::Forward, Route::Shell(C::NavigateForward), Some(Box::new(NavigateForward))),
+        // The terminal (phase 6): one on the connection in front; Clear and
+        // history search act on the terminal that has focus.
+        // "terminal set" finds it with the terminal settings commands.
+        PaletteCommand {
+            meta: connection.map(|c| format!("on {c}")).unwrap_or_default().into(),
+            keywords: "settings",
+            ..command("new-terminal", "New terminal", AppIcon::Terminal, Route::Shell(C::NewTerminal), Some(Box::new(jnana_terminal::OpenTerminal)))
+        },
+        PaletteCommand {
+            context: Some(jnana_terminal::CONTEXT),
+            ..command("clear-terminal", "Clear terminal", AppIcon::Terminal, Route::Dispatch, Some(Box::new(jnana_terminal::ClearBlocks)))
+        },
+        PaletteCommand {
+            context: Some(jnana_terminal::CONTEXT),
+            ..command("search-terminal-history", "Search terminal history", AppIcon::History, Route::Dispatch, Some(Box::new(jnana_terminal::SearchHistory)))
+        },
         command("new-connection", "New connection…", AppIcon::Add, Route::Shell(C::NewConnection), Some(Box::new(NewConnection))),
         command("close-connection", "Close connection…", AppIcon::Close, Route::Shell(C::CloseConnection), None),
-        command("history", "Query history…", AppIcon::History, Route::Dispatch, Some(Box::new(ShowHistory))),
+        // Recent queries (decision 8): the palette's own `!` scope, shown
+        // with ⌘Y, the key that opens it from anywhere.
+        command("recent-queries", "Recent queries", AppIcon::History, Route::RecentQueries, Some(Box::new(ShowHistory))),
+        // The Result history tab of the statement at the cursor of the tab
+        // in front; a recent query's own is in its actions.
+        PaletteCommand {
+            context: Some(jnana_ui::actions::QUERY_CONTEXT),
+            ..command(
+                "show-statement-history",
+                "Show result history",
+                AppIcon::ResultHistory,
+                Route::Tab,
+                Some(Box::new(jnana_query::ShowStatementHistory)),
+            )
+        },
         command("preferences", "Preferences…", AppIcon::Preferences, Route::Shell(C::Preferences), Some(Box::new(OpenPreferences))),
         command("switch-theme", theme_label, theme_icon, Route::Theme(theme), None),
     ]
@@ -151,7 +245,11 @@ mod tests {
 
     #[test]
     fn ids_are_unique_and_every_pane_command_has_a_shortcut_and_a_route() {
-        let all = all(Some("nfs-prod"), OutputDock::Bottom, true);
+        let terminal = FrontTerminal { name: "Terminal 1".into(), connection: "nfs-prod".into() };
+        // Every command, with every terminal settings target in the tree.
+        let mut all: Vec<PaletteCommand> = commands(Some("nfs-prod"), true);
+        all.extend(terminal_commands(Some(&terminal)));
+        all.extend(pane_commands(OutputDock::Bottom));
         let mut ids: Vec<&str> = all.iter().map(|c| c.id).collect();
         ids.sort();
         ids.dedup();
@@ -173,5 +271,24 @@ mod tests {
         assert!(light.iter().any(|l| l == "Switch to dark theme") && !light.iter().any(|l| l == "Switch to light theme"));
         assert_eq!(pane_commands(OutputDock::Bottom)[2].label, "Dock output panel right");
         assert_eq!(pane_commands(OutputDock::Right)[2].label, "Dock output panel at the bottom");
+    }
+
+    #[test]
+    fn terminal_settings_commands_need_a_terminal_in_front() {
+        let terminal = FrontTerminal { name: "Terminal 1".into(), connection: "shop".into() };
+        let labels = |cmds: Vec<PaletteCommand>| cmds.iter().map(|c| c.label.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            labels(terminal_commands(Some(&terminal))),
+            vec!["Terminal settings", "Reset terminal settings to defaults…", "Preferences › Terminal"],
+            "as drawn on board 6.8"
+        );
+        assert_eq!(labels(terminal_commands(None)), vec!["Preferences › Terminal"], "no terminal in front");
+        let cmds = terminal_commands(Some(&terminal));
+        assert_eq!(cmds[0].meta, "Terminal 1 on shop");
+        assert_eq!(cmds[1].meta, "Terminal 1");
+        assert_eq!(cmds[2].meta, "defaults for new terminals");
+        let new_terminal = commands(Some("shop"), true).into_iter().find(|c| c.id == "new-terminal").unwrap();
+        assert_eq!(new_terminal.meta, "on shop");
+        assert!(new_terminal.keywords.contains("settings"), "“terminal set” finds it too");
     }
 }
