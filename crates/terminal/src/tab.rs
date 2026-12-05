@@ -11,8 +11,12 @@
 //! this tab performs them: SQL through `start_console`, catalog commands
 //! through `describe`, files here (nothing ever starts a program).
 
+mod collab;
 mod settings_ui;
 mod view;
+
+pub use collab::{AgentLine, Ask, AskOutcome, HistoryHit};
+pub(crate) use collab::sql_key;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -32,7 +36,7 @@ use jnana_db::console::{self, Completeness, Console, ConsoleDefaults, EndTxn, Fi
 use jnana_db::{AgentSession, ConfirmToken, Engine, Gated, Outcome, RunHandle, StatementResult, UserSession};
 use uuid::Uuid;
 
-use crate::block::{self, Block, BlockAgent, BlockAt, CopyFormat, CopyPart, Line, LineKind, Look, Mark, Table};
+use crate::block::{self, Block, BlockAt, CopyFormat, CopyPart, Line, LineKind, Look, Mark, Table};
 use crate::history::Recall;
 use crate::prompt::{self, TxnShown};
 use crate::search::{HistorySearch, SearchEvent};
@@ -58,6 +62,10 @@ pub enum TerminalEvent {
     ShowHistory { connection: Uuid, engine: Engine, sql: String },
     /// The settings sheet's "Defaults: Preferences › Terminal".
     OpenTerminalPreferences,
+    /// A block's Step chip: show that step of the agent (phase 9).
+    ShowStep(u32),
+    /// The header's Agent mode switch was flipped (phase 9).
+    SetAgentMode(bool),
 }
 
 /// An open transaction, for the close guard and the commit gate.
@@ -206,11 +214,14 @@ pub struct TerminalTab {
     /// their text, for the highlight theme they were made with (its address).
     sql_styles: RefCell<(usize, HashMap<String, Rc<view::SqlStyles>>)>,
     /// An AI agent's terminal (docs/AGENTS.md): its session is opened for
-    /// the agent (tagged, read-only by its access), a strip says whose tab
-    /// it is, and the user's prompt is not used.
+    /// the agent (tagged; its access applies to its own runs), and a strip
+    /// says whose tab it is. The user types at the prompt too (phase 9).
     agent: Option<AgentSession>,
-    /// The reason the agent gave for the input it runs next.
-    agent_reason: Option<String>,
+    /// The agent's line, ask to run, and who runs next (phase 9).
+    collab: collab::Collab,
+    /// Agent mode of this terminal's connection (phase 9): `None` while
+    /// agents can't connect (no switch shows), else whether it is on.
+    agent_mode: Option<bool>,
     /// Whether the agent is still connected (its strip says so).
     agent_connected: bool,
     #[cfg(feature = "test-support")]
@@ -265,6 +276,7 @@ impl TerminalTab {
             // Typing keeps the prompt line (the transcript's last item) in view.
             cx.subscribe_in(&editor, window, |this, _, e: &InputEvent, _, cx| {
                 if matches!(e, InputEvent::Change) {
+                    this.ask_input_changed(cx);
                     this.scroll.scroll_to_bottom();
                     cx.notify();
                 }
@@ -307,7 +319,8 @@ impl TerminalTab {
             #[cfg(feature = "test-support")]
             simulated: None,
             agent: None,
-            agent_reason: None,
+            collab: collab::Collab::default(),
+            agent_mode: None,
             agent_connected: false,
             _subscriptions: subscriptions,
         };
@@ -761,10 +774,12 @@ impl TerminalTab {
 
     /// Runs `text` as typed at the prompt (the prompt is cleared).
     pub fn submit(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        // An agent's terminal runs only what the agent sends.
-        if text.trim().is_empty() || self.running.is_some() || self.held || self.agent.is_some() {
+        if text.trim().is_empty() || self.running.is_some() || self.held {
             return;
         }
+        // The user may type in an agent's terminal (phase 9); what an ask
+        // put in the prompt runs as assisted.
+        self.take_ask_for_submit(text);
         self.confirm = None;
         self.recall.push(text);
         self.set_input("", window, cx);
@@ -790,30 +805,6 @@ impl TerminalTab {
     /// The agent this terminal was opened for.
     pub fn agent(&self) -> Option<&AgentSession> {
         self.agent.as_ref()
-    }
-
-    /// Runs `text` for the agent, with the reason it gave: shown in the
-    /// prompt for a moment by the caller, then run as a block that carries
-    /// the reason (and so do its Activity lines). False when it can't run
-    /// now (running, held, empty).
-    pub fn run_for_agent(&mut self, text: &str, reason: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if text.trim().is_empty() || self.running.is_some() || self.held || self.agent.is_none() {
-            return false;
-        }
-        self.agent_reason = Some(reason.trim().to_string());
-        self.confirm = None;
-        self.recall.push(text);
-        self.set_input("", window, cx);
-        self.launch(text.trim_end().to_string(), window, cx);
-        true
-    }
-
-    /// Shows the agent's next input in the prompt, without taking focus
-    /// from wherever the user is working.
-    pub fn show_agent_input(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.agent.is_some() {
-            self.set_input(text, window, cx);
-        }
     }
 
     /// Opens the terminal's connection now (an agent's terminal is not
@@ -980,7 +971,8 @@ impl TerminalTab {
         }
         let initial = self.input(cx);
         let connection = self.connection;
-        let search = cx.new(|cx| HistorySearch::new(connection, initial.trim(), window, cx));
+        let kinds = self.shows_run_kinds().then(|| (self.kinds_by_input(), self.agent_name().unwrap_or("Agent").to_string()));
+        let search = cx.new(|cx| HistorySearch::new(connection, initial.trim(), kinds, window, cx));
         let sub = cx.subscribe_in(&search, window, |this, _, e: &SearchEvent, window, cx| {
             this.search = None;
             match e {
@@ -1108,13 +1100,7 @@ impl TerminalTab {
         self.next_block += 1;
         let mut block = Block::new(id, self.native_prompt(cx), input.clone());
         block.from_settings = from_settings;
-        if let Some(agent) = &self.agent {
-            let reason = self.agent_reason.take().unwrap_or_default();
-            if let Some(session) = self.session() {
-                session.set_agent_reason(Some(&reason));
-            }
-            block.agent = Some(BlockAgent { name: agent.name.to_string(), reason });
-        }
+        self.stamp_block(&mut block);
         block.at = Some(self.block_at(cx));
         self.blocks.push(block);
         self.selected = None;

@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The agent runs the file</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#7D9BF0}a:hover{color:#A9BDF5}
+button{font:inherit}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;background:#17191E;color:#E4E2DC;font-family:Inter,sans-serif;font-size:13px;display:flex;flex-direction:column">
+  <div style="height:36px;display:flex;align-items:stretch;gap:2px;padding:0 8px;border-bottom:1px solid #2C3039;background:#1B1E24">
+    <span style="display:flex;align-items:center;gap:10px;padding:0 8px;color:#9AA0AB"><span style="width:16px;height:16px;border-radius:4px;background:#7D9BF0" aria-hidden="true"></span>◧ ‹ ›</span>
+    <button style="display:flex;align-items:center;gap:7px;padding:0 14px;border:0;background:#17191E;color:#E4E2DC;font-weight:500;box-shadow:inset 0 -2px 0 #7D9BF0"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#7D9BF0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Agent mode on"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg>shop-dev</button>
+    <button style="display:flex;align-items:center;gap:7px;padding:0 14px;border:0;background:transparent;color:#9AA0AB"><span style="width:7px;height:7px;border-radius:4px;border:1.5px solid #9AA0AB;box-sizing:border-box" aria-hidden="true"></span>ora-free</button>
+  </div>
+  <div style="flex:1;display:flex;min-height:0">
+    <nav aria-label="Side panel pages" style="width:44px;flex:none;border-right:1px solid #2C3039;background:#1B1E24;display:flex;flex-direction:column;align-items:center;gap:6px;padding-top:8px">
+      <button aria-label="Database" style="width:32px;height:32px;border:0;border-radius:6px;background:transparent;display:flex;align-items:center;justify-content:center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#9AA0AB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5v14a9 3 0 0 0 18 0V5M3 12a9 3 0 0 0 18 0"></path></svg></button>
+      <button aria-label="Files" style="width:32px;height:32px;border:0;border-radius:6px;background:transparent;display:flex;align-items:center;justify-content:center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#9AA0AB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6"></path></svg></button>
+      <button aria-label="Agent" aria-pressed="true" style="width:32px;height:32px;border:0;border-radius:6px;background:rgba(125,155,240,0.16);display:flex;align-items:center;justify-content:center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#7D9BF0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg></button>
+    </nav>
+    <aside aria-label="Agent" style="width:300px;flex:none;border-right:1px solid #2C3039;background:#1B1E24;display:flex;flex-direction:column">
+      <div style="padding:10px 12px 10px 16px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid #2C3039">
+        <span><span style="font-weight:600">Agent</span> <span style="color:#9AA0AB">shop-dev</span></span>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span style="width:10px;height:10px;border-radius:5px;border:2px solid #7D9BF0;border-right-color:transparent;box-sizing:border-box;flex:none" aria-hidden="true"></span>
+          <span style="flex:1;line-height:1.35"><span style="font-weight:500">Claude Code is working</span><span style="display:block;color:#9AA0AB;font-size:12px">Reading the results of hold_orders.sql</span></span>
+          <button style="height:26px;padding:0 10px;border:1px solid #2C3039;border-radius:6px;background:#17191E;color:#E4E2DC">Stop</button>
+        </div>
+      </div>
+      <div style="height:34px;display:flex;align-items:center;gap:8px;padding:0 12px 0 16px">
+        <span style="font-weight:600">Activity</span><span style="color:#9AA0AB">12 steps</span><span style="flex:1"></span>
+        <label style="display:flex;align-items:center;gap:7px;font-size:12px">Follow live<span role="switch" aria-checked="true" style="width:26px;height:15px;border-radius:8px;background:#7D9BF0;position:relative"><span style="position:absolute;right:2px;top:2px;width:11px;height:11px;border-radius:6px;background:#10131A"></span></span></label>
+      </div>
+      <ol style="list-style:none;margin:0;padding:0 6px;display:flex;flex-direction:column;gap:2px">
+        <li style="display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:2px 6px;padding:6px 8px;border-radius:6px"><span style="color:#9AA0AB;font-size:12px">9</span><span>Edited lines 5–6</span><span style="font-size:12px;font-family:'JetBrains Mono',monospace"><span style="color:#6CC3A9">+2</span> <span style="color:#F07C72">−1</span></span></li>
+        <li style="display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:2px 6px;padding:6px 8px;border-radius:6px"><span style="color:#9AA0AB;font-size:12px">10</span><span>Saved <span style="font-family:'JetBrains Mono',monospace;font-size:12px">hold_orders.sql</span></span><span style="color:#9AA0AB;font-size:12px">with yours</span></li>
+        <li style="display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:2px 6px;padding:6px 8px;border-radius:6px;background:rgba(125,155,240,0.16)"><span style="color:#7D9BF0;font-size:12px;font-weight:600">11</span><span>Ran <span style="font-family:'JetBrains Mono',monospace;font-size:12px">hold_orders.sql</span></span><span style="color:#9AA0AB;font-size:12px">1.4 s</span><span></span><span style="grid-column:2/4;color:#9AA0AB;font-size:12px">Checking the fix works before you rely on it</span><span></span><span style="grid-column:2/4;font-size:12px;display:flex;gap:10px"><span><span style="color:#6CC3A9">✓</span> 4 statements</span><span>3 rows updated</span><span style="color:#E0AE5C">1 note</span></span></li>
+        <li style="display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:2px 6px;padding:6px 8px;border-radius:6px"><span style="color:#7D9BF0;font-size:12px">12</span><span style="display:flex;align-items:center;gap:7px">Summing up<span style="width:9px;height:9px;border-radius:5px;border:2px solid #7D9BF0;border-right-color:transparent;box-sizing:border-box" aria-label="In progress"></span></span><span></span></li>
+      </ol>
+      <span style="flex:1"></span>
+      <p style="margin:0;padding:10px 16px 12px;color:#9AA0AB;font-size:12px;line-height:1.45;border-top:1px solid #2C3039">Development gives agents read and write, so it ran the file itself. Where agents only read, it asks you to.</p>
+    </aside>
+    <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+      <div role="tablist" style="height:34px;display:flex;align-items:stretch;border-bottom:1px solid #2C3039;background:#1B1E24">
+        <button role="tab" aria-selected="false" style="padding:0 14px;border:0;border-right:1px solid #2C3039;background:transparent;color:#9AA0AB">orders.sql</button>
+        <button role="tab" aria-selected="false" style="padding:0 14px;border:0;border-right:1px solid #2C3039;background:transparent;color:#9AA0AB;display:flex;align-items:center;gap:6px">Claude Code · Terminal 2<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#7D9BF0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Opened by Claude Code"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg></button>
+        <button role="tab" aria-selected="true" style="padding:0 14px;border:0;border-right:1px solid #2C3039;background:#17191E;color:#E4E2DC;font-weight:500;display:flex;align-items:center;gap:7px">hold_orders.sql<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#7D9BF0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Opened by Claude Code"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg></button>
+      </div>
+      <div style="height:30px;display:flex;align-items:center;gap:12px;padding:0 10px 0 16px;border-bottom:1px solid #2C3039;font-size:12px;color:#9AA0AB">
+        <span>fixes/hold_orders.sql</span><span style="flex:1"></span><span>Run file ⌘⇧↵</span>
+        <label style="display:flex;align-items:center;gap:7px;color:#E4E2DC">Agent mode<span role="switch" aria-checked="true" style="width:26px;height:15px;border-radius:8px;background:#7D9BF0;position:relative"><span style="position:absolute;right:2px;top:2px;width:11px;height:11px;border-radius:6px;background:#10131A"></span></span></label>
+      </div>
+      <div style="height:190px;display:flex;font-family:'JetBrains Mono',monospace;font-size:12.5px;line-height:22px;padding-top:8px;border-bottom:1px solid #2C3039">
+        <div style="width:44px;text-align:right;padding-right:10px;color:#5C6370;display:flex;flex-direction:column"><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span></div>
+        <div style="flex:1;display:flex;flex-direction:column;white-space:pre">
+          <span style="color:#6B7280;font-style:italic">-- Put a customer's pending orders on hold until their invoice clears</span>
+          <span><span style="color:#6CC3A9">✓</span> <span style="color:#8EA8F5">BEGIN</span>;</span>
+          <span><span style="color:#6CC3A9">✓</span> <span style="color:#8EA8F5">UPDATE</span> orders <span style="color:#8EA8F5">SET</span> status = <span style="color:#6CC3A9">'on_hold'</span>, held_at = now()</span>
+          <span>  <span style="color:#8EA8F5">WHERE</span> customer_id = <span style="color:#E0AE5C">4410</span> <span style="color:#8EA8F5">AND</span> status = <span style="color:#6CC3A9">'pending'</span></span>
+          <span>  <span style="color:#8EA8F5">AND</span> placed_at &lt; now() - <span style="color:#8EA8F5">interval</span> <span style="color:#6CC3A9">'3 days'</span>;</span>
+          <span><span style="color:#6CC3A9">✓</span> <span style="color:#8EA8F5">COMMIT</span>;</span>
+          <span style="background:rgba(125,155,240,0.12)"><span style="color:#6CC3A9">✓</span> <span style="color:#8EA8F5">SELECT</span> id, status, held_at <span style="color:#8EA8F5">FROM</span> orders <span style="color:#8EA8F5">WHERE</span> customer_id = <span style="color:#E0AE5C">4410</span>;</span>
+        </div>
+      </div>
+      <section aria-label="Results" style="flex:1;display:flex;flex-direction:column;min-height:0;background:#1B1E24">
+        <div style="height:34px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid #2C3039;font-size:12px">
+          <button style="height:20px;padding:0 7px;border:1px solid rgba(125,155,240,0.35);border-radius:4px;background:rgba(125,155,240,0.16);color:#7D9BF0;font-size:12px;font-weight:600">Step 11</button>
+          <span style="color:#9AA0AB">Run by Claude Code</span>
+          <span style="width:1px;height:16px;background:#2C3039;margin:0 4px" aria-hidden="true"></span>
+          <span role="tablist" aria-label="Statements" style="display:flex;gap:2px">
+            <button role="tab" aria-selected="false" style="height:24px;padding:0 8px;border:0;border-radius:4px;background:transparent;color:#9AA0AB;font-size:12px">2 · UPDATE 3</button>
+            <button role="tab" aria-selected="true" style="height:24px;padding:0 8px;border:1px solid #2C3039;border-radius:4px;background:#17191E;color:#E4E2DC;font-size:12px;font-weight:500">4 · SELECT 3 rows</button>
+          </span>
+          <span style="flex:1"></span>
+          <span style="color:#9AA0AB">Show as</span>
+          <button style="height:22px;padding:0 8px;border:1px solid #2C3039;border-radius:4px;background:#17191E;color:#E4E2DC;font-size:12px">Table ▾</button>
+          <button style="height:22px;padding:0 8px;border:1px solid #2C3039;border-radius:4px;background:transparent;color:#E4E2DC;font-size:12px">Export</button>
+        </div>
+        <div style="padding:12px 16px;display:flex;flex-direction:column;gap:10px">
+          <div style="border:1px solid #2C3039;border-radius:8px;overflow:hidden;font-size:12px;max-width:540px;background:#17191E">
+            <div style="display:grid;grid-template-columns:80px 110px minmax(0,1fr);color:#9AA0AB;font-weight:500;border-bottom:1px solid #2C3039"><span style="padding:5px 10px">id</span><span style="padding:5px 10px;color:#E0AE5C">status</span><span style="padding:5px 10px">held_at</span></div>
+            <div style="display:grid;grid-template-columns:80px 110px minmax(0,1fr);font-family:'JetBrains Mono',monospace;background:rgba(224,174,92,0.10)"><span style="padding:4px 10px">88102</span><span style="padding:4px 10px;color:#E0AE5C;font-weight:600">on_hold</span><span style="padding:4px 10px">2026-12-05 14:02</span></div>
+            <div style="display:grid;grid-template-columns:80px 110px minmax(0,1fr);font-family:'JetBrains Mono',monospace;background:rgba(224,174,92,0.10)"><span style="padding:4px 10px">88140</span><span style="padding:4px 10px;color:#E0AE5C;font-weight:600">on_hold</span><span style="padding:4px 10px">2026-12-05 14:02</span></div>
+            <div style="display:grid;grid-template-columns:80px 110px minmax(0,1fr);font-family:'JetBrains Mono',monospace;background:rgba(224,174,92,0.10)"><span style="padding:4px 10px">88177</span><span style="padding:4px 10px;color:#E0AE5C;font-weight:600">on_hold</span><span style="padding:4px 10px">2026-12-05 14:02</span></div>
+          </div>
+          <div style="max-width:540px;box-sizing:border-box;padding:9px 12px;border-radius:8px;background:rgba(125,155,240,0.10);line-height:1.45"><span style="display:block;font-size:12px;font-weight:600;color:#7D9BF0">What Claude Code sees</span>All three overdue orders are on hold now. Today’s order from 4410 was left alone, as the 3-day rule intends.</div>
+        </div>
+      </section>
+    </div>
+  </div>
+  <div style="height:28px;border-top:1px solid #2C3039;background:#1B1E24;display:flex;align-items:center;gap:14px;padding:0 12px;color:#9AA0AB;font-size:12px">
+    <span>PostgreSQL 16.4</span><span>shop</span><span style="flex:1"></span>
+    <span style="display:flex;align-items:center;gap:6px;padding:2px 4px 2px 8px;border-radius:5px;background:rgba(125,155,240,0.16);color:#E4E2DC"><span style="width:9px;height:9px;border-radius:5px;border:2px solid #7D9BF0;border-right-color:transparent;box-sizing:border-box" aria-hidden="true"></span>Claude Code is working on shop-dev<button style="height:20px;padding:0 8px;border:1px solid #2C3039;border-radius:4px;background:#17191E;color:#E4E2DC;font-size:12px">Disconnect</button></span>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

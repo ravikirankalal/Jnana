@@ -13,8 +13,10 @@
 //!   access is.
 
 pub mod bridge;
+mod collab_tools;
 mod peer;
 pub mod tools;
+mod turn_on;
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
@@ -238,7 +240,7 @@ fn serve(stream: UnixStream, tx: mpsc::UnboundedSender<Job>, stop: Arc<AtomicBoo
             Ok(v) => {
                 let id = v.get("id").cloned().unwrap_or(Value::Null);
                 match v.get("tool").and_then(Value::as_str) {
-                    Some(tool) if tools::TOOLS.contains(&tool) => {
+                    Some(tool) if tools::is_tool(tool) => {
                         let args = v.get("args").filter(|a| a.is_object()).cloned().unwrap_or_else(|| json!({}));
                         let (reply, answer) = std::sync::mpsc::channel();
                         let job = Job::Call { client, id: id.clone(), tool: tool.to_string(), args, reply };

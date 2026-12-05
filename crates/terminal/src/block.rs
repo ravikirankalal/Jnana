@@ -276,6 +276,63 @@ pub struct Block {
     /// it gave for this input, shown above it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<BlockAgent>,
+    /// Who ran it (phase 9). Blocks saved before it read as `You`; see
+    /// [`Block::by`] for the agent's and the settings sheet's.
+    #[serde(default, skip_serializing_if = "RunBy::is_you")]
+    pub run_by: RunBy,
+    /// Result rows the agent highlighted (0-based, in result order).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub highlight: Vec<usize>,
+    /// The agent's note under the block's output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Who ran a block (phase 9, docs/PHASE9.md decision 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunBy {
+    /// The user typed it.
+    #[default]
+    You,
+    /// The agent ran it, with its access.
+    Agent,
+    /// The user ran what the agent put in the prompt (ask to run).
+    Assisted,
+    /// Jnana ran it for the user (the settings sheet).
+    Jnana,
+}
+
+impl RunBy {
+    pub const ALL: [RunBy; 4] = [RunBy::You, RunBy::Agent, RunBy::Assisted, RunBy::Jnana];
+
+    pub fn is_you(&self) -> bool {
+        *self == RunBy::You
+    }
+
+    /// The word agents use (`by` in the tools' JSON).
+    pub fn word(self) -> &'static str {
+        match self {
+            RunBy::You => "you",
+            RunBy::Agent => "agent",
+            RunBy::Assisted => "assisted",
+            RunBy::Jnana => "jnana",
+        }
+    }
+
+    pub fn from_word(word: &str) -> Option<RunBy> {
+        RunBy::ALL.into_iter().find(|b| b.word() == word)
+    }
+
+    /// The short label (⌃R filter, Activity), with the agent's name.
+    pub fn label(self, agent: &str) -> String {
+        match self {
+            RunBy::You => "You".into(),
+            RunBy::Agent => agent.to_string(),
+            RunBy::Assisted => format!("You + {}", agent.split_whitespace().next().unwrap_or(agent)),
+            RunBy::Jnana => "Jnana".into(),
+        }
+    }
 }
 
 /// Who ran a block for an agent, and why.
@@ -283,6 +340,12 @@ pub struct Block {
 pub struct BlockAgent {
     pub name: String,
     pub reason: String,
+    /// The agent's step this block belongs to (the Step chip).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u32>,
+    /// The agent recalled the input from history (⌃R).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_history: bool,
 }
 
 /// Where a block ran (its prompt) and the transaction at its prompt. The
@@ -356,6 +419,12 @@ fn page() -> usize {
     PAGE_LINES
 }
 
+/// A result's footer line ("(3 rows)", "3 rows in set (0.00 sec)").
+fn is_footer(text: &str) -> bool {
+    let t = text.trim();
+    (t.starts_with('(') && t.ends_with(')') && t.contains("row")) || t.contains(" in set") || t.ends_with("selected.")
+}
+
 impl Block {
     pub fn new(id: u64, prompt: String, input: String) -> Self {
         Self {
@@ -372,7 +441,67 @@ impl Block {
             from_settings: false,
             at: None,
             agent: None,
+            run_by: RunBy::You,
+            highlight: Vec::new(),
+            note: None,
         }
+    }
+
+    /// Who ran it: the stored kind, or for blocks saved before phase 9 the
+    /// agent's (it carries a reason) or Jnana's (the settings sheet's).
+    pub fn by(&self) -> RunBy {
+        match self.run_by {
+            RunBy::You if self.agent.is_some() => RunBy::Agent,
+            RunBy::You if self.from_settings => RunBy::Jnana,
+            by => by,
+        }
+    }
+
+    /// A short outcome for lists (the Agent page): "3 rows", "error",
+    /// "not sent", "running".
+    pub fn outcome_word(&self) -> String {
+        match self.mark {
+            Mark::Running => "running".into(),
+            Mark::Error => "error".into(),
+            Mark::Refused => "not sent".into(),
+            Mark::Cancelled => "stopped".into(),
+            Mark::Ok => self
+                .lines
+                .iter()
+                .rev()
+                .map(|l| l.text.trim())
+                .find(|t| is_footer(t) || t.starts_with("UPDATE ") || t.starts_with("INSERT ") || t.starts_with("DELETE "))
+                .map(|t| {
+                    let t = t.trim_start_matches('(').trim_end_matches(')');
+                    t.split(" in set").next().unwrap_or(t).to_string()
+                })
+                .unwrap_or_else(|| "done".into()),
+        }
+    }
+
+    /// The indices into `lines` of the result's data rows, in order: the
+    /// lines after the heading rule (psql's `---+---`, or the client's
+    /// second border), up to the footer or a blank line. Empty when the
+    /// block shows no result table.
+    pub fn data_rows(&self) -> Vec<usize> {
+        let mut borders = 0;
+        let start = self.lines.iter().position(|l| match l.look {
+            Look::HeaderRule => true,
+            Look::Border => {
+                borders += 1;
+                borders == 2
+            }
+            _ => false,
+        });
+        let Some(start) = start else { return Vec::new() };
+        self.lines
+            .iter()
+            .enumerate()
+            .skip(start + 1)
+            .take_while(|(_, l)| l.kind == LineKind::Out && !l.text.trim().is_empty() && !is_footer(&l.text))
+            .filter(|(_, l)| l.look != Look::Border)
+            .map(|(i, _)| i)
+            .collect()
     }
 
     pub fn is_running(&self) -> bool {
@@ -452,6 +581,31 @@ mod millis {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_rows_skip_headings_rules_and_footer() {
+        let mut b = Block::new(1, "shop=>".into(), "SELECT".into());
+        let out = |t: &str| Line { kind: LineKind::Out, text: t.into(), link: None, look: Look::Plain, spans: vec![], shown_only: false };
+        b.lines = vec![out(" a | b"), Line { look: Look::HeaderRule, ..out("---+---") }, out(" 1 | x"), out(" 2 | y"), out("(2 rows)")];
+        assert_eq!(b.data_rows(), vec![2, 3]);
+        let border = |t: &str| Line { look: Look::Border, ..out(t) };
+        b.lines = vec![border("+---+"), out("| a |"), border("+---+"), out("| 1 |"), border("+---+"), out("1 row in set (0.00 sec)")];
+        assert_eq!(b.data_rows(), vec![3]);
+    }
+
+    #[test]
+    fn old_blocks_read_their_kind() {
+        let mut b = Block::new(1, String::new(), String::new());
+        assert_eq!(b.by(), RunBy::You);
+        b.from_settings = true;
+        assert_eq!(b.by(), RunBy::Jnana);
+        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false });
+        assert_eq!(b.by(), RunBy::Agent);
+        b.run_by = RunBy::Assisted;
+        assert_eq!(b.by(), RunBy::Assisted);
+        assert_eq!(RunBy::from_word("assisted"), Some(RunBy::Assisted));
+        assert_eq!(RunBy::Assisted.label("Claude Code"), "You + Claude");
+    }
 
     fn table() -> Table {
         Table {

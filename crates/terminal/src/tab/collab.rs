@@ -1,0 +1,290 @@
+//! Working with an agent in one terminal (phase 9, docs/PHASE9.md): who runs
+//! the next input, the agent's own input line, ask to run, and the agent's
+//! highlights and notes on blocks. The view draws what this keeps; the
+//! agents' tools call these methods.
+
+use std::collections::HashMap;
+
+use gpui_kit::{App, Context, Window};
+use jnana_db::{HistoryEntry, Runner};
+
+use super::TerminalTab;
+use crate::block::{BlockAgent, RunBy};
+
+/// The agent's side of a terminal.
+#[derive(Default)]
+pub(crate) struct Collab {
+    /// The agent's next input, on its own line above the user's prompt.
+    pub line: Option<AgentLine>,
+    /// A statement the agent put in the user's prompt to run.
+    pub ask: Option<Ask>,
+    /// The outcome of the last ask, for the agent to read.
+    pub last_ask: Option<AskOutcome>,
+    /// Who runs the next launched input, and why.
+    pub next: Option<NextRun>,
+}
+
+/// The agent's input line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentLine {
+    pub text: String,
+    /// Recalled from history (⌃R): the line says so, with whose it was.
+    pub from_history: Option<RunBy>,
+}
+
+/// A pending ask to run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ask {
+    pub sql: String,
+    pub reason: String,
+    pub step: Option<u32>,
+}
+
+/// What the user did with an ask.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskOutcome {
+    /// Ran it as block `block`, with the text as it was run (maybe edited).
+    Ran { block: u64, sql: String },
+    Declined,
+}
+
+/// The next launch's kind, reason and step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NextRun {
+    pub by: RunBy,
+    pub reason: String,
+    pub step: Option<u32>,
+    pub from_history: bool,
+}
+
+/// One statement of a terminal's shared history, for the agent's ⌃R.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryHit {
+    pub by: RunBy,
+    pub sql: String,
+    pub at: Option<chrono::DateTime<chrono::Local>>,
+    pub ok: bool,
+}
+
+impl TerminalTab {
+    /// The agent's name in this terminal.
+    pub fn agent_name(&self) -> Option<&str> {
+        self.agent.as_ref().map(|a| a.name.as_ref())
+    }
+
+    /// Selects block `ix` and scrolls it into view (the Agent page's steps).
+    pub fn reveal_block(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
+        self.select_block(ix, cx);
+        if let Some(ix) = self.selected {
+            self.scroll.scroll_to_item(ix + super::view::FIRST_BLOCK_ITEM);
+        }
+    }
+
+    /// Agent mode of the connection, as the shell knows it (`None`: agents
+    /// can't connect, so the header shows no switch).
+    pub fn set_agent_mode(&mut self, mode: Option<bool>, cx: &mut Context<Self>) {
+        if self.agent_mode != mode {
+            self.agent_mode = mode;
+            cx.notify();
+        }
+    }
+
+    pub fn agent_mode(&self) -> Option<bool> {
+        self.agent_mode
+    }
+
+    /// Whether blocks show who ran them: an agent worked here.
+    pub fn shows_run_kinds(&self) -> bool {
+        self.agent.is_some() || self.blocks.iter().any(|b| matches!(b.by(), RunBy::Agent | RunBy::Assisted))
+    }
+
+    /// The agent's input line now.
+    pub fn agent_line(&self) -> Option<&AgentLine> {
+        self.collab.line.as_ref()
+    }
+
+    /// Shows the agent's next input on its own line (the user's prompt is
+    /// left alone).
+    pub fn show_agent_line(&mut self, text: &str, from_history: Option<RunBy>, cx: &mut Context<Self>) {
+        if self.agent.is_some() {
+            self.collab.line = Some(AgentLine { text: text.to_string(), from_history });
+            self.scroll.scroll_to_bottom();
+            cx.notify();
+        }
+    }
+
+    /// Runs `text` for the agent with its reason and step: its own access
+    /// applies, and the block says it was the agent's. False when it can't
+    /// run now (running, held, empty, not an agent's terminal).
+    pub fn run_for_agent(&mut self, text: &str, reason: &str, step: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if text.trim().is_empty() || self.running.is_some() || self.held || self.agent.is_none() {
+            return false;
+        }
+        let from_history = self.collab.line.as_ref().is_some_and(|l| l.from_history.is_some());
+        self.collab.line = None;
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history });
+        self.confirm = None;
+        self.launch(text.trim_end().to_string(), window, cx);
+        true
+    }
+
+    /// Puts `sql` in the user's prompt with the agent's request above it.
+    /// What the user had typed goes to ↑ first. The prompt keeps focus where
+    /// it is: the agent brings Jnana to the front if it needs to.
+    pub fn ask_to_run(&mut self, sql: &str, reason: &str, step: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.agent.is_none() {
+            return Err("not an agent's terminal".into());
+        }
+        if self.collab.ask.is_some() {
+            return Err("the user hasn't answered your last ask yet".into());
+        }
+        let typed = self.input(cx);
+        if !typed.trim().is_empty() {
+            self.recall.push(&typed);
+        }
+        self.collab.last_ask = None;
+        self.collab.ask = Some(Ask { sql: sql.trim_end().to_string(), reason: reason.trim().to_string(), step });
+        self.set_input(sql.trim_end(), window, cx);
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+        Ok(())
+    }
+
+    /// The pending ask.
+    pub fn ask(&self) -> Option<&Ask> {
+        self.collab.ask.as_ref()
+    }
+
+    /// What the user did with the last ask (`None` while it waits).
+    pub fn ask_outcome(&self) -> Option<&AskOutcome> {
+        self.collab.last_ask.as_ref()
+    }
+
+    /// Run (⌘↵ or the card's button) or Don't run.
+    pub fn answer_ask(&mut self, run: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.collab.ask.is_none() {
+            return;
+        }
+        if run {
+            let text = self.input(cx);
+            self.submit(&text, window, cx);
+        } else {
+            self.collab.ask = None;
+            self.collab.last_ask = Some(AskOutcome::Declined);
+            self.set_input("", window, cx);
+            cx.notify();
+        }
+    }
+
+    /// The kind of the user's submit: assisted while an ask waits (the
+    /// user ran what the agent put there, maybe edited).
+    pub(super) fn take_ask_for_submit(&mut self, text: &str) {
+        if let Some(ask) = self.collab.ask.take() {
+            self.collab.last_ask = Some(AskOutcome::Ran { block: self.next_block, sql: text.trim_end().to_string() });
+            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false });
+        }
+    }
+
+    /// Stamps a new block with who runs it, and tells the session (the
+    /// agent's access applies only to its own runs).
+    pub(super) fn stamp_block(&mut self, block: &mut crate::Block) {
+        let next = self.collab.next.take();
+        let by = match &next {
+            Some(n) => n.by,
+            None if block.from_settings => RunBy::Jnana,
+            None => RunBy::You,
+        };
+        block.run_by = by;
+        if let (Some(agent), Some(n)) = (&self.agent, &next) {
+            block.agent = Some(BlockAgent { name: agent.name.to_string(), reason: n.reason.clone(), step: n.step, from_history: n.from_history });
+        }
+        if let Some(session) = self.session() {
+            let runner = if by == RunBy::Agent { Runner::Agent } else { Runner::User };
+            session.set_runner(runner);
+            session.set_agent_reason(next.as_ref().filter(|_| by == RunBy::Agent).map(|n| n.reason.as_str()));
+        }
+    }
+
+    /// The agent highlights rows of a block's result and/or adds a note.
+    pub fn annotate(&mut self, block: u64, rows: Option<Vec<usize>>, note: Option<String>, cx: &mut Context<Self>) -> Result<(), String> {
+        let b = self.blocks.iter_mut().find(|b| b.id == block).ok_or_else(|| format!("no block {block} in this terminal"))?;
+        if let Some(rows) = rows {
+            let n = b.data_rows().len();
+            if let Some(bad) = rows.iter().find(|r| **r >= n) {
+                return Err(format!("block {block} shows {n} result rows; row {bad} is past them (rows are 0-based)"));
+            }
+            b.highlight = rows;
+        }
+        if let Some(note) = note {
+            let note = note.trim().chars().take(600).collect::<String>();
+            b.note = (!note.is_empty()).then_some(note);
+        }
+        self.save(cx);
+        cx.notify();
+        Ok(())
+    }
+
+    /// Who ran each input of this terminal (newest wins), for ⌃R's kinds.
+    pub fn kinds_by_input(&self) -> HashMap<String, RunBy> {
+        self.blocks.iter().map(|b| (sql_key(&b.input), b.by())).collect()
+    }
+
+    /// The shared history the agent searches (decision 6): this terminal's
+    /// inputs with who ran them, then this connection's History from other
+    /// tabs (the user's), newest first, filtered by `query` (every word) and
+    /// `by`.
+    pub fn shared_history(&self, query: &str, by: Option<RunBy>, limit: usize, cx: &App) -> Vec<HistoryHit> {
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        let matches = |sql: &str| {
+            let low = sql.to_lowercase();
+            words.iter().all(|w| low.contains(w))
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for b in self.blocks.iter().rev() {
+            let key = sql_key(&b.input);
+            if b.input.trim().is_empty() || !seen.insert(key) {
+                continue;
+            }
+            out.push(HistoryHit { by: b.by(), sql: b.input.clone(), at: b.finished, ok: b.mark == crate::Mark::Ok });
+        }
+        let entries: Vec<HistoryEntry> = jnana_connections::StatementLog::global(cx).read(cx).history().map(|h| h.recent(Some(self.connection), 500)).unwrap_or_default();
+        for e in entries {
+            if seen.insert(sql_key(&e.sql)) {
+                out.push(HistoryHit { by: RunBy::You, sql: e.sql, at: Some(e.at), ok: e.ok });
+            }
+        }
+        out.into_iter().filter(|h| by.is_none_or(|b| h.by == b) && matches(&h.sql)).take(limit).collect()
+    }
+
+    /// The user's prompt changed by hand: an ask the user cleared ends as
+    /// declined.
+    pub(super) fn ask_input_changed(&mut self, cx: &App) {
+        if self.collab.ask.is_some() && self.input(cx).trim().is_empty() {
+            self.collab.ask = None;
+            self.collab.last_ask = Some(AskOutcome::Declined);
+        }
+    }
+}
+
+/// An input on one line, for matching History entries to blocks.
+pub(crate) fn one_line(sql: &str) -> String {
+    sql.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The same statement as History stores it and as a block shows it: one
+/// line, without the trailing `;` (History keeps statements without it).
+pub(crate) fn sql_key(sql: &str) -> String {
+    one_line(sql).trim_end_matches(|c: char| c == ';' || c.is_whitespace()).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::one_line;
+
+    #[test]
+    fn inputs_match_whatever_their_spacing() {
+        assert_eq!(one_line("SELECT 1\n  FROM t;"), "SELECT 1 FROM t;");
+        assert_eq!(super::sql_key("SELECT 1\n  FROM t ; "), "SELECT 1 FROM t");
+    }
+}

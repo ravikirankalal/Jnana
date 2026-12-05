@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::tools::{TOOLS, tool_list};
+use super::tools::{is_tool, tool_list};
 
 /// The MCP protocol version this server speaks.
 pub const PROTOCOL: &str = "2025-06-18";
@@ -22,7 +22,9 @@ pub const NOT_RUNNING: &str = "Jnana isn't running, or agents are off. Open Jnan
 const INSTRUCTIONS: &str = "Jnana is a SQL client for PostgreSQL, MySQL, MariaDB and Oracle. You work in terminal tabs the user can watch: \
 list_connections, then open_terminal on one, then run statements with run (always say why, in reason: the user reads it above the statement). \
 Terminals speak the engine's own client: psql meta-commands (\\d, \\dt), mysql (SHOW TABLES, DESCRIBE), SQL*Plus (DESCRIBE). \
-What you may do on each connection is set by the user (access: read_only or read_write); writes outside it are refused.";
+What you may do on each connection is set by the user (access: read_only or read_write); writes outside it are refused. \
+The user shares the terminal with you: read_terminal shows their runs too. Use ask_to_run for anything the user should run themselves, \
+annotate to point at rows (block \"last\"), and batch to script several steps in one call: it is the fastest way to work.";
 
 /// The connection to Jnana, opened at the first call.
 struct Link {
@@ -111,7 +113,7 @@ pub fn handle(message: &Value, call: &mut dyn FnMut(&str, &Value) -> Result<Valu
             let Some(name) = params.get("name").and_then(Value::as_str) else {
                 return Some(error_response(id, -32602, "tools/call needs a name"));
             };
-            if !TOOLS.contains(&name) {
+            if !is_tool(name) {
                 return Some(error_response(id, -32602, &format!("unknown tool {name}")));
             }
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
@@ -198,7 +200,8 @@ mod tests {
         assert!(handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), &mut call).is_none());
         let list = handle(&json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}), &mut call).unwrap();
         let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, TOOLS);
+        assert!(names.iter().all(|n| is_tool(n)) && names.contains(&"batch"), "{names:?}");
+        assert_eq!(&names[..super::super::tools::TOOLS.len()], super::super::tools::TOOLS);
         let ok = handle(&json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "list_connections"}}), &mut call).unwrap();
         assert_eq!(ok["result"]["isError"], false);
         let err = handle(&json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "run", "arguments": {"sql": "select 1"}}}), &mut call).unwrap();

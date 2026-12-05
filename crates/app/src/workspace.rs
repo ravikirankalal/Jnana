@@ -6,6 +6,7 @@
 //! behavior stays in the feature crates; this view only routes commands to
 //! them.
 
+mod agent_ui;
 mod connection;
 mod files;
 mod history_ui;
@@ -129,6 +130,9 @@ pub enum SidebarView {
     #[default]
     Database,
     Scripts,
+    /// The agent's page, while the connection in front is in agent mode
+    /// (phase 9).
+    Agent,
 }
 
 /// The outcome of a save shown in the status bar for a few seconds.
@@ -308,6 +312,7 @@ impl Workspace {
         let inspector = cx.new(|cx| Inspector::new(window, cx));
         let scripts_view = cx.new(|cx| ScriptsView::new(window, cx));
         let connections = ConnectionRegistry::global(cx);
+        let (agent_mode, agent_steps) = (crate::agent_mode::AgentMode::global(cx), crate::agent_steps::AgentSteps::global(cx));
         let subscriptions = vec![
             // The active tab's line is muted while the window is not active.
             cx.observe_window_activation(window, |_, _, cx| cx.notify()),
@@ -379,6 +384,11 @@ impl Workspace {
                 }
                 cx.notify();
             }),
+            // Agent mode (phase 9): the terminals' switch, the rail and the
+            // Agent page follow the mode, Preferences and the agents' record.
+            cx.observe(&agent_mode, |this, _, cx| this.sync_agent_mode(cx)),
+            cx.observe(&agent_steps, |_, _, cx| cx.notify()),
+            cx.observe_global::<AppPrefs>(|this, cx| this.sync_agent_mode(cx)),
             cx.observe_window_appearance(window, |_, window, cx| {
                 if AppPrefs::global(cx).prefs().theme == jnana_db::ThemeMode::System {
                     jnana_ui::apply_theme_mode(jnana_db::ThemeMode::System, Some(window), cx);
@@ -806,6 +816,7 @@ impl Workspace {
         match self.sidebar_view {
             SidebarView::Database => self.explorer.update(cx, |explorer, cx| explorer.refresh(cx)),
             SidebarView::Scripts => self.scripts_view.update(cx, |view, cx| view.refresh(cx)),
+            SidebarView::Agent => cx.notify(),
         }
     }
 
@@ -1500,6 +1511,7 @@ impl Workspace {
             uncommitted: bool,
             note: Option<SharedString>,
             tip: SharedString,
+            agent_mode: bool,
         }
         let infos: Vec<TabInfo> = self
             .conns
@@ -1530,6 +1542,7 @@ impl Workspace {
                     uncommitted,
                     note: self.apply_pending.contains(&t.id).then(|| "Reconnect to apply".into()),
                     tip: tip.into(),
+                    agent_mode: crate::agent_mode::AgentMode::is_on(t.id, cx),
                 })
             })
             .collect();
@@ -1597,10 +1610,18 @@ impl Workspace {
                         div()
                             .id(ElementId::Name(format!("connection-state-{id}").into()))
                             .test_support()
-                            .aria_label(SharedString::from(info.state.words()))
+                            .aria_label(SharedString::from(if info.agent_mode { "Agent mode on".to_string() } else { info.state.words().to_string() }))
                             .pl_2()
                             .mr(rems(-0.375))
-                            .child(StatusMark::new(info.state.clone())),
+                            // Agent mode (phase 9): the bot in place of the
+                            // state mark, unless the connection is down.
+                            .map(|d| {
+                                if info.agent_mode && !down {
+                                    d.child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
+                                } else {
+                                    d.child(StatusMark::new(info.state.clone()))
+                                }
+                            }),
                     )
                     .suffix(jnana_ui::tab_suffix(
                         h_flex()
@@ -2432,6 +2453,19 @@ impl Workspace {
             .border_color(theme.border)
             .child(button("rail-database", AppIcon::Database, "Database", SidebarView::Database, Box::new(ShowDatabaseView)))
             .child(button("rail-scripts", AppIcon::Scripts, "Scripts", SidebarView::Scripts, Box::new(ShowScriptsView)))
+            // The Agent page, while the connection in front is in agent mode.
+            .when(self.conns.active_id().is_some_and(|c| crate::agent_mode::AgentMode::is_on(c, cx)), |d| {
+                let selected = self.show_sidebar && self.sidebar_view == SidebarView::Agent;
+                d.child(
+                    Button::new("rail-agent")
+                        .ghost()
+                        .icon(AppIcon::Agent)
+                        .accessibility_label("Agent")
+                        .selected(selected)
+                        .tooltip("Agent")
+                        .on_click(cx.listener(|this, _, _, cx| this.rail_click(SidebarView::Agent, cx))),
+                )
+            })
             .into_any_element()
     }
 
@@ -2440,6 +2474,11 @@ impl Workspace {
     /// its own (with Add folder).
     fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        if self.sidebar_view == SidebarView::Agent
+            && let Some(connection) = self.conns.active_id().filter(|c| crate::agent_mode::AgentMode::is_on(*c, cx))
+        {
+            return self.render_agent_page(connection, cx);
+        }
         if self.sidebar_view == SidebarView::Scripts {
             return v_flex()
                 .size_full()

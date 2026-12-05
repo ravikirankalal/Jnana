@@ -94,6 +94,33 @@ pub fn render(cx: &App) -> AnyElement {
         },
     ));
 
+    // Phase 9 decision 9: when Jnana comes to the front for an agent.
+    let front_now = prefs.bring_to_front;
+    let front = h_flex()
+        .gap_3()
+        .child(
+            v_flex()
+                .flex_1()
+                .gap_0p5()
+                .child(div().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).child("Bring Jnana to the front"))
+                .child(note("When an agent asks you to run something or asks a question. Never while you have a dialog open.")),
+        )
+        .child(
+            Button::new("agents-bring-to-front")
+                .outline()
+                .small()
+                .w(rems(13.))
+                .label(front_now.label())
+                .dropdown_menu(move |mut menu, _, _| {
+                    for choice in jnana_db::BringToFront::ALL {
+                        menu = menu.item(PopupMenuItem::new(choice.label()).checked(choice == front_now).on_click(move |_, _, cx| {
+                            AppPrefs::update(cx, move |p| p.agents.bring_to_front = choice);
+                        }));
+                    }
+                    menu
+                }),
+        );
+
     let can_do = v_flex()
         .gap_1p5()
         .child(section("What an agent can do", cx))
@@ -164,6 +191,7 @@ pub fn render(cx: &App) -> AnyElement {
                                 .child(note("Set by each connection’s environment. Production confirmations always come to you, not to the agent."))
                                 .child(access),
                         )
+                        .child(front)
                         .child(can_do),
                 )
                 .child(v_flex().flex_1().min_w_0().gap_5().child(connect).child(allowed)),

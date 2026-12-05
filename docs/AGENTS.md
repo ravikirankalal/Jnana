@@ -38,10 +38,10 @@ What each level means:
 
 - **The agent’s tab.** Each agent works in its own terminal tab, named after it ("Claude Code · Terminal 2"), with a bot icon in the accent colour instead of the terminal icon.
   - A strip at the top says whose tab it is, with Stop statement while something runs.
-  - The tab's prompt doesn't run what the user types.
+  - Since phase 9 the terminal is shared: the user types at their own prompt in it too (see `docs/PHASE9.md`).
 - **The reason.** Every input comes with the agent's reason, which is required. It is shown above the input in the tab, and in Activity next to the SQL.
 - **Activity.** The agent's statements are tagged with its name.
-- **Refused writes.** A write outside the agent's access is not sent. The block says why, and has **Open in a query tab** so the user can read it and run it themselves.
+- **Refused writes.** A write outside the agent's access is not sent. The block says why; the agent can use `ask_to_run` so the user runs it themselves.
 - **Status bar.** It shows "Claude Code connected" with a Disconnect button.
 - **After a restart.** Agents' terminals are not restored at the next launch.
 
@@ -79,14 +79,15 @@ The tools are in `agents/tools.rs`:
 | `stop` | Cancels what the agent's terminal runs |
 | `recent_runs` | The latest Result history runs on connections the agent may use |
 
+Phase 9 adds `batch`, `list_tabs`, `ask_to_run`, `annotate`, `ask_user`, `history_search` and `bring_to_front` (`agents/collab_tools.rs`; contracts in `docs/PHASE9.md`).
+
 The agent can only use terminals it opened.
 
 ### Database layer
 
 - `jnana_db::agents::AgentPrefs` is stored in preferences under `agents`.
 - `Connection::open_terminal_for(.., Some(AgentSession))` opens an agent's terminal:
-  - The dial is made read-only when access is read only, again on reconnect.
-  - `UserSession::mode()` adds the agent's read-only flag to the profile's.
+  - Read-only access applies per run (phase 9): `UserSession::set_runner(Runner::Agent)` before the agent's runs. Then `mode()` adds the agent's read-only flag, and the session switches the server to read only (Postgres, MySQL). The user's runs in the same terminal keep their own access.
   - A refusal that is due to the agent's access gets its own message.
 - The session's tracer tags Activity entries with an `AgentNote` (name, reason). The reason is set per run with `UserSession::set_agent_reason`.
 

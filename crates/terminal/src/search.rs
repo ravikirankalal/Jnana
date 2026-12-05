@@ -11,12 +11,16 @@ use gpui_kit::{
     Window, actions, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::{ConnectionRegistry, StatementLog};
+use std::collections::HashMap;
+
 use jnana_db::HistoryEntry;
 use jnana_ui::AppIcon;
 use jnana_ui::actions::key_binding;
 use uuid::Uuid;
 
+use crate::block::RunBy;
 use crate::history::{Scope, hits, search};
+use crate::tab::sql_key;
 
 actions!(jnana_terminal_search, [SearchPrev, SearchNext, SearchPut, SearchRun, SearchClose, SearchScope]);
 
@@ -50,6 +54,11 @@ pub struct HistorySearch {
     results: Vec<HistoryEntry>,
     selected: usize,
     focus: FocusHandle,
+    /// Who ran each input of the terminal and the agent's name, once an
+    /// agent worked there (phase 9): rows say whose they are, and a filter
+    /// shows one kind. `None` in other terminals (no change there).
+    kinds: Option<(HashMap<String, RunBy>, String)>,
+    by: Option<RunBy>,
     _sub: Subscription,
 }
 
@@ -62,14 +71,14 @@ impl Focusable for HistorySearch {
 }
 
 impl HistorySearch {
-    pub fn new(connection: Uuid, initial: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(connection: Uuid, initial: &str, kinds: Option<(HashMap<String, RunBy>, String)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search History").default_value(initial.to_string()));
         let sub = cx.subscribe_in(&input, window, |this, _, e: &InputEvent, _, cx| {
             if matches!(e, InputEvent::Change) {
                 this.refresh(cx);
             }
         });
-        let mut this = Self { connection, input, scope: Scope::default(), results: Vec::new(), selected: 0, focus: cx.focus_handle(), _sub: sub };
+        let mut this = Self { connection, input, scope: Scope::default(), results: Vec::new(), selected: 0, focus: cx.focus_handle(), kinds, by: None, _sub: sub };
         this.refresh(cx);
         this
     }
@@ -104,9 +113,26 @@ impl HistorySearch {
         let query = self.input.read(cx).value().to_string();
         let entries = StatementLog::global(cx).read(cx).history().map(|h| h.recent(None, usize::MAX)).unwrap_or_default();
         let this = (self.scope == Scope::ThisConnection).then_some(self.connection);
-        self.results = search(&entries, &query, this, LIMIT);
+        let mut results = search(&entries, &query, this, usize::MAX);
+        if let Some(by) = self.by {
+            results.retain(|e| self.kind_of(&e.sql) == Some(by));
+        }
+        results.truncate(LIMIT);
+        self.results = results;
         self.selected = 0;
         cx.notify();
+    }
+
+    /// Who ran `sql`, when kinds are shown: this terminal's block, else the
+    /// user (statements from other tabs).
+    fn kind_of(&self, sql: &str) -> Option<RunBy> {
+        let (map, _) = self.kinds.as_ref()?;
+        Some(map.get(&sql_key(sql)).copied().unwrap_or(RunBy::You))
+    }
+
+    pub fn set_by(&mut self, by: Option<RunBy>, cx: &mut Context<Self>) {
+        self.by = by;
+        self.refresh(cx);
     }
 
     fn on_prev(&mut self, _: &SearchPrev, _: &mut Window, cx: &mut Context<Self>) {
@@ -155,8 +181,34 @@ fn ago(at: chrono::DateTime<chrono::Local>) -> String {
     }
 }
 
+impl HistorySearch {
+    /// Phase 9: All, You, the agent, You + agent, Jnana (only once an agent
+    /// worked in the terminal).
+    fn render_kind_filter(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let name = self.kinds.as_ref()?.1.clone();
+        let theme = cx.theme().clone();
+        let by = self.by;
+        let chip = |id: &'static str, label: String, value: Option<RunBy>| {
+            Button::new(id).label(label).xsmall().ghost().selected(by == value).on_click(cx.listener(move |this, _, _, cx| this.set_by(value, cx)))
+        };
+        let row = h_flex()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(chip("by-all", "All".into(), None))
+            .child(chip("by-you", RunBy::You.label(&name), Some(RunBy::You)))
+            .child(chip("by-agent", RunBy::Agent.label(&name), Some(RunBy::Agent)))
+            .child(chip("by-assisted", RunBy::Assisted.label(&name), Some(RunBy::Assisted)))
+            .child(chip("by-jnana", RunBy::Jnana.label(&name), Some(RunBy::Jnana)));
+        Some(gpui_kit::IntoElement::into_any_element(row))
+    }
+}
+
 impl Render for HistorySearch {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let filter = self.render_kind_filter(cx);
         let theme = cx.theme().clone();
         let query = self.input.read(cx).value().to_string();
         let registry = ConnectionRegistry::global(cx).read(cx);
@@ -168,8 +220,13 @@ impl Render for HistorySearch {
             let one_line: String = e.sql.split_whitespace().collect::<Vec<_>>().join(" ");
             let highlights: Vec<_> = hits(&one_line, &query).into_iter().map(|r| (r, hit)).collect();
             let selected = i == self.selected;
+            let kind = self.kind_of(&e.sql).zip(self.kinds.as_ref().map(|(_, n)| n.clone())).map(|(by, name)| {
+                let tone = if matches!(by, RunBy::Agent | RunBy::Assisted) { theme.primary } else { theme.muted_foreground };
+                div().text_xs().text_color(tone).child(by.label(&name))
+            });
             div()
                 .id(("history-row", i))
+                .children(kind)
                 .px_3()
                 .py_1()
                 .rounded(theme.radius)
@@ -255,6 +312,7 @@ impl Render for HistorySearch {
                             ),
                     ),
             )
+            .children(filter)
             .child(
                 h_flex()
                     .flex_1()

@@ -1,0 +1,398 @@
+//! The tools of agent mode (phase 9, docs/PHASE9.md): ask the user to run,
+//! highlight and explain results, ask a question, search the shared
+//! history, list its terminals, come to the front. Thin: each checks its
+//! arguments, calls the terminal or the record, and shapes the JSON. They
+//! return as soon as the work is done; the ones that wait for the user stop
+//! waiting at `wait_ms` and say so.
+
+use std::time::{Duration, Instant};
+
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::{AppContext as _, AsyncApp, Entity};
+use jnana_terminal::{AskOutcome, RunBy, TerminalTab};
+use jnana_ui::AppPrefs;
+use serde_json::{Value, json};
+
+use super::tools::{Res, block_json, own_terminal, show_tab, sleep, str_arg};
+use super::{ClientId, Hub, Target};
+use crate::agent_steps::{AgentState, AgentSteps, Entry, Question};
+
+/// How long a tool that waits for the user waits, by default.
+const USER_WAIT_MS: u64 = 300_000;
+/// How often a waiting tool looks again.
+const POLL: Duration = Duration::from_millis(40);
+
+/// The phase 9 tools, after phase 8's in `tools/list` (the schema test checks the order).
+pub const TOOLS: [&str; 7] = ["batch", "list_tabs", "ask_to_run", "annotate", "ask_user", "history_search", "bring_to_front"];
+
+/// Steps one `batch` may hold.
+const MAX_BATCH: usize = 50;
+
+pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Option<Res> {
+    Some(match tool {
+        "batch" => batch(client, args, t, cx).await,
+        "list_tabs" => list_tabs(client, cx),
+        "ask_to_run" => ask_to_run(client, args, t, cx).await,
+        "annotate" => annotate(client, args, t, cx),
+        "ask_user" => ask_user(client, args, t, cx).await,
+        "history_search" => history_search(client, args, cx),
+        "bring_to_front" => bring_to_front(args, t, cx),
+        _ => return None,
+    })
+}
+
+/// Runs a script of tool calls in one round trip (the user asked for
+/// agent work to be as fast as possible): each step is `{tool, args}`, run
+/// in order exactly as if called alone, so the user sees every step as
+/// usual. Stops at the first error unless `stop_on_error` is false.
+async fn batch(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let steps = args.get("steps").and_then(Value::as_array).ok_or("\"steps\" is required: a list of {tool, args}")?.clone();
+    if steps.is_empty() || steps.len() > MAX_BATCH {
+        return Err(format!("\"steps\" holds 1 to {MAX_BATCH} steps"));
+    }
+    let stop_on_error = args.get("stop_on_error").and_then(Value::as_bool).unwrap_or(true);
+    let mut results = Vec::with_capacity(steps.len());
+    let mut failed = false;
+    for (i, step) in steps.iter().enumerate() {
+        let tool = step.get("tool").and_then(Value::as_str).ok_or_else(|| format!("step {i}: \"tool\" is required"))?.to_string();
+        if tool == "batch" {
+            return Err(format!("step {i}: a batch can't hold a batch"));
+        }
+        let step_args = step.get("args").cloned().unwrap_or_else(|| json!({}));
+        let call: futures::future::LocalBoxFuture<'_, Res> = Box::pin(super::tools::run(client, &tool, &step_args, t, cx));
+        match call.await {
+            // A statement that failed or was refused fails its step, so a
+            // script doesn't go on from a wrong result.
+            Ok(v) if v["blocks"].as_array().is_some_and(|bs| bs.iter().any(|b| !b["error"].is_null())) => {
+                failed = true;
+                results.push(json!({ "step": i, "tool": tool, "ok": false, "result": v }));
+                if stop_on_error {
+                    break;
+                }
+            }
+            Ok(v) => results.push(json!({ "step": i, "tool": tool, "ok": true, "result": v })),
+            Err(e) => {
+                failed = true;
+                results.push(json!({ "step": i, "tool": tool, "ok": false, "error": e }));
+                if stop_on_error {
+                    break;
+                }
+            }
+        }
+    }
+    let ran = results.len();
+    Ok(json!({ "results": results, "ran": ran, "of": steps.len(), "failed": failed }))
+}
+
+fn bring_to_front(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let reason = str_arg(args, "reason").ok_or("\"reason\" is required: the user sees why Jnana came to the front")?.to_string();
+    let came = front(t, false, cx);
+    Ok(json!({ "in_front": came, "reason": reason }))
+}
+
+fn reason_arg(args: &Value) -> Result<String, String> {
+    Ok(str_arg(args, "reason").ok_or("\"reason\" is required: one sentence the user reads")?.chars().take(300).collect())
+}
+
+/// Brings Jnana's window to the front when Preferences › Agents allows it
+/// (`needed`: the user must act), never over an open dialog. Whether it did.
+pub(super) fn front(t: &Target, needed: bool, cx: &mut AsyncApp) -> bool {
+    let allowed = cx.update(|cx| AppPrefs::global(cx).prefs().agents.bring_to_front.allows(needed));
+    if !allowed {
+        return false;
+    }
+    cx.update_window(t.window, |_, window, cx| {
+        if window.has_active_dialog(cx) {
+            return false;
+        }
+        window.activate_window();
+        true
+    })
+    .unwrap_or(false)
+}
+
+/// Starts a step on the tab's connection: its number, its Activity entry,
+/// and the agent's state. Shared by `run` and the tools here.
+pub(super) fn begin_step(tab: &Entity<TerminalTab>, by: RunBy, title: &str, reason: &str, state: AgentState, cx: &mut AsyncApp) -> (u32, usize) {
+    cx.update(|cx| {
+        let (connection, agent) = {
+            let t = tab.read(cx);
+            (t.connection(), t.agent_name().unwrap_or("Agent").to_string())
+        };
+        let steps = AgentSteps::global(cx);
+        steps.update(cx, |s, cx| {
+            s.set_agent(connection, &agent, cx);
+            let step = s.next_step(connection);
+            let entry = Entry { step: Some(step), by, title: title.to_string(), reason: reason.to_string(), tab: Some(tab.downgrade()), block: None, outcome: None };
+            let ix = s.push(connection, entry, cx);
+            s.set_state(connection, state, cx);
+            (step, ix)
+        })
+    })
+}
+
+/// Sets the agent's state on the tab's connection.
+pub(super) fn set_state(tab: &Entity<TerminalTab>, state: AgentState, cx: &mut AsyncApp) {
+    cx.update(|cx| {
+        let connection = tab.read(cx).connection();
+        AgentSteps::global(cx).update(cx, |s, cx| s.set_state(connection, state, cx));
+    });
+}
+
+/// The agent's terminals, with their connection and state.
+fn list_tabs(client: ClientId, cx: &mut AsyncApp) -> Res {
+    Ok(cx.update(|cx| {
+        let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+        let tabs: Vec<Value> = Hub::global(cx)
+            .read(cx)
+            .terminals(client)
+            .iter()
+            .map(|tab| {
+                let t = tab.read(cx);
+                json!({
+                    "id": tab.entity_id().as_u64(),
+                    "title": t.title().to_string(),
+                    "connection": registry.profile(t.connection()).map(|p| p.display_name()),
+                    "agent_mode": crate::agent_mode::AgentMode::is_on(t.connection(), cx),
+                    "running": t.is_running(),
+                    "user_typing": !t.input(cx).trim().is_empty(),
+                    "blocks": t.blocks().len(),
+                })
+            })
+            .collect();
+        json!({ "terminals": tabs })
+    }))
+}
+
+/// Puts a statement in the user's prompt with the agent's request; waits
+/// for Run or Don't run (decision 7).
+async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let sql = args.get("sql").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or("\"sql\" is required")?.to_string();
+    let reason = reason_arg(args)?;
+    let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(USER_WAIT_MS));
+    let tab = cx.update(|cx| own_terminal(client, args, cx))?;
+    show_tab(&tab, t, cx)?;
+    let (step, ix) = begin_step(&tab, RunBy::Assisted, &sql, &reason, AgentState::Waiting("Asked you to run a statement".into()), cx);
+    cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.ask_to_run(&sql, &reason, Some(step), window, cx)))
+        .map_err(|e| format!("Jnana's window is gone: {e}"))??;
+    front(t, true, cx);
+    let started = Instant::now();
+    let outcome = loop {
+        if let Some(o) = cx.update(|cx| tab.read(cx).ask_outcome().cloned()) {
+            break Some(o);
+        }
+        if started.elapsed() > wait {
+            break None;
+        }
+        sleep(cx, POLL).await;
+    };
+    let connection = cx.update(|cx| tab.read(cx).connection());
+    match outcome {
+        None => Ok(json!({ "step": step, "status": "waiting", "hint": "The user hasn't answered yet; call read_terminal later." })),
+        Some(AskOutcome::Declined) => {
+            cx.update(|cx| {
+                AgentSteps::global(cx).update(cx, |s, cx| {
+                    s.update(connection, ix, |e| e.outcome = Some("declined".into()), cx);
+                    s.set_state(connection, AgentState::Idle, cx);
+                })
+            });
+            Ok(json!({ "step": step, "status": "declined" }))
+        }
+        Some(AskOutcome::Ran { block, sql }) => {
+            cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, ix, |e| e.block = Some(block), cx)));
+            // The user's run ends as any run does.
+            while cx.update(|cx| tab.read(cx).is_running()) && started.elapsed() <= wait {
+                sleep(cx, POLL).await;
+            }
+            set_state(&tab, AgentState::Idle, cx);
+            let out = cx.update(|cx| tab.read(cx).blocks().iter().find(|b| b.id == block).map(block_json));
+            Ok(json!({ "step": step, "status": "ran", "sql": sql, "edited": sql.trim() != args["sql"].as_str().unwrap_or("").trim(), "block": out }))
+        }
+    }
+}
+
+/// Highlights result rows of a block and/or adds the agent's note.
+fn annotate(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let tab = cx.update(|cx| own_terminal(client, args, cx))?;
+    show_tab(&tab, t, cx)?;
+    let block = match args.get("block") {
+        // "last": the terminal's latest block (a batch can't know its id ahead).
+        Some(Value::String(s)) if s == "last" => cx.update(|cx| tab.read(cx).blocks().last().map(|b| b.id)).ok_or("the terminal has no blocks yet")?,
+        Some(v) => v.as_u64().ok_or("\"block\" is a block id, or \"last\"")?,
+        None => return Err("\"block\" is required: a block id from run or read_terminal, or \"last\"".into()),
+    };
+    let rows = match args.get("rows") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(a)) => Some(a.iter().map(|v| v.as_u64().map(|n| n as usize).ok_or("\"rows\" holds 0-based row numbers")).collect::<Result<Vec<_>, _>>()?),
+        Some(_) => return Err("\"rows\" is a list of 0-based row numbers".into()),
+    };
+    let note = str_arg(args, "note").map(str::to_string);
+    if rows.is_none() && note.is_none() {
+        return Err("give \"rows\" to highlight, a \"note\", or both".into());
+    }
+    cx.update(|cx| tab.update(cx, |t, cx| t.annotate(block, rows, note, cx)))?;
+    Ok(json!({ "ok": true }))
+}
+
+/// Asks the user a question on the Agent page; waits for the answer.
+async fn ask_user(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let text = str_arg(args, "question").ok_or("\"question\" is required")?.to_string();
+    let options: Vec<(String, Option<String>)> = args
+        .get("options")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|o| match o {
+                    Value::String(s) => Some((s.clone(), None)),
+                    Value::Object(_) => Some((o.get("label")?.as_str()?.to_string(), o.get("detail").and_then(Value::as_str).map(str::to_string))),
+                    _ => None,
+                })
+                .take(6)
+                .collect()
+        })
+        .unwrap_or_default();
+    let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(USER_WAIT_MS));
+    let tab = cx.update(|cx| own_terminal(client, args, cx))?;
+    show_tab(&tab, t, cx)?;
+    let (step, ix) = begin_step(&tab, RunBy::Agent, &format!("Asked: {text}"), "", AgentState::Waiting("Asked you a question".into()), cx);
+    let connection = cx.update(|cx| tab.read(cx).connection());
+    let q = Question { id: 0, step, text, options, allow_other: args.get("allow_other").and_then(Value::as_bool).unwrap_or(true), answer: None };
+    let id = cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.ask(connection, q, cx)));
+    // The Agent page shows the question; Jnana comes to the front.
+    cx.update(|cx| {
+        if let Some(ws) = t.startup.read(cx).workspace() {
+            ws.update(cx, |w, cx| w.show_agent_page(cx));
+        }
+    });
+    front(t, true, cx);
+    let started = Instant::now();
+    loop {
+        if let Some(answer) = cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.take_answer(connection, id, cx))) {
+            let skipped = answer.is_empty();
+            cx.update(|cx| {
+                AgentSteps::global(cx).update(cx, |s, cx| {
+                    s.update(connection, ix, |e| e.outcome = Some(if skipped { "skipped".into() } else { "answered".into() }), cx);
+                    s.set_state(connection, AgentState::Idle, cx);
+                })
+            });
+            return Ok(json!({ "step": step, "status": if skipped { "skipped" } else { "answered" }, "answer": answer }));
+        }
+        if started.elapsed() > wait {
+            return Ok(json!({ "step": step, "status": "waiting" }));
+        }
+        sleep(cx, POLL).await;
+    }
+}
+
+/// The terminal's shared history (decision 6), newest first.
+fn history_search(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Res {
+    let tab = cx.update(|cx| own_terminal(client, args, cx))?;
+    let query = str_arg(args, "query").unwrap_or("").to_string();
+    let by = match str_arg(args, "by") {
+        Some(w) => Some(RunBy::from_word(w).ok_or("\"by\" is one of you, agent, assisted, jnana")?),
+        None => None,
+    };
+    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20).min(200) as usize;
+    Ok(cx.update(|cx| {
+        let hits = tab.read(cx).shared_history(&query, by, limit, cx);
+        let rows: Vec<Value> = hits
+            .into_iter()
+            .enumerate()
+            .map(|(i, h)| json!({ "index": i, "by": h.by.word(), "sql": h.sql, "ok": h.ok, "at": h.at.map(|a| a.to_rfc3339()) }))
+            .collect();
+        json!({ "history": rows, "hint": "To run one, pass its sql to run with from_history: its index; your line shows it was recalled." })
+    }))
+}
+
+/// Schemas of the phase 9 tools.
+pub fn tool_list() -> Vec<Value> {
+    let terminal = json!({ "type": ["integer", "string"], "description": "One of your terminals (id or title). Default: the latest you opened." });
+    vec![
+        json!({
+            "name": "batch",
+            "description": "Runs a script of tool calls in one round trip, in order, each exactly as if called alone (the user sees every step). Use it to chain work without waiting between calls: e.g. run, then annotate its block, then run the next statement. Stops at the first error unless stop_on_error is false. Tip: preview_ms 0 on run steps skips the input preview.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "steps": {
+                        "type": "array",
+                        "maxItems": 50,
+                        "items": {
+                            "type": "object",
+                            "properties": { "tool": { "type": "string" }, "args": { "type": "object" } },
+                            "required": ["tool"],
+                        },
+                    },
+                    "stop_on_error": { "type": "boolean", "description": "Default true." },
+                },
+                "required": ["steps"],
+            },
+        }),
+        json!({
+            "name": "list_tabs",
+            "description": "Your terminals: id, title, connection, whether agent mode is on, whether it runs now, whether the user is typing in its prompt.",
+            "inputSchema": { "type": "object", "properties": {} },
+        }),
+        json!({
+            "name": "ask_to_run",
+            "description": "Puts a statement in the user's prompt with your reason above it, and waits for the user to run it (maybe edited) or decline. Use it for writes your access doesn't allow, or anything the user should own. The run is the user's (\"assisted\"). Returns status ran / declined / waiting, and the block when it ran.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sql": { "type": "string" },
+                    "reason": { "type": "string", "description": "What it does and why, in one or two sentences." },
+                    "terminal": terminal,
+                    "wait_ms": { "type": "integer", "description": "Default 300000." },
+                },
+                "required": ["sql", "reason"],
+            },
+        }),
+        json!({
+            "name": "annotate",
+            "description": "Highlights rows of a block's result and/or adds your note under it, for the user to read. rows are 0-based in result order.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "block": { "type": ["integer", "string"], "description": "A block id, or \"last\" for the latest block (handy in a batch)." },
+                    "rows": { "type": "array", "items": { "type": "integer" } },
+                    "note": { "type": "string", "description": "What the result means, in one or two sentences." },
+                    "terminal": terminal,
+                },
+                "required": ["block"],
+            },
+        }),
+        json!({
+            "name": "ask_user",
+            "description": "Asks the user a question on Jnana's Agent page, with options (and Something else unless allow_other is false); brings Jnana to the front. Waits for the answer.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "question": { "type": "string" },
+                    "options": { "type": "array", "items": { "type": "object", "properties": { "label": { "type": "string" }, "detail": { "type": "string" } }, "required": ["label"] } },
+                    "allow_other": { "type": "boolean" },
+                    "terminal": terminal,
+                    "wait_ms": { "type": "integer", "description": "Default 300000." },
+                },
+                "required": ["question"],
+            },
+        }),
+        json!({
+            "name": "history_search",
+            "description": "Searches the history you share with the user in a terminal (↑ / ⌃R), newest first, each with who ran it: you, agent, assisted, jnana.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Words that must all appear." },
+                    "by": { "type": "string", "enum": ["you", "agent", "assisted", "jnana"] },
+                    "limit": { "type": "integer" },
+                    "terminal": terminal,
+                },
+            },
+        }),
+        json!({
+            "name": "bring_to_front",
+            "description": "Brings Jnana's window to the front, if the user's preference allows it.",
+            "inputSchema": { "type": "object", "properties": { "reason": { "type": "string" } }, "required": ["reason"] },
+        }),
+    ]
+}

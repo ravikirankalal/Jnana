@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent asks you a question</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#7D9BF0}a:hover{color:#A9BDF5}
+button{font:inherit}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;background:#17191E;color:#E4E2DC;font-family:Inter,sans-serif;font-size:13px;display:flex;flex-direction:column">
+  <div style="height:36px;display:flex;align-items:stretch;gap:2px;padding:0 8px;border-bottom:1px solid #2C3039;background:#1B1E24">
+    <span style="display:flex;align-items:center;gap:10px;padding:0 8px;color:#9AA0AB"><span style="width:16px;height:16px;border-radius:4px;background:#7D9BF0" aria-hidden="true"></span>◧ ‹ ›</span>
+    <button style="display:flex;align-items:center;gap:7px;padding:0 14px;border:0;background:#17191E;color:#E4E2DC;font-weight:500;box-shadow:inset 0 -2px 0 #7D9BF0"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#E0AE5C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Agent mode on, waiting for you"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg>shop-dev</button>
+    <button style="display:flex;align-items:center;gap:7px;padding:0 14px;border:0;background:transparent;color:#9AA0AB"><span style="width:7px;height:7px;border-radius:4px;border:1.5px solid #9AA0AB;box-sizing:border-box" aria-hidden="true"></span>ora-free</button>
+  </div>
+  <div style="flex:1;display:flex;min-height:0">
+    <nav aria-label="Side panel pages" style="width:44px;flex:none;border-right:1px solid #2C3039;background:#1B1E24;display:flex;flex-direction:column;align-items:center;gap:6px;padding-top:8px">
+      <button aria-label="Database" style="width:32px;height:32px;border:0;border-radius:6px;background:transparent;display:flex;align-items:center;justify-content:center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#9AA0AB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5v14a9 3 0 0 0 18 0V5M3 12a9 3 0 0 0 18 0"></path></svg></button>
+      <button aria-label="Files" style="width:32px;height:32px;border:0;border-radius:6px;background:transparent;display:flex;align-items:center;justify-content:center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#9AA0AB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6"></path></svg></button>
+      <button aria-label="Agent, waiting for you" aria-pressed="true" style="width:32px;height:32px;border:0;border-radius:6px;background:rgba(125,155,240,0.16);display:flex;align-items:center;justify-content:center;position:relative"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#7D9BF0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg><span style="position:absolute;right:4px;top:4px;width:7px;height:7px;border-radius:4px;background:#E0AE5C" aria-hidden="true"></span></button>
+    </nav>
+    <aside aria-label="Agent" style="width:320px;flex:none;border-right:1px solid #2C3039;background:#1B1E24;display:flex;flex-direction:column">
+      <div style="padding:10px 12px 10px 16px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid #2C3039;background:rgba(224,174,92,0.06)">
+        <span><span style="font-weight:600">Agent</span> <span style="color:#9AA0AB">shop-dev</span></span>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span style="width:8px;height:8px;border-radius:4px;background:#E0AE5C;flex:none" aria-hidden="true"></span>
+          <span style="flex:1;line-height:1.35"><span style="font-weight:500">Claude Code is waiting for you</span><span style="display:block;color:#9AA0AB;font-size:12px">It brought Jnana to the front to ask</span></span>
+        </div>
+      </div>
+      <section aria-labelledby="q-title" style="margin:10px;border:1px solid #E0AE5C;border-radius:10px;background:#1E2128;padding:12px;display:flex;flex-direction:column;gap:10px">
+        <span style="display:flex;align-items:baseline;gap:8px"><button style="height:20px;padding:0 7px;border:1px solid rgba(224,174,92,0.45);border-radius:4px;background:rgba(224,174,92,0.16);color:#E0AE5C;font-size:12px;font-weight:600">Step 3</button><span id="q-title" style="font-weight:600">Claude Code asks</span></span>
+        <span style="line-height:1.45">The two revenue tables disagree for November by 1.8%. Which should the monthly report use?</span>
+        <fieldset style="border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:8px">
+          <legend style="position:absolute;width:1px;height:1px;overflow:hidden">Revenue source</legend>
+          <label style="display:flex;gap:8px;align-items:flex-start"><input type="radio" name="src" checked style="margin:2px 0 0;accent-color:#7D9BF0"><span><span style="font-family:'JetBrains Mono',monospace;font-size:12px">analytics.monthly_revenue</span><span style="display:block;color:#9AA0AB;font-size:12px">Finance’s numbers; refunds taken off</span></span></label>
+          <label style="display:flex;gap:8px;align-items:flex-start"><input type="radio" name="src" style="margin:2px 0 0;accent-color:#7D9BF0"><span><span style="font-family:'JetBrains Mono',monospace;font-size:12px">public.revenue_by_country</span><span style="display:block;color:#9AA0AB;font-size:12px">Live from orders; includes refunds</span></span></label>
+          <label style="display:flex;gap:8px;align-items:center"><input type="radio" name="src" style="margin:0;accent-color:#7D9BF0"><input aria-label="Something else" placeholder="Something else" style="flex:1;min-width:0;height:26px;padding:0 8px;border:1px solid #2C3039;border-radius:5px;background:#17191E;color:#E4E2DC;font:inherit"></label>
+        </fieldset>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+          <button style="height:28px;padding:0 12px;border:1px solid #2C3039;border-radius:6px;background:transparent;color:#E4E2DC">Skip</button>
+          <button style="height:28px;padding:0 14px;border:0;border-radius:6px;background:#7D9BF0;color:#10131A;font-weight:600">Answer</button>
+        </div>
+      </section>
+      <div style="height:34px;display:flex;align-items:center;gap:8px;padding:0 12px 0 16px">
+        <span style="font-weight:600">Activity</span><span style="color:#9AA0AB">3 steps</span>
+      </div>
+      <ol style="list-style:none;margin:0;padding:0 6px;display:flex;flex-direction:column;gap:2px">
+        <li style="display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:2px 6px;padding:6px 8px;border-radius:6px"><span style="color:#9AA0AB;font-size:12px">1</span><span>Searched for “revenue”</span><span style="color:#9AA0AB;font-size:12px">2 found</span></li>
+        <li style="display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:2px 6px;padding:6px 8px;border-radius:6px"><span style="color:#9AA0AB;font-size:12px">2</span><span>Compared November</span><span style="color:#E0AE5C;font-size:12px">1.8% apart</span></li>
+        <li style="display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:2px 6px;padding:6px 8px;border-radius:6px;background:rgba(224,174,92,0.12)"><span style="color:#E0AE5C;font-size:12px;font-weight:600">3</span><span>Asks which table to use</span><span style="color:#E0AE5C;font-size:12px">waiting</span></li>
+      </ol>
+      <span style="flex:1"></span>
+      <p style="margin:0;padding:10px 16px 12px;color:#9AA0AB;font-size:12px;line-height:1.45;border-top:1px solid #2C3039">Preferences › Agents › Bring Jnana to the front: when an agent needs you (default), whenever it asks, or never. Never while you have a dialog open.</p>
+    </aside>
+    <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+      <div role="tablist" style="height:34px;display:flex;align-items:stretch;border-bottom:1px solid #2C3039;background:#1B1E24">
+        <button role="tab" aria-selected="false" style="padding:0 14px;border:0;border-right:1px solid #2C3039;background:transparent;color:#9AA0AB">orders.sql</button>
+        <button role="tab" aria-selected="true" style="padding:0 14px;border:0;border-right:1px solid #2C3039;background:#17191E;color:#E4E2DC;font-weight:500;display:flex;align-items:center;gap:7px">Claude Code · Terminal 2<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#7D9BF0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Opened by Claude Code"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg></button>
+      </div>
+      <div style="height:30px;display:flex;align-items:center;gap:12px;padding:0 10px 0 16px;border-bottom:1px solid #2C3039;font-size:12px;color:#9AA0AB">
+        <span style="color:#6CC3A9">● Connected</span><span>localhost:5432</span><span>pid 31502, own connection</span><span style="flex:1"></span>
+        <label style="display:flex;align-items:center;gap:7px;color:#E4E2DC">Agent mode<span role="switch" aria-checked="true" style="width:26px;height:15px;border-radius:8px;background:#7D9BF0;position:relative"><span style="position:absolute;right:2px;top:2px;width:11px;height:11px;border-radius:6px;background:#10131A"></span></span></label>
+      </div>
+      <div style="flex:1;min-height:0;position:relative;overflow:hidden">
+      <div role="log" aria-label="Terminal transcript" style="position:absolute;left:0;right:0;top:0px;bottom:0;padding:8px 22px 0 12px;font-family:'JetBrains Mono',monospace;font-size:12px;line-height:20px;display:flex;flex-direction:column;gap:12px">
+<div style="display:flex;gap:8px"><div style="display:flex;flex-direction:column"><span aria-label="Ran" style="width:14px;flex:none;text-align:center;font-size:7px;color:#6CC3A9;line-height:20px">●</span></div><div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px"><div style="display:flex;gap:8px;align-items:center;font-family:Inter,sans-serif;font-size:12px;color:#9AA0AB;line-height:20px"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#7D9BF0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg><span style="color:#7D9BF0;font-weight:600">Claude Code</span><span>Looking for tables about revenue</span><button style="height:18px;padding:0 6px;border:1px solid #2C3039;border-radius:4px;background:transparent;color:#9AA0AB;font-size:11px;font-family:Inter,sans-serif">Step 1</button></div><div style="display:flex;align-items:flex-start;gap:8px;line-height:20px"><span style="display:inline-flex;align-items:center;gap:7px;height:20px;flex:none;font-family:Inter,sans-serif;font-size:12px;color:#9AA0AB"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#5C6370" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5v14a9 3 0 0 0 18 0V5M3 12a9 3 0 0 0 18 0"></path></svg><span>postgres@shop</span></span><span style="flex:none;color:#5C6370;">❯</span><span style="flex:1;min-width:0;color:#E4E2DC">\dt *.*revenue*</span><span style="flex:none;display:flex;gap:6px;color:#9AA0AB;padding-left:16px"><span style="color:#6CC3A9">✓</span>4.0 ms</span></div><div style="white-space:pre;color:#E4E2DC">   Schema   |        Name        | Type  |  Owner
+------------+--------------------+-------+----------
+ analytics  | monthly_revenue    | table | analyst
+ public     | revenue_by_country | view  | postgres
+(2 rows)</div></div></div>
+<div style="display:flex;gap:8px"><div style="display:flex;flex-direction:column"><span aria-label="Ran" style="width:14px;flex:none;text-align:center;font-size:7px;color:#6CC3A9;line-height:20px">●</span></div><div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px"><div style="display:flex;gap:8px;align-items:center;font-family:Inter,sans-serif;font-size:12px;color:#9AA0AB;line-height:20px"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#7D9BF0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg><span style="color:#7D9BF0;font-weight:600">Claude Code</span><span>November revenue in each table</span><button style="height:18px;padding:0 6px;border:1px solid #2C3039;border-radius:4px;background:transparent;color:#9AA0AB;font-size:11px;font-family:Inter,sans-serif">Step 2</button></div><div style="display:flex;align-items:flex-start;gap:8px;line-height:20px"><span style="display:inline-flex;align-items:center;gap:7px;height:20px;flex:none;font-family:Inter,sans-serif;font-size:12px;color:#9AA0AB"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#5C6370" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5v14a9 3 0 0 0 18 0V5M3 12a9 3 0 0 0 18 0"></path></svg><span>postgres@shop</span></span><span style="flex:none;color:#5C6370;">❯</span><span style="flex:1;min-width:0;color:#E4E2DC"><span style="color:#8EA8F5">SELECT</span> <span style="color:#6CC3A9">'analytics.monthly_revenue'</span> <span style="color:#8EA8F5">AS</span> source, <span style="color:#8EA8F5">sum</span>(amount) <span style="color:#8EA8F5">AS</span> november <span style="color:#8EA8F5">FROM</span> analytics.monthly_revenue <span style="color:#8EA8F5">WHERE</span> month = <span style="color:#6CC3A9">'2026-11'</span> UNION ALL <span style="color:#8EA8F5">SELECT</span> <span style="color:#6CC3A9">'public.revenue_by_country'</span>, <span style="color:#8EA8F5">sum</span>(revenue) <span style="color:#8EA8F5">FROM</span> revenue_by_country <span style="color:#8EA8F5">WHERE</span> month = <span style="color:#6CC3A9">'2026-11'</span>;</span><span style="flex:none;display:flex;gap:6px;color:#9AA0AB;padding-left:16px"><span style="color:#6CC3A9">✓</span>38 ms</span></div><div style="font-family:Inter,sans-serif;font-size:13px;line-height:normal;margin-top:4px;max-width:640px">        <div style="border:1px solid #2C3039;border-radius:8px;overflow:hidden;font-size:12px;max-width:520px">
+          <div style="display:grid;grid-template-columns:minmax(0,1fr) 130px;background:#1B1E24;color:#9AA0AB;font-weight:500;border-bottom:1px solid #2C3039"><span style="padding:5px 12px">source</span><span style="padding:5px 12px;text-align:right">november</span></div>
+          <div style="display:grid;grid-template-columns:minmax(0,1fr) 130px;font-family:'JetBrains Mono',monospace"><span style="padding:4px 12px">analytics.monthly_revenue</span><span style="padding:4px 12px;text-align:right">1,182,904.10</span></div>
+          <div style="display:grid;grid-template-columns:minmax(0,1fr) 130px;font-family:'JetBrains Mono',monospace"><span style="padding:4px 12px">public.revenue_by_country</span><span style="padding:4px 12px;text-align:right">1,204,331.20</span></div>
+        </div></div></div></div>
+<div style="display:flex;gap:8px"><span aria-label="Waiting for you" style="width:14px;flex:none;text-align:center;font-size:8px;line-height:20px;color:#E0AE5C">●</span><div style="flex:1;font-family:Inter,sans-serif;font-size:12px;color:#9AA0AB;line-height:20px;display:flex;gap:8px;align-items:center"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#7D9BF0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg><span style="color:#7D9BF0;font-weight:600">Claude Code</span><span>asked you which table to use. Answer in the Agent page.</span><button style="height:18px;padding:0 6px;border:1px solid #E0AE5C;border-radius:4px;background:rgba(224,174,92,0.16);color:#E0AE5C;font-size:11px;font-weight:600;font-family:Inter,sans-serif">Step 3</button></div></div>
+<div style="display:flex;gap:8px"><div style="display:flex;flex-direction:column"><span style="width:14px;flex:none"></span></div><div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px"><div role="textbox" aria-label="Your prompt. Type or edit SQL here" aria-multiline="true" style="display:flex;align-items:center;gap:8px;line-height:20px;min-height:22px"><span style="display:inline-flex;gap:1px;flex:none" aria-label="pg 16, postgres@shop"><span style="display:inline-flex;align-items:center;gap:5px;height:18px;padding:0 6px;font-family:Inter,sans-serif;font-size:12px;border-radius:4px 0 0 4px;background:rgba(125,155,240,0.16);color:#7D9BF0"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#7D9BF0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5v14a9 3 0 0 0 18 0V5M3 12a9 3 0 0 0 18 0"></path></svg>pg 16</span><span style="display:inline-flex;align-items:center;gap:5px;height:18px;padding:0 6px;font-family:Inter,sans-serif;font-size:12px;border-radius:0 4px 4px 0;background:#262A32;color:#E4E2DC"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#E4E2DC" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"></circle><path d="M4 21a8 8 0 0 1 16 0"></path></svg>postgres@shop</span></span><span style="flex:none;color:#7D9BF0;font-weight:600;">❯</span><span style="flex:1;min-width:0;color:#E4E2DC"><span aria-hidden="true" style="display:inline-block;width:7px;height:15px;vertical-align:-3px;background:#7D9BF0"></span></span><span style="flex:none;display:flex;gap:6px;color:#9AA0AB;padding-left:16px"><span style="color:#6CC3A9">✓</span>38 ms</span></div></div></div>
+        <div aria-hidden="true" style="flex:1;min-height:120px;display:flex;align-items:flex-end;justify-content:flex-end"><span style="font-family:Inter,sans-serif;font-size:11px;color:#5C6370"></span></div>
+      </div>
+      <div role="scrollbar" aria-orientation="vertical" aria-label="Transcript scroll" aria-valuenow="0" style="position:absolute;right:3px;top:6px;bottom:6px;width:6px"><div style="position:absolute;left:0;right:0;top:0%;height:60%;border-radius:3px;background:#9AA0AB;opacity:.45"></div></div>
+      </div>
+
+    </div>
+  </div>
+  <div style="height:28px;border-top:1px solid #2C3039;background:#1B1E24;display:flex;align-items:center;gap:14px;padding:0 12px;color:#9AA0AB;font-size:12px">
+    <span>PostgreSQL 16.4</span><span>shop</span><span style="flex:1"></span>
+    <span style="display:flex;align-items:center;gap:6px;padding:2px 4px 2px 8px;border-radius:5px;background:rgba(224,174,92,0.16);color:#E4E2DC"><span style="width:7px;height:7px;border-radius:4px;background:#E0AE5C" aria-hidden="true"></span>Claude Code is waiting for you on shop-dev<button style="height:20px;padding:0 8px;border:1px solid #2C3039;border-radius:4px;background:#17191E;color:#E4E2DC;font-size:12px">Disconnect</button></span>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

@@ -33,7 +33,7 @@ pub use history::{
     History, HistoryEntry, HistoryLimits, QueryKey, QuerySummary, ResultDiff, ResultId, ResultState, RunFilter,
     HistoryRunId, RunPage, RunRecord, RunSource, SourceKind, StatusFilter,
 };
-pub use agents::{AgentAccess, AgentAccessByEnvironment, AgentPrefs, AllowedClient};
+pub use agents::{AgentAccess, AgentAccessByEnvironment, AgentPrefs, AllowedClient, BringToFront};
 pub use inspect::{ConstraintInfo, ConstraintKind, DetailsPart, IndexInfo, PartialDetails, TableDetails};
 pub use plan::{Plan, PlanNode};
 pub use profile::{
@@ -523,11 +523,24 @@ pub struct AgentNote {
 pub struct AgentTag {
     pub name: Arc<str>,
     reason: parking_lot::RwLock<Option<Arc<str>>>,
+    /// The agent runs what the session runs now (phase 9: the user types in
+    /// the same terminal, and the user's runs carry no tag).
+    active: std::sync::atomic::AtomicBool,
 }
 
 impl AgentTag {
     pub fn new(name: Arc<str>) -> Self {
-        Self { name, reason: parking_lot::RwLock::new(None) }
+        Self { name, reason: parking_lot::RwLock::new(None), active: std::sync::atomic::AtomicBool::new(true) }
+    }
+
+    /// Whether the session's current run is the agent's.
+    pub fn set_active(&self, active: bool) {
+        self.active.store(active, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The note for an Activity line: only while the agent runs.
+    pub fn active_note(&self) -> Option<AgentNote> {
+        self.active.load(std::sync::atomic::Ordering::Relaxed).then(|| self.note())
     }
 
     /// The reason the agent gave for what it runs next.
@@ -566,6 +579,15 @@ impl AgentSession {
             self.environment, self.name, self.environment
         )
     }
+}
+
+/// Who runs a terminal's next input (phase 9, docs/PHASE9.md): the user
+/// (also when the agent assisted), or the agent with its access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Runner {
+    #[default]
+    User,
+    Agent,
 }
 
 impl ActivityEntry {
@@ -814,7 +836,7 @@ impl Tracer {
             pid: self.pid.as_ref().and_then(|p| p.read().clone()),
             binds,
             engine: self.engine,
-            agent: self.agent.as_ref().map(|a| a.note()),
+            agent: self.agent.as_ref().and_then(|a| a.active_note()),
         });
         if let Some(on_append) = &self.on_append {
             on_append(seq);

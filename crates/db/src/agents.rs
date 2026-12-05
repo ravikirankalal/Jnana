@@ -101,6 +101,39 @@ pub struct AllowedClient {
     pub last_seen: Option<String>,
 }
 
+/// Preferences › Agents › Bring Jnana to the front (phase 9 decision 9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BringToFront {
+    /// When an agent needs the user: it asks to run, or asks a question.
+    #[default]
+    WhenNeeded,
+    /// Also whenever an agent asks for it.
+    WheneverAsked,
+    Never,
+}
+
+impl BringToFront {
+    pub const ALL: [BringToFront; 3] = [BringToFront::WhenNeeded, BringToFront::WheneverAsked, BringToFront::Never];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BringToFront::WhenNeeded => "When an agent needs you",
+            BringToFront::WheneverAsked => "Whenever an agent asks",
+            BringToFront::Never => "Never",
+        }
+    }
+
+    /// Whether to come to the front: `needed` when the user must act.
+    pub fn allows(self, needed: bool) -> bool {
+        match self {
+            BringToFront::WhenNeeded => needed,
+            BringToFront::WheneverAsked => true,
+            BringToFront::Never => false,
+        }
+    }
+}
+
 /// Preferences › Agents.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -110,11 +143,13 @@ pub struct AgentPrefs {
     pub enabled: bool,
     pub access: AgentAccessByEnvironment,
     pub clients: Vec<AllowedClient>,
+    /// When Jnana comes to the front for an agent (phase 9).
+    pub bring_to_front: BringToFront,
 }
 
 impl Default for AgentPrefs {
     fn default() -> Self {
-        Self { enabled: false, access: AgentAccessByEnvironment::default(), clients: Vec::new() }
+        Self { enabled: false, access: AgentAccessByEnvironment::default(), clients: Vec::new(), bring_to_front: BringToFront::default() }
     }
 }
 

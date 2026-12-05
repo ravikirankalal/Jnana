@@ -75,9 +75,9 @@ impl Connection {
         let dial = {
             let _r = self.shared.reconnecting.lock().await;
             self.shared.ensure_transport(true, &|_, _| {}).await.map_err(OpenSessionError::Connect)?;
-            let mut dial = self.shared.transport.read().dial();
-            dial.resolved.read_only |= agent.as_ref().is_some_and(|a| a.read_only);
-            dial
+            // An agent's read-only access is set per run, not on the dial
+            // (phase 9: the user types in the same terminal).
+            self.shared.transport.read().dial()
         };
         let label = format!("-- connect {} {} (terminal {})", self.engine().label(), self.profile.target(), id.number() - TERMINAL_BASE);
         let mut s_tracer = self.tracer.for_session(id, Arc::new(|_| {}));

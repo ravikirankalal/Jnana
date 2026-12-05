@@ -8,6 +8,12 @@
 /// listens only while Preferences › Agents allows it.
 #[cfg(unix)]
 pub mod agents;
+/// Agent mode per connection (phase 9): which connections an agent may
+/// work on now.
+pub mod agent_mode;
+/// What agents did on each connection in agent mode: steps, state, the
+/// open question (the Agent page's record).
+pub mod agent_steps;
 /// The automation driver (docs/AUTOMATION.md): debug builds only, off
 /// unless `JNANA_AUTOMATION=1`. `main.rs` runs its bridge for
 /// `--automation-mcp` and starts its server once the window is open.

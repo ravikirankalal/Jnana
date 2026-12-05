@@ -110,6 +110,8 @@ impl Workspace {
             this.on_terminal_event(tab, event, window, cx)
         });
         self.terminal_subscriptions.insert(tab.entity_id(), subscription);
+        let mode = crate::agent_mode::AgentMode::available(cx).then(|| crate::agent_mode::AgentMode::is_on(connection, cx));
+        tab.update(cx, |t, cx| t.set_agent_mode(mode, cx));
         self.terminals.push((connection, tab.clone()));
         self.number_terminals(connection, cx);
         if front {
@@ -243,7 +245,18 @@ impl Workspace {
                 let engine = tab.read(cx).engine();
                 crate::preferences::open_terminal_preferences_for(engine, window, cx);
             }
-            TerminalEvent::TitleChanged | TerminalEvent::RunningChanged | TerminalEvent::StateChanged => {}
+            // Phase 9: a block's Step chip, the header's Agent mode switch,
+            // and the user's own runs in an agent's terminal.
+            TerminalEvent::ShowStep(step) => {
+                let connection = tab.read(cx).connection();
+                self.show_agent_step(connection, *step, window, cx);
+            }
+            TerminalEvent::SetAgentMode(on) => {
+                let connection = tab.read(cx).connection();
+                self.set_agent_mode(connection, *on, cx);
+            }
+            TerminalEvent::RunningChanged => self.note_user_run(tab, cx),
+            TerminalEvent::TitleChanged | TerminalEvent::StateChanged => {}
         }
         cx.notify();
     }

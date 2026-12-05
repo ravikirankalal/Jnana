@@ -24,10 +24,10 @@ pub use jnana_db::console;
 use gpui_kit::{App, actions};
 use jnana_ui::actions::key_binding;
 
-pub use block::{Block, BlockAgent, CopyFormat, CopyPart, Line, LineKind, Mark, Table};
+pub use block::{Block, BlockAgent, CopyFormat, CopyPart, Line, LineKind, Mark, RunBy, Table};
 pub use search::HistorySearch;
 pub use store::set_dir;
-pub use tab::{TerminalEvent, TerminalTab, TxnSummary};
+pub use tab::{AgentLine, Ask, AskOutcome, HistoryHit, TerminalEvent, TerminalTab, TxnSummary};
 
 actions!(
     jnana_terminal,
