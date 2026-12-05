@@ -89,11 +89,11 @@ Every tool returns JSON. Errors are `{ "error": { "code", "message", "hint" } }`
 | `recent_runs` | (phase 8) | unchanged | – |
 | `describe`, `search_objects` | object / text | columns, keys, indexes; matches | 9b |
 | `explain`, `dry_run` | `sql`, `reason` | the plan; the rows a write would touch, then rolled back | 9b |
-| `open_file` | `path` (in the connection's Jnana folder), `text?` (creates), `reason` | a query tab in front with the agent's strip ("Claude Code is working in this file with you"); its id and numbered text | 9b |
+| `open_file` | `path` (in the connection's Jnana folder), `text?` (creates), or `file` (a query, scratch or table tab the user has open), `reason` | a query tab in front with the agent's strip ("Claude Code is working in this file with you"); its id and numbered text | 9b |
 | `read_file` | `file?` | numbered text, unsaved changes included; the agent's files or any on a connection in agent mode | 9b |
-| `edit_file` | `file?`, `start_line`, `end_line?`, `text`, `reason` | lines replaced through the editor: one ⌘Z undoes it, the user's cursor and selection stay | 9b |
+| `edit_file` | `file?`, `start_line`, `end_line?`, `text`, `reason` | the lines are scrolled to and selected first (350 ms), then replaced through the editor: one ⌘Z undoes it, and the new lines stay selected | 9b |
 | `save_file` | `file?` | saved | 9b |
-| `run_file` | `file?`, `statement?`, `reason` | runs as Run file would, confirmations included; read and write access only (read-only agents run in the terminal or ask the user). Messages and the first 50 rows as TSV | 9b |
+| `run_file` | `file?`, `statement?`, `reason` | scrolls to and selects what runs, then runs as Run file would, confirmations included; read and write access only (read-only agents run in the terminal or ask the user). Messages and the first 50 rows as TSV | 9b |
 | `export` | – | results to the exports folder | 9b-3 |
 | `table_*` | – | filter, highlight and edit in a table tab | 9c |
 | `compare_schema` | – | – | 9c |
@@ -141,3 +141,5 @@ The user asked that agent work be as fast and as visible as possible:
 | `crates/app/src/agents/tools.rs` | Phase 8 tools and `run` (thin: validate, call the tab, shape the JSON) |
 | `crates/app/src/agents/collab_tools.rs` | Phase 9 tools: `batch`, `list_tabs`, `ask_to_run`, `annotate`, `ask_user`, `history_search`, `bring_to_front` |
 | `crates/app/src/workspace/agent_ui.rs` | The Agent rail page (renders `AgentSteps`; no logic of its own), `show_agent_tab` (the agent's tab always in front), the connection-tab bot |
+
+**Sidebar in agent mode.** On a connection in agent mode the sidebar shows the Agent page by default, whatever tab is in front (terminal, query or table tab). Choosing Database or Scripts on the rail keeps that choice for the connection until agent mode goes off.

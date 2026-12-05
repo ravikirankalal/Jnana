@@ -29,9 +29,8 @@ impl Workspace {
             let mode = available.then(|| AgentMode::is_on(connection, cx));
             tab.update(cx, |t, cx| t.set_agent_mode(mode, cx));
         }
-        if self.sidebar_view == SidebarView::Agent && !self.conns.active_id().is_some_and(|c| AgentMode::is_on(c, cx)) {
-            self.sidebar_view = SidebarView::Database;
-        }
+        // Agent mode went off: the page shows again by default next time.
+        self.agent_page_closed.retain(|c| AgentMode::is_on(*c, cx));
         cx.notify();
     }
 

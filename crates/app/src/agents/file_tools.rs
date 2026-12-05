@@ -26,6 +26,9 @@ pub const TOOLS: [&str; 5] = ["open_file", "read_file", "edit_file", "save_file"
 
 /// How long `run_file` waits for the run by default.
 const RUN_WAIT: Duration = Duration::from_secs(30);
+/// How long what the agent is about to change or run shows, selected,
+/// before it does.
+const LOOK: Duration = Duration::from_millis(350);
 /// Rows of each result `run_file` returns.
 const RESULT_ROWS: usize = 50;
 
@@ -33,7 +36,7 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
     Some(match tool {
         "open_file" => open_file(client, args, t, cx),
         "read_file" => read_file(client, args, t, cx),
-        "edit_file" => edit_file(client, args, t, cx),
+        "edit_file" => edit_file(client, args, t, cx).await,
         "save_file" => save_file(client, args, t, cx),
         "run_file" => run_file(client, args, t, cx).await,
         _ => return None,
@@ -173,6 +176,9 @@ fn file_json(file: &Entity<QueryTab>, cx: &gpui_kit::App) -> Value {
 
 /// Opens (or creates, with `text`) a file in the connection's Jnana folder.
 fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    if args.get("file").is_some_and(|f| !f.is_null()) && str_arg(args, "path").is_none() {
+        return adopt_file(client, args, t, cx);
+    }
     let name = str_arg(args, "path").ok_or("\"path\" is required: a file name in the connection's Jnana folder, like fixes/orders.sql")?.to_string();
     let reason = str_arg(args, "reason").unwrap_or("").to_string();
     let terminal = cx.update(|cx| own_terminal(client, args, cx))?;
@@ -208,6 +214,21 @@ fn open_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
     Ok(out)
 }
 
+/// An open tab (a file, a scratch or a table tab) on a connection in agent
+/// mode becomes one the agent works in: in front, with its strip.
+fn adopt_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let file = readable_file(client, args, t, cx)?;
+    show(&file, t, cx)?;
+    cx.update(|cx| Hub::global(cx).update(cx, |h, _| h.add_file(client, &file)));
+    let reason = str_arg(args, "reason").unwrap_or("").to_string();
+    let name = cx.update(|cx| name_of(&file, cx));
+    let (step, ix) = begin_step(client, &file, &format!("Opened {name}"), &reason, "is working in this tab with you. Its edits are undone with ⌘Z.", AgentState::Idle, cx)?;
+    finish(&file, ix, None, cx);
+    let mut out = cx.update(|cx| file_json(&file, cx));
+    out["step"] = json!(step);
+    Ok(out)
+}
+
 fn read_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = readable_file(client, args, t, cx)?;
     let mine = cx.update(|cx| Hub::global(cx).read(cx).files(client).contains(&file));
@@ -218,7 +239,7 @@ fn read_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
 
 /// Replaces lines `start_line..=end_line` with `text` (insert: end_line =
 /// start_line - 1).
-fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+async fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let file = own_file(client, args, cx)?;
     let start = args.get("start_line").and_then(Value::as_u64).ok_or("\"start_line\" is required (1-based)")? as usize;
     let end = args.get("end_line").and_then(Value::as_u64).map_or(start, |e| e as usize);
@@ -228,6 +249,9 @@ fn edit_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> R
     let name = cx.update(|cx| name_of(&file, cx));
     let what = if end < start { format!("Inserted at line {start} of {name}") } else if start == end { format!("Edited line {start} of {name}") } else { format!("Edited lines {start}–{end} of {name}") };
     let (step, ix) = begin_step(client, &file, &what, &reason, "is editing this file with you. ⌘Z undoes its edit.", AgentState::Working("Editing a file".into()), cx)?;
+    // The lines come into view, selected, before they change.
+    cx.update_window(t.window, |_, window, cx| file.update(cx, |f, cx| f.reveal_lines(start, end.max(start), window, cx))).map_err(window_gone)?;
+    sleep(cx, LOOK).await;
     let edit = cx
         .update_window(t.window, |_, window, cx| file.update(cx, |f, cx| f.replace_lines(start, end, &text, window, cx)))
         .map_err(window_gone)?;
@@ -301,6 +325,17 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     let (step, ix) = begin_step(client, &file, &title, &reason, "is running this file. Results and Messages show below.", AgentState::Working("Running a file".into()), cx)?;
     cx.update_window(t.window, |_, window, cx| {
         file.update(cx, |f, cx| match statement {
+            Some(n) => f.reveal_statement(n, window, cx),
+            None => {
+                let lines = f.sql(cx).lines().count().max(1);
+                f.reveal_lines(1, lines, window, cx)
+            }
+        })
+    })
+    .map_err(window_gone)?;
+    sleep(cx, LOOK).await;
+    cx.update_window(t.window, |_, window, cx| {
+        file.update(cx, |f, cx| match statement {
             Some(n) => f.run_statement_number(n, window, cx),
             None => f.run_script(window, cx),
         })
@@ -364,13 +399,14 @@ pub fn tool_list() -> Vec<Value> {
     vec![
         json!({
             "name": "open_file",
-            "description": "Opens a .sql file in the connection's Jnana folder in a query tab, in front, with a strip saying you work there; creates it with text when it doesn't exist. The user can type in it too. Returns its id and numbered text.",
+            "description": "Opens a .sql file in the connection's Jnana folder in a query tab, in front, with a strip saying you work there; creates it with text when it doesn't exist. Or, with file instead of path, starts working in a tab the user has open (a query, scratch or table tab; see list_tabs). The user can type in it too. Returns its id and numbered text.",
             "inputSchema": { "type": "object", "properties": {
                 "path": { "type": "string", "description": "A name inside the connection's Jnana folder, like fixes/orders.sql" },
+                "file": file,
                 "text": { "type": "string", "description": "The new file's text (only when it is created)" },
                 "terminal": { "type": ["integer", "string"], "description": "One of your terminals; its connection is the file's. Default: the latest." },
                 "reason": reason,
-            }, "required": ["path"] },
+            } },
         }),
         json!({
             "name": "read_file",
@@ -379,7 +415,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "edit_file",
-            "description": "Replaces lines start_line..end_line (1-based, inclusive) of a file you opened with text; end_line = start_line - 1 inserts before start_line; empty text deletes. Goes through the editor: the user sees it, one ⌘Z undoes it, their cursor stays. Read the file again before the next edit if the user may have typed.",
+            "description": "Replaces lines start_line..end_line (1-based, inclusive) of a file you opened with text; end_line = start_line - 1 inserts before start_line; empty text deletes. The lines are scrolled to and selected first, then changed through the editor: one ⌘Z undoes it, and the new lines stay selected. Read the file again before the next edit if the user may have typed.",
             "inputSchema": { "type": "object", "properties": {
                 "file": file, "start_line": { "type": "integer" }, "end_line": { "type": "integer" }, "text": { "type": "string" }, "reason": reason,
             }, "required": ["start_line", "text"] },
@@ -391,7 +427,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run_file",
-            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based); the usual confirmations apply. Needs read and write access; with read-only access run statements in your terminal instead. Returns Messages and the first 50 rows of the shown result as TSV.",
+            "description": "Runs a file you opened in its tab, as the user's Run file would (or one statement of it, 1-based), after scrolling to and selecting what runs; the usual confirmations apply. Needs read and write access; with read-only access run statements in your terminal instead. Returns Messages and the first 50 rows of the shown result as TSV.",
             "inputSchema": { "type": "object", "properties": {
                 "file": file, "statement": { "type": "integer" }, "wait_ms": { "type": "integer" }, "reason": reason,
             }, "required": ["reason"] },

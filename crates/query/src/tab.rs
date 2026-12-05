@@ -408,6 +408,11 @@ pub struct QueryTab {
     exporting: bool,
     /// Marks the statement (or selection) last sent to the server.
     ran_range: RangeDecorationCollection,
+    /// What the agent is about to change or run, or just wrote (phase 9b).
+    agent_range: RangeDecorationCollection,
+    /// The text as the agent left it: an edit event with this text is its
+    /// own, and keeps the tint.
+    agent_text: Option<String>,
     /// Keyword colour for clauses the SQL grammar misses (Oracle FETCH FIRST…).
     keyword_marks: TextDecorationCollection,
     plan: Option<PlanView>,
@@ -497,9 +502,10 @@ impl QueryTab {
                 .default_value(sql.clone())
         });
         let completions = SqlCompletions::new(cx.weak_entity());
-        let (ran_range, keyword_marks, gutter_band) = editor.update(cx, |editor, cx| {
+        let (ran_range, agent_range, keyword_marks, gutter_band) = editor.update(cx, |editor, cx| {
             editor.lsp_mut().completion_provider = Some(Rc::new(completions));
             (
+                editor.create_range_decorations_collection(Vec::new(), cx),
                 editor.create_range_decorations_collection(Vec::new(), cx),
                 editor.create_decorations_collection(Vec::new(), cx),
                 // Reserves the strip even while no statement is marked, so
@@ -585,6 +591,8 @@ impl QueryTab {
             table_subscription: None,
             exporting: false,
             ran_range,
+            agent_range,
+            agent_text: None,
             keyword_marks,
             plan: None,
             explaining: None,
@@ -1427,6 +1435,10 @@ impl QueryTab {
     /// what was run is stale, the gutter's ✓ and ✗ go, and the file saves.
     fn on_text_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ran_range.clear(cx);
+        if self.agent_text.as_deref() != Some(self.editor.read(cx).value().as_ref()) {
+            self.agent_range.clear(cx);
+            self.agent_text = None;
+        }
         self.file_marks = false;
         self.update_title(cx);
         self.refresh_text_marks(cx);

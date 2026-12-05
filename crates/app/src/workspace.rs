@@ -204,6 +204,9 @@ pub struct Workspace {
     /// Which view the sidebar shows; each keeps its own filter, scroll and
     /// expanded nodes.
     sidebar_view: SidebarView,
+    /// Connections in agent mode where the user chose another sidebar view
+    /// than the Agent page (which is shown there by default).
+    agent_page_closed: std::collections::HashSet<Uuid>,
     /// The last save's outcome in the status bar, and the timer that clears it.
     save_status: Option<SaveStatus>,
     save_status_clear: Option<gpui_kit::Task<()>>,
@@ -402,6 +405,7 @@ impl Workspace {
             explorer,
             scripts_view,
             sidebar_view: SidebarView::default(),
+            agent_page_closed: Default::default(),
             save_status: None,
             save_status_clear: None,
             query_tabs_scroll: gpui_kit::ScrollHandle::new(),
@@ -540,6 +544,17 @@ impl Workspace {
     /// The view the sidebar shows.
     pub fn sidebar_view(&self) -> SidebarView {
         self.sidebar_view
+    }
+
+    /// The view the sidebar shows now: on a connection in agent mode the
+    /// Agent page, unless the user chose another view there.
+    pub fn shown_sidebar_view(&self, cx: &App) -> SidebarView {
+        let agent_on = self.conns.active_id().filter(|c| crate::agent_mode::AgentMode::is_on(*c, cx));
+        match agent_on {
+            Some(c) if !self.agent_page_closed.contains(&c) => SidebarView::Agent,
+            None if self.sidebar_view == SidebarView::Agent => SidebarView::Database,
+            _ => self.sidebar_view,
+        }
     }
 
     /// Whether the sidebar is shown (⌘B).
@@ -789,6 +804,13 @@ impl Workspace {
     /// Shows `view` in the sidebar, showing the sidebar when it is hidden.
     fn show_sidebar_view(&mut self, view: SidebarView, cx: &mut Context<Self>) {
         self.sidebar_view = view;
+        if let Some(c) = self.conns.active_id().filter(|c| crate::agent_mode::AgentMode::is_on(*c, cx)) {
+            if view == SidebarView::Agent {
+                self.agent_page_closed.remove(&c);
+            } else {
+                self.agent_page_closed.insert(c);
+            }
+        }
         if !self.show_sidebar {
             self.set_sidebar_visible(true, cx);
         }
@@ -798,7 +820,7 @@ impl Workspace {
     /// A rail button: shows its view, or hides the sidebar when that view
     /// is already showing.
     fn rail_click(&mut self, view: SidebarView, cx: &mut Context<Self>) {
-        if self.show_sidebar && self.sidebar_view == view {
+        if self.show_sidebar && self.shown_sidebar_view(cx) == view {
             self.set_sidebar_visible(false, cx);
         } else {
             self.show_sidebar_view(view, cx);
@@ -813,7 +835,7 @@ impl Workspace {
 
     /// ⌘R, F5, the header's refresh: reloads the view in front.
     fn refresh_sidebar(&mut self, cx: &mut Context<Self>) {
-        match self.sidebar_view {
+        match self.shown_sidebar_view(cx) {
             SidebarView::Database => self.explorer.update(cx, |explorer, cx| explorer.refresh(cx)),
             SidebarView::Scripts => self.scripts_view.update(cx, |view, cx| view.refresh(cx)),
             SidebarView::Agent => cx.notify(),
@@ -2434,8 +2456,9 @@ impl Workspace {
     /// Clicking the view in front again hides the sidebar.
     fn render_rail(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let shown = self.shown_sidebar_view(cx);
         let button = |id: &'static str, icon: AppIcon, label: &'static str, view: SidebarView, action: Box<dyn gpui_kit::Action>| {
-            let selected = self.show_sidebar && self.sidebar_view == view;
+            let selected = self.show_sidebar && shown == view;
             Button::new(id)
                 .ghost()
                 .icon(icon)
@@ -2460,7 +2483,7 @@ impl Workspace {
             .child(button("rail-scripts", AppIcon::Scripts, "Scripts", SidebarView::Scripts, Box::new(ShowScriptsView)))
             // The Agent page, while the connection in front is in agent mode.
             .when(self.conns.active_id().is_some_and(|c| crate::agent_mode::AgentMode::is_on(c, cx)), |d| {
-                let selected = self.show_sidebar && self.sidebar_view == SidebarView::Agent;
+                let selected = self.show_sidebar && shown == SidebarView::Agent;
                 // Blue while an agent is connected, like the status bar's line.
                 let connected = crate::agents::any_connected(cx);
                 let icon = Icon::new(AppIcon::Agent).when(connected, |i| i.text_color(theme.primary));
@@ -2482,12 +2505,13 @@ impl Workspace {
     /// its own (with Add folder).
     fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        if self.sidebar_view == SidebarView::Agent
+        let view = self.shown_sidebar_view(cx);
+        if view == SidebarView::Agent
             && let Some(connection) = self.conns.active_id().filter(|c| crate::agent_mode::AgentMode::is_on(*c, cx))
         {
             return self.render_agent_page(connection, cx);
         }
-        if self.sidebar_view == SidebarView::Scripts {
+        if view == SidebarView::Scripts {
             return v_flex()
                 .size_full()
                 .bg(theme.sidebar)

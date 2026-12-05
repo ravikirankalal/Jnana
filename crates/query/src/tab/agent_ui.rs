@@ -8,6 +8,8 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, rems};
 use jnana_ui::AppIcon;
 
+use gpui_kit::component::input::{RangeDecoration, RangeDecorationStyle};
+
 use super::{QueryTab, QueryTabEvent};
 
 /// The strip above the editor while an agent works in the tab.
@@ -46,6 +48,9 @@ impl QueryTab {
     /// Shows (or clears) the strip saying an agent works here.
     pub fn set_agent_strip(&mut self, agent: Option<(&str, Option<u32>, &str)>, cx: &mut Context<Self>) {
         let strip = agent.map(|(a, step, text)| AgentStrip { agent: a.to_string(), step, text: text.to_string() });
+        if strip.is_none() {
+            self.agent_range.clear(cx);
+        }
         if self.agent_strip != strip {
             self.agent_strip = strip;
             cx.notify();
@@ -57,9 +62,45 @@ impl QueryTab {
         self.sql(cx).lines().enumerate().map(|(i, l)| format!("{:>4}  {l}", i + 1)).collect::<Vec<_>>().join("\n")
     }
 
+    /// Scrolls to lines `start..=end` (1-based), selects them and gives the
+    /// editor the keyboard: what the agent is about to change or run.
+    pub fn reveal_lines(&mut self, start: usize, end: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.sql(cx);
+        let range = lines_range(&text, start.max(1), end.max(start));
+        let range = range.start..range.end.min(text.len());
+        // Without the last line break, so the selection ends on the line.
+        let end = if text[range.clone()].ends_with('\n') { range.end - 1 } else { range.end };
+        self.reveal_range(range.start..end.max(range.start), window, cx);
+    }
+
+    /// Scrolls to statement `number` (1-based) and selects it.
+    pub fn reveal_statement(&mut self, number: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(range) = number.checked_sub(1).and_then(|ix| self.statements.get(ix)).map(|s| s.range().clone()) else { return };
+        self.reveal_range(range, window, cx);
+    }
+
+    /// The caret at the range's start (so its first line is in view), the
+    /// range selected, the editor focused.
+    fn reveal_range(&mut self, range: std::ops::Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.sql(cx);
+        let start = range.start.min(text.len());
+        let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
+        let line = text[..line_start].matches('\n').count() as u32;
+        let character = text[line_start..start].encode_utf16().count() as u32;
+        self.editor.update(cx, |editor, cx| {
+            editor.set_cursor_position(lsp_types::Position::new(line, character), window, cx);
+            editor.set_selected_range_with_direction(range.clone(), true, cx);
+        });
+        // A tint that shows with or without the editor's focus; the user's
+        // next edit clears it.
+        let color = cx.theme().primary.opacity(0.14);
+        self.agent_range.set(vec![RangeDecoration::new(range).with_style(RangeDecorationStyle::Fill).with_color(color)], cx);
+        cx.notify();
+    }
+
     /// Replaces lines `start..=end` (1-based) with `text`, or inserts it
-    /// before `start` when `end` is `start - 1`. One undo step; the user's
-    /// cursor and selection stay on their text.
+    /// before `start` when `end` is `start - 1`. One undo step; the new
+    /// lines are left selected and in view.
     pub fn replace_lines(&mut self, start: usize, end: usize, text: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<LineEdit, String> {
         let current = self.sql(cx);
         let count = current.lines().count().max(1);
@@ -74,24 +115,15 @@ impl QueryTab {
             new_text.push('\n');
         }
         let added = new_text.lines().count();
-        let user = self.editor.read(cx).selected_range();
-        let delta = new_text.len() as isize - range.len() as isize;
-        let shift = |at: usize| -> usize {
-            if at <= range.start {
-                at
-            } else if at >= range.end {
-                (at as isize + delta).max(0) as usize
-            } else {
-                range.start
-            }
-        };
-        let restored = shift(user.start)..shift(user.end);
+        let new_range = range.start..range.start + new_text.len();
         self.editor.update(cx, |editor, cx| {
             editor.set_selected_range(range.clone(), cx);
             editor.replace(new_text, window, cx);
-            editor.set_selected_range(restored, cx);
         });
+        self.agent_text = Some(self.sql(cx));
         self.on_text_edited(window, cx);
+        // What it wrote stays marked and in view: the user sees the edit.
+        self.reveal_range(new_range, window, cx);
         cx.notify();
         Ok(LineEdit { removed, added })
     }
