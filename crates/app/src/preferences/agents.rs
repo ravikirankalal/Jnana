@@ -94,6 +94,38 @@ pub fn render(cx: &App) -> AnyElement {
         },
     ));
 
+    // Connections set on their own (the approval card's Always allow).
+    let own: Vec<(uuid::Uuid, String, AgentAccess)> = {
+        let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
+        prefs
+            .per_connection
+            .iter()
+            .filter_map(|(id, a)| registry.profile(*id).map(|p| (*id, p.display_name(), *a)))
+            .collect()
+    };
+    let own = (!own.is_empty()).then(|| {
+        v_flex()
+            .gap_1()
+            .child(note("Set on their own, with Always allow when an agent asked to write:"))
+            .child(v_flex().border_1().border_color(theme.border).rounded(theme.radius_lg).children(own.into_iter().enumerate().map(
+                |(i, (id, name, access))| {
+                    h_flex()
+                        .gap_3()
+                        .pl_3p5()
+                        .pr_2()
+                        .py_1p5()
+                        .when(i > 0, |r| r.border_t_1().border_color(theme.border))
+                        .child(div().flex_1().min_w_0().truncate().text_sm().child(name))
+                        .child(div().text_sm().text_color(theme.muted_foreground).child(access.label()))
+                        .child(Button::new(SharedString::from(format!("agents-own-reset-{i}"))).outline().small().label("Reset").on_click(move |_, _, cx| {
+                            AppPrefs::update(cx, move |p| {
+                                p.agents.per_connection.remove(&id);
+                            });
+                        }))
+                },
+            )))
+    });
+
     // Phase 9 decision 9: when Jnana comes to the front for an agent.
     let front_now = prefs.bring_to_front;
     let front = h_flex()
@@ -189,7 +221,8 @@ pub fn render(cx: &App) -> AnyElement {
                                 .gap_2()
                                 .child(section("Access by environment", cx))
                                 .child(note("Set by each connection’s environment. Production confirmations always come to you, not to the agent."))
-                                .child(access),
+                                .child(access)
+                                .children(own),
                         )
                         .child(front)
                         .child(can_do),

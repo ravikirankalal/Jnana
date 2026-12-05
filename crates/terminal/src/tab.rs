@@ -18,8 +18,8 @@ mod settings_ui;
 mod show_as;
 mod view;
 
-pub use approval::{ApprovalAnswer, DryRun, WriteCheck};
-pub use collab::{AgentLine, Ask, AskOutcome, HistoryHit};
+pub use approval::{ApprovalAnswer, ApprovalKind, DryRun, WriteCheck};
+pub use collab::{AgentLine, Ask, AskOutcome, HistoryHit, RunMark};
 pub use question::{QuestionAnswer, QuestionOption};
 pub(crate) use collab::sql_key;
 

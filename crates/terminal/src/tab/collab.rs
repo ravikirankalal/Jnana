@@ -30,6 +30,13 @@ pub(crate) struct Collab {
     pub approval: Option<super::approval::Approval>,
     /// The answer to the last approval, for the agent to read.
     pub approval_answer: Option<super::approval::ApprovalAnswer>,
+    /// What the agent's next run is: a dry run, or approved.
+    pub mark: RunMark,
+    /// The user's answers, each drawn as one line after block `.0`
+    /// (`None`: before the first block).
+    pub answers: Vec<(Option<u64>, super::approval::AnswerLine)>,
+    /// The last dry run's outcome, for the real run's card.
+    pub last_dry: Option<super::approval::DryRun>,
 }
 
 /// The agent's input line.
@@ -65,6 +72,16 @@ pub(crate) struct NextRun {
     pub from_history: bool,
     /// The agent running in the user's own terminal (phase 9c): its name.
     pub guest: Option<String>,
+    /// A dry run, or a write the user approved (see [`BlockAgent`]).
+    pub dry_run: bool,
+    pub approved: Option<String>,
+}
+
+/// What the agent's next run is, beyond its reason (issue #85).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunMark {
+    pub dry_run: bool,
+    pub approved: Option<String>,
 }
 
 /// One statement of a terminal's shared history, for the agent's ⌃R.
@@ -123,6 +140,11 @@ impl TerminalTab {
         }
     }
 
+    /// Marks the agent's next run: a dry run, or a write the user approved.
+    pub fn mark_next_run(&mut self, mark: RunMark) {
+        self.collab.mark = mark;
+    }
+
     /// Runs `text` for the agent with its reason and step: its own access
     /// applies, and the block says it was the agent's. False when it can't
     /// run now (running, held, empty, not an agent's terminal).
@@ -140,7 +162,8 @@ impl TerminalTab {
         let from_history = self.collab.line.as_ref().is_some_and(|l| l.from_history.is_some());
         self.collab.line = None;
         let guest = guest.filter(|_| self.agent.is_none()).map(str::to_string);
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest });
+        let mark = std::mem::take(&mut self.collab.mark);
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest, dry_run: mark.dry_run, approved: mark.approved });
         self.confirm = None;
         self.launch(text.trim_end().to_string(), window, cx);
         true
@@ -160,7 +183,7 @@ impl TerminalTab {
             format.null = String::new();
         }
         self.collab.line = None;
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None });
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None, dry_run: false, approved: None });
         self.confirm = None;
         let query = query.trim().trim_end_matches(';').trim().to_string();
         let shown = path.parent().and_then(|d| d.file_name()).zip(path.file_name()).map_or_else(|| path.display().to_string(), |(d, f)| format!("{}/{}", d.to_string_lossy(), f.to_string_lossy()));
@@ -239,7 +262,7 @@ impl TerminalTab {
     pub(super) fn take_ask_for_submit(&mut self, text: &str) {
         if let Some(ask) = self.collab.ask.take() {
             self.collab.last_ask = Some(AskOutcome::Ran { block: self.next_block, sql: text.trim_end().to_string() });
-            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: None });
+            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: None, dry_run: false, approved: None });
         }
     }
 
@@ -255,7 +278,14 @@ impl TerminalTab {
         block.run_by = by;
         let name = self.agent.as_ref().map(|a| a.name.to_string()).or_else(|| next.as_ref().and_then(|n| n.guest.clone()));
         if let (Some(name), Some(n)) = (name, &next) {
-            block.agent = Some(BlockAgent { name, reason: n.reason.clone(), step: n.step, from_history: n.from_history });
+            block.agent = Some(BlockAgent {
+                name,
+                reason: n.reason.clone(),
+                step: n.step,
+                from_history: n.from_history,
+                dry_run: n.dry_run,
+                approved: n.approved.clone(),
+            });
         }
         if let Some(session) = self.session() {
             let runner = if by == RunBy::Agent { Runner::Agent } else { Runner::User };

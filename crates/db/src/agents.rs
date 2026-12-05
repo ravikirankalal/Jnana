@@ -150,18 +150,29 @@ pub struct AgentPrefs {
     pub clients: Vec<AllowedClient>,
     /// When Jnana comes to the front for an agent (phase 9).
     pub bring_to_front: BringToFront,
+    /// Connections set on their own, over their environment's access: the
+    /// approval card's Always allow (issue #85). Never applies on
+    /// Production.
+    pub per_connection: std::collections::BTreeMap<uuid::Uuid, AgentAccess>,
 }
 
 impl Default for AgentPrefs {
     fn default() -> Self {
-        Self { enabled: false, access: AgentAccessByEnvironment::default(), clients: Vec::new(), bring_to_front: BringToFront::default() }
+        Self {
+            enabled: false,
+            access: AgentAccessByEnvironment::default(),
+            clients: Vec::new(),
+            bring_to_front: BringToFront::default(),
+            per_connection: Default::default(),
+        }
     }
 }
 
 impl AgentPrefs {
     /// The access agents have on `profile`.
     pub fn access_to(&self, profile: &ConnectionProfile) -> AgentAccess {
-        self.access.get(profile.environment)
+        let own = self.per_connection.get(&profile.id).copied().filter(|_| profile.environment != Some(Environment::Production));
+        own.unwrap_or_else(|| self.access.get(profile.environment))
     }
 
     /// The allowed client with this name and path.
@@ -206,6 +217,17 @@ mod tests {
         assert!(!prefs.session_for("Claude Code", &p).unwrap().read_only);
         p.environment = None;
         assert_eq!(AgentPrefs::default().access_to(&p), AgentAccess::AskWrites);
+    }
+
+    #[test]
+    fn always_allow_is_per_connection_and_never_on_production() {
+        let mut prefs = AgentPrefs::default();
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.environment = Some(Environment::Staging);
+        prefs.per_connection.insert(p.id, AgentAccess::ReadWrite);
+        assert_eq!(prefs.access_to(&p), AgentAccess::ReadWrite);
+        p.environment = Some(Environment::Production);
+        assert_eq!(prefs.access_to(&p), AgentAccess::None);
     }
 
     #[test]

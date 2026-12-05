@@ -488,7 +488,11 @@ impl TerminalTab {
         let by = block.by();
         let bg = if selected { theme.selection } else { theme.background };
         // The mark, ringed in the row's background so it sits over the rail.
+        let dry_run = block.agent.as_ref().is_some_and(|a| a.dry_run);
+        let approved = block.agent.as_ref().and_then(|a| a.approved.clone());
         let gutter: AnyElement = match block.mark {
+            // A dry run: ↺, never the run's dot (issue #85).
+            Mark::Ok if dry_run => div().bg(bg).text_color(theme.muted_foreground).child("↺").into_any_element(),
             // A small dot in the success tone; primary for the settings
             // sheet's blocks.
             Mark::Ok => div()
@@ -519,12 +523,24 @@ impl TerminalTab {
         let starts = vec![true; lines.len()];
         let styles = self.sql_styles(&block.input, theme);
         let mut offset = 0;
-        let statement = v_flex().flex_none().children(lines.iter().map(|text| {
+        let last_line = lines.len().saturating_sub(1);
+        let statement = v_flex().flex_none().children(lines.iter().enumerate().map(|(li, text)| {
             let range = offset..offset + text.len();
             offset = range.end + 1;
+            // A dry run's BEGIN and ROLLBACK are Jnana's, not the agent's.
+            if dry_run && (li == 0 || li == last_line) && is_dry_run_wrapper(text) {
+                return h_flex()
+                    .h(line_h)
+                    .gap_2()
+                    .whitespace_nowrap()
+                    .text_color(rule_color(theme))
+                    .child(text.to_string())
+                    .child(div().font_family(theme.font_family.clone()).text_size(theme.font_size * 0.85).child("· added by Jnana"))
+                    .into_any_element();
+            }
             let highlights = highlight::slice(&styles, range);
             let text = if text.is_empty() { " ".to_string() } else { text.to_string() };
-            div().h(line_h).whitespace_nowrap().text_color(theme.foreground).child(StyledText::new(text).with_highlights(highlights))
+            div().h(line_h).whitespace_nowrap().text_color(theme.foreground).child(StyledText::new(text).with_highlights(highlights)).into_any_element()
         }));
         let input_rows = h_flex()
             .flex_none()
@@ -577,6 +593,24 @@ impl TerminalTab {
                 }))
                 .child(div().min_w_0().child(n.clone()))
         });
+        // What the dry run or the approved run came to, in words.
+        let outcome_line = match (dry_run, &approved, block.mark) {
+            (true, _, Mark::Ok) => Some((format!("↺ Rolled back. Nothing changed in {}.", self.connection_name(cx)), theme.muted_foreground)),
+            (true, _, Mark::Error) => Some((format!("↺ It failed and was rolled back. Nothing changed in {}.", self.connection_name(cx)), theme.muted_foreground)),
+            (false, Some(how), Mark::Ok) => {
+                let committed = block.input.trim_end().to_uppercase().ends_with("COMMIT;");
+                let words = if committed {
+                    "and committed"
+                } else if how.starts_with("without asking") {
+                    "without asking"
+                } else {
+                    "after your OK"
+                };
+                Some((format!("● Ran in {} {words}.", self.connection_name(cx)), theme.success))
+            }
+            _ => None,
+        }
+        .map(|(text, color)| div().py(rems(0.25)).font_family(theme.font_family.clone()).text_size(theme.font_size * 0.92).text_color(color).child(text));
         let block_id = block.id;
         let (format, has_table, has_sql) = (self.copy_format, block.table.is_some(), !block.statements.is_empty());
         let menu_tab = cx.weak_entity();
@@ -642,10 +676,16 @@ impl TerminalTab {
                         // agent, dashed when it assisted, neutral for Jnana.
                         let color = match by {
                             RunBy::You => gpui_kit::transparent_black(),
+                            // A dry run: grey and dashed (issue #85).
+                            RunBy::Agent if dry_run => theme.muted_foreground.opacity(0.6),
                             RunBy::Agent | RunBy::Assisted => theme.primary.opacity(0.45),
                             RunBy::Jnana => theme.border,
                         };
-                        d.pl_2().border_l_2().border_color(color).when(by == RunBy::Assisted, |d| d.border_dashed())
+                        d.pl_2()
+                            .border_l_2()
+                            .border_color(color)
+                            .when(by == RunBy::Assisted || dry_run, |d| d.border_dashed())
+                            .when(dry_run, |d| d.bg(theme.muted.opacity(0.35)))
                     })
                     .child(
                         // The block's own sideways scroll: its rows are its
@@ -667,6 +707,7 @@ impl TerminalTab {
                                 None => d.children(lines),
                             })
                             .children(note)
+                            .children(outcome_line)
                             .when(hidden > 0, |d| {
                                 d.child(
                                     div().py_1().child(
@@ -1027,6 +1068,18 @@ impl TerminalTab {
         let bot = || Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary).into_any_element();
         let strong = |t: String, c: Hsla| div().flex_none().text_color(c).font_weight(FontWeight::SEMIBOLD).child(t).into_any_element();
         let mut parts: Vec<AnyElement> = Vec::new();
+        // Dry run, or Ran after the user's OK (issue #85).
+        let tag = |text: &'static str, dashed: bool, c: Hsla| {
+            let t = div().flex_none().px(rems(0.375)).rounded(theme.radius).text_size(theme.font_size * 0.92).font_weight(FontWeight::SEMIBOLD).child(text);
+            if dashed { t.border_1().border_dashed().border_color(c).text_color(c) } else { t.bg(c).text_color(theme.background) }
+        };
+        if let Some(a) = block.agent.as_ref() {
+            if a.dry_run {
+                parts.push(tag("Dry run", true, theme.muted_foreground).into_any_element());
+            } else if a.approved.is_some() && block.mark == Mark::Ok {
+                parts.push(tag("Ran", false, theme.success).into_any_element());
+            }
+        }
         match by {
             RunBy::You => {
                 parts.push(icon(IconName::User, theme.muted_foreground));
@@ -1053,6 +1106,9 @@ impl TerminalTab {
         if let Some(a) = agent.filter(|a| !a.reason.is_empty()) {
             parts.push(div().flex_none().child("·").into_any_element());
             parts.push(div().min_w_0().truncate().child(a.reason.clone()).into_any_element());
+        }
+        if let Some(how) = agent.and_then(|a| a.approved.clone()) {
+            parts.push(div().flex_none().text_color(theme.foreground).child(format!("· {how}")).into_any_element());
         }
         if let Some(step) = agent.and_then(|a| a.step) {
             parts.push(
@@ -1359,9 +1415,11 @@ impl Render for TerminalTab {
         let mut transcript: Vec<AnyElement> = Vec::with_capacity(self.blocks.len() + 3);
         transcript.push(self.render_empty(cx).into_any_element());
         let kinds = self.shows_run_kinds();
+        transcript.extend(self.render_answers(None, line_h, cx));
         for ((ix, b), rail) in self.blocks.iter().enumerate().zip(rails) {
             let here = if gate_block == Some(b.id) { gate.take() } else { None };
             transcript.push(self.render_block(ix, b, rail, level, line_h, here, kinds, cx));
+            transcript.extend(self.render_answers(Some(b.id), line_h, cx));
         }
         if let Some(gate) = gate {
             // Its block was cleared (⌘L): the gate stays, above the prompt.
@@ -1461,4 +1519,9 @@ mod tests {
         assert_eq!(line(Engine::Oracle, "Oracle"), "Oracle Database");
         assert_eq!((pid_word(Engine::Postgres), pid_word(Engine::MySql), pid_word(Engine::Oracle)), ("pid", "id", "sid"));
     }
+}
+
+/// A line Jnana adds around a dry run: BEGIN, START TRANSACTION, ROLLBACK.
+fn is_dry_run_wrapper(line: &str) -> bool {
+    matches!(line.trim().trim_end_matches(';').to_uppercase().as_str(), "BEGIN" | "START TRANSACTION" | "ROLLBACK")
 }

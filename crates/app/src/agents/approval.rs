@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::{AppContext as _, AsyncApp, Entity};
 use jnana_connections::ConnectionRegistry;
 use jnana_db::{AgentAccess, Engine, Environment};
-use jnana_terminal::{ApprovalAnswer, DryRun, TerminalTab};
+use jnana_terminal::{ApprovalAnswer, ApprovalKind, DryRun, TerminalTab};
 use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
 
@@ -25,8 +25,13 @@ const POLL: Duration = Duration::from_millis(40);
 pub(super) enum Approval {
     /// Not needed (a read, or access other than Ask before writes).
     NotNeeded,
-    /// The user chose Run it: run it now.
-    Approved,
+    /// The user said run it: run it now, marked `how` ("approved by you",
+    /// "you typed shop-pg"); `commit`: add a COMMIT (Production that
+    /// confirms commits: one step, no Commit bar after).
+    Approved { how: String, commit: bool },
+    /// Read and write access: its dry run passed and it runs without a
+    /// question, still marked as a write ("without asking").
+    Allowed(String),
     /// Declined or not answered: the agent's reply, nothing ran.
     Stopped(Value),
 }
@@ -55,75 +60,134 @@ fn dry_outcome(engine: Engine, block: &Value) -> DryRun {
     DryRun::RolledBack(lines)
 }
 
+/// Waits for the answer to the card on `tab`; `None`: no answer in time.
+async fn answer(tab: &Entity<TerminalTab>, args: &Value, cx: &mut AsyncApp) -> Option<ApprovalAnswer> {
+    let wait = args.get("approval_wait_ms").and_then(Value::as_u64).map_or(ANSWER_WAIT, Duration::from_millis);
+    let begun = Instant::now();
+    loop {
+        if let Some(a) = cx.update(|cx| tab.read(cx).approval_answer()) {
+            return Some(a);
+        }
+        if begun.elapsed() > wait || !cx.update(|cx| tab.read(cx).awaits_approval()) {
+            return cx.update(|cx| tab.read(cx).approval_answer());
+        }
+        sleep(cx, POLL).await;
+    }
+}
+
+/// The reply when the user didn't say run.
+fn stopped(tab: &Entity<TerminalTab>, answer: Option<ApprovalAnswer>, what: &str, cx: &mut AsyncApp) -> Approval {
+    set_state(tab, AgentState::Idle, cx);
+    match answer {
+        Some(_) => Approval::Stopped(json!({ "status": "declined", "message": format!("The user chose Don't run at the {what}. Nothing ran.") })),
+        None => {
+            cx.update(|cx| tab.update(cx, |tab, cx| tab.withdraw_approval(cx)));
+            Approval::Stopped(json!({ "status": "no_answer", "message": "The user didn't answer in 10 minutes. Nothing ran." }))
+        }
+    }
+}
+
 /// Asks the user before the agent's `sql` runs in `tab`, when the access
-/// there is Ask before writes and `sql` writes.
+/// there is Ask before writes and `sql` writes (boards "A dry run never
+/// looks like a run" and "On Production: one click to try it, the name to
+/// run it"). Off Production: the dry run runs at once, then the real run
+/// waits for Run it. On Production: Dry run (a click) first, then the
+/// real run waits for the name, and commits in the same step.
 pub(super) async fn approve(client: ClientId, args: &Value, tab: &Entity<TerminalTab>, sql: &str, reason: &str, t: &Target, cx: &mut AsyncApp) -> Result<Approval, String> {
-    let (access, production, name, engine) = cx.update(|cx| {
+    let (access, production, confirms_commits, name, engine) = cx.update(|cx| {
         let connection = tab.read(cx).connection();
         let profile = ConnectionRegistry::global(cx).read(cx).profile(connection).cloned();
         match profile {
             Some(p) => (
                 Some(AppPrefs::global(cx).prefs().agents.access_to(&p)),
                 p.environment == Some(Environment::Production),
+                p.confirms_commits(),
                 p.display_name(),
                 p.engine,
             ),
-            None => (None, false, String::new(), tab.read(cx).engine()),
+            None => (None, false, false, String::new(), tab.read(cx).engine()),
         }
     });
-    if access != Some(AgentAccess::AskWrites) {
+    if !matches!(access, Some(AgentAccess::AskWrites | AgentAccess::ReadWrite)) {
         return Ok(Approval::NotNeeded);
     }
-    let check = cx.update(|cx| tab.read(cx).check_writes(sql, cx));
+    let (check, txn_open) = cx.update(|cx| (tab.read(cx).check_writes(sql, cx), tab.read(cx).txn(cx).is_some()));
     if !check.writes {
         return Ok(Approval::NotNeeded);
     }
-    // The dry run, as a block the user can read above the card.
-    let dry = match check.no_dry_run {
-        Some(why) => DryRun::NotPossible(why),
-        None => {
-            let body = sql.trim().trim_end_matches(';').trim();
-            let mut a = args.clone();
-            a["sql"] = json!(super::object_tools::dry_run_input(engine, body));
-            a["reason"] = json!(format!("Dry run for your OK, rolled back: {reason}"));
-            a["_title"] = json!(format!("Dry run: {body}"));
-            a["_approved"] = json!(true);
-            a["preview_ms"] = json!(0);
-            let out = Box::pin(super::tools::run_input(client, &a, t, cx)).await?;
-            match out["blocks"].as_array().and_then(|b| b.last()) {
-                Some(block) => dry_outcome(engine, block),
-                None => DryRun::Failed("The dry run didn't finish.".into()),
-            }
+    // Read and write: no question, but every write still dry-runs first;
+    // a dry run that fails stops it.
+    if access == Some(AgentAccess::ReadWrite) {
+        if check.no_dry_run.is_some() {
+            return Ok(Approval::Allowed("without asking · Read and write here".into()));
         }
-    };
+        let dry = dry_run(client, args, sql, reason, engine, t, cx).await?;
+        if let DryRun::Failed(message) = dry {
+            set_state(tab, AgentState::Idle, cx);
+            return Ok(Approval::Stopped(json!({ "status": "dry_run_failed", "message": format!("The dry run failed, so it wasn't run: {message}") })));
+        }
+        return Ok(Approval::Allowed("without asking · Read and write here".into()));
+    }
+    let confirm = production.then(|| name.clone());
     set_state(tab, AgentState::Waiting("Waits for your OK to write".into()), cx);
-    let confirm = production.then_some(name);
-    cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.ask_approval(sql, reason, None, dry, confirm, window, cx)))
-        .map_err(|e| format!("Jnana's window is gone: {e}"))??;
-    front(t, true, cx);
-    let wait = args.get("approval_wait_ms").and_then(Value::as_u64).map_or(ANSWER_WAIT, Duration::from_millis);
-    let begun = Instant::now();
-    let answer = loop {
-        if let Some(a) = cx.update(|cx| tab.read(cx).approval_answer()) {
-            break Some(a);
-        }
-        if begun.elapsed() > wait || !cx.update(|cx| tab.read(cx).awaits_approval()) {
-            break cx.update(|cx| tab.read(cx).approval_answer());
-        }
-        sleep(cx, POLL).await;
-    };
-    match answer {
-        Some(ApprovalAnswer::Run) => Ok(Approval::Approved),
-        Some(ApprovalAnswer::DontRun) => {
-            set_state(tab, AgentState::Idle, cx);
-            Ok(Approval::Stopped(json!({ "status": "declined", "message": "The user chose Don't run. Nothing ran." })))
-        }
-        None => {
-            cx.update(|cx| tab.update(cx, |tab, cx| tab.withdraw_approval(cx)));
-            set_state(tab, AgentState::Idle, cx);
-            Ok(Approval::Stopped(json!({ "status": "no_answer", "message": "The user didn't answer in 10 minutes. Nothing ran." })))
+    // Production, step 1: may Jnana dry-run it? A click is enough.
+    if production && check.no_dry_run.is_none() {
+        cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.ask_approval(sql, reason, None, ApprovalKind::DryRun, None, window, cx)))
+            .map_err(|e| format!("Jnana's window is gone: {e}"))??;
+        front(t, true, cx);
+        match answer(tab, args, cx).await {
+            Some(ApprovalAnswer::Run) => {}
+            other => return Ok(stopped(tab, other, "dry run", cx)),
         }
     }
+    // The dry run, as a block drawn as one: dashed, grey, "Rolled back".
+    let dry = match check.no_dry_run {
+        Some(why) => DryRun::NotPossible(why),
+        None => dry_run(client, args, sql, reason, engine, t, cx).await?,
+    };
+    cx.update(|cx| tab.update(cx, |tab, _| tab.set_last_dry_run(Some(dry))));
+    // The real run. On Production it commits in the same step, unless a
+    // transaction was already open (that one stays the user's to end).
+    let commits = production && !txn_open;
+    set_state(tab, AgentState::Waiting("Waits for your OK to write".into()), cx);
+    cx.update_window(t.window, |_, window, cx| {
+        tab.update(cx, |tab, cx| tab.ask_approval(sql, reason, None, ApprovalKind::Real { commits }, confirm.clone(), window, cx))
+    })
+    .map_err(|e| format!("Jnana's window is gone: {e}"))??;
+    front(t, true, cx);
+    match answer(tab, args, cx).await {
+        Some(ApprovalAnswer::Run) => Ok(Approval::Approved {
+            how: if production { format!("you typed {name}") } else { "approved by you".into() },
+            commit: commits && confirms_commits,
+        }),
+        // Off Production only (the card offers it there): this connection
+        // becomes Read and write; writes still dry-run first.
+        Some(ApprovalAnswer::RunAlways) => {
+            let id = cx.update(|cx| tab.read(cx).connection());
+            cx.update(|cx| AppPrefs::update(cx, move |p| {
+                p.agents.per_connection.insert(id, AgentAccess::ReadWrite);
+            }));
+            Ok(Approval::Approved { how: "approved by you · always allowed here".into(), commit: false })
+        }
+        other => Ok(stopped(tab, other, "real run", cx)),
+    }
+}
+
+/// The dry run of `sql` in the agent's terminal, as a block drawn as one.
+async fn dry_run(client: ClientId, args: &Value, sql: &str, reason: &str, engine: Engine, t: &Target, cx: &mut AsyncApp) -> Result<DryRun, String> {
+    let body = sql.trim().trim_end_matches(';').trim();
+    let mut a = args.clone();
+    a["sql"] = json!(super::object_tools::dry_run_input(engine, body));
+    a["reason"] = json!(reason);
+    a["_title"] = json!(format!("Dry run: {body}"));
+    a["_approved"] = json!(true);
+    a["_dry_run"] = json!(true);
+    a["preview_ms"] = json!(0);
+    let out = Box::pin(super::tools::run_input(client, &a, t, cx)).await?;
+    Ok(match out["blocks"].as_array().and_then(|b| b.last()) {
+        Some(block) => dry_outcome(engine, block),
+        None => DryRun::Failed("The dry run didn't finish.".into()),
+    })
 }
 
 #[cfg(test)]

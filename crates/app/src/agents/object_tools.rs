@@ -162,6 +162,7 @@ async fn dry_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
     let mut a = with(args, &input, &reason);
     // Activity names the statement, not the BEGIN around it.
     a["_title"] = json!(format!("Dry run: {sql}"));
+    a["_dry_run"] = json!(true);
     super::tools::run_input(client, &a, t, cx).await
 }
 

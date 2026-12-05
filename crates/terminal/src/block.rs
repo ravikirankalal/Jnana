@@ -453,6 +453,14 @@ pub struct BlockAgent {
     /// The agent recalled the input from history (⌃R).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_history: bool,
+    /// A dry run: Jnana's transaction around the agent's write, rolled
+    /// back (issue #85). Drawn dashed and grey, never like a run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dry_run: bool,
+    /// A write the user approved: how ("approved by you", "you typed
+    /// shop-pg"). Drawn with the Ran tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<String>,
 }
 
 /// Where a block ran (its prompt) and the transaction at its prompt. The
@@ -721,7 +729,7 @@ mod tests {
         assert_eq!(b.by(), RunBy::You);
         b.from_settings = true;
         assert_eq!(b.by(), RunBy::Jnana);
-        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false });
+        b.agent = Some(BlockAgent { name: "Claude Code".into(), reason: "r".into(), step: None, from_history: false, dry_run: false, approved: None });
         assert_eq!(b.by(), RunBy::Agent);
         b.run_by = RunBy::Assisted;
         assert_eq!(b.by(), RunBy::Assisted);

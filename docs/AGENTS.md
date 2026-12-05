@@ -33,6 +33,10 @@ What each level means:
 - **No access:** agents don't see the connection at all.
 - **Read only:** the agent's terminal session is opened read-only, just like a read-only connection's. The server enforces it on PostgreSQL and MySQL; Jnana checks it on Oracle.
 - **Ask before writes (issue #85):** reads run at once. Each write the agent runs is first dry-run (rolled back, shown as a block) and waits in its terminal for the user's Run it or Don't run (Esc); on Production, Run it needs the connection's name typed. The agent hears `approved`, `declined` or `no_answer` (after 10 minutes). Saved preferences keep the levels they had.
+- **Dry run vs real run:** a dry run is its own block, drawn dashed and grey with ↺, Jnana's added BEGIN/ROLLBACK lines faint ("added by Jnana"), ending "Rolled back. Nothing changed in X." The real run is tagged Ran in green and ends "Ran in X after your OK." (or "and committed."). Each answer stays as a line in the terminal.
+- **Production, two steps:** first "Try it first?" (a click: Dry run or Don't run), then "Run it for real on Production?", which needs the connection's name typed and commits in the same step (Run and commit; no Commit bar after) unless a transaction was already open.
+- **Every write dry-runs first,** at Read and write too: a write whose dry run fails is not run (`status: dry_run_failed`). Writes that run without a question still show the Ran tag, "· without asking · Read and write here".
+- **Always allow (not on Production):** the Real run card off Production offers Always allow. It runs the write and sets that connection to Read and write (`agents.per_connection` in preferences; Preferences › Agents lists these with Reset). Production ignores per-connection overrides.
 - **Read and write:** writes pass the same gate as the user's own. Production commit confirmations come to the user, never to the agent.
 
 ### What the user sees

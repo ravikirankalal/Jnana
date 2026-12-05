@@ -304,14 +304,28 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     // Ask before writes (#85): a write shows its dry run and waits for the
     // user's OK in the agent's own terminal.
     let mut approved = false;
+    let mut dry_ran = false;
+    let mut mark = jnana_terminal::RunMark { dry_run: args.get("_dry_run").and_then(Value::as_bool).unwrap_or(false), approved: None };
+    let mut sql = sql;
     if guest.is_none() && !args.get("_approved").and_then(Value::as_bool).unwrap_or(false) {
         match super::approval::approve(client, args, &tab, &sql, &reason, t, cx).await? {
             super::approval::Approval::NotNeeded => {}
-            super::approval::Approval::Approved => approved = true,
+            // Writes that run without a question still read as writes.
+            super::approval::Approval::Allowed(how) => {
+                dry_ran = true;
+                mark.approved = Some(how);
+            }
+            super::approval::Approval::Approved { how, commit } => {
+                approved = true;
+                mark.approved = Some(how);
+                if commit {
+                    sql = format!("{}\nCOMMIT;", sql.trim_end());
+                }
+            }
             super::approval::Approval::Stopped(reply) => return Ok(reply),
         }
     }
-    let last = if approved { cx.update(|cx| tab.read(cx).blocks().last().map_or(0, |b| b.id)) } else { last };
+    let last = if approved || dry_ran { cx.update(|cx| tab.read(cx).blocks().last().map_or(0, |b| b.id)) } else { last };
     let preview = Duration::from_millis(args.get("preview_ms").and_then(Value::as_u64).unwrap_or(PREVIEW_MS).min(MAX_PREVIEW_MS));
     // Recalled from the shared history (↑ / ⌃R): the line says whose it was.
     let from_history = match args.get("from_history").and_then(Value::as_u64) {
@@ -335,7 +349,12 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         sleep(cx, preview).await;
     }
     let started = cx
-        .update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.run_as_agent(&sql, &reason, Some(step), guest.as_deref(), window, cx)))
+        .update_window(t.window, |_, window, cx| {
+            tab.update(cx, |tab, cx| {
+                tab.mark_next_run(mark.clone());
+                tab.run_as_agent(&sql, &reason, Some(step), guest.as_deref(), window, cx)
+            })
+        })
         .map_err(|e| format!("Jnana's window is gone: {e}"))?;
     if !started {
         super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
@@ -469,7 +488,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run",
-            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. Waits until it ends and returns the blocks it made with their output. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write is dry-run first and waits for the user's OK (up to 10 minutes): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). On Production the user may be asked to confirm.",
+            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. Waits until it ends and returns the blocks it made with their output. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write is dry-run first and waits for the user's OK (up to 10 minutes): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). With read and write access a write is still dry-run first; if the dry run fails it is not run: status \"dry_run_failed\". On Production the user may be asked to confirm.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
