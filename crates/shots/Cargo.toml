@@ -1,0 +1,40 @@
+[package]
+name = "jnana-shots"
+description = "Headless screenshots of Jnana's screens: real Metal rendering and real text, PNGs under target/shots"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+# One binary with its own `main`: GPUI's macOS platform (the real text
+# system) must be created on the main thread, which libtest's runner never
+# uses. `cargo test -p jnana-shots` runs it like any other test target.
+[[test]]
+name = "shots"
+path = "tests/shots.rs"
+harness = false
+
+[dependencies]
+
+[dev-dependencies]
+# Exactly the features crates/app's dev-dependencies already enable, so the
+# workspace's feature resolution (and the framework's build cache) is unchanged.
+gpui-kit = { workspace = true, features = ["test-support"] }
+jnana = { path = "../app" }
+jnana-ui = { path = "../ui" }
+jnana-connections = { path = "../connections", features = ["test-support"] }
+jnana-query = { path = "../query", features = ["test-support"] }
+jnana-explorer = { path = "../explorer", features = ["test-support"] }
+jnana-terminal = { path = "../terminal", features = ["test-support"] }
+jnana-history = { path = "../history" }
+jnana-scripts = { path = "../scripts" }
+jnana-db = { workspace = true, features = ["test-support"] }
+uuid.workspace = true
+chrono.workspace = true
+# PNG encoding of the captures. GPUI already depends on image 0.25 with
+# `png` (and more) enabled, so this adds no feature and rebuilds nothing.
+image = { version = "0.25", default-features = false, features = ["png"] }

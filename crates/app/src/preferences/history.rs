@@ -19,13 +19,13 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
-    progress::Progress,
     switch::Switch,
     v_flex,
 };
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, rems,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, rems,
 };
 use jnana_connections::{ProfileEvent, ProfileStore, StatementLog};
 use jnana_db::history::HistoryLimits;
@@ -337,11 +337,33 @@ impl HistoryPane {
                                 row.child(div().truncate().text_color(theme.muted_foreground).child(usage_detail(&usage)))
                             }),
                     )
-                    .child(
-                        Progress::new("history-usage-meter")
-                            .value(usage_percent(usage.result_bytes, budget))
-                            .accessibility_label("Kept results"),
-                    ),
+                    // Our own meter: the kit's Progress tints its track with
+                    // the bar's colour, so 419 B of 500 MB read as nearly
+                    // full (module sweep). A neutral track, the used share
+                    // in the accent; 6px like the kit's small bar.
+                    .child({
+                        let percent = usage_percent(usage.result_bytes, budget);
+                        div()
+                            .id("history-usage-meter")
+                            .test_support()
+                            .aria_label(SharedString::from(format!("Kept results, {percent:.0}% of the limit")))
+                            .relative()
+                            .w_full()
+                            .h(rems(0.4))
+                            .rounded_full()
+                            .overflow_hidden()
+                            .bg(theme.muted)
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .h_full()
+                                    .w(gpui_kit::relative(percent / 100.))
+                                    .rounded_full()
+                                    .bg(theme.primary),
+                            )
+                    }),
             )
             .children(path.map(|path| {
                 Button::new("history-show-in-folder")

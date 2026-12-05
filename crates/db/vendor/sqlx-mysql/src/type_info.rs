@@ -59,6 +59,23 @@ impl MySqlTypeInfo {
         }
     }
 
+    // jnana: whether the column holds bytes (a string or BLOB type in the
+    // binary character set, 63), not text; the BINARY flag alone is also set
+    // for text with a `_bin` collation.
+    pub fn is_binary_string(&self) -> bool { // jnana
+        self.collation == Collation::BINARY // jnana
+            && matches!( // jnana
+                self.r#type, // jnana
+                ColumnType::String // jnana
+                    | ColumnType::VarChar // jnana
+                    | ColumnType::VarString // jnana
+                    | ColumnType::TinyBlob // jnana
+                    | ColumnType::Blob // jnana
+                    | ColumnType::MediumBlob // jnana
+                    | ColumnType::LongBlob // jnana
+            ) // jnana
+    } // jnana
+
     pub(crate) fn from_column(column: &ColumnDefinition) -> Self {
         Self {
             r#type: column.r#type,

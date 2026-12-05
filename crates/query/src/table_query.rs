@@ -226,6 +226,17 @@ impl ResultsControls {
         &self.find
     }
 
+    /// The filters, sorts and limit (a table tab's table query, or a regular
+    /// tab's local query bar).
+    pub fn query(&self) -> &TableQuery {
+        &self.query
+    }
+
+    /// Edit mode is on.
+    pub fn is_edit_mode(&self) -> bool {
+        self.editing
+    }
+
     // -----------------------------------------------------------------------
     // The grid on show
     // -----------------------------------------------------------------------
@@ -774,8 +785,9 @@ impl ResultsControls {
         });
     }
 
-    /// The Review dialog's panel while it is open (test support).
-    #[cfg(any(test, feature = "test-support"))]
+    /// The Review dialog's panel while it is open (test support, and the
+    /// automation driver in debug builds).
+    #[cfg(any(test, feature = "test-support", debug_assertions))]
     pub fn review_panel(&self) -> Option<Entity<ReviewPanel>> {
         self.review.clone()
     }
@@ -1961,6 +1973,30 @@ mod tests {
         assert!(local_match(&f(FilterOp::IsTrue, "bool", ""), Some("true")));
         let between = Filter { value2: "20".into(), ..f(FilterOp::Between, "int8", "10") };
         assert!(local_match(&between, Some("10")) && local_match(&between, Some("20")) && !local_match(&between, Some("21")));
+    }
+
+    #[test]
+    fn local_filters_treat_null_as_sql_does_and_text_eq_exactly() {
+        // NULL passes only IS NULL: not "≠ x", not "does not contain x".
+        assert!(!local_match(&f(FilterOp::Ne, "text", "x"), None));
+        assert!(!local_match(&f(FilterOp::NotContains, "text", "x"), None));
+        assert!(!local_match(&f(FilterOp::IsNotNull, "text", ""), None));
+        assert!(local_match(&f(FilterOp::IsNotNull, "text", ""), Some("")), "an empty string is a value");
+        // "Filter by this value" on text is exact: case counts.
+        assert!(local_match(&f(FilterOp::Eq, "text", "Paid"), Some("Paid")));
+        assert!(!local_match(&f(FilterOp::Eq, "text", "Paid"), Some("paid")));
+        assert!(local_match(&f(FilterOp::Ne, "text", "Paid"), Some("paid")));
+        // The LIKE operators ignore case beyond ASCII.
+        assert!(local_match(&f(FilterOp::EndsWith, "text", "STRASSE"), Some("Hauptstrasse")));
+        assert!(local_match(&f(FilterOp::Contains, "text", "ÜB"), Some("über")));
+        assert!(local_match(&f(FilterOp::NotContains, "text", "x"), Some("abc")));
+        // Booleans as each engine prints them.
+        assert!(local_match(&f(FilterOp::IsFalse, "bool", ""), Some("f")));
+        assert!(local_match(&f(FilterOp::IsTrue, "tinyint", ""), Some("1")));
+        assert!(!local_match(&f(FilterOp::IsTrue, "bool", ""), Some("false")));
+        // Numbers by value, whatever their scale.
+        assert!(local_match(&f(FilterOp::Le, "numeric", "10"), Some("9.999")));
+        assert!(local_match(&f(FilterOp::Lt, "int8", "-1"), Some("-2")));
     }
 
     #[test]

@@ -276,4 +276,28 @@ mod tests {
         assert_eq!(m.label().as_deref(), Some("No matches"));
         assert_eq!(FindMatches::new("").label(), None);
     }
+
+    #[test]
+    fn find_ignores_case_beyond_ascii_and_never_matches_null() {
+        let m = FindMatches::new("ÜBER");
+        assert!(m.matches(Some("Füße über alles")));
+        assert!(!m.matches(None), "NULL is not the text NULL");
+        assert!(!FindMatches::new("").matches(Some("anything")), "an empty query finds nothing");
+        assert!(FindMatches::new("null").matches(Some("nullable")));
+    }
+
+    #[test]
+    fn stepping_without_or_with_one_match() {
+        let mut m = FindMatches::new("x");
+        assert_eq!(m.step(true), None);
+        assert_eq!(m.current(), None);
+        m.set_hits(vec![(4, 0)]);
+        assert_eq!(m.step(true), Some((4, 0)), "one match wraps to itself");
+        assert_eq!(m.step(false), Some((4, 0)));
+        // The current match gone from new hits: the first becomes current.
+        m.set_hits(vec![(1, 1), (2, 2)]);
+        assert_eq!(m.current(), Some((1, 1)));
+        assert_eq!(m.label().as_deref(), Some("1 of 2"));
+        assert_eq!(m.step(false), Some((2, 2)), "back from the first wraps to the last");
+    }
 }

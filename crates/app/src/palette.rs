@@ -60,6 +60,21 @@ pub fn init(cx: &mut App) {
         key_binding("escape", Box::new(CloseActions), context, cx),
         key_binding("secondary-c", Box::new(CopyRow), context, cx),
     ]);
+    // Headless runs (screenshots, UI tests) never get the frame after the
+    // palette opens, where the SQL highlighter is otherwise made.
+    if std::env::var_os("JNANA_WARM_SQL_HIGHLIGHTER").is_some_and(|v| !v.is_empty()) {
+        warm_highlighter(cx);
+    }
+}
+
+/// Makes the shared SQL highlighter now (tens of ms, once per thread), so
+/// Recent queries and SQL previews show highlighted on the palette's first
+/// frame. The app makes it on the frame after the palette first opens;
+/// headless windows never draw that frame, so screenshots and UI tests call
+/// this (or set `JNANA_WARM_SQL_HIGHLIGHTER=1` before `init`).
+#[doc(hidden)]
+pub fn warm_highlighter(_cx: &mut App) {
+    sql_hl::warm();
 }
 
 /// Opens the palette over the window. `open` is the window's tabs; the
@@ -74,6 +89,21 @@ pub fn open_palette(workspace: WeakEntity<Workspace>, open: OpenTabs, window: &m
 /// in [`Scope::Queries`], Recent queries (phase 7 decision 8).
 pub fn open_palette_in(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, window: &mut Window, cx: &mut App) {
     window.defer(cx, move |window, cx| open_now(workspace, scope, open, window, cx));
+}
+
+#[cfg(debug_assertions)]
+thread_local! {
+    /// The palette last opened, while it is open (the dialog holds it): the
+    /// automation driver reads it.
+    static OPEN_VIEW: std::cell::RefCell<Option<gpui_kit::WeakEntity<PaletteView>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What the open palette shows (debug builds: the automation driver's
+/// palette_read); `None` when no palette is open.
+#[cfg(debug_assertions)]
+pub(crate) fn open_snapshot(cx: &App) -> Option<serde_json::Value> {
+    let view = OPEN_VIEW.with(|slot| slot.borrow().as_ref().and_then(|v| v.upgrade()))?;
+    Some(view.read(cx).snapshot(cx))
 }
 
 /// The terminal in front, as the terminal settings commands name it.
@@ -92,6 +122,8 @@ fn open_now(workspace: WeakEntity<Workspace>, scope: Scope, open: OpenTabs, wind
     let terminal = front_terminal(&workspace, cx);
     let commands = commands::all(front_name.as_deref(), dock, dark, terminal.as_ref());
     let view = cx.new(|cx| PaletteView::new(workspace, open, commands, scope, window, cx));
+    #[cfg(debug_assertions)]
+    OPEN_VIEW.with(|slot| *slot.borrow_mut() = Some(view.downgrade()));
     // 960px, as drawn.
     let width = rems(64.).to_pixels(window.rem_size());
     let first = std::cell::Cell::new(true);

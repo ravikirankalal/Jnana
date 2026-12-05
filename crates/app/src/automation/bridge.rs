@@ -138,6 +138,10 @@ pub fn tool_list() -> Vec<Value> {
         "type": ["integer", "string"],
         "description": "The terminal: its tab id from app_state, its uuid or its title. Default: the terminal in front.",
     });
+    let query = json!({
+        "type": ["integer", "string"],
+        "description": "The query tab: its tab id from app_state or its title. Default: the query tab in front.",
+    });
     vec![
         json!({
             "name": "app_state",
@@ -250,11 +254,225 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "wait_idle",
-            "description": "Returns once the terminal is not running, or after timeout_ms (default 30000). Returns timed_out and elapsed_ms.",
+            "description": "Returns once the terminal is not running (or, with query, once the query tab neither runs, waits for a connection nor explains), or after timeout_ms (default 30000). Returns timed_out and elapsed_ms.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "terminal": terminal, "timeout_ms": { "type": "integer" } },
+                "properties": { "terminal": terminal, "query": query.clone(), "timeout_ms": { "type": "integer" } },
             },
+        }),
+        // Query tabs.
+        json!({
+            "name": "new_query_tab",
+            "description": "Opens a query tab on the connection with the SQL (not run unless run: true, then as run). Returns its tab id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "connection": { "type": "string", "description": "Connection id or name. Default: the connection in front." },
+                    "sql": { "type": "string" },
+                    "run": { "type": "boolean" },
+                    "mode": { "type": "string", "enum": ["statement", "script", "explain", "analyze"] },
+                },
+            },
+        }),
+        json!({
+            "name": "editor_set",
+            "description": "Replaces the query tab's editor text (undoable, as a paste) and places the cursor: {line, col} 1-based, or \"end\". Brings the tab to the front. Returns the statement count and the statement at the cursor.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string" },
+                    "cursor": { "description": "{\"line\": n, \"col\": n} (1-based) or \"end\"." },
+                    "query": query.clone(),
+                },
+                "required": ["text"],
+            },
+        }),
+        json!({
+            "name": "run",
+            "description": "Runs in the query tab as its keys do: statement (⌘↵, the selection or the statement at the cursor; with statement: n, statement n), script (⌘⇧↵), explain, analyze (Explain analyze) or table (⌘0, a table tab's table query). Waits until it ends (wait_ms, default 30000) and returns query_read. A confirmation dialog leaves it waiting: read it with ui_read.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "mode": { "type": "string", "enum": ["statement", "script", "explain", "analyze", "table"] },
+                    "statement": { "type": "integer", "description": "1-based statement number (mode statement)." },
+                    "query": query.clone(),
+                    "wait_ms": { "type": "integer" },
+                    "rows": { "type": "integer" },
+                },
+            },
+        }),
+        json!({
+            "name": "query_read",
+            "description": "Reads the query tab: title, connection, table, sql, cursor, statements, running/waiting/explaining, output kind, raw, each output's receipt (sql, statement, elapsed_ms, rows or affected or error), messages (tone, title, body, sql, note, detail), the filters and sorts, edit mode, and the shown grid: columns (name, type, sort, pinned, hidden), rows (from offset, rows of them; cells in server column order, with pending edits), row_count, fetched_rows, truncated, selected_cell.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "query": query.clone(), "rows": { "type": "integer", "description": "Default 50." }, "offset": { "type": "integer" } },
+            },
+        }),
+        json!({
+            "name": "grid_action",
+            "description": "Acts on the shown result as its header and menus do. action: sort (column; desc true/false, null for none, absent cycles like a header click), filter / exclude (column, value; null is NULL), hide, show_all, pin, unpin, unpin_all, copy (format tsv|csv|json|markdown|sql|text, header; to the clipboard, returns the text), export (format csv|json|sql, path; default a temp file), raw (on), edit_on, edit_set (row, column, value), edit_null (row, column), edit_delete (row, deleted), edit_review (opens Review, returns its SQL), edit_apply (Apply in Review; waits), edit_discard, edit_done. Returns query_read.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string" },
+                    "column": { "type": ["string", "integer"], "description": "A column name or 0-based index." },
+                    "desc": { "type": ["boolean", "null"] },
+                    "value": {},
+                    "row": { "type": "integer", "description": "A shown row, from 0." },
+                    "format": { "type": "string" },
+                    "header": { "type": "boolean" },
+                    "path": { "type": "string" },
+                    "table": { "type": "string", "description": "The table INSERTs name (default: a table tab's table)." },
+                    "on": { "type": "boolean" },
+                    "deleted": { "type": "boolean" },
+                    "query": query.clone(),
+                },
+                "required": ["action"],
+            },
+        }),
+        // The explorer and the inspector.
+        json!({
+            "name": "explorer_read",
+            "description": "The explorer for a connection: catalog state, refreshing, the selected and revealed table, every schema with its object count and objects (name, kind, rows, bytes; limit per schema, default 200; schema to narrow), the tree's drawn rows (label, expanded, selected) and the filter box's text.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "connection": { "type": "string" }, "schema": { "type": "string" }, "limit": { "type": "integer" } },
+            },
+        }),
+        json!({
+            "name": "explorer_open",
+            "description": "Opens (or brings forward) the table tab of a table, as a double click in the tree does; its table query runs. table: \"schema.name\" or a name (schema looked up), or schema and table apart.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "connection": { "type": "string" }, "schema": { "type": "string" }, "table": { "type": "string" } },
+                "required": ["table"],
+            },
+        }),
+        json!({
+            "name": "inspector_read",
+            "description": "The inspector: visible, the object, from_tab, the tab open, why details can't be read, and the details read so far (parts_read, kind, row_estimate, size_bytes, columns, indexes, constraints, ddl).",
+            "inputSchema": { "type": "object", "properties": {} },
+        }),
+        // The palette.
+        json!({
+            "name": "palette_open",
+            "description": "Opens the ⌘K palette (scope queries opens Recent queries, ⌘Y; another scope types its prefix) and types the query into its box. Returns palette_read.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scope": { "type": "string", "description": "All, Actions, Tabs, Tables, Files, Queries, Help (or a prefix character)." },
+                    "query": { "type": "string" },
+                    "settle_ms": { "type": "integer", "description": "Wait after typing for background searches (default 150)." },
+                },
+            },
+        }),
+        json!({
+            "name": "palette_read",
+            "description": "The open palette: scope, text, rows (header/top/item/prefix/more/note/hint; selectable rows have an index, with kind, label, detail, sub, meta, connection, selected), the preview (title, connection, place, sql lines, facts, columns, hint) and the actions panel when open. open: false when closed.",
+            "inputSchema": { "type": "object", "properties": {} },
+        }),
+        json!({
+            "name": "palette_pick",
+            "description": "Picks a palette row (index from palette_read, or label; default the selected one) with ↑↓, then ↵ (action primary), ⌘↵ (secondary), or ⌘K and the actions panel entry named by action (e.g. \"Open in new tab\", \"Show result history\"). Returns the row picked, the palette after and the tab in front.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "index": { "type": "integer" }, "label": { "type": "string" }, "action": { "type": "string" } },
+            },
+        }),
+        // Preferences, Activity, Result history.
+        json!({
+            "name": "preferences_read",
+            "description": "The saved preferences as JSON (row_limit, theme, editor_font_size, show_internal_activity, confirm_unbounded_writes, show_column_types, sidebar, history, terminal per engine) and any load error.",
+            "inputSchema": { "type": "object", "properties": {} },
+        }),
+        json!({
+            "name": "preferences_set",
+            "description": "Sets one preference by its dotted key (section and key, or key alone: \"row_limit\", \"sidebar.group_by\", \"terminal.postgres.colour_results\"), checked against its type, saved and applied as Preferences applies it (theme, History limits). Returns the preferences.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "section": { "type": "string" }, "key": { "type": "string" }, "value": {} },
+                "required": ["key", "value"],
+            },
+        }),
+        json!({
+            "name": "activity_read",
+            "description": "The latest Activity entries, newest first: seq, at, connection, origin (you/jnana), sql, elapsed_ms, ok, result, lane, pid, engine. limit (default 20), user_only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "limit": { "type": "integer" }, "user_only": { "type": "boolean" } },
+            },
+        }),
+        json!({
+            "name": "history_read",
+            "description": "A Result history tab (default: the one in front): title, connection, sql, loaded, run count, filters, selected run, comparing/picking, the compared pair, and the timeline items (day, group with open, run with its record, more, change, marker).",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "history": { "type": ["integer", "string"], "description": "Its tab id or title." }, "limit": { "type": "integer" } },
+            },
+        }),
+        // Generic.
+        json!({
+            "name": "ui_read",
+            "description": "What the window draws, from its accessibility tree (turned on at first use): nodes in tree order with ix, depth, id (the element id), view, role, label, value, placeholder, selected, expanded, toggled, actions, focused. Filters: role, id, label (part of label or value), view, within (under the element with that id); limit (default 400).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "role": { "type": "string" },
+                    "id": { "type": "string" },
+                    "label": { "type": "string" },
+                    "view": { "type": "string" },
+                    "within": { "type": "string" },
+                    "limit": { "type": "integer" },
+                },
+            },
+        }),
+        json!({
+            "name": "click",
+            "description": "Clicks an element found as ui_read finds it (id, label, role, view, within; nth match, default 0) by pressing it through the accessibility tree, or a point of the window (x, y in logical pixels from its top left; a 2x screenshot's pixels / 2) with button (left/right/middle), count and modifiers (\"cmd-shift\").",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "label": { "type": "string" },
+                    "role": { "type": "string" },
+                    "view": { "type": "string" },
+                    "within": { "type": "string" },
+                    "nth": { "type": "integer" },
+                    "x": { "type": "number" },
+                    "y": { "type": "number" },
+                    "button": { "type": "string", "enum": ["left", "right", "middle"] },
+                    "count": { "type": "integer" },
+                    "modifiers": { "type": "string" },
+                },
+            },
+        }),
+        json!({
+            "name": "type_text",
+            "description": "Types the text into the focused element, one keystroke per character (\\n is Enter). secret: true keeps it out of the log.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "text": { "type": "string" }, "secret": { "type": "boolean" } },
+                "required": ["text"],
+            },
+        }),
+        json!({
+            "name": "menu_read",
+            "description": "The open menus (context menus, dropdowns, the editor's and the column menu), topmost last, with their items: index, label, id, selected, checked, disabled.",
+            "inputSchema": { "type": "object", "properties": {} },
+        }),
+        json!({
+            "name": "menu_pick",
+            "description": "Picks an item of the topmost open menu (or menu: n from menu_read) by index or label (exact, else a part), as a click on it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "index": { "type": "integer" }, "label": { "type": "string" }, "menu": { "type": "integer" } },
+            },
+        }),
+        json!({
+            "name": "screenshot",
+            "description": "Saves the window as a PNG at its backing scale (2x on Retina) with macOS screencapture -l (needs Screen Recording permission for whoever started Jnana). path must end in .png (default a temp file). Returns the path, scale and the window's logical size.",
+            "inputSchema": { "type": "object", "properties": { "path": { "type": "string" } } },
         }),
     ]
 }

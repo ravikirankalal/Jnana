@@ -34,10 +34,34 @@ const SQL_TYPE_CAPTURES: [&str; 2] = ["@type.builtin", "@type.qualifier"];
 /// [`SQL_TYPE_CAPTURES`]); `syntax.variant` in `themes/jnana.json`.
 pub const SQL_TYPE_CAPTURE: &str = "variant";
 
-/// The SQL highlights query with the data-type captures renamed.
+/// Captures the grammar uses for words the prototype draws as keywords
+/// (`renderVals`: `DESC` lapis at 500): `@attribute` (asc, desc, nulls,
+/// first, last, default, collate…) would be ochre, and `@storageclass`
+/// (materialized, temporary, recursive…) and `@conditional` (case, when,
+/// then, else) aren't names the kit's theme knows, so they'd be plain.
+const SQL_KEYWORD_CAPTURES: [&str; 3] = ["@attribute", "@storageclass", "@conditional"];
+
+/// Patterns put ahead of the grammar's own. For one node the kit keeps the
+/// first capture it matched, so:
+/// - numbers before the grammar's `(literal) @string` (else 100 is green),
+///   decimals too (its `@float` isn't a theme name);
+/// - a function's name before the table names' `@type` (else Plum);
+/// - a column's qualifier (`o` in `o.total`) as plain text like the column,
+///   as the prototype draws it; only table names are Plum (canvas 7.12).
+const SQL_FIRST_PATTERNS: &str = r#"
+((literal) @number (#match? @number "^[-+]?[0-9]+$"))
+((literal) @number (#match? @number "^[-+]?[0-9]*\\.[0-9]*$"))
+(invocation (object_reference name: (identifier) @function.call))
+(field (object_reference name: (identifier) @variable))
+"#;
+
+/// The SQL highlights query as Jnana draws it: data types renamed, keyword
+/// captures made keywords, and [`SQL_FIRST_PATTERNS`] first.
 fn sql_highlights(query: &str) -> String {
     let to = format!("@{SQL_TYPE_CAPTURE}");
-    SQL_TYPE_CAPTURES.iter().fold(query.to_string(), |q, from| q.replace(from, &to))
+    let query = SQL_TYPE_CAPTURES.iter().fold(query.to_string(), |q, from| q.replace(from, &to));
+    let query = SQL_KEYWORD_CAPTURES.iter().fold(query, |q, from| q.replace(from, "@keyword"));
+    format!("{SQL_FIRST_PATTERNS}\n{query}")
 }
 
 /// Re-registers the kit's SQL grammar with [`sql_highlights`].
@@ -110,6 +134,73 @@ mod tests {
             assert_eq!(kw.color, Some(hex(keyword)), "{name}: keywords");
             assert_eq!(kw.font_weight, Some(gpui_kit::FontWeight::MEDIUM), "{name}: keywords keep 500");
         }
+    }
+
+    #[test]
+    fn light_and_dark_define_the_same_tokens() {
+        // A token set in one theme only falls back to the kit's default in
+        // the other: a wrong colour in one appearance.
+        let set: serde_json::Value = serde_json::from_str(THEMES).expect("the embedded theme parses");
+        let themes = set["themes"].as_array().expect("themes");
+        assert_eq!(themes.len(), 2);
+        let keys = |theme: &serde_json::Value, section: &str| -> std::collections::BTreeSet<String> {
+            let value = match section {
+                "syntax" => &theme["highlight"]["syntax"],
+                _ => &theme[section],
+            };
+            value.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default()
+        };
+        for section in ["colors", "syntax"] {
+            let (light, dark) = (keys(&themes[0], section), keys(&themes[1], section));
+            assert!(!light.is_empty(), "{section} is set");
+            assert_eq!(light, dark, "{section}: the same tokens in light and dark");
+        }
+        // Every colour reads as a colour, and the two appearances differ.
+        let parsed: ThemeSet = serde_json::from_value(set.clone()).expect("the kit reads it");
+        let modes: Vec<_> = parsed.themes.iter().map(|t| t.mode).collect();
+        assert_ne!(modes[0], modes[1], "one light, one dark");
+        for theme in themes {
+            for (key, value) in theme["colors"].as_object().expect("colors") {
+                if let Some(text) = value.as_str() {
+                    assert!(text.starts_with('#') && matches!(text.len(), 7 | 9), "{key}: {text}");
+                }
+            }
+        }
+    }
+
+    /// Resolves capture names with one of our themes' syntax colours.
+    struct Syntax(gpui_kit::component::highlighter::SyntaxColors);
+    impl gpui_kit::base::input::HighlightStyleResolver for Syntax {
+        fn style(&self, name: &str) -> Option<gpui_kit::HighlightStyle> {
+            self.0.style(name)
+        }
+    }
+
+    #[test]
+    fn sql_draws_in_the_prototype_colours() {
+        // Module sweep (headless shots): numbers were green and DESC ochre.
+        register_sql_highlights();
+        let set: ThemeSet = serde_json::from_str(THEMES).expect("the embedded theme parses");
+        let light = set.themes.iter().find(|t| t.name == "Jnana Light").expect("light");
+        let syntax = Syntax(light.highlight.clone().expect("syntax").syntax);
+        let sql = "select o.id, count(*) from public.orders o where o.total > 250.00 and o.id = 100 order by o.id desc limit 50";
+        let mut highlighter = gpui_kit::component::highlighter::SyntaxHighlighter::new("sql");
+        let rope = gpui_kit::component::Rope::from(sql);
+        highlighter.update(None, &rope, None);
+        let styles = highlighter.styles(&(0..sql.len()), &syntax);
+        let color_of = |word: &str| {
+            let at = sql.find(word).unwrap_or_else(|| panic!("{word} in the sample"));
+            styles.iter().find(|(r, _)| r.contains(&at)).and_then(|(_, s)| s.color)
+        };
+        let (keyword, number, plum) = (hex("#2D56C8"), hex("#8F5A0D"), hex("#814893"));
+        assert_eq!(color_of("select"), Some(keyword));
+        assert_eq!(color_of("desc"), Some(keyword), "DESC is a keyword");
+        assert_eq!(color_of("100"), Some(number), "integers are ochre, not string green");
+        assert_eq!(color_of("250.00"), Some(number), "decimals too");
+        assert_eq!(color_of("orders"), Some(plum), "table names stay Plum");
+        assert_ne!(color_of("count"), Some(plum), "a function isn't a table");
+        assert_ne!(color_of("o.id"), Some(plum), "an alias qualifier isn't a table");
+        assert_ne!(color_of("public"), Some(plum), "nor is the schema");
     }
 
     #[test]

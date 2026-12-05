@@ -93,6 +93,10 @@ pub struct UserSession {
     /// set it up (off on a confirm-commits connection). Cleared when the
     /// session is replaced.
     autocommit_on: parking_lot::Mutex<Option<bool>>,
+    /// Oracle: a user statement turned DBMS_OUTPUT on (`DBMS_OUTPUT.ENABLE`)
+    /// and none turned it off since, so a query tab's statements drain it
+    /// into their notices. Cleared when the session is replaced.
+    output_enabled: AtomicBool,
 }
 
 /// The note on a `SET autocommit = 1` that committed the open transaction.
@@ -168,6 +172,7 @@ impl UserSession {
             more_results: parking_lot::Mutex::new(Vec::new()),
             last_notices: parking_lot::Mutex::new(Vec::new()),
             autocommit_on: parking_lot::Mutex::new(None),
+            output_enabled: AtomicBool::new(false),
         });
         let _ = me.set(Arc::downgrade(&user));
         user
@@ -649,6 +654,69 @@ impl UserSession {
         result.map_err(|e| anyhow::anyhow!(e))
     }
 
+    /// What the server said about the statement that just ran on this
+    /// session, read right after it (a query tab's run, per statement):
+    /// PostgreSQL's notices (already in `sink`); MySQL's SHOW WARNINGS when
+    /// the statement reported any; Oracle's DBMS_OUTPUT once enabled. The
+    /// reads are logged as Internal activity; a failed one adds nothing.
+    async fn statement_notices(&self, sink: &mut stream::Sink<'_>) -> Vec<crate::Notice> {
+        let mut notices = sink.take_notices();
+        if !self.actor.usable() {
+            return notices;
+        }
+        match self.engine() {
+            Engine::MySql if sink.warnings() > 0 => {
+                if let Ok(rs) = self.session_rows("SHOW WARNINGS").await {
+                    for i in 0..rs.row_count() {
+                        let level = rs.cell(i, 0).unwrap_or_default();
+                        let severity = match level.to_ascii_lowercase().as_str() {
+                            "note" => "Note",
+                            "error" => "Error",
+                            _ => "Warning",
+                        };
+                        let code = rs.cell(i, 1).unwrap_or_default();
+                        let message = rs.cell(i, 2).unwrap_or_default();
+                        notices.push(crate::Notice { severity, message: format!("{message} (Code {code})"), detail: None, hint: None });
+                    }
+                }
+            }
+            Engine::Oracle if self.output_enabled.load(Ordering::Relaxed) => {
+                let backend = self.backend();
+                if let crate::SessionBackend::Oracle(o) = &*backend {
+                    let started = Instant::now();
+                    let r = o.drain_output().await;
+                    let status = match &r {
+                        Ok(lines) => Ok(format!("{} lines", lines.len())),
+                        Err(e) => Err(format!("{e:#}")),
+                    };
+                    self.tracer.record(Origin::Internal, "-- read DBMS_OUTPUT", started, status);
+                    if let Ok(lines) = r {
+                        notices.extend(lines.into_iter().map(|message| crate::Notice { severity: "OUTPUT", message, detail: None, hint: None }));
+                    }
+                }
+            }
+            _ => {}
+        }
+        notices
+    }
+
+    /// Runs a query on the session directly on the backend (all its rows),
+    /// logging it as Internal activity.
+    async fn session_rows(&self, sql: &str) -> Result<crate::ResultSet> {
+        let started = Instant::now();
+        let mut sink = stream::Sink::collect(usize::MAX);
+        let exec = self.backend().execute(sql, &[], &mut sink, None).await;
+        let result = match exec {
+            Ok(Exec::Rows) => Ok(sink.into_result_set()),
+            Ok(Exec::Affected(_)) => Err("no rows".to_string()),
+            Ok(Exec::Error(e)) => Err(e),
+            Err(e) => Err(format!("{e:#}")),
+        };
+        let status = result.as_ref().map(|rs| format!("{} rows", rs.row_count())).map_err(Clone::clone);
+        self.tracer.record(Origin::Internal, sql, started, status);
+        result.map_err(|e| anyhow::anyhow!(e))
+    }
+
     /// Pings the session and reports the result (a dead one is lost).
     pub async fn check_alive(&self) -> bool {
         let (epoch, backend) = self.actor.current(|| self.backend());
@@ -728,6 +796,7 @@ impl UserSession {
         // and with the profile's autocommit.
         *self.session_schema.write() = SessionSchema::default();
         *self.autocommit_on.lock() = None;
+        self.output_enabled.store(false, Ordering::Relaxed);
         let _ = self.refresh_current_schema().await;
         let _ = tokio::time::timeout(Duration::from_secs(2), old.close()).await;
         Ok(())
@@ -958,7 +1027,16 @@ impl UserSession {
         let elapsed = started.elapsed();
         if origin == Origin::User {
             self.last_warnings.store(sink.warnings(), Ordering::Relaxed);
-            *self.last_notices.lock() = sink.take_notices();
+            // Copied: a query tab's run hands them on in its summary.
+            *self.last_notices.lock() = sink.notices().to_vec();
+            if self.engine() == Engine::Oracle && kind.is_none() {
+                let up = stmt.to_ascii_uppercase();
+                if up.contains("DBMS_OUTPUT.DISABLE") {
+                    self.output_enabled.store(false, Ordering::Relaxed);
+                } else if up.contains("DBMS_OUTPUT.ENABLE") {
+                    self.output_enabled.store(true, Ordering::Relaxed);
+                }
+            }
         }
         if let Some(n) = sink.take_note() {
             note = Some(match note.take() {
@@ -1277,7 +1355,10 @@ impl UserSession {
                     let mut sink = stream::Sink::stream(row_limit, &tx, i);
                     let r = self.exec(Stmt::from(&stmt), &mut sink, Origin::User, source, session::Purpose::Statement).await;
                     let failed = matches!(r.outcome, StreamOutcome::Error(_) | StreamOutcome::Unknown(_));
+                    // Read now, before the next statement can raise its own.
+                    let notices = if r.sent { self.statement_notices(&mut sink).await } else { sink.take_notices() };
                     let summary = StreamSummary {
+                        notices,
                         kind: self.engine().dialect().statement_kind(&stmt),
                         sql: stmt,
                         outcome: r.outcome,

@@ -4561,6 +4561,7 @@ dependencies = [
  "gpui-kit",
  "jnana-connections",
  "jnana-db",
+ "jnana-explorer",
  "jnana-ui",
  "uuid",
 ]
@@ -4613,6 +4614,25 @@ dependencies = [
  "serde",
  "serde_json",
  "trash",
+ "uuid",
+]
+
+[[package]]
+name = "jnana-shots"
+version = "0.1.0-alpha.9"
+dependencies = [
+ "chrono",
+ "gpui-kit",
+ "image",
+ "jnana",
+ "jnana-connections",
+ "jnana-db",
+ "jnana-explorer",
+ "jnana-history",
+ "jnana-query",
+ "jnana-scripts",
+ "jnana-terminal",
+ "jnana-ui",
  "uuid",
 ]
 

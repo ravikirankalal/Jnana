@@ -10,7 +10,11 @@ const TITLE_CHARS: usize = 24;
 
 /// "Today", "Yesterday", "2 Dec" (a date of another year adds it: "2 Dec 2025").
 pub fn day_label(at: DateTime<Local>, now: DateTime<Local>) -> String {
-    let (day, today) = (at.date_naive(), now.date_naive());
+    day_word(at.date_naive(), now.date_naive())
+}
+
+/// [`day_label`] of a calendar day.
+fn day_word(day: NaiveDate, today: NaiveDate) -> String {
     if day == today {
         "Today".into()
     } else if today.pred_opt() == Some(day) {
@@ -47,9 +51,13 @@ pub fn range_label(from: DateTime<Local>, to: DateTime<Local>, now: DateTime<Loc
     if a == b { date_label(a, today) } else { format!("{} – {}", date_label(a, today), date_label(b, today)) }
 }
 
-/// "Same result as 37 runs, 2 Dec – 4 Dec".
+/// "Same result as 37 runs, 2 Dec – Today": the days read as the run rows
+/// and day headers beside it do ("Today", "Yesterday", else the date).
 pub fn group_label(count: u64, from: DateTime<Local>, to: DateTime<Local>, now: DateTime<Local>) -> String {
-    format!("Same result as {} runs, {}", fmt::count(count), range_label(from, to, now))
+    let today = now.date_naive();
+    let (a, b) = (from.date_naive().min(to.date_naive()), from.date_naive().max(to.date_naive()));
+    let days = if a == b { day_word(a, today) } else { format!("{} – {}", day_word(a, today), day_word(b, today)) };
+    format!("Same result as {} runs, {days}", fmt::count(count))
 }
 
 /// "1 row", "5 rows", "1,616 rows".
@@ -206,9 +214,11 @@ mod tests {
     #[test]
     fn group_labels_name_the_dates() {
         let now = at(2026, 12, 4, 15, 0, 0);
-        assert_eq!(group_label(37, at(2026, 12, 2, 9, 0, 0), at(2026, 12, 4, 14, 0, 0), now), "Same result as 37 runs, 2 Dec – 4 Dec");
-        assert_eq!(group_label(6, at(2026, 12, 4, 8, 0, 0), at(2026, 12, 4, 14, 0, 0), now), "Same result as 6 runs, 4 Dec");
-        assert_eq!(group_label(1200, at(2026, 12, 1, 8, 0, 0), at(2026, 12, 4, 14, 0, 0), now), "Same result as 1,200 runs, 1 Dec – 4 Dec");
+        assert_eq!(group_label(37, at(2026, 12, 2, 9, 0, 0), at(2026, 12, 4, 14, 0, 0), now), "Same result as 37 runs, 2 Dec – Today");
+        // Today reads "Today", as the run rows beside it do (shots, 5 Dec).
+        assert_eq!(group_label(6, at(2026, 12, 4, 8, 0, 0), at(2026, 12, 4, 14, 0, 0), now), "Same result as 6 runs, Today");
+        assert_eq!(group_label(2, at(2026, 12, 3, 8, 0, 0), at(2026, 12, 4, 14, 0, 0), now), "Same result as 2 runs, Yesterday – Today");
+        assert_eq!(group_label(1200, at(2026, 12, 1, 8, 0, 0), at(2026, 12, 2, 14, 0, 0), now), "Same result as 1,200 runs, 1 Dec – 2 Dec");
     }
 
     #[test]

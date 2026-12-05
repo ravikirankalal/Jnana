@@ -14,3 +14,7 @@ serde.workspace = true
 serde_json.workspace = true
 log.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+# Headless key-binding tests (#[gpui_kit::test]), as in jnana-connections.
+gpui-kit = { workspace = true, features = ["test-support"] }

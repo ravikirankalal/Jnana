@@ -321,3 +321,59 @@ pub fn shown(window: &Window, id: impl Into<gpui_kit::ElementId>) -> bool {
 pub fn pressed(e: &ElementSnapshot) -> bool {
     e.selected() == Some(true) || e.checked() == Some(true)
 }
+
+/// Queries [`seed_history`] writes by default, with how many runs each:
+/// keywords, a schema-qualified table, a CTE, data types, a string and a
+/// number, so the palette's highlighted Recent queries have every colour.
+pub const SAMPLE_HISTORY: [(&str, usize); 5] = [
+    ("select id, status, total from public.orders where status = 'open' order by id desc limit 50", 3),
+    ("with recent as (select * from public.orders where created_at > now() - interval '1 day') select count(*) from recent", 2),
+    ("update public.customers set email = lower(email) where id = 42", 1),
+    ("create table public.audit_log (id bigint primary key, note varchar(200), at timestamp)", 1),
+    ("-- top customers\nselect c.name, sum(o.total)::numeric(12, 2) from customers c join orders o on o.customer_id = c.id group by c.name", 2),
+];
+
+/// Writes `queries` (`sql`, number of runs) to the test process's History as
+/// runs on `connection` (a saved profile, or any id for a connection that
+/// isn't saved), oldest first so the first query is the most recent, then
+/// waits until they are stored. Each run is 12 ms and "1 row"; the last run
+/// of the third query in [`SAMPLE_HISTORY`] order fails, so a failed run is
+/// there too when the sample is used. Returns the History handle.
+///
+/// ```ignore
+/// let ui = boot(cx);
+/// seed_history(&ui, cx, profile().id, &SAMPLE_HISTORY);
+/// ui.press(cx, "secondary-y"); // Recent queries
+/// ```
+pub fn seed_history(
+    ui: &Ui,
+    cx: &mut TestAppContext,
+    connection: uuid::Uuid,
+    queries: &[(&str, usize)],
+) -> std::sync::Arc<jnana_db::History> {
+    let history = ui
+        .workspace
+        .read_with(cx, |_, cx| jnana_connections::StatementLog::global(cx).read(cx).history())
+        .expect("History is open in the test process");
+    let now = chrono::Local::now();
+    let mut minutes = 0i64;
+    for (ix, (sql, runs)) in queries.iter().enumerate().rev() {
+        for run in 0..*runs {
+            minutes += 1;
+            let failed = ix == 2 && run + 1 == *runs;
+            history
+                .record(jnana_db::HistoryEntry {
+                    at: now - chrono::Duration::minutes(100 - minutes),
+                    connection,
+                    sql: sql.to_string(),
+                    elapsed: std::time::Duration::from_millis(12),
+                    summary: if failed { "ERROR: permission denied".into() } else { "1 row".into() },
+                    ok: !failed,
+                    file: None,
+                })
+                .expect("record a run");
+        }
+    }
+    history.flush();
+    history
+}
