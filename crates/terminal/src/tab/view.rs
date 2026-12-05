@@ -828,9 +828,16 @@ impl TerminalTab {
         let cursor = if w.txn == TxnShown::Failed { theme.danger } else { theme.primary };
         let starts = self.input_row_starts(cx);
         let rows = starts.len().max(1);
-        // While a statement runs, its block shows the time and how to stop it.
-        let right: Option<AnyElement> =
-            self.running.is_none().then_some(self.last_run).flatten().map(|(mark, elapsed, _)| status_item(mark, prompt::duration(elapsed), theme));
+        // While an agent's ask waits, the prompt it filled says so (yellow,
+        // the waiting colour of the Agent page). While a statement runs, its
+        // block shows the time and how to stop it.
+        let waiting = self.ask().map(|_| {
+            let dot = div().size(rems(0.4)).rounded_full().bg(theme.warning).into_any_element();
+            right_item(Some(dot), "Waiting for you".into(), theme.warning)
+        });
+        let right: Option<AnyElement> = waiting.or_else(|| {
+            self.running.is_none().then_some(self.last_run).flatten().map(|(mark, elapsed, _)| status_item(mark, prompt::duration(elapsed), theme))
+        });
         let first = h_flex().child(live_pills(&pills, cx).mr(rems(0.5))).child(cursor_mark(cursor, true));
         h_flex()
             .id("terminal-prompt-line")
@@ -1101,50 +1108,57 @@ impl TerminalTab {
         let ask = self.ask()?;
         let name = self.agent_name()?.to_string();
         let theme = cx.theme();
-        let run_key = "Run ↵";
+        // Drawn as the block it will become (You + the agent, dashed rail),
+        // not as an alert: asking is a normal part of working together. The
+        // hollow ring in the gutter says it waits for the user.
+        let ring = div().size(rems(0.5)).rounded_full().border_1().border_color(theme.warning);
+        let header = h_flex()
+            .gap(rems(0.375))
+            .items_center()
+            .text_size(theme.font_size * 0.9)
+            .text_color(theme.muted_foreground)
+            .child(Icon::new(IconName::User).xsmall().text_color(theme.muted_foreground))
+            .child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
+            .child(div().flex_none().text_color(theme.foreground).font_weight(FontWeight::SEMIBOLD).child("For you to run"))
+            .child(div().flex_none().child("·"))
+            .child(div().min_w_0().truncate().text_color(theme.foreground).child(ask.reason.clone()))
+            .when_some(ask.step, |d, step| {
+                d.child(
+                    Button::new("ask-step")
+                        .outline()
+                        .xsmall()
+                        .label(format!("Step {step}"))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(TerminalEvent::ShowStep(step)))),
+                )
+            });
+        let guidance = h_flex()
+            .gap_2()
+            .items_center()
+            .text_size(theme.font_size * 0.9)
+            .text_color(theme.muted_foreground)
+            .child(div().flex_1().min_w_0().child(format!(
+                "{name} put it in your prompt below. Edit it if you like; ↑ brings back what you had typed."
+            )))
+            .child(Button::new("ask-decline").ghost().xsmall().label("Don't run").on_click(cx.listener(|this, _, window, cx| this.answer_ask(false, window, cx))))
+            .child(Button::new("ask-run").primary().xsmall().label("Run ↵").on_click(cx.listener(|this, _, window, cx| this.answer_ask(true, window, cx))));
         Some(
             h_flex()
                 .items_start()
                 .gap_2()
                 .px_4()
-                .child(gutter_cell(line_h).child(div().size(rems(0.5)).rounded_full().bg(theme.warning)))
+                .child(gutter_cell(line_h).child(ring))
                 .child(
                     v_flex()
                         .flex_1()
                         .min_w_0()
-                        .max_w(rems(52.))
-                        .my_1()
-                        .gap_2()
-                        .p_3()
-                        .rounded(theme.radius_lg)
-                        .border_1()
-                        .border_color(theme.warning)
-                        .bg(theme.warning.opacity(0.06))
+                        .pl_2()
+                        .border_l_2()
+                        .border_dashed()
+                        .border_color(theme.primary.opacity(0.45))
                         .font_family(theme.font_family.clone())
-                        .text_size(theme.font_size)
                         .whitespace_normal()
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .flex_wrap()
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{name} asks you to run the statement in your prompt.")))
-                                .when_some(ask.step, |d, s| d.child(div().text_color(theme.muted_foreground).child(format!("Step {s}")))),
-                        )
-                        .child(div().child(ask.reason.clone()))
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Edit it in your prompt if you like. What you had typed is kept: press ↑ to get it back."),
-                                )
-                                .child(Button::new("ask-decline").outline().small().label("Don't run").on_click(cx.listener(|this, _, window, cx| this.answer_ask(false, window, cx))))
-                                .child(Button::new("ask-run").primary().small().label(run_key).on_click(cx.listener(|this, _, window, cx| this.answer_ask(true, window, cx)))),
-                        ),
+                        .child(header)
+                        .child(guidance),
                 )
                 .into_any_element(),
         )
