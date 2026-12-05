@@ -1,6 +1,6 @@
 //! What the agent did on each connection in agent mode (phase 9,
 //! docs/PHASE9.md decision 3): its numbered steps, the user's own runs in
-//! the same terminals, the agent's state, and its open question. Only the
+//! the same terminals, and the agent's state. Only the
 //! record: the Agent page draws it, the agents' tools and the workspace
 //! write it. A block's outcome is read from the block itself, so nothing
 //! here goes stale.
@@ -41,33 +41,18 @@ pub struct Entry {
     pub outcome: Option<String>,
 }
 
-/// A question the agent asks the user (decision 9).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Question {
-    pub id: u64,
-    pub step: u32,
-    pub text: String,
-    /// Label and an optional detail line.
-    pub options: Vec<(String, Option<String>)>,
-    pub allow_other: bool,
-    /// The user's answer, once given; "" when skipped.
-    pub answer: Option<String>,
-}
-
 #[derive(Default)]
 struct Connection {
     agent: String,
     entries: Vec<Entry>,
     last_step: u32,
     state: AgentState,
-    question: Option<Question>,
 }
 
 /// Activity of agents, per connection.
 #[derive(Default)]
 pub struct AgentSteps {
     by_connection: HashMap<Uuid, Connection>,
-    next_question: u64,
     /// The entry the user selected on the Agent page.
     pub selected: Option<(Uuid, usize)>,
 }
@@ -154,45 +139,9 @@ impl AgentSteps {
         }
     }
 
-    /// Asks a question on `connection`; replaces an unanswered one.
-    pub fn ask(&mut self, connection: Uuid, mut q: Question, cx: &mut Context<Self>) -> u64 {
-        self.next_question += 1;
-        q.id = self.next_question;
-        let id = q.id;
-        self.conn(connection).question = Some(q);
-        cx.notify();
-        id
-    }
-
-    pub fn question(&self, connection: Uuid) -> Option<&Question> {
-        self.by_connection.get(&connection).and_then(|c| c.question.as_ref())
-    }
-
-    /// The user answered (or skipped, with "").
-    pub fn answer(&mut self, connection: Uuid, answer: String, cx: &mut Context<Self>) {
-        if let Some(q) = self.conn(connection).question.as_mut() {
-            q.answer = Some(answer);
-            cx.notify();
-        }
-    }
-
-    /// The answer to question `id`, once given; the question is cleared
-    /// when its answer is taken.
-    pub fn take_answer(&mut self, connection: Uuid, id: u64, cx: &mut Context<Self>) -> Option<String> {
-        let c = self.conn(connection);
-        let answered = c.question.as_ref().filter(|q| q.id == id).and_then(|q| q.answer.clone());
-        if answered.is_some() {
-            c.question = None;
-            cx.notify();
-        }
-        answered
-    }
-
-    /// Agent mode went off, or the agent left: its question goes, and its
-    /// state is idle.
+    /// Agent mode went off, or the agent left: its state is idle.
     pub fn end(&mut self, connection: Uuid, cx: &mut Context<Self>) {
         let c = self.conn(connection);
-        c.question = None;
         c.state = AgentState::Idle;
         cx.notify();
     }
@@ -203,19 +152,13 @@ mod tests {
     use super::*;
 
     #[gpui_kit::test]
-    fn steps_count_per_connection_and_questions_take_their_answer(cx: &mut gpui_kit::TestAppContext) {
+    fn steps_count_per_connection(cx: &mut gpui_kit::TestAppContext) {
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
         let steps = cx.update(AgentSteps::global);
-        steps.update(cx, |s, cx| {
+        steps.update(cx, |s, _| {
             assert_eq!(s.next_step(a), 1);
             assert_eq!(s.next_step(a), 2);
             assert_eq!(s.next_step(b), 1);
-            let q = Question { id: 0, step: 3, text: "Which table?".into(), options: vec![("a".into(), None)], allow_other: true, answer: None };
-            let id = s.ask(a, q, cx);
-            assert_eq!(s.take_answer(a, id, cx), None);
-            s.answer(a, "a".into(), cx);
-            assert_eq!(s.take_answer(a, id, cx), Some("a".into()));
-            assert!(s.question(a).is_none());
         });
     }
 }

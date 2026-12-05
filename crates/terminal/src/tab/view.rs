@@ -18,7 +18,8 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::highlighter::SyntaxHighlighter;
-use gpui_kit::component::input::{Editor, Rope};
+use gpui_kit::component::input::{Editor, Input, Rope};
+use gpui_kit::component::radio::Radio;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme, h_flex, v_flex};
@@ -547,7 +548,10 @@ impl TerminalTab {
             }
         });
         let note = block.note.as_ref().map(|n| {
-            div()
+            let by = block.note_by.clone().or_else(|| block.agent.as_ref().map(|a| a.name.clone())).or_else(|| self.agent_name().map(str::to_string));
+            h_flex()
+                .items_start()
+                .gap(rems(0.375))
                 .my_1()
                 .max_w(rems(40.))
                 .px_3()
@@ -558,7 +562,17 @@ impl TerminalTab {
                 .font_family(theme.font_family.clone())
                 .text_size(theme.font_size)
                 .whitespace_normal()
-                .child(n.clone())
+                .children(by.map(|by| {
+                    h_flex()
+                        .flex_none()
+                        .gap(rems(0.25))
+                        .items_center()
+                        .text_color(theme.primary)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
+                        .child(by)
+                }))
+                .child(div().min_w_0().child(n.clone()))
         });
         let block_id = block.id;
         let (format, has_table, has_sql) = (self.copy_format, block.table.is_some(), !block.statements.is_empty());
@@ -831,7 +845,7 @@ impl TerminalTab {
         // While an agent's ask waits, the prompt it filled says so (yellow,
         // the waiting colour of the Agent page). While a statement runs, its
         // block shows the time and how to stop it.
-        let waiting = self.ask().map(|_| {
+        let waiting = (self.ask().is_some() || self.pending_question().is_some()).then(|| {
             let dot = div().size(rems(0.4)).rounded_full().bg(theme.warning).into_any_element();
             right_item(Some(dot), "Waiting for you".into(), theme.warning)
         });
@@ -1166,6 +1180,92 @@ impl TerminalTab {
 }
 
 impl TerminalTab {
+    /// The agent's question (phase 9 decision 9, board "Agent asks you a
+    /// question"): a block in the terminal, with the agent's solid rail and
+    /// a hollow yellow ring while it waits; the options one per line, then
+    /// Something else, Skip and Answer.
+    fn render_question(&self, line_h: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
+        let q = self.pending_question()?;
+        let name = self.agent_name()?.to_string();
+        let theme = cx.theme();
+        let ring = div().size(rems(0.5)).rounded_full().border_1().border_color(theme.warning);
+        let header = h_flex()
+            .gap(rems(0.375))
+            .items_center()
+            .text_size(theme.font_size * 0.9)
+            .text_color(theme.muted_foreground)
+            .child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
+            .child(div().flex_none().text_color(theme.primary).font_weight(FontWeight::SEMIBOLD).child(name.clone()))
+            .child(div().flex_none().child("asks you"))
+            .when_some(q.step, |d, step| {
+                d.child(
+                    Button::new("question-step")
+                        .outline()
+                        .xsmall()
+                        .label(format!("Step {step}"))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(TerminalEvent::ShowStep(step)))),
+                )
+            });
+        let options = q.options.iter().enumerate().map(|(i, o)| {
+            h_flex()
+                .id(("question-option", i))
+                .gap_2()
+                .items_center()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| this.choose_option(i, window, cx)))
+                .child(Radio::new(("question-radio", i)).small().checked(q.chosen == i).accessibility_label(o.label.clone()).on_click(cx.listener(
+                    move |this, _: &bool, window, cx| this.choose_option(i, window, cx),
+                )))
+                .child(div().flex_none().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(o.label.clone()))
+                .children(o.detail.clone().map(|d| div().min_w_0().truncate().text_color(theme.muted_foreground).child(d)))
+                .into_any_element()
+        });
+        let other_ix = q.options.len();
+        let other = q.other.as_ref().map(|input| {
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(Radio::new("question-radio-other").small().checked(q.other_chosen()).accessibility_label("Something else").on_click(cx.listener(
+                    move |this, _: &bool, window, cx| this.choose_option(other_ix, window, cx),
+                )))
+                .child(div().w(rems(22.)).child(Input::new(input).small()))
+                .into_any_element()
+        });
+        let footer = h_flex()
+            .gap_2()
+            .items_center()
+            .text_size(theme.font_size * 0.9)
+            .text_color(theme.muted_foreground)
+            .child(div().flex_1().min_w_0().child(format!("Your answer goes back to {name}. Skip if you'd rather not say.")))
+            .child(Button::new("question-skip").ghost().xsmall().label("Skip").on_click(cx.listener(|this, _, window, cx| this.answer_question(true, window, cx))))
+            .child(Button::new("question-answer").primary().xsmall().label("Answer ↵").on_click(cx.listener(|this, _, window, cx| this.answer_question(false, window, cx))));
+        Some(
+            h_flex()
+                .items_start()
+                .gap_2()
+                .px_4()
+                .child(gutter_cell(line_h).child(ring))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1p5()
+                        .pl_2()
+                        .pb_1()
+                        .border_l_2()
+                        .border_color(theme.primary.opacity(0.45))
+                        .font_family(theme.font_family.clone())
+                        .text_size(theme.font_size)
+                        .whitespace_normal()
+                        .child(header)
+                        .child(div().max_w(rems(48.)).text_size(theme.font_size * 1.05).text_color(theme.foreground).child(q.text.clone()))
+                        .child(v_flex().gap_1().children(options).children(other))
+                        .child(footer),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// An agent's terminal: whose tab it is, and Stop while it runs
     /// (mockup "The agent works in a terminal tab you can watch").
     fn render_agent_strip(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -1241,6 +1341,7 @@ impl Render for TerminalTab {
         }
         transcript.extend(self.render_agent_line(line_h, cx));
         transcript.extend(self.render_ask(line_h, cx));
+        transcript.extend(self.render_question(line_h, cx));
         transcript.push(self.render_prompt_line(level, line_h, cx));
         let copy_menu = self.copy_menu.as_ref().map(|(menu, at, _)| deferred(anchored().position(*at).child(menu.clone())).with_priority(1));
         let search = self.search.as_ref().map(|(s, _)| s.clone());

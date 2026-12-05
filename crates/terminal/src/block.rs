@@ -286,6 +286,10 @@ pub struct Block {
     /// The agent's note under the block's output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Who wrote the note (the agent's name): notes can sit on the user's
+    /// own runs, so they say whose they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_by: Option<String>,
 }
 
 /// Who ran a block (phase 9, docs/PHASE9.md decision 5).
@@ -444,6 +448,7 @@ impl Block {
             run_by: RunBy::You,
             highlight: Vec::new(),
             note: None,
+            note_by: None,
         }
     }
 

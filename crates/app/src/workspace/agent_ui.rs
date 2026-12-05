@@ -52,6 +52,7 @@ impl Workspace {
             tab.update(cx, |t, cx| {
                 if t.agent().is_some() {
                     t.cancel(cx);
+                    t.withdraw_requests(cx);
                 }
             });
         }
@@ -79,11 +80,6 @@ impl Workspace {
         }
         let entry = Entry { step: None, by, title, reason: String::new(), tab: Some(tab.downgrade()), block: Some(id), outcome: None };
         steps.update(cx, |s, cx| s.push(connection, entry, cx));
-    }
-
-    /// The Agent page in front (an agent asked a question).
-    pub(crate) fn show_agent_page(&mut self, cx: &mut Context<Self>) {
-        self.show_sidebar_view(SidebarView::Agent, cx);
     }
 
     /// The tab an agent acts in comes to the front, every time: an agent
@@ -124,18 +120,17 @@ impl Workspace {
         }
     }
 
-    /// The Agent page (decision 3): status with Stop, the open question,
-    /// and Activity.
+    /// The Agent page (decision 3): status with Stop, and Activity. The
+    /// agent's questions are asked in its terminal.
     pub(super) fn render_agent_page(&self, connection: Uuid, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let steps = AgentSteps::global(cx);
         // What the page shows, read once: the listeners below need `cx`.
-        let (agent_name, state, open_question, selected, entries) = {
+        let (agent_name, state, selected, entries) = {
             let record = steps.read(cx);
             (
                 record.agent(connection).map(str::to_string),
                 record.state(connection),
-                record.question(connection).filter(|q| q.answer.is_none()).cloned(),
                 record.selected.filter(|(c, _)| *c == connection).map(|(_, ix)| ix),
                 record.entries(connection).to_vec(),
             )
@@ -187,7 +182,6 @@ impl Workspace {
                     )
                     .children(stop),
             );
-        let question = open_question.map(|q| self.render_question(connection, q, cx));
         let empty = entries.is_empty();
         let rows: Vec<AnyElement> = entries.into_iter().enumerate().map(|(ix, e)| self.render_entry(connection, ix, &e, selected == Some(ix), &agent, cx)).collect();
         let legend = self.render_kind_legend(&agent, cx);
@@ -197,7 +191,6 @@ impl Workspace {
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
             .child(header)
-            .children(question)
             .child(
                 h_flex()
                     .flex_none()
@@ -263,55 +256,6 @@ impl Workspace {
                     .children(sub.map(|s| div().text_xs().text_color(theme.muted_foreground).child(s))),
             )
             .child(div().flex_none().text_xs().text_color(if failed { theme.danger } else { theme.muted_foreground }).child(outcome))
-            .into_any_element()
-    }
-
-    /// The agent's question in the Agent page (decision 9).
-    fn render_question(&self, connection: Uuid, q: crate::agent_steps::Question, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let agent = AgentSteps::global(cx).read(cx).agent(connection).unwrap_or("Agent").to_string();
-        let options = q.options.iter().enumerate().map(|(i, (label, detail))| {
-            let answer = label.clone();
-            v_flex()
-                .id(("agent-question-option", i))
-                .px_2()
-                .py_1()
-                .rounded(theme.radius)
-                .border_1()
-                .border_color(theme.border)
-                .hover(|d| d.bg(theme.list_hover))
-                .cursor_pointer()
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    let answer = answer.clone();
-                    AgentSteps::global(cx).update(cx, |s, cx| s.answer(connection, answer, cx));
-                }))
-                .child(div().text_xs().font_family(theme.mono_font_family.clone()).child(label.clone()))
-                .children(detail.clone().map(|d| div().text_xs().text_color(theme.muted_foreground).child(d)))
-        });
-        v_flex()
-            .flex_none()
-            .m_2()
-            .p_3()
-            .gap_2()
-            .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(theme.warning)
-            .bg(theme.background)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().px_1().rounded(theme.radius).bg(theme.warning.opacity(0.16)).text_color(theme.warning).text_xs().child(format!("Step {}", q.step)))
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("{agent} asks"))),
-            )
-            .child(div().text_sm().child(q.text.clone()))
-            .children(options)
-            .child(
-                h_flex().gap_2().justify_end().child(Button::new("agent-question-skip").outline().small().label("Skip").on_click(cx.listener(
-                    move |_, _, _, cx| {
-                        AgentSteps::global(cx).update(cx, |s, cx| s.answer(connection, String::new(), cx));
-                    },
-                ))),
-            )
             .into_any_element()
     }
 

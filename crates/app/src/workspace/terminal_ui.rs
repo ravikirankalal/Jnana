@@ -36,6 +36,16 @@ impl Workspace {
         self.terminals.iter().filter(|(c, _)| *c == connection).map(|(_, t)| t.clone()).collect()
     }
 
+    /// The user's own terminals on connections in agent mode: the agent may
+    /// read their blocks and annotate them (phase 9; not run in them).
+    pub(crate) fn shared_terminals(&self, cx: &gpui_kit::App) -> Vec<Entity<TerminalTab>> {
+        self.terminals
+            .iter()
+            .filter(|(c, t)| crate::agent_mode::AgentMode::is_on(*c, cx) && t.read(cx).agent().is_none())
+            .map(|(_, t)| t.clone())
+            .collect()
+    }
+
     /// The terminal tab in front of the connection in front, if one is.
     pub fn front_terminal(&self) -> Option<Entity<TerminalTab>> {
         let id = self.conns.front_other()?;

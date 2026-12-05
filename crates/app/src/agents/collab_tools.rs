@@ -9,13 +9,13 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{AppContext as _, AsyncApp, Entity};
-use jnana_terminal::{AskOutcome, RunBy, TerminalTab};
+use jnana_terminal::{AskOutcome, QuestionAnswer, QuestionOption, RunBy, TerminalTab};
 use jnana_ui::AppPrefs;
 use serde_json::{Value, json};
 
 use super::tools::{Res, block_json, own_terminal, show_tab, sleep, str_arg};
 use super::{ClientId, Hub, Target};
-use crate::agent_steps::{AgentState, AgentSteps, Entry, Question};
+use crate::agent_steps::{AgentState, AgentSteps, Entry};
 
 /// How long a tool that waits for the user waits, by default.
 const USER_WAIT_MS: u64 = 300_000;
@@ -31,7 +31,7 @@ const MAX_BATCH: usize = 50;
 pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Option<Res> {
     Some(match tool {
         "batch" => batch(client, args, t, cx).await,
-        "list_tabs" => list_tabs(client, cx),
+        "list_tabs" => list_tabs(client, t, cx),
         "ask_to_run" => ask_to_run(client, args, t, cx).await,
         "annotate" => annotate(client, args, t, cx),
         "ask_user" => ask_user(client, args, t, cx).await,
@@ -140,16 +140,21 @@ pub(super) fn set_state(tab: &Entity<TerminalTab>, state: AgentState, cx: &mut A
 }
 
 /// The agent's terminals, with their connection and state.
-fn list_tabs(client: ClientId, cx: &mut AsyncApp) -> Res {
+fn list_tabs(client: ClientId, target: &Target, cx: &mut AsyncApp) -> Res {
+    let ws = cx.update(|cx| target.startup.read(cx).workspace());
     Ok(cx.update(|cx| {
         let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
-        let tabs: Vec<Value> = Hub::global(cx)
-            .read(cx)
-            .terminals(client)
+        let mine = Hub::global(cx).read(cx).terminals(client);
+        let users = ws.map(|w| w.read(cx).shared_terminals(cx)).unwrap_or_default();
+        let tabs: Vec<Value> = mine
             .iter()
-            .map(|tab| {
+            .map(|tab| (tab, true))
+            .chain(users.iter().map(|tab| (tab, false)))
+            .map(|(tab, yours)| {
                 let t = tab.read(cx);
                 json!({
+                    "opened_by": if yours { "you" } else { "the user" },
+                    "can_run": yours,
                     "id": tab.entity_id().as_u64(),
                     "title": t.title().to_string(),
                     "connection": registry.profile(t.connection()).map(|p| p.display_name()),
@@ -213,7 +218,8 @@ async fn ask_to_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
 
 /// Highlights result rows of a block and/or adds the agent's note.
 fn annotate(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
-    let tab = cx.update(|cx| own_terminal(client, args, cx))?;
+    // The user's runs too, in their own terminals (the user asked for it).
+    let tab = super::tools::readable_terminal(client, args, t, cx)?;
     show_tab(&tab, t, cx)?;
     let block = match args.get("block") {
         // "last": the terminal's latest block (a batch can't know its id ahead).
@@ -230,52 +236,56 @@ fn annotate(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Re
     if rows.is_none() && note.is_none() {
         return Err("give \"rows\" to highlight, a \"note\", or both".into());
     }
-    cx.update(|cx| tab.update(cx, |t, cx| t.annotate(block, rows, note, cx)))?;
+    let by = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).unwrap_or_else(|| "Agent".into());
+    cx.update(|cx| tab.update(cx, |t, cx| t.annotate(block, rows, note, &by, cx)))?;
     Ok(json!({ "ok": true }))
 }
 
-/// Asks the user a question on the Agent page; waits for the answer.
+/// Asks the user a question in the agent's terminal (board "Agent asks you
+/// a question"); waits for the answer.
 async fn ask_user(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let text = str_arg(args, "question").ok_or("\"question\" is required")?.to_string();
-    let options: Vec<(String, Option<String>)> = args
+    let options: Vec<QuestionOption> = args
         .get("options")
         .and_then(Value::as_array)
         .map(|a| {
             a.iter()
                 .filter_map(|o| match o {
-                    Value::String(s) => Some((s.clone(), None)),
-                    Value::Object(_) => Some((o.get("label")?.as_str()?.to_string(), o.get("detail").and_then(Value::as_str).map(str::to_string))),
+                    Value::String(s) => Some(QuestionOption { label: s.clone(), detail: None }),
+                    Value::Object(_) => Some(QuestionOption {
+                        label: o.get("label")?.as_str()?.to_string(),
+                        detail: o.get("detail").and_then(Value::as_str).map(str::to_string),
+                    }),
                     _ => None,
                 })
                 .take(6)
                 .collect()
         })
         .unwrap_or_default();
+    let allow_other = args.get("allow_other").and_then(Value::as_bool).unwrap_or(true);
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(USER_WAIT_MS));
     let tab = cx.update(|cx| own_terminal(client, args, cx))?;
     show_tab(&tab, t, cx)?;
-    let (step, ix) = begin_step(&tab, RunBy::Agent, &format!("Asked: {text}"), "", AgentState::Waiting("Asked you a question".into()), cx);
-    let connection = cx.update(|cx| tab.read(cx).connection());
-    let q = Question { id: 0, step, text, options, allow_other: args.get("allow_other").and_then(Value::as_bool).unwrap_or(true), answer: None };
-    let id = cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.ask(connection, q, cx)));
-    // The Agent page shows the question; Jnana comes to the front.
-    cx.update(|cx| {
-        if let Some(ws) = t.startup.read(cx).workspace() {
-            ws.update(cx, |w, cx| w.show_agent_page(cx));
-        }
-    });
+    let title = cx.update(|cx| tab.read(cx).title().to_string());
+    let (step, ix) = begin_step(&tab, RunBy::Agent, &format!("Asked: {text}"), "", AgentState::Waiting(format!("It asked you a question in {title}")), cx);
+    cx.update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.ask_question(&text, options, allow_other, Some(step), window, cx)))
+        .map_err(|e| format!("Jnana's window is gone: {e}"))??;
     front(t, true, cx);
     let started = Instant::now();
     loop {
-        if let Some(answer) = cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.take_answer(connection, id, cx))) {
-            let skipped = answer.is_empty();
+        if let Some(answer) = cx.update(|cx| tab.read(cx).question_answer().cloned()) {
+            let (status, answer) = match answer {
+                QuestionAnswer::Answered(a) => ("answered", a),
+                QuestionAnswer::Skipped => ("skipped", String::new()),
+            };
+            let connection = cx.update(|cx| tab.read(cx).connection());
             cx.update(|cx| {
                 AgentSteps::global(cx).update(cx, |s, cx| {
-                    s.update(connection, ix, |e| e.outcome = Some(if skipped { "skipped".into() } else { "answered".into() }), cx);
+                    s.update(connection, ix, |e| e.outcome = Some(status.into()), cx);
                     s.set_state(connection, AgentState::Idle, cx);
                 })
             });
-            return Ok(json!({ "step": step, "status": if skipped { "skipped" } else { "answered" }, "answer": answer }));
+            return Ok(json!({ "step": step, "status": status, "answer": answer }));
         }
         if started.elapsed() > wait {
             return Ok(json!({ "step": step, "status": "waiting" }));
@@ -330,7 +340,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "list_tabs",
-            "description": "Your terminals: id, title, connection, whether agent mode is on, whether it runs now, whether the user is typing in its prompt.",
+            "description": "Terminals you can see: yours (opened_by you, can_run), and the user's own terminals on connections in agent mode (opened_by the user: read them with read_terminal and annotate their results, but don't run there). Each with id, title, connection, whether it runs now, whether the user is typing in its prompt.",
             "inputSchema": { "type": "object", "properties": {} },
         }),
         json!({
@@ -349,7 +359,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "annotate",
-            "description": "Highlights rows of a block's result and/or adds your note under it, for the user to read. rows are 0-based in result order.",
+            "description": "Highlights rows of a block's result and/or adds your note under it, for the user to read: your runs or the user's, in your terminals or the user's own terminals on connections in agent mode (pass terminal). rows are 0-based in result order.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -363,7 +373,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "ask_user",
-            "description": "Asks the user a question on Jnana's Agent page, with options (and Something else unless allow_other is false); brings Jnana to the front. Waits for the answer.",
+            "description": "Asks the user a question in your terminal, with options (and Something else unless allow_other is false); brings Jnana to the front. Waits for the answer (the user can skip).",
             "inputSchema": {
                 "type": "object",
                 "properties": {

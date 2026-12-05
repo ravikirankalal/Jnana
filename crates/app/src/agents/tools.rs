@@ -49,7 +49,7 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
         "open_terminal" => open_terminal(client, args, t, cx).await,
         "run" => run_input(client, args, t, cx).await,
         "read_terminal" => {
-            let tab = cx.update(|cx| own_terminal(client, args, cx))?;
+            let tab = readable_terminal(client, args, t, cx)?;
             let since = args.get("since_block").and_then(Value::as_u64);
             Ok(cx.update(|cx| read(&tab, since, cx)))
         }
@@ -213,6 +213,26 @@ pub(super) fn own_terminal(client: ClientId, args: &Value, cx: &App) -> Result<E
                 .ok_or_else(|| format!("no terminal {key} of yours (the user may have closed it)"))
         }
     }
+}
+
+/// A terminal the agent may read and annotate: one of its own, or (by id
+/// or title) one of the user's terminals on a connection in agent mode.
+pub(super) fn readable_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<Entity<TerminalTab>, String> {
+    let own = cx.update(|cx| own_terminal(client, args, cx));
+    if own.is_ok() || args.get("terminal").is_none_or(Value::is_null) {
+        return own;
+    }
+    let key = match &args["terminal"] {
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => s.trim().to_string(),
+        _ => return own,
+    };
+    let ws = workspace(t, cx)?;
+    cx.update(|cx| {
+        let shared = ws.read(cx).shared_terminals(cx);
+        shared.into_iter().find(|tab| tab.entity_id().as_u64().to_string() == key || tab.read(cx).title().as_ref() == key)
+    })
+    .ok_or_else(|| format!("no terminal {key} you may read: yours, or the user's on a connection in agent mode (see list_tabs)"))
 }
 
 async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
@@ -404,7 +424,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "read_terminal",
-            "description": "Reads one of your terminals: its blocks (after since_block when given) with input, reason, status and output, and whether it is running.",
+            "description": "Reads one of your terminals, or one of the user's own terminals on a connection in agent mode (pass terminal; see list_tabs): its blocks (after since_block when given) with input, reason, status and output, and whether it is running.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "terminal": terminal, "since_block": { "type": "integer" } },

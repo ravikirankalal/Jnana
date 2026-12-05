@@ -21,7 +21,6 @@ Approved design: the canvas "Jnana phase 9: agent mode" (https://claude.ai/artif
    - Access per environment (phase 8) still applies on top.
 3. **The Agent page is the agent's own page** in the side panel, like Files. It has:
    - **Status:** working, idle, waiting for you, or just connected, with a one-line subtitle and **Stop**.
-   - **The open question**, if any.
    - **Activity:**
      - The steps, numbered, each with what happened, its reason, and the outcome.
      - The user's own runs on that connection are listed too, unnumbered. The header says "by who ran it".
@@ -51,7 +50,7 @@ Approved design: the canvas "Jnana phase 9: agent mode" (https://claude.ai/artif
 8. **Results the agent explains.**
    - The agent can highlight result rows and add a note under a block. The note is a primary left rule and plain text, not a card.
 9. **Questions.**
-   - The agent can ask a question, with options and "Something else", in the Agent page.
+   - The agent can ask a question, with options and "Something else". It is a block in the agent's terminal (its solid rail, a hollow yellow ring while it waits), answered with Answer ↵ (↵ at an empty prompt) or Skip; the prompt line shows a yellow "Waiting for you". The Agent page shows only the waiting status.
    - Jnana comes to the front when an agent needs the user. Preferences › Agents › Bring Jnana to the front: when an agent needs you (default), whenever it asks, or never. Never while a dialog is open.
 10. **No "Open in a query tab" button** on refused writes (owner, 5 Dec). The block's message explains the refusal.
 
@@ -77,14 +76,14 @@ Every tool returns JSON. Errors are `{ "error": { "code", "message", "hint" } }`
 |---|---|---|---|
 | `list_connections` | – | name, id, engine, database, environment, access, `agent_mode` | 9a |
 | `open_terminal` | `connection`, `reason` | asks to turn on agent mode if off; terminal id/title, prompt | 9a |
-| `list_tabs` | `connection` | the connection's terminals the agent may use | 9a |
+| `list_tabs` | – | the agent's terminals, and the user's own terminals on connections in agent mode (`opened_by`, `can_run`) | 9a |
 | `run` | `sql`, `reason`, `terminal?`, `from_history?`, `wait_ms?`, `preview_ms?` (default 150, max 3000) | new blocks with typed results (see below), `step` | 9a |
 | `batch` | `steps[]` of `{tool, args}` (≤50, no nesting), `stop_on_error?` (default true; a statement that fails or is refused fails its step) | each step's result in order | 9a |
 | `ask_to_run` | `sql`, `reason`, `terminal?`, `wait_ms?` | `ran` / `declined` / `waiting`, with the user's edited SQL and the blocks | 9a |
-| `annotate` | `terminal?`, `block` (id or `"last"`), `rows?` (0-based), `note?` | ok | 9a |
-| `ask_user` | `question`, `options[]` (`label`, `detail?`), `allow_other?`, `wait_ms?` | the answer, or `waiting` | 9a |
+| `annotate` | `terminal?`, `block` (id or `"last"`), `rows?` (0-based), `note?` | ok. Any block, the user's runs included, in the agent's terminals or the user's own terminals on connections in agent mode; in 9b also query tabs' results | 9a |
+| `ask_user` | `question`, `options[]` (`label`, `detail?`), `allow_other?`, `wait_ms?` | `answered` with the answer, `skipped`, or `waiting` | 9a |
 | `history_search` | `query?`, `by?` (`you`, `agent`, `assisted`, `jnana`), `limit?` | the terminal's shared history, newest first, with kind and age | 9a |
-| `read_terminal` | `terminal?`, `since_block?` | blocks, including the user's, each with `by` | 9a |
+| `read_terminal` | `terminal?`, `since_block?` | blocks, including the user's, each with `by`; also the user's own terminals on connections in agent mode | 9a |
 | `bring_to_front` | `reason` | ok (follows the preference) | 9a |
 | `stop` | `terminal?` | ok | 9a |
 | `recent_runs` | (phase 8) | unchanged | – |
@@ -113,12 +112,12 @@ The user asked that agent work be as fast and as visible as possible:
 - **9a: agent mode and the shared terminal** (this branch):
   - mode registry;
   - TurnOn dialog, connection tab icon and connection-bar switch;
-  - the Agent rail page (status, question, activity);
+  - the Agent rail page (status, activity);
   - steps;
   - run kinds on blocks, the agent's input line, ask to run, annotate, history kinds and ⌃R filter;
   - the tools above marked 9a.
-- **9b: query tabs, files and results:** files, co-editing, the results panel's Step chip, formats and export, `describe` / `search_objects` / `explain` / `dry_run`, typed results.
-- **9c: table tab, compare_schema**, and working in terminals the user opened.
+- **9b: query tabs, files and results** (formats and notes apply to the user's results as to the agent's): files, co-editing, the results panel's Step chip, formats and export, `describe` / `search_objects` / `explain` / `dry_run`, typed results.
+- **9c: table tab, compare_schema**, and running in terminals the user opened (reading and annotating them came in 9a, at the user's request).
 
 ## Code layout (single responsibility)
 
@@ -129,9 +128,10 @@ The user asked that agent work be as fast and as visible as possible:
 | `crates/terminal/src/block.rs` | `RunBy`, `BlockAgent { reason, step, from_history }`, `highlight` and `note` on `Block` (serde-defaulted, so phase 8 files load) |
 | `crates/terminal/src/search.rs` | ⌃R rows carry their kind; the kind filter chips (only in terminals an agent worked in) |
 | `crates/terminal/src/tab/collab.rs` | Working together in a terminal: agent mode, `run_for_agent`, the agent's line, ask to run / `answer_ask`, run stamping, `annotate`, shared history |
+| `crates/terminal/src/tab/question.rs` | The agent's question in the terminal: options, Something else, the answer |
 | `crates/terminal/src/tab/view.rs` | Block header and rail per kind, the agent's line, the ask card, highlights and note |
 | `crates/app/src/agent_mode.rs` | `AgentMode`: which connections are on (runtime only) |
-| `crates/app/src/agent_steps.rs` | `AgentSteps`: per connection, the numbered steps and the user's runs; state; the open question |
+| `crates/app/src/agent_steps.rs` | `AgentSteps`: per connection, the numbered steps and the user's runs; state |
 | `crates/app/src/agents/turn_on.rs` | The TurnOn dialog (waits for the user's answer) |
 | `crates/app/src/agents/tools.rs` | Phase 8 tools and `run` (thin: validate, call the tab, shape the JSON) |
 | `crates/app/src/agents/collab_tools.rs` | Phase 9 tools: `batch`, `list_tabs`, `ask_to_run`, `annotate`, `ask_user`, `history_search`, `bring_to_front` |

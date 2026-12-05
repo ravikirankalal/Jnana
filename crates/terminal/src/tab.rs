@@ -12,10 +12,12 @@
 //! through `describe`, files here (nothing ever starts a program).
 
 mod collab;
+mod question;
 mod settings_ui;
 mod view;
 
 pub use collab::{AgentLine, Ask, AskOutcome, HistoryHit};
+pub use question::{QuestionAnswer, QuestionOption};
 pub(crate) use collab::sql_key;
 
 use std::cell::RefCell;
@@ -720,6 +722,10 @@ impl TerminalTab {
             return;
         }
         let text = self.input(cx);
+        if text.trim().is_empty() && self.pending_question().is_some() {
+            self.answer_question(false, window, cx);
+            return;
+        }
         if self.console.completeness(&text) == Completeness::NeedMore {
             self.editor.update(cx, |e, cx| e.insert("\n", window, cx));
             return;

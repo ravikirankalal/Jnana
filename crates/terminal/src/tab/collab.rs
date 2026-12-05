@@ -22,6 +22,10 @@ pub(crate) struct Collab {
     pub last_ask: Option<AskOutcome>,
     /// Who runs the next launched input, and why.
     pub next: Option<NextRun>,
+    /// The agent's question, while it waits (`question.rs`).
+    pub question: Option<super::question::Pending>,
+    /// The answer to the last question, for the agent to read.
+    pub answered: Option<super::question::QuestionAnswer>,
 }
 
 /// The agent's input line.
@@ -176,6 +180,18 @@ impl TerminalTab {
         }
     }
 
+    /// Agent mode went off: an open ask counts as declined and an open
+    /// question as skipped, so the agent's waiting call returns.
+    pub fn withdraw_requests(&mut self, cx: &mut Context<Self>) {
+        if self.collab.ask.take().is_some() {
+            self.collab.last_ask = Some(AskOutcome::Declined);
+        }
+        if self.collab.question.take().is_some() {
+            self.collab.answered = Some(super::question::QuestionAnswer::Skipped);
+        }
+        cx.notify();
+    }
+
     /// The kind of the user's submit: assisted while an ask waits (the
     /// user ran what the agent put there, maybe edited).
     pub(super) fn take_ask_for_submit(&mut self, text: &str) {
@@ -206,7 +222,7 @@ impl TerminalTab {
     }
 
     /// The agent highlights rows of a block's result and/or adds a note.
-    pub fn annotate(&mut self, block: u64, rows: Option<Vec<usize>>, note: Option<String>, cx: &mut Context<Self>) -> Result<(), String> {
+    pub fn annotate(&mut self, block: u64, rows: Option<Vec<usize>>, note: Option<String>, by: &str, cx: &mut Context<Self>) -> Result<(), String> {
         let b = self.blocks.iter_mut().find(|b| b.id == block).ok_or_else(|| format!("no block {block} in this terminal"))?;
         if let Some(rows) = rows {
             let n = b.data_rows().len();
@@ -218,6 +234,7 @@ impl TerminalTab {
         if let Some(note) = note {
             let note = note.trim().chars().take(600).collect::<String>();
             b.note = (!note.is_empty()).then_some(note);
+            b.note_by = b.note.as_ref().map(|_| by.to_string());
         }
         self.save(cx);
         cx.notify();

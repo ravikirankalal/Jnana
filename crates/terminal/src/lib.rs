@@ -27,7 +27,7 @@ use jnana_ui::actions::key_binding;
 pub use block::{Block, BlockAgent, CopyFormat, CopyPart, Line, LineKind, Mark, RunBy, Table};
 pub use search::HistorySearch;
 pub use store::set_dir;
-pub use tab::{AgentLine, Ask, AskOutcome, HistoryHit, TerminalEvent, TerminalTab, TxnSummary};
+pub use tab::{AgentLine, Ask, AskOutcome, HistoryHit, QuestionAnswer, QuestionOption, TerminalEvent, TerminalTab, TxnSummary};
 
 actions!(
     jnana_terminal,
