@@ -2,7 +2,7 @@ name: Product page (GitHub Pages)
 
 # Publishes site/ (the product page) to GitHub Pages at
 # https://ravikirankalal.github.io/Jnana/. Runs on pushes to main that change
-# the page or the screenshots and brand files it copies in, or by hand
+# the page (with its screenshots) or the brand files it copies in, or by hand
 # (Actions → Product page → Run workflow). docs/ is not published.
 #
 # One-time setup in the repository: Settings → Pages → Source: GitHub Actions.
@@ -11,7 +11,6 @@ on:
     branches: [main]
     paths:
       - "site/**"
-      - "docs/screenshots/showcase/**"
       - "brand/logo/**"
       - "brand/web/**"
       - "brand/applications/social-preview-dark.png"
