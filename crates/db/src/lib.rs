@@ -15,6 +15,7 @@ pub mod inspect;
 pub mod parse;
 pub mod meta;
 pub mod plan;
+pub mod preview;
 pub mod pool;
 mod profile;
 mod run;

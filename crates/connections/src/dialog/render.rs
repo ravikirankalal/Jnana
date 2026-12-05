@@ -439,6 +439,9 @@ impl ConnectionDialog {
         if matches!(self.kind, Kind::Edit { .. } | Kind::Duplicate { .. }) {
             col = col.child(field(label("Name"), Input::new(&self.inputs.name).id("name")));
             col = col.child(self.render_environment(cx));
+            if matches!(self.kind, Kind::Edit { .. }) {
+                col = col.child(self.render_agent_access(cx));
+            }
         }
 
         // Host.
@@ -573,6 +576,45 @@ impl ConnectionDialog {
                 this.set_environment(logic::ENVIRONMENTS[*ix], cx)
             })),
         )
+    }
+
+    /// Agents: what an agent may do here, as its environment says or set
+    /// on this connection (phase 10, board "Ask before writes").
+    fn render_agent_access(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let prefs = &jnana_ui::AppPrefs::global(cx).prefs().agents;
+        let env_access = prefs.access.get(self.profile.environment);
+        let production = self.profile.environment == Some(Environment::Production);
+        let own = self.agent_access.filter(|_| !production);
+        let as_env = format!("As its environment ({})", env_access.label());
+        let shown = own.map_or(as_env.clone(), |a| a.label().to_string());
+        let weak = cx.weak_entity();
+        let button = Button::new("agent-access")
+            .outline()
+            .small()
+            .label(shown)
+            .disabled(production)
+            .dropdown_menu(move |mut menu, _, _| {
+                let set = |weak: gpui_kit::WeakEntity<Self>, v: Option<jnana_db::AgentAccess>| {
+                    move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.agent_access = v;
+                            cx.notify();
+                        });
+                    }
+                };
+                menu = menu.item(PopupMenuItem::new(as_env.clone()).checked(own.is_none()).on_click(set(weak.clone(), None)));
+                for a in jnana_db::AgentAccess::ALL {
+                    menu = menu.item(PopupMenuItem::new(a.label()).checked(own == Some(a)).on_click(set(weak.clone(), Some(a))));
+                }
+                menu
+            });
+        let note = if production {
+            "Production always follows Preferences › Agents › Production."
+        } else {
+            "Agents are AI tools such as Claude Code, working over MCP."
+        };
+        field(label("Agents"), h_flex().child(button)).child(hint(note, &theme))
     }
 
     fn render_keep_password(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

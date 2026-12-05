@@ -21,6 +21,9 @@ pub enum AgentState {
     Working(String),
     /// Waiting for the user: on what ("Asked you to run a statement").
     Waiting(String),
+    /// Waiting for the user's OK to write (phase 10): what it wants ("It
+    /// wants to update 3 rows in Terminal 2").
+    WaitingOk(String),
     Idle,
 }
 
@@ -139,6 +142,15 @@ impl AgentSteps {
             c.state = state;
             cx.notify();
         }
+    }
+
+    /// The first connection whose agent waits for the user's OK to write:
+    /// the connection, the agent's name, and what it wants.
+    pub fn waiting_ok(&self) -> Option<(Uuid, String, String)> {
+        self.by_connection.iter().find_map(|(id, c)| match &c.state {
+            AgentState::WaitingOk(what) => Some((*id, c.agent.clone(), what.clone())),
+            _ => None,
+        })
     }
 
     /// Agent mode went off, or the agent left: its state is idle.

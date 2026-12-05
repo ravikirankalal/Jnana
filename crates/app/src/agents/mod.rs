@@ -13,6 +13,7 @@
 //!   access is.
 
 mod approval;
+mod attention;
 pub mod bridge;
 mod collab_tools;
 mod file_tools;
@@ -585,10 +586,18 @@ pub fn status_pill(cx: &App) -> Option<AnyElement> {
     let names = hub.read(cx).connected();
     let first = names.first()?.clone();
     let theme = cx.theme();
-    let text: SharedString = match names.len() {
-        1 => format!("{first} connected").into(),
-        n => format!("{n} agents connected").into(),
+    // A write waiting for the user's OK says so, and where (phase 10).
+    let waiting = crate::agent_steps::AgentSteps::try_global(cx).and_then(|s| s.read(cx).waiting_ok()).map(|(id, agent, _)| {
+        let conn = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()).unwrap_or_default();
+        let agent = if agent.is_empty() { first.clone() } else { agent };
+        format!("{agent} is waiting for your OK on {conn}")
+    });
+    let text: SharedString = match (&waiting, names.len()) {
+        (Some(w), _) => w.clone().into(),
+        (None, 1) => format!("{first} connected").into(),
+        (None, n) => format!("{n} agents connected").into(),
     };
+    let dot = if waiting.is_some() { theme.warning } else { theme.success };
     let all = names.clone();
     Some(
         h_flex()
@@ -600,7 +609,7 @@ pub fn status_pill(cx: &App) -> Option<AnyElement> {
             .bg(theme.selection)
             .text_xs()
             .text_color(theme.foreground)
-            .child(div().size_1p5().rounded_full().bg(theme.success))
+            .child(div().size_1p5().rounded_full().bg(dot))
             .child(text.clone())
             .child(Button::new("agent-disconnect").outline().xsmall().label("Disconnect").on_click(move |_, _, cx| {
                 let hub = Hub::global(cx);

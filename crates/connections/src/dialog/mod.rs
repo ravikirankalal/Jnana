@@ -323,6 +323,9 @@ pub struct ConnectionDialog {
     /// Whether the user picked a reconnect mode; until then it follows the
     /// environment's default (Production: Manual).
     pub(crate) reconnect_chosen: bool,
+    /// What agents may do on this connection, set on its own (phase 10);
+    /// `None`: as its environment says. Saved with the connection.
+    pub(crate) agent_access: Option<jnana_db::AgentAccess>,
     pub(crate) open_section: Option<SectionKey>,
     pub(crate) ssh_on: bool,
     pub(crate) ssh_kind: SshKind,
@@ -497,6 +500,7 @@ impl ConnectionDialog {
             tns_aliases,
             advanced_open: false,
             reconnect_chosen: false,
+            agent_access: None,
             open_section: None,
             ssh_on: false,
             ssh_kind: SshKind::Agent,
@@ -529,6 +533,7 @@ impl ConnectionDialog {
                 if let Some(profile) = profile {
                     let open = connections.read(cx).status(id) != crate::ConnStatus::Idle;
                     this.kind = Kind::Edit { original: profile.clone(), open };
+                    this.agent_access = jnana_ui::AppPrefs::global(cx).prefs().agents.per_connection.get(&id).copied();
                     this.origin = Origin::Existing;
                     this.fill(&profile, window, cx);
                     this.step = Step::Form;
@@ -1063,6 +1068,7 @@ impl ConnectionDialog {
                     if let Some(profile) = ConnectionRegistry::global(cx).read(cx).profile(id).cloned() {
                         let open = ConnectionRegistry::global(cx).read(cx).status(id) != crate::ConnStatus::Idle;
                         self.kind = Kind::Edit { original: profile.clone(), open };
+                        self.agent_access = jnana_ui::AppPrefs::global(cx).prefs().agents.per_connection.get(&id).copied();
                         self.fill(&profile, window, cx);
                         self.pending_focus = Some(Focus::Name);
                     }
@@ -1396,6 +1402,19 @@ impl ConnectionDialog {
             s.save(profile.clone(), cx);
             s.note_recent_host(&profile);
         });
+        // The agents' access set on this connection (Production keeps its
+        // environment's).
+        let own = self.agent_access.filter(|_| profile.environment != Some(Environment::Production));
+        if jnana_ui::AppPrefs::global(cx).prefs().agents.per_connection.get(&id).copied() != own {
+            jnana_ui::AppPrefs::update(cx, move |p| match own {
+                Some(a) => {
+                    p.agents.per_connection.insert(id, a);
+                }
+                None => {
+                    p.agents.per_connection.remove(&id);
+                }
+            });
+        }
         ConnectionRegistry::global(cx).update(cx, |c, cx| {
             if connect {
                 c.set_active(id, cx);

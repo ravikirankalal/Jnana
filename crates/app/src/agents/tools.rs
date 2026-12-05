@@ -305,7 +305,11 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     // user's OK in the agent's own terminal.
     let mut approved = false;
     let mut dry_ran = false;
-    let mut mark = jnana_terminal::RunMark { dry_run: args.get("_dry_run").and_then(Value::as_bool).unwrap_or(false), approved: None };
+    let mut mark = jnana_terminal::RunMark {
+        dry_run: args.get("_dry_run").and_then(Value::as_bool).unwrap_or(false),
+        approved: args.get("_said").and_then(Value::as_str).map(str::to_string),
+        added: args.get("_added").and_then(Value::as_array).map(|a| a.iter().filter_map(|l| l.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+    };
     let mut sql = sql;
     if guest.is_none() && !args.get("_approved").and_then(Value::as_bool).unwrap_or(false) {
         match super::approval::approve(client, args, &tab, &sql, &reason, t, cx).await? {
@@ -413,6 +417,7 @@ pub(super) fn block_json(b: &Block) -> Value {
         "note": b.note,
         "statements": b.statements,
         "elapsed_ms": b.elapsed.as_millis() as u64,
+        "rows_changed": b.rows_changed(),
     })
 }
 

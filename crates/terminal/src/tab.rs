@@ -12,13 +12,14 @@
 //! through `describe`, files here (nothing ever starts a program).
 
 mod approval;
+mod write_rows;
 mod collab;
 mod question;
 mod settings_ui;
 mod show_as;
 mod view;
 
-pub use approval::{ApprovalAnswer, ApprovalKind, DryRun, WriteCheck};
+pub use approval::{ApprovalAnswer, ApprovalKind, ApprovalSummary, DryRun, WriteCheck};
 pub use collab::{AgentLine, Ask, AskOutcome, HistoryHit, RunMark};
 pub use question::{QuestionAnswer, QuestionOption};
 pub(crate) use collab::sql_key;
@@ -1360,10 +1361,16 @@ impl TerminalTab {
             }
         }
         lines.extend(notes.into_iter().map(messages::note_line));
+        let engine = self.engine;
         if let Some(b) = self.block_mut(id) {
             b.statements.push(r.sql.clone());
             if let Outcome::Rows(rows) = &r.outcome {
                 b.table = Some(Table::from_result(rows));
+            }
+            if let Outcome::Affected(n) = r.outcome
+                && matches!(jnana_db::safety::classify(&r.sql, engine), jnana_db::StatementClass::Write)
+            {
+                b.affected.push(crate::block::Affected { statement: r.sql.clone(), rows: n });
             }
         }
         let _ = cx;

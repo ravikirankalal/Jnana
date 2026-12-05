@@ -527,8 +527,10 @@ impl TerminalTab {
         let statement = v_flex().flex_none().children(lines.iter().enumerate().map(|(li, text)| {
             let range = offset..offset + text.len();
             offset = range.end + 1;
-            // A dry run's BEGIN and ROLLBACK are Jnana's, not the agent's.
-            if dry_run && (li == 0 || li == last_line) && is_dry_run_wrapper(text) {
+            // A dry run's BEGIN, preview SELECT and ROLLBACK are Jnana's,
+            // not the agent's.
+            let added = block.agent.as_ref().is_some_and(|a| a.added.iter().any(|l| l.trim() == text.trim()));
+            if dry_run && (added || ((li == 0 || li == last_line) && is_dry_run_wrapper(text))) {
                 return h_flex()
                     .h(line_h)
                     .gap_2()
@@ -599,14 +601,21 @@ impl TerminalTab {
             (true, _, Mark::Error) => Some((format!("↺ It failed and was rolled back. Nothing changed in {}.", self.connection_name(cx)), theme.muted_foreground)),
             (false, Some(how), Mark::Ok) => {
                 let committed = block.input.trim_end().to_uppercase().ends_with("COMMIT;");
-                let words = if committed {
-                    "and committed"
-                } else if how.starts_with("without asking") {
-                    "without asking"
-                } else {
-                    "after your OK"
-                };
-                Some((format!("● Ran in {} {words}.", self.connection_name(cx)), theme.success))
+                let without = how.starts_with("without asking");
+                let conn = self.connection_name(cx);
+                // "Changed 3 rows in shop-pg and committed." (phase 10);
+                // without a row count, where it ran.
+                let text = crate::write_report::changed_line(block, &conn, committed, without).unwrap_or_else(|| {
+                    let words = if committed {
+                        "and committed"
+                    } else if without {
+                        "without asking"
+                    } else {
+                        "after your OK"
+                    };
+                    format!("Ran in {conn} {words}.")
+                });
+                Some((format!("● {text}"), theme.success))
             }
             _ => None,
         }
@@ -685,7 +694,8 @@ impl TerminalTab {
                             .border_l_2()
                             .border_color(color)
                             .when(by == RunBy::Assisted || dry_run, |d| d.border_dashed())
-                            .when(dry_run, |d| d.bg(theme.muted.opacity(0.35)))
+                            // A dry run's hatched background (phase 10).
+                            .when(dry_run, |d| d.relative().bg(theme.muted.opacity(0.2)).child(hatch(theme.muted_foreground.opacity(0.09))))
                     })
                     .child(
                         // The block's own sideways scroll: its rows are its
@@ -1522,6 +1532,44 @@ mod tests {
 }
 
 /// A line Jnana adds around a dry run: BEGIN, START TRANSACTION, ROLLBACK.
+/// Diagonal hairlines over a dry run's block, like the board's hatching.
+fn hatch(color: Hsla) -> impl IntoElement {
+    gpui_kit::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let step = rems(0.5).to_pixels(window.rem_size());
+            let (left, top) = (bounds.origin.x, bounds.origin.y);
+            let (right, bottom) = (left + bounds.size.width, top + bounds.size.height);
+            let h = bounds.size.height;
+            let mut path = gpui_kit::PathBuilder::stroke(gpui_kit::px(1.));
+            let mut c = left - h;
+            while c < right {
+                // y = bottom - (x - c), clipped to the block.
+                let (mut x0, mut y0) = (c, bottom);
+                if x0 < left {
+                    y0 = bottom - (left - c);
+                    x0 = left;
+                }
+                let (mut x1, mut y1) = (c + h, top);
+                if x1 > right {
+                    y1 = top + (x1 - right);
+                    x1 = right;
+                }
+                if x0 < x1 {
+                    path.move_to(gpui_kit::point(x0, y0));
+                    path.line_to(gpui_kit::point(x1, y1));
+                }
+                c += step;
+            }
+            if let Ok(p) = path.build() {
+                window.paint_path(p, color);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 fn is_dry_run_wrapper(line: &str) -> bool {
     matches!(line.trim().trim_end_matches(';').to_uppercase().as_str(), "BEGIN" | "START TRANSACTION" | "ROLLBACK")
 }
