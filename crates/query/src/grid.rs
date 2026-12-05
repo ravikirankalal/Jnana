@@ -135,6 +135,8 @@ pub struct ResultsGrid {
     find: Option<FindMatches>,
     edit: Option<EditSession>,
     editor: Option<CellEditor>,
+    /// Data rows an agent marked (phase 9c): tinted in the warning tone.
+    marked: BTreeSet<usize>,
     on_request: Option<RequestHandler>,
 }
 
@@ -168,6 +170,7 @@ impl ResultsGrid {
             find: None,
             edit: None,
             editor: None,
+            marked: BTreeSet::new(),
             on_request: None,
         }
     }
@@ -694,6 +697,23 @@ impl ResultsGrid {
             EditCell::New(ix, c) => session.set_new_value(ix, c, value, false),
         }
         self.revision += 1;
+    }
+
+    /// Marks shown rows (view rows) for the user: an agent's highlight.
+    pub fn set_marked(&mut self, rows: &[usize]) {
+        self.marked = rows.iter().filter_map(|r| self.order.get(*r).copied()).collect();
+        self.revision += 1;
+    }
+
+    /// Sets a shown row's cell (data column `c`) as an edit, as typing
+    /// into it would; `None` is NULL. Needs edit mode.
+    pub fn set_cell_value(&mut self, row: usize, c: usize, value: Option<String>) -> bool {
+        if self.edit.is_none() || c >= self.columns.len() {
+            return false;
+        }
+        let Some(&r) = self.order.get(row) else { return false };
+        self.set_edit_value(EditCell::Fetched(r, c), value);
+        true
     }
 
     /// Sets the cell at a table row and column to NULL (or a new row's
@@ -1321,6 +1341,7 @@ impl TableDelegate for ResultsGrid {
             (Some(r), Some(s)) if s.is_deleted(r) => Some(theme.danger.opacity(0.13)),
             (None, Some(_)) => Some(theme.success.opacity(0.13)),
             _ if picked => Some(theme.table_active),
+            (Some(r), _) if self.marked.contains(&r) => Some(theme.warning.opacity(0.14)),
             // The table's own stripes would also fill the space under the
             // last row; the grid stripes its rows here instead.
             _ if row_ix % 2 == 1 => Some(theme.table_even),

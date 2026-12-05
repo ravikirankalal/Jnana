@@ -99,7 +99,7 @@ fn own_file(client: ClientId, args: &Value, cx: &mut AsyncApp) -> Result<Entity<
 }
 
 /// A file the agent may read: its own, or any on a connection in agent mode.
-fn readable_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<Entity<QueryTab>, String> {
+pub(super) fn readable_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<Entity<QueryTab>, String> {
     let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or("Jnana's window is still opening; try again")?;
     cx.update(|cx| {
         let mut tabs = ws.read(cx).shared_files(cx);
@@ -112,14 +112,14 @@ fn readable_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
 }
 
 /// Brings the file's tab to the front: the agent never works out of sight.
-fn show(file: &Entity<QueryTab>, t: &Target, cx: &mut AsyncApp) -> Result<(), String> {
+pub(super) fn show(file: &Entity<QueryTab>, t: &Target, cx: &mut AsyncApp) -> Result<(), String> {
     let ws = cx.update(|cx| t.startup.read(cx).workspace()).ok_or("Jnana's window is still opening; try again")?;
     cx.update_window(t.window, |_, window, cx| ws.update(cx, |w, cx| w.show_agent_file(file, window, cx))).map_err(window_gone)
 }
 
 /// A step about a file: its number and Activity entry, and the file's strip
 /// names it.
-fn begin_step(client: ClientId, file: &Entity<QueryTab>, title: &str, reason: &str, strip: &str, state: AgentState, cx: &mut AsyncApp) -> Result<(u32, usize), String> {
+pub(super) fn begin_step(client: ClientId, file: &Entity<QueryTab>, title: &str, reason: &str, strip: &str, state: AgentState, cx: &mut AsyncApp) -> Result<(u32, usize), String> {
     cx.update(|cx| {
         let connection = file.read(cx).connection(cx).ok_or("the file's connection is gone")?;
         let agent = Hub::global(cx).read(cx).client_name(client).ok_or("you were disconnected")?;
@@ -136,7 +136,7 @@ fn begin_step(client: ClientId, file: &Entity<QueryTab>, title: &str, reason: &s
     })
 }
 
-fn finish(file: &Entity<QueryTab>, ix: usize, outcome: Option<String>, cx: &mut AsyncApp) {
+pub(super) fn finish(file: &Entity<QueryTab>, ix: usize, outcome: Option<String>, cx: &mut AsyncApp) {
     cx.update(|cx| {
         let Some(connection) = file.read(cx).connection(cx) else { return };
         AgentSteps::global(cx).update(cx, |s, cx| {
@@ -149,14 +149,14 @@ fn finish(file: &Entity<QueryTab>, ix: usize, outcome: Option<String>, cx: &mut 
 }
 
 /// Back to the resting strip once the step is done.
-fn calm_strip(client: ClientId, file: &Entity<QueryTab>, step: u32, cx: &mut AsyncApp) {
+pub(super) fn calm_strip(client: ClientId, file: &Entity<QueryTab>, step: u32, cx: &mut AsyncApp) {
     cx.update(|cx| {
         let Some(agent) = Hub::global(cx).read(cx).client_name(client) else { return };
         file.update(cx, |f, cx| f.set_agent_strip(Some((&agent, Some(step), "is working in this file with you. Its edits are undone with ⌘Z.")), cx));
     });
 }
 
-fn name_of(file: &Entity<QueryTab>, cx: &gpui_kit::App) -> String {
+pub(super) fn name_of(file: &Entity<QueryTab>, cx: &gpui_kit::App) -> String {
     let tab = file.read(cx);
     tab.file_path().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| tab.title().to_string())
 }

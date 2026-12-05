@@ -45,6 +45,9 @@ use crate::grid::{GridRequest, ResultsGrid};
 use crate::logic::compare_cells;
 use crate::tab::QueryTab;
 
+mod agent;
+pub use agent::{AgentFilter, TableRows, filter_op};
+
 /// Rows "Load 100 more" fetches.
 const PAGE_ROWS: usize = 100;
 /// Above this many rows, "Load all" asks first.
@@ -161,6 +164,8 @@ pub struct ResultsControls {
     /// The last edit check was replaced in the metadata queue by another
     /// table tab's (it runs again when this tab is in front).
     meta_superseded: bool,
+    /// An agent's note under the grid (phase 9c): its name and the note.
+    agent_note: Option<(String, String)>,
     _meta_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -200,6 +205,7 @@ impl ResultsControls {
             paging: None,
             review: None,
             meta_superseded: false,
+            agent_note: None,
             _meta_task: None,
             _subscriptions: subscriptions,
         }
@@ -1570,7 +1576,8 @@ impl ResultsControls {
                 )
                 .child(div())
         });
-        v_flex().flex_none().w_full().children(add_row).children(paging).into_any_element()
+        let note = self.render_agent_note(cx);
+        v_flex().flex_none().w_full().children(note).children(add_row).children(paging).into_any_element()
     }
 
     /// The cell menu's filter items for a fetched cell (Filter by this

@@ -96,8 +96,11 @@ Every tool returns JSON. Errors are `{ "error": { "code", "message", "hint" } }`
 | `run_file` | `file?`, `statement?`, `reason` | scrolls to and selects what runs, then runs as Run file would, confirmations included; read and write access only (read-only agents run in the terminal or ask the user). Messages and the first 50 rows as TSV | 9b |
 | `show_as` | `terminal?`, `block` (id or `"last"`), `as` (table, csv, tsv, raw, json, summary) | the block switches in place (a Show as bar, Copy; the user switches back from the bar or the block's ⋯ › Show as); the result in that form. The agent's terminals or the user's | 9b-3 |
 | `export` | `sql` or `block`, `format` (csv, tsv), `name?`, `reason` | runs the query again in the agent's terminal and writes every row to `<Jnana folder>/exports/<name>_<date>.<ext>` with a header (the `\copy … to` path, on every engine); the path and size. JSON, SQL inserts and Excel exports come later | 9b-3 |
-| `table_*` | – | filter, highlight and edit in a table tab | 9c |
-| `compare_schema` | – | – | 9c |
+| `table_query` | `file` (a table tab), `filters?` [{column, op, value, value2?}], `any?`, `sort?` [{column, desc}], `limit?`, `reason` | the tab's own table query changes (its pills) and runs; the first 50 rows. A tab showing the user's own statement shows the table's rows first | 9c |
+| `table_read` | `file`, `max_rows?` | rows as shown (0-based), SQL, unsaved changes | 9c |
+| `table_mark` | `file`, `rows`, `note?` | rows tinted, the note under the grid; gone when the table query runs again | 9c |
+| `table_edit` | `file`, `cells` [{row, column, value}] | edit mode on, the cells changed as unsaved edits, like the user's; read and write access only | 9c |
+| `table_review` | `file` | opens Review: the user applies the changes in one transaction, or not. The board's "saves when you pause" was not built: the agent never writes a table tab's rows itself | 9c |
 
 **Results built for agents (9a for `run`):** each block in the result carries:
 - `by`, `status`, `elapsed_ms` and `output`, the text capped at 200 lines with `truncated: true` when it is cut;
@@ -123,7 +126,7 @@ The user asked that agent work be as fast and as visible as possible:
   - run kinds on blocks, the agent's input line, ask to run, annotate, history kinds and ⌃R filter;
   - the tools above marked 9a.
 - **9b: query tabs, files and results** (formats and notes apply to the user's results as to the agent's): files, co-editing, the results panel's Step chip, formats and export, `describe` / `search_objects` / `explain` / `dry_run`, typed results.
-- **9c: table tab, compare_schema**, and running in terminals the user opened (reading and annotating them came in 9a, at the user's request).
+- **9c: table tab** (compare_schema dropped at the user's request), and running in terminals the user opened (reading and annotating them came in 9a, at the user's request).
 
 ## Code layout (single responsibility)
 
