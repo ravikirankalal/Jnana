@@ -169,6 +169,13 @@ pub(crate) fn is_not_null_check(condition: &str) -> bool {
     c.ends_with(" IS NOT NULL") && !c.contains(" AND ") && !c.contains(" OR ") && c.matches('"').count() <= 2
 }
 
+/// An anonymous PL/SQL block or a `CALL`, whose row count is the server's
+/// fixed 1 for a call.
+fn plsql_call(stmt: &str) -> bool {
+    (crate::console::is_plsql(stmt) && !crate::sql::first_keyword(stmt).eq_ignore_ascii_case("CREATE"))
+        || crate::sql::first_keyword(stmt).eq_ignore_ascii_case("CALL")
+}
+
 fn hex(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len().min(512) * 2 + 3);
     for b in bytes.iter().take(512) {
@@ -335,6 +342,11 @@ FROM dual";
                 && let Some(warning) = crate::console::compiled_with_errors(stmt)
             {
                 sink.set_note(warning);
+            }
+            // Oracle reports 1 for any PL/SQL call (a block, CALL): not rows
+            // the call changed, so no count is shown.
+            if plsql_call(stmt) {
+                return Ok(Exec::Affected(0));
             }
             return Ok(Exec::Affected(result.rows_affected));
         }
@@ -505,6 +517,24 @@ impl crate::engine::SessionDriver for OraSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// QA D2: Oracle's fixed count of 1 for a PL/SQL call is not shown.
+    #[test]
+    fn plsql_calls_show_no_row_count() {
+        for call in [
+            "BEGIN DBMS_OUTPUT.PUT_LINE('x'); END;",
+            "begin null; end;",
+            "DECLARE n NUMBER; BEGIN n := 1; END;",
+            "-- c\nBEGIN NULL; END;",
+            "<<l>> BEGIN NULL; END;",
+            "CALL p(1)",
+        ] {
+            assert!(plsql_call(call), "{call}");
+        }
+        for not in ["UPDATE t SET a = 1", "INSERT INTO t VALUES (1)", "CREATE OR REPLACE PROCEDURE p AS BEGIN NULL; END;", "MERGE INTO t USING s ON (1 = 1) WHEN MATCHED THEN UPDATE SET a = 1"] {
+            assert!(!plsql_call(not), "{not}");
+        }
+    }
 
     #[test]
     fn the_log_shows_the_bind_values_on_the_first_line() {
