@@ -96,6 +96,13 @@ while true; do
     JNANA_LIVE_TESTS=1 timeout --kill-after=10 ${LIVE_TIMEOUT:-180} cargo test -p jnana-db --no-fail-fast --test live --test console_live -- --test-threads=1 --nocapture > "$B/live.log" 2>&1
     extra="$extra live=$([ $? -eq 0 ] && echo ok || echo fail)"
   fi
+  # Test runs relink target/debug/jnana (integration tests use the binary) with
+  # an ad-hoc signature, which makes the app block on a keychain prompt. Re-sign
+  # whenever the binary is no longer dev-signed.
+  if [ -x script/sign-dev.sh ] && [ -f target/debug/jnana ] \
+     && codesign -dv target/debug/jnana 2>&1 | grep -q 'Signature=adhoc'; then
+    script/sign-dev.sh >> "$B/last.log" 2>&1 || true
+  fi
 
   # Split diagnostics per crate (by source path).
   for dir in crates/*/; do

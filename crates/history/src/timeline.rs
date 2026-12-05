@@ -83,8 +83,10 @@ pub fn build(input: &Inputs, now: DateTime<Local>) -> Vec<Item> {
     let mut markers: Vec<&Marker> = if input.filtered { Vec::new() } else { input.markers.iter().collect() };
     markers.sort_by(|a, b| b.at.cmp(&a.at));
     let mut markers = markers.into_iter().peekable();
-    // The day of the last top-level run, when the item before was one.
-    let mut last_run_day: Option<Option<chrono::NaiveDate>> = Some(None);
+    // The day the timeline last named: by a day header, or by a group (its
+    // oldest run's day, which its label ends with). A top-level run of
+    // another day gets a header, so no run sits under another day's.
+    let mut shown_day: Option<chrono::NaiveDate> = None;
 
     for range in groups(runs) {
         let newest = &runs[range.start];
@@ -95,13 +97,11 @@ pub fn build(input: &Inputs, now: DateTime<Local>) -> Vec<Item> {
         }
         if range.len() == 1 {
             let day = newest.at.date_naive();
-            if let Some(prev) = last_run_day
-                && prev != Some(day)
-            {
+            if shown_day != Some(day) {
                 items.push(Item::Day(text::day_label(newest.at, now)));
+                shown_day = Some(day);
             }
             items.push(Item::Run { index: range.start, nested: false });
-            last_run_day = Some(Some(day));
         } else {
             let id = newest.id;
             let (count, from, to) = input.streaks.get(&id).copied().unwrap_or((range.len() as u64, oldest.at, newest.at));
@@ -126,13 +126,12 @@ pub fn build(input: &Inputs, now: DateTime<Local>) -> Vec<Item> {
                     items.push(Item::Run { index: range.end - 1, nested: true });
                 }
             }
-            last_run_day = None;
+            shown_day = Some(oldest.at.date_naive());
         }
         if !input.filtered
             && let Some(change) = input.changes.get(&oldest.id)
         {
             items.push(Item::Change { older: change.older, newer: change.newer, text: change.text.clone() });
-            last_run_day = None;
         }
     }
     items.extend(markers.map(|m| Item::Marker(m.text.clone())));
@@ -177,7 +176,7 @@ mod tests {
         let items = build(&inputs(&runs, &t, &s, &c), now());
         assert_eq!(items.len(), 1);
         let Item::Group { label, sub, open, id } = &items[0] else { panic!("{items:?}") };
-        assert_eq!(label, "Same result as 3 runs, 4 Dec");
+        assert_eq!(label, "Same result as 3 runs, Today");
         assert_eq!(sub, "5 rows · kept once");
         assert!(!open);
         assert_eq!(*id, HistoryRunId(3));
@@ -225,6 +224,23 @@ mod tests {
                 Item::Run { index: 2, nested: false },
             ]
         );
+    }
+
+    #[test]
+    fn a_run_of_another_day_after_a_group_or_change_line_gets_its_header() {
+        // Today: a run, a group of two, then a change line; then a run from
+        // yesterday (the shots' case: it sat under "Today").
+        let runs = vec![kept(5, 10, 9), kept(4, 20, 8), kept(3, 30, 8), kept(1, 24 * 60, 7)];
+        let changes = HashMap::from([
+            (HistoryRunId(5), ChangeLine { older: HistoryRunId(4), newer: HistoryRunId(5), text: "2 changed".into() }),
+            (HistoryRunId(3), ChangeLine { older: HistoryRunId(1), newer: HistoryRunId(3), text: "1 changed".into() }),
+        ]);
+        let (t, s) = (HashMap::new(), HashSet::new());
+        let items = build(&inputs(&runs, &t, &s, &changes), now());
+        assert_eq!(items[0], Item::Day("Today".into()));
+        let yesterday = items.iter().position(|i| *i == Item::Run { index: 3, nested: false }).unwrap();
+        assert_eq!(items[yesterday - 1], Item::Day("Yesterday".into()), "{items:?}");
+        assert_eq!(items.iter().filter(|i| matches!(i, Item::Day(_))).count(), 2);
     }
 
     #[test]

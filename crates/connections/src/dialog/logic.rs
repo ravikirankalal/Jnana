@@ -314,7 +314,13 @@ pub fn parse_timeout(text: &str) -> Result<Option<std::time::Duration>, String> 
         "h" | "hour" | "hours" => n * 3600.0,
         _ => return Err(format!("“{text}” isn’t a duration. Use 30 s, 2 min or 500 ms.")),
     };
-    Ok((secs > 0.0).then(|| std::time::Duration::from_secs_f64(secs)))
+    if secs <= 0.0 {
+        return Ok(None);
+    }
+    // A huge typed number would make `from_secs_f64` panic.
+    std::time::Duration::try_from_secs_f64(secs)
+        .map(Some)
+        .map_err(|_| format!("“{text}” is too long a duration. Use 30 s, 2 min or 500 ms."))
 }
 
 /// Reads "10,000" or "10000" (empty is none).
@@ -620,7 +626,9 @@ pub fn split_host_port(text: &str) -> Result<(String, Option<u16>), String> {
         let (host, tail) = rest.split_once(']').ok_or_else(|| "Close the IPv6 address with ].".to_string())?;
         let port = match tail.strip_prefix(':') {
             Some(p) => Some(p.parse::<u16>().ok().filter(|p| *p > 0).ok_or_else(|| bad_port(p))?),
-            None => None,
+            None if tail.trim().is_empty() => None,
+            // "[::1]5432": text after the address that isn't ":port".
+            None => return Err(format!("Put a colon before the port: [{host}]:{}", tail.trim())),
         };
         return Ok((host.to_string(), port));
     }
@@ -747,6 +755,49 @@ mod tests {
         assert_eq!(parse_timeout("2 min").unwrap(), Some(std::time::Duration::from_secs(120)));
         assert_eq!(timeout_label(std::time::Duration::from_secs(30)), "30 s");
         assert!(parse_timeout("soon").is_err());
+    }
+
+    #[test]
+    fn odd_hosts_rows_and_timeouts_are_refused_not_crashed_on() {
+        // Module sweep: edge cases typed into the dialog.
+        assert_eq!(split_host_port("[::1]").unwrap(), ("::1".into(), None));
+        assert!(split_host_port("[::1]5432").is_err(), "a port needs its colon");
+        assert!(split_host_port("[::1").is_err());
+        assert!(split_host_port("db:0").is_err());
+        assert!(split_host_port("db:65536").is_err());
+        assert_eq!(split_host_port("  db  ").unwrap(), ("db".into(), None));
+        assert_eq!(parse_row_limit("").unwrap(), None);
+        assert_eq!(parse_row_limit("0").unwrap(), None, "zero means the default");
+        assert_eq!(parse_row_limit("1_000 000").unwrap(), Some(1_000_000));
+        assert!(parse_row_limit("-5").is_err());
+        assert_eq!(parse_timeout("").unwrap(), None);
+        assert_eq!(parse_timeout("0").unwrap(), None);
+        assert_eq!(parse_timeout("500 ms").unwrap(), Some(std::time::Duration::from_millis(500)));
+        assert_eq!(parse_timeout("1 h").unwrap(), Some(std::time::Duration::from_secs(3600)));
+        // A huge number used to panic in Duration::from_secs_f64.
+        assert!(parse_timeout(&"9".repeat(400)).is_err());
+        assert_eq!(timeout_label(std::time::Duration::from_secs(120)), "2 min");
+        assert_eq!(timeout_label(std::time::Duration::from_millis(1500)), "1500 ms");
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1000), "1,000");
+        assert_eq!(thousands(1_234_567), "1,234,567");
+        assert_eq!(parse_sessions("99", 4), 16);
+        assert_eq!(parse_sessions("x", 4), 4);
+    }
+
+    #[test]
+    fn a_tns_alias_names_the_connection_and_labels_read_as_words() {
+        let mut p = ConnectionProfile::new(Engine::Oracle);
+        p.engine_settings.oracle.connect_by = OracleConnectBy::Tns("NFSPROD".into());
+        assert_eq!(suggested_name(&p), "nfsprod");
+        // The same setting on another engine is ignored.
+        let mut q = pg();
+        q.engine_settings.oracle.connect_by = OracleConnectBy::Tns("NFSPROD".into());
+        assert_eq!(suggested_name(&q), "shop on db.prod.internal");
+        assert_eq!(environment_label(None), "None");
+        assert_eq!(color_label(None), "No colour");
+        assert_eq!(guess_environment("127.0.0.1"), Some(Environment::Development));
     }
 
     /// The descriptors read the engine's capabilities; the copy is unchanged (C10).

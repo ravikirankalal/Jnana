@@ -770,7 +770,18 @@ pub struct FakeMeta {
     objects: Mutex<Vec<DbObject>>,
     /// Object lists answer at once, without waiting for a release.
     objects_ungated: std::sync::atomic::AtomicBool,
+    /// Object lists fail with this message ([`FakeMeta::fail_objects`]).
+    objects_error: Arc<Mutex<Option<String>>>,
+    /// Opening the session fails with this message ([`FakeMeta::fail_connect`]).
+    connect_error: Arc<Mutex<Option<String>>>,
+    /// The next read finds the session lost ([`FakeMeta::lose_connection`]).
+    lose_next: Arc<std::sync::atomic::AtomicBool>,
 }
+
+/// What a read on a lost [`FakeMeta`] session answers: the message a real
+/// lost session gives.
+#[cfg(any(test, feature = "test-support"))]
+pub const FAKE_LOST: &str = crate::SESSION_LOST;
 
 #[cfg(any(test, feature = "test-support"))]
 impl Default for FakeMeta {
@@ -782,7 +793,17 @@ impl Default for FakeMeta {
 #[cfg(any(test, feature = "test-support"))]
 impl FakeMeta {
     pub fn new() -> Self {
-        let opener: Opener = Arc::new(|| Box::pin(async { Ok(MetaBackend::Fake) }));
+        let connect_error: Arc<Mutex<Option<String>>> = Arc::default();
+        let refuse = connect_error.clone();
+        let opener: Opener = Arc::new(move || {
+            let refused = refuse.lock().clone();
+            Box::pin(async move {
+                match refused {
+                    Some(e) => Err(anyhow::anyhow!(e)),
+                    None => Ok(MetaBackend::Fake),
+                }
+            })
+        });
         let tracer = Tracer::new(crate::ActivityLog::default(), "fake".into(), None);
         let (release, _) = tokio::sync::watch::channel(false);
         Self {
@@ -791,7 +812,38 @@ impl FakeMeta {
             release,
             objects: Mutex::default(),
             objects_ungated: Default::default(),
+            objects_error: Arc::default(),
+            connect_error,
+            lose_next: Arc::default(),
         }
+    }
+
+    /// Object lists fail with `error` from now on (`None`: they answer
+    /// again): the explorer's "couldn't load" state.
+    pub fn fail_objects(&self, error: Option<&str>) {
+        *self.objects_error.lock() = error.map(str::to_string);
+    }
+
+    /// The metadata session can't be opened from now on: every read fails
+    /// with `error` and [`FakeMeta::is_open`] is false (`None`: it opens
+    /// again at the next read). An open session is closed at once.
+    pub fn fail_connect(&self, error: Option<&str>) {
+        *self.connect_error.lock() = error.map(str::to_string);
+        if error.is_some() && self.scheduler.shared.backend.lock().take().is_some() {
+            self.scheduler.shared.state(UiEvent::Closed);
+        }
+    }
+
+    /// The next read finds the connection lost: it fails with [`FAKE_LOST`]
+    /// and the session closes ([`FakeMeta::is_open`] false); the read
+    /// after it opens a new session.
+    pub fn lose_connection(&self) {
+        self.lose_next.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether the metadata session is open.
+    pub fn is_open(&self) -> bool {
+        self.scheduler.is_open()
     }
 
     /// What [`FakeMeta::list_objects`] answers from now on.
@@ -808,7 +860,7 @@ impl FakeMeta {
     /// Like `Connection::list_objects`: the objects set with [`FakeMeta::set_objects`].
     pub fn list_objects(&self, r: MetaRequest) -> MetaTicket<Arc<Vec<DbObject>>> {
         let out = MetaOutput::Objects(Arc::new(self.objects.lock().clone()));
-        let at_once = self.objects_ungated.load(std::sync::atomic::Ordering::SeqCst);
+        let at_once = self.objects_ungated.load(std::sync::atomic::Ordering::SeqCst) || self.objects_error.lock().is_some();
         self.job(MetaKey::Objects, "objects".into(), r, out, at_once, |o| match o {
             MetaOutput::Objects(v) => Some(v),
             _ => None,
@@ -824,10 +876,26 @@ impl FakeMeta {
     fn job<T>(&self, key: MetaKey, label: String, req: MetaRequest, out: MetaOutput, at_once: bool, map: fn(MetaOutput) -> Option<T>) -> MetaTicket<T> {
         let started = self.started.clone();
         let rx = self.release.subscribe();
+        let objects = matches!(key, MetaKey::Objects);
+        let (objects_error, lose_next, shared) = (self.objects_error.clone(), self.lose_next.clone(), self.scheduler.shared.clone());
         let work: JobFn = Arc::new(move |_| {
             let (started, label, out, mut rx) = (started.clone(), label.clone(), out.clone(), rx.clone());
+            let failed = if lose_next.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                // As a dead session: closed, the next read reopens.
+                if shared.backend.lock().take().is_some() {
+                    shared.state(UiEvent::Closed);
+                }
+                Some(FAKE_LOST.to_string())
+            } else if objects {
+                objects_error.lock().clone()
+            } else {
+                None
+            };
             Box::pin(async move {
                 started.lock().push(label);
+                if let Some(e) = failed {
+                    return Err(anyhow::anyhow!(e));
+                }
                 if !at_once {
                     let _ = rx.wait_for(|released| *released).await;
                 }
@@ -1021,5 +1089,39 @@ mod tests {
         let (j2, _, _) = q.push(k, req(MetaPriority::Now));
         assert_ne!(j1, j2);
         assert_ne!(MetaKey::explain(), MetaKey::explain());
+    }
+
+    /// The fake's failure switches for the explorer's error states.
+    #[test]
+    fn fake_meta_fails_and_loses_on_request() {
+        crate::runtime().block_on(async {
+            let fake = FakeMeta::new();
+            fake.ungate_objects();
+            fake.release();
+            assert!(fake.list_objects(MetaRequest::soon()).await.is_ok());
+            assert!(fake.is_open());
+            // A failed object listing; other reads still answer.
+            fake.fail_objects(Some("permission denied for schema nfs"));
+            let e = fake.list_objects(MetaRequest::soon()).await.expect_err("fails");
+            assert_eq!(e.to_string(), "permission denied for schema nfs");
+            assert!(fake.list_columns("public", "t", MetaRequest::soon()).await.is_ok());
+            fake.fail_objects(None);
+            assert!(fake.list_objects(MetaRequest::soon()).await.is_ok());
+            // A lost connection: the next read fails and the session closes;
+            // the one after reopens.
+            fake.lose_connection();
+            let e = fake.list_columns("public", "t", MetaRequest::soon()).await.expect_err("lost");
+            assert_eq!(e.to_string(), FAKE_LOST);
+            assert!(!fake.is_open());
+            assert!(fake.list_objects(MetaRequest::soon()).await.is_ok());
+            assert!(fake.is_open());
+            // The session can't be opened.
+            fake.fail_connect(Some("connection refused"));
+            assert!(!fake.is_open());
+            let e = fake.list_objects(MetaRequest::soon()).await.expect_err("refused");
+            assert_eq!(e.to_string(), "connection refused");
+            fake.fail_connect(None);
+            assert!(fake.list_objects(MetaRequest::soon()).await.is_ok());
+        });
     }
 }

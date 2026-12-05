@@ -291,3 +291,21 @@ impl Render for HistorySearch {
             )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ages_read_like_the_canvas() {
+        let ago_s = |s: i64| ago(chrono::Local::now() - chrono::Duration::seconds(s));
+        assert_eq!(ago_s(0), "just now");
+        assert_eq!(ago_s(59), "just now");
+        assert_eq!(ago_s(60), "1 min ago");
+        assert_eq!(ago_s(3_599), "59 min ago");
+        assert_eq!(ago_s(7_200), "2 h ago");
+        assert_eq!(ago_s(3 * 86_400), "3 d ago");
+        // A clock that moved back: never a negative age.
+        assert_eq!(ago_s(-30), "just now");
+    }
+}

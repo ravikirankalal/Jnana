@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext};
 use jnana_db::Engine;
 use jnana_scripts::{DiskChange, SaveNewMode, SaveState, Scripts};
@@ -473,6 +474,63 @@ fn a_palette_run_records_the_palette_until_it_is_sent(cx: &mut TestAppContext) {
     // No connection: nothing is sent, so the palette source stays for the run.
     tab.update_in(cx, |t, window, cx| t.run_statement(window, cx));
     assert_eq!(tab.read_with(cx, |t, cx| t.run_request(cx).source), Some(RunSource::Palette));
+}
+
+/// The labels of the menu items drawn in the window.
+fn menu_items(cx: &mut VisualTestContext) -> Vec<String> {
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.find_all_by_role(gpui_kit::Role::MenuItem).iter().filter_map(|e| e.label().map(str::to_string)).collect()
+    })
+}
+
+#[gpui_kit::test]
+fn right_clicking_a_result_cell_opens_the_cell_menu(cx: &mut TestAppContext) {
+    let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, "SELECT id, name FROM t".into(), false, window, cx));
+    let events = rows(0, "SELECT id, name FROM t", &[("id", "int4"), ("name", "text")], &[&[Some("1"), Some("Ada")], &[Some("2"), None]], false);
+    tab.update_in(cx, |t, window, cx| t.replay_run(Engine::Postgres, 1, events, window, cx));
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, _| t.context_menu.is_none()));
+    // Table column 0 holds the row numbers: column 2 is Ada's name.
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.within("results-grid").right_click(gpui_kit::ElementId::Name("table-cell-0:2".into()), cx);
+    });
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, _| t.context_menu.is_some()), "the cell menu opens");
+    let items = menu_items(cx);
+    assert!(items.iter().any(|i| i == "Copy value"), "{items:?}");
+    assert!(items.iter().any(|i| i == "Pin column"), "{items:?}");
+}
+
+#[gpui_kit::test]
+fn the_column_menu_offers_the_pin_and_pins_its_own_column(cx: &mut TestAppContext) {
+    let (tab, cx) = open(cx, |window, cx| QueryTab::new(None, "SELECT id, name FROM t".into(), false, window, cx));
+    let events = rows(0, "SELECT id, name FROM t", &[("id", "int4"), ("name", "text")], &[&[Some("1"), Some("Ada")]], false);
+    tab.update_in(cx, |t, window, cx| t.replay_run(Engine::Postgres, 1, events, window, cx));
+    cx.run_until_parked();
+    // The ⌄ of the name column (data column 1).
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        window.within("results-grid").click(("column-menu", 1usize), cx);
+    });
+    cx.run_until_parked();
+    let items = menu_items(cx);
+    assert!(items.iter().any(|i| i == "Pin column"), "{items:?}");
+    let pinned = |cx: &mut VisualTestContext| {
+        tab.read_with(cx, |t, cx| t.selected_table().map(|table| table.read(cx).delegate().is_pinned(1)))
+    };
+    assert_eq!(pinned(cx), Some(false));
+    cx.update(|window, cx| {
+        window.render_frame(cx);
+        let item = window.find_all_by_label("Pin column").into_iter().find(|e| e.visible()).expect("Pin column is drawn");
+        let at = item.bounds().center();
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, gpui_kit::MouseButton::Left, cx);
+        window.pointer_up(at, gpui_kit::MouseButton::Left, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(pinned(cx), Some(true), "the header's own column is pinned");
 }
 
 #[gpui_kit::test]

@@ -413,7 +413,10 @@ impl TableDelegate for ActivityGrid {
         let Some(e) = self.entries.get(row_ix) else { return div().into_any_element() };
         let mono = theme.mono_font_family.clone();
         match col_ix {
-            0 => div()
+            // Smaller than the row's text: centred on the row, not at its top.
+            0 => h_flex()
+                .h_full()
+                .items_center()
                 .text_xs()
                 .font_family(mono)
                 .text_color(theme.muted_foreground)
@@ -442,6 +445,7 @@ impl TableDelegate for ActivityGrid {
                 h_flex()
                     .id(ElementId::Name(format!("activity-pid-{}", e.seq).into()))
                     .w_full()
+                    .h_full()
                     .min_w_0()
                     .gap_1p5()
                     .text_xs()
@@ -543,6 +547,9 @@ fn row_menu(menu: PopupMenu, literal: Option<String>) -> PopupMenu {
 }
 
 #[cfg(test)]
+mod ui_tests;
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
@@ -590,6 +597,55 @@ mod tests {
         assert_eq!(one_line("  SELECT 1", 100), "SELECT 1");
         assert_eq!(one_line("abcdef", 3), "abc…");
         assert_eq!(one_line("SELECT  'a  b',\n \"x  y\"", 100), "SELECT 'a  b', \"x  y\"");
+    }
+
+    #[test]
+    fn quoted_text_survives_folding_and_cuts_count_characters() {
+        // A doubled quote stays inside the string.
+        assert_eq!(one_line("SELECT 'it''s  x'\n FROM t", 100), "SELECT 'it''s  x' FROM t");
+        // A backquoted MySQL name keeps its spaces.
+        assert_eq!(one_line("SELECT `a  b`", 100), "SELECT `a  b`");
+        // Cut inside a quote: the ellipsis still ends the cell.
+        assert_eq!(one_line("'abc  def'", 4), "'abc…");
+        // Characters, not bytes.
+        assert_eq!(one_line("ünïcödé", 3), "ünï…");
+        assert_eq!(one_line("", 10), "");
+    }
+
+    fn entry(origin: Origin, status: Result<String, String>) -> ActivityEntry {
+        ActivityEntry {
+            at: chrono::Local::now(),
+            connection: "shop".into(),
+            connection_id: None,
+            seq: 1,
+            origin,
+            sql: "SELECT *\n  FROM orders".into(),
+            elapsed: std::time::Duration::from_millis(12),
+            status,
+            session: None,
+            lane: None,
+            pid: None,
+            binds: None,
+            engine: Some(Engine::Postgres),
+        }
+    }
+
+    #[test]
+    fn a_failure_shows_its_first_line_and_copies_all_of_it() {
+        let error = "relation \"ordres\" does not exist\nLINE 1: SELECT * FROM ordres".to_string();
+        let grid = ActivityGrid { entries: vec![entry(Origin::User, Err(error.clone())), entry(Origin::Internal, Ok("3 rows".into()))] };
+        assert_eq!(ActivityGrid::result_text(&grid.entries[0]), "relation \"ordres\" does not exist");
+        assert_eq!(grid.copy_text(0, 6), error, "Copy takes the whole error");
+        assert_eq!(grid.copy_text(1, 6), "3 rows");
+        // The statement copies as it was sent, not folded.
+        assert_eq!(grid.copy_text(0, 4), "SELECT *\n  FROM orders");
+        assert_eq!(statement_cell(&grid.entries[0]), ("SELECT * FROM orders".to_string(), None));
+        assert_eq!((grid.copy_text(0, 1).as_str(), grid.copy_text(1, 1).as_str()), ("You", "Jnana"));
+        assert_eq!(grid.copy_text(0, 2), "shop");
+        assert_eq!(grid.copy_text(0, 3), "", "no session id known");
+        assert_eq!(grid.copy_text(0, 5), jnana_db::fmt::duration(std::time::Duration::from_millis(12)));
+        // A row past the end copies nothing.
+        assert_eq!(grid.copy_text(9, 4), "");
     }
 
     #[test]

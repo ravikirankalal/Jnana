@@ -13,7 +13,12 @@
 //!   each tool call to the socket.
 
 pub mod bridge;
+#[cfg(target_os = "macos")]
+mod macos;
+mod query;
 mod tools;
+mod ui;
+mod views;
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
@@ -31,7 +36,7 @@ use crate::Startup;
 pub const ENV: &str = "JNANA_AUTOMATION";
 
 /// The tools the driver answers, in the order `tools/list` gives them.
-pub const TOOLS: [&str; 12] = [
+pub const TOOLS: [&str; 33] = [
     "app_state",
     "add_connection",
     "connect",
@@ -44,6 +49,32 @@ pub const TOOLS: [&str; 12] = [
     "press",
     "dispatch_action",
     "wait_idle",
+    // Query tabs.
+    "new_query_tab",
+    "editor_set",
+    "run",
+    "query_read",
+    "grid_action",
+    // The explorer and the inspector.
+    "explorer_read",
+    "explorer_open",
+    "inspector_read",
+    // The palette.
+    "palette_open",
+    "palette_read",
+    "palette_pick",
+    // Preferences, Activity, Result history.
+    "preferences_read",
+    "preferences_set",
+    "activity_read",
+    "history_read",
+    // Generic: what the window draws, clicks, typing, menus, pictures.
+    "ui_read",
+    "click",
+    "type_text",
+    "menu_read",
+    "menu_pick",
+    "screenshot",
 ];
 
 /// `<config dir>/automation.sock` (the config dir honours `JNANA_CONFIG_DIR`).
@@ -88,9 +119,19 @@ pub fn reply(id: &Value, result: Result<Value, String>) -> Value {
 pub fn log_line(request: &Request) -> String {
     let mut args = request.args.clone();
     if let Some(map) = args.as_object_mut() {
+        // `"secret": true` marks typed text or a value as one (type_text
+        // into a password field).
+        let secret = map.get("secret").and_then(Value::as_bool) == Some(true);
         for key in ["password", "secret"] {
             if map.contains_key(key) {
                 map.insert(key.into(), json!("…"));
+            }
+        }
+        if secret {
+            for key in ["text", "value"] {
+                if map.contains_key(key) {
+                    map.insert(key.into(), json!("…"));
+                }
             }
         }
     }
@@ -234,12 +275,25 @@ mod tests {
 
     #[test]
     fn every_documented_tool_is_answered() {
-        for tool in ["focus_terminal", "terminal_settings", "dispatch_action", "wait_idle"] {
+        // Every tool docs/AUTOMATION.md lists, in its order.
+        let documented = [
+            "app_state", "add_connection", "connect", "new_terminal", "focus_terminal", "terminal_type", "terminal_send",
+            "terminal_read", "terminal_settings", "press", "dispatch_action", "wait_idle", "new_query_tab", "editor_set",
+            "run", "query_read", "grid_action", "explorer_read", "explorer_open", "inspector_read", "palette_open",
+            "palette_read", "palette_pick", "preferences_read", "preferences_set", "activity_read", "history_read",
+            "ui_read", "click", "type_text", "menu_read", "menu_pick", "screenshot",
+        ];
+        assert_eq!(TOOLS, documented);
+        for tool in documented {
             let r = parse_request(&format!(r#"{{"id": 1, "tool": "{tool}", "args": {{}}}}"#)).unwrap();
             assert_eq!(r.tool, tool);
         }
         let r = parse_request(r#"{"id": 2, "tool": "wait_idle", "args": {"terminal": 7, "timeout_ms": 500}}"#).unwrap();
         assert_eq!((r.args["terminal"].as_u64(), r.args["timeout_ms"].as_u64()), (Some(7), Some(500)));
+        let r = parse_request(r#"{"id": 3, "tool": "grid_action", "args": {"action": "sort", "column": "id", "desc": true}}"#).unwrap();
+        assert_eq!((r.args["action"].as_str(), r.args["desc"].as_bool()), (Some("sort"), Some(true)));
+        let r = parse_request(r#"{"id": 4, "tool": "click", "args": {"x": 120.5, "y": 40}}"#).unwrap();
+        assert_eq!((r.args["x"].as_f64(), r.args["y"].as_f64()), (Some(120.5), Some(40.0)));
     }
 
     #[test]
@@ -247,5 +301,10 @@ mod tests {
         let r = parse_request(r#"{"id": 1, "tool": "add_connection", "args": {"name": "shop", "password": "hunter2"}}"#).unwrap();
         let line = log_line(&r);
         assert!(line.starts_with("automation: add_connection ") && line.contains("shop") && !line.contains("hunter2"), "{line}");
+        // Text typed as a secret is not logged either.
+        let r = parse_request(r#"{"id": 2, "tool": "type_text", "args": {"text": "hunter2", "secret": true}}"#).unwrap();
+        assert!(!log_line(&r).contains("hunter2"), "{}", log_line(&r));
+        let r = parse_request(r#"{"id": 3, "tool": "type_text", "args": {"text": "select 1"}}"#).unwrap();
+        assert!(log_line(&r).contains("select 1"));
     }
 }

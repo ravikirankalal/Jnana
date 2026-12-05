@@ -17,3 +17,12 @@ jnana-connections = { path = "../connections" }
 [features]
 # Fixtures for headless UI tests (Inspector::show_loaded): details without a database.
 test-support = []
+
+[dev-dependencies]
+# Headless tree tests (tests/tree.rs): the test platform, and simulated
+# connections whose metadata comes from jnana-db's FakeMeta. The same
+# features the app's headless suite already turns on.
+gpui-kit = { workspace = true, features = ["test-support"] }
+jnana-connections = { path = "../connections", features = ["test-support"] }
+jnana-db = { workspace = true, features = ["test-support"] }
+jnana-explorer = { path = ".", features = ["test-support"] }

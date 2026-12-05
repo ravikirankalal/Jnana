@@ -19,7 +19,7 @@
 //! If the terminal or the editor want the same thing, this belongs in
 //! `jnana_ui`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -115,6 +115,41 @@ pub fn make(key: QueryKey, sql: &str, theme: &Theme) -> Rc<QueryHl> {
         c.1.insert(key, hl.clone());
     });
     hl
+}
+
+/// How many highlights one frame may still make, and whether a row or the
+/// preview went without (so another frame is asked for).
+#[derive(Debug, Default)]
+pub struct Budget {
+    left: Cell<usize>,
+    pending: Cell<bool>,
+}
+
+impl Budget {
+    /// A new frame with `per_frame` highlights to spend.
+    pub fn start(&self, per_frame: usize) {
+        self.left.set(per_frame);
+        self.pending.set(false);
+    }
+
+    /// Whether one highlight may be made now: within the frame's budget or
+    /// `force`d (the selected row, the preview), and never while the shared
+    /// highlighter is not made (`ready`). Otherwise it is owed to a later
+    /// frame.
+    pub fn take(&self, force: bool, ready: bool) -> bool {
+        let left = self.left.get();
+        if !ready || (!force && left == 0) {
+            self.pending.set(true);
+            return false;
+        }
+        self.left.set(left.saturating_sub(1));
+        true
+    }
+
+    /// Something went without this frame.
+    pub fn pending(&self) -> bool {
+        self.pending.get()
+    }
 }
 
 /// Whether the shared highlighter is made (making it is the slow part).
@@ -548,6 +583,54 @@ mod tests {
         assert_eq!(short.len(), 2);
         assert!(short.iter().all(|l| !l.more));
         assert!(is_more_line("… 12 more lines") && !is_more_line("…select"));
+    }
+
+    #[test]
+    fn the_budget_spends_a_few_per_frame_and_owes_the_rest() {
+        let b = Budget::default();
+        b.start(2);
+        assert!(b.take(false, true) && b.take(false, true), "two rows this frame");
+        assert!(!b.take(false, true), "the third waits");
+        assert!(b.pending(), "and asks for another frame");
+        assert!(b.take(true, true), "the selected row and the preview always");
+        b.start(2);
+        assert!(!b.pending(), "a new frame owes nothing yet");
+        // Before the shared highlighter is made, nothing is highlighted, not
+        // even what is forced: making it is the slow part.
+        assert!(!b.take(true, false));
+        assert!(b.pending());
+    }
+
+    #[test]
+    fn a_late_match_after_non_ascii_text_cuts_on_a_character() {
+        // Characters before the match take several bytes each; the window is
+        // found by characters and cut on a character boundary.
+        let line = "select 'äöü€ — naïve résumé' as note, '日本語のテキスト' as jp from orders o where o.customer_id = 1";
+        let m = matcher::substring("customer_id", line).unwrap();
+        assert!(m.hits[0] > ROW_CHARS);
+        let start = window_start(line, &m.hits).expect("moved");
+        assert!(line.is_char_boundary(start));
+        let plain = gpui_kit::hsla(0., 0., 0., 1.);
+        let muted = gpui_kit::hsla(0., 0., 0.5, 1.);
+        let hl = QueryHl { line: line.into(), line_toks: vec![(0..6, tok(0.6, false))], lines: Vec::new() };
+        let matches = matcher::byte_ranges(line, &m.hits);
+        let (text, styles) = row_line(&hl, &matches, &m.hits, true, plain, muted);
+        for (r, _) in &styles {
+            assert!(text.is_char_boundary(r.start) && text.is_char_boundary(r.end), "{r:?} in {text:?}");
+        }
+        let u = &styles.iter().find(|(_, s)| s.underline.is_some()).unwrap().0;
+        assert_eq!(&text[u.clone()], "customer_id");
+    }
+
+    #[test]
+    fn a_very_long_statement_collapses_like_the_row_label_and_keeps_its_ranges_inside() {
+        let sql: String = (0..400).map(|i| format!("select col_{i},\n  'x' from t{i};\n")).collect();
+        let spans: Vec<(Range<usize>, u8)> = vec![(0..sql.len() / 2, 1), (sql.len() / 2..sql.len(), 2)];
+        let (line, moved) = collapse(&sql, &spans);
+        assert_eq!(line, sources::one_line(&sql), "capped the same way as the label the hits are on");
+        assert!(line.len() < sql.len());
+        assert!(moved.iter().all(|(r, _)| r.end <= line.len() && line.is_char_boundary(r.start) && line.is_char_boundary(r.end)));
+        assert!(moved.windows(2).all(|w| w[0].0.end <= w[1].0.start));
     }
 
     #[test]

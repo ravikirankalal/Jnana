@@ -38,6 +38,7 @@ use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use jnana_db::sql::{RowChange, TableQuery};
 use jnana_db::{ResultSet, ValueKind};
 use jnana_ui::AppIcon;
+use jnana_ui::actions::TogglePinColumn;
 
 use crate::edit::EditSession;
 use crate::find::FindMatches;
@@ -175,6 +176,28 @@ impl ResultsGrid {
     /// Without one, sorting stays local to the grid.
     pub fn set_request_handler(&mut self, handler: Option<RequestHandler>) {
         self.on_request = handler;
+    }
+
+    /// Where header and menu commands go, if anywhere (the automation
+    /// driver sends its sort and filter there, as a header click does).
+    pub fn request_handler(&self) -> Option<RequestHandler> {
+        self.on_request.clone()
+    }
+
+    /// The pinned data columns, in pin order.
+    pub fn pinned_columns(&self) -> &[usize] {
+        &self.pinned
+    }
+
+    /// The hidden data columns.
+    pub fn hidden_columns(&self) -> Vec<usize> {
+        self.hidden.iter().copied().collect()
+    }
+
+    /// A regular tab's local filters and sort, when they narrow or order
+    /// the rows.
+    pub fn local_query(&self) -> Option<&TableQuery> {
+        self.local.as_ref()
     }
 
     fn request(&self, request: GridRequest, window: &mut Window, cx: &mut App) -> bool {
@@ -820,7 +843,13 @@ impl ResultsGrid {
         name: String,
         hidden: usize,
         pinned: bool,
+        cx: &App,
     ) -> PopupMenu {
+        // The grid's keys resolve the shortcuts shown (⌘⇧P for the pin).
+        let menu = match table.upgrade() {
+            Some(t) => menu.action_context(t.focus_handle(cx)),
+            None => menu,
+        };
         let request = |request: GridRequest| {
             let table = table.clone();
             move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
@@ -857,7 +886,9 @@ impl ResultsGrid {
             }));
         }
         let pin = table.clone();
-        menu.item(PopupMenuItem::new(pin_label(pinned)).on_click(move |_, _, cx| {
+        // The action shows TogglePinColumn's shortcut; the click pins this
+        // header's column (the action pins the selected cell's).
+        menu.item(PopupMenuItem::new(pin_label(pinned)).action(Box::new(TogglePinColumn)).on_click(move |_, _, cx| {
             _ = pin.update(cx, |t, cx| Self::change_pins(t, cx, |grid| grid.toggle_pin(c)));
         }))
             .separator()
@@ -1072,8 +1103,8 @@ impl TableDelegate for ResultsGrid {
                     .xsmall()
                     .icon(IconName::ChevronDown)
                     .accessibility_label(SharedString::from(format!("Column menu for {}", col.name)))
-                    .dropdown_menu(move |menu, _, _| {
-                        Self::column_menu(menu, menu_table.clone(), c, menu_name.clone(), hidden, pinned)
+                    .dropdown_menu(move |menu, _, cx| {
+                        Self::column_menu(menu, menu_table.clone(), c, menu_name.clone(), hidden, pinned, cx)
                     }),
             );
         let name = h_flex()
@@ -1108,8 +1139,8 @@ impl TableDelegate for ResultsGrid {
                 cx.notify();
             }))
             .when(!show_types, |this| this.tooltip(move |window, cx| Tooltip::new(type_tip.clone()).build(window, cx)))
-            .context_menu(move |menu, _, _| {
-                Self::column_menu(menu, table.clone(), c, name_text.clone(), hidden, pinned)
+            .context_menu(move |menu, _, cx| {
+                Self::column_menu(menu, table.clone(), c, name_text.clone(), hidden, pinned, cx)
             })
             .child(h_flex().w_full().min_w_0().gap_1().child(name).child(menu_button))
             .map(|this| {
@@ -1601,5 +1632,37 @@ mod tests {
         assert!(g.all_deleted());
         g.set_edit_session(None);
         assert_eq!(g.lead(), 1);
+    }
+
+    #[test]
+    fn an_edited_key_is_found_by_its_fetched_value() {
+        let mut g = grid(&[[Some("10"), Some("pending")]]);
+        g.set_edit_session(Some(EditSession::new(TableRef::new("public", "orders"), vec![0])));
+        g.set_edit_value(EditCell::Fetched(0, 0), Some("11".into()));
+        assert_eq!(
+            g.edit_changes(),
+            [RowChange::Update { key: vec![Some("10".into())], values: vec![(0, Some("11".into()))] }],
+            "the WHERE finds the row by the key it had"
+        );
+    }
+
+    #[test]
+    fn edits_reach_the_row_shown_after_a_sort_a_filter_or_a_hidden_key() {
+        let mut g = grid(&[[Some("10"), Some("pending")], [Some("25"), Some("paid")], [Some("7"), Some("paid")]]);
+        g.set_edit_session(Some(EditSession::new(TableRef::new("public", "orders"), vec![0])));
+        // Sorted by id descending: view row 0 is id 25 (data row 1).
+        g.sort = Some((0, ColumnSort::Descending));
+        g.apply_sort(0, ColumnSort::Descending);
+        assert_eq!(g.value(0, 0), Some("25"));
+        // Table column 3 is data column 1 (after the checkbox and row number).
+        g.set_cell_null(0, 3);
+        assert_eq!(g.edit_changes(), [RowChange::Update { key: vec![Some("25".into())], values: vec![(1, None)] }]);
+        g.edit_session_mut().unwrap().discard();
+        // The key column hidden: table column 2 is now the note, and the key
+        // still comes from the hidden id.
+        g.hide_column(0);
+        assert_eq!(g.data_col(2), Some(1));
+        g.set_cell_null(2, 2);
+        assert_eq!(g.edit_changes(), [RowChange::Update { key: vec![Some("7".into())], values: vec![(1, None)] }]);
     }
 }

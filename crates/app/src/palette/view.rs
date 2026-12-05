@@ -8,7 +8,7 @@
 //! scope chip, ⌘K the actions panel, ⌘C copies the row's SQL or name, Esc
 //! closes the panel, then the palette.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -22,6 +22,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     kbd::Kbd,
+    scroll::ScrollableElement as _,
     v_flex,
 };
 use gpui_kit::{
@@ -140,14 +141,16 @@ pub struct PaletteView {
     statement_lines: HashMap<(PathBuf, SharedString), Option<usize>>,
     text_task: Option<Task<()>>,
     _files_task: Option<Task<()>>,
-    /// Recent queries this frame may still highlight (`sql_hl` keeps them);
-    /// the rest show plain until a later frame.
-    hl_budget: Cell<usize>,
-    /// A row or the preview waited for its highlight this frame.
-    hl_pending: Cell<bool>,
+    /// Highlights this frame may still make (`sql_hl` keeps them); the
+    /// rest show plain until a later frame.
+    hl: sql_hl::Budget,
     /// The selected tab's or file's preview lines highlighted, by a hash of
     /// the theme and the lines.
     text_hl: RefCell<Option<(u64, Rc<Vec<PreviewLine>>)>>,
+    /// The preview's SQL box, scrolled back to the top for each new
+    /// selection (`preview_for`: the item it last showed).
+    preview_scroll: ScrollHandle,
+    preview_for: RefCell<Option<String>>,
     first_render: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -246,9 +249,10 @@ impl PaletteView {
             statement_lines: HashMap::new(),
             text_task: None,
             _files_task: Some(files_task),
-            hl_budget: Cell::new(0),
-            hl_pending: Cell::new(false),
+            hl: sql_hl::Budget::default(),
             text_hl: RefCell::default(),
+            preview_scroll: ScrollHandle::new(),
+            preview_for: RefCell::default(),
             first_render: true,
             _subscriptions: subscriptions,
         };
@@ -834,13 +838,7 @@ impl PaletteView {
         if let Some(hl) = sql_hl::cached(key, theme) {
             return Some(hl);
         }
-        let budget = self.hl_budget.get();
-        if !sql_hl::ready() || (!force && budget == 0) {
-            self.hl_pending.set(true);
-            return None;
-        }
-        self.hl_budget.set(budget.saturating_sub(1));
-        Some(sql_hl::make(*key, sql, theme))
+        self.hl.take(force, sql_hl::ready()).then(|| sql_hl::make(*key, sql, theme))
     }
 
     /// The selected tab's, scratch file's or .sql file's preview lines in
@@ -848,14 +846,7 @@ impl PaletteView {
     /// selected item's preview shows). `None`: not SQL, or shown plain until
     /// the shared highlighter is made.
     fn text_hl(&self, item: &Item, lines: &[SharedString], cx: &App) -> Option<Rc<Vec<PreviewLine>>> {
-        let sql = match &item.target {
-            Target::Tab { .. } => item.kind == Kind::QueryTab,
-            Target::File { path, .. } => {
-                item.kind == Kind::Scratch || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sql"))
-            }
-            _ => false,
-        };
-        if !sql || lines.is_empty() {
+        if !previews_sql(item) || lines.is_empty() {
             return None;
         }
         let theme = cx.theme();
@@ -870,8 +861,7 @@ impl PaletteView {
         if cached.is_some() {
             return cached;
         }
-        if !sql_hl::ready() {
-            self.hl_pending.set(true);
+        if !self.hl.take(true, sql_hl::ready()) {
             return None;
         }
         let hl = Rc::new(sql_hl::text_lines(lines, theme));
@@ -1175,6 +1165,82 @@ impl PaletteView {
         Some(preview::preview(item, &pcx))
     }
 
+    /// What the palette shows, as plain data (debug builds: the automation
+    /// driver's palette_read): the scope and text, each row (selectable rows
+    /// numbered from 0 in `index`), the preview, the actions panel.
+    #[cfg(debug_assertions)]
+    pub(crate) fn snapshot(&self, cx: &App) -> serde_json::Value {
+        use serde_json::json;
+        let selected_row = self.selectable.get(self.selected).copied();
+        let rows: Vec<serde_json::Value> = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(r, row)| {
+                let index = self.selectable.iter().position(|s| *s == r);
+                let selected = selected_row == Some(r);
+                match row {
+                    Row::Header { label, conn, show_all } => {
+                        json!({ "row": "header", "label": label, "connection": conn, "show_all": show_all.map(|(n, s)| json!({ "count": n, "scope": s.label() })) })
+                    }
+                    Row::Top { item, .. } | Row::Item { item, .. } => {
+                        let i = &self.items[*item];
+                        json!({
+                            "row": if matches!(row, Row::Top { .. }) { "top" } else { "item" },
+                            "index": index,
+                            "selected": selected,
+                            "kind": kind_word(i),
+                            "label": i.label,
+                            "detail": i.detail,
+                            "sub": i.sub,
+                            "meta": i.meta,
+                            "connection": i.conn_name,
+                            "open": i.open,
+                            "current": i.current,
+                            "favorite": i.favorite,
+                        })
+                    }
+                    Row::Prefix(scope) => json!({ "row": "prefix", "index": index, "selected": selected, "scope": scope.label() }),
+                    Row::More { shown, total } => json!({ "row": "more", "shown": shown, "total": total }),
+                    Row::Note { title, help } => json!({ "row": "note", "label": title, "detail": help }),
+                    Row::Hint { text, meta } => json!({ "row": "hint", "label": text, "meta": meta }),
+                }
+            })
+            .collect();
+        let preview = self.scope.has_preview().then(|| self.preview(cx)).flatten().map(|p| {
+            json!({
+                "title": p.title,
+                "connection": p.conn.as_ref().map(|(name, _)| name.clone()),
+                "place": p.place,
+                "sql": p.sql,
+                "facts": p.facts.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>(),
+                "columns": p.columns.as_ref().map(|cs| cs.iter().map(|c| json!({ "key": c.key, "name": c.name, "type": c.data_type, "nullable": c.nullable })).collect::<Vec<_>>()),
+                "columns_note": p.columns_note,
+                "show_history": p.show_history,
+                "hint": p.hint,
+            })
+        });
+        let panel = self.panel.and_then(|selected| {
+            let item = self.selected_item()?;
+            let entries: Vec<serde_json::Value> = actions_for(item)
+                .iter()
+                .enumerate()
+                .map(|(ix, e)| json!({ "index": ix, "label": e.label, "key": e.key, "selected": ix == selected }))
+                .collect();
+            Some(entries)
+        });
+        json!({
+            "scope": self.scope.label(),
+            "query": self.query(cx),
+            "text": self.input.read(cx).value().to_string(),
+            "selected": self.selected,
+            "selectable": self.selectable.len(),
+            "rows": rows,
+            "preview": preview,
+            "actions_panel": panel,
+        })
+    }
+
     fn render_preview(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.scope.has_preview() || self.selectable.is_empty() {
             return None;
@@ -1223,11 +1289,13 @@ impl PaletteView {
         // Tabs, scratch and .sql files: the shown lines in the editor's
         // colours too.
         let text_hl = if hl.is_none() { self.text_hl(item, &p.sql, cx) } else { None };
+        // A long line wraps inside the box, so the whole statement shows
+        // (board 7.11: the full SQL); the line cap counts source lines.
         let line_el = |line: &PreviewLine| {
             let styles = sql_hl::resolve(&line.toks, false, theme.muted_foreground);
             div()
-                .whitespace_nowrap()
-                .overflow_hidden()
+                .w_full()
+                .min_w_0()
                 .text_color(if line.more { theme.muted_foreground } else { theme.foreground })
                 .child(if line.text.is_empty() {
                     StyledText::new(" ")
@@ -1235,17 +1303,14 @@ impl PaletteView {
                     StyledText::new(line.text.clone()).with_highlights(styles)
                 })
         };
+        // A new selection starts its preview at the top.
+        let key = Some(item.key.clone());
+        if *self.preview_for.borrow() != key {
+            self.preview_scroll.set_offset(Default::default());
+            *self.preview_for.borrow_mut() = key;
+        }
         let sql = (!p.sql.is_empty()).then(|| {
-            v_flex()
-                .mx(rems(1.0667))
-                .mt(rems(0.8))
-                .px(rems(0.8))
-                .py(rems(0.5333))
-                .rounded(theme.radius)
-                .overflow_hidden()
-                .bg(theme.background)
-                .border_1()
-                .border_color(theme.border)
+            let lines = v_flex()
                 .font_family(mono.clone())
                 .text_xs()
                 .map(|this| match (&hl, &text_hl) {
@@ -1257,12 +1322,13 @@ impl PaletteView {
                     (None, None) => this.children(p.sql.iter().map(|line| {
                         let comment = line.trim_start().starts_with("--") || line.starts_with('…');
                         div()
-                            .whitespace_nowrap()
-                            .overflow_hidden()
+                            .w_full()
+                            .min_w_0()
                             .text_color(if comment { theme.muted_foreground } else { theme.foreground })
                             .child(if line.is_empty() { SharedString::from(" ") } else { line.clone() })
                     })),
-                })
+                });
+            sql_box(lines, &self.preview_scroll, &theme)
         });
         let facts = v_flex()
             .gap(rems(0.4))
@@ -1360,14 +1426,24 @@ impl PaletteView {
                 .aria_label(SharedString::from(format!("Preview: {}", p.title)))
                 .flex_1()
                 .min_w_0()
-                .overflow_y_scroll()
+                // The pane's full height, so what overflows it scrolls.
+                .h_full()
                 .bg(theme.sidebar)
                 .border_l_1()
                 .border_color(theme.border)
-                .child(header)
-                .children(sql)
-                .child(facts)
-                .children(columns)
+                .map(|this| {
+                    if columns.is_some() {
+                        // A table: the whole pane scrolls (its columns).
+                        this.overflow_y_scroll().child(header).child(facts).children(columns)
+                    } else {
+                        // SQL: its box scrolls between the header and the
+                        // facts, which stay in view.
+                        this.overflow_hidden()
+                            .child(header.flex_none())
+                            .children(sql)
+                            .child(facts.flex_none())
+                    }
+                })
                 .into_any_element(),
         )
     }
@@ -1405,7 +1481,9 @@ impl PaletteView {
                     .gap(rems(0.9333))
                     .child(hint(keycap("↑↓", cx), "Navigate"))
                     .child(hint(keycap_for("tab", cx), "Scope"))
-                    .child(hint(keycap_for("escape", cx), "Close")),
+                    // As text: the ⎋ glyph reads like the history icon
+                    // (DESIGN prefers text key hints).
+                    .child(hint(keycap("esc", cx), "Close")),
             )
             .child(
                 h_flex()
@@ -1522,12 +1600,11 @@ impl Render for PaletteView {
         let theme = cx.theme().clone();
         // Recent queries are highlighted a few per frame, top rows first;
         // the rest show plain until a later frame (board 7.11).
-        self.hl_budget.set(HL_PER_FRAME);
-        self.hl_pending.set(false);
+        self.hl.start(HL_PER_FRAME);
         let rows = self.render_rows(window, cx);
         let empty = rows.is_empty();
         let preview = if empty { None } else { self.render_preview(window, cx) };
-        if self.hl_pending.get() {
+        if self.hl.pending() {
             if sql_hl::ready() {
                 window.request_animation_frame();
             } else {
@@ -1597,6 +1674,47 @@ impl Render for PaletteView {
 // ----------------------------------------------------------------------
 // Helpers
 // ----------------------------------------------------------------------
+
+/// The preview's SQL box: as tall as its lines, shrinking to the room the
+/// pane leaves between its header and facts, then scrolling (wheel over it,
+/// the kit's scrollbar); ↑↓ stay with the list, whose box has the focus.
+fn sql_box(lines: gpui_kit::Div, scroll: &ScrollHandle, theme: &gpui_kit::component::Theme) -> gpui_kit::Div {
+    v_flex()
+        .relative()
+        .flex_shrink_1()
+        .min_h_0()
+        .mx(rems(1.0667))
+        .mt(rems(0.8))
+        .rounded(theme.radius)
+        .overflow_hidden()
+        .bg(theme.background)
+        .border_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .id("palette-preview-sql")
+                .test_support()
+                .flex_shrink_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .px(rems(0.8))
+                .py(rems(0.5333))
+                .child(lines),
+        )
+        .vertical_scrollbar(scroll)
+}
+
+/// Whether `item`'s preview text is SQL, to show in the editor's colours:
+/// query tabs (table tabs too: their editor holds the table's script),
+/// scratch files and `.sql` files. Recent queries have their own path.
+fn previews_sql(item: &Item) -> bool {
+    match &item.target {
+        Target::Tab { .. } => item.kind == Kind::QueryTab,
+        Target::File { path, .. } => item.kind == Kind::Scratch || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sql")),
+        _ => false,
+    }
+}
 
 /// How long after the pick the landing is checked: the palette's exit
 /// transition, plus a frame.
@@ -1732,5 +1850,64 @@ mod tests {
     fn help_and_names_read_as_drawn() {
         assert_eq!(join_or(&["nfs-prod".into(), "shop".into()]), "nfs-prod or shop");
         assert_eq!(join_or(&["a".into(), "b".into(), "c".into()]), "a, b or c");
+    }
+
+    #[test]
+    fn sql_previews_are_tabs_scratch_and_sql_files() {
+        use crate::palette::index::tests::item;
+        let connection = Uuid::nil();
+        let with = |kind: Kind, target: Target| {
+            let mut i = item(kind, "x");
+            i.target = target;
+            i
+        };
+        let file = |name: &str| Target::File { path: PathBuf::from("reports").join(name), connection };
+        assert!(previews_sql(&with(Kind::File, file("a.sql"))));
+        assert!(previews_sql(&with(Kind::File, file("A.SQL"))), "any case");
+        assert!(!previews_sql(&with(Kind::File, file("notes.txt"))), "other files stay plain");
+        assert!(previews_sql(&with(Kind::Scratch, file("shop"))), "scratch, whatever its name");
+        let tab = || Target::Tab { id: EntityId::from(1u64), connection };
+        assert!(previews_sql(&with(Kind::QueryTab, tab())), "query and table tabs");
+        assert!(!previews_sql(&with(Kind::ConnTab, tab())), "a connection tab has no SQL");
+        assert!(!previews_sql(&with(Kind::Table, Target::Connection(connection))));
+    }
+
+    /// A pane of the preview's height holding a 150-line statement's box.
+    struct LongPreview(ScrollHandle);
+
+    impl Render for LongPreview {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let lines = v_flex().children((0..150).map(|i| {
+                div().debug_selector(move || format!("preview-line-{i}")).child(format!("  , column_{i}"))
+            }));
+            v_flex().size_full().child(sql_box(lines, &self.0, &cx.theme().clone()))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_long_preview_scrolls_inside_the_pane(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let scroll = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view({
+            let scroll = scroll.clone();
+            move |_, _| LongPreview(scroll)
+        });
+        let draw = |cx: &mut gpui_kit::VisualTestContext| cx.update(|window, cx| window.draw(cx).clear(cx));
+        draw(cx);
+        assert!(scroll.max_offset().y > gpui_kit::px(0.), "150 lines overflow the pane, so the box scrolls");
+        let viewport = scroll.bounds();
+        let late = cx.debug_bounds("preview-line-149").expect("the last line is laid out");
+        assert!(late.top() > viewport.bottom(), "before scrolling the last line is below the box");
+
+        // Scrolled to the end (as the wheel or the scrollbar would), the
+        // last line shows inside the box.
+        scroll.set_offset(gpui_kit::point(gpui_kit::px(0.), -scroll.max_offset().y));
+        draw(cx);
+        let late = cx.debug_bounds("preview-line-149").expect("the last line is laid out");
+        let viewport = scroll.bounds();
+        assert!(
+            late.top() >= viewport.top() && late.bottom() <= viewport.bottom() + gpui_kit::px(1.),
+            "the last line is inside the box: {late:?} in {viewport:?}"
+        );
     }
 }

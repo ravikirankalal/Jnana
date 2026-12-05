@@ -58,6 +58,9 @@ fn cell(row: &MySqlRow, i: usize) -> Result<Option<Box<str>>> {
     let raw = row.try_get_raw(i)?;
     Ok(if raw.is_null() {
         None
+    } else if raw.type_info().is_binary_string() {
+        // Bytes, not text: hex even when they happen to be valid UTF-8.
+        Some(row.try_get_unchecked::<&[u8], _>(i).map(hex).unwrap_or_else(|_| "<undecodable>".into()).into())
     } else {
         match row.try_get_unchecked::<&str, _>(i) {
             Ok(s) => Some(s.into()),

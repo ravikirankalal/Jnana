@@ -6,6 +6,7 @@
   - Without the count, `SHOW WARNINGS` repeats stale diagnostics: a statement that uses no tables does not clear the server's diagnostics area.
   - The project owner approved this patch (phase 6 terminal QA, bug 1).
 - **Patch:** it adds `MySqlQueryResult::warnings()`, the packet's count. Every patched line carries a `// jnana` comment.
+- **Patch 2 (module sweep):** it adds `MySqlTypeInfo::is_binary_string()` (`src/type_info.rs`): a string or BLOB column in the binary character set (63). The grid shows such values as hex (`0x41`), as the mysql client's `--binary-as-hex`, even when the bytes happen to be valid UTF-8; the column's BINARY flag alone cannot tell, since text with a `_bin` collation carries it too. The project owner approved patch 2 (5 Dec 2026): binary columns show as hex everywhere.
 - **Upgrading sqlx:** re-apply the patch to the new `sqlx-mysql`, or drop this copy once upstream exposes the count.
 
 ```diff

@@ -43,6 +43,7 @@ pub use settings::{ConsoleDefaults, ConsoleState, SettingGroup, SettingInfo, Set
 pub use terminal::TerminalSession;
 pub(crate) use format::compiled_with_errors;
 pub(crate) use my::statements as mysql_statements;
+pub(crate) use ora::is_plsql;
 pub(crate) use settings::nls_setting;
 pub(crate) use terminal::terminal_setup_on;
 pub use format::{ColumnFormat, Expanded, Formatter, LineStyle, PgFormat, Settings, SqlFormat};

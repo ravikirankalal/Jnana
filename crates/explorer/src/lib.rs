@@ -35,7 +35,7 @@ use gpui_kit::{
     WeakEntity, Window, WindowId, actions, div, prelude::FluentBuilder as _, relative, rems,
 };
 use jnana_connections::{CatalogEvent, CatalogState, ConnStatus, ConnectionRegistry, ProfileEvent, ProfileStore, RegistryEvent, SchemaCatalog};
-use jnana_db::{ColumnInfo, DbObject, ObjectKind, SidebarGroup, SidebarPrefs, SidebarSort, fmt, sql::quote_ident};
+use jnana_db::{ColumnInfo, DbObject, Engine, ObjectKind, ServerInfo, SidebarGroup, SidebarPrefs, SidebarSort, fmt, sql::quote_ident};
 use jnana_ui::{AppIcon, AppPrefs, Shortcut, actions::{OpenPalette, ToggleDetails, key_binding}};
 use jnana_connections::SessionKey;
 use jnana_db::MetaRequest;
@@ -360,12 +360,12 @@ impl Explorer {
         let prefs = Self::sidebar_prefs(cx);
         let ids: Vec<Uuid> = self.views.keys().copied().collect();
         for id in ids {
-            let Some(conn) = self.connections.read(cx).connection(id) else { continue };
+            let Some(server) = self.server(id, cx) else { continue };
             let current = self.current_schema(id, cx);
             if let Some(view) = self.views.get_mut(&id)
                 && let Some(snapshot) = view.snapshot.clone()
             {
-                Self::apply_snapshot(view, snapshot, &conn, current, prefs);
+                Self::apply_snapshot(view, snapshot, &server, current, prefs);
             }
         }
         self.rebuild(cx);
@@ -410,12 +410,12 @@ impl Explorer {
             // The session's schema leads the tree and opens.
             RegistryEvent::SessionSchemaChanged(id) => {
                 let prefs = Self::sidebar_prefs(cx);
-                let Some(conn) = self.connections.read(cx).connection(*id) else { return };
+                let Some(server) = self.server(*id, cx) else { return };
                 let current = self.current_schema(*id, cx);
                 if let Some(view) = self.views.get_mut(id)
                     && let Some(snapshot) = view.snapshot.clone()
                 {
-                    Self::apply_snapshot(view, snapshot, &conn, current, prefs);
+                    Self::apply_snapshot(view, snapshot, &server, current, prefs);
                     if self.active(cx) == Some(*id) {
                         self.rebuild(cx);
                     }
@@ -455,8 +455,7 @@ impl Explorer {
     /// Takes `id`'s state from the catalog: loading, the error, and a new
     /// snapshot (grouped again; the columns of open tables read again).
     fn sync_view(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        let Some(conn) = self.connections.read(cx).connection(id) else {
-            // A simulated connection (headless tests) has no server details.
+        let Some(server) = self.server(id, cx) else {
             if let Some(entry) = self.catalog.read(cx).get(id).cloned() {
                 let view = self.views.entry(id).or_default();
                 view.version = entry.version;
@@ -485,7 +484,7 @@ impl Explorer {
             Some(snapshot) if !view.snapshot.as_ref().is_some_and(|s| Arc::ptr_eq(s, &snapshot)) => {
                 // New objects: columns of open tables are read again.
                 view.columns.clear();
-                Self::apply_snapshot(view, snapshot, &conn, current, prefs);
+                Self::apply_snapshot(view, snapshot, &server, current, prefs);
             }
             Some(_) => {}
             None => {
@@ -503,17 +502,29 @@ impl Explorer {
         connections.current_schema(key).map(|s| s.to_string())
     }
 
+    /// The engine and server details the tree is grouped by: the live
+    /// connection's, else (a simulated connection in headless tests, with
+    /// a metadata lane but no server) its profile's engine and no details.
+    fn server(&self, id: Uuid, cx: &App) -> Option<(Engine, ServerInfo)> {
+        let connections = self.connections.read(cx);
+        if let Some(conn) = connections.connection(id) {
+            return Some((conn.engine(), conn.info.clone()));
+        }
+        connections.metadata(id)?;
+        Some((connections.profile(id).map_or(Engine::Postgres, |p| p.engine), ServerInfo::default()))
+    }
+
     fn apply_snapshot(
         view: &mut SchemaView,
         snapshot: Arc<Snapshot>,
-        conn: &jnana_db::Connection,
+        (engine, info): &(Engine, ServerInfo),
         current: Option<String>,
         prefs: SidebarPrefs,
     ) {
         let objects = &snapshot.objects;
         let by_schema = model::group_by_schema(objects, None);
-        let preferred = model::preferred_schema(conn.engine(), &conn.info, current.as_deref(), &by_schema);
-        view.groups = model::build_groups(objects, conn.engine().capabilities().catalog, prefs.group_by, prefs.sort_by, preferred.as_deref());
+        let preferred = model::preferred_schema(*engine, info, current.as_deref(), &by_schema);
+        view.groups = model::build_groups(objects, engine.capabilities().catalog, prefs.group_by, prefs.sort_by, preferred.as_deref());
         // Something opens: the session's schema on first load and when the
         // session moves to another; the first section when none is open
         // (after switching the grouping).
@@ -549,6 +560,43 @@ impl Explorer {
         }
         if self.views.get(&id).is_some_and(|v| v.columns.values().any(|c| matches!(c, Columns::Loading(_)))) {
             self.rebuild(cx);
+        }
+    }
+
+    /// For headless tests: the tree's rows as listed, two spaces per level,
+    /// a section with its count ("public · 2 objects"), a favorite the
+    /// schema lacks with " · missing", a column with its type.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn rows(&self, cx: &App) -> Vec<String> {
+        let tree = self.tree.read(cx);
+        (0..)
+            .map_while(|ix| tree.entry(ix))
+            .map(|e| {
+                let item = e.item();
+                let meta = match self.nodes.get(&item.id) {
+                    Some(Node::Schema { meta } | Node::KindGroup { meta } | Node::Favorites { meta } | Node::Column { meta, .. }) => {
+                        format!(" · {meta}")
+                    }
+                    Some(Node::Absent { missing: true, .. }) => " · missing".into(),
+                    _ => String::new(),
+                };
+                format!("{}{}{meta}", "  ".repeat(e.depth()), item.label)
+            })
+            .collect()
+    }
+
+    /// For headless tests: the node id of the row `label` (first match).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn node_of(&self, label: &str, cx: &App) -> Option<SharedString> {
+        let tree = self.tree.read(cx);
+        (0..).map_while(|ix| tree.entry(ix)).find(|e| e.item().label.as_ref() == label).map(|e| e.item().id.clone())
+    }
+
+    /// For headless tests: opens or closes the row `label`, as its caret does.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn toggle_row(&mut self, label: &str, cx: &mut Context<Self>) {
+        if let Some(node) = self.node_of(label, cx) {
+            self.toggle(&node, cx);
         }
     }
 
@@ -635,7 +683,8 @@ impl Explorer {
 
     fn load_columns(&mut self, node: SharedString, cx: &mut Context<Self>) {
         let Some((id, obj)) = self.object(&node, cx) else { return };
-        let Some(conn) = self.connections.read(cx).connection(id) else { return };
+        // The metadata lane (a fake one in headless tests).
+        let Some(conn) = self.connections.read(cx).metadata(id) else { return };
         let Some(view) = self.views.get_mut(&id) else { return };
         // Shared by the object's rows under its schema and under Favorites.
         let key = model::canonical_id(&node);

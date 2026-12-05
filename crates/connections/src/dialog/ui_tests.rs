@@ -409,3 +409,129 @@ fn the_connections_hint_clears_the_changes_panel(cx: &mut TestAppContext) {
         assert!(hint.bounds().bottom() <= changes.bounds().top(), "{:?} ends above {:?}", hint.bounds(), changes.bounds());
     });
 }
+
+/// Types `text` into one of the form's fields.
+fn type_in(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    view: &Entity<ConnectionDialog>,
+    field: impl Fn(&ConnectionDialog) -> &Entity<gpui_kit::component::input::InputState>,
+    text: &str,
+) {
+    act(cx, window, |window, cx| {
+        let input = field(view.read(cx)).clone();
+        input.update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
+    });
+}
+
+/// What the form would save, as Connect reads it.
+fn collected(cx: &mut TestAppContext, view: &Entity<ConnectionDialog>) -> ConnectionProfile {
+    view.read_with(cx, |d, cx| d.collect(cx).map_err(|(_, e)| e).expect("the form reads"))
+}
+
+/// Whether a segmented choice is drawn (it registers its tabs, not itself).
+fn has_choice(window: &mut Window, id: &'static str) -> bool {
+    !window.within(id).find_all(gpui_kit::ElementId::Integer(0)).is_empty()
+}
+
+/// Module sweep: MySQL's form has an optional database and none of
+/// Oracle's choices; an empty user is the engine's default.
+#[gpui_kit::test]
+fn mysql_has_an_optional_database_and_no_oracle_choices(cx: &mut TestAppContext) {
+    let (window, view) = open(cx, Mode::New);
+    act(cx, window, |window, cx| window.click("engine-tile-MY", cx));
+    look(cx, window, |window, _| {
+        for id in ["host", "database", "user", "password"] {
+            assert!(window.try_find(id).is_some(), "{id} is shown");
+        }
+        assert!(window.try_find("tns-alias").is_none());
+        assert!(!has_choice(window, "connect-by"), "no Service / SID / TNS choice");
+        assert!(!has_choice(window, "connect-as"), "no SYSDBA choice");
+    });
+    type_in(cx, window, &view, |d| &d.inputs.host, "10.0.4.12:3307");
+    let p = collected(cx, &view);
+    assert_eq!((p.engine, p.host.as_str(), p.port), (Engine::MySql, "10.0.4.12", 3307));
+    assert_eq!(p.database, "", "a database is optional");
+    assert_eq!(p.user, "root", "an empty user is MySQL's default");
+    type_in(cx, window, &view, |d| &d.inputs.host, "10.0.4.12");
+    type_in(cx, window, &view, |d| &d.inputs.database, "crm");
+    let p = collected(cx, &view);
+    assert_eq!((p.port, p.database.as_str()), (3306, "crm"), "the default port");
+}
+
+/// Module sweep: Oracle connects by service name, SID or a TNS alias; each
+/// gives its own connect string, and an alias replaces host and service.
+#[gpui_kit::test]
+fn oracle_connects_by_service_sid_or_tns_alias(cx: &mut TestAppContext) {
+    use jnana_db::{OracleConnectAs, OracleConnectBy};
+    let (window, view) = open(cx, Mode::New);
+    act(cx, window, |window, cx| window.click("engine-tile-OR", cx));
+    look(cx, window, |window, _| {
+        assert!(has_choice(window, "connect-by"));
+        assert!(has_choice(window, "connect-as"));
+        assert!(window.try_find("host").is_some() && window.try_find("database").is_some());
+        assert!(window.try_find("tns-alias").is_none(), "Service name by default");
+    });
+    type_in(cx, window, &view, |d| &d.inputs.host, "db.internal");
+    type_in(cx, window, &view, |d| &d.inputs.database, "FREEPDB1");
+    let p = collected(cx, &view);
+    assert_eq!(p.engine_settings.oracle.connect_by, OracleConnectBy::Service);
+    assert_eq!(p.ezconnect(), "db.internal:1521/FREEPDB1");
+    assert_eq!(p.user, "system", "an empty user is Oracle's default");
+
+    // SID: the same field, the older form of the string.
+    act(cx, window, |_, cx| view.update(cx, |d, cx| d.set_oracle_by(1, cx)));
+    look(cx, window, |window, _| assert!(window.try_find("database").is_some() && window.try_find("tns-alias").is_none()));
+    let p = collected(cx, &view);
+    assert_eq!(p.engine_settings.oracle.connect_by, OracleConnectBy::Sid);
+    assert_eq!(p.ezconnect(), "db.internal:1521:FREEPDB1");
+
+    // TNS alias: no host or service fields; the alias names them.
+    let alias = crate::core_api::TnsAlias {
+        name: "SHOP_PROD".into(),
+        host: "ora.prod.internal".into(),
+        port: 1522,
+        service: Some("SHOPPDB".into()),
+        sid: None,
+        tls: false,
+        descriptor: "(DESCRIPTION=…)".into(),
+        file: PathBuf::from("tnsnames.ora"),
+    };
+    act(cx, window, |_, cx| {
+        view.update(cx, |d, cx| {
+            d.tns_aliases = vec![alias.clone()];
+            d.set_oracle_by(2, cx)
+        })
+    });
+    look(cx, window, |window, _| {
+        assert!(window.try_find("tns-alias").is_some(), "the alias picker");
+        assert!(window.try_find("host").is_none() && window.try_find("database").is_none());
+    });
+    let p = collected(cx, &view);
+    assert_eq!(p.engine_settings.oracle.connect_by, OracleConnectBy::Tns("SHOP_PROD".into()));
+    assert_eq!((p.host.as_str(), p.port, p.database.as_str()), ("ora.prod.internal", 1522, "SHOPPDB"));
+    assert_eq!(p.ezconnect(), "SHOP_PROD");
+
+    // Connect as SYSDBA, and back.
+    act(cx, window, |_, cx| view.update(cx, |d, cx| d.set_oracle_as(true, cx)));
+    assert_eq!(collected(cx, &view).engine_settings.oracle.connect_as, OracleConnectAs::Sysdba);
+    act(cx, window, |_, cx| view.update(cx, |d, cx| d.set_oracle_as(false, cx)));
+    assert_eq!(collected(cx, &view).engine_settings.oracle.connect_as, OracleConnectAs::Normal);
+}
+
+/// Edit connection at Safety should show Safety without scrolling. It
+/// doesn't yet: the kit's Dialog scrolls its body on a handle we can't
+/// reach, so nothing scrolls to the open section (module sweep). The
+/// Safety tests above scroll first; this one is for the fix.
+#[gpui_kit::test]
+#[ignore = "known bug: Edit at a section doesn't scroll to it; the fix waits on a mockup (module sweep)"]
+fn edit_at_safety_shows_safety_without_scrolling(cx: &mut TestAppContext) {
+    let window = setup(cx);
+    let profile = saved_read_only(cx, "nfs-pg-scroll", Engine::Postgres);
+    cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(profile.id, Some(Section::Safety)), window, cx)).unwrap();
+    cx.run_until_parked();
+    look(cx, window, |window, _| {
+        let enforced = window.try_find("read-only-enforced").expect("the Safety section is open");
+        assert!(enforced.visible(), "Safety is in view on open: {:?}", enforced.bounds());
+    });
+}
