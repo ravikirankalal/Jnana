@@ -44,7 +44,7 @@ Approved design: the canvas "Jnana phase 9: agent mode" (https://claude.ai/artif
    - It appears above the user's prompt, labelled with a "Claude Code" pill and a primary `❯`. The agent's next statement shows there for a moment before it runs.
    - The agent uses the same history as the user: ↑ / ⌃R recall. A recalled statement shows "⌃R from history · <kind>".
 7. **Ask to run.**
-   - The agent puts a statement in the user's prompt, with a request card above it showing its reason, **Don't run** and **Run ⌘↵**.
+   - The agent puts a statement in the user's prompt. Above it is a calm block, drawn as the run it will become (both icons, dashed rail, a hollow yellow ring): "For you to run · reason", a muted line of guidance, **Don't run** and a blue **Run ↵**. The prompt line shows a yellow "Waiting for you" (owner, 5 Dec: no alert box).
    - Anything the user had typed is pushed to ↑ history first.
    - The user may edit before running. The run is "You, assisted by Claude Code". The agent's access doesn't apply to it, because the user runs it.
 8. **Results the agent explains.**

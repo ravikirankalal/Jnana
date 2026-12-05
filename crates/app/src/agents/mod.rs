@@ -14,6 +14,7 @@
 
 pub mod bridge;
 mod collab_tools;
+mod object_tools;
 mod peer;
 pub mod tools;
 mod turn_on;
@@ -551,6 +552,12 @@ mod parking_lot_free {
 // ---------------------------------------------------------------------------
 
 /// "Claude Code connected" with Disconnect, while an agent is connected.
+/// Whether any agent is connected now (the rail's Agent icon and the
+/// status bar's top line turn the accent colour).
+pub fn any_connected(cx: &App) -> bool {
+    Hub::try_global(cx).is_some_and(|h| !h.read(cx).connected().is_empty())
+}
+
 pub fn status_pill(cx: &App) -> Option<AnyElement> {
     let hub = Hub::try_global(cx)?;
     let names = hub.read(cx).connected();

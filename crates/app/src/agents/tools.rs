@@ -25,7 +25,7 @@ pub const TOOLS: [&str; 6] = ["list_connections", "open_terminal", "run", "read_
 
 /// Whether `name` is one of the agents' tools (phase 8's or phase 9's).
 pub fn is_tool(name: &str) -> bool {
-    TOOLS.contains(&name) || super::collab_tools::TOOLS.contains(&name)
+    TOOLS.contains(&name) || super::collab_tools::TOOLS.contains(&name) || super::object_tools::TOOLS.contains(&name)
 }
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -68,7 +68,10 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
         "recent_runs" => recent_runs(args, cx),
         other => match super::collab_tools::run(client, other, args, t, cx).await {
             Some(res) => res,
-            None => Err(format!("unknown tool {other}")),
+            None => match Box::pin(super::object_tools::run(client, other, args, t, cx)).await {
+                Some(res) => res,
+                None => Err(format!("unknown tool {other}")),
+            },
         },
     }
 }
@@ -235,7 +238,7 @@ pub(super) fn readable_terminal(client: ClientId, args: &Value, t: &Target, cx: 
     .ok_or_else(|| format!("no terminal {key} you may read: yours, or the user's on a connection in agent mode (see list_tabs)"))
 }
 
-async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let sql = args.get("sql").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or("\"sql\" is required")?.to_string();
     let reason = str_arg(args, "reason")
         .ok_or("\"reason\" is required: say in one sentence why you run this. The user reads it above the statement.")?
@@ -449,6 +452,7 @@ pub fn tool_list() -> Vec<Value> {
     ]
     .into_iter()
     .chain(super::collab_tools::tool_list())
+    .chain(super::object_tools::tool_list())
     .collect()
 }
 
@@ -460,7 +464,8 @@ mod tests {
     fn every_tool_has_a_schema_and_run_needs_a_reason() {
         let list = tool_list();
         let names: Vec<&str> = list.iter().map(|t| t["name"].as_str().unwrap()).collect();
-        let all: Vec<&str> = TOOLS.iter().chain(super::super::collab_tools::TOOLS.iter()).copied().collect();
+        let all: Vec<&str> =
+            TOOLS.iter().chain(super::super::collab_tools::TOOLS.iter()).chain(super::super::object_tools::TOOLS.iter()).copied().collect();
         assert_eq!(names, all);
         let run = list.iter().find(|t| t["name"] == "run").unwrap();
         assert_eq!(run["inputSchema"]["required"], json!(["sql", "reason"]));

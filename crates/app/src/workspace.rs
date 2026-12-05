@@ -2456,10 +2456,13 @@ impl Workspace {
             // The Agent page, while the connection in front is in agent mode.
             .when(self.conns.active_id().is_some_and(|c| crate::agent_mode::AgentMode::is_on(c, cx)), |d| {
                 let selected = self.show_sidebar && self.sidebar_view == SidebarView::Agent;
+                // Blue while an agent is connected, like the status bar's line.
+                let connected = crate::agents::any_connected(cx);
+                let icon = Icon::new(AppIcon::Agent).when(connected, |i| i.text_color(theme.primary));
                 d.child(
                     Button::new("rail-agent")
                         .ghost()
-                        .icon(AppIcon::Agent)
+                        .icon(icon)
                         .accessibility_label("Agent")
                         .selected(selected)
                         .tooltip("Agent")
@@ -2795,6 +2798,9 @@ impl Workspace {
         #[cfg(unix)]
         if let Some(pill) = crate::agents::status_pill(cx) {
             bar = bar.right(pill);
+            // While an agent is connected the bar's top line is the accent
+            // colour: Jnana is being worked in (the user asked for it).
+            bar = bar.border_color(cx.theme().primary);
         }
         if let Some(status) = self.render_save_status(cx) {
             bar = bar.right(status);
