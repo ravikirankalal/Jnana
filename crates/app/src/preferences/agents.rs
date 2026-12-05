@@ -48,6 +48,7 @@ pub fn render(cx: &App) -> AnyElement {
         .child(
             v_flex()
                 .flex_1()
+                .min_w_0()
                 .gap_1()
                 .child(div().text_base().font_weight(gpui_kit::FontWeight::SEMIBOLD).child("Agents"))
                 .child(note(
@@ -55,7 +56,7 @@ pub fn render(cx: &App) -> AnyElement {
                 )),
         )
         .child(
-            h_flex().gap_2().pt_0p5().child(div().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).child("Let agents connect")).child(
+            h_flex().flex_none().gap_2().pt_0p5().child(div().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).child("Let agents connect")).child(
                 Switch::new("agents-enabled")
                     .checked(prefs.enabled)
                     .accessibility_label("Let agents connect")
@@ -128,11 +129,12 @@ pub fn render(cx: &App) -> AnyElement {
 
     // Phase 9 decision 9: when Jnana comes to the front for an agent.
     let front_now = prefs.bring_to_front;
-    let front = h_flex()
-        .gap_3()
+    let front = v_flex()
+        .items_start()
+        .gap_2()
         .child(
             v_flex()
-                .flex_1()
+                .w_full()
                 .gap_0p5()
                 .child(div().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).child("Bring Jnana to the front"))
                 .child(note("When an agent asks you to run something or asks a question. Never while you have a dialog open.")),
