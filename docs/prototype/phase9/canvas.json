@@ -58,12 +58,33 @@
       "x": 5440,
       "y": 0
     },
+    "Shared.dc.html": {
+      "h": 800,
+      "title": "One history: run by you, by Claude Code, by you assisted by Claude Code, by Jnana (light)",
+      "w": 1280,
+      "x": 2966,
+      "y": 2424
+    },
     "States.dc.html": {
       "h": 800,
       "title": "Agent page states, and turning agent mode off (light)",
       "w": 1280,
       "x": 4080,
       "y": 1240
+    },
+    "TableTab.dc.html": {
+      "h": 800,
+      "title": "In a table tab: filter, highlight and edit rows (light)",
+      "w": 1280,
+      "x": 1360,
+      "y": 2860
+    },
+    "TerminalTab.dc.html": {
+      "h": 800,
+      "title": "In a terminal tab: the phase 8 agent terminal, in agent mode (dark)",
+      "w": 1280,
+      "x": 0,
+      "y": 2860
     },
     "TurnOn.dc.html": {
       "h": 800,
@@ -72,26 +93,12 @@
       "x": 0,
       "y": 0
     },
-    "TerminalTab.dc.html": {
-      "x": 0,
-      "y": 2860,
-      "w": 1280,
+    "EmptyResult.dc.html": {
       "h": 800,
-      "title": "In a terminal tab: the phase 8 agent terminal, in agent mode (dark)"
-    },
-    "TableTab.dc.html": {
-      "x": 1360,
-      "y": 2860,
+      "title": "Empty results say what happened (light)",
       "w": 1280,
-      "h": 800,
-      "title": "In a table tab: filter, highlight and edit rows (light)"
-    },
-    "Shared.dc.html": {
-      "x": 2720,
-      "y": 2860,
-      "w": 1280,
-      "h": 800,
-      "title": "One history: run by you, by Claude Code, by you assisted by Claude Code, by Jnana (light)"
+      "x": 4400,
+      "y": 2860
     }
   },
   "createdOnFiles": {
@@ -155,7 +162,8 @@
     "States.dc.html",
     "TerminalTab.dc.html",
     "TableTab.dc.html",
-    "Shared.dc.html"
+    "Shared.dc.html",
+    "EmptyResult.dc.html"
   ],
   "pages": [],
   "title": "Jnana phase 9: agent mode"

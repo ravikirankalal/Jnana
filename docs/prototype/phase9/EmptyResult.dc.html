@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Empty results</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#2D56C8}a:hover{color:#1E3F99}
+button{font:inherit}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;background:#F7F7F4;color:#1E222B;font-family:Inter,sans-serif;font-size:13px;padding:28px 32px;display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:24px">
+  <div style="display:flex;flex-direction:column;gap:18px">
+    <div><span style="display:block;font-weight:600;font-size:18px">Empty results say what happened</span><span style="color:#5B616C">The results panel when a SELECT returns no rows</span></div>
+  <section style="display:flex;flex-direction:column;gap:8px">
+    <div style="display:flex;align-items:baseline;gap:10px"><span style="font-weight:600;font-size:14px">A query that matches nothing</span><span style="color:#5B616C">Query tab and file tab results</span></div>
+    <div style="height:160px;border:1px solid #DADAD2;border-radius:8px;overflow:hidden;background:#F7F7F4;display:flex;flex-direction:column">
+      <div style="height:32px;flex:none;display:flex;align-items:stretch;border-bottom:1px solid #DADAD2;background:#EFEFEA;font-size:12px">
+        <span style="display:flex;align-items:center;padding:0 14px;background:#F7F7F4;font-weight:500;border-right:1px solid #DADAD2">Results</span>
+        <span style="display:flex;align-items:center;padding:0 14px;color:#5B616C">Messages 1</span>
+        <span style="flex:1"></span><span style="display:flex;align-items:center;gap:12px;padding:0 14px;color:#5B616C"><span>0 rows</span><span style="font-family:'JetBrains Mono',monospace">37.6 ms</span></span></div>
+      <div style="display:grid;grid-template-columns:44px repeat(2,minmax(0,1fr));background:#EFEFEA;color:#5B616C;font-weight:500;font-size:12px;border-bottom:1px solid #DADAD2"><span style="padding:6px 12px">#</span><span style="padding:6px 12px">table_name</span><span style="padding:6px 12px">num_rows</span></div>
+      <div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;text-align:center">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#5B616C" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"></path><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path></svg>
+        <span style="font-weight:600">No rows</span>
+        <span style="color:#5B616C;max-width:420px;line-height:1.45">The query ran and matched nothing. The columns it would return are above.</span>
+        
+      </div>
+    </div>
+  </section>
+  <section style="display:flex;flex-direction:column;gap:8px">
+    <div style="display:flex;align-items:baseline;gap:10px"><span style="font-weight:600;font-size:14px">Filters hide every row</span><span style="color:#5B616C">Table tab</span></div>
+    <div style="height:214px;border:1px solid #DADAD2;border-radius:8px;overflow:hidden;background:#F7F7F4;display:flex;flex-direction:column">
+      <div style="height:32px;flex:none;display:flex;align-items:stretch;border-bottom:1px solid #DADAD2;background:#EFEFEA;font-size:12px">
+        <span style="display:flex;align-items:center;padding:0 14px;background:#F7F7F4;font-weight:500;border-right:1px solid #DADAD2">Results</span>
+        <span style="display:flex;align-items:center;padding:0 14px;color:#5B616C">Messages</span>
+        <span style="flex:1"></span><span style="display:flex;align-items:center;gap:12px;padding:0 14px;color:#5B616C"><span>0 rows</span></span></div><div style="display:flex;align-items:center;gap:8px;padding:6px 14px;border-bottom:1px solid #DADAD2;font-size:12px;flex:none">
+        <span style="color:#5B616C">Filter</span>
+        <span style="padding:2px 8px;border:1px solid #DADAD2;border-radius:5px;font-family:'JetBrains Mono',monospace">status = 'refunded'</span>
+        <span style="padding:2px 8px;border:1px solid #DADAD2;border-radius:5px;font-family:'JetBrains Mono',monospace">total &gt; 500</span>
+        <span style="flex:1"></span><span style="color:#5B616C">0 of ≈ 12k rows</span></div>
+      <div style="display:grid;grid-template-columns:44px repeat(4,minmax(0,1fr));background:#EFEFEA;color:#5B616C;font-weight:500;font-size:12px;border-bottom:1px solid #DADAD2"><span style="padding:6px 12px">#</span><span style="padding:6px 12px">id</span><span style="padding:6px 12px">customer_id</span><span style="padding:6px 12px">status</span><span style="padding:6px 12px">total</span></div>
+      <div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;text-align:center">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#5B616C" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 3H2l8 9.46V19l4 2v-8.54L22 3z"></path></svg>
+        <span style="font-weight:600">No rows match these filters</span>
+        <span style="color:#5B616C;max-width:420px;line-height:1.45">2 filters hide all ≈ 12k rows of orders.</span>
+        <span style="display:flex;gap:8px;margin-top:4px"><button style="height:26px;padding:0 10px;border:1px solid #DADAD2;border-radius:6px;background:#F7F7F4;color:#1E222B;font-weight:400">Clear filters</button></span>
+      </div>
+    </div>
+  </section>
+  <section style="display:flex;flex-direction:column;gap:8px">
+    <div style="display:flex;align-items:baseline;gap:10px"><span style="font-weight:600;font-size:14px">An empty table</span><span style="color:#5B616C">Table tab, no filters</span></div>
+    <div style="height:160px;border:1px solid #DADAD2;border-radius:8px;overflow:hidden;background:#F7F7F4;display:flex;flex-direction:column">
+      <div style="height:32px;flex:none;display:flex;align-items:stretch;border-bottom:1px solid #DADAD2;background:#EFEFEA;font-size:12px">
+        <span style="display:flex;align-items:center;padding:0 14px;background:#F7F7F4;font-weight:500;border-right:1px solid #DADAD2">Results</span>
+        <span style="display:flex;align-items:center;padding:0 14px;color:#5B616C">Messages</span>
+        <span style="flex:1"></span><span style="display:flex;align-items:center;gap:12px;padding:0 14px;color:#5B616C"><span>0 rows</span></span></div>
+      <div style="display:grid;grid-template-columns:44px repeat(4,minmax(0,1fr));background:#EFEFEA;color:#5B616C;font-weight:500;font-size:12px;border-bottom:1px solid #DADAD2"><span style="padding:6px 12px">#</span><span style="padding:6px 12px">id</span><span style="padding:6px 12px">order_id</span><span style="padding:6px 12px">product</span><span style="padding:6px 12px">qty</span></div>
+      <div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;text-align:center">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#5B616C" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"></path><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path></svg>
+        <span style="font-weight:600">order_items is empty</span>
+        <span style="color:#5B616C;max-width:420px;line-height:1.45">The table has no rows yet.</span>
+        
+      </div>
+    </div>
+  </section>
+  </div>
+  <aside style="display:flex;flex-direction:column;gap:14px;padding:16px;border:1px solid #DADAD2;border-radius:8px;background:#EFEFEA;line-height:1.5">
+    <span style="font-weight:600;font-size:14px">What changes</span>
+    <span>Today an empty result shows only the inbox icon. Each empty state now says what happened, in one title and one line.</span>
+    <span>The column headers stay, so you can see the shape of the result.</span>
+    <span>Only filters get a button: Clear filters removes them and the rows come back. A query or an empty table has nothing to undo, so no button.</span>
+    <span>Same in dark, from the theme tokens: title in foreground, line in muted foreground, icon muted.</span>
+    <span>Agents read the same words: <span style="font-family:'JetBrains Mono',monospace;font-size:12px">"rows": 0</span> plus the title, e.g. "No rows match these filters".</span>
+    <span>The terminal is unchanged: it keeps each client's own message (psql "(0 rows)", MariaDB "Empty set", SQL*Plus "no rows selected").</span>
+  </aside>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
