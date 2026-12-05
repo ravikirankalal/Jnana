@@ -2623,3 +2623,55 @@ fn live_uncommitted_state() {
         }
     });
 }
+
+/// QA D4: a streamed script's summaries carry what the server said about
+/// each statement, and only about that one: the first statement says
+/// nothing, the second raises a notice, a warning or a line of output.
+async fn notices_per_statement(engine: Engine) {
+    let conn = step("connect", Connection::open(profile(engine), ActivityLog::default())).await.expect("connect");
+    let (script, severity, says) = match engine {
+        Engine::Postgres => ("SELECT 1;\nDO $$ BEGIN RAISE NOTICE 'jnana second'; END $$", "NOTICE", "jnana second"),
+        Engine::MySql => ("SELECT 1;\nSELECT CAST('x' AS SIGNED)", "Warning", "(Code 1292)"),
+        Engine::Oracle => (
+            "BEGIN DBMS_OUTPUT.ENABLE(NULL); END;\n/\nBEGIN DBMS_OUTPUT.PUT_LINE('jnana second'); END;\n/",
+            "OUTPUT",
+            "jnana second",
+        ),
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    let (handle, done) = conn.s1().start_streaming(script, 10, RunRequest::default(), tx);
+    let mut summaries = Vec::new();
+    while let Some(ev) = step("events", rx.recv()).await {
+        if let StreamEvent::Done { summary, .. } = ev {
+            summaries.push(summary);
+        }
+    }
+    let _ = step("run done", done).await;
+    drop(handle);
+    let what = engine.label();
+    assert_eq!(summaries.len(), 2, "{what}: {summaries:?}");
+    assert!(summaries[0].notices.is_empty(), "{what}: the first said nothing: {:?}", summaries[0].notices);
+    assert!(
+        summaries[1].notices.iter().any(|n| n.severity == severity && n.message.contains(says)),
+        "{what}: the second's {severity}: {:?}",
+        summaries[1].notices
+    );
+    if let Some(t) = conn.snapshot().txn {
+        step("rollback", conn.rollback(t.id)).await.expect("rollback");
+    }
+    conn.close().await;
+}
+
+#[test]
+fn live_notices_per_statement() {
+    if !enabled() {
+        return;
+    }
+    block_on(async {
+        notices_per_statement(Engine::Postgres).await;
+        notices_per_statement(Engine::MySql).await;
+        if oracle_up() {
+            notices_per_statement(Engine::Oracle).await;
+        }
+    });
+}

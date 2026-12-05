@@ -46,6 +46,12 @@ pub struct StreamSummary {
     pub sent: bool,
     /// Read, write or DDL, by the session's dialect at exec time.
     pub kind: crate::engine::StatementKind,
+    /// What the server said about this statement, in order, read before
+    /// its `Done` (never another statement's): PostgreSQL's notices;
+    /// MariaDB/MySQL's SHOW WARNINGS when it reported any (severity
+    /// `Warning`, `Note` or `Error`, message ending in `(Code n)`); Oracle's
+    /// DBMS_OUTPUT lines (severity `OUTPUT`) once a statement enabled it.
+    pub notices: Vec<Notice>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,11 +90,13 @@ pub(crate) struct Sink<'a> {
     notices: Vec<Notice>,
 }
 
-/// PostgreSQL: a notice a statement raised (`RAISE NOTICE`, a warning), as
-/// the server sent it.
+/// Something the server said about a statement: a PostgreSQL notice
+/// (`RAISE NOTICE`, a warning) as the server sent it, a MariaDB/MySQL
+/// warning, or a line of Oracle's DBMS_OUTPUT.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
-    /// `NOTICE`, `WARNING`, `INFO`, `LOG`, `DEBUG`.
+    /// PostgreSQL: `NOTICE`, `WARNING`, `INFO`, `LOG`, `DEBUG`. MySQL:
+    /// `Warning`, `Note`, `Error`. Oracle: `OUTPUT`.
     pub severity: &'static str,
     pub message: String,
     pub detail: Option<String>,
@@ -192,6 +200,10 @@ impl<'a> Sink<'a> {
 
     pub fn push_notice(&mut self, n: Notice) {
         self.notices.push(n);
+    }
+
+    pub fn notices(&self) -> &[Notice] {
+        &self.notices
     }
 
     pub fn take_notices(&mut self) -> Vec<Notice> {
