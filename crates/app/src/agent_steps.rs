@@ -37,6 +37,8 @@ pub struct Entry {
     /// The terminal and its block, when the entry is a run.
     pub tab: Option<WeakEntity<TerminalTab>>,
     pub block: Option<u64>,
+    /// The file, when the entry is about one (open, edit, save, run).
+    pub file: Option<WeakEntity<jnana_query::QueryTab>>,
     /// An outcome that isn't a block's ("declined", "answered").
     pub outcome: Option<String>,
 }

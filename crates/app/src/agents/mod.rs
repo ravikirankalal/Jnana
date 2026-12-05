@@ -14,6 +14,7 @@
 
 pub mod bridge;
 mod collab_tools;
+mod file_tools;
 mod object_tools;
 mod peer;
 pub mod tools;
@@ -68,6 +69,8 @@ struct Client {
     /// A handle on its socket, to disconnect it.
     stream: UnixStream,
     terminals: Vec<WeakEntity<TerminalTab>>,
+    /// Files it opened (phase 9b): the tabs carry its strip.
+    files: Vec<WeakEntity<jnana_query::QueryTab>>,
 }
 
 /// The agents connected now.
@@ -109,6 +112,19 @@ impl Hub {
         self.clients.iter().find(|c| c.id == id).map(|c| c.terminals.iter().filter_map(WeakEntity::upgrade).collect()).unwrap_or_default()
     }
 
+    /// The client's files still open, oldest first.
+    pub fn files(&self, id: ClientId) -> Vec<Entity<jnana_query::QueryTab>> {
+        self.clients.iter().find(|c| c.id == id).map(|c| c.files.iter().filter_map(WeakEntity::upgrade).collect()).unwrap_or_default()
+    }
+
+    pub(crate) fn add_file(&mut self, id: ClientId, tab: &Entity<jnana_query::QueryTab>) {
+        if let Some(c) = self.clients.iter_mut().find(|c| c.id == id)
+            && !c.files.iter().any(|f| f.entity_id() == tab.entity_id())
+        {
+            c.files.push(tab.downgrade());
+        }
+    }
+
     pub(crate) fn add_terminal(&mut self, id: ClientId, tab: &Entity<TerminalTab>, cx: &mut Context<Self>) {
         if let Some(c) = self.clients.iter_mut().find(|c| c.id == id) {
             c.terminals.push(tab.downgrade());
@@ -120,7 +136,7 @@ impl Hub {
     fn add(&mut self, name: String, stream: UnixStream, cx: &mut Context<Self>) -> ClientId {
         self.next += 1;
         let id = self.next;
-        self.clients.push(Client { id, name, stream, terminals: Vec::new() });
+        self.clients.push(Client { id, name, stream, terminals: Vec::new(), files: Vec::new() });
         cx.notify();
         id
     }
@@ -133,6 +149,9 @@ impl Hub {
         let _ = client.stream.shutdown(std::net::Shutdown::Both);
         for tab in client.terminals.iter().filter_map(WeakEntity::upgrade) {
             tab.update(cx, |t, cx| t.set_agent_connected(false, cx));
+        }
+        for file in client.files.iter().filter_map(WeakEntity::upgrade) {
+            file.update(cx, |f, cx| f.set_agent_strip(None, cx));
         }
         cx.notify();
     }

@@ -864,6 +864,11 @@ impl Workspace {
             match event {
                 QueryTabEvent::ShowConnections(id) => this.show_pool_popover(*id, window, cx),
                 QueryTabEvent::ShowTab(tab) => this.show_tab(*tab, window, cx),
+                QueryTabEvent::ShowAgentStep(step) => {
+                    if let Some(connection) = tab.read(cx).connection(cx) {
+                        this.show_agent_step(connection, *step, window, cx);
+                    }
+                }
                 // ⌘Y, the editor menu, the receipt's History button.
                 QueryTabEvent::ShowHistory { connection, key, sql } => {
                     this.show_history(*connection, *key, Some(sql.clone()), window, cx)

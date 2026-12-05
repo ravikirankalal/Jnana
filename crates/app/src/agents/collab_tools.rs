@@ -123,7 +123,7 @@ pub(super) fn begin_step(tab: &Entity<TerminalTab>, by: RunBy, title: &str, reas
         steps.update(cx, |s, cx| {
             s.set_agent(connection, &agent, cx);
             let step = s.next_step(connection);
-            let entry = Entry { step: Some(step), by, title: title.to_string(), reason: reason.to_string(), tab: Some(tab.downgrade()), block: None, outcome: None };
+            let entry = Entry { step: Some(step), by, title: title.to_string(), reason: reason.to_string(), tab: Some(tab.downgrade()), block: None, file: None, outcome: None };
             let ix = s.push(connection, entry, cx);
             s.set_state(connection, state, cx);
             (step, ix)
@@ -145,7 +145,7 @@ fn list_tabs(client: ClientId, target: &Target, cx: &mut AsyncApp) -> Res {
     Ok(cx.update(|cx| {
         let registry = jnana_connections::ConnectionRegistry::global(cx).read(cx);
         let mine = Hub::global(cx).read(cx).terminals(client);
-        let users = ws.map(|w| w.read(cx).shared_terminals(cx)).unwrap_or_default();
+        let users = ws.as_ref().map(|w| w.read(cx).shared_terminals(cx)).unwrap_or_default();
         let tabs: Vec<Value> = mine
             .iter()
             .map(|tab| (tab, true))
@@ -165,7 +165,28 @@ fn list_tabs(client: ClientId, target: &Target, cx: &mut AsyncApp) -> Res {
                 })
             })
             .collect();
-        json!({ "terminals": tabs })
+        let files: Vec<Value> = {
+            let mine = Hub::global(cx).read(cx).files(client);
+            let users = ws.as_ref().map(|w| w.read(cx).shared_files(cx)).unwrap_or_default();
+            mine.iter()
+                .map(|f| (f, true))
+                .chain(users.iter().filter(|f| !mine.contains(f)).map(|f| (f, false)))
+                .map(|(f, yours)| {
+                    let q = f.read(cx);
+                    json!({
+                        "opened_by": if yours { "you" } else { "the user" },
+                        "can_edit": yours,
+                        "id": f.entity_id().as_u64(),
+                        "title": q.title().to_string(),
+                        "path": q.file_path().map(|p| p.display().to_string()),
+                        "connection": q.connection(cx).and_then(|c| registry.profile(c)).map(|p| p.display_name()),
+                        "unsaved": q.is_unsaved(cx),
+                        "running": q.is_running(),
+                    })
+                })
+                .collect()
+        };
+        json!({ "terminals": tabs, "files": files })
     }))
 }
 

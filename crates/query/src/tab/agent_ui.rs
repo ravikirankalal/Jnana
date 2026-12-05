@@ -1,0 +1,148 @@
+//! An agent working in a query tab with the user (phase 9b, boards "The
+//! agent opens a file" and "Editing a file together"): its edits go through
+//! the editor, so ⌘Z undoes them and the user's cursor stays where it was;
+//! a strip above the editor says the agent is here and on which step.
+
+use gpui_kit::component::button::Button;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
+use gpui_kit::{AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, rems};
+use jnana_ui::AppIcon;
+
+use super::{QueryTab, QueryTabEvent};
+
+/// The strip above the editor while an agent works in the tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AgentStrip {
+    pub agent: String,
+    pub step: Option<u32>,
+    pub text: String,
+}
+
+/// What an agent's edit did, for its step on the Agent page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineEdit {
+    pub removed: usize,
+    pub added: usize,
+}
+
+/// Byte offset where 1-based `line` starts in `text` (`text.len()` past
+/// the end).
+fn line_start(text: &str, line: usize) -> usize {
+    if line <= 1 {
+        return 0;
+    }
+    text.match_indices('\n').nth(line - 2).map_or(text.len(), |(i, _)| i + 1)
+}
+
+/// The byte range of lines `start..=end` (1-based), with the newline after
+/// them; `end == start - 1` is an empty range at `start` (an insert).
+fn lines_range(text: &str, start: usize, end: usize) -> std::ops::Range<usize> {
+    let from = line_start(text, start);
+    let to = if end < start { from } else { line_start(text, end + 1) };
+    from..to.max(from)
+}
+
+impl QueryTab {
+    /// Shows (or clears) the strip saying an agent works here.
+    pub fn set_agent_strip(&mut self, agent: Option<(&str, Option<u32>, &str)>, cx: &mut Context<Self>) {
+        let strip = agent.map(|(a, step, text)| AgentStrip { agent: a.to_string(), step, text: text.to_string() });
+        if self.agent_strip != strip {
+            self.agent_strip = strip;
+            cx.notify();
+        }
+    }
+
+    /// The text with 1-based line numbers, as an agent reads it.
+    pub fn numbered_text(&self, cx: &gpui_kit::App) -> String {
+        self.sql(cx).lines().enumerate().map(|(i, l)| format!("{:>4}  {l}", i + 1)).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Replaces lines `start..=end` (1-based) with `text`, or inserts it
+    /// before `start` when `end` is `start - 1`. One undo step; the user's
+    /// cursor and selection stay on their text.
+    pub fn replace_lines(&mut self, start: usize, end: usize, text: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<LineEdit, String> {
+        let current = self.sql(cx);
+        let count = current.lines().count().max(1);
+        if start == 0 || start > count + 1 || end + 1 < start || end > count {
+            return Err(format!("lines {start}–{end} are outside the file's {count} lines (1-based; end = start - 1 inserts)"));
+        }
+        let range = lines_range(&current, start, end);
+        let removed = if end < start { 0 } else { end - start + 1 };
+        let mut new_text = text.to_string();
+        // Whole lines in, whole lines out.
+        if !new_text.is_empty() && !new_text.ends_with('\n') && range.end <= current.len() && (range.end < current.len() || current.ends_with('\n')) {
+            new_text.push('\n');
+        }
+        let added = new_text.lines().count();
+        let user = self.editor.read(cx).selected_range();
+        let delta = new_text.len() as isize - range.len() as isize;
+        let shift = |at: usize| -> usize {
+            if at <= range.start {
+                at
+            } else if at >= range.end {
+                (at as isize + delta).max(0) as usize
+            } else {
+                range.start
+            }
+        };
+        let restored = shift(user.start)..shift(user.end);
+        self.editor.update(cx, |editor, cx| {
+            editor.set_selected_range(range.clone(), cx);
+            editor.replace(new_text, window, cx);
+            editor.set_selected_range(restored, cx);
+        });
+        self.on_text_edited(window, cx);
+        cx.notify();
+        Ok(LineEdit { removed, added })
+    }
+
+    pub(super) fn render_agent_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let strip = self.agent_strip.as_ref()?;
+        let theme = cx.theme();
+        let step = strip.step;
+        Some(
+            h_flex()
+                .id("query-agent-strip")
+                .flex_none()
+                .w_full()
+                .h(rems(2.2667))
+                .px_3()
+                .gap_2()
+                .items_center()
+                .text_size(rems(0.8))
+                .text_color(theme.foreground)
+                .bg(theme.primary.opacity(0.07))
+                .border_b_1()
+                .border_color(theme.border)
+                .child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
+                .child(div().flex_none().text_color(theme.primary).font_weight(FontWeight::SEMIBOLD).child(SharedString::from(strip.agent.clone())))
+                .child(div().min_w_0().truncate().child(SharedString::from(strip.text.clone())))
+                .child(div().flex_1())
+                .children(step.map(|s| {
+                    Button::new("query-agent-step")
+                        .outline()
+                        .xsmall()
+                        .label(format!("Step {s}"))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(QueryTabEvent::ShowAgentStep(s))))
+                        .into_any_element()
+                })),
+        )
+        .map(|e| e.into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lines_range;
+
+    #[test]
+    fn line_ranges_cover_whole_lines() {
+        let t = "a\nbb\nccc\n";
+        assert_eq!(&t[lines_range(t, 2, 2)], "bb\n");
+        assert_eq!(&t[lines_range(t, 1, 3)], t);
+        assert_eq!(lines_range(t, 2, 1), 2..2, "insert before line 2");
+        assert_eq!(lines_range(t, 4, 3), t.len()..t.len(), "append");
+        let u = "a\nb";
+        assert_eq!(&u[lines_range(u, 2, 2)], "b");
+    }
+}

@@ -24,7 +24,9 @@ list_connections, then open_terminal on one, then run statements with run (alway
 Terminals speak the engine's own client: psql meta-commands (\\d, \\dt), mysql (SHOW TABLES, DESCRIBE), SQL*Plus (DESCRIBE). \
 What you may do on each connection is set by the user (access: read_only or read_write); writes outside it are refused. \
 The user shares the terminal with you: read_terminal shows their runs too. Use ask_to_run for anything the user should run themselves, \
-annotate to point at rows (block \"last\"), and batch to script several steps in one call: it is the fastest way to work.";
+annotate to point at rows (block \"last\"), and batch to script several steps in one call: it is the fastest way to work. \
+Before writing SQL, describe and search_objects read the catalog; explain shows a plan and dry_run what a write would change. \
+For longer scripts, open_file makes a .sql file the user edits with you: edit_file changes lines (read_file first; the user may type), run_file runs it.";
 
 /// The connection to Jnana, opened at the first call.
 struct Link {

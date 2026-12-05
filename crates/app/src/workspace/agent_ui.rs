@@ -78,13 +78,37 @@ impl Workspace {
         if steps.read(cx).has_block(connection, tab, id) {
             return;
         }
-        let entry = Entry { step: None, by, title, reason: String::new(), tab: Some(tab.downgrade()), block: Some(id), outcome: None };
+        let entry = Entry { step: None, by, title, reason: String::new(), tab: Some(tab.downgrade()), block: Some(id), file: None, outcome: None };
         steps.update(cx, |s, cx| s.push(connection, entry, cx));
     }
 
     /// The tab an agent acts in comes to the front, every time: an agent
     /// never works in a tab the user can't see (the user's rule). Nothing
     /// moves, and focus stays, when it is in front already.
+    pub(crate) fn show_agent_file(&mut self, tab: &Entity<jnana_query::QueryTab>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_tab() == Some(tab) {
+            return;
+        }
+        self.show_tab(tab.entity_id(), window, cx);
+    }
+
+    /// The query tab showing `path` on `connection`, opening it (in front)
+    /// when none does.
+    pub(crate) fn open_agent_file(&mut self, connection: Uuid, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<jnana_query::QueryTab>> {
+        self.open_script(connection, path, window, cx);
+        self.conns.get(connection).and_then(|c| c.all().find(|q| crate::scripts::tab_file(q, cx).as_deref() == Some(path)).cloned())
+    }
+
+    /// Query tabs the agent may read: those on connections in agent mode.
+    pub(crate) fn shared_files(&self, cx: &gpui_kit::App) -> Vec<Entity<jnana_query::QueryTab>> {
+        self.conns
+            .tabs()
+            .iter()
+            .filter(|c| AgentMode::is_on(c.id, cx))
+            .flat_map(|c| c.all().cloned().collect::<Vec<_>>())
+            .collect()
+    }
+
     pub(crate) fn show_agent_tab(&mut self, tab: &Entity<TerminalTab>, window: &mut Window, cx: &mut Context<Self>) {
         let connection = tab.read(cx).connection();
         if self.conns.active_id() == Some(connection) && self.conns.front_other() == Some(tab.entity_id().as_u64()) {
@@ -110,6 +134,10 @@ impl Workspace {
             cx.notify();
         });
         let Some(entry) = entry else { return };
+        if let Some(file) = entry.file.as_ref().and_then(|f| f.upgrade()) {
+            self.show_tab(file.entity_id(), window, cx);
+            return;
+        }
         let Some(tab) = entry.tab.and_then(|t| t.upgrade()) else { return };
         self.select_terminal(&tab, window, cx);
         if let Some(block) = entry.block {

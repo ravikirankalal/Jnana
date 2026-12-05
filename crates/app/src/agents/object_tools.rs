@@ -163,7 +163,10 @@ async fn dry_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
         _ => format!("BEGIN;\n{sql};\nROLLBACK;"),
     };
     let reason = str_arg(args, "reason").map(|r| format!("Dry run, rolled back: {r}")).unwrap_or_else(|| "Dry run, rolled back".into());
-    super::tools::run_input(client, &with(args, &input, &reason), t, cx).await
+    let mut a = with(args, &input, &reason);
+    // Activity names the statement, not the BEGIN around it.
+    a["_title"] = json!(format!("Dry run: {sql}"));
+    super::tools::run_input(client, &a, t, cx).await
 }
 
 /// The schemas `tools/list` gives, after phase 8's and the collab tools.

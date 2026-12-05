@@ -89,7 +89,12 @@ Every tool returns JSON. Errors are `{ "error": { "code", "message", "hint" } }`
 | `recent_runs` | (phase 8) | unchanged | – |
 | `describe`, `search_objects` | object / text | columns, keys, indexes; matches | 9b |
 | `explain`, `dry_run` | `sql`, `reason` | the plan; the rows a write would touch, then rolled back | 9b |
-| `open_file`, `edit_file`, `save_file`, `run_file`, `export` | – | query tabs and files, with a labelled co-editing cursor | 9b |
+| `open_file` | `path` (in the connection's Jnana folder), `text?` (creates), `reason` | a query tab in front with the agent's strip ("Claude Code is working in this file with you"); its id and numbered text | 9b |
+| `read_file` | `file?` | numbered text, unsaved changes included; the agent's files or any on a connection in agent mode | 9b |
+| `edit_file` | `file?`, `start_line`, `end_line?`, `text`, `reason` | lines replaced through the editor: one ⌘Z undoes it, the user's cursor and selection stay | 9b |
+| `save_file` | `file?` | saved | 9b |
+| `run_file` | `file?`, `statement?`, `reason` | runs as Run file would, confirmations included; read and write access only (read-only agents run in the terminal or ask the user). Messages and the first 50 rows as TSV | 9b |
+| `export` | – | results to the exports folder | 9b-3 |
 | `table_*` | – | filter, highlight and edit in a table tab | 9c |
 | `compare_schema` | – | – | 9c |
 

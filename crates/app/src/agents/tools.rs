@@ -25,7 +25,7 @@ pub const TOOLS: [&str; 6] = ["list_connections", "open_terminal", "run", "read_
 
 /// Whether `name` is one of the agents' tools (phase 8's or phase 9's).
 pub fn is_tool(name: &str) -> bool {
-    TOOLS.contains(&name) || super::collab_tools::TOOLS.contains(&name) || super::object_tools::TOOLS.contains(&name)
+    TOOLS.contains(&name) || super::collab_tools::TOOLS.contains(&name) || super::object_tools::TOOLS.contains(&name) || super::file_tools::TOOLS.contains(&name)
 }
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -70,7 +70,10 @@ pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, 
             Some(res) => res,
             None => match Box::pin(super::object_tools::run(client, other, args, t, cx)).await {
                 Some(res) => res,
-                None => Err(format!("unknown tool {other}")),
+                None => match Box::pin(super::file_tools::run(client, other, args, t, cx)).await {
+                    Some(res) => res,
+                    None => Err(format!("unknown tool {other}")),
+                },
             },
         },
     }
@@ -269,7 +272,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     let (step, entry) = super::collab_tools::begin_step(
         &tab,
         jnana_terminal::RunBy::Agent,
-        &sql,
+        str_arg(args, "_title").unwrap_or(&sql),
         &reason,
         crate::agent_steps::AgentState::Working("Running a statement".into()),
         cx,
@@ -453,6 +456,7 @@ pub fn tool_list() -> Vec<Value> {
     .into_iter()
     .chain(super::collab_tools::tool_list())
     .chain(super::object_tools::tool_list())
+    .chain(super::file_tools::tool_list())
     .collect()
 }
 
@@ -465,7 +469,7 @@ mod tests {
         let list = tool_list();
         let names: Vec<&str> = list.iter().map(|t| t["name"].as_str().unwrap()).collect();
         let all: Vec<&str> =
-            TOOLS.iter().chain(super::super::collab_tools::TOOLS.iter()).chain(super::super::object_tools::TOOLS.iter()).copied().collect();
+            TOOLS.iter().chain(super::super::collab_tools::TOOLS.iter()).chain(super::super::object_tools::TOOLS.iter()).chain(super::super::file_tools::TOOLS.iter()).copied().collect();
         assert_eq!(names, all);
         let run = list.iter().find(|t| t["name"] == "run").unwrap();
         assert_eq!(run["inputSchema"]["required"], json!(["sql", "reason"]));
