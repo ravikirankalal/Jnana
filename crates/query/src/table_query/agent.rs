@@ -29,6 +29,8 @@ pub struct TableRows {
     pub shown: usize,
     /// The server had more than the limit fetched.
     pub truncated: bool,
+    /// What the empty state says when no rows show.
+    pub empty: Option<String>,
 }
 
 /// A filter operator from a word ("=", "contains", "is_null"…).
@@ -120,7 +122,8 @@ impl ResultsControls {
         let columns: Vec<String> = g.columns().iter().map(|c| c.name.clone()).collect();
         let shown = g.row_count();
         let rows = (0..shown.min(max)).map(|r| (0..columns.len()).map(|c| g.value(r, c).map(str::to_string)).collect()).collect();
-        Some(TableRows { columns, rows, shown, truncated: g.truncated() })
+        let empty = (shown == 0).then(|| g.empty_text().title);
+        Some(TableRows { columns, rows, shown, truncated: g.truncated(), empty })
     }
 
     /// Marks shown rows (0-based) and puts a note under the grid; empty

@@ -21,7 +21,7 @@ pub mod txn;
 
 pub use export::ExportFormat;
 pub use formats::{FormatOptions, ResultRows, TextFormat};
-pub use grid::{GridRequest, RequestHandler, ResultsGrid};
+pub use grid::{EmptyNote, EmptyText, GridRequest, RequestHandler, ResultsGrid};
 pub use plan::{PlanGrid, PlanNode};
 pub use file::SaveOutcome;
 pub use jnana_scripts::SaveState;

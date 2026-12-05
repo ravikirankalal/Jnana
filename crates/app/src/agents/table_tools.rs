@@ -95,6 +95,7 @@ fn rows_json(tab: &Entity<QueryTab>, max: usize, cx: &mut AsyncApp) -> Value {
                 "columns": r.columns,
                 "rows": r.rows,
                 "shown": r.shown,
+                "empty": r.empty,
                 "more_on_server": r.truncated,
                 "unsaved_changes": c.agent_pending(cx),
             }),

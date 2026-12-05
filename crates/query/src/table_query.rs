@@ -41,7 +41,7 @@ use uuid::Uuid;
 
 use crate::edit::{self, DoneChoice, EditSession, ReviewEvent, ReviewPanel};
 use crate::find::{FindBar, FindEvent};
-use crate::grid::{GridRequest, ResultsGrid};
+use crate::grid::{EmptyNote, GridRequest, ResultsGrid};
 use crate::logic::compare_cells;
 use crate::tab::QueryTab;
 
@@ -281,9 +281,16 @@ impl ResultsControls {
         let local = (self.table.is_none() && self.query.is_refined()).then(|| self.query.clone());
         let server_sort = if from_table { self.query.sorts.first().cloned() } else { None };
         let find = self.find.read(cx).is_open().then(|| self.find.read(cx).query(cx));
+        // Why the table query's result is empty: its filters, or the table.
+        let empty_note = match (&self.table, from_table) {
+            (Some(t), true) if self.query.filters.is_empty() => Some(EmptyNote::EmptyTable(t.target.name.clone())),
+            (Some(t), true) => Some(EmptyNote::Filtered { filters: self.query.filters.len(), table: t.target.name.clone() }),
+            _ => None,
+        };
         table.update(cx, |t, cx| {
             let grid = t.delegate_mut();
             grid.set_request_handler(Some(handler));
+            grid.set_empty_note(empty_note);
             if let Some((name, desc)) = server_sort {
                 let c = grid.column_index(&name);
                 grid.set_server_sort(c.map(|c| (c, desc)));
@@ -373,6 +380,10 @@ impl ResultsControls {
             GridRequest::FilterValue { column: c, value, exclude } => {
                 let Some(col) = column(c, cx) else { return };
                 self.filter_by_value(&col, value, exclude, window, cx);
+            }
+            GridRequest::ClearFilters => {
+                self.query.filters.clear();
+                self.query_changed(window, cx);
             }
         }
     }

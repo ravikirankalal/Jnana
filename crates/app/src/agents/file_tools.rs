@@ -373,7 +373,8 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
             let rows = g.export_rows();
             let n = rows.len().min(RESULT_ROWS);
             let shown = rows.only(&(0..n).collect::<Vec<_>>());
-            json!({ "rows": g.row_count(), "tsv": shown.render(TextFormat::Tsv, &Default::default()), "truncated": g.row_count() > RESULT_ROWS || g.truncated() })
+            let empty = (g.row_count() == 0).then(|| g.empty_text().title);
+            json!({ "rows": g.row_count(), "empty": empty, "tsv": shown.render(TextFormat::Tsv, &Default::default()), "truncated": g.row_count() > RESULT_ROWS || g.truncated() })
         });
         json!({ "step": step, "running": timed_out, "failed": failed, "messages": messages, "result": result })
     });

@@ -104,19 +104,60 @@ fn engine_word(engine: Engine) -> &'static str {
 }
 
 fn parse_engine(s: &str) -> Result<Engine, String> {
-    match s.to_ascii_lowercase().as_str() {
-        "postgres" | "postgresql" | "pg" => Ok(Engine::Postgres),
-        "mysql" | "mariadb" => Ok(Engine::MySql),
-        "oracle" => Ok(Engine::Oracle),
-        other => Err(format!("engine {other}: use postgres, mysql or oracle")),
+    match s.trim().to_ascii_lowercase().as_str() {
+        "postgres" | "postgresql" | "pg" | "psql" => Ok(Engine::Postgres),
+        "mysql" | "mariadb" | "maria" => Ok(Engine::MySql),
+        "oracle" | "ora" => Ok(Engine::Oracle),
+        other => Err(match closest(other, &["postgres", "mysql", "oracle"]) {
+            Some(near) => format!("engine {other}: did you mean \"{near}\"? Use postgres, mysql or oracle"),
+            None => format!("engine {other}: use postgres, mysql or oracle"),
+        }),
     }
 }
 
+/// Environments by name, with the usual short forms (dev, prod, …).
 fn parse_environment(s: &str) -> Result<Environment, String> {
-    Environment::ALL
-        .into_iter()
-        .find(|e| e.label().eq_ignore_ascii_case(s))
-        .ok_or_else(|| format!("environment {s}: use production, staging, development or local"))
+    let word = s.trim().to_ascii_lowercase();
+    let alias = match word.as_str() {
+        "prod" | "prd" | "live" => Some(Environment::Production),
+        "stage" | "stg" | "staging" | "uat" => Some(Environment::Staging),
+        "dev" | "develop" => Some(Environment::Development),
+        "localhost" => Some(Environment::Local),
+        _ => None,
+    };
+    alias.or_else(|| Environment::ALL.into_iter().find(|e| e.label().eq_ignore_ascii_case(&word))).ok_or_else(|| {
+        match closest(&word, &["production", "staging", "development", "local"]) {
+            Some(near) => format!("environment {s}: did you mean \"{near}\"? Use production, staging, development or local"),
+            None => format!("environment {s}: use production, staging, development or local"),
+        }
+    })
+}
+
+/// The choice `word` is a likely slip for: one it starts, or within two
+/// edits of it.
+fn closest<'a>(word: &str, choices: &[&'a str]) -> Option<&'a str> {
+    if word.len() < 2 {
+        return None;
+    }
+    let distance = |a: &str, b: &str| {
+        let b: Vec<char> = b.chars().collect();
+        let mut row: Vec<usize> = (0..=b.len()).collect();
+        for (i, ca) in a.chars().enumerate() {
+            let mut prev = row[0];
+            row[0] = i + 1;
+            for (j, cb) in b.iter().enumerate() {
+                let next = (prev + usize::from(ca != *cb)).min(row[j] + 1).min(row[j + 1] + 1);
+                prev = row[j + 1];
+                row[j + 1] = next;
+            }
+        }
+        row[b.len()]
+    };
+    choices
+        .iter()
+        .copied()
+        .filter(|c| c.starts_with(word) || distance(word, c) <= 2)
+        .min_by_key(|c| distance(word, c))
 }
 
 fn status_word(status: &ConnStatus) -> (String, Option<String>) {
@@ -605,6 +646,11 @@ mod tests {
         assert_eq!(parse_engine("MariaDB"), Ok(Engine::MySql));
         assert!(parse_engine("sqlite").is_err());
         assert_eq!(parse_environment("production"), Ok(Environment::Production));
+        assert_eq!(parse_environment("dev"), Ok(Environment::Development));
+        assert_eq!(parse_environment("Prod"), Ok(Environment::Production));
+        assert!(parse_environment("devlopment").unwrap_err().contains("did you mean \"development\""));
+        assert!(parse_engine("orcale").unwrap_err().contains("did you mean \"oracle\""));
+        assert!(parse_engine("sqlite").unwrap_err().starts_with("engine sqlite: use"));
         assert_eq!(parse_keys("ctrl-c escape").map(|k| k.len()), Ok(2));
         assert!(parse_keys("  ").is_err());
     }

@@ -77,6 +77,27 @@ pub enum GridRequest {
     Filter(usize),
     /// "Filter by this value" / "Exclude this value".
     FilterValue { column: usize, value: Option<String>, exclude: bool },
+    /// "Clear filters" on the empty state: drop every filter.
+    ClearFilters,
+}
+
+/// Why a table tab's result has no rows, for the empty state (a regular
+/// tab's result needs none: its filters are the grid's own).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EmptyNote {
+    /// The table query's filters (this many) matched nothing in `table`.
+    Filtered { filters: usize, table: String },
+    /// The table has no rows.
+    EmptyTable(String),
+}
+
+/// What the empty state says: its title, one line, and whether it offers
+/// Clear filters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmptyText {
+    pub title: String,
+    pub line: String,
+    pub clear_filters: bool,
 }
 
 pub type RequestHandler = Rc<dyn Fn(GridRequest, &mut Window, &mut App)>;
@@ -137,6 +158,8 @@ pub struct ResultsGrid {
     editor: Option<CellEditor>,
     /// Data rows an agent marked (phase 9c): tinted in the warning tone.
     marked: BTreeSet<usize>,
+    /// Why a table tab's result is empty (see [`EmptyNote`]).
+    empty_note: Option<EmptyNote>,
     on_request: Option<RequestHandler>,
 }
 
@@ -171,6 +194,7 @@ impl ResultsGrid {
             edit: None,
             editor: None,
             marked: BTreeSet::new(),
+            empty_note: None,
             on_request: None,
         }
     }
@@ -195,6 +219,42 @@ impl ResultsGrid {
     /// The hidden data columns.
     pub fn hidden_columns(&self) -> Vec<usize> {
         self.hidden.iter().copied().collect()
+    }
+
+    /// Why a table tab's result is empty; `None` for a query's result.
+    pub fn set_empty_note(&mut self, note: Option<EmptyNote>) {
+        self.empty_note = note;
+    }
+
+    /// What the empty state says when no rows show: the filters that hide
+    /// them, the empty table, or a query that matched nothing.
+    pub fn empty_text(&self) -> EmptyText {
+        let hide = |n: usize| if n == 1 { "1 filter hides".to_string() } else { format!("{n} filters hide") };
+        let local = self.local.as_ref().map_or(0, |q| q.filters.len());
+        let fetched = self.fetched_rows();
+        if local > 0 && fetched > 0 {
+            let rows = if fetched == 1 { "the only row".to_string() } else { format!("all {fetched} rows") };
+            return EmptyText { title: "No rows match these filters".into(), line: format!("{} {rows}.", hide(local)), clear_filters: true };
+        }
+        match &self.empty_note {
+            Some(EmptyNote::Filtered { filters, table }) => EmptyText {
+                title: "No rows match these filters".into(),
+                line: format!("{} every row of {table}.", hide(*filters)),
+                clear_filters: true,
+            },
+            Some(EmptyNote::EmptyTable(table)) => {
+                EmptyText { title: format!("{table} is empty"), line: "The table has no rows yet.".into(), clear_filters: false }
+            }
+            None => EmptyText {
+                title: "No rows".into(),
+                line: if self.columns.is_empty() {
+                    "The query ran and matched nothing.".into()
+                } else {
+                    "The query ran and matched nothing. The columns it would return are above.".into()
+                },
+                clear_filters: false,
+            },
+        }
     }
 
     /// A regular tab's local filters and sort, when they narrow or order
@@ -985,6 +1045,34 @@ impl TableDelegate for ResultsGrid {
 
     fn rows_count(&self, _: &App) -> usize {
         self.table_rows()
+    }
+
+    /// No rows: what happened, in a title and one line (canvas "Empty
+    /// results say what happened"); filters offer Clear filters.
+    fn render_empty(&mut self, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        let text = self.empty_text();
+        let theme = cx.theme();
+        let icon = if text.clear_filters { Icon::new(AppIcon::Filter) } else { Icon::new(IconName::Inbox) };
+        let handler = self.on_request.clone();
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_1p5()
+            .px_4()
+            .text_sm()
+            .child(icon.size_5().text_color(theme.muted_foreground))
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(text.title))
+            .child(div().max_w(rems(26.)).text_center().text_color(theme.muted_foreground).child(text.line))
+            .when(text.clear_filters && handler.is_some(), |d| {
+                d.child(div().mt_1().child(Button::new("empty-clear-filters").outline().small().label("Clear filters").on_click(
+                    move |_, window, cx| {
+                        if let Some(handler) = &handler {
+                            handler(GridRequest::ClearFilters, window, cx);
+                        }
+                    },
+                )))
+            })
     }
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
