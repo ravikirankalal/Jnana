@@ -132,6 +132,7 @@ fn done(stmt: usize, sql: &str, outcome: StreamOutcome) -> StreamEvent {
             error_kind: None,
             note: None,
             sent: true,
+            notices: Vec::new(),
             kind: Engine::Postgres.dialect().statement_kind(sql),
         },
     }

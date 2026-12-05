@@ -18,7 +18,8 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::highlighter::SyntaxHighlighter;
-use gpui_kit::component::input::{Editor, Rope};
+use gpui_kit::component::input::{Editor, Input, Rope};
+use gpui_kit::component::radio::Radio;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme, h_flex, v_flex};
@@ -32,7 +33,7 @@ use jnana_db::Engine;
 use jnana_ui::AppIcon;
 
 use super::{TerminalEvent, TerminalTab};
-use crate::block::{self, Block, CopyFormat, CopyPart, Faint, LabelTone, Line, LineKind, Look, Mark, SpanKind, faint_ranges};
+use crate::block::{self, Block, CopyFormat, CopyPart, Faint, LabelTone, Line, LineKind, Look, Mark, RunBy, SpanKind, faint_ranges};
 use crate::highlight;
 use crate::prompt::{self, Pill, PillKind, Tone, TxnShown};
 
@@ -55,7 +56,7 @@ const CHAR_WIDTH: f32 = 0.6;
 const EDITOR_INSET: Pixels = gpui_kit::px(4.);
 
 /// The gutter's cell on a transcript row, one row high.
-fn gutter_cell(line_h: Pixels) -> gpui_kit::Div {
+pub(super) fn gutter_cell(line_h: Pixels) -> gpui_kit::Div {
     div().w(rems(0.875)).h(line_h).flex_none().flex().items_center().justify_center()
 }
 
@@ -317,6 +318,21 @@ impl TerminalTab {
                 d.child(Button::new("terminal-connect").label("Connect").small().primary().on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))))
             })
             .when_some(txn, |d, (text, color)| d.child(div().whitespace_nowrap().text_color(color).child(text)))
+            .when_some(self.agent_mode(), |d, on| {
+                d.child(
+                    h_flex()
+                        .gap_1p5()
+                        .text_color(theme.foreground)
+                        .child("Agent mode")
+                        .child(
+                            gpui_kit::component::switch::Switch::new("terminal-agent-mode")
+                                .checked(on)
+                                .small()
+                                .accessibility_label("Agent mode")
+                                .on_change(cx.listener(|_, value: &bool, _, cx| cx.emit(TerminalEvent::SetAgentMode(*value)))),
+                        ),
+                )
+            })
             .when(production, |d| {
                 d.child(div().px_1p5().rounded(theme.radius).bg(jnana_ui::tokens::danger_tint(cx)).text_color(theme.danger).child("Production"))
             })
@@ -388,6 +404,74 @@ impl TerminalTab {
     /// transaction's rail (`rail`: before and after it); status, time and
     /// clock sit over its first line, at the right.
     #[allow(clippy::too_many_arguments)]
+    /// One output line of a block: its kind's colour, its look, a file
+    /// link, or a result row's spans.
+    fn render_line(
+        &self,
+        block: &Block,
+        l: &Line,
+        line_h: Pixels,
+        tab: &gpui_kit::WeakEntity<Self>,
+        faint: &dyn Fn(Faint) -> HighlightStyle,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let color = match l.kind {
+            LineKind::Out | LineKind::Statement => theme.foreground,
+            LineKind::Muted => theme.muted_foreground,
+            LineKind::Error => theme.danger,
+            LineKind::Refused => theme.warning,
+            // A labelled note: the label has the tone, the text reads plain.
+            LineKind::Note if matches!(l.look, Look::Label { .. }) => theme.foreground,
+            LineKind::Note => theme.warning,
+        };
+        let text = if l.text.is_empty() { " ".to_string() } else { l.text.clone() };
+        let line = div()
+            .flex_none()
+            .whitespace_nowrap()
+            .text_color(color)
+            .when(l.kind == LineKind::Statement, |d| d.font_weight(gpui_kit::FontWeight::SEMIBOLD));
+        if l.link.is_none()
+            && let Some(drawn) = self.render_look(l, &text, line_h, cx)
+        {
+            return drawn;
+        }
+        match &l.link {
+            Some(path) => {
+                let (path, tab) = (path.clone(), tab.clone());
+                line.child(
+                    div()
+                        .id(SharedString::from(format!("link-{}-{}", block.id, path.display())))
+                        .cursor_pointer()
+                        .text_color(theme.primary)
+                        .underline()
+                        .child(text)
+                        .on_click(move |_, _, cx| {
+                            _ = tab.update(cx, |_, cx| cx.emit(TerminalEvent::OpenFile(path.clone())));
+                        }),
+                )
+                .into_any_element()
+            }
+            // A result line: headings semibold, rules faint, NULLs muted
+            // (the console's spans).
+            None if !l.spans.is_empty() => {
+                let ranges = result_highlights(&text, &l.spans, self.colour_results, theme);
+                line.child(StyledText::new(text).with_highlights(ranges)).into_any_element()
+            }
+            // Other client output (catalog commands, older blocks): NULLs
+            // and the table's rules drawn faint.
+            None if l.kind == LineKind::Out => {
+                let ranges: Vec<_> = faint_ranges(&text).into_iter().map(|(r, f)| (r, faint(f))).collect();
+                if ranges.is_empty() {
+                    line.child(text).into_any_element()
+                } else {
+                    line.child(StyledText::new(text).with_highlights(ranges)).into_any_element()
+                }
+            }
+            None => line.child(text).into_any_element(),
+        }
+    }
+
     fn render_block(
         &self,
         ix: usize,
@@ -396,13 +480,19 @@ impl TerminalTab {
         level: u8,
         line_h: Pixels,
         gate: Option<AnyElement>,
+        kinds: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
         let selected = self.selected == Some(ix);
+        let by = block.by();
         let bg = if selected { theme.selection } else { theme.background };
         // The mark, ringed in the row's background so it sits over the rail.
+        let dry_run = block.agent.as_ref().is_some_and(|a| a.dry_run);
+        let approved = block.agent.as_ref().and_then(|a| a.approved.clone());
         let gutter: AnyElement = match block.mark {
+            // A dry run: ↺, never the run's dot (issue #85).
+            Mark::Ok if dry_run => div().bg(bg).text_color(theme.muted_foreground).child("↺").into_any_element(),
             // A small dot in the success tone; primary for the settings
             // sheet's blocks.
             Mark::Ok => div()
@@ -433,12 +523,24 @@ impl TerminalTab {
         let starts = vec![true; lines.len()];
         let styles = self.sql_styles(&block.input, theme);
         let mut offset = 0;
-        let statement = v_flex().flex_none().children(lines.iter().map(|text| {
+        let last_line = lines.len().saturating_sub(1);
+        let statement = v_flex().flex_none().children(lines.iter().enumerate().map(|(li, text)| {
             let range = offset..offset + text.len();
             offset = range.end + 1;
+            // A dry run's BEGIN and ROLLBACK are Jnana's, not the agent's.
+            if dry_run && (li == 0 || li == last_line) && is_dry_run_wrapper(text) {
+                return h_flex()
+                    .h(line_h)
+                    .gap_2()
+                    .whitespace_nowrap()
+                    .text_color(rule_color(theme))
+                    .child(text.to_string())
+                    .child(div().font_family(theme.font_family.clone()).text_size(theme.font_size * 0.85).child("· added by Jnana"))
+                    .into_any_element();
+            }
             let highlights = highlight::slice(&styles, range);
             let text = if text.is_empty() { " ".to_string() } else { text.to_string() };
-            div().h(line_h).whitespace_nowrap().text_color(theme.foreground).child(StyledText::new(text).with_highlights(highlights))
+            div().h(line_h).whitespace_nowrap().text_color(theme.foreground).child(StyledText::new(text).with_highlights(highlights)).into_any_element()
         }));
         let input_rows = h_flex()
             .flex_none()
@@ -448,62 +550,67 @@ impl TerminalTab {
         let (visible, hidden) = block.visible();
         let tab = cx.weak_entity();
         let faint = |f: Faint| HighlightStyle { color: Some(if f == Faint::Null { theme.muted_foreground } else { rule_color(theme) }), ..Default::default() };
-        let lines = visible.iter().map(|l| {
-            let color = match l.kind {
-                LineKind::Out | LineKind::Statement => theme.foreground,
-                LineKind::Muted => theme.muted_foreground,
-                LineKind::Error => theme.danger,
-                LineKind::Refused => theme.warning,
-                // A labelled note: the label has the tone, the text reads plain.
-                LineKind::Note if matches!(l.look, Look::Label { .. }) => theme.foreground,
-                LineKind::Note => theme.warning,
-            };
-            let text = if l.text.is_empty() { " ".to_string() } else { l.text.clone() };
-            let line = div()
-                .flex_none()
-                .whitespace_nowrap()
-                .text_color(color)
-                .when(l.kind == LineKind::Statement, |d| d.font_weight(gpui_kit::FontWeight::SEMIBOLD));
-            if l.link.is_none()
-                && let Some(drawn) = self.render_look(l, &text, line_h, cx)
-            {
-                return drawn;
-            }
-            match &l.link {
-                Some(path) => {
-                    let (path, tab) = (path.clone(), tab.clone());
-                    line.child(
-                        div()
-                            .id(SharedString::from(format!("link-{}-{}", block.id, path.display())))
-                            .cursor_pointer()
-                            .text_color(theme.primary)
-                            .underline()
-                            .child(text)
-                            .on_click(move |_, _, cx| {
-                                _ = tab.update(cx, |_, cx| cx.emit(TerminalEvent::OpenFile(path.clone())));
-                            }),
-                    )
-                    .into_any_element()
-                }
-                // A result line: headings semibold, rules faint, NULLs muted
-                // (the console's spans).
-                None if !l.spans.is_empty() => {
-                    let ranges = result_highlights(&text, &l.spans, self.colour_results, theme);
-                    line.child(StyledText::new(text).with_highlights(ranges)).into_any_element()
-                }
-                // Other client output (catalog commands, older blocks): NULLs
-                // and the table's rules drawn faint.
-                None if l.kind == LineKind::Out => {
-                    let ranges: Vec<_> = faint_ranges(&text).into_iter().map(|(r, f)| (r, faint(f))).collect();
-                    if ranges.is_empty() {
-                        line.child(text).into_any_element()
-                    } else {
-                        line.child(StyledText::new(text).with_highlights(ranges)).into_any_element()
-                    }
-                }
-                None => line.child(text).into_any_element(),
+        // Rows the agent highlighted (phase 9), as indices into `lines`.
+        let marked: std::collections::HashSet<usize> = {
+            let rows = block.data_rows();
+            block.highlight.iter().filter_map(|r| rows.get(*r).copied()).collect()
+        };
+        let lines = visible.iter().enumerate().map(|(li, l)| (marked.contains(&li), l)).map(|(hl, l)| {
+            let drawn = self.render_line(block, l, line_h, &tab, &faint, cx);
+            if hl {
+                div().flex_none().bg(theme.warning.opacity(0.14)).text_color(theme.warning).font_weight(FontWeight::SEMIBOLD).child(drawn).into_any_element()
+            } else {
+                drawn
             }
         });
+        // Shown as CSV, JSON, a summary… (phase 9b) in place of the lines.
+        let shaped = self.render_show_as(block, line_h, cx);
+        let hidden = if shaped.is_some() { 0 } else { hidden };
+        let note = block.note.as_ref().map(|n| {
+            let by = block.note_by.clone().or_else(|| block.agent.as_ref().map(|a| a.name.clone())).or_else(|| self.agent_name().map(str::to_string));
+            h_flex()
+                .items_start()
+                .gap(rems(0.375))
+                .my_1()
+                .max_w(rems(40.))
+                .px_3()
+                .py_1()
+                .border_l_2()
+                .border_color(theme.primary)
+                .bg(theme.primary.opacity(0.07))
+                .font_family(theme.font_family.clone())
+                .text_size(theme.font_size)
+                .whitespace_normal()
+                .children(by.map(|by| {
+                    h_flex()
+                        .flex_none()
+                        .gap(rems(0.25))
+                        .items_center()
+                        .text_color(theme.primary)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
+                        .child(by)
+                }))
+                .child(div().min_w_0().child(n.clone()))
+        });
+        // What the dry run or the approved run came to, in words.
+        let outcome_line = match (dry_run, &approved, block.mark) {
+            (true, _, Mark::Ok) => Some((format!("↺ Rolled back. Nothing changed in {}.", self.connection_name(cx)), theme.muted_foreground)),
+            (true, _, Mark::Error) => Some((format!("↺ It failed and was rolled back. Nothing changed in {}.", self.connection_name(cx)), theme.muted_foreground)),
+            (false, Some(how), Mark::Ok) => {
+                let committed = block.input.trim_end().to_uppercase().ends_with("COMMIT;");
+                let words = if committed {
+                    "and committed"
+                } else if how.starts_with("without asking") {
+                    "without asking"
+                } else {
+                    "after your OK"
+                };
+                Some((format!("● Ran in {} {words}.", self.connection_name(cx)), theme.success))
+            }
+            _ => None,
+        }
+        .map(|(text, color)| div().py(rems(0.25)).font_family(theme.font_family.clone()).text_size(theme.font_size * 0.92).text_color(color).child(text));
         let block_id = block.id;
         let (format, has_table, has_sql) = (self.copy_format, block.table.is_some(), !block.statements.is_empty());
         let menu_tab = cx.weak_entity();
@@ -564,6 +671,22 @@ impl TerminalTab {
                 v_flex()
                     .flex_1()
                     .min_w_0()
+                    .when(kinds, |d| {
+                        // The kind's rail (phase 9 decision 5): solid for the
+                        // agent, dashed when it assisted, neutral for Jnana.
+                        let color = match by {
+                            RunBy::You => gpui_kit::transparent_black(),
+                            // A dry run: grey and dashed (issue #85).
+                            RunBy::Agent if dry_run => theme.muted_foreground.opacity(0.6),
+                            RunBy::Agent | RunBy::Assisted => theme.primary.opacity(0.45),
+                            RunBy::Jnana => theme.border,
+                        };
+                        d.pl_2()
+                            .border_l_2()
+                            .border_color(color)
+                            .when(by == RunBy::Assisted || dry_run, |d| d.border_dashed())
+                            .when(dry_run, |d| d.bg(theme.muted.opacity(0.35)))
+                    })
                     .child(
                         // The block's own sideways scroll: its rows are its
                         // direct children at their full width (items_start),
@@ -575,8 +698,16 @@ impl TerminalTab {
                             .items_start()
                             .overflow_x_scroll()
                             .restrict_scroll_to_axis()
+                            // Who ran it (phase 9): once an agent worked in
+                            // this terminal, every block says so.
+                            .when(kinds, |d| d.child(self.run_header(block, by, cx)))
                             .child(input_rows)
-                            .children(lines)
+                            .map(|d| match shaped {
+                                Some(panel) => d.child(panel),
+                                None => d.children(lines),
+                            })
+                            .children(note)
+                            .children(outcome_line)
                             .when(hidden > 0, |d| {
                                 d.child(
                                     div().py_1().child(
@@ -758,9 +889,16 @@ impl TerminalTab {
         let cursor = if w.txn == TxnShown::Failed { theme.danger } else { theme.primary };
         let starts = self.input_row_starts(cx);
         let rows = starts.len().max(1);
-        // While a statement runs, its block shows the time and how to stop it.
-        let right: Option<AnyElement> =
-            self.running.is_none().then_some(self.last_run).flatten().map(|(mark, elapsed, _)| status_item(mark, prompt::duration(elapsed), theme));
+        // While an agent's ask waits, the prompt it filled says so (yellow,
+        // the waiting colour of the Agent page). While a statement runs, its
+        // block shows the time and how to stop it.
+        let waiting = (self.ask().is_some() || self.pending_question().is_some()).then(|| {
+            let dot = div().size(rems(0.4)).rounded_full().bg(theme.warning).into_any_element();
+            right_item(Some(dot), "Waiting for you".into(), theme.warning)
+        });
+        let right: Option<AnyElement> = waiting.or_else(|| {
+            self.running.is_none().then_some(self.last_run).flatten().map(|(mark, elapsed, _)| status_item(mark, prompt::duration(elapsed), theme))
+        });
         let first = h_flex().child(live_pills(&pills, cx).mr(rems(0.5))).child(cursor_mark(cursor, true));
         h_flex()
             .id("terminal-prompt-line")
@@ -857,11 +995,27 @@ fn copy_menu(
 ) -> PopupMenu {
     let grid_tab = tab.clone();
     let history_tab = tab.clone();
+    let show_tab = tab.clone();
     copy_items(menu, tab, ix, format, has_table, window, cx)
         .separator()
         .item(PopupMenuItem::new("Open in grid").disabled(!has_sql || !has_table).on_click(move |_, _, cx| {
             _ = grid_tab.update(cx, |t, cx| t.open_in_grid(ix, cx));
         }))
+        .when(has_table, |menu| {
+            let show_tab = show_tab.clone();
+            menu.submenu("Show as", window, cx, move |mut submenu, _, cx| {
+                let current = show_tab.upgrade().and_then(|t| t.read(cx).blocks().get(ix).map(|b| (b.id, b.show_as)));
+                for f in block::ShowAs::ALL {
+                    let tab = show_tab.clone();
+                    submenu = submenu.item(PopupMenuItem::new(f.label()).checked(current.is_some_and(|(_, s)| s == f)).on_click(move |_, _, cx| {
+                        if let Some((id, _)) = current {
+                            _ = tab.update(cx, |t, cx| t.set_show_as(id, f, cx));
+                        }
+                    }));
+                }
+                submenu
+            })
+        })
         .when(SHOW_HISTORY, |menu| {
             menu.item(PopupMenuItem::new("Show result history").icon(Icon::new(AppIcon::ResultHistory)).disabled(!has_sql).on_click(move |_, _, cx| {
                 _ = history_tab.update(cx, |t, cx| t.show_history(ix, cx));
@@ -904,6 +1058,335 @@ fn copy_items(
         .item(item("Copy both", CopyPart::Both(format), tab))
 }
 
+impl TerminalTab {
+    /// A block's header once an agent works in the terminal: who ran it,
+    /// why, and the agent's Step chip (phase 9 decision 5).
+    fn run_header(&self, block: &Block, by: RunBy, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let name = block.agent.as_ref().map(|a| a.name.clone()).or_else(|| self.agent_name().map(str::to_string)).unwrap_or_else(|| "Agent".into());
+        let icon = |i: IconName, c: Hsla| Icon::new(i).xsmall().text_color(c).into_any_element();
+        let bot = || Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary).into_any_element();
+        let strong = |t: String, c: Hsla| div().flex_none().text_color(c).font_weight(FontWeight::SEMIBOLD).child(t).into_any_element();
+        let mut parts: Vec<AnyElement> = Vec::new();
+        // Dry run, or Ran after the user's OK (issue #85).
+        let tag = |text: &'static str, dashed: bool, c: Hsla| {
+            let t = div().flex_none().px(rems(0.375)).rounded(theme.radius).text_size(theme.font_size * 0.92).font_weight(FontWeight::SEMIBOLD).child(text);
+            if dashed { t.border_1().border_dashed().border_color(c).text_color(c) } else { t.bg(c).text_color(theme.background) }
+        };
+        if let Some(a) = block.agent.as_ref() {
+            if a.dry_run {
+                parts.push(tag("Dry run", true, theme.muted_foreground).into_any_element());
+            } else if a.approved.is_some() && block.mark == Mark::Ok {
+                parts.push(tag("Ran", false, theme.success).into_any_element());
+            }
+        }
+        match by {
+            RunBy::You => {
+                parts.push(icon(IconName::User, theme.muted_foreground));
+                parts.push(strong("You".into(), theme.foreground));
+            }
+            RunBy::Agent => {
+                parts.push(bot());
+                parts.push(strong(name, theme.primary));
+            }
+            RunBy::Assisted => {
+                parts.push(icon(IconName::User, theme.muted_foreground));
+                parts.push(bot());
+                parts.push(strong("You".into(), theme.foreground));
+                parts.push(div().flex_none().child("assisted by").into_any_element());
+                parts.push(strong(name, theme.primary));
+            }
+            RunBy::Jnana => {
+                parts.push(Icon::new(AppIcon::Brand).xsmall().text_color(theme.muted_foreground).into_any_element());
+                parts.push(strong("Jnana".into(), theme.muted_foreground));
+                parts.push(div().flex_none().child("· from your change in Terminal settings").into_any_element());
+            }
+        }
+        let agent = block.agent.as_ref().filter(|_| matches!(by, RunBy::Agent | RunBy::Assisted));
+        if let Some(a) = agent.filter(|a| !a.reason.is_empty()) {
+            parts.push(div().flex_none().child("·").into_any_element());
+            parts.push(div().min_w_0().truncate().child(a.reason.clone()).into_any_element());
+        }
+        if let Some(how) = agent.and_then(|a| a.approved.clone()) {
+            parts.push(div().flex_none().text_color(theme.foreground).child(format!("· {how}")).into_any_element());
+        }
+        if let Some(step) = agent.and_then(|a| a.step) {
+            parts.push(
+                Button::new(("terminal-step", block.id as usize))
+                    .outline()
+                    .xsmall()
+                    .label(format!("Step {step}"))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(TerminalEvent::ShowStep(step))))
+                    .into_any_element(),
+            );
+        }
+        h_flex()
+            .gap(rems(0.375))
+            .items_center()
+            .font_family(theme.font_family.clone())
+            .text_size(theme.font_size * 0.9)
+            .text_color(theme.muted_foreground)
+            .children(parts)
+            .into_any_element()
+    }
+
+    /// The agent's own input line, above the user's prompt (phase 9
+    /// decision 6): a pill with its name, `❯`, its next input, and where it
+    /// came from when recalled from history.
+    fn render_agent_line(&self, line_h: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
+        let line = self.agent_line()?;
+        let name = self.agent_name()?.to_string();
+        let theme = cx.theme();
+        let styles = self.sql_styles(&line.text, theme);
+        let text = line.text.clone();
+        let len = text.len();
+        let pill = h_flex()
+            .flex_none()
+            .h(rems(1.125))
+            .gap(rems(0.3125))
+            .px(rems(0.375))
+            .mr(rems(0.5))
+            .rounded(theme.radius)
+            .bg(theme.selection)
+            .text_color(theme.primary)
+            .text_size(rems(0.75))
+            .font_family(theme.font_family.clone())
+            .child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
+            .child(name.clone());
+        let recalled = line.from_history.map(|by| {
+            h_flex()
+                .flex_none()
+                .gap_1()
+                .pl_3()
+                .text_xs()
+                .font_family(theme.font_family.clone())
+                .text_color(theme.muted_foreground)
+                .child(div().px_1().border_1().border_color(theme.border).rounded(theme.radius).child("⌃R"))
+                .child(format!("from history · {}", by.label(&name)))
+        });
+        Some(
+            h_flex()
+                .id("terminal-agent-line")
+                .items_start()
+                .gap_2()
+                .px_4()
+                .child(gutter_cell(line_h))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_start()
+                        .pl_2()
+                        .border_l_2()
+                        .border_color(theme.primary.opacity(0.45))
+                        .child(h_flex().flex_none().h(line_h).items_center().child(pill).child(cursor_mark(theme.primary, true)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_color(theme.foreground)
+                                .child(StyledText::new(text).with_highlights(highlight::slice(&styles, 0..len))),
+                        )
+                        .children(recalled),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The agent's ask to run, above the prompt it filled (phase 9
+    /// decision 7): its reason, Don't run, and Run.
+    fn render_ask(&self, line_h: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
+        let ask = self.ask()?;
+        let name = self.agent_name()?.to_string();
+        let theme = cx.theme();
+        // Drawn as the block it will become (You + the agent, dashed rail),
+        // not as an alert: asking is a normal part of working together. The
+        // hollow ring in the gutter says it waits for the user.
+        let ring = div().size(rems(0.5)).rounded_full().border_1().border_color(theme.warning);
+        let header = h_flex()
+            .gap(rems(0.375))
+            .items_center()
+            .text_size(theme.font_size * 0.9)
+            .text_color(theme.muted_foreground)
+            .child(Icon::new(IconName::User).xsmall().text_color(theme.muted_foreground))
+            .child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
+            .child(div().flex_none().text_color(theme.foreground).font_weight(FontWeight::SEMIBOLD).child("For you to run"))
+            .child(div().flex_none().child("·"))
+            .child(div().min_w_0().truncate().text_color(theme.foreground).child(ask.reason.clone()))
+            .when_some(ask.step, |d, step| {
+                d.child(
+                    Button::new("ask-step")
+                        .outline()
+                        .xsmall()
+                        .label(format!("Step {step}"))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(TerminalEvent::ShowStep(step)))),
+                )
+            });
+        let guidance = h_flex()
+            .gap_2()
+            .items_center()
+            .text_size(theme.font_size * 0.9)
+            .text_color(theme.muted_foreground)
+            .child(div().flex_1().min_w_0().child(format!(
+                "{name} put it in your prompt below. Edit it if you like; ↑ brings back what you had typed."
+            )))
+            .child(Button::new("ask-decline").ghost().xsmall().label("Don't run").on_click(cx.listener(|this, _, window, cx| this.answer_ask(false, window, cx))))
+            .child(Button::new("ask-run").primary().xsmall().label("Run ↵").on_click(cx.listener(|this, _, window, cx| this.answer_ask(true, window, cx))));
+        Some(
+            h_flex()
+                .items_start()
+                .gap_2()
+                .px_4()
+                .child(gutter_cell(line_h).child(ring))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .pl_2()
+                        .border_l_2()
+                        .border_dashed()
+                        .border_color(theme.primary.opacity(0.45))
+                        .font_family(theme.font_family.clone())
+                        .whitespace_normal()
+                        .child(header)
+                        .child(guidance),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+impl TerminalTab {
+    /// The agent's question (phase 9 decision 9, board "Agent asks you a
+    /// question"): a block in the terminal, with the agent's solid rail and
+    /// a hollow yellow ring while it waits; the options one per line, then
+    /// Something else, Skip and Answer.
+    fn render_question(&self, line_h: Pixels, cx: &Context<Self>) -> Option<AnyElement> {
+        let q = self.pending_question()?;
+        let name = self.agent_name()?.to_string();
+        let theme = cx.theme();
+        let ring = div().size(rems(0.5)).rounded_full().border_1().border_color(theme.warning);
+        let header = h_flex()
+            .gap(rems(0.375))
+            .items_center()
+            .text_size(theme.font_size * 0.9)
+            .text_color(theme.muted_foreground)
+            .child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
+            .child(div().flex_none().text_color(theme.primary).font_weight(FontWeight::SEMIBOLD).child(name.clone()))
+            .child(div().flex_none().child("asks you"))
+            .when_some(q.step, |d, step| {
+                d.child(
+                    Button::new("question-step")
+                        .outline()
+                        .xsmall()
+                        .label(format!("Step {step}"))
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(TerminalEvent::ShowStep(step)))),
+                )
+            });
+        let options = q.options.iter().enumerate().map(|(i, o)| {
+            h_flex()
+                .id(("question-option", i))
+                .gap_2()
+                .items_center()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| this.choose_option(i, window, cx)))
+                .child(Radio::new(("question-radio", i)).small().checked(q.chosen == i).accessibility_label(o.label.clone()).on_click(cx.listener(
+                    move |this, _: &bool, window, cx| this.choose_option(i, window, cx),
+                )))
+                .child(div().flex_none().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(o.label.clone()))
+                .children(o.detail.clone().map(|d| div().min_w_0().truncate().text_color(theme.muted_foreground).child(d)))
+                .into_any_element()
+        });
+        let other_ix = q.options.len();
+        let other = q.other.as_ref().map(|input| {
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(Radio::new("question-radio-other").small().checked(q.other_chosen()).accessibility_label("Something else").on_click(cx.listener(
+                    move |this, _: &bool, window, cx| this.choose_option(other_ix, window, cx),
+                )))
+                .child(div().w(rems(22.)).child(Input::new(input).small()))
+                .into_any_element()
+        });
+        let footer = h_flex()
+            .gap_2()
+            .items_center()
+            .text_size(theme.font_size * 0.9)
+            .text_color(theme.muted_foreground)
+            .child(div().flex_1().min_w_0().child(format!("Your answer goes back to {name}. Skip if you'd rather not say.")))
+            .child(Button::new("question-skip").ghost().xsmall().label("Skip").on_click(cx.listener(|this, _, window, cx| this.answer_question(true, window, cx))))
+            .child(Button::new("question-answer").primary().xsmall().label("Answer ↵").on_click(cx.listener(|this, _, window, cx| this.answer_question(false, window, cx))));
+        Some(
+            h_flex()
+                .items_start()
+                .gap_2()
+                .px_4()
+                .child(gutter_cell(line_h).child(ring))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1p5()
+                        .pl_2()
+                        .pb_1()
+                        .border_l_2()
+                        .border_color(theme.primary.opacity(0.45))
+                        .font_family(theme.font_family.clone())
+                        .text_size(theme.font_size)
+                        .whitespace_normal()
+                        .child(header)
+                        .child(div().max_w(rems(48.)).text_size(theme.font_size * 1.05).text_color(theme.foreground).child(q.text.clone()))
+                        .child(v_flex().gap_1().children(options).children(other))
+                        .child(footer),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// An agent's terminal: whose tab it is, and Stop while it runs
+    /// (mockup "The agent works in a terminal tab you can watch").
+    fn render_agent_strip(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let agent = self.agent.as_ref()?;
+        let theme = cx.theme();
+        let text: SharedString = if self.agent_connected {
+            format!("{} is working in this tab. Watch it here, and type at your prompt too.", agent.name).into()
+        } else {
+            format!("{} disconnected. What it ran stays here and in Activity.", agent.name).into()
+        };
+        let access: SharedString = if agent.read_only {
+            "Read only".into()
+        } else if agent.ask_writes {
+            "Ask before writes".into()
+        } else {
+            "Read and write".into()
+        };
+        Some(
+            h_flex()
+                .flex_none()
+                .gap_2()
+                .px_4()
+                .py_1()
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.primary.opacity(0.07))
+                .text_sm()
+                .child(div().flex_1().min_w_0().child(text))
+                .child(div().flex_none().text_color(theme.muted_foreground).child(access))
+                .when(self.running.is_some(), |d| {
+                    d.child(
+                        Button::new("agent-stop")
+                            .outline()
+                            .xsmall()
+                            .label("Stop statement")
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+}
+
 impl Render for TerminalTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -931,14 +1414,21 @@ impl Render for TerminalTab {
         };
         let mut transcript: Vec<AnyElement> = Vec::with_capacity(self.blocks.len() + 3);
         transcript.push(self.render_empty(cx).into_any_element());
+        let kinds = self.shows_run_kinds();
+        transcript.extend(self.render_answers(None, line_h, cx));
         for ((ix, b), rail) in self.blocks.iter().enumerate().zip(rails) {
             let here = if gate_block == Some(b.id) { gate.take() } else { None };
-            transcript.push(self.render_block(ix, b, rail, level, line_h, here, cx));
+            transcript.push(self.render_block(ix, b, rail, level, line_h, here, kinds, cx));
+            transcript.extend(self.render_answers(Some(b.id), line_h, cx));
         }
         if let Some(gate) = gate {
             // Its block was cleared (⌘L): the gate stays, above the prompt.
             transcript.push(h_flex().gap_2().px_4().child(div().w(rems(0.875)).flex_none()).child(div().flex_1().min_w_0().child(gate)).into_any_element());
         }
+        transcript.extend(self.render_agent_line(line_h, cx));
+        transcript.extend(self.render_approval(line_h, cx));
+        transcript.extend(self.render_ask(line_h, cx));
+        transcript.extend(self.render_question(line_h, cx));
         transcript.push(self.render_prompt_line(level, line_h, cx));
         let copy_menu = self.copy_menu.as_ref().map(|(menu, at, _)| deferred(anchored().position(*at).child(menu.clone())).with_priority(1));
         let search = self.search.as_ref().map(|(s, _)| s.clone());
@@ -963,6 +1453,7 @@ impl Render for TerminalTab {
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(self.render_header(cx))
+            .children(self.render_agent_strip(cx))
             .child(
                 // The transcript, and the settings sheet beside it.
                 h_flex()
@@ -1028,4 +1519,9 @@ mod tests {
         assert_eq!(line(Engine::Oracle, "Oracle"), "Oracle Database");
         assert_eq!((pid_word(Engine::Postgres), pid_word(Engine::MySql), pid_word(Engine::Oracle)), ("pid", "id", "sid"));
     }
+}
+
+/// A line Jnana adds around a dry run: BEGIN, START TRANSACTION, ROLLBACK.
+fn is_dry_run_wrapper(line: &str) -> bool {
+    matches!(line.trim().trim_end_matches(';').to_uppercase().as_str(), "BEGIN" | "START TRANSACTION" | "ROLLBACK")
 }

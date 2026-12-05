@@ -146,6 +146,9 @@ pub enum RefuseReason {
     SessionReplaced { expected: Epoch, current: Epoch },
     /// The session is lost and the profile reconnects only when asked.
     SessionLost,
+    /// A read-only agent's run while the user's transaction is open in the
+    /// same terminal (phase 9): the agent waits.
+    AgentWaits,
 }
 
 /// A refused run: the statement that was refused and the message to show.
@@ -298,6 +301,9 @@ pub fn session_replaced_message(name: &str, txn: Option<TxnId>) -> String {
     }
 }
 
+/// A read-only agent's run while the user's transaction is open (phase 9).
+pub const AGENT_WAITS: &str = "You have a transaction open in this terminal. Commit or roll it back first; the agent waits until then.";
+
 /// A run on a lost session of a manual-reconnect profile (approved, mockup 3.0d).
 pub fn session_lost_message(name: &str) -> String {
     format!("{name} lost its session. Reconnect to continue.")
@@ -313,6 +319,7 @@ fn refusal(reason: RefuseReason, statement: &str, name: &str) -> Refusal {
         RefuseReason::OutsideTransaction { verb } => outside_transaction_message(name, verb),
         RefuseReason::SessionReplaced { .. } => session_replaced_message(name, None),
         RefuseReason::SessionLost => session_lost_message(name),
+        RefuseReason::AgentWaits => AGENT_WAITS.to_string(),
     };
     Refusal { reason, statement: statement.to_string(), message }
 }

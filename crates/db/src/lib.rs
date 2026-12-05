@@ -1,6 +1,7 @@
 //! Database layer: one enum-dispatched backend per engine, a shared result model,
 //! and the activity log that records every statement Jnana sends to a server.
 
+pub mod agents;
 pub mod bind;
 pub mod connect;
 pub mod console;
@@ -32,6 +33,7 @@ pub use history::{
     History, HistoryEntry, HistoryLimits, QueryKey, QuerySummary, ResultDiff, ResultId, ResultState, RunFilter,
     HistoryRunId, RunPage, RunRecord, RunSource, SourceKind, StatusFilter,
 };
+pub use agents::{AgentAccess, AgentAccessByEnvironment, AgentPrefs, AllowedClient, BringToFront};
 pub use inspect::{ConstraintInfo, ConstraintKind, DetailsPart, IndexInfo, PartialDetails, TableDetails};
 pub use plan::{Plan, PlanNode};
 pub use profile::{
@@ -500,6 +502,94 @@ pub struct ActivityEntry {
     pub binds: Option<Arc<bind::BoundStatement>>,
     /// The engine of the connection (to render `binds`); `None` when unknown.
     pub engine: Option<Engine>,
+    /// The AI agent that sent it, and the reason it gave (an agent's
+    /// terminal, docs/AGENTS.md); `None` for the user's own and Jnana's
+    /// statements.
+    pub agent: Option<AgentNote>,
+}
+
+/// Who sent a statement for an agent, and why (Activity's agent lines).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentNote {
+    /// The client's name as it gave it ("Claude Code").
+    pub name: Arc<str>,
+    /// The reason it gave for the statement it ran.
+    pub reason: Option<Arc<str>>,
+}
+
+/// An agent's session tag: its name, and the reason for the statement it
+/// is running now (set before each run, read by every Activity line).
+#[derive(Debug)]
+pub struct AgentTag {
+    pub name: Arc<str>,
+    reason: parking_lot::RwLock<Option<Arc<str>>>,
+    /// The agent runs what the session runs now (phase 9: the user types in
+    /// the same terminal, and the user's runs carry no tag).
+    active: std::sync::atomic::AtomicBool,
+}
+
+impl AgentTag {
+    pub fn new(name: Arc<str>) -> Self {
+        Self { name, reason: parking_lot::RwLock::new(None), active: std::sync::atomic::AtomicBool::new(true) }
+    }
+
+    /// Whether the session's current run is the agent's.
+    pub fn set_active(&self, active: bool) {
+        self.active.store(active, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The note for an Activity line: only while the agent runs.
+    pub fn active_note(&self) -> Option<AgentNote> {
+        self.active.load(std::sync::atomic::Ordering::Relaxed).then(|| self.note())
+    }
+
+    /// The reason the agent gave for what it runs next.
+    pub fn set_reason(&self, reason: Option<&str>) {
+        *self.reason.write() = reason.map(str::trim).filter(|r| !r.is_empty()).map(Arc::from);
+    }
+
+    pub fn reason(&self) -> Option<Arc<str>> {
+        self.reason.read().clone()
+    }
+
+    pub fn note(&self) -> AgentNote {
+        AgentNote { name: self.name.clone(), reason: self.reason() }
+    }
+}
+
+/// A terminal opened for an AI agent over MCP (docs/AGENTS.md): who it is,
+/// and whether its access there is read only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentSession {
+    /// The client's name as it gave it ("Claude Code").
+    pub name: Arc<str>,
+    /// Writes are refused on this session (and the server session is
+    /// read-only where the engine enforces it), whatever the profile says.
+    pub read_only: bool,
+    /// Each write waits for the user's OK (Ask before writes, issue #85).
+    pub ask_writes: bool,
+    /// What the access was set by, for the refusal ("Staging").
+    pub environment: String,
+}
+
+impl AgentSession {
+    /// The refusal of a write on a read-only agent session (mockup "A write
+    /// outside its access is refused").
+    pub fn read_only_message(&self) -> String {
+        format!(
+            "Agents have read-only access on {}. {} was told the same. To let agents write here, change {} in Preferences › Agents.",
+            self.environment, self.name, self.environment
+        )
+    }
+}
+
+/// Who runs a terminal's next input (phase 9, docs/PHASE9.md): the user
+/// (also when the agent assisted), or the agent with its access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Runner {
+    #[default]
+    User,
+    Agent,
 }
 
 impl ActivityEntry {
@@ -681,12 +771,14 @@ pub struct Tracer {
     /// Told the sequence number of every entry it appends (the session's
     /// `LogAppended`). Never called with the session lock held.
     on_append: Option<Arc<dyn Fn(u64) + Send + Sync>>,
+    /// The agent whose session it logs for (docs/AGENTS.md).
+    pub agent: Option<Arc<AgentTag>>,
 }
 
 impl Tracer {
     /// A tracer for `connection` that only appends to `log`.
     pub fn new(log: ActivityLog, connection: String, connection_id: Option<uuid::Uuid>) -> Self {
-        Self { log, connection, connection_id, session: None, engine: None, lane: None, pid: None, on_append: None }
+        Self { log, connection, connection_id, session: None, engine: None, lane: None, pid: None, on_append: None, agent: None }
     }
 
     /// The same tracer, naming the connection's engine.
@@ -746,6 +838,7 @@ impl Tracer {
             pid: self.pid.as_ref().and_then(|p| p.read().clone()),
             binds,
             engine: self.engine,
+            agent: self.agent.as_ref().and_then(|a| a.active_note()),
         });
         if let Some(on_append) = &self.on_append {
             on_append(seq);
@@ -2109,6 +2202,7 @@ mod tests {
             pid: None,
             binds: None,
             engine: None,
+            agent: None,
         }
     }
 

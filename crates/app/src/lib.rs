@@ -3,9 +3,20 @@
 //! window. Feature logic lives in the capability crates; this crate composes
 //! them into the window shell.
 
+/// AI agents over MCP (docs/AGENTS.md), every build: `main.rs` runs its
+/// bridge for `--mcp` and starts its service once the window is open; it
+/// listens only while Preferences › Agents allows it.
+#[cfg(unix)]
+pub mod agents;
+/// Agent mode per connection (phase 9): which connections an agent may
+/// work on now.
+pub mod agent_mode;
+/// What agents did on each connection in agent mode: steps and state (the
+/// Agent page's record).
+pub mod agent_steps;
 /// The automation driver (docs/AUTOMATION.md): debug builds only, off
-/// unless `JNANA_AUTOMATION=1`. `main.rs` runs its bridge for `--mcp` and
-/// starts its server once the window is open.
+/// unless `JNANA_AUTOMATION=1`. `main.rs` runs its bridge for
+/// `--automation-mcp` and starts its server once the window is open.
 #[cfg(all(debug_assertions, unix))]
 pub mod automation;
 mod conn_tabs;

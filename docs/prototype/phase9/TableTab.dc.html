@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The agent in a table tab</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#2D56C8}a:hover{color:#1E3F99}
+button{font:inherit}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;background:#F7F7F4;color:#1E222B;font-family:Inter,sans-serif;font-size:13px;display:flex;flex-direction:column">
+  <div style="height:36px;display:flex;align-items:stretch;gap:2px;padding:0 8px;border-bottom:1px solid #DADAD2;background:#EFEFEA">
+    <span style="display:flex;align-items:center;gap:10px;padding:0 8px;color:#5B616C"><span style="width:16px;height:16px;border-radius:4px;background:#2D56C8" aria-hidden="true"></span>◧ ‹ ›</span>
+    <button style="display:flex;align-items:center;gap:7px;padding:0 14px;border:0;background:#F7F7F4;color:#1E222B;font-weight:500;box-shadow:inset 0 -2px 0 #2D56C8"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2D56C8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Agent mode on"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg>shop-dev</button>
+    <button style="display:flex;align-items:center;gap:7px;padding:0 14px;border:0;background:transparent;color:#5B616C"><span style="width:7px;height:7px;border-radius:4px;border:1.5px solid #5B616C;box-sizing:border-box" aria-hidden="true"></span>ora-free</button>
+  </div>
+  <div style="flex:1;display:flex;min-height:0">
+    <nav aria-label="Side panel pages" style="width:44px;flex:none;border-right:1px solid #DADAD2;background:#EFEFEA;display:flex;flex-direction:column;align-items:center;gap:6px;padding-top:8px">
+      <button aria-label="Database" style="width:32px;height:32px;border:0;border-radius:6px;background:transparent;display:flex;align-items:center;justify-content:center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#5B616C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5v14a9 3 0 0 0 18 0V5M3 12a9 3 0 0 0 18 0"></path></svg></button>
+      <button aria-label="Files" style="width:32px;height:32px;border:0;border-radius:6px;background:transparent;display:flex;align-items:center;justify-content:center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#5B616C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6"></path></svg></button>
+      <button aria-label="Agent" aria-pressed="true" style="width:32px;height:32px;border:0;border-radius:6px;background:rgba(45,86,200,0.12);display:flex;align-items:center;justify-content:center"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#2D56C8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg></button>
+    </nav>
+    <aside aria-label="Agent" style="width:290px;flex:none;border-right:1px solid #DADAD2;background:#EFEFEA;display:flex;flex-direction:column">
+      <div style="padding:10px 12px 10px 16px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid #DADAD2">
+        <span><span style="font-weight:600">Agent</span> <span style="color:#5B616C">shop-dev</span></span>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span style="width:10px;height:10px;border-radius:5px;border:2px solid #2D56C8;border-right-color:transparent;box-sizing:border-box;flex:none" aria-hidden="true"></span>
+          <span style="flex:1;line-height:1.35"><span style="font-weight:500">Claude Code is working</span><span style="display:block;color:#5B616C;font-size:12px">Editing customers</span></span>
+          <button style="height:26px;padding:0 10px;border:1px solid #DADAD2;border-radius:6px;background:#F7F7F4;color:#1E222B">Stop</button>
+        </div>
+      </div>
+      <div style="height:34px;display:flex;align-items:center;gap:8px;padding:0 12px 0 16px">
+        <span style="font-weight:600">Activity</span><span style="color:#5B616C">8 steps</span><span style="flex:1"></span>
+        <label style="display:flex;align-items:center;gap:7px;font-size:12px">Follow live<span role="switch" aria-checked="true" style="width:26px;height:15px;border-radius:8px;background:#2D56C8;position:relative"><span style="position:absolute;right:2px;top:2px;width:11px;height:11px;border-radius:6px;background:#FFFFFF"></span></span></label>
+      </div>
+      <ol style="list-style:none;margin:0;padding:0 6px;display:flex;flex-direction:column;gap:2px">
+        <li style="display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:2px 6px;padding:6px 8px;border-radius:6px"><span style="color:#5B616C;font-size:12px">5</span><span>Opened <span style="font-family:'JetBrains Mono',monospace;font-size:12px">customers</span></span><span style="color:#5B616C;font-size:12px">50k rows</span></li>
+        <li style="display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:2px 6px;padding:6px 8px;border-radius:6px"><span style="color:#5B616C;font-size:12px">6</span><span>Filtered to invoice customers</span><span style="color:#5B616C;font-size:12px">14 rows</span></li>
+        <li style="display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:2px 6px;padding:6px 8px;border-radius:6px"><span style="color:#5B616C;font-size:12px">7</span><span>Highlighted overdue</span><span style="color:#8F5A0D;font-size:12px">2 rows</span><span></span><span style="grid-column:2/4;color:#5B616C;font-size:12px">More than 30 days past due</span></li>
+        <li style="display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:2px 6px;padding:6px 8px;border-radius:6px;background:rgba(45,86,200,0.12)"><span style="color:#2D56C8;font-size:12px;font-weight:600">8</span><span>Edited <span style="font-family:'JetBrains Mono',monospace;font-size:12px">credit_hold</span> on 2 rows</span><span style="color:#8F5A0D;font-size:12px">unsaved</span><span></span><span style="grid-column:2/4;color:#5B616C;font-size:12px">Stop new orders until they pay</span><span></span><span style="grid-column:2/4;display:flex;gap:6px;margin-top:4px"><button style="height:22px;padding:0 8px;border:1px solid #DADAD2;border-radius:4px;background:#F7F7F4;color:#1E222B;font-size:12px">Show SQL</button><button style="height:22px;padding:0 8px;border:1px solid #DADAD2;border-radius:4px;background:#F7F7F4;color:#1E222B;font-size:12px">Undo</button></span></li>
+      </ol>
+      <span style="flex:1"></span>
+      <p style="margin:0;padding:10px 16px 12px;color:#5B616C;font-size:12px;line-height:1.45;border-top:1px solid #DADAD2">The agent uses the table tab’s own filter, sort and editing. Its edits wait as unsaved changes, like yours, until saved.</p>
+    </aside>
+    <div style="flex:1;display:flex;flex-direction:column;min-width:0">
+      <div role="tablist" style="height:34px;display:flex;align-items:stretch;border-bottom:1px solid #DADAD2;background:#EFEFEA">
+        <button role="tab" aria-selected="false" style="padding:0 14px;border:0;border-right:1px solid #DADAD2;background:transparent;color:#5B616C">orders.sql</button>
+        <button role="tab" aria-selected="false" style="padding:0 14px;border:0;border-right:1px solid #DADAD2;background:transparent;color:#5B616C;display:flex;align-items:center;gap:6px">Claude Code · Terminal 2<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#2D56C8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Opened by Claude Code"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg></button>
+        <button role="tab" aria-selected="true" style="padding:0 14px;border:0;border-right:1px solid #DADAD2;background:#F7F7F4;color:#1E222B;font-weight:500;display:flex;align-items:center;gap:7px"><span style="width:10px;height:10px;border-radius:5px;border:2px solid #2D56C8;border-right-color:transparent;box-sizing:border-box" aria-label="Claude Code is working here"></span>customers<span style="width:7px;height:7px;border-radius:4px;background:#1E222B" aria-label="Unsaved changes"></span></button>
+      </div>
+      <div style="height:30px;display:flex;align-items:center;gap:12px;padding:0 10px 0 16px;border-bottom:1px solid #DADAD2;font-size:12px;color:#5B616C">
+        <span>public.customers</span><span>≈ 50k rows</span><span style="flex:1"></span>
+        <label style="display:flex;align-items:center;gap:7px;color:#1E222B">Agent mode<span role="switch" aria-checked="true" style="width:26px;height:15px;border-radius:8px;background:#2D56C8;position:relative"><span style="position:absolute;right:2px;top:2px;width:11px;height:11px;border-radius:6px;background:#FFFFFF"></span></span></label>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;padding:6px 16px;border-bottom:1px solid #DADAD2;background:rgba(45,86,200,0.07);font-size:12px;color:#5B616C"><button style="height:20px;padding:0 7px;border:1px solid rgba(45,86,200,0.35);border-radius:4px;background:rgba(45,86,200,0.12);color:#2D56C8;font-size:12px;font-weight:600">Step 8</button><span style="flex:1">Claude Code is working in this table. You can filter, sort and edit too.</span></div>
+      <div style="display:flex;align-items:center;gap:8px;padding:8px 16px;border-bottom:1px solid #DADAD2;font-size:12px">
+        <span style="color:#5B616C">Filter</span>
+        <span style="display:flex;align-items:center;gap:6px;padding:3px 8px;border:1px solid rgba(45,86,200,0.35);border-radius:5px;background:rgba(45,86,200,0.07);font-family:'JetBrains Mono',monospace">payment_method = 'invoice_net30'<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#2D56C8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Set by Claude Code"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg></span>
+        <span style="color:#5B616C">Sort</span><span style="padding:3px 8px;border:1px solid #DADAD2;border-radius:5px;font-family:'JetBrains Mono',monospace">overdue_total ↓</span>
+        <span style="flex:1"></span><span style="color:#5B616C">14 rows</span>
+      </div>
+      <div style="flex:1;overflow:hidden;font-size:12px">
+        <div style="display:grid;grid-template-columns:70px minmax(0,1fr) 140px 110px 110px 100px;background:#EFEFEA;color:#5B616C;font-weight:500;border-bottom:1px solid #DADAD2"><span style="padding:6px 12px">id</span><span style="padding:6px 12px">name</span><span style="padding:6px 12px">payment_method</span><span style="padding:6px 12px;text-align:right">overdue_total</span><span style="padding:6px 12px">oldest_due</span><span style="padding:6px 12px">credit_hold</span></div>
+        <div style="display:grid;grid-template-columns:70px minmax(0,1fr) 140px 110px 110px 100px;font-family:'JetBrains Mono',monospace;background:rgba(143,90,13,0.08);border-bottom:1px solid #DADAD2"><span style="padding:5px 12px">4410</span><span style="padding:5px 12px;font-family:Inter,sans-serif">Acme Supply</span><span style="padding:5px 12px">invoice_net30</span><span style="padding:5px 12px;text-align:right;color:#8F5A0D;font-weight:600">1,649.70</span><span style="padding:5px 12px">2026-10-28</span><span style="padding:5px 12px;background:rgba(45,86,200,0.14);box-shadow:inset 0 0 0 1px #2D56C8;color:#2D56C8;font-weight:600">true</span></div>
+        <div style="display:grid;grid-template-columns:70px minmax(0,1fr) 140px 110px 110px 100px;font-family:'JetBrains Mono',monospace;background:rgba(143,90,13,0.08);border-bottom:1px solid #DADAD2"><span style="padding:5px 12px">3102</span><span style="padding:5px 12px;font-family:Inter,sans-serif">Northwind Labs</span><span style="padding:5px 12px">invoice_net30</span><span style="padding:5px 12px;text-align:right;color:#8F5A0D;font-weight:600">812.00</span><span style="padding:5px 12px">2026-11-01</span><span style="padding:5px 12px;background:rgba(45,86,200,0.14);box-shadow:inset 0 0 0 1px #2D56C8;color:#2D56C8;font-weight:600;display:flex;align-items:center;gap:5px">true<span style="padding:0 4px;border-radius:3px;background:#2D56C8;color:#FFFFFF;font-family:Inter,sans-serif;font-size:10px;font-weight:500;line-height:14px">Claude Code</span></span></div>
+        <div style="display:grid;grid-template-columns:70px minmax(0,1fr) 140px 110px 110px 100px;font-family:'JetBrains Mono',monospace;border-bottom:1px solid #DADAD2"><span style="padding:5px 12px">2290</span><span style="padding:5px 12px;font-family:Inter,sans-serif">Harbor Foods</span><span style="padding:5px 12px">invoice_net30</span><span style="padding:5px 12px;text-align:right">96.40</span><span style="padding:5px 12px">2026-11-26</span><span style="padding:5px 12px">false</span></div>
+        <div style="display:grid;grid-template-columns:70px minmax(0,1fr) 140px 110px 110px 100px;font-family:'JetBrains Mono',monospace;border-bottom:1px solid #DADAD2"><span style="padding:5px 12px">1027</span><span style="padding:5px 12px;font-family:Inter,sans-serif">Bright Office</span><span style="padding:5px 12px">invoice_net30</span><span style="padding:5px 12px;text-align:right">0.00</span><span style="padding:5px 12px">—</span><span style="padding:5px 12px">false</span></div>
+        <div style="display:grid;grid-template-columns:70px minmax(0,1fr) 140px 110px 110px 100px;font-family:'JetBrains Mono',monospace;border-bottom:1px solid #DADAD2"><span style="padding:5px 12px">0954</span><span style="padding:5px 12px;font-family:Inter,sans-serif">Kestrel &amp; Co</span><span style="padding:5px 12px">invoice_net30</span><span style="padding:5px 12px;text-align:right">0.00</span><span style="padding:5px 12px">—</span><span style="padding:5px 12px">false</span></div>
+        <div style="margin:12px 16px 0;max-width:640px;box-sizing:border-box;padding:9px 12px;border-radius:8px;background:rgba(45,86,200,0.07);font-family:Inter,sans-serif;font-size:13px;line-height:1.45"><span style="display:block;font-size:12px;font-weight:600;color:#2D56C8">What Claude Code sees</span>Two invoice customers are more than 30 days overdue, highlighted. Setting credit_hold stops new orders from them until they pay.</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;padding:8px 12px 8px 16px;border-top:1px solid #DADAD2;background:#EFEFEA">
+        <span style="flex:1"><span style="font-weight:500">2 unsaved changes</span> <span style="color:#5B616C">by Claude Code. It saves them when you pause, unless you stop it.</span></span>
+        <button style="height:26px;padding:0 10px;border:1px solid #DADAD2;border-radius:6px;background:#F7F7F4;color:#1E222B">Show SQL</button>
+        <button style="height:26px;padding:0 10px;border:1px solid #DADAD2;border-radius:6px;background:#F7F7F4;color:#1E222B">Discard</button>
+        <button style="height:26px;padding:0 10px;border:1px solid #DADAD2;border-radius:6px;background:#F7F7F4;color:#1E222B">Don’t save</button>
+        <button style="height:26px;padding:0 12px;border:0;border-radius:6px;background:#2D56C8;color:#FFFFFF;font-weight:600">Save now</button>
+      </div>
+    </div>
+  </div>
+  <div style="height:28px;border-top:1px solid #DADAD2;background:#EFEFEA;display:flex;align-items:center;gap:14px;padding:0 12px;color:#5B616C;font-size:12px">
+    <span>PostgreSQL 16.4</span><span>shop</span><span style="flex:1"></span>
+    <span style="display:flex;align-items:center;gap:6px;padding:2px 4px 2px 8px;border-radius:5px;background:rgba(45,86,200,0.12);color:#1E222B"><span style="width:9px;height:9px;border-radius:5px;border:2px solid #2D56C8;border-right-color:transparent;box-sizing:border-box" aria-hidden="true"></span>Claude Code is working on shop-dev<button style="height:20px;padding:0 8px;border:1px solid #DADAD2;border-radius:4px;background:#F7F7F4;color:#1E222B;font-size:12px">Disconnect</button></span>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

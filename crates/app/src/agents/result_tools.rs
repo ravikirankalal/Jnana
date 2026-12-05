@@ -1,0 +1,175 @@
+//! Results in the form that fits (phase 9b, board "Results in the form that
+//! fits"): `show_as` switches how a block's result shows (Table, CSV, TSV,
+//! Raw, JSON, Summary) in the agent's terminals or the user's, and returns
+//! it in that form; `export` runs a query again in the agent's terminal and
+//! writes every row to the connection's exports folder.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use gpui_kit::{AppContext as _, AsyncApp, Entity};
+use jnana_terminal::{RunBy, ShowAs, TerminalTab};
+use serde_json::{Value, json};
+
+use super::collab_tools::{begin_step, set_state};
+use super::tools::{Res, block_json, own_terminal, readable_terminal, show_tab, sleep, str_arg};
+use super::{ClientId, Target};
+use crate::agent_steps::{AgentState, AgentSteps};
+
+pub const TOOLS: [&str; 2] = ["show_as", "export"];
+
+/// What `show_as` returns of the result, at most.
+const MAX_TEXT: usize = 20_000;
+/// How long `export` waits by default.
+const EXPORT_WAIT: Duration = Duration::from_secs(60);
+
+pub(super) async fn run(client: ClientId, tool: &str, args: &Value, t: &Target, cx: &mut AsyncApp) -> Option<Res> {
+    Some(match tool {
+        "show_as" => show_as(client, args, t, cx),
+        "export" => export(client, args, t, cx).await,
+        _ => return None,
+    })
+}
+
+/// `args["block"]`: an id, or "last".
+fn block_of(tab: &Entity<TerminalTab>, args: &Value, cx: &mut AsyncApp) -> Result<u64, String> {
+    match args.get("block") {
+        Some(Value::String(s)) if s == "last" => cx.update(|cx| tab.read(cx).blocks().last().map(|b| b.id)).ok_or_else(|| "the terminal has no blocks yet".to_string()),
+        Some(v) => v.as_u64().ok_or_else(|| "\"block\" is a block id, or \"last\"".to_string()),
+        None => Err("\"block\" is required: a block id from run or read_terminal, or \"last\"".into()),
+    }
+}
+
+fn show_as(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let word = str_arg(args, "as").ok_or("\"as\" is required: table, csv, tsv, raw, json or summary")?;
+    let form = ShowAs::parse(word).ok_or_else(|| format!("\"{word}\" isn't a form; use table, csv, tsv, raw, json or summary"))?;
+    let tab = readable_terminal(client, args, t, cx)?;
+    show_tab(&tab, t, cx)?;
+    let block = block_of(&tab, args, cx)?;
+    cx.update(|cx| tab.update(cx, |tab, cx| tab.set_show_as(block, form, cx)))?;
+    let text = cx.update(|cx| tab.read(cx).shown_result(block)).unwrap_or_default();
+    let truncated = text.len() > MAX_TEXT;
+    let text: String = if truncated { text.chars().take(MAX_TEXT).collect() } else { text };
+    Ok(json!({ "block": block, "show_as": form.label(), "text": text, "truncated": truncated }))
+}
+
+/// `<jnana folder>/exports/<name>_<date>.<ext>`, numbered when it exists.
+fn export_path(folder: &Path, name: &str, ext: &str) -> PathBuf {
+    let clean: String = name.chars().map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
+    let clean = if clean.trim_matches('_').is_empty() { "result".to_string() } else { clean };
+    let date = chrono::Local::now().format("%Y-%m-%d");
+    let dir = folder.join("exports");
+    let mut path = dir.join(format!("{clean}_{date}.{ext}"));
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{clean}_{date}-{n}.{ext}"));
+        n += 1;
+    }
+    path
+}
+
+/// The table a query reads first ("orders" of `SELECT … FROM orders …`).
+fn table_of(sql: &str) -> Option<String> {
+    let lower = sql.to_lowercase();
+    let at = lower.find(" from ")? + 6;
+    let name = sql[at..].split_whitespace().next()?;
+    Some(name.rsplit('.').next().unwrap_or(name).trim_matches(|c: char| c == '"' || c == '`' || c == ';' || c == '(' || c == ')').to_string())
+}
+
+async fn export(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
+    let reason = str_arg(args, "reason").ok_or("\"reason\" is required: one sentence the user reads above the export")?.to_string();
+    let tab = cx.update(|cx| own_terminal(client, args, cx))?;
+    let sql = match str_arg(args, "sql") {
+        Some(sql) => sql.to_string(),
+        None => {
+            let block = block_of(&tab, args, cx).map_err(|_| "give \"sql\" (a query), or \"block\" (one of yours that ran one)".to_string())?;
+            cx.update(|cx| tab.read(cx).blocks().iter().find(|b| b.id == block).and_then(|b| b.statements.last().cloned()))
+                .ok_or_else(|| format!("block {block} ran no statement to export"))?
+        }
+    };
+    let tsv = match str_arg(args, "format").unwrap_or("csv").to_lowercase().as_str() {
+        "csv" => false,
+        "tsv" => true,
+        other => return Err(format!("\"{other}\" can't be exported yet; use csv or tsv")),
+    };
+    let (connection, running) = cx.update(|cx| (tab.read(cx).connection(), tab.read(cx).is_running()));
+    if running {
+        return Err("the terminal is still running; wait for it, or call stop".into());
+    }
+    let folder = cx.update(|cx| crate::scripts::jnana_folder(connection, cx));
+    let name = str_arg(args, "name").map(str::to_string).or_else(|| table_of(&sql)).unwrap_or_else(|| "result".into());
+    let path = export_path(&folder, &name, if tsv { "tsv" } else { "csv" });
+    let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let (step, entry) = begin_step(&tab, RunBy::Agent, &format!("Exported to exports/{file}"), &reason, AgentState::Working("Exporting".into()), cx);
+    show_tab(&tab, t, cx)?;
+    let started = cx
+        .update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.export_for_agent(&sql, path.clone(), tsv, &reason, Some(step), window, cx)))
+        .map_err(|e| format!("Jnana's window is gone: {e}"))?;
+    if !started {
+        set_state(&tab, AgentState::Idle, cx);
+        return Err("the terminal couldn't start the export now; try again in a moment".into());
+    }
+    let block_id = cx.update(|cx| tab.read(cx).blocks().last().map(|b| b.id));
+    cx.update(|cx| AgentSteps::global(cx).update(cx, |s, cx| s.update(connection, entry, |e| e.block = block_id, cx)));
+    let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(EXPORT_WAIT.as_millis() as u64));
+    let begun = Instant::now();
+    while cx.update(|cx| tab.read(cx).is_running()) && begun.elapsed() < wait {
+        sleep(cx, Duration::from_millis(50)).await;
+    }
+    set_state(&tab, AgentState::Idle, cx);
+    let done = !cx.update(|cx| tab.read(cx).is_running());
+    let block = cx.update(|cx| tab.read(cx).blocks().iter().rev().find(|b| Some(b.id) == block_id).map(block_json));
+    let bytes = std::fs::metadata(&path).map(|m| m.len()).ok();
+    Ok(json!({
+        "step": step,
+        "running": !done,
+        "path": path.display().to_string(),
+        "written": bytes.is_some(),
+        "bytes": bytes,
+        "block": block,
+    }))
+}
+
+/// The schemas `tools/list` gives.
+pub fn tool_list() -> Vec<Value> {
+    let terminal = json!({ "type": ["integer", "string"], "description": "A terminal (id or title). Default: the latest you opened." });
+    vec![
+        json!({
+            "name": "show_as",
+            "description": "Shows a block's result as table (the client's own), csv, tsv, raw (|-separated), json or summary (distinct values and NULLs per column), in your terminal or the user's (see list_tabs); the user sees it switch and can switch back. Returns the result in that form (at most 20,000 characters).",
+            "inputSchema": { "type": "object", "properties": {
+                "block": { "type": ["integer", "string"], "description": "A block id, or \"last\"" },
+                "as": { "type": "string", "enum": ["table", "csv", "tsv", "raw", "json", "summary"] },
+                "terminal": terminal,
+            }, "required": ["block", "as"] },
+        }),
+        json!({
+            "name": "export",
+            "description": "Runs a query again in your terminal and writes every row (not just the rows shown) to the connection's exports folder (in the Jnana folder), as CSV or TSV with a header. Give sql, or block to export what one of your blocks ran. Returns the file's path and size.",
+            "inputSchema": { "type": "object", "properties": {
+                "sql": { "type": "string" },
+                "block": { "type": ["integer", "string"], "description": "Instead of sql: a block id of yours, or \"last\"" },
+                "format": { "type": "string", "enum": ["csv", "tsv"] },
+                "name": { "type": "string", "description": "The file's name; default: the table it reads" },
+                "terminal": terminal,
+                "reason": { "type": "string", "description": "One sentence the user reads above the export." },
+                "wait_ms": { "type": "integer" },
+            }, "required": ["reason"] },
+        }),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{export_path, table_of};
+    use std::path::Path;
+
+    #[test]
+    fn names_of_exports() {
+        assert_eq!(table_of("SELECT * FROM public.order_items WHERE x").as_deref(), Some("order_items"));
+        assert_eq!(table_of("select 1"), None);
+        let p = export_path(Path::new("/nowhere/Shop"), "order items", "csv");
+        assert!(p.starts_with("/nowhere/Shop/exports"));
+        assert!(p.file_name().unwrap().to_string_lossy().starts_with("order_items_"));
+    }
+}

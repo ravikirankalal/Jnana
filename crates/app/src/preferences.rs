@@ -1,5 +1,7 @@
-//! Preferences (⌘; and ⌘,): General, Editor, Results, History, Terminal, Scripts, Keyboard shortcuts, About.
+//! Preferences (⌘; and ⌘,): General, Editor, Results, History, Terminal, Agents, Scripts, Keyboard shortcuts, About.
 
+#[cfg(unix)]
+mod agents;
 mod history;
 mod terminal;
 
@@ -30,17 +32,21 @@ enum Section {
     Results,
     History,
     Terminal,
+    #[cfg(unix)]
+    Agents,
     Scripts,
     Shortcuts,
     About,
 }
 
-const SECTIONS: [(Section, &str); 8] = [
+const SECTIONS: &[(Section, &str)] = &[
     (Section::General, "General"),
     (Section::Editor, "Editor"),
     (Section::Results, "Results"),
     (Section::History, "History"),
     (Section::Terminal, "Terminal"),
+    #[cfg(unix)]
+    (Section::Agents, "Agents"),
     (Section::Scripts, "Scripts"),
     (Section::Shortcuts, "Keyboard shortcuts"),
     (Section::About, "About"),
@@ -466,6 +472,8 @@ impl Render for PreferencesView {
             Section::Results => self.render_results(cx),
             Section::History => self.history.clone().into_any_element(),
             Section::Terminal => self.terminal.clone().into_any_element(),
+            #[cfg(unix)]
+            Section::Agents => agents::render(cx),
             Section::Scripts => self.render_scripts(cx),
             Section::Shortcuts => self.render_shortcuts(window, cx),
             Section::About => self.render_about(cx),

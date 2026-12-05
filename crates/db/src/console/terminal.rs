@@ -52,6 +52,19 @@ impl Connection {
     /// SET NLS_… change them). Build the tab's [`super::Console`] with
     /// [`super::Console::new_with`] and the same `defaults`.
     pub async fn open_terminal(self: &Arc<Self>, who: Borrower, defaults: &super::ConsoleDefaults) -> Result<TerminalSession, OpenSessionError> {
+        self.open_terminal_for(who, defaults, None).await
+    }
+
+    /// [`Connection::open_terminal`] for an AI agent (docs/AGENTS.md): the
+    /// session's Activity lines carry the agent's name, and when its access
+    /// is read only the server session is opened read-only (as a read-only
+    /// profile's is) and the gate refuses writes, whatever the profile says.
+    pub async fn open_terminal_for(
+        self: &Arc<Self>,
+        who: Borrower,
+        defaults: &super::ConsoleDefaults,
+        agent: Option<crate::AgentSession>,
+    ) -> Result<TerminalSession, OpenSessionError> {
         let closing = self.opening.lock().await;
         if *closing {
             return Err(OpenSessionError::Closed);
@@ -62,12 +75,15 @@ impl Connection {
         let dial = {
             let _r = self.shared.reconnecting.lock().await;
             self.shared.ensure_transport(true, &|_, _| {}).await.map_err(OpenSessionError::Connect)?;
+            // An agent's read-only access is set per run, not on the dial
+            // (phase 9: the user types in the same terminal).
             self.shared.transport.read().dial()
         };
         let label = format!("-- connect {} {} (terminal {})", self.engine().label(), self.profile.target(), id.number() - TERMINAL_BASE);
-        let s_tracer = self.tracer.for_session(id, Arc::new(|_| {}));
+        let mut s_tracer = self.tracer.for_session(id, Arc::new(|_| {}));
+        s_tracer.agent = agent.as_ref().map(|a| Arc::new(crate::AgentTag::new(a.name.clone())));
         let (backend, info) = connect::open_session(&dial, &s_tracer, &label, &|_, _| {}).await.map_err(OpenSessionError::Connect)?;
-        let user = UserSession::new(id, self.shared.clone(), backend, info.clone(), Some(dial.reach));
+        let user = UserSession::new_for(id, self.shared.clone(), backend, info.clone(), Some(dial.reach), agent);
         let _ = user.refresh_current_schema().await;
         {
             // Opened, then its first State, ahead of any of its events.

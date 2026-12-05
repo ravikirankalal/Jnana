@@ -97,6 +97,16 @@ pub struct UserSession {
     /// and none turned it off since, so a query tab's statements drain it
     /// into their notices. Cleared when the session is replaced.
     output_enabled: AtomicBool,
+    /// An AI agent's terminal (docs/AGENTS.md): its name tags the session's
+    /// Activity lines, and its access can make the session read-only.
+    agent: Option<crate::AgentSession>,
+    /// Its tag on Activity lines: the agent's name and current reason.
+    agent_tag: Option<Arc<crate::AgentTag>>,
+    /// Who runs now (phase 9): the agent's access applies only to its runs.
+    runner: parking_lot::Mutex<crate::Runner>,
+    /// The server session was set read-only for the agent (Postgres, MySQL);
+    /// false again on a new session.
+    server_read_only: AtomicBool,
 }
 
 /// The note on a `SET autocommit = 1` that committed the open transaction.
@@ -112,6 +122,18 @@ impl UserSession {
     /// connection's merged stream. The upkeep starts with
     /// [`session::start_upkeep`].
     pub(crate) fn new(id: SessionId, shared: Arc<Shared>, backend: SessionBackend, info: ServerInfo, latency: Option<Duration>) -> Arc<Self> {
+        Self::new_for(id, shared, backend, info, latency, None)
+    }
+
+    /// [`UserSession::new`] for an agent's terminal (`agent`), or the user's (`None`).
+    pub(crate) fn new_for(
+        id: SessionId,
+        shared: Arc<Shared>,
+        backend: SessionBackend,
+        info: ServerInfo,
+        latency: Option<Duration>,
+        agent: Option<crate::AgentSession>,
+    ) -> Arc<Self> {
         let fanout = shared.clone();
         // The pool settles the connection again when what pins it may have
         // changed (a transaction ended, the session was lost or replaced);
@@ -151,7 +173,9 @@ impl UserSession {
             }
         });
         let pid: crate::PidCell = Arc::new(parking_lot::RwLock::new(Some(info.session_id.clone()).filter(|s| !s.is_empty())));
-        let tracer = shared.tracer.for_session(id, on_append).on_lane(crate::Lane::Query, pid.clone());
+        let mut tracer = shared.tracer.for_session(id, on_append).on_lane(crate::Lane::Query, pid.clone());
+        let agent_tag = agent.as_ref().map(|a| Arc::new(crate::AgentTag::new(a.name.clone())));
+        tracer.agent = agent_tag.clone();
         let address = backend.target();
         let user = Arc::new(Self {
             id,
@@ -173,6 +197,10 @@ impl UserSession {
             last_notices: parking_lot::Mutex::new(Vec::new()),
             autocommit_on: parking_lot::Mutex::new(None),
             output_enabled: AtomicBool::new(false),
+            runner: parking_lot::Mutex::new(if agent.is_some() { crate::Runner::Agent } else { crate::Runner::User }),
+            server_read_only: AtomicBool::new(false),
+            agent,
+            agent_tag,
         });
         let _ = me.set(Arc::downgrade(&user));
         user
@@ -797,6 +825,7 @@ impl UserSession {
         *self.session_schema.write() = SessionSchema::default();
         *self.autocommit_on.lock() = None;
         self.output_enabled.store(false, Ordering::Relaxed);
+        self.server_read_only.store(false, Ordering::Relaxed);
         let _ = self.refresh_current_schema().await;
         let _ = tokio::time::timeout(Duration::from_secs(2), old.close()).await;
         Ok(())
@@ -817,7 +846,85 @@ impl UserSession {
     // -----------------------------------------------------------------------
 
     fn mode(&self) -> gate::Mode {
-        gate::Mode::of(self.profile())
+        let mut mode = gate::Mode::of(self.profile());
+        mode.read_only |= self.agent_read_only();
+        mode
+    }
+
+    /// The agent this session was opened for, if any (docs/AGENTS.md).
+    pub fn agent(&self) -> Option<&crate::AgentSession> {
+        self.agent.as_ref()
+    }
+
+    /// The reason the agent gave for what it runs next: shown on the
+    /// Activity lines of that run. Nothing on a user's session.
+    pub fn set_agent_reason(&self, reason: Option<&str>) {
+        if let Some(tag) = &self.agent_tag {
+            tag.set_reason(reason);
+        }
+    }
+
+    /// The agent runs now, and its access makes that run read-only.
+    fn agent_read_only(&self) -> bool {
+        self.agent.as_ref().is_some_and(|a| a.read_only) && *self.runner.lock() == crate::Runner::Agent
+    }
+
+    /// Who runs the next input (phase 9): the agent's runs carry its access
+    /// and its tag on Activity lines; the user's (typed or assisted) don't.
+    /// No-op on a session that wasn't opened for an agent.
+    pub fn set_runner(&self, runner: crate::Runner) {
+        if self.agent.is_none() {
+            return;
+        }
+        *self.runner.lock() = runner;
+        if let Some(tag) = &self.agent_tag {
+            tag.set_active(runner == crate::Runner::Agent);
+        }
+    }
+
+    /// Who runs now.
+    pub fn runner(&self) -> crate::Runner {
+        *self.runner.lock()
+    }
+
+    /// Makes the server session's read-only state match the current runner
+    /// (Postgres, MySQL; Oracle relies on the gate). Sent only between
+    /// transactions: an open one keeps its state, and a read-only agent's
+    /// run is refused then (see [`UserSession::agent_must_wait`]).
+    pub(crate) async fn sync_server_read_only(&self) {
+        let Some(agent) = &self.agent else { return };
+        if !agent.read_only || self.profile().read_only || self.in_transaction() {
+            return;
+        }
+        let want = self.agent_read_only();
+        if want == self.server_read_only.load(Ordering::Relaxed) {
+            return;
+        }
+        let sql = match (self.engine(), want) {
+            (Engine::Postgres, true) => "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY",
+            (Engine::Postgres, false) => "SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE",
+            (Engine::MySql, true) => "SET SESSION TRANSACTION READ ONLY",
+            (Engine::MySql, false) => "SET SESSION TRANSACTION READ WRITE",
+            _ => return,
+        };
+        let backend = self.backend();
+        let started = Instant::now();
+        let mut sink = crate::stream::Sink::collect(0);
+        let status = match backend.execute(sql, &[], &mut sink, None).await {
+            Ok(crate::Exec::Error(e)) => Err(e),
+            Ok(_) => {
+                self.server_read_only.store(want, Ordering::Relaxed);
+                Ok("set".to_string())
+            }
+            Err(e) => Err(format!("{e:#}")),
+        };
+        self.trace(Origin::Internal, sql, started, status);
+    }
+
+    /// A read-only agent's run while the user has a transaction open in
+    /// this session: refused, so the agent never joins the user's writes.
+    pub fn agent_must_wait(&self) -> bool {
+        self.agent_read_only() && self.in_transaction()
     }
 
     /// Whether the session is lost and the profile waits for Reconnect.
@@ -846,6 +953,12 @@ impl UserSession {
         if source != gate::Source::Internal && self.waits_for_reconnect() {
             return Err(self.refused(gate::refuse(RefuseReason::SessionLost, first, &name)));
         }
+        if source != gate::Source::Internal {
+            if self.agent_must_wait() {
+                return Err(self.refused(gate::refuse(RefuseReason::AgentWaits, first, &name)));
+            }
+            self.sync_server_read_only().await;
+        }
         match gate::evaluate(self.mode(), self.engine(), gate::prefs(), state, source, statements, &name) {
             gate::Verdict::Allow => Ok(state.epoch),
             gate::Verdict::Refuse(r) => Err(self.refused(r)),
@@ -865,7 +978,15 @@ impl UserSession {
     }
 
     /// Logs a refusal once, as the user's statement, and stops the run.
-    fn refused(&self, r: Refusal) -> GateStop {
+    fn refused(&self, mut r: Refusal) -> GateStop {
+        // A write refused only because of the agent's access says so.
+        if let Some(agent) = &self.agent
+            && self.agent_read_only()
+            && !self.profile().read_only
+            && matches!(r.reason, RefuseReason::ReadOnly | RefuseReason::ReadOnlySwitch)
+        {
+            r.message = agent.read_only_message();
+        }
         self.tracer.record(Origin::User, &r.statement, Instant::now(), Err(r.message.clone()));
         GateStop::Refused(r)
     }

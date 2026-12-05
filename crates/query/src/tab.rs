@@ -54,6 +54,8 @@ use crate::pins;
 use crate::file::ScriptFile;
 use crate::statements::Statements;
 
+mod agent_ui;
+pub use agent_ui::LineEdit;
 mod file_tab;
 mod gate_ui;
 mod gutter;
@@ -141,6 +143,9 @@ pub enum QueryTabEvent {
     /// history of `key` (the statement at the cursor, or the shown result's)
     /// on `connection`; `sql` is that statement, for a history with no runs.
     ShowHistory { connection: Uuid, key: jnana_db::history::QueryKey, sql: String },
+    /// The agent strip's Step chip: the window shows that step on the
+    /// Agent page.
+    ShowAgentStep(u32),
 }
 
 /// Which output the lower pane shows.
@@ -403,6 +408,11 @@ pub struct QueryTab {
     exporting: bool,
     /// Marks the statement (or selection) last sent to the server.
     ran_range: RangeDecorationCollection,
+    /// What the agent is about to change or run, or just wrote (phase 9b).
+    agent_range: RangeDecorationCollection,
+    /// The text as the agent left it: an edit event with this text is its
+    /// own, and keeps the tint.
+    agent_text: Option<String>,
     /// Keyword colour for clauses the SQL grammar misses (Oracle FETCH FIRST…).
     keyword_marks: TextDecorationCollection,
     plan: Option<PlanView>,
@@ -452,6 +462,8 @@ pub struct QueryTab {
     /// Settings and temporary tables a fresh session did not restore,
     /// with Replay (3.0c).
     not_restored: Option<session_ui::NotRestored>,
+    /// An agent working here (phase 9b).
+    agent_strip: Option<agent_ui::AgentStrip>,
     /// The statement the last lost session had in flight, as it said.
     lost_in_flight: Option<jnana_db::InFlight>,
     /// Writes of the transaction the last lost session took with it.
@@ -490,9 +502,10 @@ impl QueryTab {
                 .default_value(sql.clone())
         });
         let completions = SqlCompletions::new(cx.weak_entity());
-        let (ran_range, keyword_marks, gutter_band) = editor.update(cx, |editor, cx| {
+        let (ran_range, agent_range, keyword_marks, gutter_band) = editor.update(cx, |editor, cx| {
             editor.lsp_mut().completion_provider = Some(Rc::new(completions));
             (
+                editor.create_range_decorations_collection(Vec::new(), cx),
                 editor.create_range_decorations_collection(Vec::new(), cx),
                 editor.create_decorations_collection(Vec::new(), cx),
                 // Reserves the strip even while no statement is marked, so
@@ -578,6 +591,8 @@ impl QueryTab {
             table_subscription: None,
             exporting: false,
             ran_range,
+            agent_range,
+            agent_text: None,
             keyword_marks,
             plan: None,
             explaining: None,
@@ -609,6 +624,7 @@ impl QueryTab {
             run_notice: None,
             lost_strip: None,
             not_restored: None,
+            agent_strip: None,
             lost_in_flight: None,
             lost_writes: None,
             lost_temp: Vec::new(),
@@ -1419,6 +1435,10 @@ impl QueryTab {
     /// what was run is stale, the gutter's ✓ and ✗ go, and the file saves.
     fn on_text_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ran_range.clear(cx);
+        if self.agent_text.as_deref() != Some(self.editor.read(cx).value().as_ref()) {
+            self.agent_range.clear(cx);
+            self.agent_text = None;
+        }
         self.file_marks = false;
         self.update_title(cx);
         self.refresh_text_marks(cx);
@@ -3387,6 +3407,7 @@ impl Render for QueryTab {
             .size_full()
             .children(self.render_session_notice(cx))
             .children(self.render_not_restored(cx))
+            .children(self.render_agent_strip(cx))
             .children(self.render_file_bars(cx))
             .child(
             div()
