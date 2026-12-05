@@ -59,6 +59,8 @@ pub(crate) struct NextRun {
     pub reason: String,
     pub step: Option<u32>,
     pub from_history: bool,
+    /// The agent running in the user's own terminal (phase 9c): its name.
+    pub guest: Option<String>,
 }
 
 /// One statement of a terminal's shared history, for the agent's ⌃R.
@@ -121,12 +123,20 @@ impl TerminalTab {
     /// applies, and the block says it was the agent's. False when it can't
     /// run now (running, held, empty, not an agent's terminal).
     pub fn run_for_agent(&mut self, text: &str, reason: &str, step: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if text.trim().is_empty() || self.running.is_some() || self.held || self.agent.is_none() {
+        self.run_as_agent(text, reason, step, None, window, cx)
+    }
+
+    /// The agent runs `text` in this terminal: its own, or (with `guest`,
+    /// its name) one the user opened, where the caller has checked that the
+    /// agent may write (the user's session carries no agent access).
+    pub fn run_as_agent(&mut self, text: &str, reason: &str, step: Option<u32>, guest: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if text.trim().is_empty() || self.running.is_some() || self.held || (self.agent.is_none() && guest.is_none()) {
             return false;
         }
         let from_history = self.collab.line.as_ref().is_some_and(|l| l.from_history.is_some());
         self.collab.line = None;
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history });
+        let guest = guest.filter(|_| self.agent.is_none()).map(str::to_string);
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history, guest });
         self.confirm = None;
         self.launch(text.trim_end().to_string(), window, cx);
         true
@@ -146,7 +156,7 @@ impl TerminalTab {
             format.null = String::new();
         }
         self.collab.line = None;
-        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false });
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false, guest: None });
         self.confirm = None;
         let query = query.trim().trim_end_matches(';').trim().to_string();
         let shown = path.parent().and_then(|d| d.file_name()).zip(path.file_name()).map_or_else(|| path.display().to_string(), |(d, f)| format!("{}/{}", d.to_string_lossy(), f.to_string_lossy()));
@@ -221,7 +231,7 @@ impl TerminalTab {
     pub(super) fn take_ask_for_submit(&mut self, text: &str) {
         if let Some(ask) = self.collab.ask.take() {
             self.collab.last_ask = Some(AskOutcome::Ran { block: self.next_block, sql: text.trim_end().to_string() });
-            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false });
+            self.collab.next = Some(NextRun { by: RunBy::Assisted, reason: ask.reason, step: ask.step, from_history: false, guest: None });
         }
     }
 
@@ -235,8 +245,9 @@ impl TerminalTab {
             None => RunBy::You,
         };
         block.run_by = by;
-        if let (Some(agent), Some(n)) = (&self.agent, &next) {
-            block.agent = Some(BlockAgent { name: agent.name.to_string(), reason: n.reason.clone(), step: n.step, from_history: n.from_history });
+        let name = self.agent.as_ref().map(|a| a.name.to_string()).or_else(|| next.as_ref().and_then(|n| n.guest.clone()));
+        if let (Some(name), Some(n)) = (name, &next) {
+            block.agent = Some(BlockAgent { name, reason: n.reason.clone(), step: n.step, from_history: n.from_history });
         }
         if let Some(session) = self.session() {
             let runner = if by == RunBy::Agent { Runner::Agent } else { Runner::User };

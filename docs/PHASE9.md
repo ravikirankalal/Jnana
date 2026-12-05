@@ -147,3 +147,5 @@ The user asked that agent work be as fast and as visible as possible:
 | `crates/app/src/workspace/agent_ui.rs` | The Agent rail page (renders `AgentSteps`; no logic of its own), `show_agent_tab` (the agent's tab always in front), the connection-tab bot |
 
 **Sidebar in agent mode.** On a connection in agent mode the sidebar shows the Agent page by default, whatever tab is in front (terminal, query or table tab). Choosing Database or Scripts on the rail keeps that choice for the connection until agent mode goes off.
+
+**Running in the user's terminals (9c).** `run` (and `batch`, `explain`, `dry_run` through it) takes a terminal the user opened on a connection in agent mode, by id or title, when the agent's access there is read and write; its blocks say the agent ran them, with its reason and step. The user's session carries no agent access, so a read-only agent can't run there: it runs in its own terminal or asks the user (`ask_to_run`). `list_tabs` says `can_run` per terminal.

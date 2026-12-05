@@ -247,6 +247,31 @@ pub(super) fn readable_terminal(client: ClientId, args: &Value, t: &Target, cx: 
     .ok_or_else(|| format!("no terminal {key} you may read: yours, or the user's on a connection in agent mode (see list_tabs)"))
 }
 
+/// A terminal the agent may run in: its own, or (phase 9c) one the user
+/// opened on a connection in agent mode, when its access there is read and
+/// write. The user's session carries no agent access, so a read-only agent
+/// never runs there. With the user's terminal, the agent's name.
+pub(super) fn runnable_terminal(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Result<(Entity<TerminalTab>, Option<String>), String> {
+    if let Ok(own) = cx.update(|cx| own_terminal(client, args, cx)) {
+        return Ok((own, None));
+    }
+    let tab = readable_terminal(client, args, t, cx)?;
+    let mine = cx.update(|cx| Hub::global(cx).read(cx).terminals(client).contains(&tab));
+    if mine {
+        return Ok((tab, None));
+    }
+    let access = cx.update(|cx| {
+        let connection = tab.read(cx).connection();
+        let profile = ConnectionRegistry::global(cx).read(cx).profile(connection)?.clone();
+        Some(AppPrefs::global(cx).prefs().agents.access_to(&profile))
+    });
+    if access != Some(AgentAccess::ReadWrite) {
+        return Err(json!({ "code": "read_only", "message": "running in the user's terminal needs read and write access on this connection, and yours is read only. Run it in your own terminal, or ask_to_run so the user runs it." }).to_string());
+    }
+    let name = cx.update(|cx| Hub::global(cx).read(cx).client_name(client)).ok_or("you were disconnected")?;
+    Ok((tab, Some(name)))
+}
+
 pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
     let sql = args.get("sql").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or("\"sql\" is required")?.to_string();
     let reason = str_arg(args, "reason")
@@ -255,7 +280,17 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         .take(300)
         .collect::<String>();
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(RUN_WAIT_MS));
-    let tab = cx.update(|cx| own_terminal(client, args, cx))?;
+    let (tab, guest) = runnable_terminal(client, args, t, cx)?;
+    // The user's terminal may not be open yet (restored ones open when
+    // shown): bring it forward and wait for its connection.
+    if guest.is_some() && cx.update(|cx| tab.read(cx).session().is_none()) {
+        show_tab(&tab, t, cx)?;
+        cx.update(|cx| tab.update(cx, |tab, cx| tab.open_now(cx)));
+        let begun = Instant::now();
+        while begun.elapsed() < OPEN_TIMEOUT && cx.update(|cx| tab.read(cx).session().is_none() && tab.read(cx).open_error().is_none()) {
+            sleep(cx, Duration::from_millis(100)).await;
+        }
+    }
     let (running, connected, last) = cx.update(|cx| {
         let t = tab.read(cx);
         (t.is_running(), t.session().is_some(), t.blocks().last().map_or(0, |b| b.id))
@@ -289,7 +324,7 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
         sleep(cx, preview).await;
     }
     let started = cx
-        .update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.run_for_agent(&sql, &reason, Some(step), window, cx)))
+        .update_window(t.window, |_, window, cx| tab.update(cx, |tab, cx| tab.run_as_agent(&sql, &reason, Some(step), guest.as_deref(), window, cx)))
         .map_err(|e| format!("Jnana's window is gone: {e}"))?;
     if !started {
         super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
@@ -420,7 +455,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run",
-            "description": "Runs input in your terminal, as typed at its prompt: SQL statements or the client's commands. Waits until it ends and returns the blocks it made with their output. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused; on Production the user may be asked to confirm.",
+            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. Waits until it ends and returns the blocks it made with their output. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused; on Production the user may be asked to confirm.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

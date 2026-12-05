@@ -117,7 +117,9 @@ pub(super) fn begin_step(tab: &Entity<TerminalTab>, by: RunBy, title: &str, reas
     cx.update(|cx| {
         let (connection, agent) = {
             let t = tab.read(cx);
-            (t.connection(), t.agent_name().unwrap_or("Agent").to_string())
+            // The user's own terminal has no agent: the connected one's name.
+            let name = t.agent_name().map(str::to_string).or_else(|| Hub::global(cx).read(cx).connected().first().cloned());
+            (t.connection(), name.unwrap_or_else(|| "Agent".into()))
         };
         let steps = AgentSteps::global(cx);
         steps.update(cx, |s, cx| {
@@ -154,7 +156,8 @@ fn list_tabs(client: ClientId, target: &Target, cx: &mut AsyncApp) -> Res {
                 let t = tab.read(cx);
                 json!({
                     "opened_by": if yours { "you" } else { "the user" },
-                    "can_run": yours,
+                    // The user's terminals: with read and write access only.
+                    "can_run": yours || registry.profile(t.connection()).is_some_and(|p| AppPrefs::global(cx).prefs().agents.access_to(p) == jnana_db::AgentAccess::ReadWrite),
                     "id": tab.entity_id().as_u64(),
                     "title": t.title().to_string(),
                     "connection": registry.profile(t.connection()).map(|p| p.display_name()),
