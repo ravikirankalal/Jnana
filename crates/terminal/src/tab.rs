@@ -11,12 +11,14 @@
 //! this tab performs them: SQL through `start_console`, catalog commands
 //! through `describe`, files here (nothing ever starts a program).
 
+mod approval;
 mod collab;
 mod question;
 mod settings_ui;
 mod show_as;
 mod view;
 
+pub use approval::{ApprovalAnswer, DryRun, WriteCheck};
 pub use collab::{AgentLine, Ask, AskOutcome, HistoryHit};
 pub use question::{QuestionAnswer, QuestionOption};
 pub(crate) use collab::sql_key;
@@ -870,6 +872,8 @@ impl TerminalTab {
             self.cancel_reset(cx);
         } else if self.confirm.is_some() {
             self.dismiss_confirm(cx);
+        } else if self.awaits_approval() {
+            self.answer_approval(false, cx);
         } else if self.search.take().is_some() || self.copy_menu.take().is_some() {
             self.focus_prompt(window, cx);
             cx.notify();

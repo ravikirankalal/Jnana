@@ -26,6 +26,10 @@ pub(crate) struct Collab {
     pub question: Option<super::question::Pending>,
     /// The answer to the last question, for the agent to read.
     pub answered: Option<super::question::QuestionAnswer>,
+    /// The agent's write, waiting for the user's OK (`approval.rs`).
+    pub approval: Option<super::approval::Approval>,
+    /// The answer to the last approval, for the agent to read.
+    pub approval_answer: Option<super::approval::ApprovalAnswer>,
 }
 
 /// The agent's input line.
@@ -222,6 +226,10 @@ impl TerminalTab {
         }
         if self.collab.question.take().is_some() {
             self.collab.answered = Some(super::question::QuestionAnswer::Skipped);
+        }
+        if self.collab.approval.take().is_some() {
+            self.collab.approval_answer = Some(super::approval::ApprovalAnswer::DontRun);
+            self.collab.line = None;
         }
         cx.notify();
     }

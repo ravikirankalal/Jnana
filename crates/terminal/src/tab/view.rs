@@ -56,7 +56,7 @@ const CHAR_WIDTH: f32 = 0.6;
 const EDITOR_INSET: Pixels = gpui_kit::px(4.);
 
 /// The gutter's cell on a transcript row, one row high.
-fn gutter_cell(line_h: Pixels) -> gpui_kit::Div {
+pub(super) fn gutter_cell(line_h: Pixels) -> gpui_kit::Div {
     div().w(rems(0.875)).h(line_h).flex_none().flex().items_center().justify_center()
 }
 
@@ -1298,7 +1298,13 @@ impl TerminalTab {
         } else {
             format!("{} disconnected. What it ran stays here and in Activity.", agent.name).into()
         };
-        let access: SharedString = if agent.read_only { "Read only".into() } else { "Read and write".into() };
+        let access: SharedString = if agent.read_only {
+            "Read only".into()
+        } else if agent.ask_writes {
+            "Ask before writes".into()
+        } else {
+            "Read and write".into()
+        };
         Some(
             h_flex()
                 .flex_none()
@@ -1362,6 +1368,7 @@ impl Render for TerminalTab {
             transcript.push(h_flex().gap_2().px_4().child(div().w(rems(0.875)).flex_none()).child(div().flex_1().min_w_0().child(gate)).into_any_element());
         }
         transcript.extend(self.render_agent_line(line_h, cx));
+        transcript.extend(self.render_approval(line_h, cx));
         transcript.extend(self.render_ask(line_h, cx));
         transcript.extend(self.render_question(line_h, cx));
         transcript.push(self.render_prompt_line(level, line_h, cx));

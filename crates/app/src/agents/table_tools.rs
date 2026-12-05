@@ -206,7 +206,9 @@ async fn table_edit(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncAp
         let profile = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection)?.clone();
         Some(AppPrefs::global(cx).prefs().agents.access_to(&profile))
     });
-    if access != Some(AgentAccess::ReadWrite) {
+    // Ask before writes allows it too: the edits wait unsaved until the
+    // user applies them in Review.
+    if !matches!(access, Some(AgentAccess::ReadWrite | AgentAccess::AskWrites)) {
         return Err(json!({ "code": "read_only", "message": "editing rows needs read and write access on this connection, and yours is read only. Mark the rows and say what to change (table_mark), so the user edits them." }).to_string());
     }
     let list = args.get("cells").and_then(Value::as_array).ok_or("\"cells\" is required: a list of {row, column, value} (value null sets NULL)")?;

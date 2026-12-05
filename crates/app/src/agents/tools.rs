@@ -301,6 +301,17 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     if !connected {
         return Err(cx.update(|cx| tab.read(cx).open_error().map(str::to_string)).unwrap_or_else(|| "the terminal isn't connected yet".into()));
     }
+    // Ask before writes (#85): a write shows its dry run and waits for the
+    // user's OK in the agent's own terminal.
+    let mut approved = false;
+    if guest.is_none() && !args.get("_approved").and_then(Value::as_bool).unwrap_or(false) {
+        match super::approval::approve(client, args, &tab, &sql, &reason, t, cx).await? {
+            super::approval::Approval::NotNeeded => {}
+            super::approval::Approval::Approved => approved = true,
+            super::approval::Approval::Stopped(reply) => return Ok(reply),
+        }
+    }
+    let last = if approved { cx.update(|cx| tab.read(cx).blocks().last().map_or(0, |b| b.id)) } else { last };
     let preview = Duration::from_millis(args.get("preview_ms").and_then(Value::as_u64).unwrap_or(PREVIEW_MS).min(MAX_PREVIEW_MS));
     // Recalled from the shared history (↑ / ⌃R): the line says whose it was.
     let from_history = match args.get("from_history").and_then(Value::as_u64) {
@@ -348,6 +359,9 @@ pub(super) async fn run_input(client: ClientId, args: &Value, t: &Target, cx: &m
     let mut out = cx.update(|cx| read(&tab, Some(last), cx));
     out["step"] = json!(step);
     out["timed_out"] = json!(timed_out);
+    if approved {
+        out["status"] = json!("approved");
+    }
     if !timed_out {
         super::collab_tools::set_state(&tab, crate::agent_steps::AgentState::Idle, cx);
     }
@@ -438,7 +452,7 @@ pub fn tool_list() -> Vec<Value> {
     vec![
         json!({
             "name": "list_connections",
-            "description": "The saved connections you may use, with their engine, database, environment, your access there (read_only or read_write) and whether they are connected.",
+            "description": "The saved connections you may use, with their engine, database, environment, your access there (read_only, ask_writes: each write waits for the user's OK, or read_write) and whether they are connected.",
             "inputSchema": { "type": "object", "properties": {} },
         }),
         json!({
@@ -455,7 +469,7 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "run",
-            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. Waits until it ends and returns the blocks it made with their output. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused; on Production the user may be asked to confirm.",
+            "description": "Runs input in your terminal (or, with read and write access, in a terminal the user opened on a connection in agent mode: give its id or title as terminal; list_tabs says can_run), as typed at its prompt: SQL statements or the client's commands. Waits until it ends and returns the blocks it made with their output. reason is required: one sentence on why, shown to the user above the input and in Activity. Writes outside your access are refused. With ask_writes access, a write is dry-run first and waits for the user's OK (up to 10 minutes): status \"approved\" (it ran), \"declined\" or \"no_answer\" (nothing ran). On Production the user may be asked to confirm.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

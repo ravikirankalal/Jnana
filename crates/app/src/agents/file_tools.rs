@@ -295,15 +295,34 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     let access = cx.update(|cx| {
         let connection = file.read(cx).connection(cx)?;
         let profile = jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(connection)?.clone();
-        Some(AppPrefs::global(cx).prefs().agents.access_to(&profile))
+        Some((AppPrefs::global(cx).prefs().agents.access_to(&profile), profile.engine))
     });
-    if access != Some(AgentAccess::ReadWrite) {
-        return Err(json_err(
-            "read_only",
-            "running a file needs read and write access on this connection, and yours is read only. Run its statements in your terminal with run, or ask the user to run the file (ask_user).",
-        ));
-    }
     let statement = args.get("statement").and_then(Value::as_u64).map(|n| n as usize);
+    match access {
+        Some((AgentAccess::ReadWrite, _)) => {}
+        // Ask before writes (#85): reads run here; a write waits for the
+        // user's OK in the agent's terminal, where the card is.
+        Some((AgentAccess::AskWrites, engine)) => {
+            let text = cx.update(|cx| file.read(cx).sql(cx));
+            let all = jnana_db::sql::split_statements(&text, engine);
+            let chosen: Vec<&String> = match statement {
+                Some(n) => all.get(n.saturating_sub(1)).into_iter().collect(),
+                None => all.iter().collect(),
+            };
+            if chosen.iter().any(|s| !jnana_db::gate::is_plain_read(s, engine)) {
+                return Err(json_err(
+                    "ask_writes",
+                    "on this connection each write waits for the user's OK, which they give in your terminal: run the write there with run (it shows them a dry run and waits). run_file runs only reads here.",
+                ));
+            }
+        }
+        _ => {
+            return Err(json_err(
+                "read_only",
+                "running a file needs read and write access on this connection, and yours is read only. Run its statements in your terminal with run, or ask the user to run the file (ask_user).",
+            ));
+        }
+    }
     let wait = Duration::from_millis(args.get("wait_ms").and_then(Value::as_u64).unwrap_or(RUN_WAIT.as_millis() as u64));
     let (running, count, name, before) = cx.update(|cx| {
         let f = file.read(cx);

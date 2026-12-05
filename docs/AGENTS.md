@@ -24,14 +24,15 @@ Access is set by each connection's environment:
 | Environment | Default |
 |---|---|
 | Production | No access |
-| Staging | Read only |
+| Staging | Ask before writes |
 | Development | Read and write |
 | Local | Read and write |
-| No environment set | Read only |
+| No environment set | Ask before writes |
 
 What each level means:
 - **No access:** agents don't see the connection at all.
 - **Read only:** the agent's terminal session is opened read-only, just like a read-only connection's. The server enforces it on PostgreSQL and MySQL; Jnana checks it on Oracle.
+- **Ask before writes (issue #85):** reads run at once. Each write the agent runs is first dry-run (rolled back, shown as a block) and waits in its terminal for the user's Run it or Don't run (Esc); on Production, Run it needs the connection's name typed. The agent hears `approved`, `declined` or `no_answer` (after 10 minutes). Saved preferences keep the levels they had.
 - **Read and write:** writes pass the same gate as the user's own. Production commit confirmations come to the user, never to the agent.
 
 ### What the user sees

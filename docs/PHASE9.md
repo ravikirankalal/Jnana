@@ -93,13 +93,13 @@ Every tool returns JSON. Errors are `{ "error": { "code", "message", "hint" } }`
 | `read_file` | `file?` | numbered text, unsaved changes included; the agent's files or any on a connection in agent mode | 9b |
 | `edit_file` | `file?`, `start_line`, `end_line?`, `text`, `reason` | the lines are scrolled to and selected first (350 ms), then replaced through the editor: one ⌘Z undoes it, and the new lines stay selected | 9b |
 | `save_file` | `file?` | saved | 9b |
-| `run_file` | `file?`, `statement?`, `reason` | scrolls to and selects what runs, then runs as Run file would, confirmations included; read and write access only (read-only agents run in the terminal or ask the user). Messages and the first 50 rows as TSV | 9b |
+| `run_file` | `file?`, `statement?`, `reason` | scrolls to and selects what runs, then runs as Run file would, confirmations included; read and write access; with ask_writes, reads only (writes go through run, which asks the user). Messages and the first 50 rows as TSV | 9b |
 | `show_as` | `terminal?`, `block` (id or `"last"`), `as` (table, csv, tsv, raw, json, summary) | the block switches in place (a Show as bar, Copy; the user switches back from the bar or the block's ⋯ › Show as); the result in that form. The agent's terminals or the user's | 9b-3 |
 | `export` | `sql` or `block`, `format` (csv, tsv), `name?`, `reason` | runs the query again in the agent's terminal and writes every row to `<Jnana folder>/exports/<name>_<date>.<ext>` with a header (the `\copy … to` path, on every engine); the path and size. JSON, SQL inserts and Excel exports come later | 9b-3 |
 | `table_query` | `file` (a table tab), `filters?` [{column, op, value, value2?}], `any?`, `sort?` [{column, desc}], `limit?`, `reason` | the tab's own table query changes (its pills) and runs; the first 50 rows. A tab showing the user's own statement shows the table's rows first | 9c |
 | `table_read` | `file`, `max_rows?` | rows as shown (0-based), SQL, unsaved changes | 9c |
 | `table_mark` | `file`, `rows`, `note?` | rows tinted, the note under the grid; gone when the table query runs again | 9c |
-| `table_edit` | `file`, `cells` [{row, column, value}] | edit mode on, the cells changed as unsaved edits, like the user's; read and write access only | 9c |
+| `table_edit` | `file`, `cells` [{row, column, value}] | edit mode on, the cells changed as unsaved edits, like the user's; read and write, or ask_writes (the edits wait for Review either way) | 9c |
 | `table_review` | `file` | opens Review: the user applies the changes in one transaction, or not. The board's "saves when you pause" was not built: the agent never writes a table tab's rows itself | 9c |
 
 **Results built for agents (9a for `run`):** each block in the result carries:
@@ -147,5 +147,7 @@ The user asked that agent work be as fast and as visible as possible:
 | `crates/app/src/workspace/agent_ui.rs` | The Agent rail page (renders `AgentSteps`; no logic of its own), `show_agent_tab` (the agent's tab always in front), the connection-tab bot |
 
 **Sidebar in agent mode.** On a connection in agent mode the sidebar shows the Agent page by default, whatever tab is in front (terminal, query or table tab). Choosing Database or Scripts on the rail keeps that choice for the connection until agent mode goes off.
+
+**Ask before writes (issue #85).** With access `ask_writes`, `run` in the agent's own terminal checks the input (`TerminalTab::check_writes`): a write is dry-run first (a visible block, rolled back), then waits on a card in the terminal (`ask_approval`) for Run it or Don't run (Esc), 10 minutes at most. On Production Run it needs the connection's name. `run` answers `status`: `approved` (it ran; the blocks follow), `declined` or `no_answer` (nothing ran). No dry run for DDL on MySQL and Oracle, files it runs, or while a transaction is open; the card says why.
 
 **Running in the user's terminals (9c).** `run` (and `batch`, `explain`, `dry_run` through it) takes a terminal the user opened on a connection in agent mode, by id or title, when the agent's access there is read and write; its blocks say the agent ran them, with its reason and step. The user's session carries no agent access, so a read-only agent can't run there: it runs in its own terminal or asks the user (`ask_to_run`). `list_tabs` says `can_run` per terminal.

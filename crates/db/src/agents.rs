@@ -14,18 +14,22 @@ pub enum AgentAccess {
     None,
     /// Reads only: the agent's sessions are read-only.
     ReadOnly,
+    /// Reads run at once; each write waits for the user's OK, shown with a
+    /// dry run (issue #85). The agent's session is not read-only.
+    AskWrites,
     /// Reads and writes, under the same gate as the user (Production
     /// confirmations come to the user).
     ReadWrite,
 }
 
 impl AgentAccess {
-    pub const ALL: [AgentAccess; 3] = [AgentAccess::None, AgentAccess::ReadOnly, AgentAccess::ReadWrite];
+    pub const ALL: [AgentAccess; 4] = [AgentAccess::None, AgentAccess::ReadOnly, AgentAccess::AskWrites, AgentAccess::ReadWrite];
 
     pub fn label(self) -> &'static str {
         match self {
             AgentAccess::None => "No access",
             AgentAccess::ReadOnly => "Read only",
+            AgentAccess::AskWrites => "Ask before writes",
             AgentAccess::ReadWrite => "Read and write",
         }
     }
@@ -35,6 +39,7 @@ impl AgentAccess {
         match self {
             AgentAccess::None => "none",
             AgentAccess::ReadOnly => "read_only",
+            AgentAccess::AskWrites => "ask_writes",
             AgentAccess::ReadWrite => "read_write",
         }
     }
@@ -55,10 +60,10 @@ impl Default for AgentAccessByEnvironment {
     fn default() -> Self {
         Self {
             production: AgentAccess::None,
-            staging: AgentAccess::ReadOnly,
+            staging: AgentAccess::AskWrites,
             development: AgentAccess::ReadWrite,
             local: AgentAccess::ReadWrite,
-            unset: AgentAccess::ReadOnly,
+            unset: AgentAccess::AskWrites,
         }
     }
 }
@@ -170,10 +175,11 @@ impl AgentPrefs {
         let read_only = match self.access_to(profile) {
             AgentAccess::None => return None,
             AgentAccess::ReadOnly => true,
-            AgentAccess::ReadWrite => false,
+            AgentAccess::AskWrites | AgentAccess::ReadWrite => false,
         };
         let environment = profile.environment.map_or("connections with no environment set", |e| e.label()).to_string();
-        Some(AgentSession { name: name.into(), read_only, environment })
+        let ask_writes = self.access_to(profile) == AgentAccess::AskWrites;
+        Some(AgentSession { name: name.into(), read_only, ask_writes, environment })
     }
 }
 
@@ -190,13 +196,16 @@ mod tests {
         p.environment = Some(Environment::Production);
         assert_eq!(prefs.session_for("Claude Code", &p), None);
         p.environment = Some(Environment::Staging);
+        assert!(!prefs.session_for("Claude Code", &p).unwrap().read_only, "Staging asks before writes");
+        let mut prefs = prefs;
+        prefs.access.set(Some(Environment::Staging), AgentAccess::ReadOnly);
         let s = prefs.session_for("Claude Code", &p).unwrap();
         assert!(s.read_only);
         assert!(s.read_only_message().starts_with("Agents have read-only access on Staging. Claude Code was told the same."), "{}", s.read_only_message());
         p.environment = Some(Environment::Development);
         assert!(!prefs.session_for("Claude Code", &p).unwrap().read_only);
         p.environment = None;
-        assert!(prefs.session_for("Claude Code", &p).unwrap().read_only);
+        assert_eq!(AgentPrefs::default().access_to(&p), AgentAccess::AskWrites);
     }
 
     #[test]

@@ -566,6 +566,8 @@ pub struct AgentSession {
     /// Writes are refused on this session (and the server session is
     /// read-only where the engine enforces it), whatever the profile says.
     pub read_only: bool,
+    /// Each write waits for the user's OK (Ask before writes, issue #85).
+    pub ask_writes: bool,
     /// What the access was set by, for the refusal ("Staging").
     pub environment: String,
 }

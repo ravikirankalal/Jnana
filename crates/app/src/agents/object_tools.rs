@@ -157,16 +157,21 @@ async fn dry_run(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp) 
     if open {
         return Err(json_err("transaction_open", "the terminal has a transaction open; a dry run would end it. Wait until it is committed or rolled back"));
     }
-    let input = match engine {
-        Engine::Oracle => format!("{sql};\nROLLBACK;"),
-        Engine::MySql => format!("START TRANSACTION;\n{sql};\nROLLBACK;"),
-        _ => format!("BEGIN;\n{sql};\nROLLBACK;"),
-    };
+    let input = dry_run_input(engine, &sql);
     let reason = str_arg(args, "reason").map(|r| format!("Dry run, rolled back: {r}")).unwrap_or_else(|| "Dry run, rolled back".into());
     let mut a = with(args, &input, &reason);
     // Activity names the statement, not the BEGIN around it.
     a["_title"] = json!(format!("Dry run: {sql}"));
     super::tools::run_input(client, &a, t, cx).await
+}
+
+/// `sql` inside a transaction that is rolled back.
+pub(super) fn dry_run_input(engine: Engine, sql: &str) -> String {
+    match engine {
+        Engine::Oracle => format!("{sql};\nROLLBACK;"),
+        Engine::MySql => format!("START TRANSACTION;\n{sql};\nROLLBACK;"),
+        _ => format!("BEGIN;\n{sql};\nROLLBACK;"),
+    }
 }
 
 /// The schemas `tools/list` gives, after phase 8's and the collab tools.

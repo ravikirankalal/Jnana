@@ -27,6 +27,7 @@ pub(crate) async fn ensure(agent: &str, reason: &str, profile: &ConnectionProfil
     let (name, conn, reason) = (agent.to_string(), profile.display_name(), reason.trim().to_string());
     let access_words = match access {
         AgentAccess::ReadOnly => "It can only read there.",
+        AgentAccess::AskWrites => "It reads freely there; each write waits for your OK, with a dry run.",
         _ => "It can read and write there; Production confirmations still come to you.",
     };
     let shown = cx.update_window(t.window, |_, window, cx| {

@@ -12,6 +12,7 @@
 //!   whose sessions carry its name (Activity) and are read-only where its
 //!   access is.
 
+mod approval;
 pub mod bridge;
 mod collab_tools;
 mod file_tools;

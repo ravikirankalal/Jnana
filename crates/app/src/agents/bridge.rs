@@ -22,7 +22,8 @@ pub const NOT_RUNNING: &str = "Jnana isn't running, or agents are off. Open Jnan
 const INSTRUCTIONS: &str = "Jnana is a SQL client for PostgreSQL, MySQL, MariaDB and Oracle. You work in terminal tabs the user can watch: \
 list_connections, then open_terminal on one, then run statements with run (always say why, in reason: the user reads it above the statement). \
 Terminals speak the engine's own client: psql meta-commands (\\d, \\dt), mysql (SHOW TABLES, DESCRIBE), SQL*Plus (DESCRIBE). \
-What you may do on each connection is set by the user (access: read_only or read_write); writes outside it are refused. \
+What you may do on each connection is set by the user (access: read_only, ask_writes or read_write); writes outside it are refused. \
+With ask_writes, your reads run at once; each write you run is first dry-run (rolled back) and waits for the user's Run it or Don't run: run answers with status approved, declined or no_answer. \
 The user shares the terminal with you: read_terminal shows their runs too. Use ask_to_run for anything the user should run themselves, \
 annotate to point at rows (block \"last\"), and batch to script several steps in one call: it is the fastest way to work. \
 Before writing SQL, describe and search_objects read the catalog; explain shows a plan and dry_run what a write would change. \
