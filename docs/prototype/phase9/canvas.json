@@ -99,6 +99,20 @@
       "w": 1280,
       "x": 4400,
       "y": 2860
+    },
+    "Approve.dc.html": {
+      "h": 800,
+      "title": "Its write waits for your OK, with a dry run (dark)",
+      "w": 1280,
+      "x": 0,
+      "y": 4120
+    },
+    "AskLevel.dc.html": {
+      "h": 800,
+      "title": "Ask before writes: the access level, answers and edge cases (light)",
+      "w": 1280,
+      "x": 1360,
+      "y": 4120
     }
   },
   "createdOnFiles": {
@@ -113,7 +127,8 @@
     "flow",
     "rest",
     "model",
-    "tabs"
+    "tabs",
+    "ask"
   ],
   "notes": {
     "flow": {
@@ -147,6 +162,14 @@
       "w": 240,
       "x": 0,
       "y": 2560
+    },
+    "ask": {
+      "kind": "title1",
+      "maxW": 2640,
+      "text": "Agent writes wait for your OK (#85)",
+      "w": 240,
+      "x": 0,
+      "y": 3820
     }
   },
   "order": [
@@ -163,7 +186,9 @@
     "TerminalTab.dc.html",
     "TableTab.dc.html",
     "Shared.dc.html",
-    "EmptyResult.dc.html"
+    "EmptyResult.dc.html",
+    "Approve.dc.html",
+    "AskLevel.dc.html"
   ],
   "pages": [],
   "title": "Jnana phase 9: agent mode"
