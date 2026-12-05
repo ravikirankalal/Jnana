@@ -120,6 +120,13 @@
       "w": 1280,
       "x": 2720,
       "y": 4120
+    },
+    "ProdApprove.dc.html": {
+      "h": 800,
+      "title": "On Production: one click to try it, the name to run it (dark)",
+      "w": 1280,
+      "x": 4080,
+      "y": 4120
     }
   },
   "createdOnFiles": {
@@ -196,7 +203,8 @@
     "EmptyResult.dc.html",
     "Approve.dc.html",
     "AskLevel.dc.html",
-    "DryRun.dc.html"
+    "DryRun.dc.html",
+    "ProdApprove.dc.html"
   ],
   "pages": [],
   "title": "Jnana phase 9: agent mode"
