@@ -29,10 +29,10 @@ use gpui_kit::{
 };
 use jnana_connections::{ConnStatus, ConnectionRegistry, RegistryEvent, SessionKey};
 use jnana_db::console::{self, Completeness, Console, ConsoleDefaults, EndTxn, FileOp, Meta, OnError, PromptState, Step, TerminalSession};
-use jnana_db::{ConfirmToken, Engine, Gated, Outcome, RunHandle, StatementResult, UserSession};
+use jnana_db::{AgentSession, ConfirmToken, Engine, Gated, Outcome, RunHandle, StatementResult, UserSession};
 use uuid::Uuid;
 
-use crate::block::{self, Block, BlockAt, CopyFormat, CopyPart, Line, LineKind, Look, Mark, Table};
+use crate::block::{self, Block, BlockAgent, BlockAt, CopyFormat, CopyPart, Line, LineKind, Look, Mark, Table};
 use crate::history::Recall;
 use crate::prompt::{self, TxnShown};
 use crate::search::{HistorySearch, SearchEvent};
@@ -205,6 +205,14 @@ pub struct TerminalTab {
     /// Statements in SQL colours (past blocks', those inside errors), by
     /// their text, for the highlight theme they were made with (its address).
     sql_styles: RefCell<(usize, HashMap<String, Rc<view::SqlStyles>>)>,
+    /// An AI agent's terminal (docs/AGENTS.md): its session is opened for
+    /// the agent (tagged, read-only by its access), a strip says whose tab
+    /// it is, and the user's prompt is not used.
+    agent: Option<AgentSession>,
+    /// The reason the agent gave for the input it runs next.
+    agent_reason: Option<String>,
+    /// Whether the agent is still connected (its strip says so).
+    agent_connected: bool,
     #[cfg(feature = "test-support")]
     simulated: Option<Simulated>,
     _subscriptions: Vec<Subscription>,
@@ -298,6 +306,9 @@ impl TerminalTab {
             sql_styles: RefCell::default(),
             #[cfg(feature = "test-support")]
             simulated: None,
+            agent: None,
+            agent_reason: None,
+            agent_connected: false,
             _subscriptions: subscriptions,
         };
         this.scroll.scroll_to_bottom();
@@ -450,7 +461,8 @@ impl TerminalTab {
         let who = jnana_connections::borrower(cx.entity_id());
         let defaults = self.session_defaults();
         let target = registry.read(cx).profile(self.connection).map(|p| format!("{}:{}/{}", p.host, p.port, p.database)).unwrap_or_default();
-        let open = jnana_ui::on_tokio(cx, async move { conn.open_terminal(who, &defaults).await });
+        let agent = self.agent.clone();
+        let open = jnana_ui::on_tokio(cx, async move { conn.open_terminal_for(who, &defaults, agent).await });
         let task = cx.spawn(async move |this, cx| {
             let opened = open.await;
             _ = this.update(cx, |this, cx| {
@@ -749,13 +761,65 @@ impl TerminalTab {
 
     /// Runs `text` as typed at the prompt (the prompt is cleared).
     pub fn submit(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if text.trim().is_empty() || self.running.is_some() || self.held {
+        // An agent's terminal runs only what the agent sends.
+        if text.trim().is_empty() || self.running.is_some() || self.held || self.agent.is_some() {
             return;
         }
         self.confirm = None;
         self.recall.push(text);
         self.set_input("", window, cx);
         self.launch(text.trim_end().to_string(), window, cx);
+    }
+
+    // -----------------------------------------------------------------------
+    // An agent's terminal (docs/AGENTS.md)
+    // -----------------------------------------------------------------------
+
+    /// Makes this an agent's terminal, before its session opens.
+    pub fn set_agent(&mut self, agent: AgentSession, cx: &mut Context<Self>) {
+        self.agent = Some(agent);
+        cx.notify();
+    }
+
+    /// The agent connected, or left (the agents' hub says).
+    pub fn set_agent_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
+        self.agent_connected = connected;
+        cx.notify();
+    }
+
+    /// The agent this terminal was opened for.
+    pub fn agent(&self) -> Option<&AgentSession> {
+        self.agent.as_ref()
+    }
+
+    /// Runs `text` for the agent, with the reason it gave: shown in the
+    /// prompt for a moment by the caller, then run as a block that carries
+    /// the reason (and so do its Activity lines). False when it can't run
+    /// now (running, held, empty).
+    pub fn run_for_agent(&mut self, text: &str, reason: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if text.trim().is_empty() || self.running.is_some() || self.held || self.agent.is_none() {
+            return false;
+        }
+        self.agent_reason = Some(reason.trim().to_string());
+        self.confirm = None;
+        self.recall.push(text);
+        self.set_input("", window, cx);
+        self.launch(text.trim_end().to_string(), window, cx);
+        true
+    }
+
+    /// Shows the agent's next input in the prompt, without taking focus
+    /// from wherever the user is working.
+    pub fn show_agent_input(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent.is_some() {
+            self.set_input(text, window, cx);
+        }
+    }
+
+    /// Opens the terminal's connection now (an agent's terminal is not
+    /// focused by the user, so it opens without waiting for that).
+    pub fn open_now(&mut self, cx: &mut Context<Self>) {
+        self.ensure_open(cx);
     }
 
     /// Puts `text` in the prompt as if typed, cursor at its end, and focuses
@@ -1044,6 +1108,13 @@ impl TerminalTab {
         self.next_block += 1;
         let mut block = Block::new(id, self.native_prompt(cx), input.clone());
         block.from_settings = from_settings;
+        if let Some(agent) = &self.agent {
+            let reason = self.agent_reason.take().unwrap_or_default();
+            if let Some(session) = self.session() {
+                session.set_agent_reason(Some(&reason));
+            }
+            block.agent = Some(BlockAgent { name: agent.name.to_string(), reason });
+        }
         block.at = Some(self.block_at(cx));
         self.blocks.push(block);
         self.selected = None;
@@ -1203,6 +1274,10 @@ impl TerminalTab {
     }
 
     fn save(&self, cx: &App) {
+        // An agent's terminal is not restored at the next launch.
+        if self.agent.is_some() {
+            return;
+        }
         store::save(self.id, &self.blocks, &self.recall, Some(&self.cwd), Some(self.console.snapshot()), store::Display { colour_results: self.colour_results }, cx);
     }
 

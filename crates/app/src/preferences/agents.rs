@@ -1,0 +1,235 @@
+//! Preferences › Agents (docs/AGENTS.md; mockup "Preferences › Agents"):
+//! the switch, access by environment, what an agent can do, the command
+//! that connects Claude Code, and the allowed clients.
+
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _,
+    button::Button,
+    h_flex,
+    menu::{DropdownMenu as _, PopupMenuItem},
+    switch::Switch,
+    v_flex,
+};
+use gpui_kit::{
+    AnyElement, App, IntoElement, ParentElement as _, SharedString, Styled as _, div, prelude::FluentBuilder as _, rems,
+};
+use jnana_db::{AgentAccess, AllowedClient};
+use jnana_ui::AppPrefs;
+
+/// The command that adds Jnana to Claude Code: this program, `--mcp`.
+pub fn connect_command() -> String {
+    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "jnana".into());
+    let exe = if exe.contains(' ') { format!("\"{exe}\"") } else { exe };
+    format!("claude mcp add jnana -- {exe} --mcp")
+}
+
+/// A stored time ("2026-12-05T10:41:00Z") as the list shows it, in local
+/// time: "today at 10:41", else "5 December".
+fn when(stamp: &str) -> String {
+    let Ok(at) = chrono::DateTime::parse_from_rfc3339(stamp) else { return String::new() };
+    let at = at.with_timezone(&chrono::Local);
+    if at.date_naive() == chrono::Local::now().date_naive() { format!("today at {}", at.format("%H:%M")) } else { at.format("%-d %B").to_string() }
+}
+
+fn section(title: &'static str, cx: &App) -> impl IntoElement {
+    let _ = cx;
+    div().text_sm().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(title)
+}
+
+pub fn render(cx: &App) -> AnyElement {
+    let theme = cx.theme().clone();
+    let prefs = AppPrefs::global(cx).prefs().agents.clone();
+    let muted = theme.muted_foreground;
+    let note = |text: &'static str| div().text_sm().text_color(muted).child(text);
+
+    let header = h_flex()
+        .items_start()
+        .gap_6()
+        .child(
+            v_flex()
+                .flex_1()
+                .gap_1()
+                .child(div().text_base().font_weight(gpui_kit::FontWeight::SEMIBOLD).child("Agents"))
+                .child(note(
+                    "Let AI agents such as Claude Code use Jnana over MCP. An agent works in its own terminal tab, so you can watch every statement, and everything it sends is in Activity and Result history.",
+                )),
+        )
+        .child(
+            h_flex().gap_2().pt_0p5().child(div().text_sm().font_weight(gpui_kit::FontWeight::MEDIUM).child("Let agents connect")).child(
+                Switch::new("agents-enabled")
+                    .checked(prefs.enabled)
+                    .accessibility_label("Let agents connect")
+                    .on_change(|on: &bool, _, cx| {
+                        let on = *on;
+                        AppPrefs::update(cx, move |p| p.agents.enabled = on);
+                    }),
+            ),
+        );
+
+    let rows = crate::agents::access_rows(&prefs);
+    let access = v_flex().border_1().border_color(theme.border).rounded(theme.radius_lg).children(rows.into_iter().enumerate().map(
+        |(i, (env, label, access))| {
+            h_flex()
+                .gap_3()
+                .pl_3p5()
+                .pr_2()
+                .py_1p5()
+                .when(i > 0, |r| r.border_t_1().border_color(theme.border))
+                .child(div().flex_1().text_sm().child(crate::agents::environment_label(env, label, cx)))
+                .child(
+                    Button::new(SharedString::from(format!("agents-access-{i}")))
+                        .outline()
+                        .small()
+                        .w(rems(10.))
+                        .label(access.label())
+                        .dropdown_menu(move |mut menu, _, _| {
+                            for choice in AgentAccess::ALL {
+                                menu = menu.item(PopupMenuItem::new(choice.label()).checked(choice == access).on_click(move |_, _, cx| {
+                                    AppPrefs::update(cx, move |p| p.agents.access.set(env, choice));
+                                }));
+                            }
+                            menu
+                        }),
+                )
+        },
+    ));
+
+    let can_do = v_flex()
+        .gap_1p5()
+        .child(section("What an agent can do", cx))
+        .child(
+            v_flex()
+                .gap_1()
+                .text_sm()
+                .child("• See connection names, schemas and tables")
+                .child("• Open terminal tabs and run statements, within the access above. Each statement comes with the agent’s reason, shown above it in the tab and in Activity.")
+                .child("• Read results and Result history"),
+        )
+        .child(note("It never sees passwords, changes connections or preferences, or uses the rest of the app."));
+
+    let command: SharedString = connect_command().into();
+    let copy_text = command.to_string();
+    let connect = v_flex()
+        .gap_2()
+        .child(section("Connect Claude Code", cx))
+        .child(note("Run this once in a shell. Other MCP clients start the same command over stdio."))
+        .child(
+            h_flex()
+                .gap_2()
+                .items_start()
+                .pl_3()
+                .pr_1p5()
+                .py_1p5()
+                .border_1()
+                .border_color(theme.border)
+                .rounded(theme.radius)
+                .bg(theme.muted)
+                .child(div().flex_1().min_w_0().text_xs().font_family(theme.mono_font_family.clone()).child(command))
+                .child(Button::new("agents-copy-command").outline().xsmall().label("Copy").on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_text.clone()));
+                })),
+        );
+
+    let clients = prefs.clients.clone();
+    let client_rows: Vec<AnyElement> = clients
+        .into_iter()
+        .enumerate()
+        .map(|(i, c)| client_row(i, c, cx))
+        .collect();
+    let allowed = v_flex()
+        .gap_2()
+        .child(section("Allowed clients", cx))
+        .when(client_rows.is_empty(), |d| d.child(note("None yet. A client shows here once you allow it the first time it connects.")))
+        .when(!client_rows.is_empty(), |d| {
+            d.child(v_flex().border_1().border_color(theme.border).rounded(theme.radius_lg).children(client_rows))
+                .child(note("A client you remove has to ask again next time it connects."))
+        });
+
+    v_flex()
+        .gap_5()
+        .child(header)
+        .child(
+            h_flex()
+                .items_start()
+                .gap_8()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_5()
+                        .child(
+                            v_flex()
+                                .gap_2()
+                                .child(section("Access by environment", cx))
+                                .child(note("Set by each connection’s environment. Production confirmations always come to you, not to the agent."))
+                                .child(access),
+                        )
+                        .child(can_do),
+                )
+                .child(v_flex().flex_1().min_w_0().gap_5().child(connect).child(allowed)),
+        )
+        .into_any_element()
+}
+
+fn client_row(i: usize, c: AllowedClient, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let connected = crate::agents::is_connected(&c.name, cx);
+    let status = if connected {
+        format!("Connected now. Allowed {}.", when(&c.allowed_at))
+    } else {
+        match c.last_seen.as_deref() {
+            Some(seen) => format!("Last connected {}.", when(seen)),
+            None => format!("Allowed {}.", when(&c.allowed_at)),
+        }
+    };
+    let (name, path) = (c.name.clone(), c.path.clone());
+    h_flex()
+        .gap_3()
+        .pl_3p5()
+        .pr_2()
+        .py_2()
+        .when(i > 0, |r| r.border_t_1().border_color(theme.border))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_0p5()
+                .child(
+                    h_flex()
+                        .gap_1p5()
+                        .text_sm()
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .child(
+                            div().size_1p5().rounded_full().when(connected, |d| d.bg(theme.primary)).when(!connected, |d| d.border_1().border_color(theme.muted_foreground)),
+                        )
+                        .child(c.name.clone()),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_xs()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_color(theme.muted_foreground)
+                        .child(if c.path.is_empty() { "Program unknown".to_string() } else { c.path.clone() }),
+                )
+                .child(div().text_sm().text_color(theme.muted_foreground).child(status)),
+        )
+        .child(Button::new(SharedString::from(format!("agents-remove-{i}"))).outline().small().label("Remove").on_click(move |_, _, cx| {
+            let (n, p) = (name.clone(), path.clone());
+            crate::agents::disconnect(&n, cx);
+            AppPrefs::update(cx, move |prefs| prefs.agents.clients.retain(|c| !(c.name == n && c.path == p)));
+        }))
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_command_runs_this_program_with_mcp() {
+        let c = connect_command();
+        assert!(c.starts_with("claude mcp add jnana -- ") && c.ends_with(" --mcp"), "{c}");
+        assert_eq!(when("not a time"), "");
+    }
+}

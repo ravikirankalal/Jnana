@@ -2,7 +2,7 @@
   "mcpServers": {
     "jnana": {
       "command": "${CLAUDE_PROJECT_DIR}/target/debug/jnana",
-      "args": ["--mcp"]
+      "args": ["--automation-mcp"]
     }
   }
 }

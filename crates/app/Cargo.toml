@@ -29,6 +29,8 @@ log.workspace = true
 # channel from the socket threads to the UI thread.
 serde_json.workspace = true
 futures.workspace = true
+# Agents over MCP (docs/AGENTS.md): who is on the other end of the socket.
+libc = "0.2"
 
 [dev-dependencies]
 # Headless UI integration tests (tests/*.rs): the same gpui-kit as above with

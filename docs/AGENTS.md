@@ -1,0 +1,96 @@
+# Agents over MCP
+
+AI agents such as Claude Code can use Jnana over MCP in every build. Approved design: the canvas "Jnana phase 8: agents (MCP)".
+
+This is not the debug test driver (docs/AUTOMATION.md), which can click and type anywhere in the window. An agent gets a small set of tools. It works in terminal tabs of its own, which the user can watch, within the access the user gives it.
+
+## For the user
+
+1. Turn on **Preferences › Agents › Let agents connect**. It is off by default; while it's off, Jnana doesn't listen.
+2. Connect the client once. For Claude Code:
+   ```
+   claude mcp add jnana -- /Applications/Jnana.app/Contents/MacOS/jnana --mcp
+   ```
+   Preferences shows this command with the path of the running Jnana, and a Copy button. Other MCP clients start the same command over stdio.
+3. The first time a client connects, Jnana asks:
+   - The dialog names the client and the program it really runs from, so you can check that you started it.
+   - It lists the access the client will have.
+   - Allow it or not. Allowed clients are listed in Preferences, where they can be removed.
+
+### Access by environment
+
+Access is set by each connection's environment:
+
+| Environment | Default |
+|---|---|
+| Production | No access |
+| Staging | Read only |
+| Development | Read and write |
+| Local | Read and write |
+| No environment set | Read only |
+
+What each level means:
+- **No access:** agents don't see the connection at all.
+- **Read only:** the agent's terminal session is opened read-only, just like a read-only connection's. The server enforces it on PostgreSQL and MySQL; Jnana checks it on Oracle.
+- **Read and write:** writes pass the same gate as the user's own. Production commit confirmations come to the user, never to the agent.
+
+### What the user sees
+
+- **The agent’s tab.** Each agent works in its own terminal tab, named after it ("Claude Code · Terminal 2"), with a bot icon in the accent colour instead of the terminal icon.
+  - A strip at the top says whose tab it is, with Stop statement while something runs.
+  - The tab's prompt doesn't run what the user types.
+- **The reason.** Every input comes with the agent's reason, which is required. It is shown above the input in the tab, and in Activity next to the SQL.
+- **Activity.** The agent's statements are tagged with its name.
+- **Refused writes.** A write outside the agent's access is not sent. The block says why, and has **Open in a query tab** so the user can read it and run it themselves.
+- **Status bar.** It shows "Claude Code connected" with a Disconnect button.
+- **After a restart.** Agents' terminals are not restored at the next launch.
+
+## How it works
+
+```
+agent ──stdio MCP──> jnana --mcp ──one Unix socket connection, JSON lines──> running Jnana (agent.sock)
+```
+
+### The bridge
+
+`jnana --mcp` is in `crates/app/src/agents/bridge.rs`.
+- It speaks MCP protocol `2025-06-18` and answers `initialize`, `ping`, `tools/list` and `tools/call`.
+- It keeps one connection to `<config dir>/agent.sock` for the session.
+- On the first call it sends `{"hello": {"client": "<clientInfo.name>"}}`. The name is shown as a name: "claude-code" reads "Claude Code".
+- If Jnana isn't running or agents are off, each tool call answers with how to turn them on.
+
+### The service
+
+The service is in `crates/app/src/agents/mod.rs`. It is started with the window and follows the preference.
+- When on, it binds `agent.sock` with mode 0600. When turned off, it removes the socket and disconnects every client.
+- It reads the peer's process id from the socket (`SO_PEERCRED` on Linux, `LOCAL_PEERPID` on macOS). If the peer is this Jnana binary (the bridge), the program is its parent; that path is what the dialog and Preferences show (`agents/peer.rs`).
+- A client is allowed when its name *and* path match one the user allowed.
+
+### Tools
+
+The tools are in `agents/tools.rs`:
+
+| Tool | Does |
+|---|---|
+| `list_connections` | The connections the agent may use: name, id, engine, database, environment, access, status |
+| `open_terminal` | Opens a terminal tab for the agent on a connection, in front, and waits for its session |
+| `run` | `sql` and `reason` are required. Shows the input in the prompt for a moment, runs it as a block that carries the reason, waits (default 120 s), and returns the new blocks. Says when the user is asked to confirm |
+| `read_terminal` | The blocks of one of the agent's terminals (after `since_block`) |
+| `stop` | Cancels what the agent's terminal runs |
+| `recent_runs` | The latest Result history runs on connections the agent may use |
+
+The agent can only use terminals it opened.
+
+### Database layer
+
+- `jnana_db::agents::AgentPrefs` is stored in preferences under `agents`.
+- `Connection::open_terminal_for(.., Some(AgentSession))` opens an agent's terminal:
+  - The dial is made read-only when access is read only, again on reconnect.
+  - `UserSession::mode()` adds the agent's read-only flag to the profile's.
+  - A refusal that is due to the agent's access gets its own message.
+- The session's tracer tags Activity entries with an `AgentNote` (name, reason). The reason is set per run with `UserSession::set_agent_reason`.
+
+## Not in this phase
+
+- Per-connection overrides of access.
+- Windows (no Unix socket; the module is `cfg(unix)`).

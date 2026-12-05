@@ -97,6 +97,11 @@ pub struct UserSession {
     /// and none turned it off since, so a query tab's statements drain it
     /// into their notices. Cleared when the session is replaced.
     output_enabled: AtomicBool,
+    /// An AI agent's terminal (docs/AGENTS.md): its name tags the session's
+    /// Activity lines, and its access can make the session read-only.
+    agent: Option<crate::AgentSession>,
+    /// Its tag on Activity lines: the agent's name and current reason.
+    agent_tag: Option<Arc<crate::AgentTag>>,
 }
 
 /// The note on a `SET autocommit = 1` that committed the open transaction.
@@ -112,6 +117,18 @@ impl UserSession {
     /// connection's merged stream. The upkeep starts with
     /// [`session::start_upkeep`].
     pub(crate) fn new(id: SessionId, shared: Arc<Shared>, backend: SessionBackend, info: ServerInfo, latency: Option<Duration>) -> Arc<Self> {
+        Self::new_for(id, shared, backend, info, latency, None)
+    }
+
+    /// [`UserSession::new`] for an agent's terminal (`agent`), or the user's (`None`).
+    pub(crate) fn new_for(
+        id: SessionId,
+        shared: Arc<Shared>,
+        backend: SessionBackend,
+        info: ServerInfo,
+        latency: Option<Duration>,
+        agent: Option<crate::AgentSession>,
+    ) -> Arc<Self> {
         let fanout = shared.clone();
         // The pool settles the connection again when what pins it may have
         // changed (a transaction ended, the session was lost or replaced);
@@ -151,7 +168,9 @@ impl UserSession {
             }
         });
         let pid: crate::PidCell = Arc::new(parking_lot::RwLock::new(Some(info.session_id.clone()).filter(|s| !s.is_empty())));
-        let tracer = shared.tracer.for_session(id, on_append).on_lane(crate::Lane::Query, pid.clone());
+        let mut tracer = shared.tracer.for_session(id, on_append).on_lane(crate::Lane::Query, pid.clone());
+        let agent_tag = agent.as_ref().map(|a| Arc::new(crate::AgentTag::new(a.name.clone())));
+        tracer.agent = agent_tag.clone();
         let address = backend.target();
         let user = Arc::new(Self {
             id,
@@ -173,6 +192,8 @@ impl UserSession {
             last_notices: parking_lot::Mutex::new(Vec::new()),
             autocommit_on: parking_lot::Mutex::new(None),
             output_enabled: AtomicBool::new(false),
+            agent,
+            agent_tag,
         });
         let _ = me.set(Arc::downgrade(&user));
         user
@@ -758,7 +779,8 @@ impl UserSession {
         let label = format!("-- reconnect {} {} {}", self.engine().label(), self.profile().target(), self.id);
         let opened = async {
             self.shared.ensure_transport(false, &progress).await?;
-            let t = self.shared.transport.read().dial();
+            let mut t = self.shared.transport.read().dial();
+            t.resolved.read_only |= self.agent_read_only();
             crate::connect::open_session(&t, &self.tracer, &label, &progress).await.map(|r| (r, t.reach))
         }
         .await;
@@ -817,7 +839,27 @@ impl UserSession {
     // -----------------------------------------------------------------------
 
     fn mode(&self) -> gate::Mode {
-        gate::Mode::of(self.profile())
+        let mut mode = gate::Mode::of(self.profile());
+        mode.read_only |= self.agent_read_only();
+        mode
+    }
+
+    /// The agent this session was opened for, if any (docs/AGENTS.md).
+    pub fn agent(&self) -> Option<&crate::AgentSession> {
+        self.agent.as_ref()
+    }
+
+    /// The reason the agent gave for what it runs next: shown on the
+    /// Activity lines of that run. Nothing on a user's session.
+    pub fn set_agent_reason(&self, reason: Option<&str>) {
+        if let Some(tag) = &self.agent_tag {
+            tag.set_reason(reason);
+        }
+    }
+
+    /// An agent's session that its access makes read-only.
+    fn agent_read_only(&self) -> bool {
+        self.agent.as_ref().is_some_and(|a| a.read_only)
     }
 
     /// Whether the session is lost and the profile waits for Reconnect.
@@ -865,7 +907,15 @@ impl UserSession {
     }
 
     /// Logs a refusal once, as the user's statement, and stops the run.
-    fn refused(&self, r: Refusal) -> GateStop {
+    fn refused(&self, mut r: Refusal) -> GateStop {
+        // A write refused only because of the agent's access says so.
+        if let Some(agent) = &self.agent
+            && agent.read_only
+            && !self.profile().read_only
+            && matches!(r.reason, RefuseReason::ReadOnly | RefuseReason::ReadOnlySwitch)
+        {
+            r.message = agent.read_only_message();
+        }
         self.tracer.record(Origin::User, &r.statement, Instant::now(), Err(r.message.clone()));
         GateStop::Refused(r)
     }

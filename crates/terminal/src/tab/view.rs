@@ -575,8 +575,34 @@ impl TerminalTab {
                             .items_start()
                             .overflow_x_scroll()
                             .restrict_scroll_to_axis()
+                            // An agent's block: who ran it and why, above it.
+                            .children(block.agent.as_ref().filter(|a| !a.reason.is_empty()).map(|a| {
+                                h_flex()
+                                    .gap_2()
+                                    .text_size(theme.font_size * 0.9)
+                                    .font_family(theme.font_family.clone())
+                                    .text_color(theme.muted_foreground)
+                                    .child(div().flex_none().text_color(theme.primary).font_weight(FontWeight::SEMIBOLD).child(a.name.clone()))
+                                    .child(a.reason.clone())
+                            }))
                             .child(input_rows)
                             .children(lines)
+                            // An agent's refused input: the user can read it
+                            // in a query tab and run it themselves.
+                            .when(block.agent.is_some() && block.mark == Mark::Refused, |d| {
+                                let (connection, text) = (self.connection, block.input.clone());
+                                d.child(
+                                    div().py_1().font_family(theme.font_family.clone()).child(
+                                        Button::new(("agent-open-refused", block_id as usize))
+                                            .outline()
+                                            .xsmall()
+                                            .label("Open in a query tab")
+                                            .on_click(cx.listener(move |_, _, _, cx| {
+                                                cx.emit(TerminalEvent::EditInScratch { connection, text: text.clone() })
+                                            })),
+                                    ),
+                                )
+                            })
                             .when(hidden > 0, |d| {
                                 d.child(
                                     div().py_1().child(
@@ -904,6 +930,44 @@ fn copy_items(
         .item(item("Copy both", CopyPart::Both(format), tab))
 }
 
+impl TerminalTab {
+    /// An agent's terminal: whose tab it is, and Stop while it runs
+    /// (mockup "The agent works in a terminal tab you can watch").
+    fn render_agent_strip(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let agent = self.agent.as_ref()?;
+        let theme = cx.theme();
+        let text: SharedString = if self.agent_connected {
+            format!("{} is working in this tab. Watch it here, and work in your own tabs meanwhile.", agent.name).into()
+        } else {
+            format!("{} disconnected. What it ran stays here and in Activity.", agent.name).into()
+        };
+        let access: SharedString = if agent.read_only { "Read only".into() } else { "Read and write".into() };
+        Some(
+            h_flex()
+                .flex_none()
+                .gap_2()
+                .px_4()
+                .py_1()
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.primary.opacity(0.07))
+                .text_sm()
+                .child(div().flex_1().min_w_0().child(text))
+                .child(div().flex_none().text_color(theme.muted_foreground).child(access))
+                .when(self.running.is_some(), |d| {
+                    d.child(
+                        Button::new("agent-stop")
+                            .outline()
+                            .xsmall()
+                            .label("Stop statement")
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+}
+
 impl Render for TerminalTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -963,6 +1027,7 @@ impl Render for TerminalTab {
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(self.render_header(cx))
+            .children(self.render_agent_strip(cx))
             .child(
                 // The transcript, and the settings sheet beside it.
                 h_flex()

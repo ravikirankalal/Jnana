@@ -70,6 +70,8 @@ pub struct Preferences {
     /// What a new terminal tab starts with, per engine
     /// ([`crate::console::Console::new_with`]).
     pub terminal: crate::console::TerminalDefaults,
+    /// What AI agents may do over MCP (docs/AGENTS.md); off by default.
+    pub agents: crate::agents::AgentPrefs,
 }
 
 /// The sidebar's Group and sort menu.
@@ -115,6 +117,7 @@ impl Default for Preferences {
             sidebar: SidebarPrefs::default(),
             history: crate::history::HistoryLimits::default(),
             terminal: crate::console::TerminalDefaults::default(),
+            agents: crate::agents::AgentPrefs::default(),
         }
     }
 }
@@ -955,6 +958,7 @@ mod tests {
                 oracle: crate::console::ConsoleDefaults { linesize: 200, ..Default::default() },
                 ..Default::default()
             },
+            agents: crate::agents::AgentPrefs { enabled: true, ..Default::default() },
         };
         store.save_preferences(&prefs).unwrap();
         assert_eq!(store.load_preferences().unwrap(), prefs);

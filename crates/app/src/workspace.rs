@@ -2752,6 +2752,11 @@ impl Workspace {
             None => bar = bar.left(segment("No connection".into()).text_color(muted)),
         }
         let limit = AppPrefs::global(cx).row_limit();
+        // An AI agent connected: who, and Disconnect (docs/AGENTS.md).
+        #[cfg(unix)]
+        if let Some(pill) = crate::agents::status_pill(cx) {
+            bar = bar.right(pill);
+        }
         if let Some(status) = self.render_save_status(cx) {
             bar = bar.right(status);
         }

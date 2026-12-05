@@ -1,0 +1,188 @@
+//! What AI agents may do over MCP (docs/AGENTS.md): Preferences › Agents.
+//! Pure data and rules; the app's `agents` module serves the socket, asks
+//! the user and opens the agents' terminals.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{AgentSession, ConnectionProfile, Environment};
+
+/// What an agent may do on a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentAccess {
+    /// The connection is not shown to agents, and nothing runs there.
+    None,
+    /// Reads only: the agent's sessions are read-only.
+    ReadOnly,
+    /// Reads and writes, under the same gate as the user (Production
+    /// confirmations come to the user).
+    ReadWrite,
+}
+
+impl AgentAccess {
+    pub const ALL: [AgentAccess; 3] = [AgentAccess::None, AgentAccess::ReadOnly, AgentAccess::ReadWrite];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AgentAccess::None => "No access",
+            AgentAccess::ReadOnly => "Read only",
+            AgentAccess::ReadWrite => "Read and write",
+        }
+    }
+
+    /// The word agents get in `list_connections`.
+    pub fn word(self) -> &'static str {
+        match self {
+            AgentAccess::None => "none",
+            AgentAccess::ReadOnly => "read_only",
+            AgentAccess::ReadWrite => "read_write",
+        }
+    }
+}
+
+/// Access per environment; a connection with none set uses `unset`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentAccessByEnvironment {
+    pub production: AgentAccess,
+    pub staging: AgentAccess,
+    pub development: AgentAccess,
+    pub local: AgentAccess,
+    pub unset: AgentAccess,
+}
+
+impl Default for AgentAccessByEnvironment {
+    fn default() -> Self {
+        Self {
+            production: AgentAccess::None,
+            staging: AgentAccess::ReadOnly,
+            development: AgentAccess::ReadWrite,
+            local: AgentAccess::ReadWrite,
+            unset: AgentAccess::ReadOnly,
+        }
+    }
+}
+
+impl AgentAccessByEnvironment {
+    pub fn get(&self, env: Option<Environment>) -> AgentAccess {
+        match env {
+            Some(Environment::Production) => self.production,
+            Some(Environment::Staging) => self.staging,
+            Some(Environment::Development) => self.development,
+            Some(Environment::Local) => self.local,
+            None => self.unset,
+        }
+    }
+
+    pub fn set(&mut self, env: Option<Environment>, access: AgentAccess) {
+        let slot = match env {
+            Some(Environment::Production) => &mut self.production,
+            Some(Environment::Staging) => &mut self.staging,
+            Some(Environment::Development) => &mut self.development,
+            Some(Environment::Local) => &mut self.local,
+            None => &mut self.unset,
+        };
+        *slot = access;
+    }
+}
+
+/// A client the user allowed: by the name it gave and the program it ran
+/// from. A client is the same one only when both match.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AllowedClient {
+    pub name: String,
+    /// The program that started `jnana --mcp` (absolute path), as the
+    /// operating system reports it; empty when it could not be read.
+    pub path: String,
+    /// When the user allowed it (RFC 3339).
+    pub allowed_at: String,
+    /// When it last connected (RFC 3339).
+    #[serde(default)]
+    pub last_seen: Option<String>,
+}
+
+/// Preferences › Agents.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AgentPrefs {
+    /// Off by default: Jnana does not listen, and `jnana --mcp` tells the
+    /// agent it is off.
+    pub enabled: bool,
+    pub access: AgentAccessByEnvironment,
+    pub clients: Vec<AllowedClient>,
+}
+
+impl Default for AgentPrefs {
+    fn default() -> Self {
+        Self { enabled: false, access: AgentAccessByEnvironment::default(), clients: Vec::new() }
+    }
+}
+
+impl AgentPrefs {
+    /// The access agents have on `profile`.
+    pub fn access_to(&self, profile: &ConnectionProfile) -> AgentAccess {
+        self.access.get(profile.environment)
+    }
+
+    /// The allowed client with this name and path.
+    pub fn client(&self, name: &str, path: &str) -> Option<&AllowedClient> {
+        self.clients.iter().find(|c| c.name == name && c.path == path)
+    }
+
+    /// The session tag for an agent's terminal on `profile`; `None` when the
+    /// agent has no access there.
+    pub fn session_for(&self, name: &str, profile: &ConnectionProfile) -> Option<AgentSession> {
+        let read_only = match self.access_to(profile) {
+            AgentAccess::None => return None,
+            AgentAccess::ReadOnly => true,
+            AgentAccess::ReadWrite => false,
+        };
+        let environment = profile.environment.map_or("connections with no environment set", |e| e.label()).to_string();
+        Some(AgentSession { name: name.into(), read_only, environment })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Engine;
+
+    #[test]
+    fn production_is_closed_and_writes_need_a_writable_environment() {
+        let prefs = AgentPrefs::default();
+        assert!(!prefs.enabled, "off until the user turns it on");
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.environment = Some(Environment::Production);
+        assert_eq!(prefs.session_for("Claude Code", &p), None);
+        p.environment = Some(Environment::Staging);
+        let s = prefs.session_for("Claude Code", &p).unwrap();
+        assert!(s.read_only);
+        assert!(s.read_only_message().starts_with("Agents have read-only access on Staging. Claude Code was told the same."), "{}", s.read_only_message());
+        p.environment = Some(Environment::Development);
+        assert!(!prefs.session_for("Claude Code", &p).unwrap().read_only);
+        p.environment = None;
+        assert!(prefs.session_for("Claude Code", &p).unwrap().read_only);
+    }
+
+    #[test]
+    fn a_client_is_known_by_name_and_path() {
+        let mut prefs = AgentPrefs::default();
+        prefs.clients.push(AllowedClient {
+            name: "Claude Code".into(),
+            path: "/usr/local/bin/claude".into(),
+            allowed_at: "2026-12-05T10:41:00Z".into(),
+            last_seen: None,
+        });
+        assert!(prefs.client("Claude Code", "/usr/local/bin/claude").is_some());
+        assert!(prefs.client("Claude Code", "/tmp/claude").is_none(), "same name, other program");
+    }
+
+    #[test]
+    fn old_preferences_files_read_with_agents_off() {
+        let p: crate::Preferences = serde_json::from_str(r#"{"row_limit": 500}"#).unwrap();
+        assert_eq!(p.agents, AgentPrefs::default());
+        let mut access = AgentAccessByEnvironment::default();
+        access.set(Some(Environment::Production), AgentAccess::ReadOnly);
+        assert_eq!(access.get(Some(Environment::Production)), AgentAccess::ReadOnly);
+    }
+}

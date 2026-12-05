@@ -70,6 +70,33 @@ impl Workspace {
         self.add_terminal(connection, tab, true, window, cx);
     }
 
+    /// A terminal for an AI agent on `connection` (docs/AGENTS.md): opened
+    /// for `agent`, in front so the user can watch it, its session opened
+    /// right away. Its connection's tab opens (and connects) when needed.
+    pub(crate) fn open_agent_terminal(
+        &mut self,
+        connection: Uuid,
+        agent: jnana_db::AgentSession,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<TerminalTab>> {
+        ConnectionRegistry::global(cx).read(cx).profile(connection)?;
+        if self.conns.position(connection).is_none() {
+            self.open_connection(connection, window, cx);
+        } else {
+            self.conns.activate(connection);
+            self.bring_forward(connection, cx);
+        }
+        let tab = cx.new(|cx| {
+            let mut t = TerminalTab::new(Uuid::new_v4(), connection, false, window, cx);
+            t.set_agent(agent, cx);
+            t
+        });
+        self.add_terminal(connection, tab.clone(), true, window, cx);
+        tab.update(cx, |t, cx| t.open_now(cx));
+        Some(tab)
+    }
+
     /// Puts terminal `tab` in `connection`'s strip, in front when `front`.
     pub(super) fn add_terminal(
         &mut self,
@@ -97,7 +124,14 @@ impl Workspace {
     /// names their runs by.
     fn number_terminals(&mut self, connection: Uuid, cx: &mut Context<Self>) {
         for (n, tab) in self.terminals_of(connection).into_iter().enumerate() {
-            tab.update(cx, |t, cx| t.set_title(terminal_title(n), cx));
+            tab.update(cx, |t, cx| {
+                // An agent's terminal carries the agent's name ("Claude Code · Terminal 2").
+                let title = match t.agent() {
+                    Some(a) => SharedString::from(format!("{} · {}", a.name, terminal_title(n))),
+                    None => terminal_title(n),
+                };
+                t.set_title(title, cx)
+            });
         }
     }
 
@@ -225,7 +259,12 @@ impl Workspace {
             .into_iter()
             .enumerate()
             .map(|(n, tab)| {
-                let title = terminal_title(n);
+                // An agent's terminal carries the agent's name.
+                let is_agent = tab.read(cx).agent().is_some();
+                let title = match tab.read(cx).agent() {
+                    Some(a) => SharedString::from(format!("{} · {}", a.name, terminal_title(n))),
+                    None => terminal_title(n),
+                };
                 let group: SharedString = format!("terminal-tab-{}", tab.entity_id()).into();
                 let (running, txn, pid) = {
                     let t = tab.read(cx);
@@ -251,7 +290,10 @@ impl Workspace {
                         if running {
                             this.child(gpui_kit::component::spinner::Spinner::new().xsmall())
                         } else {
-                            this.child(Icon::new(AppIcon::Terminal).xsmall().text_color(theme.muted_foreground))
+                            // An agent's tab shows the bot in the primary tone, so it reads apart from the user's own.
+                            let (icon, color) =
+                                if is_agent { (AppIcon::Agent, theme.primary) } else { (AppIcon::Terminal, theme.muted_foreground) };
+                            this.child(Icon::new(icon).xsmall().text_color(color))
                         }
                     }))
                     .suffix(jnana_ui::tab_suffix(

@@ -272,6 +272,17 @@ pub struct Block {
     /// saved before them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<BlockAt>,
+    /// An agent's terminal (docs/AGENTS.md): the agent's name and the reason
+    /// it gave for this input, shown above it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<BlockAgent>,
+}
+
+/// Who ran a block for an agent, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockAgent {
+    pub name: String,
+    pub reason: String,
 }
 
 /// Where a block ran (its prompt) and the transaction at its prompt. The
@@ -360,6 +371,7 @@ impl Block {
             shown: PAGE_LINES,
             from_settings: false,
             at: None,
+            agent: None,
         }
     }
 

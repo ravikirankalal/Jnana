@@ -422,6 +422,17 @@ impl TableDelegate for ActivityGrid {
                 .text_color(theme.muted_foreground)
                 .child(SharedString::from(e.at.format("%H:%M:%S").to_string()))
                 .into_any_element(),
+            // An agent's statement: the agent's name, in the primary tone.
+            1 if e.agent.is_some() => div()
+                .px_1()
+                .text_xs()
+                .truncate()
+                .rounded(theme.radius / 2.)
+                .border_1()
+                .border_color(theme.primary.opacity(0.4))
+                .text_color(theme.primary)
+                .child(SharedString::from(e.agent.as_ref().map(|a| a.name.to_string()).unwrap_or_default()))
+                .into_any_element(),
             1 => {
                 let user = e.origin == Origin::User;
                 div()
@@ -464,6 +475,22 @@ impl TableDelegate for ActivityGrid {
                     .when(e.pid.is_some() || tag.is_some(), |cell| {
                         cell.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(title).build(window, cx))
                     })
+                    .into_any_element()
+            }
+            // An agent's statement: the SQL, then the reason it gave (muted;
+            // the SQL gives way first, and the tooltip has both whole).
+            4 if e.agent.as_ref().is_some_and(|a| a.reason.is_some()) => {
+                let (text, _) = statement_cell(e);
+                let reason = e.agent.as_ref().and_then(|a| a.reason.clone()).unwrap_or_default();
+                let tip: SharedString = format!("{text}\n\n{}: {reason}", e.agent.as_ref().map(|a| a.name.to_string()).unwrap_or_default()).into();
+                h_flex()
+                    .id(ElementId::Name(format!("activity-reason-{}", e.seq).into()))
+                    .w_full()
+                    .min_w_0()
+                    .gap_3()
+                    .child(div().flex_shrink(1.).min_w_0().truncate().font_family(mono).child(SharedString::from(text)))
+                    .child(div().flex_shrink(2.).min_w_0().truncate().text_color(theme.muted_foreground).child(SharedString::from(reason.to_string())))
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                     .into_any_element()
             }
             4 => {
@@ -576,6 +603,7 @@ mod tests {
             pid: None,
             binds: Some(Arc::new(stmt)),
             engine: Some(Engine::Postgres),
+            agent: None,
         };
         let (text, values) = statement_cell(&e);
         assert_eq!(text, "UPDATE public.orders SET status = $1 WHERE id = $2  -- $1 = 'cancelled', $2 = 10");
@@ -627,6 +655,7 @@ mod tests {
             pid: None,
             binds: None,
             engine: Some(Engine::Postgres),
+            agent: None,
         }
     }
 
@@ -664,6 +693,7 @@ mod tests {
             pid: pid.map(str::to_string),
             binds: None,
             engine: Some(Engine::Postgres),
+            agent: None,
         };
         assert_eq!(pid_cell(&entry(Some(Lane::Query), Some("25398"))), ("pid 25398".into(), None, "Query connection"));
         let (pid, tag, title) = pid_cell(&entry(Some(Lane::Ui), Some("25366")));

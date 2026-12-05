@@ -4,7 +4,7 @@ This is a test driver for Jnana, so an agent can operate the running app while t
 
 ## Safety
 
-- It is compiled only into debug builds (`#[cfg(debug_assertions)]`). Release builds have no server, no `--mcp` flag and no tools.
+- It is compiled only into debug builds (`#[cfg(debug_assertions)]`). Release builds have no server, no `--automation-mcp` flag and no tools. (`jnana --mcp` is the agents' bridge, docs/AGENTS.md, in every build.)
 - It is off unless the app is started with `JNANA_AUTOMATION=1`.
 - It listens on a Unix socket, `<config dir>/automation.sock` (the config dir honours `JNANA_CONFIG_DIR`), mode 0600. A stale socket is replaced at start and removed at quit.
 - Every request is logged at info: `automation: <tool> <short args>`. Passwords are never logged, nor text typed with `secret: true`.
@@ -12,7 +12,7 @@ This is a test driver for Jnana, so an agent can operate the running app while t
 ## Shape
 
 ```
-Claude Code ──stdio MCP──> jnana --mcp ──Unix socket, JSON lines──> running Jnana (debug, JNANA_AUTOMATION=1)
+Claude Code ──stdio MCP──> jnana --automation-mcp ──Unix socket, JSON lines──> running Jnana (debug, JNANA_AUTOMATION=1)
 ```
 
 - **The app side** (`crates/app/src/automation/`): a listener thread accepts connections and reads one JSON request per line:
@@ -20,8 +20,8 @@ Claude Code ──stdio MCP──> jnana --mcp ──Unix socket, JSON lines─�
   - reply: `{"id": n, "ok": true, "result": {...}}` or `{"id": n, "ok": false, "error": "..."}`
 
   Requests reach the UI thread over a channel. A foreground task holds the window handle and runs each request against the workspace, then replies.
-- **The bridge** (`jnana --mcp`, branched in `main.rs` before the GPUI app starts): MCP over stdio, JSON-RPC 2.0, protocol `2025-06-18`. It handles `initialize`, `notifications/initialized`, `tools/list`, `tools/call` and `ping`. Each `tools/call` is forwarded to the socket, and the result comes back as one text content item holding JSON (`isError` on failure). It has no dependencies beyond `serde_json`. If the app isn't running or the socket is missing, tools fail with "Jnana isn't running with JNANA_AUTOMATION=1".
-- **Registration:** the project's `.mcp.json` has server `jnana`, whose command is `target/debug/jnana --mcp`.
+- **The bridge** (`jnana --automation-mcp`, branched in `main.rs` before the GPUI app starts): MCP over stdio, JSON-RPC 2.0, protocol `2025-06-18`. It handles `initialize`, `notifications/initialized`, `tools/list`, `tools/call` and `ping`. Each `tools/call` is forwarded to the socket, and the result comes back as one text content item holding JSON (`isError` on failure). It has no dependencies beyond `serde_json`. If the app isn't running or the socket is missing, tools fail with "Jnana isn't running with JNANA_AUTOMATION=1".
+- **Registration:** the project's `.mcp.json` has server `jnana`, whose command is `target/debug/jnana --automation-mcp`.
 
 ## Tools, first slice (terminal)
 
