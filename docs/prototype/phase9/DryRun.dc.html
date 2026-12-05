@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Dry run versus run</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#7D9BF0}a:hover{color:#A9BDF5}
+button{font:inherit}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;background:#1B1E24;color:#E4E2DC;padding:24px 28px;display:flex;flex-direction:column;gap:16px">
+  <div style="font-family:Inter,sans-serif"><span style="display:block;font-weight:600;font-size:18px">A dry run never looks like a run</span><span style="color:#9AA0AB">The agent’s terminal on shop-pg, before and after you answer</span></div>
+  <div style="display:flex;gap:20px;flex:1;min-height:0">
+    <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:10px"><div><span style="display:block;font-weight:600;font-size:14px;font-family:Inter,sans-serif">While it waits for you</span><span style="color:#9AA0AB;font-size:12px;font-family:Inter,sans-serif">The dry run, then the question</span></div><div style="display:flex;flex-direction:column;gap:12px;padding:12px;border:1px solid #2C3039;border-radius:8px;background:#17191E">
+<div style="display:flex;gap:8px">
+  <span style="width:14px;flex:none;text-align:center;color:#9AA0AB;font-size:11px;line-height:20px">↺</span>
+  <div style="flex:1;min-width:0;padding:2px 0 6px 10px;border-left:2px dashed #9AA0AB;background:repeating-linear-gradient(135deg,rgba(154,160,171,0.05) 0 6px,transparent 6px 12px)">
+    <div style="display:flex;gap:8px;align-items:center;font-family:Inter,sans-serif;font-size:12px;color:#9AA0AB;line-height:20px"><span style="display:inline-flex;align-items:center;height:18px;padding:0 7px;border-radius:4px;border:1px dashed #9AA0AB;background:transparent;color:#9AA0AB;font-size:11px;font-weight:600;font-family:Inter,sans-serif">Dry run</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#7D9BF0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg><span style="color:#7D9BF0;font-weight:600">Claude Code</span><span>Customer 2 is a test account</span></div>
+    <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:20px;color:#5C6370">BEGIN;  <span style="font-family:Inter,sans-serif;font-size:11px">· added by Jnana</span></div>
+    <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:20px;color:#E4E2DC"><span style="color:#8EA8F5">update</span> customers <span style="color:#8EA8F5">set</span> is_active = <span style="color:#6CC3A9">false</span> <span style="color:#8EA8F5">where</span> id = <span style="color:#E0AE5C">2</span>;</div>
+    <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:20px;color:#5C6370">ROLLBACK;  <span style="font-family:Inter,sans-serif;font-size:11px">· added by Jnana</span></div>
+    <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:20px;color:#9AA0AB;margin-top:2px">UPDATE 1</div>
+    <div style="font-family:Inter,sans-serif;font-size:12px;color:#9AA0AB;margin-top:4px">↺ Rolled back. Nothing changed in shop-pg.</div>
+  </div>
+</div>
+<div style="display:flex;gap:8px">
+  <span style="width:14px;flex:none;display:flex;justify-content:center;padding-top:8px"><span style="width:7px;height:7px;border-radius:4px;border:1.5px solid #E0AE5C;box-sizing:border-box"></span></span>
+  <section style="flex:1;max-width:640px;font-family:Inter,sans-serif;font-size:13px;border:1px solid rgba(224,174,92,0.45);border-radius:8px;background:rgba(224,174,92,0.06)">
+    <div style="padding:9px 12px 6px;display:flex;gap:10px;align-items:baseline"><span style="font-weight:600">Run this write for real?</span><span style="color:#9AA0AB;font-size:12px">The dry run above changed nothing</span></div>
+    <div style="padding:0 12px 8px;font-family:'JetBrains Mono',monospace;font-size:12px;line-height:20px;color:#E4E2DC"><span style="color:#8EA8F5">update</span> customers <span style="color:#8EA8F5">set</span> is_active = <span style="color:#6CC3A9">false</span> <span style="color:#8EA8F5">where</span> id = <span style="color:#E0AE5C">2</span>;</div>
+    <div style="display:flex;gap:8px;align-items:center;padding:7px 12px;border-top:1px solid rgba(224,174,92,0.3);font-size:12px;color:#9AA0AB"><span style="flex:1">Its dry run: UPDATE 1. Esc is Don’t run.</span><button style="height:24px;padding:0 10px;border:1px solid #2C3039;border-radius:6px;background:#17191E;color:#E4E2DC">Don’t run</button><button style="height:24px;padding:0 12px;border:0;border-radius:6px;background:#7D9BF0;color:#10131A;font-weight:600">Run it</button></div>
+  </section>
+</div></div></div>
+    <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:10px"><div><span style="display:block;font-weight:600;font-size:14px;font-family:Inter,sans-serif">After Run it</span><span style="color:#9AA0AB;font-size:12px;font-family:Inter,sans-serif">The dry run, your answer, the real run</span></div><div style="display:flex;flex-direction:column;gap:12px;padding:12px;border:1px solid #2C3039;border-radius:8px;background:#17191E">
+<div style="display:flex;gap:8px">
+  <span style="width:14px;flex:none;text-align:center;color:#9AA0AB;font-size:11px;line-height:20px">↺</span>
+  <div style="flex:1;min-width:0;padding:2px 0 6px 10px;border-left:2px dashed #9AA0AB;background:repeating-linear-gradient(135deg,rgba(154,160,171,0.05) 0 6px,transparent 6px 12px)">
+    <div style="display:flex;gap:8px;align-items:center;font-family:Inter,sans-serif;font-size:12px;color:#9AA0AB;line-height:20px"><span style="display:inline-flex;align-items:center;height:18px;padding:0 7px;border-radius:4px;border:1px dashed #9AA0AB;background:transparent;color:#9AA0AB;font-size:11px;font-weight:600;font-family:Inter,sans-serif">Dry run</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#7D9BF0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg><span style="color:#7D9BF0;font-weight:600">Claude Code</span><span>Customer 2 is a test account</span></div>
+    <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:20px;color:#5C6370">BEGIN;  <span style="font-family:Inter,sans-serif;font-size:11px">· added by Jnana</span></div>
+    <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:20px;color:#E4E2DC"><span style="color:#8EA8F5">update</span> customers <span style="color:#8EA8F5">set</span> is_active = <span style="color:#6CC3A9">false</span> <span style="color:#8EA8F5">where</span> id = <span style="color:#E0AE5C">2</span>;</div>
+    <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:20px;color:#5C6370">ROLLBACK;  <span style="font-family:Inter,sans-serif;font-size:11px">· added by Jnana</span></div>
+    <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:20px;color:#9AA0AB;margin-top:2px">UPDATE 1</div>
+    <div style="font-family:Inter,sans-serif;font-size:12px;color:#9AA0AB;margin-top:4px">↺ Rolled back. Nothing changed in shop-pg.</div>
+  </div>
+</div>
+<div style="display:flex;gap:8px">
+  <span style="width:14px;flex:none"></span>
+  <div style="flex:1;display:flex;align-items:center;gap:8px;padding:6px 10px;border:1px solid #2C3039;border-radius:6px;font-family:Inter,sans-serif;font-size:12px;color:#9AA0AB"><span style="color:#6CC3A9">✓</span><span style="color:#E4E2DC">You chose Run it</span><span>· after a dry run that changed 1 row · 17:21</span></div>
+</div>
+<div style="display:flex;gap:8px">
+  <span style="width:14px;flex:none;text-align:center;font-size:7px;color:#6CC3A9;line-height:20px">●</span>
+  <div style="flex:1;min-width:0;padding:2px 0 6px 10px;border-left:2px solid #7D9BF0">
+    <div style="display:flex;gap:8px;align-items:center;font-family:Inter,sans-serif;font-size:12px;color:#9AA0AB;line-height:20px"><span style="display:inline-flex;align-items:center;height:18px;padding:0 7px;border-radius:4px;border:1px solid #10131A;background:#6CC3A9;color:#10131A;font-size:11px;font-weight:600;font-family:Inter,sans-serif">Ran</span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#7D9BF0" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg><span style="color:#7D9BF0;font-weight:600">Claude Code</span><span>Customer 2 is a test account</span><span style="color:#E4E2DC">· approved by you</span></div>
+    <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:20px;color:#E4E2DC"><span style="color:#8EA8F5">update</span> customers <span style="color:#8EA8F5">set</span> is_active = <span style="color:#6CC3A9">false</span> <span style="color:#8EA8F5">where</span> id = <span style="color:#E0AE5C">2</span>;</div>
+    <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:20px;color:#E4E2DC;margin-top:2px">UPDATE 1</div>
+    <div style="font-family:Inter,sans-serif;font-size:12px;color:#6CC3A9;margin-top:4px">● Changed 1 row in shop-pg.</div>
+  </div>
+</div></div></div>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:16px;font-family:Inter,sans-serif;font-size:12px;line-height:1.5;color:#9AA0AB">
+<div><span style="color:#E4E2DC;font-weight:600;display:block">A dry run</span>Tagged Dry run, a dashed grey rail and a hatched background, a ↺ in the gutter. Jnana’s BEGIN and ROLLBACK are faint and say “added by Jnana”. It ends with “Rolled back. Nothing changed in shop-pg.”</div>
+<div><span style="color:#E4E2DC;font-weight:600;display:block">The question</span>The card repeats the statement, says the dry run changed nothing, and asks to run it “for real”. Once answered it shrinks to one line, so the history reads dry run → your answer → the run.</div>
+<div><span style="color:#E4E2DC;font-weight:600;display:block">The real run</span>Tagged Ran in green, a solid rail, “approved by you”, and ends with “Changed 1 row in shop-pg.” A declined write shows a struck-through line: “Not run. You chose Don’t run.”</div></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

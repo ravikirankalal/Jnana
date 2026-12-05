@@ -113,6 +113,13 @@
       "w": 1280,
       "x": 1360,
       "y": 4120
+    },
+    "DryRun.dc.html": {
+      "h": 800,
+      "title": "A dry run never looks like a run (dark)",
+      "w": 1280,
+      "x": 2720,
+      "y": 4120
     }
   },
   "createdOnFiles": {
@@ -188,7 +195,8 @@
     "Shared.dc.html",
     "EmptyResult.dc.html",
     "Approve.dc.html",
-    "AskLevel.dc.html"
+    "AskLevel.dc.html",
+    "DryRun.dc.html"
   ],
   "pages": [],
   "title": "Jnana phase 9: agent mode"
