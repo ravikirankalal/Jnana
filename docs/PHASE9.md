@@ -94,7 +94,8 @@ Every tool returns JSON. Errors are `{ "error": { "code", "message", "hint" } }`
 | `edit_file` | `file?`, `start_line`, `end_line?`, `text`, `reason` | the lines are scrolled to and selected first (350 ms), then replaced through the editor: one ⌘Z undoes it, and the new lines stay selected | 9b |
 | `save_file` | `file?` | saved | 9b |
 | `run_file` | `file?`, `statement?`, `reason` | scrolls to and selects what runs, then runs as Run file would, confirmations included; read and write access only (read-only agents run in the terminal or ask the user). Messages and the first 50 rows as TSV | 9b |
-| `export` | – | results to the exports folder | 9b-3 |
+| `show_as` | `terminal?`, `block` (id or `"last"`), `as` (table, csv, tsv, raw, json, summary) | the block switches in place (a Show as bar, Copy; the user switches back from the bar or the block's ⋯ › Show as); the result in that form. The agent's terminals or the user's | 9b-3 |
+| `export` | `sql` or `block`, `format` (csv, tsv), `name?`, `reason` | runs the query again in the agent's terminal and writes every row to `<Jnana folder>/exports/<name>_<date>.<ext>` with a header (the `\copy … to` path, on every engine); the path and size. JSON, SQL inserts and Excel exports come later | 9b-3 |
 | `table_*` | – | filter, highlight and edit in a table tab | 9c |
 | `compare_schema` | – | – | 9c |
 

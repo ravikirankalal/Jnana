@@ -14,6 +14,7 @@
 mod collab;
 mod question;
 mod settings_ui;
+mod show_as;
 mod view;
 
 pub use collab::{AgentLine, Ask, AskOutcome, HistoryHit};
@@ -1111,6 +1112,22 @@ impl TerminalTab {
         self.blocks.push(block);
         self.selected = None;
         let steps: VecDeque<Queued> = self.console.parse(&input).into_iter().map(Queued::typed).collect();
+        self.run_queued(id, steps, window, cx);
+    }
+
+    /// Runs `steps` (built, not parsed) as a new block showing `input`.
+    fn launch_steps(&mut self, input: String, steps: Vec<Step>, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.next_block;
+        self.next_block += 1;
+        let mut block = Block::new(id, self.native_prompt(cx), input);
+        self.stamp_block(&mut block);
+        block.at = Some(self.block_at(cx));
+        self.blocks.push(block);
+        self.selected = None;
+        self.run_queued(id, steps.into_iter().map(Queued::typed).collect(), window, cx);
+    }
+
+    fn run_queued(&mut self, id: u64, steps: VecDeque<Queued>, window: &mut Window, cx: &mut Context<Self>) {
         let task = cx.spawn_in(window, async move |this, cx| {
             let mut queue = steps;
             while let Some(q) = queue.pop_front() {

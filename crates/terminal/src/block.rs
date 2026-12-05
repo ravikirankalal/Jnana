@@ -190,6 +190,55 @@ impl Table {
     }
 
     /// A Markdown table.
+    /// Values separated by `|`, a header line first, NULL empty (psql `\a`).
+    pub fn to_raw(&self) -> String {
+        let clean = |s: &str| s.replace('\n', " ");
+        let mut out = self.columns.join("|");
+        for row in &self.rows {
+            out.push('\n');
+            out.push_str(&row.iter().map(|c| c.as_deref().map(clean).unwrap_or_default()).collect::<Vec<_>>().join("|"));
+        }
+        out
+    }
+
+    /// An array of objects, one per row, keyed by column; NULL is `null`.
+    /// Values stay strings: the client's text is all a terminal has.
+    pub fn to_json(&self) -> String {
+        let rows: Vec<serde_json::Value> = self
+            .rows
+            .iter()
+            .map(|row| {
+                let mut o = serde_json::Map::new();
+                for (c, v) in self.columns.iter().zip(row) {
+                    o.insert(c.clone(), v.as_ref().map_or(serde_json::Value::Null, |v| serde_json::Value::String(v.clone())));
+                }
+                serde_json::Value::Object(o)
+            })
+            .collect();
+        serde_json::to_string_pretty(&rows).unwrap_or_default()
+    }
+
+    /// Distinct values and NULLs per column, over the rows it holds.
+    pub fn summary(&self) -> Vec<ColumnSummary> {
+        self.columns
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let mut seen = std::collections::HashSet::new();
+                let mut nulls = 0;
+                for row in &self.rows {
+                    match row.get(i).and_then(|v| v.as_deref()) {
+                        Some(v) => {
+                            seen.insert(v);
+                        }
+                        None => nulls += 1,
+                    }
+                }
+                ColumnSummary { name: name.clone(), distinct: seen.len(), nulls }
+            })
+            .collect()
+    }
+
     pub fn to_markdown(&self) -> String {
         let cell = |s: &str| s.replace('|', "\\|").replace('\n', " ");
         let mut out = format!("| {} |\n", self.columns.iter().map(|c| cell(c)).collect::<Vec<_>>().join(" | "));
@@ -290,6 +339,60 @@ pub struct Block {
     /// own runs, so they say whose they are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_by: Option<String>,
+    /// How its result shows (phase 9b, board "Results in the form that
+    /// fits"): the client's table, or the rows as CSV, JSON, a summary…
+    #[serde(default, skip_serializing_if = "ShowAs::is_table")]
+    pub show_as: ShowAs,
+}
+
+/// How a block's result shows. Every form but `Table` is drawn from the
+/// result's rows ([`Table`]), so it needs a block that returned rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShowAs {
+    /// As the engine's client prints it.
+    #[default]
+    Table,
+    Csv,
+    Tsv,
+    /// Values separated by `|`, unaligned (psql `\a`).
+    Raw,
+    Json,
+    /// Per column: distinct values and NULLs.
+    Summary,
+}
+
+impl ShowAs {
+    /// The order of the Show as bar.
+    pub const ALL: [ShowAs; 6] = [ShowAs::Table, ShowAs::Csv, ShowAs::Tsv, ShowAs::Raw, ShowAs::Json, ShowAs::Summary];
+
+    pub fn is_table(&self) -> bool {
+        *self == ShowAs::Table
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ShowAs::Table => "Table",
+            ShowAs::Csv => "CSV",
+            ShowAs::Tsv => "TSV",
+            ShowAs::Raw => "Raw",
+            ShowAs::Json => "JSON",
+            ShowAs::Summary => "Summary",
+        }
+    }
+
+    /// From a word, any case ("csv", "Summary").
+    pub fn parse(word: &str) -> Option<ShowAs> {
+        Self::ALL.into_iter().find(|f| f.label().eq_ignore_ascii_case(word.trim()))
+    }
+}
+
+/// One column of a summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnSummary {
+    pub name: String,
+    pub distinct: usize,
+    pub nulls: usize,
 }
 
 /// Who ran a block (phase 9, docs/PHASE9.md decision 5).
@@ -449,7 +552,21 @@ impl Block {
             highlight: Vec::new(),
             note: None,
             note_by: None,
+            show_as: ShowAs::Table,
         }
+    }
+
+    /// The result as text in `show_as` (CSV, TSV, Raw, JSON); `None` for
+    /// the table, the summary, or a block without rows.
+    pub fn shown_text(&self) -> Option<String> {
+        let t = self.table.as_ref()?;
+        Some(match self.show_as {
+            ShowAs::Csv => t.to_csv(),
+            ShowAs::Tsv => t.to_tsv(),
+            ShowAs::Raw => t.to_raw(),
+            ShowAs::Json => t.to_json(),
+            ShowAs::Table | ShowAs::Summary => return None,
+        })
     }
 
     /// Who ran it: the stored kind, or for blocks saved before phase 9 the
@@ -691,5 +808,26 @@ mod tests {
         assert_eq!(step_selection(Some(1), 3, false), Some(2));
         assert_eq!(step_selection(Some(2), 3, false), Some(2));
         assert_eq!(step_selection(None, 0, true), None);
+    }
+}
+
+#[cfg(test)]
+mod show_as_tests {
+    use super::*;
+
+    fn t() -> Table {
+        Table { columns: vec!["id".into(), "c".into()], rows: vec![vec![Some("1".into()), None], vec![Some("2".into()), Some("DE".into())], vec![Some("2".into()), None]] }
+    }
+
+    #[test]
+    fn forms_of_a_result() {
+        assert_eq!(t().to_raw(), "id|c\n1|\n2|DE\n2|");
+        let json: serde_json::Value = serde_json::from_str(&t().to_json()).unwrap();
+        assert_eq!(json[0]["c"], serde_json::Value::Null);
+        assert_eq!(json[1]["c"], "DE");
+        let s = t().summary();
+        assert_eq!((s[0].distinct, s[0].nulls), (2, 0));
+        assert_eq!((s[1].distinct, s[1].nulls), (1, 2));
+        assert_eq!(ShowAs::parse("json"), Some(ShowAs::Json));
     }
 }

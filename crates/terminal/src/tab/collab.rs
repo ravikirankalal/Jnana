@@ -132,6 +132,30 @@ impl TerminalTab {
         true
     }
 
+    /// The agent's export (phase 9b): runs `query` again and writes every
+    /// row to `path` as CSV (or TSV), as `\\copy (query) to file` does, on
+    /// any engine. The block shows the query under a line naming the file.
+    #[allow(clippy::too_many_arguments)]
+    pub fn export_for_agent(&mut self, query: &str, path: std::path::PathBuf, tsv: bool, reason: &str, step: Option<u32>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if query.trim().is_empty() || self.running.is_some() || self.held || self.agent.is_none() {
+            return false;
+        }
+        let mut format = if tsv { jnana_db::console::DataFormat::text() } else { jnana_db::console::DataFormat::csv() };
+        format.header = jnana_db::console::Header::Names;
+        if tsv {
+            format.null = String::new();
+        }
+        self.collab.line = None;
+        self.collab.next = Some(NextRun { by: RunBy::Agent, reason: reason.trim().to_string(), step, from_history: false });
+        self.confirm = None;
+        let query = query.trim().trim_end_matches(';').trim().to_string();
+        let shown = path.parent().and_then(|d| d.file_name()).zip(path.file_name()).map_or_else(|| path.display().to_string(), |(d, f)| format!("{}/{}", d.to_string_lossy(), f.to_string_lossy()));
+        let input = format!("-- Export every row to {shown}\n{query};");
+        let step = jnana_db::console::Step::File(jnana_db::console::FileOp::WriteData { query, path: Some(path), format });
+        self.launch_steps(input, vec![step], window, cx);
+        true
+    }
+
     /// Puts `sql` in the user's prompt with the agent's request above it.
     /// What the user had typed goes to ↑ first. The prompt keeps focus where
     /// it is: the agent brings Jnana to the front if it needs to.

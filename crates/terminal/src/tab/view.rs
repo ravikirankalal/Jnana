@@ -547,6 +547,9 @@ impl TerminalTab {
                 drawn
             }
         });
+        // Shown as CSV, JSON, a summary… (phase 9b) in place of the lines.
+        let shaped = self.render_show_as(block, line_h, cx);
+        let hidden = if shaped.is_some() { 0 } else { hidden };
         let note = block.note.as_ref().map(|n| {
             let by = block.note_by.clone().or_else(|| block.agent.as_ref().map(|a| a.name.clone())).or_else(|| self.agent_name().map(str::to_string));
             h_flex()
@@ -659,7 +662,10 @@ impl TerminalTab {
                             // this terminal, every block says so.
                             .when(kinds, |d| d.child(self.run_header(block, by, cx)))
                             .child(input_rows)
-                            .children(lines)
+                            .map(|d| match shaped {
+                                Some(panel) => d.child(panel),
+                                None => d.children(lines),
+                            })
                             .children(note)
                             .when(hidden > 0, |d| {
                                 d.child(
@@ -948,11 +954,27 @@ fn copy_menu(
 ) -> PopupMenu {
     let grid_tab = tab.clone();
     let history_tab = tab.clone();
+    let show_tab = tab.clone();
     copy_items(menu, tab, ix, format, has_table, window, cx)
         .separator()
         .item(PopupMenuItem::new("Open in grid").disabled(!has_sql || !has_table).on_click(move |_, _, cx| {
             _ = grid_tab.update(cx, |t, cx| t.open_in_grid(ix, cx));
         }))
+        .when(has_table, |menu| {
+            let show_tab = show_tab.clone();
+            menu.submenu("Show as", window, cx, move |mut submenu, _, cx| {
+                let current = show_tab.upgrade().and_then(|t| t.read(cx).blocks().get(ix).map(|b| (b.id, b.show_as)));
+                for f in block::ShowAs::ALL {
+                    let tab = show_tab.clone();
+                    submenu = submenu.item(PopupMenuItem::new(f.label()).checked(current.is_some_and(|(_, s)| s == f)).on_click(move |_, _, cx| {
+                        if let Some((id, _)) = current {
+                            _ = tab.update(cx, |t, cx| t.set_show_as(id, f, cx));
+                        }
+                    }));
+                }
+                submenu
+            })
+        })
         .when(SHOW_HISTORY, |menu| {
             menu.item(PopupMenuItem::new("Show result history").icon(Icon::new(AppIcon::ResultHistory)).disabled(!has_sql).on_click(move |_, _, cx| {
                 _ = history_tab.update(cx, |t, cx| t.show_history(ix, cx));
