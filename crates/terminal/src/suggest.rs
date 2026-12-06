@@ -9,10 +9,11 @@
 //! [`Suggest::rows`] and [`Suggest::hints`].
 //!
 //! The terminal's differences from the editor:
-//! - The list opens upward, above the prompt, in the editor's order (Words,
-//!   the rule, history; the footer next to the prompt, board Scene
-//!   "terminal"). So ↑ chooses from it, the row nearest the caret (the
-//!   last) first, and ↓ walks back down to the caret.
+//! - The list opens upward, above the prompt, mirrored: the first row you
+//!   reach is the grey text's, so row 0 (the lead group's first) sits at
+//!   the bottom next to the prompt, then the rule, then the other group
+//!   above it. ↑ chooses from row 0 on up, and ↓ walks back down to the
+//!   caret.
 //! - Enter always runs what is typed: it never inserts a suggestion. A
 //!   chosen row goes in with Tab, and hints never show Enter.
 
@@ -36,9 +37,11 @@ pub enum RowKind {
     Word { kind: String },
     /// The rest of the clause or line from History. `typed`: the part of
     /// the line already typed, drawn dimmed before the inserted part.
-    Continuation { typed: String },
-    /// A whole recent query (phase 12's query row): it replaces the prompt.
-    Query { name: Option<String>, hits: Vec<usize> },
+    /// `time`: when it last ran ("07:12", "Yesterday").
+    Continuation { typed: String, time: Option<String> },
+    /// A whole recent query (phase 12's query row): it replaces the
+    /// statement at the caret.
+    Query { name: Option<String>, hits: Vec<usize>, time: Option<String> },
 }
 
 impl Row {
@@ -166,6 +169,8 @@ pub struct Found {
 pub struct Cont {
     pub insert: String,
     pub strong: bool,
+    /// When it last ran, as the row shows it.
+    pub time: Option<String>,
 }
 
 /// A recent query (`jnana_db::suggest::RecentQuery`).
@@ -174,6 +179,7 @@ pub struct Recent {
     pub sql: String,
     pub name: Option<String>,
     pub hits: Vec<usize>,
+    pub time: Option<String>,
 }
 
 /// Preferences › Editor's suggestion switches as the prompt reads them
@@ -202,8 +208,8 @@ pub const MAX_RECENT: usize = 3;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Suggest {
     grey: Option<Grey>,
-    /// The list's rows, top row first (the row next to the prompt): the
-    /// lead group, then the other.
+    /// The list's rows, row 0 first: the row next to the prompt (drawn at
+    /// the bottom of the upward list), the lead group, then the other.
     rows: Vec<Row>,
     /// The list shows (Esc hides it; typing or Ctrl+Space shows it again).
     open: bool,
@@ -255,11 +261,11 @@ impl Suggest {
             .iter()
             .filter(|c| !c.insert.is_empty())
             .take(MAX_CONTINUATIONS)
-            .map(|c| Row { kind: RowKind::Continuation { typed: typed_line.to_string() }, label: c.insert.clone(), replace: caret..caret, text: c.insert.clone() })
+            .map(|c| Row { kind: RowKind::Continuation { typed: typed_line.to_string(), time: c.time.clone() }, label: c.insert.clone(), replace: caret..caret, text: c.insert.clone() })
             .collect();
         let statement_start = found.statement_start.min(caret);
         history.extend(found.recent.into_iter().take(MAX_RECENT).map(|r| Row {
-            kind: RowKind::Query { name: r.name, hits: r.hits },
+            kind: RowKind::Query { name: r.name, hits: r.hits, time: r.time },
             label: r.sql.clone(),
             replace: statement_start..text.len(),
             text: r.sql,
@@ -330,7 +336,8 @@ impl Suggest {
         rest_of_word(before, &row.text)
     }
 
-    /// The list's rows while it shows, top row (next to the prompt) first.
+    /// The list's rows while it shows, row 0 (next to the prompt, drawn at
+    /// the bottom) first.
     pub fn rows(&self) -> &[Row] {
         if self.open { &self.rows } else { &[] }
     }
@@ -357,6 +364,13 @@ impl Suggest {
         }
     }
 
+    /// The prompt's range a chosen whole query would replace (struck
+    /// through while it is chosen).
+    pub fn replaces(&self) -> Option<Range<usize>> {
+        let row = self.chosen.and_then(|i| self.rows().get(i))?;
+        matches!(row.kind, RowKind::Query { .. }).then(|| row.replace.clone())
+    }
+
     /// Whether the grey text is a strong history line (first word darker).
     pub fn is_strong(&self) -> bool {
         self.chosen.is_none() && self.grey.as_ref().is_some_and(|g| g.strong)
@@ -374,6 +388,10 @@ impl Suggest {
 
     /// The keys drawn in the grey text: never Enter in the terminal.
     pub fn hints(&self) -> Vec<Hint> {
+        // A chosen whole query: Tab replaces the struck-through statement.
+        if self.key_hints && self.replaces().is_some() {
+            return vec![Hint { at: 0, key: HintKey::Tab, label: Some("replaces"), shortened: false }];
+        }
         let Some(g) = self.grey().filter(|_| self.key_hints) else { return Vec::new() };
         if self.chosen.is_some() {
             // Says what Tab does to the chosen row: never shortened.
@@ -416,22 +434,23 @@ impl Suggest {
                     None => Effect::Pass,
                 }
             }
-            // The list sits above the prompt: ↑ goes into it from the
-            // bottom row (nearest the caret) and on up, stopping at the top.
+            // The list sits above the prompt, mirrored: ↑ goes into it at
+            // row 0 (the grey text's, nearest the caret) and on up,
+            // stopping at the top.
             Key::Up if self.is_open() => {
                 let last = self.rows.len() - 1;
-                self.chosen = Some(self.chosen.map_or(last, |i| i.saturating_sub(1)));
+                self.chosen = Some(self.chosen.map_or(0, |i| (i + 1).min(last)));
                 Effect::Handled
             }
             Key::Up => Effect::Pass,
-            // ↓ walks back down; past the bottom row the caret is back.
+            // ↓ walks back down; past row 0 the caret is back.
             Key::Down => match self.chosen {
-                Some(i) if i + 1 >= self.rows.len() => {
+                Some(0) => {
                     self.chosen = None;
                     Effect::Handled
                 }
                 Some(i) => {
-                    self.chosen = Some(i + 1);
+                    self.chosen = Some(i - 1);
                     Effect::Handled
                 }
                 None => Effect::Pass,
@@ -489,7 +508,7 @@ impl Suggest {
             .filter_map(|mut r| match r.kind {
                 RowKind::Continuation { .. } => {
                     let rest = r.text.get(..typed.len()).filter(|p| p.eq_ignore_ascii_case(&typed)).map(|_| r.text[typed.len()..].to_string())?;
-                    if let RowKind::Continuation { typed: t } = &mut r.kind {
+                    if let RowKind::Continuation { typed: t, .. } = &mut r.kind {
                         t.push_str(&typed);
                     }
                     r.label = rest.clone();
@@ -547,11 +566,11 @@ mod tests {
     }
 
     fn cont(insert: &str, strong: bool) -> Cont {
-        Cont { insert: insert.into(), strong }
+        Cont { insert: insert.into(), strong, time: None }
     }
 
     fn recent(sql: &str) -> Recent {
-        Recent { sql: sql.into(), name: Some("Paid orders".into()), hits: vec![] }
+        Recent { sql: sql.into(), name: Some("Paid orders".into()), hits: vec![], time: None }
     }
 
     /// "select * from orders where sta|" with a word and history.
@@ -650,15 +669,16 @@ mod tests {
     fn up_chooses_from_the_upward_list_and_down_gives_the_caret_back() {
         let mut s = mid_word();
         assert_eq!(s.key(Key::Up), Effect::Handled);
-        assert_eq!(s.chosen(), Some(2), "the bottom row, nearest the caret, first");
+        assert_eq!(s.chosen(), Some(0), "row 0 first: the grey text's, at the bottom next to the caret");
+        assert_eq!(s.grey().unwrap().text, "tus", "one ↑ chooses what the grey text shows");
         assert_eq!(s.key(Key::Up), Effect::Handled);
         assert_eq!(s.key(Key::Up), Effect::Handled);
         assert_eq!(s.key(Key::Up), Effect::Handled);
-        assert_eq!(s.chosen(), Some(0), "stops at the top row");
+        assert_eq!(s.chosen(), Some(2), "stops at the top row");
         assert_eq!(s.key(Key::Down), Effect::Handled);
         assert_eq!(s.key(Key::Down), Effect::Handled);
         assert_eq!(s.key(Key::Down), Effect::Handled);
-        assert_eq!(s.chosen(), None, "↓ past the bottom row gives the caret back");
+        assert_eq!(s.chosen(), None, "↓ past row 0 gives the caret back");
         assert_eq!(s.key(Key::Down), Effect::Pass, "then ↓ is the prompt's own");
         // No list: ↑ is this tab's recall, as today.
         assert_eq!(Suggest::none().key(Key::Up), Effect::Pass);
@@ -685,14 +705,20 @@ mod tests {
     fn a_chosen_query_replaces_the_prompt_with_tab() {
         let mut s = mid_word();
         s.key(Key::Up);
+        assert_eq!(s.replaces(), None, "a word replaces nothing");
+        s.key(Key::Up);
+        s.key(Key::Up);
         assert!(matches!(s.rows()[2].kind, RowKind::Query { .. }));
         assert_eq!(s.grey(), None, "a whole query is drawn in the list, not after the caret");
         let text_len = "select * from orders where sta".len();
+        assert_eq!(s.replaces(), Some(0..text_len), "the statement it replaces is struck through");
+        assert_eq!(s.hints(), vec![Hint { at: 0, key: HintKey::Tab, label: Some("replaces"), shortened: false }], "Tab replaces, never Enter");
         assert_eq!(s.key(Key::Tab), Effect::Replace { range: 0..text_len, text: "select * from orders where status = 'paid'".into() });
         // After an earlier statement, only the statement at the caret is replaced.
         let text = "select 1; select * from orders where sta";
         let found = Found { words: vec![word("status", "column", 37..40)], recent: vec![recent("select * from orders where status = 'paid'")], statement_start: 10, ..Found::default() };
         let mut s = Suggest::build(text, text.len(), found);
+        s.key(Key::Up);
         s.key(Key::Up);
         assert_eq!(s.key(Key::Tab), Effect::Replace { range: 10..text.len(), text: "select * from orders where status = 'paid'".into() });
     }

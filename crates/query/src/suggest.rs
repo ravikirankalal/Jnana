@@ -267,7 +267,17 @@ impl Suggest {
         } else {
             Vec::new()
         };
-        let mut conts: Vec<Cont> = if on.history { found.continuations.into_iter().filter(|c| !c.insert.is_empty()).collect() } else { Vec::new() };
+        // A continuation that only finishes a listed word adds nothing.
+        let mut conts: Vec<Cont> = if on.history {
+            found
+                .continuations
+                .into_iter()
+                .filter(|c| !c.insert.trim().is_empty())
+                .filter(|c| !words.iter().any(|w| matches!(w, Row::Word { inserted, .. } if inserted.eq_ignore_ascii_case(c.insert.trim_end()))))
+                .collect()
+        } else {
+            Vec::new()
+        };
         // A strong continuation leads: it is the grey text.
         let strong = conts.iter().position(|c| c.strong);
         if let Some(ix) = strong {

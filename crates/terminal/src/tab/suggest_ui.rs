@@ -8,8 +8,9 @@
 
 use std::time::Duration;
 
-use gpui_kit::component::input::Position;
-use gpui_kit::{App, AppContext as _, Context, Task, Window};
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::input::{Position, TextDecoration, TextDecorationCollection};
+use gpui_kit::{App, AppContext as _, Context, HighlightStyle, StrikethroughStyle, Task, Window, px};
 use jnana_db::Engine;
 
 use super::TerminalTab;
@@ -32,6 +33,10 @@ pub(crate) struct PromptSuggest {
     /// How often Tab and take-all took grey text (hint shortening); read
     /// from the store on first use.
     uses: Option<jnana_db::HintUses>,
+    /// The strike-through over the statement a chosen whole query would
+    /// replace (made on first use; empty otherwise).
+    strike: Option<TextDecorationCollection>,
+    struck: bool,
 }
 
 /// What completes at the prompt now.
@@ -94,6 +99,12 @@ impl TerminalTab {
     /// Hands `key` to the suggestions first; whether they used it (else the
     /// key does what it does today).
     pub(super) fn suggest_key(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let handled = self.apply_suggest_key(key, window, cx);
+        self.sync_strike(cx);
+        handled
+    }
+
+    fn apply_suggest_key(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if Self::switches(cx).is_none() || self.classic(cx) {
             return false;
         }
@@ -156,7 +167,42 @@ impl TerminalTab {
         if !self.suggest.model.typed(&text, caret) {
             self.suggest.model = Suggest::none();
         }
+        self.sync_strike(cx);
         self.schedule_suggestions(cx);
+    }
+
+    /// Strikes through the statement a chosen whole query would replace
+    /// (board Terminal: Tab "replaces"); clears it otherwise.
+    fn sync_strike(&mut self, cx: &mut Context<Self>) {
+        let range = self.suggest.model.replaces();
+        if range.is_none() && !self.suggest.struck {
+            return;
+        }
+        let strike = match &self.suggest.strike {
+            Some(s) => s.clone(),
+            None => {
+                let s = self.editor.update(cx, |e, cx| e.create_decorations_collection(Vec::new(), cx));
+                self.suggest.strike = Some(s.clone());
+                s
+            }
+        };
+        match range {
+            Some(range) => {
+                let muted = cx.theme().muted_foreground;
+                let style = HighlightStyle {
+                    color: Some(muted),
+                    // A hairline, as in the editor (13b).
+                    strikethrough: Some(StrikethroughStyle { thickness: px(1.), color: Some(muted) }),
+                    ..HighlightStyle::default()
+                };
+                strike.set(vec![TextDecoration::new(range, style)], cx);
+                self.suggest.struck = true;
+            }
+            None => {
+                strike.clear(cx);
+                self.suggest.struck = false;
+            }
+        }
     }
 
     /// → : at the end of the caret's line, takes all of the grey text.
@@ -209,9 +255,10 @@ impl TerminalTab {
 
     /// Jnana set the prompt (recall, ⌃R, an ask, after a run): nothing is
     /// suggested for text the user didn't type.
-    pub(super) fn clear_suggestions(&mut self) {
+    pub(super) fn clear_suggestions(&mut self, cx: &mut Context<Self>) {
         self.suggest.model = Suggest::none();
         self.suggest.pending = None;
+        self.sync_strike(cx);
     }
 
     fn schedule_suggestions(&mut self, cx: &mut Context<Self>) {
@@ -230,6 +277,7 @@ impl TerminalTab {
         let before = &text[..caret];
         if mode(self.engine, before) == Mode::Classic || (!invoked && before.trim().is_empty()) {
             self.suggest.model = Suggest::none();
+            self.sync_strike(cx);
             cx.notify();
             return;
         }
@@ -264,6 +312,7 @@ impl TerminalTab {
                     model = Suggest::none();
                 }
                 t.suggest.model = model;
+                t.sync_strike(cx);
                 cx.notify();
             });
         }));
@@ -298,6 +347,18 @@ mod api {
     use jnana_db::{Engine, History};
     use uuid::Uuid;
 
+    /// When a line last ran, as the row shows it: "07:12" today,
+    /// "Yesterday", "Mon" this week, else "3 Dec" (as the editor's rows).
+    pub fn when(at: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Local>) -> String {
+        let at = at.with_timezone(&chrono::Local);
+        match (now.date_naive() - at.date_naive()).num_days() {
+            0 => at.format("%H:%M").to_string(),
+            1 => "Yesterday".into(),
+            2..=6 => at.format("%a").to_string(),
+            _ => at.format("%-d %b").to_string(),
+        }
+    }
+
     pub fn prefs(cx: &App) -> jnana_db::SuggestPrefs {
         jnana_ui::AppPrefs::global(cx).suggestions()
     }
@@ -306,7 +367,7 @@ mod api {
     /// `typed` is the statement from its start to the caret.
     pub fn continuations(h: &History, connection: Uuid, typed: &str, engine: Engine, limit: usize) -> Vec<Cont> {
         match h.continuations(connection, typed, engine, limit) {
-            Ok(found) => found.into_iter().map(|c| Cont { insert: c.insert, strong: c.strong }).collect(),
+            Ok(found) => found.into_iter().map(|c| Cont { insert: c.insert, strong: c.strong, time: Some(when(c.last_run, chrono::Local::now())) }).collect(),
             Err(e) => {
                 log::warn!("terminal: history continuations: {e}");
                 Vec::new()
@@ -317,7 +378,7 @@ mod api {
     /// Whole recent queries of this connection, fuzzily matched.
     pub fn recent_matching(h: &History, connection: Uuid, typed: &str, limit: usize) -> Vec<Recent> {
         match h.recent_matching(connection, typed, limit) {
-            Ok(found) => found.into_iter().map(|q| Recent { sql: q.sql, name: q.name, hits: q.hits }).collect(),
+            Ok(found) => found.into_iter().map(|q| Recent { sql: q.sql, name: q.name, hits: q.hits, time: Some(when(q.last_run, chrono::Local::now())) }).collect(),
             Err(e) => {
                 log::warn!("terminal: recent queries: {e}");
                 Vec::new()
@@ -328,6 +389,17 @@ mod api {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn history_rows_say_when_they_last_ran() {
+        use chrono::TimeZone as _;
+        let now = chrono::Local.with_ymd_and_hms(2026, 12, 6, 20, 0, 0).unwrap();
+        let at = |d, h| chrono::Local.with_ymd_and_hms(2026, 12, d, h, 5, 0).unwrap().with_timezone(&chrono::Utc);
+        assert_eq!(api::when(at(6, 7), now), "07:05");
+        assert_eq!(api::when(at(5, 7), now), "Yesterday");
+        assert_eq!(api::when(at(1, 7), now), "Tue");
+        assert_eq!(api::when(at(2, 7) - chrono::Duration::days(30), now), "2 Nov");
+    }
+
     use super::*;
 
     #[test]

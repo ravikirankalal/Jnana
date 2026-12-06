@@ -2,8 +2,10 @@
 //! "terminal", HintEdges), by 13b's approach (a): Jnana draws the grey text
 //! itself, laid out right after the caret from the prompt editor's
 //! `range_to_bounds(cursor..cursor)` in the same frame, with the keys at
-//! their stops; the list opens upward above the prompt, in register with
-//! the typed text. Never the kit's inline completion, and never Enter in a
+//! their stops; the list opens upward above the prompt, mirrored (row 0,
+//! the grey text's, at the bottom next to the prompt), in register with
+//! the typed text. A chosen whole query strikes through the statement it
+//! would replace, and the grey line is only Tab "replaces". Never the kit's inline completion, and never Enter in a
 //! hint (Enter runs at the prompt).
 
 use gpui_kit::component::ActiveTheme as _;
@@ -16,7 +18,7 @@ use gpui_kit::{
 use jnana_ui::{HintLabel, Keycap, QueryRow, SuggestKey, SuggestionFooter, SuggestionList, SuggestionRow, SuggestionRule, ghost_colors};
 
 use super::TerminalTab;
-use crate::suggest::{HintKey, RowKind, rest_of_word};
+use crate::suggest::{Grey, HintKey, RowKind, rest_of_word};
 
 /// The list's widest (820 px on the board), in rems of the 15 px base.
 const LIST_MAX_W: f32 = 54.6667;
@@ -29,7 +31,8 @@ impl TerminalTab {
     /// The grey text after the caret, over the prompt's editor.
     pub(super) fn render_ghost(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let model = self.suggestions();
-        let grey = model.grey()?;
+        // A chosen whole query adds nothing after the caret: only its key.
+        let grey = model.grey().or_else(|| model.replaces().map(|_| Grey { text: String::new(), first_word: 0..0, strong: false }))?;
         // Only for the text it was made for (a frame may come between a
         // keystroke and the model catching up).
         let (text, caret) = model.typed_text();
@@ -102,9 +105,11 @@ impl TerminalTab {
         )
     }
 
-    /// The list, opening upward above the prompt: Words, the rule, history,
-    /// then the footer next to the prompt. Rows sit in register with the
-    /// typed text (their SQL starts where it starts).
+    /// The list, opening upward above the prompt, mirrored so the first row
+    /// ↑ reaches is the grey text's: the lead group nearest the prompt (row
+    /// 0 at the bottom), the rule, the other group above it; the footer
+    /// next to the prompt. Rows sit in register with the typed text (their
+    /// SQL starts where it starts).
     pub(super) fn render_suggestion_list(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let model = self.suggestions();
         let rows = model.rows();
@@ -115,9 +120,12 @@ impl TerminalTab {
         let chosen = model.chosen();
         let split = model.split();
         let tab = cx.weak_entity();
+        let place: SharedString = self.connection_name(cx).into();
         let mut list = SuggestionList::new();
-        for (i, row) in rows.iter().enumerate() {
-            if split == Some(i) {
+        for (i, row) in rows.iter().enumerate().rev() {
+            // Drawn top down from the last row: the rule sits between the
+            // other group (above) and the lead group (below).
+            if split == Some(i + 1) {
                 list = list.child(SuggestionRule);
             }
             let id = ("terminal-suggestion", i);
@@ -137,9 +145,16 @@ impl TerminalTab {
                     };
                     SuggestionRow::word(id, typed, inserted, kind.clone()).selected(selected).on_click(pick).into_any_element()
                 }
-                RowKind::Continuation { typed } => SuggestionRow::continuation(id, typed.clone(), row.label.clone()).selected(selected).on_click(pick).into_any_element(),
-                RowKind::Query { name, .. } => QueryRow::new(id, row.text.clone())
+                RowKind::Continuation { typed, time } => SuggestionRow::continuation(id, typed.clone(), row.label.clone())
+                    .place(Some(place.clone()))
+                    .time(time.clone().map(SharedString::from))
+                    .selected(selected)
+                    .on_click(pick)
+                    .into_any_element(),
+                RowKind::Query { name, time, .. } => QueryRow::new(id, row.text.clone())
                     .name(name.clone().map(SharedString::from))
+                    .time(time.clone().map(SharedString::from))
+                    .place(Some(place.clone()))
                     .engine(Some(self.engine))
                     .suggestion()
                     .selected(selected)
@@ -149,7 +164,7 @@ impl TerminalTab {
             list = list.child(element);
         }
         let footer = SuggestionFooter::new(FOOTER);
-        let footer = if chosen.is_some() { footer.key(SuggestKey::Tab.label(), "Insert").key(SuggestKey::Esc.label(), "Hide") } else { footer.keys(SuggestionFooter::TERMINAL) };
+        let footer = if chosen.is_some() { footer.key(SuggestKey::Tab.label(), if model.replaces().is_some() { "Replace" } else { "Insert" }).key(SuggestKey::Esc.label(), "Hide") } else { footer.keys(SuggestionFooter::TERMINAL) };
         let list = list.footer(footer);
         Some(
             deferred(

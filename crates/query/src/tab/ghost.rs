@@ -43,6 +43,8 @@ use crate::suggest::{Cont, Effect, Found, Key, Recent, Row, Suggest, Switches, T
 const PAUSE: Duration = Duration::from_millis(120);
 /// The list's width (640 px on the 15 px base).
 const LIST_WIDTH_REMS: f32 = 42.6667;
+/// The widest the list grows for long lines.
+const LIST_MAX_REMS: f32 = 72.;
 
 /// The tab's suggestion state.
 pub(crate) struct EditorSuggest {
@@ -566,13 +568,17 @@ impl QueryTab {
         let mono = cx.theme().mono_font_family.clone();
         let inset = jnana_ui::SUGGESTION_ROW_INSET.to_pixels(window.rem_size());
         let at = point(line_bounds.origin.x - inset, caret_bounds.bottom() + px(2.));
+        // 640 px, wider up to the window's edge for long lines.
+        let rem = window.rem_size();
+        let room = window.viewport_size().width - at.x - px(16.);
+        let width = room.min(rems(LIST_MAX_REMS).to_pixels(rem)).max(rems(LIST_WIDTH_REMS).to_pixels(rem));
         Some(
             deferred(
                 anchored()
                     .position_mode(AnchoredPositionMode::Window)
                     .position(at)
                     .snap_to_window_with_margin(px(8.))
-                    .child(div().w(rems(LIST_WIDTH_REMS)).font_family(mono).text_size(px(font)).child(list)),
+                    .child(div().w(width).font_family(mono).text_size(px(font)).child(list)),
             )
             .with_priority(1)
             .into_any_element(),

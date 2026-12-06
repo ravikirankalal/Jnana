@@ -739,7 +739,7 @@ impl TerminalTab {
 
     fn set_input(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         // Text Jnana puts in the prompt gets no suggestions until you type.
-        self.clear_suggestions();
+        self.clear_suggestions(cx);
         let line = text.split('\n').count().saturating_sub(1);
         let character = text.rsplit('\n').next().map_or(0, |l| l.encode_utf16().count());
         self.editor.update(cx, |e, cx| {
@@ -760,7 +760,7 @@ impl TerminalTab {
         }
         // Enter runs what is typed, never a suggestion (phase 13c).
         self.suggest_key(crate::suggest::Key::Enter, window, cx);
-        self.clear_suggestions();
+        self.clear_suggestions(cx);
         let text = self.input(cx);
         if text.trim().is_empty() && self.pending_question().is_some() {
             self.answer_question(false, window, cx);
