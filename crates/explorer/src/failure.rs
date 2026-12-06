@@ -118,7 +118,7 @@ pub(crate) fn tried_line(detail: &str, times: &[String]) -> String {
 pub(crate) fn hint(trouble: Trouble) -> Option<&'static str> {
     match trouble {
         Trouble::NotAnswering => Some("Start the server, then Try again. The schema list fills in when it answers."),
-        Trouble::PasswordRefused => Some("Edit connection… to enter the password again."),
+        Trouble::PasswordRefused => Some("Enter password… to try another one."),
         Trouble::Other => None,
     }
 }

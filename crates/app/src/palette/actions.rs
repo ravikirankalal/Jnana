@@ -160,7 +160,8 @@ fn perform_on_connection(action: RowAction, id: Uuid, ws: WeakEntity<Workspace>,
             _ = ws.update(cx, |ws, cx| ws.handle_intent(&Intent::OpenConnection(id), window, cx));
         }
         RowAction::Secondary => dialogs::edit_connection(id, EditSection::Connection, window, cx),
-        RowAction::EnterPassword => dialogs::edit_connection(id, EditSection::Password, window, cx),
+        // The prompt with the field focused; it connects with what was typed.
+        RowAction::EnterPassword => jnana_connections::password_prompt::enter_password(id, window, cx),
         RowAction::Duplicate => dialogs::duplicate_connection(id, window, cx),
         RowAction::MoveToGroup => jnana_connections::groups_ui::open_move_to_group(id, window, cx),
         RowAction::Copy => {

@@ -974,7 +974,6 @@ impl Explorer {
                             .id("explorer-connect-error")
                             .text_xs()
                             .text_color(muted)
-                            .line_clamp(3)
                             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                             .child(tried),
                     ),
@@ -989,6 +988,15 @@ impl Explorer {
                             .label("Try again")
                             .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.connect(id, cx))),
                     )
+                    .when(section.is_some(), |row| {
+                        row.child(
+                            Button::new("explorer-enter-password")
+                                .outline()
+                                .small()
+                                .label("Enter password…")
+                                .on_click(move |_, window, cx| jnana_connections::password_prompt::enter_password(id, window, cx)),
+                        )
+                    })
                     .child(
                         Button::new("explorer-edit-connection")
                             .ghost()

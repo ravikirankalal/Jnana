@@ -898,6 +898,8 @@ impl ConnectionsPage {
             Place::Open { .. } => format!("connections-page-open-warning-{id}"),
             Place::List { .. } => format!("connections-page-warning-{id}"),
         };
+        // A refused or missing password: the menu offers Enter password….
+        let needs_password = matches!(warning, Some(Warning::Refused | Warning::NoPassword));
         let warning_el = warning.map(|w| {
             let mark = div()
                 .id(ElementId::Name(warning_id.into()))
@@ -1007,7 +1009,7 @@ impl ConnectionsPage {
             )
             .child(label)
             .children(right)
-            .context_menu(move |menu, window, cx| conn_menu(&weak, id, open, &focus, menu, window, cx))
+            .context_menu(move |menu, window, cx| conn_menu(&weak, id, open, needs_password, &focus, menu, window, cx))
             .into_any_element()
     }
 }
@@ -1086,6 +1088,7 @@ fn conn_menu(
     page: &gpui_kit::WeakEntity<ConnectionsPage>,
     id: Uuid,
     open: bool,
+    needs_password: bool,
     focus: &FocusHandle,
     menu: PopupMenu,
     window: &mut Window,
@@ -1109,6 +1112,13 @@ fn conn_menu(
     let menu = menu
         .action_context(focus.clone())
         .item(emit(if open { "Switch to its tab" } else { "Connect" }, ConnectionsPageEvent::Open).action(Box::new(OpenSelected)))
+        // The prompt with the field focused; it connects with what was typed.
+        .when(needs_password, |menu| {
+            menu.item(
+                PopupMenuItem::new("Enter password…")
+                    .on_click(move |_, window, cx| jnana_connections::password_prompt::enter_password(id, window, cx)),
+            )
+        })
         .item(emit("New query tab in it", ConnectionsPageEvent::NewQueryTab))
         .item(emit("New terminal in it", ConnectionsPageEvent::NewTerminal))
         .separator()
