@@ -137,7 +137,7 @@ fn find_dbeaver_shows_only_when_the_scan_could_not_read_it(cx: &mut TestAppConte
     cx.update(|cx| {
         Discovery::global(cx).update(cx, |d, cx| {
             d.begin_simulated(cx);
-            d.apply(ScanEvent::PlaceDone { place: "dbeaver", found: 0, note: Some("Not installed".into()) }, cx);
+            d.apply(ScanEvent::PlaceDone { place: "dbeaver", found: 0, note: Some("Couldn't read data-sources.json".into()) }, cx);
             d.apply(ScanEvent::Finished, cx);
         })
     });

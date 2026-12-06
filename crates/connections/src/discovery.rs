@@ -977,7 +977,7 @@ mod tests {
                 d.set_shell_history(false, cx);
                 d.mark_brought("postgres://a@localhost:5432/shop".into());
                 d.begin_simulated(cx);
-                d.apply(ScanEvent::PlaceDone { place: "dbeaver", found: 0, note: Some("Not installed".into()) }, cx);
+                d.apply(ScanEvent::PlaceDone { place: "dbeaver", found: 0, note: Some("Couldn't read data-sources.json".into()) }, cx);
                 assert!(d.dbeaver_unread(), "no workspace: the import is the way in");
                 assert!(d.options().shell_history == false);
             })

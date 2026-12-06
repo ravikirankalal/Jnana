@@ -1003,6 +1003,9 @@ mod tests {
     #[test]
     fn preferences_from_before_query_names_load() {
         let store = temp_store();
+        // The store makes its folder on first save; this test writes the
+        // file by hand, so it makes the folder itself.
+        fs::create_dir_all(store.dir()).unwrap();
         // A file as phase 11 wrote it: no "names".
         fs::write(
             store.preferences_path(),

@@ -100,7 +100,8 @@ fn a_recent_query_from_a_file_lands_in_its_editor_with_the_keyboard(cx: &mut Tes
     // The row goes back to its file (History kept the run's file, and the
     // file is there).
     ui.press(cx, "secondary-k");
-    ui.look(cx, |w, _| assert!(has_visible_label(w, "Open and run"), "⌘K shows the row's actions"));
+    // Phase 12: Run it (⌘↵) after Open, as the boards draw them.
+    ui.look(cx, |w, _| assert!(has_visible_label(w, "Run it"), "⌘K shows the row's actions"));
     ui.look(cx, |w, _| assert!(has_visible_label(w, "Open in focus_report.sql"), "the pick opens its file"));
     ui.press(cx, "escape");
     ui.look(cx, |w, _| assert!(shown(w, "command"), "Esc closed only the actions"));
@@ -121,10 +122,13 @@ fn a_recent_query_from_a_file_lands_in_its_editor_with_the_keyboard(cx: &mut Tes
     assert_eq!(selected, sql, "with the statement selected");
 }
 
+/// Phase 12 (board HistoryPalette): a query with no tab or file left opens
+/// in a new tab, which has the keyboard.
 #[gpui_kit::test]
-fn a_recent_query_without_a_file_lands_in_the_scratch_editor_with_the_keyboard(cx: &mut TestAppContext) {
+fn a_recent_query_without_a_file_lands_in_a_new_tab_with_the_keyboard(cx: &mut TestAppContext) {
     let _serial = serial();
     let ui = boot(cx);
+    let first = ui.front(cx);
     let sql = "SELECT 4243 AS focus_from_scratch";
     remember(&ui, cx, sql, None);
 
@@ -132,11 +136,14 @@ fn a_recent_query_without_a_file_lands_in_the_scratch_editor_with_the_keyboard(c
     ui.press(cx, "enter");
     after_exit(cx);
 
+    ui.look(cx, |w, _| assert!(!shown(w, "command"), "the palette closed"));
     let front = ui.front(cx);
-    assert!(ui.workspace.read_with(cx, |ws, _| ws.is_scratch_tab(&front)), "the scratch tab is in front");
-    let (focused, selected) = editor_state(&ui, cx, &front);
-    assert!(focused, "the scratch editor has the keyboard after the palette left");
-    assert_eq!(selected, sql, "with the statement selected");
+    assert_ne!(front, first, "a new tab is in front");
+    assert!(!ui.workspace.read_with(cx, |ws, _| ws.is_scratch_tab(&front)), "not the scratch tab");
+    let text = ui.look(cx, |_, cx| front.read(cx).sql(cx));
+    assert!(text.contains(sql), "the new tab holds the query: {text:?}");
+    let (focused, _) = editor_state(&ui, cx, &front);
+    assert!(focused, "the new tab's editor has the keyboard after the palette left");
 }
 
 #[gpui_kit::test]
