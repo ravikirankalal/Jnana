@@ -1271,6 +1271,7 @@ impl Shared {
             run.name = Some(n.name);
             run.named_by = Some(n.by);
             run.name_was = n.was;
+            run.reason = n.reason;
         }
         // History is a convenience: queued, never failing the statement.
         let table = if ok && class == StatementClass::Read && !run.columns.is_empty() {

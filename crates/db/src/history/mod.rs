@@ -504,6 +504,9 @@ pub struct RunRecord {
     pub name: Option<String>,
     pub named_by: Option<NamedBy>,
     pub name_was: Option<String>,
+    /// The reason an agent gave for this run (phase 12); `None` for the
+    /// user's own runs.
+    pub reason: Option<String>,
 }
 
 /// What a run produced, as recorded.
@@ -550,6 +553,9 @@ pub struct NewRun {
     pub name: Option<String>,
     pub named_by: Option<NamedBy>,
     pub name_was: Option<String>,
+    /// The reason an agent gave for this run (phase 12); `None` for the
+    /// user's own runs.
+    pub reason: Option<String>,
 }
 
 /// A change of a connection's Keep results switch ([`History::keep_results_changes`]).
@@ -742,7 +748,7 @@ fn local(us: i64) -> DateTime<Local> {
 
 const RUN_COLUMNS: &str = "r.id, q.key, q.connection, r.at, r.source_kind, r.source_detail, r.class, r.elapsed_us, \
      r.rows, r.ok, r.summary, r.result_state, r.result_id, r.shape, r.columns, r.command, r.affected, r.error_text, \
-     r.key_rule, r.change, r.name, r.named_by, r.name_was";
+     r.key_rule, r.change, r.name, r.named_by, r.name_was, r.reason";
 
 fn key_of(b: Vec<u8>) -> QueryKey {
     let mut k = [0u8; 16];
@@ -780,6 +786,7 @@ fn run_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
         name: row.get(20)?,
         named_by: row.get::<_, Option<String>>(21)?.map(|b| NamedBy::from_text(&b)),
         name_was: row.get(22)?,
+        reason: row.get(23)?,
     })
 }
 

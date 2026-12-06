@@ -1712,7 +1712,15 @@ async fn run_sql(
     }
     let gated = match &session {
         Some(session) => {
-            let request = record::named(record::request(&title, token, q.file.clone()), q.name.as_ref());
+            // An agent's run keeps its reason with the name in History.
+            let reason = this
+                .read_with(cx, |t, _| {
+                    let b = t.blocks.iter().find(|b| b.id == id)?;
+                    b.agent.as_ref().filter(|a| b.by() == block::RunBy::Agent && !a.reason.is_empty()).map(|a| a.reason.clone())
+                })
+                .ok()
+                .flatten();
+            let request = record::named(record::request(&title, token, q.file.clone()), q.name.as_ref(), reason);
             let (handle, done) = session.start_console_typed(text, typed.as_deref(), row_limit, request);
             this.update(cx, |t, _| {
                 if let Some(r) = t.running.as_mut().filter(|r| r.block == id) {

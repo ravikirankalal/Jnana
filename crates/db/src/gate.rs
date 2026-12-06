@@ -262,6 +262,9 @@ pub struct RunName {
     pub by: crate::history::NamedBy,
     /// The name this run replaced (Jnana renamed it).
     pub was: Option<String>,
+    /// The reason an agent gave for running it (its MCP `reason`); `None`
+    /// for the user's own runs. Kept with the run in History.
+    pub reason: Option<String>,
 }
 
 impl RunRequest {

@@ -139,7 +139,8 @@ CREATE TABLE IF NOT EXISTS runs (
     cell_kept INTEGER,
     name TEXT,
     named_by TEXT,
-    name_was TEXT
+    name_was TEXT,
+    reason TEXT
 );
 CREATE INDEX IF NOT EXISTS runs_query ON runs (query_id, id);
 
@@ -202,6 +203,7 @@ const RUNS_ADDED: &[(&str, &str)] = &[
     ("name", "TEXT"),
     ("named_by", "TEXT"),
     ("name_was", "TEXT"),
+    ("reason", "TEXT"),
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {
@@ -590,6 +592,7 @@ pub(crate) fn insert_run(
     let name = run.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
     let named_by = name.and(run.named_by.as_ref()).map(|b| b.as_text().to_string());
     let name_was = run.name_was.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    let reason = run.reason.as_deref().map(str::trim).filter(|n| !n.is_empty());
     let query_id: i64 = conn
         .prepare_cached(
             "INSERT INTO queries (key, connection, text, first_run, last_run, run_count, last_ok) \
@@ -656,8 +659,8 @@ pub(crate) fn insert_run(
     };
     conn.prepare_cached(
         "INSERT INTO runs (id, query_id, at, source_kind, source_detail, class, elapsed_us, rows, ok, summary, result_state, \
-         result_id, shape, columns, command, affected, error_text, key_rule, change, cell, cell_kept, name, named_by, name_was) \
-         VALUES (?21, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?22, ?23, ?24)",
+         result_id, shape, columns, command, affected, error_text, key_rule, change, cell, cell_kept, name, named_by, name_was, reason) \
+         VALUES (?21, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?22, ?23, ?24, ?25)",
     )?
     .execute(params![
         query_id,
@@ -684,6 +687,7 @@ pub(crate) fn insert_run(
         name,
         named_by.as_deref(),
         name_was,
+        reason,
     ])?;
     // A run that carries a name also records who wrote it, with the SQL it
     // named (what `decide` compares a later run with).

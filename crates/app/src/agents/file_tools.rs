@@ -529,9 +529,13 @@ async fn run_file(client: ClientId, args: &Value, t: &Target, cx: &mut AsyncApp)
     .map_err(window_gone)?;
     sleep(cx, LOOK).await;
     cx.update_window(t.window, |_, window, cx| {
-        file.update(cx, |f, cx| match statement {
-            Some(n) => f.run_statement_number(n, window, cx),
-            None => f.run_script(window, cx),
+        file.update(cx, |f, cx| {
+            // History keeps the agent's reason with the run's name ("Why").
+            f.set_next_run_reason(Some(reason.clone()));
+            match statement {
+                Some(n) => f.run_statement_number(n, window, cx),
+                None => f.run_script(window, cx),
+            }
         })
     })
     .map_err(window_gone)?;

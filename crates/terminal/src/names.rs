@@ -286,8 +286,10 @@ pub(crate) mod api {
     }
 
     /// The run's names for History: the one statement a terminal run sends.
-    pub fn run_names(name: Option<&BlockName>) -> Vec<jnana_db::gate::RunName> {
-        name.map(|n| jnana_db::gate::RunName { statement: 0, name: n.text.clone(), by: named_by(&n.by), was: n.was.clone() }).into_iter().collect()
+    pub fn run_names(name: Option<&BlockName>, reason: Option<String>) -> Vec<jnana_db::gate::RunName> {
+        name.map(|n| jnana_db::gate::RunName { statement: 0, name: n.text.clone(), by: named_by(&n.by), was: n.was.clone(), reason })
+            .into_iter()
+            .collect()
     }
 
     /// A rename on a block (or Let Jnana name it), into History.

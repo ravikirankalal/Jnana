@@ -830,7 +830,7 @@ fn a_schema_3_file_gets_the_name_columns() {
     {
         let conn = rusqlite::Connection::open(dir.0.join(HISTORY_DB)).unwrap();
         conn.execute_batch(
-            "ALTER TABLE runs DROP COLUMN name; ALTER TABLE runs DROP COLUMN named_by; ALTER TABLE runs DROP COLUMN name_was;
+            "ALTER TABLE runs DROP COLUMN name; ALTER TABLE runs DROP COLUMN named_by; ALTER TABLE runs DROP COLUMN name_was; ALTER TABLE runs DROP COLUMN reason;
              DROP TABLE names; UPDATE meta SET value = '3' WHERE key = 'schema';",
         )
         .unwrap();
@@ -844,4 +844,20 @@ fn a_schema_3_file_gets_the_name_columns() {
     let conn = rusqlite::Connection::open(dir.0.join(HISTORY_DB)).unwrap();
     let v: String = conn.query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| r.get(0)).unwrap();
     assert_eq!(v, "4");
+}
+
+#[test]
+fn an_agents_reason_stays_with_its_run() {
+    let (_d, h) = open(HistoryLimits::default());
+    let c = uuid::Uuid::new_v4();
+    let mut run = named(read(c, "select * from refunds", 1, answer(1, "a")), "Refunds", NamedBy::Agent("Claude Code".into()), None);
+    run.reason = Some("  Checking refunds before the report  ".into());
+    let id = h.record_run(run);
+    let blank = h.record_run(NewRun { reason: Some("   ".into()), ..read(c, "select 1", 2, count_of("1")) });
+    h.flush();
+    let got = h.run(id).unwrap().unwrap();
+    assert_eq!(got.reason.as_deref(), Some("Checking refunds before the report"));
+    assert_eq!(got.named_by, Some(NamedBy::Agent("Claude Code".into())));
+    // A blank reason is no reason; the user's own runs have none.
+    assert_eq!(h.run(blank).unwrap().unwrap().reason, None);
 }

@@ -27,9 +27,10 @@ pub fn request(title: &str, token: Option<ConfirmToken>, file: Option<PathBuf>) 
 }
 
 /// `request` with the statement's query name for History (phase 12d): its
-/// name, who gave it, and the name before a rename. No name, no entry.
-pub fn named(mut request: RunRequest, name: Option<&crate::block::BlockName>) -> RunRequest {
-    request.names = crate::names::api::run_names(name);
+/// name, who gave it, the name before a rename, and an agent's reason. No
+/// name, no entry.
+pub fn named(mut request: RunRequest, name: Option<&crate::block::BlockName>, reason: Option<String>) -> RunRequest {
+    request.names = crate::names::api::run_names(name, reason);
     request
 }
 

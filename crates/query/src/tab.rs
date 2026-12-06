@@ -463,6 +463,9 @@ pub struct QueryTab {
     lost_strip: Option<session_ui::LostStrip>,
     /// The note under the editor after a run that named its query (phase 12).
     name_note: Option<names_ui::NameNote>,
+    /// The reason an agent gave for the next run (MCP run_file), kept with
+    /// its names in History; cleared by that run.
+    next_run_reason: Option<String>,
     /// Settings and temporary tables a fresh session did not restore,
     /// with Replay (3.0c).
     not_restored: Option<session_ui::NotRestored>,
@@ -628,6 +631,7 @@ impl QueryTab {
             run_notice: None,
             lost_strip: None,
             name_note: None,
+            next_run_reason: None,
             not_restored: None,
             agent_strip: None,
             lost_in_flight: None,
@@ -795,6 +799,13 @@ impl QueryTab {
     /// The SQL in the editor.
     pub fn sql(&self, cx: &App) -> String {
         self.editor.read(cx).value().to_string()
+    }
+
+    /// The reason an agent gave for the next run (run_statement_number,
+    /// run_script): History keeps it with the run's names ("Why"). The run
+    /// clears it.
+    pub fn set_next_run_reason(&mut self, reason: Option<String>) {
+        self.next_run_reason = reason;
     }
 
     /// The name the user gave the tab, if any.
@@ -1583,7 +1594,12 @@ impl QueryTab {
         }
         // Names first (phase 12): the `-- jnana:` lines are part of the
         // run's edit, one undo step, and History records them with the run.
-        let names = self.name_before_run(kind, connection.engine(), window, cx);
+        let reason = self.next_run_reason.take();
+        let names: Vec<_> = self
+            .name_before_run(kind, connection.engine(), window, cx)
+            .into_iter()
+            .map(|n| jnana_db::gate::RunName { reason: reason.clone(), ..n })
+            .collect();
         let editor = self.editor.read(cx);
         let text = editor.value().to_string();
         let selection = editor.selected_range();
