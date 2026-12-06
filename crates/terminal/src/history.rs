@@ -85,8 +85,9 @@ pub fn search(entries: &[HistoryEntry], query: &str, this: Option<Uuid>, limit: 
     search_named(entries, query, this, limit, |_| None)
 }
 
-/// [`search`] that also finds runs by their query name (phase 12d): each
-/// word in the name or the SQL. `name_of` gives a statement's name.
+/// [`search`] that also finds runs by text beside their SQL (phase 12d:
+/// the query's name, the tables it names): each word in that text or the
+/// SQL. `name_of` gives a statement's text beside its SQL.
 pub fn search_named<'a>(entries: &[HistoryEntry], query: &str, this: Option<Uuid>, limit: usize, name_of: impl Fn(&str) -> Option<&'a str>) -> Vec<HistoryEntry> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let mut seen = std::collections::HashSet::new();

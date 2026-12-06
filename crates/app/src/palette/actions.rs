@@ -280,7 +280,13 @@ pub fn perform(
                 Some(path) => {
                     open_in_file(&ws, connection, path, sql, run, window, cx);
                 }
-                None => open_in_new_tab(&ws, connection, sql, run, window, cx),
+                // As Activity does it (phase 12): an open tab whose text
+                // holds it, else a new tab under its `-- jnana:` name.
+                None => {
+                    let name = item.q.as_ref().and_then(|q| q.name_text()).filter(|_| !item.q.as_ref().is_some_and(|q| q.by_jnana));
+                    let name = name.map(|n| n.to_string());
+                    _ = ws.update(cx, |ws, cx| ws.open_query_where_it_lives(Some(connection), &sql, name.as_deref(), run, window, cx));
+                }
             }
         }
         (RowAction::Primary, Target::File { path, connection }) => {

@@ -64,6 +64,9 @@ pub struct HistorySearch {
     names: HashMap<String, BlockName>,
     /// Runs of each statement in the searched History ([`sql_key`]).
     runs: HashMap<String, usize>,
+    /// The tables each statement names ("refunds, customers"), by
+    /// [`sql_key`]: shown on its row, and searched.
+    tables: HashMap<String, String>,
     _sub: Subscription,
 }
 
@@ -95,7 +98,7 @@ impl HistorySearch {
                 this.refresh(cx);
             }
         });
-        let mut this = Self { connection, input, scope: Scope::default(), results: Vec::new(), selected: 0, focus: cx.focus_handle(), kinds, by: None, names, runs: HashMap::new(), _sub: sub };
+        let mut this = Self { connection, input, scope: Scope::default(), results: Vec::new(), selected: 0, focus: cx.focus_handle(), kinds, by: None, names, runs: HashMap::new(), tables: HashMap::new(), _sub: sub };
         this.refresh(cx);
         this
     }
@@ -132,10 +135,19 @@ impl HistorySearch {
         let this = (self.scope == Scope::ThisConnection).then_some(self.connection);
         self.runs.clear();
         for e in entries.iter().filter(|e| this.is_none_or(|c| e.connection == c)) {
-            *self.runs.entry(sql_key(&e.sql)).or_default() += 1;
+            let key = sql_key(&e.sql);
+            if !self.tables.contains_key(&key) {
+                self.tables.insert(key.clone(), tables_of(&e.sql));
+            }
+            *self.runs.entry(key).or_default() += 1;
         }
-        let names = &self.names;
-        let mut results = search_named(&entries, &query, this, usize::MAX, |sql| names.get(&sql_key(sql)).map(|n| n.text.as_str()));
+        // Each word in the name, the tables or the SQL (board TerminalSearch).
+        let beside: HashMap<&String, String> = self
+            .tables
+            .iter()
+            .map(|(key, tables)| (key, format!("{}\n{tables}", self.names.get(key).map_or("", |n| n.text.as_str()))))
+            .collect();
+        let mut results = search_named(&entries, &query, this, usize::MAX, |sql| beside.get(&sql_key(sql)).map(String::as_str));
         if let Some(by) = self.by {
             results.retain(|e| self.kind_of(&e.sql) == Some(by));
         }
@@ -195,6 +207,19 @@ impl HistorySearch {
         };
         self.set_scope(next, cx);
     }
+}
+
+/// The tables a statement names, as its row lists them: "refunds,
+/// customers" (History's own extraction, schema-qualified when written so).
+fn tables_of(sql: &str) -> String {
+    jnana_db::history::tables_used(sql)
+        .into_iter()
+        .map(|(schema, table)| match schema {
+            Some(s) => format!("{s}.{table}"),
+            None => table,
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// When a run was, as the board writes it: "07:31" today, "yesterday",
@@ -289,9 +314,15 @@ impl Render for HistorySearch {
                 .sql_matches(hits(&compact, &query))
                 .tag(tag.map(SharedString::from))
                 .engine(engine)
-                .place((scope == Scope::AllConnections).then(|| SharedString::from(name_of(e.connection))))
+                .place(self.tables.get(&key).filter(|t| !t.is_empty()).map(|t| SharedString::from(t.clone())))
                 .runs_label(Some(format!("{runs} {}", if runs == 1 { "run" } else { "runs" }).into()))
-                .meta((!e.summary.is_empty()).then(|| SharedString::from(e.summary.clone())).into_iter().collect())
+                .meta(
+                    (scope == Scope::AllConnections)
+                        .then(|| SharedString::from(name_of(e.connection)))
+                        .into_iter()
+                        .chain((!e.summary.is_empty()).then(|| SharedString::from(e.summary.clone())))
+                        .collect(),
+                )
                 .time(Some(when(e.at).into()))
                 .mark(Some(if write { QueryMark::Write } else { QueryMark::Read }))
                 .failed(!e.ok)
@@ -366,8 +397,8 @@ impl Render for HistorySearch {
             )
             // What it searches (board TerminalSearch).
             .child(div().px_3().pt_1().text_xs().text_color(theme.muted_foreground).child(match scope {
-                Scope::ThisConnection => "Matches names and SQL on this connection",
-                Scope::AllConnections => "Matches names and SQL on all connections",
+                Scope::ThisConnection => "Matches names, tables and SQL on this connection",
+                Scope::AllConnections => "Matches names, tables and SQL on all connections",
             }))
             .children(filter)
             .child(
@@ -409,6 +440,13 @@ impl Render for HistorySearch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rows_list_the_tables_a_query_names() {
+        assert_eq!(tables_of("select c.full_name, count(*) from refunds r join customers c on c.id = r.customer_id group by 1"), "refunds, customers");
+        assert_eq!(tables_of("update shop.orders set status = 'closed'"), "shop.orders");
+        assert_eq!(tables_of("select 1"), "");
+    }
 
     #[test]
     fn times_read_like_the_board() {
