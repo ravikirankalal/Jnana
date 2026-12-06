@@ -210,14 +210,14 @@
       "w": 1280,
       "x": -1360,
       "y": 5360,
-      "title": "First run, databases found: Connect or Edit each one (light)"
+      "title": "Replaced by the start view below. Was: first run as a Welcome dialog, databases found (light)"
     },
     "ConnFirstRunNone.dc.html": {
       "h": 800,
       "w": 1280,
       "x": -1360,
       "y": 6400,
-      "title": "First run, nothing found: set one up yourself (dark)"
+      "title": "Replaced by the start view below. Was: first run as a Welcome dialog, nothing found (dark)"
     },
     "ConnImportFind.dc.html": {
       "h": 800,
@@ -253,6 +253,41 @@
       "x": -1360,
       "y": 8480,
       "title": "Where New connection and Edit connection open: every way in, what it opens, what phase 11 adds (light)"
+    },
+    "ConnStartScanning.dc.html": {
+      "h": 800,
+      "w": 1280,
+      "x": -1360,
+      "y": 9520,
+      "title": "No connection open, first run: the scan starts by itself, connections arrive live with their sign-in (light)"
+    },
+    "ConnStartLater.dc.html": {
+      "h": 800,
+      "w": 1280,
+      "x": 0,
+      "y": 9520,
+      "title": "No connection open, later: the same view with Scan again (dark)"
+    },
+    "ConnStartNothing.dc.html": {
+      "h": 800,
+      "w": 1280,
+      "x": 1360,
+      "y": 9520,
+      "title": "No connection open, nothing found: New connection leads (light)"
+    },
+    "ConnPlusMenu.dc.html": {
+      "h": 800,
+      "w": 1280,
+      "x": -1360,
+      "y": 10560,
+      "title": "The + dropdown: every connection with its status, open, saved and found (light)"
+    },
+    "ConnPlusScanning.dc.html": {
+      "h": 800,
+      "w": 1280,
+      "x": 0,
+      "y": 10560,
+      "title": "The + dropdown while Jnana is still looking: progress, rows arriving (dark)"
     }
   },
   "createdOnFiles": {
@@ -271,7 +306,8 @@
     "ask",
     "editconn",
     "editconn-why",
-    "foundfirst"
+    "foundfirst",
+    "startview"
   ],
   "notes": {
     "flow": {
@@ -337,6 +373,14 @@
       "w": 520,
       "x": -1960,
       "y": 5360
+    },
+    "startview": {
+      "fill": "blue",
+      "size": 20,
+      "w": 520,
+      "x": -1960,
+      "y": 9520,
+      "text": "One start view\n\nWith no connection tabs open, Jnana shows the same view every time: Connect to a database. The only difference on first run is that the scan starts by itself. Later the view has Scan again.\n\nThe list fills as the scan goes. Each connection is imported the moment it's found, arrives tinted just found, and its sign-in is tried read only. The places being read show on the right with a progress bar, and in the status bar.\n\nWhen nothing is found, New connection leads: engines, paste a string, Find DBeaver.\n\nThe + after the tabs opens the same list as a dropdown: open, saved, then found, each with its sign-in status, Connect, and Edit on the row under the pointer. While the scan runs, + has a dot and the dropdown shows the progress. Clicking the status bar progress opens it.\n\nThe Welcome dialog is gone."
     }
   },
   "order": [
