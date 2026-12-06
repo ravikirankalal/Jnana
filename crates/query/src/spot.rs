@@ -27,6 +27,9 @@ pub enum Spot {
     AfterOrderItem,
     /// An alias being named (after AS, or a table's initials after it).
     Alias,
+    /// Right after a keyword that only these keywords follow (`DELETE` →
+    /// `FROM`, `ORDER` → `BY`, `LEFT` → `JOIN`).
+    Then(&'static [&'static str]),
     /// Anywhere else (values, numbers, unknown).
     Other,
 }
@@ -108,6 +111,13 @@ pub fn spot(stmt: &str, word_start: usize, engine: Option<Engine>) -> (Spot, Cla
             | "CASE" | "RETURNING" | "IN" | "LIKE" | "ILIKE" | "BETWEEN" | "IS" => Spot::Column,
             "AS" => Spot::Alias,
             "ASC" | "DESC" => Spot::AfterOrderItem,
+            "DELETE" => Spot::Then(&["FROM"]),
+            "INSERT" => Spot::Then(&["INTO"]),
+            "GROUP" | "ORDER" => Spot::Then(&["BY"]),
+            "LEFT" | "RIGHT" | "FULL" => Spot::Then(&["JOIN", "OUTER"]),
+            "INNER" | "CROSS" | "OUTER" | "NATURAL" => Spot::Then(&["JOIN"]),
+            "UNION" => Spot::Then(&["ALL", "SELECT"]),
+            "NULLS" => Spot::Then(&["FIRST", "LAST"]),
             "NULL" | "TRUE" | "FALSE" | "END" | "CURRENT_DATE" | "CURRENT_TIMESTAMP" | "SYSDATE" | "SYSTIMESTAMP" | "ROWNUM" | "LEVEL"
             | "DUAL" => after_expr(clause),
             _ => Spot::Other,
@@ -187,10 +197,18 @@ pub fn keywords(spot: Spot, clause: Clause, engine: Option<Engine>) -> Option<Ve
             _ => [&["DESC", "ASC"][..], limit, &["NULLS", "UNION"]].concat(),
         },
         Spot::Alias => Vec::new(),
+        Spot::Then(list) => list.to_vec(),
         Spot::Other => return None,
     };
     let list = list.into_iter().filter(|k| !(*k == "ILIKE" && engine != Some(Engine::Postgres))).collect();
     Some(list)
+}
+
+/// Whether the next word at this place is all but certain, so it is
+/// suggested even after a space: a keyword only some follow, SET after
+/// `UPDATE t`, FROM after a select item.
+pub fn next_is_known(spot: Spot, clause: Clause) -> bool {
+    matches!(spot, Spot::Then(_) | Spot::AfterItem) || (spot == Spot::AfterTable && clause == Clause::Update)
 }
 
 /// A table's initials, `order_items` → `oi`, `customers` → `c`.
@@ -245,6 +263,9 @@ mod tests {
         assert_eq!(at("insert into t (a, "), Spot::Column);
         assert_eq!(at("insert into t (a) values ("), Spot::Other);
         assert_eq!(at("select a as "), Spot::Alias);
+        assert_eq!(at("delete "), Spot::Then(&["FROM"]));
+        assert_eq!(at("select * from t order "), Spot::Then(&["BY"]));
+        assert_eq!(at("select * from t left "), Spot::Then(&["JOIN", "OUTER"]));
         assert_eq!(at("select * from (select id from t where "), Spot::Column);
         assert_eq!(at("select * from (select id from t) x "), Spot::AfterTable);
     }

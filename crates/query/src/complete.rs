@@ -316,9 +316,19 @@ fn spot_at(source: &str, offset: usize, engine: Option<Engine>) -> (Spot, Clause
     crate::spot::spot(&source[stmt.start..offset], site.start.saturating_sub(stmt.start), engine)
 }
 
+/// Whether the next word at `offset` is all but certain (see
+/// [`crate::spot::next_is_known`]), so Words are asked for after a space.
+pub fn next_is_known(source: &str, offset: usize, engine: Option<Engine>) -> bool {
+    let (spot, clause) = spot_at(source, offset, engine);
+    crate::spot::next_is_known(spot, clause)
+}
+
 /// Often used tables taken for columns when the statement names none yet
 /// (a select list typed before its FROM).
 const GUESSED_TABLES: usize = 3;
+/// A schema this small has all its tables' columns guessed when nothing is
+/// used yet (a cold start).
+const SMALL_SCHEMA: usize = 12;
 
 /// The tables whose columns the word at `offset` may need, as `(schema,
 /// table)`: after `x.`, the table or alias `x` (or, with no such table
@@ -365,6 +375,10 @@ pub fn column_tables(
                 return Vec::new();
             }
             let mut tables: Vec<(String, String)> = Vec::new();
+            // Nothing used yet: a small schema's tables, all of them.
+            if often.is_empty() && objects.is_some_and(|o| o.len() <= SMALL_SCHEMA) {
+                return objects.unwrap_or_default().iter().map(|o| (o.schema.clone(), o.name.clone())).collect();
+            }
             for u in often {
                 if let Some(o) = objects.unwrap_or_default().iter().find(|o| is_often_used(u, Some(&o.schema), &o.name)) {
                     tables.push((o.schema.clone(), o.name.clone()));
@@ -429,7 +443,9 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
     if spot == Spot::AfterTable
         && clause == Clause::From
         && !site.prefix.is_empty()
-        && refs.last().is_some_and(|r| r.alias.is_none() && crate::spot::initials(&r.table).starts_with(&site.prefix.to_lowercase()))
+        && referenced_tables(&source[stmt.start..site.start])
+            .last()
+            .is_some_and(|r| r.alias.is_none() && crate::spot::initials(&r.table).starts_with(&site.prefix.to_lowercase()))
     {
         spot = Spot::Alias;
     }
@@ -445,9 +461,11 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
     let mut candidates = Vec::new();
     let columns_fit = matches!(spot, Spot::Column | Spot::Other);
     if columns_fit {
-        for (s, t) in &wanted {
+        // In the tables' order (the statement's, or the most used first),
+        // then each table's own order.
+        for (ti, (s, t)) in wanted.iter().enumerate() {
             if let Some(cols) = columns_of(s, t) {
-                for c in cols.iter() {
+                for (ci, c) in cols.iter().enumerate() {
                     candidates.push(Candidate {
                         label: c.name.clone(),
                         insert: insert_ident(&c.name, engine),
@@ -455,7 +473,7 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
                         detail: Some(format!("{} · {t}", c.data_type)),
                         rank: RANK_COLUMN,
                         schema: None,
-                        uses: 0,
+                        uses: 1_000_000u64.saturating_sub(ti as u64 * 1000 + ci as u64),
                     });
                 }
             }
@@ -472,7 +490,7 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
                     detail: Some(format!("alias of {}", r.table)),
                     rank: RANK_COLUMN,
                     schema: None,
-                    uses: 1,
+                    uses: 2_000_000,
                 });
             }
         }
@@ -853,6 +871,7 @@ mod tests {
         assert_eq!(top("select st", &often)[0], "status");
         // `c.` before `from customers c`: the table with those initials.
         assert_eq!(top("select c.", &[]), ["id", "email", "country"]);
+        assert_eq!(top("delete ", &[]), ["FROM"]);
         // A whole alias typed: a dot comes next, no word.
         assert!(top("select * from orders o where o", &[]).is_empty());
     }

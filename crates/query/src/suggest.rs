@@ -47,7 +47,11 @@ pub fn plan(text: &str, caret: usize, engine: Option<Engine>, invoked: bool) -> 
     .filter(|r| r.start <= caret)
     .map_or(caret..caret, |r| r.start..r.end.max(caret));
     let typed = text[statement.start..caret].to_string();
-    let want_words = invoked || site.qualifier.is_some() || !site.prefix.is_empty() || after_on(&text[..caret]);
+    let want_words = invoked
+        || site.qualifier.is_some()
+        || !site.prefix.is_empty()
+        || after_on(&text[..caret])
+        || crate::complete::next_is_known(text, caret, engine);
     Some(Plan { statement, typed, start: site.start, qualifier: site.qualifier, prefix: site.prefix, want_words })
 }
 

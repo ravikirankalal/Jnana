@@ -577,6 +577,23 @@ fn evaluate() -> (String, Tally) {
     for (k, t) in kinds {
         out.push_str(&t.row(k.label()));
     }
+    // Every miss, for digging (not part of the scorecard).
+    let mut all_misses = String::new();
+    for (_, s, _, misses) in &scenarios {
+        for m in misses {
+            let _ = writeln!(
+                all_misses,
+                "{} · {} · `{}|` expected `{}` · grey {} · top 3 {:?}",
+                engine_label(s.engine),
+                s.kind.label(),
+                m.typed,
+                m.expected,
+                m.grey.as_deref().map_or("none".to_string(), |g| format!("`{g}`")),
+                m.top3
+            );
+        }
+    }
+    let _ = std::fs::write(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/suggest-eval-misses.txt"), all_misses);
     out.push_str("\nWorst 10 scenarios\n");
     scenarios.sort_by(|a, b| a.0.total_cmp(&b.0));
     for (score, s, t, misses) in scenarios.iter().take(10) {
