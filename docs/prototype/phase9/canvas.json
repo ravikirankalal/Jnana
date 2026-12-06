@@ -133,7 +133,7 @@
       "w": 1280,
       "x": 0,
       "y": 5360,
-      "title": "New connection: found, not in Jnana yet, first; DBeaver couldn\u2019t be read, so Import from DBeaver shows (light)"
+      "title": "New connection: newly found first, each with Connect and Edit; DBeaver couldn\u2019t be read, so Import from DBeaver shows (light)"
     },
     "ConnNew2.dc.html": {
       "h": 800,
@@ -210,7 +210,7 @@
       "w": 1280,
       "x": -1360,
       "y": 5360,
-      "title": "First run, databases found: connect to one (light)"
+      "title": "First run, databases found: Connect or Edit each one (light)"
     },
     "ConnFirstRunNone.dc.html": {
       "h": 800,
@@ -333,7 +333,7 @@
     "foundfirst": {
       "fill": "blue",
       "size": 20,
-      "text": "Found first\n\nJnana scans on its own, everywhere connection details live: SQL clients (DBeaver, DataGrip and JetBrains IDEs, pgAdmin, MySQL Workbench, SQL Developer, Beekeeper, DbVisualizer, SQuirreL, SQLTools, Azure Data Studio; TablePlus, Navicat, HeidiSQL, Postico, Sequel Ace on their systems), command-line clients (psql, pgcli, mysql, mycli, sqlplus, SQLcl, usql and their files), shell history, project files (.env, docker-compose.yml, database.yml), the environment, Docker, local ports and SSH forwards. The same database found twice is one row.\n\nWhen anything is found, connecting to one is the first choice: one button per row, the place it was found under its name, and whether its sign-in works (tried read only). Rows without a working sign-in open the form at Password.\n\nOnly when nothing is found does setting one up yourself lead: paste a string or pick an engine, with the places checked listed.\n\nDBeaver's connections are rows like any other: Connect imports that one connection with its scripts and query history. There is no Import all. Import from DBeaver appears only when DBeaver is there but couldn't be read (a master password, a damaged or moved workspace); it opens the import steps.\n\nNew connection later shows the same list, minus what is already in Jnana.\n\nNew connection (blue) in the footer starts one by hand.\n\nEdit and New show the same facts on the Connection page: whether it signs in (and when it last did), where it was found and where else. A refused password offers another place's saved one.",
+      "text": "Found first\n\nJnana scans on its own, everywhere connection details live: SQL clients (DBeaver, DataGrip and JetBrains IDEs, pgAdmin, MySQL Workbench, SQL Developer, Beekeeper, DbVisualizer, SQuirreL, SQLTools, Azure Data Studio; TablePlus, Navicat, HeidiSQL, Postico, Sequel Ace on their systems), command-line clients (psql, pgcli, mysql, mycli, sqlplus, SQLcl, usql and their files), shell history, project files (.env, docker-compose.yml, database.yml), the environment, Docker, local ports and SSH forwards. The same database found twice is one row.\n\nFound connections are imported into Jnana on their own. When anything is found, connecting to one is the first choice: one button per row, the place it was found under its name, and whether its sign-in works (tried read only). Rows without a working sign-in open the form at Password.\n\nOnly when nothing is found does setting one up yourself lead: paste a string or pick an engine, with the places checked listed.\n\nDBeaver's connections are rows like any other: Connect imports that one connection with its scripts and query history. There is no Import all. Import from DBeaver appears only when DBeaver is there but couldn't be read (a master password, a damaged or moved workspace); it opens the import steps.\n\nNew connection later shows the same list, minus what is already in Jnana.\n\nNew connection (blue) in the footer starts one by hand.\n\nEdit and New show the same facts on the Connection page: whether it signs in (and when it last did), where it was found and where else. A refused password offers another place's saved one.\n\nEvery found row has Edit too: it opens Edit connection, the way to fix one that didn't sign in or to change it before connecting.",
       "w": 520,
       "x": -1960,
       "y": 5360
