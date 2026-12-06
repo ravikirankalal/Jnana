@@ -286,3 +286,93 @@ fn rename_on_the_block_is_the_users_name(cx: &mut TestAppContext) {
     let back = tab.update(cx, |t, cx| t.rename_block(id, None, cx)).expect("Let Jnana name it");
     assert_eq!(back.text, before.text);
 }
+
+// ---------------------------------------------------------------------------
+// Phase 13c: suggestions at the prompt (boards Terminal, Keys). Words come
+// from SQL keywords, which need no catalog: typing "sel" gives the grey text
+// "ect".
+// ---------------------------------------------------------------------------
+
+/// Types `text` at the prompt and waits out the suggestion pause.
+fn type_and_pause(ui: &Ui, cx: &mut TestAppContext, text: &str) {
+    ui.type_text(cx, text);
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+}
+
+fn prompt(tab: &Entity<TerminalTab>, cx: &mut TestAppContext) -> String {
+    tab.read_with(cx, |t, cx| t.input(cx))
+}
+
+fn grey(tab: &Entity<TerminalTab>, cx: &mut TestAppContext) -> Option<String> {
+    tab.read_with(cx, |t, _| t.suggestions().grey().map(|g| g.text))
+}
+
+#[gpui_kit::test]
+fn the_prompt_suggests_and_its_keys_follow_the_terminal_rules(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    // Runs answer at once, so Enter's run ends and Esc never interrupts one.
+    let tab = open_answering(&ui, cx);
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.focus_prompt(window, cx)));
+
+    // Grey text after a half-typed keyword; nothing chosen yet.
+    type_and_pause(&ui, cx, "sel");
+    assert_eq!(grey(&tab, cx).as_deref(), Some("ect"));
+    assert_eq!(tab.read_with(cx, |t, _| t.suggestions().chosen()), None);
+
+    // Typing through keeps the rest.
+    ui.type_text(cx, "e");
+    assert_eq!(grey(&tab, cx).as_deref(), Some("ct"));
+
+    // Tab takes the word; the prompt never gets a space or a menu.
+    ui.press(cx, "tab");
+    assert_eq!(prompt(&tab, cx), "select");
+    assert_eq!(grey(&tab, cx), None);
+
+    // Esc: hide the list, then clear the grey text, then clear the prompt.
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.type_input("", window, cx)));
+    type_and_pause(&ui, cx, "fro");
+    assert_eq!(grey(&tab, cx).as_deref(), Some("m"));
+    ui.press(cx, "escape");
+    assert!(!tab.read_with(cx, |t, _| t.suggestions().is_open()), "first Esc hides the list");
+    assert!(grey(&tab, cx).is_some());
+    ui.press(cx, "escape");
+    assert_eq!(grey(&tab, cx), None, "second Esc clears the grey text");
+    assert_eq!(prompt(&tab, cx), "fro", "the prompt is untouched");
+    ui.press(cx, "escape");
+    assert_eq!(prompt(&tab, cx), "", "then Esc clears the prompt as today");
+
+    // → at the end takes all of the grey text.
+    type_and_pause(&ui, cx, "wher");
+    ui.press(cx, "right");
+    assert_eq!(prompt(&tab, cx), "where");
+
+    // ↑ chooses from the upward list; Tab inserts the chosen row.
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.type_input("", window, cx)));
+    type_and_pause(&ui, cx, "se");
+    let rows = tab.read_with(cx, |t, _| t.suggestions().rows().iter().map(|r| r.text.clone()).collect::<Vec<_>>());
+    assert!(rows.len() >= 2, "several keywords start with se: {rows:?}");
+    ui.press(cx, "up");
+    ui.press(cx, "up");
+    assert_eq!(tab.read_with(cx, |t, _| t.suggestions().chosen()), Some(1));
+    ui.press(cx, "tab");
+    assert!(rows[1].eq_ignore_ascii_case(&prompt(&tab, cx)), "the second row went in");
+
+    // Enter runs what is typed, never a suggestion.
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.type_input("", window, cx)));
+    type_and_pause(&ui, cx, "select 1;");
+    ui.press(cx, "up");
+    ui.press(cx, "enter");
+    let ran = tab.read_with(cx, |t, _| t.blocks().last().map(|b| b.input.clone()));
+    assert_eq!(ran.as_deref(), Some("select 1;"));
+
+    // ↑ on an empty prompt is this tab's recall, as today.
+    ui.press(cx, "escape");
+    ui.press(cx, "up");
+    assert_eq!(prompt(&tab, cx), "select 1;");
+
+    // File paths keep today's completion: no grey text after \i.
+    ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.type_input("", window, cx)));
+    type_and_pause(&ui, cx, "\\i ./");
+    assert_eq!(grey(&tab, cx), None);
+}
