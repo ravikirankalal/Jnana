@@ -18,6 +18,8 @@ mod pins;
 mod plan;
 mod statements;
 pub mod suggest;
+#[cfg(test)]
+mod suggest_eval;
 mod tab;
 mod table_query;
 pub mod txn;
