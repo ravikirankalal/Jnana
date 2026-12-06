@@ -358,6 +358,36 @@ pub fn completes_keyword(source: &str, offset: usize, engine: Option<Engine>) ->
     list.contains(&p.as_str()) && !list.iter().any(|k| k.len() > p.len() && k.starts_with(p.as_str()))
 }
 
+/// Names written before a dot in `stmt` (`o` in `o.id`), lower-cased.
+fn qualifiers(stmt: &str) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    let b = stmt.as_bytes();
+    for (i, _) in stmt.match_indices('.') {
+        let start = stmt[..i].rfind(|c: char| !is_word(c)).map_or(0, |j| j + 1);
+        let next_ok = b.get(i + 1).is_none_or(|c| !c.is_ascii_digit());
+        if start < i && next_ok && !stmt[start..i].starts_with(|c: char| c.is_ascii_digit()) {
+            out.insert(stmt[start..i].to_lowercase());
+        }
+    }
+    out
+}
+
+/// The alias the statement already uses for the table just named at
+/// `offset` (`select o.id from orders |` → `o`): the initials of that table,
+/// written before a dot elsewhere in the statement and not yet defined.
+pub fn pending_alias(source: &str, offset: usize, engine: Option<Engine>) -> Option<String> {
+    let (spot, clause) = spot_at(source, offset, engine);
+    if spot != Spot::AfterTable || clause == Clause::Update || !site(source, offset).prefix.is_empty() {
+        return None;
+    }
+    let stmt = statement_range(source, offset, engine);
+    let refs = referenced_tables(&source[stmt.start..offset]);
+    let last = refs.last().filter(|r| r.alias.is_none())?;
+    let alias = crate::spot::initials(&last.table);
+    let taken = refs.iter().any(|r| r.alias.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&alias)) || r.table.eq_ignore_ascii_case(&alias));
+    (!alias.is_empty() && !taken && qualifiers(&source[stmt.clone()]).contains(&alias)).then_some(alias)
+}
+
 /// Whether `offset` follows `UPDATE t ` (SET comes next).
 pub fn update_table(source: &str, offset: usize, engine: Option<Engine>) -> bool {
     spot_at(source, offset, engine) == (Spot::AfterTable, Clause::Update)
@@ -602,7 +632,27 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
         // Tables guessed before FROM: those with the columns already typed first.
         wanted.sort_by_key(|(s, t)| std::cmp::Reverse(used_cols(s, t)));
     }
+    // After `on x.` (or `= y.`), the key that joins: `<other's singular>_id`,
+    // then the primary key.
+    let join_key = |t: &str, c: &ColumnInfo| -> u64 {
+        if clause != Clause::On || site.qualifier.is_none() {
+            return 0;
+        }
+        let fk = refs.iter().any(|r| !r.table.eq_ignore_ascii_case(t) && c.name.eq_ignore_ascii_case(&format!("{}_id", crate::spot::singular(&r.table))));
+        if fk { 400_000 } else if c.primary_key { 300_000 } else { 0 }
+    };
     let mut candidates = Vec::new();
+    if let Some(alias) = pending_alias(source, offset, engine) {
+        candidates.push(Candidate {
+            label: alias.clone(),
+            insert: alias,
+            kind: CompletionItemKind::VARIABLE,
+            detail: Some("alias used".into()),
+            rank: RANK_OFTEN_USED,
+            schema: None,
+            uses: u64::MAX,
+        });
+    }
     let columns_fit = matches!(spot, Spot::Column | Spot::Other);
     if columns_fit {
         // In the tables' order (the statement's, or the most used first),
@@ -626,7 +676,8 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
                                 + if demote_used && used.contains(&c.name.to_lowercase()) { 100_000 } else { 0 },
                         )
                             + if boost_used && used.contains(&c.name.to_lowercase()) { 500_000 } else { 0 }
-                            + history_uses(t, &c.name),
+                            + history_uses(t, &c.name)
+                            + join_key(t, c),
                     });
                 }
             }
@@ -1059,6 +1110,17 @@ mod tests {
         assert_eq!(first("select * from orders o where o.").as_deref(), Some("status"));
         // In GROUP BY the statement's own columns rule, not History.
         assert_eq!(first("select total from orders group by ").as_deref(), Some("total"));
+    }
+
+    #[test]
+    fn the_alias_the_select_list_uses_and_the_key_that_joins() {
+        let pg = Some(Engine::Postgres);
+        assert_eq!(pending_alias("select o.id from orders ", 24, pg).as_deref(), Some("o"));
+        assert_eq!(pending_alias("select oi.qty from orders ", 26, pg), None, "not this table's initials");
+        assert_eq!(pending_alias("select o.id from orders o join order_items ", 43, pg), None, "`oi` is not used");
+        assert_eq!(top("select o.id from orders ", &[])[0], "o");
+        assert_eq!(top("select * from orders o join customers c on c.", &[])[0], "id", "the primary key");
+        assert_eq!(top("select * from orders o join customers c on c.id = o.", &[])[0], "customer_id", "the key naming the other table");
     }
 
     #[test]

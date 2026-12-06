@@ -83,7 +83,7 @@ pub fn plan_with(text: &str, caret: usize, engine: Option<Engine>, invoked: bool
             crate::complete::update_table(&words_text, after, engine)
         } else {
             after_on(&words_text[..after]) || crate::complete::next_is_known(&words_text, after, engine)
-        };
+        } || crate::complete::pending_alias(&words_text, after, engine).is_some();
         let want_words = crate::complete::words_after_space(&words_text, after, engine) || sure;
         return Some(Plan {
             statement,
@@ -99,7 +99,10 @@ pub fn plan_with(text: &str, caret: usize, engine: Option<Engine>, invoked: bool
         });
     }
     let bare = site.prefix.is_empty() && site.qualifier.is_none();
-    let sure = bare && (after_on(&text[..caret]) || crate::complete::next_is_known(text, caret, engine));
+    let sure = bare
+        && (after_on(&text[..caret])
+            || crate::complete::next_is_known(text, caret, engine)
+            || crate::complete::pending_alias(text, caret, engine).is_some());
     let want_words = invoked || !bare || sure || (bare && crate::complete::words_after_space(text, caret, engine));
     Some(Plan {
         statement,
