@@ -631,11 +631,18 @@ pub fn in_typed_case(typed: &str, insert: &str) -> String {
     if typed.is_empty() || end == 0 {
         return insert.to_string();
     }
-    let word = format!("{typed}{}", &insert[..end]);
-    match rest_of_word(typed, &word) {
-        Some(rest) => format!("{rest}{}", &insert[end..]),
-        None => insert.to_string(),
-    }
+    let (head, tail) = insert.split_at(end);
+    let letters = typed.chars().any(char::is_alphabetic);
+    let head = if letters && typed.chars().all(|c| !c.is_uppercase()) && head.chars().all(|c| !c.is_lowercase()) {
+        // Lower-case typing folds an upper-case name or keyword.
+        head.to_lowercase()
+    } else if letters && typed.chars().all(|c| !c.is_lowercase()) && head.chars().all(|c| !c.is_uppercase()) {
+        // Upper-case typing (Oracle's habit) raises a lower-case one.
+        head.to_uppercase()
+    } else {
+        head.to_string()
+    };
+    format!("{head}{tail}")
 }
 
 #[cfg(test)]
