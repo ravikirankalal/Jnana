@@ -126,6 +126,12 @@ fn after_on(before: &str) -> bool {
         && !t[..t.len() - 2].ends_with(|c: char| c.is_alphanumeric() || c == '_')
 }
 
+/// A statement compared as SQL: runs of whitespace as one space, no
+/// trailing semicolon, case folded.
+fn same_sql_key(sql: &str) -> String {
+    sql.trim().trim_end_matches(';').split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
 /// Whether `before` ends on a clause keyword (`select`, `from `, `where`,
 /// `order by `): after it, History's next word is grey text only when most
 /// runs agree on it.
@@ -435,7 +441,7 @@ impl Suggest {
         conts.truncate(MAX_CONTINUATIONS);
         // The statement as it stands is no suggestion.
         let current = text.get(found.statement.clone()).map(str::trim).unwrap_or_default().to_string();
-        let queries: Vec<Row> = if on.history {
+        let mut queries: Vec<Row> = if on.history {
             found
                 .recent
                 .into_iter()
@@ -468,6 +474,25 @@ impl Suggest {
             // continuation (whole queries only).
             (None, if mid_word || (conts.is_empty() && !words.is_empty()) { Lead::Words } else { Lead::History })
         };
+        // One row per statement: a continuation that completes to a whole
+        // query's SQL goes, the named query staying; unless it is the grey
+        // text's row (the top row equals the grey text), then the query goes.
+        let grey_is_cont = grey.is_some() && matches!(lead, Lead::History) && !conts.is_empty();
+        let typed_stmt = text.get(found.statement.start.min(caret)..caret).unwrap_or_default();
+        let mut ix = 0;
+        conts.retain(|c| {
+            let full = same_sql_key(&format!("{typed_stmt}{}", c.insert));
+            let keep = match queries.iter().position(|q| matches!(q, Row::Query { sql, .. } if same_sql_key(sql) == full)) {
+                Some(q) if ix == 0 && grey_is_cont => {
+                    queries.remove(q);
+                    true
+                }
+                Some(_) => false,
+                None => true,
+            };
+            ix += 1;
+            keep
+        });
         let history: Vec<Row> = conts
             .into_iter()
             .map(|c| Row::Cont { insert: c.insert, first_word: c.first_word, time: c.time })

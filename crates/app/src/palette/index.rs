@@ -1058,19 +1058,26 @@ pub fn first_pick(items: &[Item], rows: &[Row], selectable: &[usize]) -> usize {
 /// section's or group's header), to keep it there across a re-sort.
 ///
 /// Connections in no group follow the last group's rows without a header
-/// of their own: their place counts only them.
+/// of their own: their place counts only them. A header (a section or one
+/// of the user's groups, which is selectable: Enter folds it) has no place:
+/// `None` (release blocker R2: selecting a group header panicked here).
 pub fn place_in_group(items: &[Item], rows: &[Row], row: usize) -> Option<usize> {
     let row = row.min(rows.len().checked_sub(1)?);
-    let header = rows[..=row].iter().rposition(|r| matches!(r, Row::Group { .. } | Row::Folder { .. }))?;
+    let is_header = |r: &Row| matches!(r, Row::Group { .. } | Row::Folder { .. });
+    if is_header(&rows[row]) {
+        return None;
+    }
+    let header = rows[..=row].iter().rposition(is_header)?;
+    let first = header.checked_add(1)?;
     let loose = |r: &Row| {
         r.item()
             .and_then(|i| items.get(i)?.conn.as_ref())
             .is_some_and(|c| c.group != ConnGroup::Open && c.folder.is_none())
     };
     if loose(&rows[row]) {
-        Some(rows[header + 1..row].iter().filter(|r| loose(r)).count())
+        Some(rows.get(first..row)?.iter().filter(|r| loose(r)).count())
     } else {
-        Some(row - header - 1)
+        row.checked_sub(first)
     }
 }
 
@@ -1722,6 +1729,40 @@ pub(crate) mod tests {
         let reports1 = rows1.iter().position(|r| r.item().is_some_and(|i| items[i].label == "reports")).unwrap();
         assert_eq!(place_in_group(&items, &rows1, reports1), Some(at), "the selected row keeps its place");
         assert_eq!(at, 1, "second of those in no group, past the last group's rows");
+    }
+
+    #[test]
+    fn a_header_has_no_place_and_rows_count_from_the_one_above() {
+        let items = connections_items();
+        let live = Live { scanning: false, folders: folders(&["prod/finance"]), pin: None, jnana_reads: false };
+        let rows = rows_with(&items, Scope::Connections, "", &Memory::default(), 0, None, &live);
+        // Every header, Group or Folder: no place, and no panic (R2).
+        let headers: Vec<usize> =
+            rows.iter().enumerate().filter(|(_, r)| matches!(r, Row::Group { .. } | Row::Folder { .. })).map(|(ix, _)| ix).collect();
+        assert!(headers.iter().any(|&h| matches!(rows[h], Row::Folder { .. })), "a user's group is listed: {:?}", labels(&items, &rows));
+        for &h in &headers {
+            assert_eq!(place_in_group(&items, &rows, h), None, "header at {h}");
+            // The first row after a header is 0 in its list (a header right
+            // after another, or the end, has none).
+            if let Some(next) = rows.get(h + 1).filter(|r| r.item().is_some()) {
+                assert_eq!(place_in_group(&items, &rows, h + 1), Some(0), "first after {h}: {next:?}");
+            }
+        }
+        // Loose rows (in no group) count only each other.
+        let loose: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.item().and_then(|i| items[i].conn.as_ref()).is_some_and(|c| c.group != ConnGroup::Open && c.folder.is_none()))
+            .map(|(ix, _)| ix)
+            .collect();
+        assert!(loose.len() >= 2, "{:?}", labels(&items, &rows));
+        for (n, &r) in loose.iter().enumerate() {
+            assert_eq!(place_in_group(&items, &rows, r), Some(n), "loose row {r}");
+        }
+        // Down twice from the top lands on a header in the reported case: still
+        // no panic, and past the end is clamped.
+        assert_eq!(place_in_group(&items, &rows, rows.len() + 5), place_in_group(&items, &rows, rows.len() - 1));
+        assert_eq!(place_in_group(&items, &[], 0), None);
     }
 
     #[test]

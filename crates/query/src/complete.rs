@@ -745,8 +745,10 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
                 let mut schemas: Vec<&str> = objects.iter().map(|o| o.schema.as_str()).collect();
                 schemas.sort_unstable();
                 schemas.dedup();
-                // A schema starts a table's name, not a column's.
-                if spot == Spot::Column {
+                // A schema starts a table's name, not a column's; and only
+                // while one is typed, and only where there is more than one
+                // (MariaDB's lone `shop` is no word to offer after FROM).
+                if spot == Spot::Column || site.prefix.is_empty() || schemas.len() < 2 {
                     schemas.clear();
                 }
                 for s in schemas {
@@ -1143,6 +1145,20 @@ mod tests {
         let order = words.iter().position(|w| w == "ORDER").expect("ORDER listed");
         assert!(words.iter().position(|w| w == "orders").is_some_and(|t| t < order), "tables first: {words:?}");
         assert!(!word_items("select * from ", 14, &src).iter().any(|w| w.insert == "ORDER"), "not with nothing typed");
+    }
+
+    #[test]
+    fn schemas_only_while_typed_and_only_among_several() {
+        let (mut objects, columns) = shop();
+        let uses = HashMap::new();
+        let kinds = |objects: &[DbObject], text: &str| -> Vec<String> {
+            let src = WordSource { engine: Some(Engine::Postgres), objects: Some(objects), columns: &columns, often: &[], column_uses: &uses };
+            word_items(text, text.len(), &src).into_iter().filter(|w| w.detail.as_deref() == Some("schema")).map(|w| w.label).collect()
+        };
+        assert!(kinds(&objects, "select * from ").is_empty(), "one schema: none offered");
+        objects.push(DbObject { schema: "audit".into(), name: "events".into(), kind: jnana_db::ObjectKind::Table, row_estimate: None, size_bytes: None });
+        assert!(kinds(&objects, "select * from ").is_empty(), "nothing typed: tables only");
+        assert_eq!(kinds(&objects, "select * from au"), ["audit"]);
     }
 
     #[test]
