@@ -52,6 +52,9 @@ pub struct SqlCompletions {
     /// History's often used columns per lower-cased table, with History's
     /// change counter and connection they were read at.
     column_uses: Rc<RefCell<ColumnUsesCache>>,
+    /// The connection `columns` were fetched from: a tab moved to another
+    /// connection starts afresh, and a late fetch for the old one is dropped.
+    columns_for: Rc<std::cell::Cell<Option<uuid::Uuid>>>,
     /// The tab's latest-wins slot on the metadata lane.
     slot: MetaSlot,
 }
@@ -63,7 +66,7 @@ impl SqlCompletions {
     }
 
     pub fn new(tab: WeakEntity<QueryTab>) -> Self {
-        Self { tab, columns: Rc::default(), often: Rc::default(), column_uses: Rc::default(), slot: MetaSlot::new() }
+        Self { tab, columns: Rc::default(), often: Rc::default(), column_uses: Rc::default(), columns_for: Rc::default(), slot: MetaSlot::new() }
     }
 }
 
@@ -325,7 +328,15 @@ fn statement_range(source: &str, offset: usize, engine: Option<Engine>) -> std::
         None => jnana_db::sql::statement_at_by(source, offset, &jnana_db::sql::LexRules::STANDARD),
     }
     .filter(|r| r.start <= offset)
-    .map_or(offset..offset, |r| r.start..r.end.max(offset))
+    // Never past the word being completed: `stmt.start..site.start` slices
+    // stay in order (a comment-only buffer has no statement at all).
+    .map_or_else(
+        || {
+            let start = site(source, offset).start.min(offset);
+            start..offset
+        },
+        |r| r.start.min(site(source, offset).start)..r.end.max(offset),
+    )
 }
 
 /// Where the word at `offset` goes: after `x.` a column; else read from
@@ -359,17 +370,23 @@ pub fn completes_keyword(source: &str, offset: usize, engine: Option<Engine>) ->
 }
 
 /// Names written before a dot in `stmt` (`o` in `o.id`), lower-cased.
-fn qualifiers(stmt: &str) -> std::collections::HashSet<String> {
-    let mut out = std::collections::HashSet::new();
-    let b = stmt.as_bytes();
-    for (i, _) in stmt.match_indices('.') {
-        let start = stmt[..i].rfind(|c: char| !is_word(c)).map_or(0, |j| j + 1);
-        let next_ok = b.get(i + 1).is_none_or(|c| !c.is_ascii_digit());
-        if start < i && next_ok && !stmt[start..i].starts_with(|c: char| c.is_ascii_digit()) {
-            out.insert(stmt[start..i].to_lowercase());
-        }
-    }
-    out
+fn qualifiers(stmt: &str, engine: Option<Engine>) -> std::collections::HashSet<String> {
+    let tokens = match engine {
+        Some(engine) => jnana_db::sql::tokenize(stmt, engine),
+        None => crate::logic::tokenize_unknown(stmt),
+    };
+    // A name token directly followed by a `.` token (never inside a string
+    // or a comment, which are tokens of their own).
+    tokens
+        .windows(2)
+        .filter(|w| {
+            matches!(w[0].kind, TokenKind::Ident | TokenKind::QuotedIdent | TokenKind::Keyword | TokenKind::Function | TokenKind::Type)
+                && w[0].end == w[1].start
+                && stmt.get(w[1].start..w[1].end) == Some(".")
+        })
+        .filter_map(|w| stmt.get(w[0].start..w[0].end))
+        .map(|name| name.trim_matches(|c| c == '"' || c == '`').to_lowercase())
+        .collect()
 }
 
 /// The alias the statement already uses for the table just named at
@@ -385,7 +402,7 @@ pub fn pending_alias(source: &str, offset: usize, engine: Option<Engine>) -> Opt
     let last = refs.last().filter(|r| r.alias.is_none())?;
     let alias = crate::spot::initials(&last.table);
     let taken = refs.iter().any(|r| r.alias.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&alias)) || r.table.eq_ignore_ascii_case(&alias));
-    (!alias.is_empty() && !taken && qualifiers(&source[stmt.clone()]).contains(&alias)).then_some(alias)
+    (!alias.is_empty() && !taken && qualifiers(&source[stmt.clone()], engine).contains(&alias)).then_some(alias)
 }
 
 /// Whether `offset` follows `UPDATE t ` (SET comes next).
@@ -507,13 +524,36 @@ pub fn column_tables(
     }
 }
 
+/// Whether `before` ends inside a string literal (read with the lexer, so a
+/// quote in a comment does not count).
+fn in_string(before: &str, engine: Option<Engine>) -> bool {
+    let tokens = match engine {
+        Some(engine) => jnana_db::sql::tokenize(before, engine),
+        None => crate::logic::tokenize_unknown(before),
+    };
+    tokens.last().is_some_and(|t| {
+        let text = &before[t.start..t.end];
+        t.kind == TokenKind::String && t.end == before.len() && {
+            // Closed when it ends on a quote that is not an escaped pair's half.
+            let body = text.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+            let quotes = body.chars().filter(|c| *c == '\'').count();
+            !(body.len() >= 2 && body.ends_with('\'') && quotes % 2 == 0)
+        }
+    })
+}
+
 /// The kind of each built-in word: keyword, function or type.
 fn builtin_kind(word: &str) -> TokenKind {
     static KINDS: std::sync::OnceLock<HashMap<&'static str, TokenKind>> = std::sync::OnceLock::new();
     KINDS
         .get_or_init(|| {
             completion_keywords()
-                .map(|k| (k, jnana_db::sql::tokenize(k, Engine::Postgres).first().map_or(TokenKind::Keyword, |t| t.kind)))
+                .map(|k| {
+                    // A function is one only before `(`: read it in a call.
+                    let call = jnana_db::sql::tokenize(&format!("{k}("), Engine::Postgres).first().map(|t| t.kind);
+                    let alone = jnana_db::sql::tokenize(k, Engine::Postgres).first().map_or(TokenKind::Keyword, |t| t.kind);
+                    (k, if call == Some(TokenKind::Function) { TokenKind::Function } else { alone })
+                })
                 .collect()
         })
         .get(word)
@@ -523,12 +563,16 @@ fn builtin_kind(word: &str) -> TokenKind {
 
 /// Join conditions for the table just joined, from the names of the
 /// tables' columns (`orders.customer_id` and `customers.id`): after `ON`.
-fn join_conditions(refs: &[TableRef], columns: &dyn Fn(&TableRef) -> Option<Rc<Vec<ColumnInfo>>>) -> Vec<String> {
+fn join_conditions(refs: &[TableRef], columns: &dyn Fn(&TableRef) -> Option<Rc<Vec<ColumnInfo>>>, engine: Option<Engine>) -> Vec<String> {
     let Some((joined, earlier)) = refs.split_last() else { return Vec::new() };
-    let name = |r: &TableRef| r.alias.clone().unwrap_or_else(|| r.table.clone());
+    // Names as SQL wants them written (`"Order rows"` keeps its quotes).
+    let name = |r: &TableRef| insert_ident(r.alias.as_deref().unwrap_or(&r.table), engine);
     let has = |r: &TableRef, col: &str| columns(r).is_some_and(|cols| cols.iter().any(|c| c.name.eq_ignore_ascii_case(col)));
     let col_name = |r: &TableRef, col: &str| {
-        columns(r).and_then(|cols| cols.iter().find(|c| c.name.eq_ignore_ascii_case(col)).map(|c| c.name.clone())).unwrap_or_else(|| col.to_string())
+        insert_ident(
+            &columns(r).and_then(|cols| cols.iter().find(|c| c.name.eq_ignore_ascii_case(col)).map(|c| c.name.clone())).unwrap_or_else(|| col.to_string()),
+            engine,
+        )
     };
     let mut out = Vec::new();
     for e in earlier.iter().rev() {
@@ -586,7 +630,7 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
     let stmt = statement_range(source, offset, engine);
     let refs = referenced_tables(&source[stmt.clone()]);
     // Inside a string literal: no words.
-    if source[stmt.start..site.start].matches('\'').count() % 2 == 1 {
+    if in_string(&source[stmt.start..site.start], engine) {
         return Vec::new();
     }
     let (mut spot, clause) = spot_at(source, offset, engine);
@@ -692,7 +736,7 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
             if let Some(a) = &r.alias {
                 candidates.push(Candidate {
                     label: a.clone(),
-                    insert: a.clone(),
+                    insert: insert_ident(a, engine),
                     kind: CompletionItemKind::VARIABLE,
                     detail: Some(format!("alias of {}", r.table)),
                     rank: RANK_COLUMN,
@@ -711,7 +755,9 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
                 }?;
                 columns_of(&resolved.0, &resolved.1)
             };
-            for (i, cond) in join_conditions(&refs, &cols).into_iter().enumerate() {
+            // Only the tables named up to this ON: a later join is not in scope.
+            let visible = referenced_tables(&source[stmt.start..site.start]);
+            for (i, cond) in join_conditions(&visible, &cols, engine).into_iter().enumerate() {
                 candidates.push(Candidate {
                     label: cond.clone(),
                     insert: cond,
@@ -812,7 +858,9 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
             }
         }
     }
-    mark_often_used(&mut candidates, src.often, site.qualifier.as_deref(), src.objects.is_some(), engine);
+    // Without a snapshot History's tables stand in for it, but only where
+    // a table fits (never ahead of UPDATE at a statement's start).
+    mark_often_used(&mut candidates, src.often, site.qualifier.as_deref(), src.objects.is_some() || !tables_fit, engine);
     if spot == Spot::Column {
         // Where a column goes, tables come after columns and keywords.
         for c in candidates.iter_mut().filter(|c| c.kind == CompletionItemKind::STRUCT) {
@@ -852,6 +900,11 @@ impl CompletionProvider for SqlCompletions {
         let connection = connection_id.and_then(|id| state.connection(id));
 
         let cache = self.columns.clone();
+        if self.columns_for.get() != connection_id {
+            cache.borrow_mut().clear();
+            self.columns_for.set(connection_id);
+        }
+        let columns_for = self.columns_for.clone();
         let slot = self.slot;
         let start_pos = text.offset_to_position(site.start);
         let end_pos = text.offset_to_position(offset);
@@ -881,7 +934,9 @@ impl CompletionProvider for SqlCompletions {
                     ((s, t), ticket)
                 }).collect();
                 for ((s, t), ticket) in tickets {
-                    if let Ok(cols) = ticket.await {
+                    if let Ok(cols) = ticket.await
+                        && columns_for.get() == connection_id
+                    {
                         cache.borrow_mut().insert((s.to_lowercase(), t.to_lowercase()), Rc::new((*cols).clone()));
                     }
                 }

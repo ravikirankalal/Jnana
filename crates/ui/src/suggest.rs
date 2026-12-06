@@ -80,7 +80,9 @@ impl SuggestKey {
     }
 }
 
-/// The grey text's colours (board Scene, variant C).
+/// The grey text's colours (board Scene, variant C). Read them with
+/// [`GhostColors::first`], [`GhostColors::rest`] and [`GhostColors::line`];
+/// the fields go private once the terminal reads through those.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GhostColors {
     /// The first word, what Tab takes: the comment grey, one step darker.
@@ -98,6 +100,23 @@ pub fn ghost_colors(cx: &App) -> GhostColors {
     let rest = theme.highlight_theme.style.editor_line_number.unwrap_or(theme.muted_foreground);
     let first = theme.highlight_theme.style("comment").and_then(|s| s.color).unwrap_or(theme.muted_foreground);
     GhostColors { first, rest, line: rest.opacity(if theme.is_dark() { 0.75 } else { 0.7 }) }
+}
+
+impl GhostColors {
+    /// The first word, what Tab takes.
+    pub fn first(&self) -> Hsla {
+        self.first
+    }
+
+    /// The rest of the suggestion, keycap text and hint labels.
+    pub fn rest(&self) -> Hsla {
+        self.rest
+    }
+
+    /// Keycap outlines and the shortened mark.
+    pub fn line(&self) -> Hsla {
+        self.line
+    }
 }
 
 /// A key in the grey text at the point its key stops: Inter 11 in a hairline
@@ -270,6 +289,10 @@ const CODE_SIZE: f32 = 0.8667;
 const CODE_LINE: f32 = 1.3333;
 const SIDE_SIZE: f32 = 0.8;
 const SIDE_LINE: f32 = 1.2;
+/// The least width a row's SQL keeps (150 px): in a narrow list the where
+/// and when columns give way first, down to nothing, so a row never shows
+/// only its side columns.
+pub(crate) const SQL_MIN_W: f32 = 10.;
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
@@ -391,7 +414,7 @@ impl RenderOnce for SuggestionRow {
         let text = row_text(&self.typed, &self.inserted, &self.matches, cx);
         let content = div()
             .flex_1()
-            .min_w_0()
+            .min_w(rems(SQL_MIN_W))
             .truncate()
             .font_family(theme.mono_font_family.clone())
             .text_size(rems(CODE_SIZE))
@@ -432,7 +455,9 @@ pub(crate) fn suggestion_grid(
 pub(crate) fn side(text: Option<SharedString>, right: bool, cx: &App) -> gpui_kit::Div {
     let theme = cx.theme();
     div()
-        .flex_none()
+        // Shrinks (to nothing) before the SQL does: see [`SQL_MIN_W`].
+        .flex_shrink(1.)
+        .min_w_0()
         .w(rems(if right { WHEN_W } else { WHERE_W }))
         .when(right, |d| d.text_right())
         .truncate()
@@ -474,6 +499,14 @@ impl SuggestionFooter {
     /// The terminal, the list above the prompt: Tab One word, → All of it, ↑ Choose.
     pub const TERMINAL: &'static [(SuggestKey, &'static str)] =
         &[(SuggestKey::Tab, "One word"), (SuggestKey::Right, "All of it"), (SuggestKey::Up, "Choose")];
+    /// The terminal, the list below the prompt (no room above): Tab One
+    /// word, → All of it, ↓ Choose.
+    pub const TERMINAL_BELOW: &'static [(SuggestKey, &'static str)] =
+        &[(SuggestKey::Tab, "One word"), (SuggestKey::Right, "All of it"), (SuggestKey::Down, "Choose")];
+    /// Grey text off (Tab and → take nothing), the list above the prompt.
+    pub const CHOOSE_UP: &'static [(SuggestKey, &'static str)] = &[(SuggestKey::Up, "Choose"), (SuggestKey::Esc, "Hide")];
+    /// Grey text off, the list below the line or prompt (also [`Self::QUERIES`]).
+    pub const CHOOSE_DOWN: &'static [(SuggestKey, &'static str)] = &[(SuggestKey::Down, "Choose"), (SuggestKey::Esc, "Hide")];
 
     pub fn new(source: impl Into<SharedString>) -> Self {
         Self { source: source.into(), keys: Vec::new() }
@@ -583,6 +616,17 @@ mod tests {
         let footer = SuggestionFooter::new("History from shop-pg").keys(SuggestionFooter::IDLE);
         let labels: Vec<&str> = footer.keys.iter().map(|(_, t)| t.as_ref()).collect();
         assert_eq!(labels, ["One word", "All of it", "Choose", "Hide"]);
+    }
+
+    #[test]
+    fn terminal_footers_choose_toward_the_list() {
+        let keys = |preset: &[(SuggestKey, &str)]| preset.iter().map(|(k, _)| *k).collect::<Vec<_>>();
+        assert!(keys(SuggestionFooter::TERMINAL).contains(&SuggestKey::Up));
+        assert!(keys(SuggestionFooter::TERMINAL_BELOW).contains(&SuggestKey::Down));
+        // Grey text off: nothing for Tab or → to take, so they aren't offered.
+        for preset in [SuggestionFooter::CHOOSE_UP, SuggestionFooter::CHOOSE_DOWN] {
+            assert!(!keys(preset).iter().any(|k| matches!(k, SuggestKey::Tab | SuggestKey::Right | SuggestKey::TakeAll)));
+        }
     }
 
     #[test]

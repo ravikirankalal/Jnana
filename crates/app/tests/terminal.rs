@@ -383,10 +383,16 @@ fn the_prompt_suggests_and_its_keys_follow_the_terminal_rules(cx: &mut TestAppCo
     ui.press(cx, "tab");
     assert!(rows[1].eq_ignore_ascii_case(&prompt(&tab, cx)), "the second row went in");
 
-    // Enter runs what is typed, never a suggestion.
+    // Enter runs what is typed, never a suggestion, even with a row chosen.
+    // After ";" nothing is suggested on its own, so Ctrl+Space (⌥Esc on a
+    // Mac) opens the list for the next statement.
     ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.type_input("", window, cx)));
     type_and_pause(&ui, cx, "select 1;");
+    ui.press(cx, jnana_ui::actions::SHOW_SUGGESTIONS_KEYS);
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |t, _| !t.suggestions().rows().is_empty()), "Ctrl+Space lists words even for an empty word");
     ui.press(cx, "up");
+    assert!(tab.read_with(cx, |t, _| t.suggestions().chosen().is_some()), "a row is chosen before Enter");
     ui.press(cx, "enter");
     let ran = tab.read_with(cx, |t, _| t.blocks().last().map(|b| b.input.clone()));
     assert_eq!(ran.as_deref(), Some("select 1;"));

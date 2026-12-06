@@ -257,16 +257,28 @@ fn share_counts_runs_by_next_word() {
 #[test]
 fn no_dominant_word_after_a_keyword_means_no_strong() {
     // Even split after "select ": neither is grey text, however recent.
+    // Both alternatives stay in the list; neither is strong.
+    let tied = |cs: &[Continuation], a: &str, b: &str| {
+        let mut got: Vec<&str> = cs.iter().map(|c| c.insert.as_str()).collect();
+        got.sort();
+        assert_eq!(got, [a, b], "both alternatives are kept");
+    };
     let rows = [row("select * from orders", 4, 0), row("select id from orders", 4, 0)];
-    assert!(conts(&rows, "select ", PG).iter().all(|c| !c.strong && (c.share - 0.5).abs() < 1e-6));
+    let cs = conts(&rows, "select ", PG);
+    tied(&cs, "*", "id");
+    assert!(cs.iter().all(|c| !c.strong && (c.share - 0.5).abs() < 1e-6));
     // After "from " the same.
     let rows = [row("select * from orders", 3, 0), row("select * from refunds", 3, 0)];
-    assert!(conts(&rows, "select * from ", PG).iter().all(|c| !c.strong));
+    let cs = conts(&rows, "select * from ", PG);
+    tied(&cs, "orders", "refunds");
+    assert!(cs.iter().all(|c| !c.strong));
     // Once the clause has 6 characters, the earlier rule decides alone.
     assert!(conts(&rows, "select * from o", PG)[0].strong);
     // A keyword typed without a space is a bare keyword too.
     let rows = [row("select * from t where a = 1", 3, 0), row("select * from t where b = 2", 3, 0)];
-    assert!(conts(&rows, "select * from t where", PG).iter().all(|c| !c.strong), "two different next words split 50/50");
+    let cs = conts(&rows, "select * from t where", PG);
+    tied(&cs, " a = 1", " b = 2");
+    assert!(cs.iter().all(|c| !c.strong), "two different next words split 50/50");
     // One query alone dominates.
     assert!(conts(&[row(PAID, 2, 0)], "select ", PG)[0].strong);
 }
@@ -286,5 +298,22 @@ fn share_per_engine() {
     assert!((o.share - 0.8).abs() < 1e-6 && o.strong);
     // PostgreSQL: an imported query (no runs) counts once.
     let pg = [row("select * from orders", 0, 0), row("select * from refunds", 0, 0)];
-    assert!(conts(&pg, "select * from ", PG).iter().all(|c| (c.share - 0.5).abs() < 1e-6 && !c.strong));
+    let cs = conts(&pg, "select * from ", PG);
+    assert_eq!(cs.len(), 2, "both imported queries are offered");
+    assert!(cs.iter().all(|c| (c.share - 0.5).abs() < 1e-6 && !c.strong));
+}
+
+#[test]
+fn no_continuation_inside_a_comment() {
+    let rows = [row("select * from orders where id = 5", 3, 0)];
+    // In a line comment, or a block comment not yet closed: nothing.
+    assert!(conts(&rows, "select * from orders -- note", PG).is_empty());
+    assert!(conts(&rows, "select * from orders /* note", PG).is_empty());
+    assert!(conts(&rows, "select * from orders # note", MY).is_empty());
+    // A line break ends the line comment; a closed block is behind the caret.
+    assert_eq!(inserts(&rows, "select * from orders -- note\n", PG), vec!["where id = 5"]);
+    assert_eq!(inserts(&rows, "select * from orders /* note */ ", PG), vec!["where id = 5"]);
+    assert_eq!(inserts(&rows, "select * from orders /* note */", ORA), vec!["where id = 5"]);
+    // `#` is no comment outside MySQL.
+    assert!(conts(&rows, "select * from orders -- x", ORA).is_empty());
 }

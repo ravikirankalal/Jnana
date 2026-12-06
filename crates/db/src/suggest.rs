@@ -198,6 +198,10 @@ fn continuations_in<'a>(
         return Vec::new();
     }
     let rules = engine.dialect().lex_rules();
+    // Inside a comment an insert would land in the comment: nothing.
+    if caret_in_comment(typed, rules) {
+        return Vec::new();
+    }
     let t = Typed::new(typed, rules, engine);
     // A finished statement continues nothing.
     if t.words.last().is_some_and(|w| ends_statement(w)) {
@@ -259,6 +263,21 @@ fn continuations_in<'a>(
     out.sort_by(|a, b| b.score.cmp(&a.score).then(b.last_run.cmp(&a.last_run)).then(a.insert.cmp(&b.insert)));
     out.truncate(limit);
     out
+}
+
+/// Whether the end of `src` (the caret) is inside a comment: a line comment
+/// not yet ended by a line break, or a block comment not yet closed.
+fn caret_in_comment(src: &str, rules: &crate::sql::LexRules) -> bool {
+    let Some(last) = crate::sql::lex(src, rules).pop() else { return false };
+    if last.kind != TokenKind::Comment || last.end != src.len() {
+        return false;
+    }
+    let text = &src[last.start..last.end];
+    if text.starts_with("/*") {
+        !(text.len() >= 4 && text.ends_with("*/"))
+    } else {
+        !text.ends_with(['\n', '\r'])
+    }
 }
 
 /// Recency and runs: a query run today outranks one run often long ago,

@@ -162,8 +162,11 @@ pub struct Found {
     pub continuations: Vec<Cont>,
     pub recent: Vec<Recent>,
     /// Where the statement at the caret starts: a chosen whole query
-    /// replaces from here to the end of the prompt.
+    /// replaces it, from here to `statement_end`.
     pub statement_start: usize,
+    /// Where it ends (before its `;`): the separator and any statements
+    /// after it stay. `None`: the end of the prompt.
+    pub statement_end: Option<usize>,
 }
 
 /// A history continuation (`jnana_db::suggest::Continuation`).
@@ -247,6 +250,9 @@ pub struct Suggest {
     shortened: (bool, bool),
     /// The list opens below the prompt (no room above): ↓ goes into it.
     below: bool,
+    /// Preferences › Show the top suggestion in grey: off, nothing is
+    /// drawn after the caret, not even a chosen row's preview.
+    grey_on: bool,
 }
 
 impl Suggest {
@@ -260,7 +266,9 @@ impl Suggest {
     /// out, no grey text, no key hints.
     pub fn build_with(text: &str, caret: usize, mut found: Found, on: Switches) -> Self {
         if !on.words {
-            found.words.clear();
+            // The client's own commands (`delimiter`, `\\i`…) aren't SQL
+            // Words: they stay with Words off, as the classic menu had them.
+            found.words.retain(|w| matches!(&w.kind, RowKind::Word { kind } if kind == "command"));
         }
         if !on.history {
             found.continuations.clear();
@@ -302,7 +310,7 @@ impl Suggest {
         history.extend(found.recent.into_iter().take(MAX_RECENT).map(|r| Row {
             kind: RowKind::Query { name: r.name, hits: r.hits, time: r.time },
             label: r.sql.clone(),
-            replace: statement_start..text.len(),
+            replace: statement_start..found.statement_end.unwrap_or(text.len()).clamp(caret, text.len()),
             text: r.sql,
         }));
 
@@ -336,7 +344,7 @@ impl Suggest {
             Group::History => history.into_iter().chain(words).collect(),
         };
         let grey = grey.filter(|_| on.grey);
-        Self { open: !rows.is_empty(), grey, rows, chosen: None, text: text.to_string(), caret, key_hints: on.key_hints, shortened: (false, false), below: false }
+        Self { open: !rows.is_empty(), grey, rows, chosen: None, text: text.to_string(), caret, key_hints: on.key_hints, shortened: (false, false), below: false, grey_on: on.grey }
     }
 
     /// Nothing suggested.
@@ -350,6 +358,9 @@ impl Suggest {
 
     /// The grey text as drawn: the chosen row's, else Jnana's own.
     pub fn grey(&self) -> Option<Grey> {
+        if !self.grey_on {
+            return None;
+        }
         match self.chosen.and_then(|i| self.rows.get(i)) {
             Some(row) => {
                 let shown = match &row.kind {
@@ -412,6 +423,13 @@ impl Suggest {
     /// Whether the grey text is a strong history line (first word darker).
     pub fn is_strong(&self) -> bool {
         self.chosen.is_none() && self.grey.as_ref().is_some_and(|g| g.strong)
+    }
+
+    /// Whether these suggestions are for this text and caret. The caret
+    /// can move with no change to the text (← →, a click): then they are
+    /// stale, and no key may take them.
+    pub fn is_for(&self, text: &str, caret: usize) -> bool {
+        self.text == text && self.caret == caret
     }
 
     /// The prompt text and caret these suggestions are for.
@@ -585,10 +603,13 @@ impl Suggest {
                 RowKind::Word { .. } => {
                     let before = format!("{}{typed}", &self.text[r.replace.start.min(old_caret)..old_caret]);
                     let fits = r.text.len() > before.len() && r.text.get(..before.len()).is_some_and(|p| p.eq_ignore_ascii_case(&before));
+                    // It now replaces through what was just typed.
+                    r.replace = r.replace.start..caret;
                     fits.then_some(r)
                 }
                 RowKind::Query { .. } => {
-                    r.replace = r.replace.start..text.len();
+                    // The statement grew by what was typed at the caret.
+                    r.replace = r.replace.start..(r.replace.end + typed.len()).min(text.len());
                     Some(r)
                 }
             })
@@ -669,6 +690,7 @@ mod tests {
             continuations: vec![],
             recent: vec![recent("select * from orders where status = 'paid'")],
             statement_start: 0,
+            statement_end: None,
         };
         Suggest::build(text, text.len(), found)
     }
@@ -681,6 +703,7 @@ mod tests {
             continuations: vec![cont("status = 'paid' and placed_at >= now()", true), cont("id = 4410", false)],
             recent: vec![recent("select * from orders where status = 'paid'")],
             statement_start: 0,
+            statement_end: None,
         };
         Suggest::build(text, text.len(), found)
     }
@@ -794,6 +817,7 @@ mod tests {
             continuations: vec![cont("omers_by_country", true)],
             recent: vec![recent("select * from customers_by_country")],
             statement_start: 0,
+            statement_end: None,
         };
         let s = Suggest::build(text, text.len(), found);
         assert_eq!(s.grey().unwrap().text, "OMERS", "the often used table's rest, in the typed case");
@@ -824,6 +848,54 @@ mod tests {
         let found = Found { words: vec![word("CUSTOMERS", "table", 14..18)], continuations: vec![cont("omers", true)], statement_start: 0, ..Found::default() };
         let s = Suggest::build(text, text.len(), found);
         assert_eq!(s.rows().len(), 1);
+    }
+
+    #[test]
+    fn a_chosen_query_replaces_only_the_statement_at_the_caret() {
+        // CodeRabbit 4819368322: `select 9;` after it stays.
+        let text = "select 1;\nselect 9;";
+        let found = Found { recent: vec![recent("select 1 + 1")], statement_start: 0, statement_end: Some(8), ..Found::default() };
+        let mut s = Suggest::build(text, 8, found);
+        s.key(Key::Up);
+        assert_eq!(s.replaces(), Some(0..8), "the strike covers the same range");
+        assert_eq!(s.key(Key::Tab), Effect::Replace { range: 0..8, text: "select 1 + 1".into() });
+    }
+
+    #[test]
+    fn keys_never_take_suggestions_made_for_another_caret() {
+        let s = mid_word();
+        let text = "select * from orders where sta";
+        assert!(s.is_for(text, text.len()));
+        assert!(!s.is_for(text, text.len() - 1), "the caret moved: stale");
+    }
+
+    #[test]
+    fn a_word_typed_through_replaces_through_the_new_letter() {
+        // CodeRabbit: `sel` → SELECT, type `e`, choose it: `SELECT`, not `SELECTe`.
+        let found = Found { words: vec![word("SELECT", "keyword", 0..3), word("SELF", "keyword", 0..3)], ..Found::default() };
+        let mut s = Suggest::build("sel", 3, found);
+        assert!(s.typed("sele", 4));
+        s.key(Key::Up);
+        assert_eq!(s.key(Key::Tab), Effect::Replace { range: 0..4, text: "SELECT".into() });
+    }
+
+    #[test]
+    fn with_grey_off_a_chosen_row_shows_nothing_after_the_caret() {
+        let text = "select * from orders where sta";
+        let found = Found { words: vec![word("status", "column", 27..30)], ..Found::default() };
+        let mut s = Suggest::build_with(text, text.len(), found, Switches { grey: false, ..Switches::default() });
+        s.key(Key::Up);
+        assert_eq!(s.chosen(), Some(0));
+        assert_eq!(s.grey(), None);
+        assert!(s.hints().is_empty());
+        assert_eq!(s.key(Key::Tab), Effect::Replace { range: 27..30, text: "status".into() }, "Tab still inserts it");
+    }
+
+    #[test]
+    fn client_commands_stay_with_words_off() {
+        let found = Found { words: vec![word("delimiter", "command", 0..4), word("delete", "keyword", 0..4)], ..Found::default() };
+        let s = Suggest::build_with("deli", 4, found, Switches { words: false, ..Switches::default() });
+        assert_eq!(s.rows().iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), vec!["delimiter"]);
     }
 
     #[test]

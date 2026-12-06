@@ -221,6 +221,15 @@ impl QueryRow {
         self
     }
 
+    /// Search matches as byte ranges in the SQL as written (not compacted):
+    /// moved onto the compacted line the row draws, so collapsed spaces and
+    /// newlines before a match don't shift it. Use this when the matcher ran
+    /// on the original text.
+    pub fn sql_matches_as_written(mut self, matches: Vec<Range<usize>>) -> Self {
+        self.sql_matches = compact_ranges(&self.sql, &matches);
+        self
+    }
+
     pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_click = Some(Box::new(handler));
         self
@@ -261,7 +270,7 @@ impl QueryRow {
         use crate::suggest;
         let body = v_flex()
             .flex_1()
-            .min_w_0()
+            .min_w(rems(suggest::SQL_MIN_W))
             .gap(rems(0.1333))
             .children(self.name.map(|name| suggest::query_name(name, &self.name_matches, cx)))
             .child(suggest::query_sql(&self.sql, &self.sql_matches, cx));
@@ -458,6 +467,12 @@ impl RenderOnce for QueryRow {
     }
 }
 
+/// Byte ranges in `sql` as written, moved onto [`compact_sql`](crate::compact_sql)'s line.
+pub(crate) fn compact_ranges(sql: &str, ranges: &[Range<usize>]) -> Vec<Range<usize>> {
+    let spans: Vec<(Range<usize>, ())> = ranges.iter().map(|r| (r.clone(), ())).collect();
+    sql_hl::collapse(sql, &spans).1.into_iter().map(|(r, ())| r).collect()
+}
+
 fn join(meta: &[SharedString]) -> String {
     meta.iter().map(|m| m.as_ref()).collect::<Vec<_>>().join(" · ")
 }
@@ -480,6 +495,20 @@ mod tests {
     #[test]
     fn full_text_unnamed_is_the_sql() {
         assert_eq!(full_text(None, "\nselect 1\n"), "select 1");
+    }
+
+    #[test]
+    fn matches_as_written_follow_collapsed_whitespace() {
+        // A newline after single spaces.
+        let sql = "select id\nfrom t";
+        let at = sql.find("from").unwrap();
+        let row = QueryRow::new("q", sql).sql_matches_as_written(vec![at..at + 4]);
+        assert_eq!(&crate::compact_sql(sql)[row.sql_matches[0].clone()], "from");
+        // Repeated spaces before a multibyte character.
+        let sql = "select  coalesce(xé, 0) from t";
+        let at = sql.find('x').unwrap();
+        let row = QueryRow::new("q", sql).sql_matches_as_written(vec![at..at + 1]);
+        assert_eq!(&crate::compact_sql(sql)[row.sql_matches[0].clone()], "x");
     }
 
     #[test]

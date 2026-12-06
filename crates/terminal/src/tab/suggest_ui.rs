@@ -92,6 +92,28 @@ pub(crate) fn statement_start(before: &str, engine: Engine) -> usize {
     }
 }
 
+/// Where the statement at the caret ends in the whole prompt (before its
+/// `;`): a chosen whole query replaces `start..` this, and the separator
+/// and the statements after it stay. At least the caret.
+pub(crate) fn statement_end(text: &str, start: usize, caret: usize, engine: Engine) -> usize {
+    let rest = &text[start..];
+    jnana_db::sql::split_with_ranges(rest, engine)
+        .into_iter()
+        .next()
+        // A statement that starts past the caret is the next one.
+        .filter(|r| start + r.start <= caret)
+        .map_or(caret, |r| start + r.end)
+        .max(caret)
+}
+
+/// A recent query's SQL as the list offers it: its matching statement
+/// (see [`matching_statement`]); a run matched by its name, with no
+/// statement that matches, whole; else not offered.
+pub(crate) fn recent_sql(sql: &str, name: Option<&str>, typed: &str, engine: Engine) -> Option<String> {
+    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    matching_statement(sql, typed, engine).or_else(|| name.filter(|n| squash(n).contains(&squash(typed))).map(|_| sql.trim().to_string()))
+}
+
 /// A history continuation cut at the end of its statement: `insert`
 /// continues `typed` (the statement so far), and nothing after the next
 /// top-level `;` is offered (one in a string, a comment or a dollar quote
@@ -176,8 +198,21 @@ impl TerminalTab {
         if Self::switches(cx).is_none() || self.classic(cx) {
             return false;
         }
+        // The caret can move with no change to the text (← →, a click), so
+        // no event says so: suggestions made for another caret are dropped
+        // here, and the key does what it does with nothing suggested.
+        let (text, caret) = self.text_and_caret(cx);
+        if !self.suggest.model.is_empty() && !self.suggest.model.is_for(&text, caret) {
+            self.suggest.model = Suggest::none();
+            self.suggest.pending = None;
+        }
         self.suggest.model.set_below(self.suggest.below.get());
         let effect = self.suggest.model.key(key);
+        // Esc hid the list or cleared the grey text: a fetch on its way
+        // must not bring them back.
+        if key == Key::Escape && effect == Effect::Handled {
+            self.suggest.pending = None;
+        }
         // Hint shortening counts the keys that took grey text.
         if let Effect::Insert(_) = &effect {
             self.bump_hint_use(if key == Key::Tab { jnana_db::HintKey::Tab } else { jnana_db::HintKey::TakeAll }, cx);
@@ -353,12 +388,12 @@ impl TerminalTab {
             cx.notify();
             return;
         }
-        let words: Vec<(String, String, std::ops::Range<usize>)> = if on.words {
+        // Asked even with Words off: the model keeps the client's commands.
+        let words: Vec<(String, String, std::ops::Range<usize>)> = {
             let (start, candidates) = crate::complete::candidates(self, before, invoked, cx);
             candidates.into_iter().map(|c| (c.insert.clone(), c.kind_word(), start..caret)).collect()
-        } else {
-            Vec::new()
         };
+        let end = statement_end(&text, start, caret, self.engine);
         let history = on.history.then(|| jnana_connections::StatementLog::global(cx).read(cx).history()).flatten();
         let (connection, engine) = (self.connection, self.engine);
         let typed = before[start..].to_string();
@@ -376,7 +411,7 @@ impl TerminalTab {
                     return;
                 }
                 let words = rank_words(words, &often);
-                let mut model = Suggest::build_with(&text, caret, Found { words, continuations, recent, statement_start: start }, on);
+                let mut model = Suggest::build_with(&text, caret, Found { words, continuations, recent, statement_start: start, statement_end: Some(end) }, on);
                 model.set_shortened(uses.shortened(jnana_db::HintKey::Tab), uses.shortened(jnana_db::HintKey::TakeAll));
                 if invoked && model.is_empty() {
                     model = Suggest::none();
@@ -461,7 +496,7 @@ mod api {
                 found
                     .into_iter()
                     .filter_map(|q| {
-                        let sql = super::matching_statement(&q.sql, typed, engine)?;
+                        let sql = super::recent_sql(&q.sql, q.name.as_deref(), typed, engine)?;
                         let hits = if sql == q.sql { q.hits } else { Vec::new() };
                         seen.insert(sql.to_lowercase()).then(|| Recent { sql, name: q.name, hits, time: Some(when(q.last_run, chrono::Local::now())) })
                     })
@@ -477,6 +512,29 @@ mod api {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_statement_at_the_caret_ends_before_its_separator() {
+        let pg = Engine::Postgres;
+        // CodeRabbit 4819368322: `select 9;` after it is never replaced.
+        let text = "select 1;\nselect 9;";
+        assert_eq!(super::statement_end(text, 0, 8, pg), 8);
+        assert_eq!(super::statement_end(text, 0, 3, pg), 8, "from mid-statement to its end");
+        let text = "select 1; sel";
+        assert_eq!(super::statement_end(text, 10, 13, pg), 13);
+        // An empty statement at the caret: the next one isn't it.
+        let text = "select 1;\nselect 9;";
+        assert_eq!(super::statement_end(text, 9, 9, pg), 9);
+    }
+
+    #[test]
+    fn a_named_run_matched_by_its_name_stays_whole() {
+        let pg = Engine::Postgres;
+        let sql = "select 1; select 2";
+        assert_eq!(super::recent_sql(sql, Some("Quokka report"), "quokka", pg).as_deref(), Some("select 1; select 2"));
+        assert_eq!(super::recent_sql(sql, Some("Quokka report"), "select 2", pg).as_deref(), Some("select 2"), "a matching statement still wins");
+        assert_eq!(super::recent_sql(sql, None, "quokka", pg), None);
+    }
+
     #[test]
     fn a_continuation_stops_at_the_end_of_its_statement() {
         let pg = Engine::Postgres;

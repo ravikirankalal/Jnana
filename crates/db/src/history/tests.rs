@@ -972,3 +972,47 @@ fn failed_runs_are_never_suggested() {
     assert!(cols.contains(&("country".to_string(), 1)), "imported counts once");
     assert!(h.often_used_columns(c, "missing_table", days, 10).unwrap().is_empty());
 }
+
+#[test]
+fn an_import_whose_failed_run_was_pruned_stays_out() {
+    let (_d, h) = open(HistoryLimits { max_runs: 1, ..Default::default() });
+    let c = uuid::Uuid::new_v4();
+    h.import_statements("DBeaver", vec![imported(c, "select * from missing_table where a = 1", 1), imported(c, "select * from kept where b = 2", 2)])
+        .unwrap();
+    h.record_run(failed(c, "select * from missing_table where a = 1", 1));
+    h.flush();
+    // A later run prunes the failed one (one run kept).
+    h.record_run(read(c, "select 1", 2, count_of("1")));
+    h.flush();
+    let q = h.query(key(c, "select * from missing_table where a = 1")).unwrap().expect("an import stays in History");
+    assert_eq!(q.run_count, 0, "its failed run was pruned");
+    let tables: Vec<String> =
+        h.continuations(c, "select * from ", Engine::Postgres, 10).unwrap().into_iter().map(|c| c.insert).collect();
+    assert!(tables.contains(&"kept".to_string()), "an untouched import stays: {tables:?}");
+    assert!(!tables.contains(&"missing_table".to_string()), "a pruned failed import stays out: {tables:?}");
+    assert!(h.recent_matching(c, "missing_table", 10).unwrap().is_empty());
+    assert!(h.often_used_columns(c, "missing_table", 36_500, 10).unwrap().is_empty());
+    assert_eq!(h.often_used_columns(c, "kept", 36_500, 10).unwrap(), vec![("b".to_string(), 1)]);
+}
+
+#[test]
+fn another_handles_writes_refresh_the_suggestions() {
+    let dir = Dir(temp_dir());
+    let one = History::open(&dir.0, HistoryLimits::default()).unwrap();
+    let two = History::open(&dir.0, HistoryLimits::default()).unwrap();
+    let c = uuid::Uuid::new_v4();
+    one.record_run(read(c, "select * from orders where id = 5", 1, answer(1, "a")));
+    one.flush();
+    // Warm the first handle's caches.
+    assert_eq!(one.continuations(c, "select * from orders ", Engine::Postgres, 10).unwrap().len(), 1);
+    assert_eq!(one.often_used_columns(c, "orders", 36_500, 10).unwrap().len(), 1);
+    // The second handle clears this connection; the first sees it.
+    two.clear_connection(c).unwrap();
+    assert!(one.continuations(c, "select * from orders ", Engine::Postgres, 10).unwrap().is_empty());
+    assert!(one.recent_matching(c, "", 10).unwrap().is_empty());
+    assert!(one.often_used_columns(c, "orders", 36_500, 10).unwrap().is_empty());
+    // And its new runs.
+    two.record_run(read(c, "select * from orders where total > 5", 2, answer(1, "b")));
+    two.flush();
+    assert_eq!(one.continuations(c, "select * from orders ", Engine::Postgres, 10).unwrap()[0].insert, "where total > 5");
+}
