@@ -52,8 +52,10 @@ pub(crate) struct ScriptFile {
     pub(crate) checking: bool,
 }
 
-/// How many of a tab's own recent writes [`ScriptFile::sent`] keeps.
-const SENT_KEPT: usize = 16;
+/// How many of a tab's own recent texts [`ScriptFile::sent`] keeps: every
+/// keystroke schedules one, so a statement typed before a run must not push
+/// out the text the file still holds (the one the tab opened with).
+const SENT_KEPT: usize = 512;
 
 impl ScriptFile {
     /// Records `text` as written (or about to be) by this tab.

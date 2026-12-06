@@ -195,7 +195,7 @@ impl QueryGroup {
 
     /// Runs that failed.
     pub fn failures(&self) -> usize {
-        self.entries.iter().filter(|e| e.status.is_err()).count()
+        self.entries.iter().filter(|e| failed(e)).count()
     }
 
     /// "Last run 42.9 ms, slowest 61.0 ms" (only the last for one run).
@@ -213,7 +213,7 @@ impl QueryGroup {
     /// column o.totl does not exist".
     pub fn failure(&self) -> Option<(String, String)> {
         let n = self.failures();
-        let last = self.entries.iter().find(|e| e.status.is_err())?;
+        let last = self.entries.iter().find(|e| failed(e))?;
         let count = match n {
             1 => "Failed once".to_string(),
             2 => "Failed twice".to_string(),
@@ -240,7 +240,7 @@ pub fn ticks(entries: &[ActivityEntry]) -> Vec<RunTick> {
         .rev()
         .map(|(ix, e)| {
             let h = if slowest > 0. { (e.elapsed.as_secs_f32() / slowest).max(0.15) } else { 0.5 };
-            RunTick::new(h).failed(e.status.is_err()).latest(ix == 0)
+            RunTick::new(h).failed(failed(e)).latest(ix == 0)
         })
         .collect()
 }
@@ -267,8 +267,25 @@ pub fn tables_label(sql: &str) -> Option<String> {
 pub fn result_label(e: &ActivityEntry) -> String {
     match &e.status {
         Ok(s) => short_outcome(s),
+        Err(_) if cancelled(e) => "Cancelled".into(),
         Err(err) => err.lines().next().unwrap_or_default().to_string(),
     }
+}
+
+/// A run the user cancelled: the server's "cancelled" error, on any engine
+/// (PostgreSQL 57014, MySQL/MariaDB 1317, Oracle ORA-01013). Not a failure:
+/// no red.
+pub fn cancelled(e: &ActivityEntry) -> bool {
+    let Err(err) = &e.status else { return false };
+    let lower = err.to_lowercase();
+    ["57014", "canceling statement due to user request", "1317", "query execution was interrupted", "ora-01013", "user requested cancel"]
+        .iter()
+        .any(|m| lower.contains(m))
+}
+
+/// A run that failed (an error other than the user's cancel).
+pub fn failed(e: &ActivityEntry) -> bool {
+    e.status.is_err() && !cancelled(e)
 }
 
 fn short_outcome(s: &str) -> String {
@@ -389,6 +406,22 @@ mod tests {
         let shown = build(&entries, true, "");
         let Row::Query(cancel) = &shown[0] else { panic!() };
         assert_eq!(cancel.heading(), Some("Jnana cancelled a query"));
+    }
+
+    #[test]
+    fn a_cancelled_run_says_cancelled_not_an_error() {
+        for err in [
+            "ERROR 57014: canceling statement due to user request",
+            "ERROR 1317 (70100): Query execution was interrupted",
+            "ORA-01013: user requested cancel of current operation",
+        ] {
+            let mut e = entry(1, Origin::User, "select pg_sleep(30)", 2040, false);
+            e.status = Err(err.into());
+            assert_eq!(result_label(&e), "Cancelled", "{err}");
+            assert!(cancelled(&e) && !failed(&e), "{err}");
+        }
+        let broken = entry(1, Origin::User, "select o.totl from orders o", 3, false);
+        assert!(failed(&broken) && !cancelled(&broken));
     }
 
     #[test]

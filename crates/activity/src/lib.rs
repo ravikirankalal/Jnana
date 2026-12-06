@@ -269,7 +269,7 @@ impl ActivityView {
                     .runs_label(g.runs_label().map(SharedString::from))
                     .meta(vec![SharedString::from(groups::result_label(&latest))])
                     .time(Some(SharedString::from(latest.at.format("%H:%M").to_string())))
-                    .failed(latest.status.is_err())
+                    .failed(groups::failed(&latest))
                     .selected(selected)
                     .columns(true)
             }

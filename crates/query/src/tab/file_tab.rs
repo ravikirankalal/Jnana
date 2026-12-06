@@ -253,15 +253,21 @@ impl QueryTab {
             return None;
         }
         let connection = self.connection(cx)?;
-        let (title, auto_named) = match &self.custom_title {
-            Some(title) => (title.to_string(), false),
-            None => (format!("Query {}", self.number), true),
-        };
-        Some((scripts.new_script_path(connection, &title, cx), None, auto_named))
+        Some(match &self.custom_title {
+            Some(title) => (scripts.new_script_path(connection, title, cx), None, false),
+            // "Query N.sql", or the next free number above N (a file from an
+            // earlier session), never "Query 2 (2).sql".
+            None => (scripts.new_auto_script_path(connection, self.number, cx), None, true),
+        })
     }
 
     /// Makes the tab's first file (see [`Self::new_file_target`]).
     fn attach_new_file(&mut self, path: PathBuf, header: Option<ScriptHeader>, auto_named: bool, cx: &mut Context<Self>) {
+        // The tab follows its file's number: a "Query 2" tab never sits on
+        // "Query 4.sql".
+        if auto_named && let Some(n) = auto_query_number(&path) {
+            self.number = n;
+        }
         self.attach_file(path, header, cx);
         if let Some(file) = self.file.as_mut() {
             file.auto_named = auto_named;
@@ -413,6 +419,12 @@ impl QueryTab {
         }
         // A check is under way: it reads the file itself when it ends.
         if file.checking {
+            return;
+        }
+        // The bar already asks: it offers the file's latest text.
+        if file.disk_change.is_some() {
+            file.disk_change = Some(body);
+            cx.notify();
             return;
         }
         if file.saver.read(cx).is_dirty() {
@@ -647,5 +659,22 @@ impl QueryTab {
             );
         }
         bars
+    }
+}
+
+/// N of a file Jnana named "Query N.sql".
+fn auto_query_number(path: &Path) -> Option<usize> {
+    path.file_stem()?.to_str()?.strip_prefix("Query ")?.parse().ok()
+}
+
+#[cfg(test)]
+mod auto_name_tests {
+    use super::*;
+
+    #[test]
+    fn the_tab_takes_its_file_s_number() {
+        assert_eq!(auto_query_number(Path::new("/j/Query 4.sql")), Some(4));
+        assert_eq!(auto_query_number(Path::new("/j/Query 2 (2).sql")), None);
+        assert_eq!(auto_query_number(Path::new("/j/refunds.sql")), None);
     }
 }
