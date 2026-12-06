@@ -295,6 +295,34 @@
       "x": 1360,
       "y": 10560,
       "title": "Command palette, Connections scope opened to switch tabs: the previous tab selected (light)"
+    },
+    "ConnGroups.dc.html": {
+      "x": -1360,
+      "y": 11600,
+      "w": 1280,
+      "h": 800,
+      "title": "Connection groups: DBeaver folders become groups; the Connections scope lists each list by group (light)"
+    },
+    "ConnEditGroupSchema.dc.html": {
+      "x": 0,
+      "y": 11600,
+      "w": 1280,
+      "h": 800,
+      "title": "Edit connection: Group and Opens in (default schema) on the Connection page (light)"
+    },
+    "ConnOpensIn.dc.html": {
+      "x": 1360,
+      "y": 11600,
+      "w": 1280,
+      "h": 800,
+      "title": "Opens in at work: the sidebar, tabs and terminal start in that schema; set it from the sidebar (dark)"
+    },
+    "ConnGroupsEntry.dc.html": {
+      "x": 2720,
+      "y": 11600,
+      "w": 1280,
+      "h": 800,
+      "title": "Where groups and Opens in are set and used: every way in (light)"
     }
   },
   "createdOnFiles": {
@@ -426,7 +454,11 @@
     "ConnFindSources.dc.html",
     "ConnEditRefused.dc.html",
     "ConnNewFound.dc.html",
-    "ConnEntryPoints.dc.html"
+    "ConnEntryPoints.dc.html",
+    "ConnGroups.dc.html",
+    "ConnEditGroupSchema.dc.html",
+    "ConnOpensIn.dc.html",
+    "ConnGroupsEntry.dc.html"
   ],
   "pages": [],
   "title": "Jnana phase 9: agent mode"
