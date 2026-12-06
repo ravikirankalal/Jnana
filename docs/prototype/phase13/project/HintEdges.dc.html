@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Key hint edge cases</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; padding: 28px 44px; background: #F7F7F4; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; overflow: hidden">
+  <h1 style="margin: 0; font-size: 20px; font-weight: 600">The hints change with what a key would do</h1>
+  <div style="color: #5B616C; margin-top: 4px">A single word needs only Tab. A chosen row says what inserts it. The terminal never offers Enter, and a full line keeps only Tab.</div>
+  <div style="margin-top: 18px; display: flex; flex-direction: column; gap: 12px">
+    <div style="display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">One word.</span> <span style="color: #5B616C">Only Tab: there is nothing more for ⌘→ to take.</span></div><dc-import name="Scene" theme="light" state="wordPart" bare="{{yes}}" h="{{h}}" hint-size="1192px,40px"></dc-import></div>
+    <div style="display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">A row chosen with ↓.</span> <span style="color: #5B616C">The grey text becomes that row, and the hint says Tab and ↵ insert it. A chosen whole query says ↵ replaces instead (the replace board).</span></div><dc-import name="Scene" theme="light" state="chosenSeg" bare="{{yes}}" h="{{hc}}" hint-size="1192px,162px"></dc-import></div>
+    <div style="display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">Terminal, a word.</span> <span style="color: #5B616C">The same Tab hint after the prompt.</span></div><dc-import name="Scene" theme="light" state="termOne" bare="{{yes}}" h="{{h}}" hint-size="1192px,40px"></dc-import></div>
+    <div style="display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">Terminal, a row chosen.</span> <span style="color: #5B616C">Only Tab inserts; Enter runs the statement there, so it never appears in a hint.</span></div><dc-import name="Scene" theme="light" state="termChosen" bare="{{yes}}" h="{{h}}" hint-size="1192px,40px"></dc-import></div>
+    <div style="display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">A long line.</span> <span style="color: #5B616C">When the hints would run past the edge, the end keycap goes and only Tab stays at its stop. The list footer still names →.</span></div><dc-import name="Scene" theme="light" state="wrap" bare="{{yes}}" h="{{h}}" hint-size="1192px,40px"></dc-import></div>
+  </div>
+  <div style="margin-top: 22px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; line-height: 19px">
+    <div><div style="font-weight: 600">Dark theme</div><div style="color: #5B616C; margin-top: 4px">Hints use the line-number grey, 2.7:1 on the active line, below the darker first word at 3.3:1. See the dark boards.</div></div>
+    <div><div style="font-weight: 600">Only while grey text shows</div><div style="color: #5B616C; margin-top: 4px">Hints belong to the grey text and go with it: typing through, Esc or moving the caret removes both together.</div></div>
+    <div><div style="font-weight: 600">Read by screen readers</div><div style="color: #5B616C; margin-top: 4px">The suggestion is announced with its keys once, as “status, Tab; rest of clause, Command Right”, not repeated on every letter.</div></div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return { yes: true, h: 40, hc: 162 }; }
+}
+</script>
+</body>
+</html>

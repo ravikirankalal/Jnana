@@ -12,7 +12,7 @@
 <style>body{margin:0}</style>
 </helmet>
 <div style="width: 1280px; height: 800px; box-sizing: border-box; padding: 28px 44px; background: #F7F7F4; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; overflow: hidden">
-  <h1 style="margin: 0; font-size: 20px; font-weight: 600">A switch for each thing that suggests</h1>
+  <h1 style="margin: 0; font-size: 20px; font-weight: 600">A switch for each thing that suggests, and for the keys</h1>
   <div style="color: #5B616C; margin-top: 4px">Preferences › Editor. Each can be turned off alone; none changes what runs.</div>
   <div style="margin-top: 24px; display: flex; gap: 40px; align-items: flex-start">
     <div role="dialog" aria-label="Preferences" style="width: 760px; flex: none; background: #FBFBF9; border: 1px solid #DADAD2; border-radius: 8px; box-shadow: 0 6px 20px rgba(30,34,43,0.08); display: flex; overflow: hidden">
@@ -23,7 +23,7 @@
         <div style="font-size: 15px; font-weight: 600">Editor</div>
         <div style="margin-top: 16px; font-weight: 600">Suggestions</div>
         <div style="margin-top: 8px; display: flex; flex-direction: column">
-          <sc-for list="{{rows}}" as="r" hint-placeholder-count="4">
+          <sc-for list="{{rows}}" as="r" hint-placeholder-count="5">
             <div style="display: flex; gap: 16px; align-items: flex-start; padding: 11px 0; border-top: 1px solid #E5E5DF">
               <div style="flex: 1; min-width: 0">
                 <div style="font-weight: 500">{{r.t}}</div>
@@ -44,7 +44,7 @@
     </div>
     <div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 22px; line-height: 19px; padding-top: 4px">
       <div><div style="font-weight: 600">Off means today's behaviour</div><div style="color: #5B616C; margin-top: 4px">With all off, Tab indents and no list opens while typing. Ctrl+Space still opens the list on request.</div></div>
-      <div><div style="font-weight: 600">This connection, by default</div><div style="color: #5B616C; margin-top: 4px">Lines from other connections may name tables this one doesn't have. All connections suits people who run the same queries on staging and production.</div></div>
+      <div><div style="font-weight: 600">This connection only</div><div style="color: #5B616C; margin-top: 4px">Decided 6 Dec. Lines from other connections may name tables this one doesn't have, so the list never mixes them. ⌘Y still searches everything.</div></div>
       <div><div style="font-weight: 600">Saved results aren't needed</div><div style="color: #5B616C; margin-top: 4px">History rows come from the text of queries you ran, so they work on a connection that keeps no results. Words come from the schema alone.</div></div>
     </div>
   </div>
@@ -63,7 +63,8 @@ renderVals() {
   const rows = [
     Object.assign({ t: 'Show the top suggestion in grey', d: 'The next word, or the rest of a clause you wrote before. Tab takes a word, → takes all of it.', scope: false }, sw(true)),
     Object.assign({ t: 'List tables, columns and keywords', d: 'Up to four words at the top of the list, with the kind of each.', scope: false }, sw(true)),
-    Object.assign({ t: 'List lines and queries from your history', d: 'Parts that finish your line, then whole queries that replace it. The same queries as ⌘Y.', scope: true }, sw(true)),
+    Object.assign({ t: 'List lines and queries from your history', d: 'Parts that finish your line, then whole queries that replace it, from this connection only. The same queries as ⌘Y.', scope: false }, sw(true)),
+    Object.assign({ t: 'Show keys next to suggestions', d: 'Small keycaps in the grey text where each key would stop. After ten uses of each key they shrink to marks.', scope: false }, sw(true)),
     Object.assign({ t: 'Suggest at the terminal prompt', d: 'The same grey text and list in the terminal. Tab there takes a word instead of listing names.', scope: false }, sw(true))
   ];
   return { nav, rows };

@@ -66,7 +66,7 @@
   </div>
 </div>
 </x-dc>
-<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark"],"default":"light"},"state":{"editor":"enum","options":["main","mainShort","optB","segment","fuzzy","replace","st1","st2","st3","st4","wordPart","wordNext","wordCol","nohistory","oracle","mysql","typeA","typeB","typeC","terminal","bar"],"default":"main"},"h":{"editor":"int","default":520},"bare":{"editor":"boolean","default":false},"$preview":{"width":1192,"height":520}}'>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["light","dark"],"default":"light"},"state":{"editor":"enum","options":["main","mainShort","optB","segment","fuzzy","replace","st1","st2","st3","st4","wordPart","wordNext","wordCol","nohistory","oracle","mysql","typeA","typeB","typeC","terminal","hv1","hv2","learned","chosenSeg","termOne","termChosen","wrap"],"default":"main"},"h":{"editor":"int","default":520},"bare":{"editor":"boolean","default":false},"os":{"editor":"enum","options":["mac","pc"],"default":"mac"},"$preview":{"width":1192,"height":520}}'>
 class Component extends DCLogic {
   renderVals() {
     const dark = (this.props.theme ?? 'light') === 'dark';
@@ -75,11 +75,11 @@ class Component extends DCLogic {
     const t = dark ? {
       bg: '#17191E', chrome: '#1B1E24', muted: '#262A32', border: '#2C3039', popover: '#1E2128',
       fg: '#E4E2DC', mutedFg: '#9AA0AB', lineNo: '#5C6370', primary: '#7D9BF0', selBg: 'rgba(125,155,240,0.16)', activeLine: '#1E2128',
-      green: '#6CC3A9', kw: '#8EA8F5', str: '#6CC3A9', num: '#E0AE5C', com: '#6B7280', shadow: 'rgba(0,0,0,0.45)'
+      green: '#6CC3A9', kw: '#8EA8F5', str: '#6CC3A9', num: '#E0AE5C', com: '#6B7280', shadow: 'rgba(0,0,0,0.45)', hintLine: 'rgba(92,99,112,0.75)'
     } : {
       bg: '#F7F7F4', chrome: '#EFEFEA', muted: '#E5E5DF', border: '#DADAD2', popover: '#FBFBF9',
       fg: '#1E222B', mutedFg: '#5B616C', lineNo: '#9A9EA6', primary: '#2D56C8', selBg: 'rgba(45,86,200,0.12)', activeLine: '#EFEFE9',
-      green: '#2E8070', kw: '#2D56C8', str: '#2E7A6B', num: '#8F5A0D', com: '#80858E', shadow: 'rgba(30,34,43,0.12)'
+      green: '#2E8070', kw: '#2D56C8', str: '#2E7A6B', num: '#8F5A0D', com: '#80858E', shadow: 'rgba(30,34,43,0.12)', hintLine: 'rgba(154,158,166,0.7)'
     };
     const sans = 'Inter, sans-serif';
     const mono = "'JetBrains Mono', monospace";
@@ -96,6 +96,13 @@ class Component extends DCLogic {
     const part = ([txt, kind]) => kind === 'caret' ? [caret]
       : kind === 'ghost' ? [{ t: txt, style: 'color: ' + t.lineNo + ';' }]
       : kind === 'ghost1' ? [{ t: txt, style: 'color: ' + t.com + ';' }]
+      : kind === 'key' ? [{ t: txt, style: 'display: inline-flex; align-items: center; height: 15px; padding: 0 4px; margin: 0 5px; box-sizing: border-box; border: 1px solid ' + t.hintLine + '; border-radius: 3px; font-family: ' + sans + '; font-size: 11px; line-height: 1; color: ' + t.lineNo + '; vertical-align: 1px; white-space: nowrap;' }]
+      : kind === 'hl' ? [{ t: txt, style: 'font-family: ' + sans + '; font-size: 11px; color: ' + t.lineNo + '; margin-right: 6px; white-space: nowrap;' }]
+      : kind === 'ghostU1' ? [{ t: txt, style: 'color: ' + t.com + '; text-decoration: underline solid ' + t.lineNo + '; text-decoration-thickness: 1px; text-underline-offset: 4px;' }]
+      : kind === 'ghostU2' ? [{ t: txt, style: 'color: ' + t.lineNo + '; text-decoration: underline dotted ' + t.lineNo + '; text-decoration-thickness: 1px; text-underline-offset: 4px;' }]
+      : kind === 'lineSolid' ? [{ t: '', style: 'display: inline-block; width: 14px; height: 0; border-bottom: 1px solid ' + t.lineNo + '; vertical-align: middle; margin-right: 8px;' }]
+      : kind === 'lineDot' ? [{ t: '', style: 'display: inline-block; width: 14px; height: 0; border-bottom: 1px dotted ' + t.lineNo + '; vertical-align: middle; margin-right: 8px;' }]
+      : kind === 'tick' ? [{ t: '', style: 'display: inline-block; width: 1px; height: 11px; margin: 0 4px; background: ' + t.hintLine + '; vertical-align: -1px;' }]
       : kind === 'struck' ? [{ t: txt, style: 'color: ' + t.mutedFg + '; text-decoration: line-through; text-decoration-color: ' + t.mutedFg + ';' }]
       : kind === 'com' ? [{ t: txt, style: 'color: ' + t.com + ';' }]
       : kind === 'out' ? [{ t: txt, style: 'color: ' + t.mutedFg + '; white-space: pre;' }]
@@ -116,6 +123,8 @@ class Component extends DCLogic {
     const Q = (name, sql, where, when, sel) => ({ kind: 'query', name: brackets(name, (w) => [{ t: w, style: '' }]), segs: brackets(sql, (w) => hl(w)), where, when, sel: !!sel });
     const SEP = { kind: 'sep' };
 
+    const pc = this.props.os === 'pc';
+    const TAB = ['Tab', 'key'], ALL = [pc ? 'Ctrl+→' : '⌘→', 'key'], ENT = [pc ? 'Enter' : '↵', 'key'];
     const S = {};
     const refundsHead = [L(['-- jnana: Approved refunds in the last 30 days', 'com']), L(['select r.id, r.amount, c.full_name', 'sql']), L(['from refunds r join customers c on c.id = r.customer_id', 'sql']), L(["where r.created_at > now() - interval '30 days';", 'sql']), L(['', 'sql'])];
     const ordWords = [W('ord', 'ers', 'table · often used'), W('ord', 'er_items', 'table'), W('ord', 'er_events', 'table'), W('ord', 'er', 'keyword')];
@@ -125,7 +134,7 @@ class Component extends DCLogic {
       Q('[Ord]ers still open, by status', "select status, count(*) from [ord]ers where shipped_at is null group by 1", 'month_end.sql:12', 'Mon')
     ];
     const keysIdle = [{ k: 'Tab', t: 'One word' }, { k: '→', t: 'All of it' }, { k: '↓', t: 'Choose' }, { k: 'Esc', t: 'Hide' }];
-    const ordLine = L(['select * from ord', 'sql'], ['', 'caret'], ['ers', 'ghost']);
+    const ordLine = L(['select * from ord', 'sql'], ['', 'caret'], ['ers', 'ghost'], TAB);
 
     S.main = { frame: 'editor', tabs: ['refunds_review.sql', 'shop-pg scratch'], conn: 'shop-pg', lines: refundsHead.concat([ordLine]),
       dd: { rows: ordWords.concat([SEP], ordHist), foot: 'History from shop-pg', keys: keysIdle } };
@@ -142,7 +151,7 @@ class Component extends DCLogic {
 
     const clauseGhost = " = 'paid' and placed_at >= date_trunc('month', now())";
     S.segment = { frame: 'editor', tabs: ['month_end.sql', 'shop-pg scratch'], conn: 'shop-pg',
-      lines: [L(['-- jnana: Paid orders this month', 'com']), L(['select id, customer_id, total', 'sql']), L(['from orders', 'sql']), L(['where ', 'sql'], ['', 'caret'], ['status', 'ghost1'], [clauseGhost, 'ghost'])],
+      lines: [L(['-- jnana: Paid orders this month', 'com']), L(['select id, customer_id, total', 'sql']), L(['from orders', 'sql']), L(['where ', 'sql'], ['', 'caret'], ['status', 'ghost1'], TAB, [clauseGhost, 'ghost'], ALL)],
       dd: { rows: [
         G('', "status = 'paid' and placed_at >= date_trunc('month', now())", 'month_end.sql:4', '07:12'),
         G('', 'customer_id = 1042', 'Query 3', '06:58'),
@@ -159,38 +168,42 @@ class Component extends DCLogic {
     ];
     S.fuzzy = { frame: 'editor', tabs: ['shop-pg scratch', 'refunds_review.sql'], conn: 'shop-pg', lines: [L(['refunds appr', 'sql'], ['', 'caret'])],
       dd: { rows: fz(false), foot: 'Queries from shop-pg', keys: [{ k: '↓', t: 'Choose' }, { k: 'Esc', t: 'Hide' }] } };
-    S.replace = { frame: 'editor', tabs: ['shop-pg scratch', 'refunds_review.sql'], conn: 'shop-pg', lines: [L(['refunds appr', 'struck'])],
+    S.replace = { frame: 'editor', tabs: ['shop-pg scratch', 'refunds_review.sql'], conn: 'shop-pg', lines: [L(['refunds appr', 'struck'], ENT, ['replaces', 'hl'])],
       dd: { rows: fz(true).slice(0, 2), foot: 'Replaces the statement, struck through above', keys: [{ k: 'Enter', t: 'Replace' }, { k: 'Esc', t: 'Hide' }] } };
 
-    S.st1 = { frame: 'editor', tabs: ['month_end.sql'], conn: 'shop-pg', lines: [L(['select id, total from orders where ', 'sql'], ['', 'caret'], ['status', 'ghost1'], [clauseGhost, 'ghost'])] };
-    S.st2 = { frame: 'editor', tabs: ['month_end.sql'], conn: 'shop-pg', lines: [L(['select id, total from orders where status ', 'sql'], ['', 'caret'], ['=', 'ghost1'], [" 'paid' and placed_at >= date_trunc('month', now())", 'ghost'])] };
-    S.st3 = { frame: 'editor', tabs: ['month_end.sql'], conn: 'shop-pg', lines: [L(['select id, total from orders where status = ', 'sql'], ['', 'caret'], ["'paid'", 'ghost1'], [" and placed_at >= date_trunc('month', now())", 'ghost'])] };
+    S.st1 = { frame: 'editor', tabs: ['month_end.sql'], conn: 'shop-pg', lines: [L(['select id, total from orders where ', 'sql'], ['', 'caret'], ['status', 'ghost1'], TAB, [clauseGhost, 'ghost'], ALL)] };
+    S.st2 = { frame: 'editor', tabs: ['month_end.sql'], conn: 'shop-pg', lines: [L(['select id, total from orders where status ', 'sql'], ['', 'caret'], ['=', 'ghost1'], TAB, [" 'paid' and placed_at >= date_trunc('month', now())", 'ghost'], ALL)] };
+    S.st3 = { frame: 'editor', tabs: ['month_end.sql'], conn: 'shop-pg', lines: [L(['select id, total from orders where status = ', 'sql'], ['', 'caret'], ["'paid'", 'ghost1'], TAB, [" and placed_at >= date_trunc('month', now())", 'ghost'], ALL)] };
     S.st4 = { frame: 'editor', tabs: ['month_end.sql'], conn: 'shop-pg', lines: [L(["select id, total from orders where status = 'paid' and placed_at >= date_trunc('month', now())", 'sql'], ['', 'caret'])] };
 
+    // Hint variants for a clause: V1 legend at the end, V2 underlines, V3 keys at their stops (= st1).
+    const pre = ['select id, total from orders where ', 'sql'];
+    S.hv1 = { frame: 'editor', tabs: ['month_end.sql'], conn: 'shop-pg', lines: [L(pre, ['', 'caret'], ['status', 'ghost1'], [clauseGhost, 'ghost'], ['', 'hl'], TAB, ['status', 'hl'], ALL, ['all of it', 'hl'])] };
+    S.hv2 = { frame: 'editor', tabs: ['month_end.sql'], conn: 'shop-pg', lines: [L(pre, ['', 'caret'], ['status', 'ghostU1'], [clauseGhost, 'ghostU2'], TAB, ['', 'lineSolid'], ALL, ['', 'lineDot'])] };
+    S.learned = { frame: 'editor', tabs: ['month_end.sql'], conn: 'shop-pg', lines: [L(pre, ['', 'caret'], ['status', 'ghost1'], ['', 'tick'], [clauseGhost, 'ghost'], ['', 'tick'])] };
+    S.chosenSeg = { frame: 'editor', tabs: ['month_end.sql'], conn: 'shop-pg', lines: [L(['where ', 'sql'], ['', 'caret'], ['customer_id = 1042', 'ghost'], TAB, ENT, ['insert', 'hl'])],
+      dd: { rows: [G('', "status = 'paid' and placed_at >= date_trunc('month', now())", 'month_end.sql:4', '07:12'), G('', 'customer_id = 1042', 'Query 3', '06:58', true), G('', "placed_at > now() - interval '7 days'", 'Terminal', 'Mon')],
+        foot: 'History from shop-pg', keys: [{ k: pc ? 'Enter' : '↵', t: 'Insert' }, { k: 'Tab', t: 'Insert' }, { k: 'Esc', t: 'Hide' }] } };
+    S.termOne = { frame: 'editor', tabs: [], conn: '', gutter: false, lines: [L(['shop=> ', 'prompt'], ['select * from ord', 'sql'], ['', 'caret'], ['ers', 'ghost'], TAB)] };
+    S.termChosen = { frame: 'editor', tabs: [], conn: '', gutter: false, lines: [L(['shop=> ', 'prompt'], ['select * from ord', 'sql'], ['', 'caret'], ["ers where status = 'paid' and placed_at >= date_trunc('month', now())", 'ghost'], TAB, ['insert', 'hl'])] };
+    S.wrap = { frame: 'editor', tabs: ['month_end.sql'], conn: 'shop-pg', lines: [L(['select o.id, o.total, c.full_name, c.email from orders o join customers c on c.id = o.customer_id where ', 'sql'], ['', 'caret'], ['o.status', 'ghost1'], TAB, [" = 'paid' and o.placed_at >= date_trunc('month', now())", 'ghost'])] };
     S.wordPart = { frame: 'editor', tabs: ['shop-pg scratch'], conn: 'shop-pg', lines: [ordLine] };
-    S.wordNext = { frame: 'editor', tabs: ['shop-pg scratch'], conn: 'shop-pg', lines: [L(['select * from orders ', 'sql'], ['', 'caret'], ['where', 'ghost'])] };
-    S.wordCol = { frame: 'editor', tabs: ['shop-pg scratch'], conn: 'shop-pg', lines: [L(['select * from orders where st', 'sql'], ['', 'caret'], ['atus', 'ghost'])] };
-    S.nohistory = { frame: 'editor', tabs: ['shop-staging scratch'], conn: 'shop-staging', lines: [L(['select * from cust', 'sql'], ['', 'caret'], ['omers', 'ghost'])] };
-    S.oracle = { frame: 'editor', tabs: ['nfs-ora scratch'], conn: 'nfs-ora, Oracle', lines: [L(['select batch_id, amount from nfs_settlement_batch', 'sql']), L(['order by batch_date desc', 'sql']), L(['fetch ', 'sql'], ['', 'caret'], ['first', 'ghost'])] };
-    S.mysql = { frame: 'editor', tabs: ['shop-mariadb scratch'], conn: 'shop-mariadb, MariaDB', lines: [L(['select * from `order_', 'sql'], ['', 'caret'], ['items`', 'ghost'])] };
+    S.wordNext = { frame: 'editor', tabs: ['shop-pg scratch'], conn: 'shop-pg', lines: [L(['select * from orders ', 'sql'], ['', 'caret'], ['where', 'ghost'], TAB)] };
+    S.wordCol = { frame: 'editor', tabs: ['shop-pg scratch'], conn: 'shop-pg', lines: [L(['select * from orders where st', 'sql'], ['', 'caret'], ['atus', 'ghost'], TAB)] };
+    S.nohistory = { frame: 'editor', tabs: ['shop-staging scratch'], conn: 'shop-staging', lines: [L(['select * from cust', 'sql'], ['', 'caret'], ['omers', 'ghost'], TAB)] };
+    S.oracle = { frame: 'editor', tabs: ['nfs-ora scratch'], conn: 'nfs-ora, Oracle', lines: [L(['select batch_id, amount from nfs_settlement_batch', 'sql']), L(['order by batch_date desc', 'sql']), L(['fetch ', 'sql'], ['', 'caret'], ['first', 'ghost'], TAB)] };
+    S.mysql = { frame: 'editor', tabs: ['shop-mariadb scratch'], conn: 'shop-mariadb, MariaDB', lines: [L(['select * from `order_', 'sql'], ['', 'caret'], ['items`', 'ghost'], TAB)] };
     S.typeA = { frame: 'editor', tabs: ['shop-pg scratch'], conn: 'shop-pg', lines: [ordLine],
       dd: { rows: [ordWords[0], ordWords[1], ordWords[3], SEP, ordHist[0]], foot: '', keys: [] } };
-    S.typeB = { frame: 'editor', tabs: ['shop-pg scratch'], conn: 'shop-pg', lines: [L(['select * from orde', 'sql'], ['', 'caret'], ['rs', 'ghost'])],
+    S.typeB = { frame: 'editor', tabs: ['shop-pg scratch'], conn: 'shop-pg', lines: [L(['select * from orde', 'sql'], ['', 'caret'], ['rs', 'ghost'], TAB)],
       dd: { rows: [W('orde', 'rs', 'table · often used'), W('orde', 'r_items', 'table'), W('orde', 'r', 'keyword'), SEP,
         G('select * from orde', "rs where status = 'paid' and placed_at >= date_trunc('month', now())", 'month_end.sql:4', '07:12')], foot: '', keys: [] } };
     S.typeC = { frame: 'editor', tabs: ['shop-pg scratch'], conn: 'shop-pg', lines: [L(['select * from ordx', 'sql'], ['', 'caret'])] };
     S.terminal = { frame: 'term', conn: 'PostgreSQL 16 · shop-pg · pid 30112', gutter: false,
       lines: [L(['shop=> ', 'prompt'], ['select count(*) from refunds;', 'sql']), L([' count', 'out']), L(['-------', 'out']), L(['   418', 'out']), L(['(1 row)   Time: 3.104 ms', 'out']), L(['', 'out']), L(['', 'out']), L(['', 'out']), L(['', 'out']), L(['', 'out']), L(['', 'out']), L(['', 'out']),
-        L(['shop=> ', 'prompt'], ['select * from ord', 'sql'], ['', 'caret'], ['ers', 'ghost'])],
+        L(['shop=> ', 'prompt'], ['select * from ord', 'sql'], ['', 'caret'], ['ers', 'ghost'], TAB)],
       up: true, promptCols: 7,
       dd: { rows: [ordWords[0], ordWords[1], ordWords[3], SEP, ordHist[0], ordHist[1]], foot: '⌃R searches all your history', keys: [{ k: 'Tab', t: 'One word' }, { k: '→', t: 'All of it' }, { k: '↑', t: 'Choose' }] } };
-    S.bar = { frame: 'bar', tabs: ['orders'], conn: 'shop-pg', gutter: false, barCols: 6,
-      lines: [L(['where ', 'sql'], ["status = 'paid' and pl", 'sql'], ['', 'caret'], ['aced_at', 'ghost'])],
-      dd: { rows: [
-        W("status = 'paid' and pl", 'aced_at', 'column'), SEP,
-        G("status = 'paid' and pl", "aced_at >= date_trunc('month', now())", 'Filter on orders', '07:12'),
-        G("status = 'paid' and pl", "aced_at > now() - interval '7 days'", 'Filter on orders', 'Mon')
-      ], foot: 'Filters you used on orders', keys: keysIdle } };
 
     const sc = S[state] || S.main;
     const isEditor = sc.frame === 'editor', isTerm = sc.frame === 'term', isBar = sc.frame === 'bar';

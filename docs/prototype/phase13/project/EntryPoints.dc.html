@@ -19,7 +19,7 @@
       <div style="font-weight: 600">Places</div>
       <table style="margin-top: 8px; width: 100%; border-collapse: collapse; font-size: 12.5px; line-height: 17px">
         <thead><tr style="text-align: left; color: #5B616C"><th scope="col" style="padding: 0 10px 5px 0; font-weight: 500">Where you type</th><th scope="col" style="padding: 0 10px 5px 0; font-weight: 500">What appears</th><th scope="col" style="padding: 0 0 5px 0; font-weight: 500; width: 76px">Status</th></tr></thead>
-        <tbody><sc-for list="{{places}}" as="r" hint-placeholder-count="7"><tr style="border-top: 1px solid #DADAD2"><td style="padding: 5px 10px 5px 0; font-weight: 500; vertical-align: top">{{r.a}}</td><td style="padding: 5px 10px 5px 0; color: #5B616C; vertical-align: top">{{r.b}}</td><td style="{{r.st}}">{{r.s}}</td></tr></sc-for></tbody>
+        <tbody><sc-for list="{{places}}" as="r" hint-placeholder-count="6"><tr style="border-top: 1px solid #DADAD2"><td style="padding: 5px 10px 5px 0; font-weight: 500; vertical-align: top">{{r.a}}</td><td style="padding: 5px 10px 5px 0; color: #5B616C; vertical-align: top">{{r.b}}</td><td style="{{r.st}}">{{r.s}}</td></tr></sc-for></tbody>
       </table>
     </div>
     <div>
@@ -47,7 +47,6 @@ renderVals() {
     row('Query tabs', 'Grey text, and a list of words then history', 'Changes'),
     row('Scratch and .sql files', 'The same as query tabs', 'Changes'),
     row('Terminal prompt', 'Both; the list opens upward. File paths and client commands keep today\u2019s list', 'Changes'),
-    row('Table query bar, SQL mode', 'Read-only today; made editable, its where clause gets both', 'Proposal'),
     row('Editing a cell', 'Nothing: it takes a value, not SQL', 'Unchanged'),
     row('Pill value fields', 'Nothing, as today', 'Unchanged'),
     row('Queries in \u2318K and \u2318Y', 'The same rows; the list borrows them', 'Unchanged')
@@ -55,10 +54,10 @@ renderVals() {
   const keys = [
     row('Tab', 'Takes one word of the grey text, else indents. In the terminal it no longer lists names. The palette and \u2303R search keep Tab for scopes', 'Changes'),
     row('\u2192, \u2318\u2192, Ctrl+\u2192', 'At the end of a line with grey text: take all of it. Today they move to the next line there', 'Changes'),
-    row('Enter', 'A new line until a row is chosen. At the prompt and in the bar it still runs or applies', 'Unchanged'),
+    row('Enter', 'A new line until a row is chosen. At the terminal prompt it still runs', 'Unchanged'),
     row('\u2193 \u2191', 'Choose a row while the list shows; otherwise move the caret or step through terminal history', 'Changes'),
     row('Esc', 'Hides the list, then the grey text. Only then does it reach the tab, the find bar or a running query', 'Changes'),
-    row('Ctrl+Space', 'Opens the list now. Unbound in the app today. macOS uses it to switch input sources when more than one is on; \u2325Esc works too', 'New'),
+    row('Ctrl+Space', 'Opens the list now. Unbound in the app today. \u2325Esc on a Mac, where Ctrl+Space may switch input sources', 'New'),
     row('\u2318\u21b5 \u2318\u21e7\u21b5', 'Run what is typed; a suggestion is never run', 'Unchanged'),
     row('\u2318Y / Ctrl+H', 'Opens all your queries, for when the list is not enough', 'Unchanged'),
     row('\u2303R', 'Full terminal history search', 'Unchanged')

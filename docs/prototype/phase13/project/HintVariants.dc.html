@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Key hint variants</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>body{margin:0}</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; padding: 28px 44px; background: #F7F7F4; color: #1E222B; font-family: Inter, sans-serif; font-size: 13px; overflow: hidden">
+  <h1 style="margin: 0; font-size: 20px; font-weight: 600">Which key takes which part: three ways to say it in the grey text</h1>
+  <div style="color: #5B616C; margin-top: 4px">The same remembered clause in each. The keys sit in the grey text itself, in the same grey, smaller than the code.</div>
+  <div style="margin-top: 18px; display: flex; flex-direction: column; gap: 12px">
+    <div style="display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">A. A legend at the end.</span> <span style="color: #5B616C">Each key is followed by what it takes. Plain, but the eye has to travel back along the line to find <span style="font-family: 'JetBrains Mono', monospace">status</span>.</span></div><dc-import name="Scene" theme="light" state="hv1" bare="{{yes}}" h="{{h}}" hint-size="1192px,40px"></dc-import></div>
+    <div style="display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">B. Underlines.</span> <span style="color: #5B616C">A solid line under the first word, a dotted one under the rest, matched by the marks after each key. Exact, but two line styles to decode.</span></div><dc-import name="Scene" theme="light" state="hv2" bare="{{yes}}" h="{{h}}" hint-size="1192px,40px"></dc-import></div>
+    <div style="display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">C. Keys at their stops. Recommended.</span> <span style="color: #5B616C">Each key sits where it would leave the caret: Tab right after <span style="font-family: 'JetBrains Mono', monospace">status</span>, ⌘→ at the end. The position is the explanation.</span></div><dc-import name="Scene" theme="light" state="st1" bare="{{yes}}" h="{{h}}" hint-size="1192px,40px"></dc-import></div>
+  </div>
+  <div style="margin-top: 22px; font-weight: 600">After you've used them</div>
+  <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 12px">
+    <div style="display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">Once you have used Tab and ⌘→ ten times each.</span> <span style="color: #5B616C">Until then the line looks like C. Then the keycaps shrink to hairline marks at the same stops, so the line stays calm and the stops stay visible.</span></div><dc-import name="Scene" theme="light" state="learned" bare="{{yes}}" h="{{h}}" hint-size="1192px,40px"></dc-import></div>
+    <div style="display: flex; flex-direction: column; gap: 6px"><div><span style="font-weight: 600">Windows and Linux.</span> <span style="color: #5B616C">Ctrl+→ in place of ⌘→; ↵ is written Enter. Everything else is the same.</span></div><dc-import name="Scene" theme="light" state="st1" bare="{{yes}}" h="{{h}}" os="pc" hint-size="1192px,40px"></dc-import></div>
+  </div>
+  <div style="margin-top: 22px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; line-height: 19px">
+    <div><div style="font-weight: 600">Why C</div><div style="color: #5B616C; margin-top: 4px">It needs no legend and no second line style: the gap after a keycap is where that key takes you. It also degrades well, to marks at the same places.</div></div>
+    <div><div style="font-weight: 600">Quieter than the first word</div><div style="color: #5B616C; margin-top: 4px">Keycaps use the line-number grey and an 11 px label, below the darker first word, so the suggestion still reads first. A hairline outline, no fill.</div></div>
+    <div><div style="font-weight: 600">Recommend shortening: yes</div><div style="color: #5B616C; margin-top: 4px">Hints teach; after ten uses of each key they become marks. Preferences › Editor turns them off entirely, marks included.</div></div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return { yes: true, h: 40 }; }
+}
+</script>
+</body>
+</html>
