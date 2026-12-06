@@ -159,8 +159,8 @@ fn a_pasted_string_fills_the_form_and_leaves_the_password(cx: &mut TestAppContex
     assert_eq!(value(cx, &view, |d| &d.inputs.user), "jnana");
     let preview = view.read_with(cx, |d, cx| super::logic::preview(&d.preview_profile(cx)));
     assert_eq!(preview, "postgres://jnana@db.prod.internal:5432/shop?sslmode=require");
-    let summary = view.read_with(cx, |d, cx| super::logic::advanced_summary(&d.preview_profile(cx)));
-    assert_eq!(summary, "TLS required");
+    let summary = view.read_with(cx, |d, cx| super::logic::page_summary(super::logic::Page::Tls, &d.preview_profile(cx), ""));
+    assert_eq!(summary, "Required");
     look(cx, window, |window, _| {
         assert_eq!(window.find("password").focused(), Some(true), "only the password is left");
         assert!(window.try_find("filled-note").is_some());

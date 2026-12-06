@@ -94,59 +94,6 @@ pub fn color_label(color: Option<TabColor>) -> &'static str {
     color.map_or("No colour", |c| c.label())
 }
 
-/// `bastion` from `bastion.nfs.internal` (an IP stays whole).
-fn short_host(host: &str) -> &str {
-    if host.parse::<std::net::IpAddr>().is_ok() {
-        return host;
-    }
-    host.split('.').next().filter(|h| !h.is_empty()).unwrap_or(host)
-}
-
-fn tls_short(mode: TlsMode) -> &'static str {
-    match mode {
-        TlsMode::Off => "TLS off",
-        TlsMode::Prefer => "TLS preferred",
-        TlsMode::Require => "TLS required",
-        TlsMode::VerifyCa => "TLS verify CA",
-        TlsMode::VerifyFull => "TLS full",
-    }
-}
-
-/// The summary beside "Advanced options": what differs from the defaults.
-/// `None` when nothing does (PostgreSQL), "Session defaults" (Oracle).
-pub fn advanced_summary(p: &ConnectionProfile) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(ssh) = &p.ssh {
-        parts.push(format!("SSH via {}", short_host(&ssh.host)));
-    }
-    match p.engine {
-        Engine::MySql => {
-            parts.push(tls_short(p.tls_mode).into());
-            let charset = &p.engine_settings.mysql.charset;
-            parts.push(if charset.is_empty() { "utf8mb4".into() } else { charset.clone() });
-        }
-        _ if p.tls_mode != TlsMode::default_for(p.engine) => parts.push(tls_short(p.tls_mode).into()),
-        _ => {}
-    }
-    if p.read_only {
-        parts.push("Read-only".into());
-    }
-    if p.confirm_commits {
-        parts.push("Confirm commits".into());
-    }
-    if p.reconnect == ReconnectMode::Manual {
-        parts.push("Manual reconnect".into());
-    }
-    let pool = jnana_db::clamp_sessions(p.max_sessions);
-    if pool != jnana_db::DEFAULT_MAX_SESSIONS {
-        parts.push(format!("Up to {pool} connections"));
-    }
-    if parts.is_empty() {
-        return if p.engine == Engine::Oracle { "Session defaults".into() } else { "None".into() };
-    }
-    parts.join(" · ")
-}
-
 /// "Read-only" in the Safety summary: who enforces it (approved mockup 2.3).
 pub fn read_only_summary(engine: Engine) -> &'static str {
     if engine.capabilities().server_read_only { "Read-only, enforced by the server" } else { "Read-only, checked by Jnana" }
@@ -204,7 +151,7 @@ pub fn oracle_read_only_advice(p: &ConnectionProfile) -> Option<Advice> {
 /// The hint under "Reconnect after a lost session" (approved mockup 3.0d).
 pub const RECONNECT_HINT: &str = "Manual: after a lost session nothing runs until you choose Reconnect, and you see what was lost first. Automatic: the next statement reconnects. Production connections start on Manual.";
 
-/// The Advanced sections of an engine, in order.
+/// A settings section, shown on a page (see [`Page::sections`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SectionKey {
     Ssh,
@@ -224,15 +171,6 @@ pub enum SectionKey {
 }
 
 impl SectionKey {
-    pub fn for_engine(engine: Engine) -> &'static [SectionKey] {
-        use SectionKey::*;
-        match engine {
-            Engine::Postgres => &[Ssh, Tls, Safety, Connections, PgSettings, SessionSql, PasswordSource],
-            Engine::MySql => &[Ssh, Tls, Safety, Connections, MyCharset, MyTimeZone, MySqlMode],
-            Engine::Oracle => &[Ssh, Tls, Safety, Connections, OraWallet, OraTns, OraNls],
-        }
-    }
-
     pub fn title(self) -> &'static str {
         use SectionKey::*;
         match self {
@@ -249,26 +187,6 @@ impl SectionKey {
             OraWallet => "Wallet: stored credentials and certificates",
             OraTns => "Import tnsnames.ora",
             OraNls => "NLS: date and number formats",
-        }
-    }
-
-    /// A stable id fragment.
-    pub fn id(self) -> &'static str {
-        use SectionKey::*;
-        match self {
-            Ssh => "ssh",
-            Tls => "tls",
-            Safety => "safety",
-            Connections => "connections",
-            PgSettings => "pg",
-            SessionSql => "session-sql",
-            PasswordSource => "password-source",
-            MyCharset => "charset",
-            MyTimeZone => "time-zone",
-            MySqlMode => "sql-mode",
-            OraWallet => "wallet",
-            OraTns => "tnsnames",
-            OraNls => "nls",
         }
     }
 }
@@ -885,21 +803,18 @@ mod tests {
     }
 
     #[test]
-    fn summarises_advanced_options() {
+    fn summarises_each_page() {
         let mut p = pg();
-        assert_eq!(advanced_summary(&p), "None");
-        p.tls_mode = TlsMode::Require;
-        assert_eq!(advanced_summary(&p), "TLS required");
-        p.ssh = Some(jnana_db::SshTunnel::new("bastion.nfs.internal", "deploy"));
+        assert_eq!(page_summary(Page::Tls, &p, ""), "Preferred");
+        assert_eq!(page_summary(Page::Ssh, &p, ""), "Off");
+        assert_eq!(page_summary(Page::Session, &p, ""), "Default");
         p.tls_mode = TlsMode::VerifyFull;
-        p.read_only = true;
-        assert_eq!(advanced_summary(&p), "SSH via bastion · TLS full · Read-only");
-        assert_eq!(advanced_summary(&ConnectionProfile::new(Engine::MySql)), "TLS preferred · utf8mb4");
-        assert_eq!(advanced_summary(&ConnectionProfile::new(Engine::Oracle)), "Session defaults");
-        p.row_limit = Some(10_000);
-        assert_eq!(section_summary(SectionKey::Safety, &p, 0), "Read-only, enforced by the server · 10,000 rows");
-        assert_eq!(section_summary(SectionKey::Tls, &p, 0), "Required · verify full");
-        assert_eq!(section_summary(SectionKey::Ssh, &p, 0), "Via bastion.nfs.internal");
+        p.ssh = Some(jnana_db::SshTunnel::new("bastion.nfs.internal", "deploy"));
+        assert_eq!(page_summary(Page::Tls, &p, ""), "Required · verify full");
+        assert_eq!(page_summary(Page::Ssh, &p, ""), "Via bastion.nfs.internal");
+        assert_eq!(page_summary(Page::Session, &ConnectionProfile::new(Engine::MySql), ""), "utf8mb4");
+        assert_eq!(page_summary(Page::Session, &ConnectionProfile::new(Engine::Oracle), ""), "No wallet · NLS default");
+        assert_eq!(Page::Session.title(Engine::Oracle), "Oracle session");
     }
 
     fn error(stage: Stage, kind: ConnectErrorKind, title: &str, hint: &str, fix: Option<Fix>) -> ConnectError {
@@ -1053,7 +968,7 @@ mod tests {
         let old = p.clone();
         p.reconnect = ReconnectMode::Manual;
         assert_eq!(section_summary(SectionKey::Safety, &p, 0), "Confirm commits · Manual reconnect");
-        assert_eq!(advanced_summary(&p), "Confirm commits · Manual reconnect");
+        assert_eq!(page_summary(Page::Safety, &p, "ask before writes"), "Confirm commits · Manual reconnect · agents ask before writes");
         let c = changes(&old, &p);
         assert!(c.iter().any(|c| c.label == "Reconnect" && c.old == "Automatic" && c.new == "Manual"), "{c:?}");
         assert_eq!(section_summary(SectionKey::Safety, &old, 0), "Confirm commits");
@@ -1062,9 +977,7 @@ mod tests {
     #[test]
     fn connections_section_for_every_engine() {
         for e in [Engine::Postgres, Engine::MySql, Engine::Oracle] {
-            let keys = SectionKey::for_engine(e);
-            let safety = keys.iter().position(|k| *k == SectionKey::Safety).unwrap();
-            assert_eq!(keys[safety + 1], SectionKey::Connections, "right after Safety");
+            assert_eq!(Page::Connections.sections(e), [SectionKey::Connections]);
         }
         let mut p = pg();
         assert_eq!(section_summary(SectionKey::Connections, &p, 0), "Up to 4 for queries · 1 for the schema");
@@ -1072,7 +985,7 @@ mod tests {
         // Not only with Confirm commits any more.
         p.max_sessions = 6;
         assert_eq!(section_summary(SectionKey::Connections, &p, 0), "Up to 6 for queries · 1 for the schema");
-        assert_eq!(advanced_summary(&p), "Up to 6 connections");
+        assert_eq!(page_summary(Page::Connections, &p, ""), "Up to 6 for queries");
     }
 
     #[test]

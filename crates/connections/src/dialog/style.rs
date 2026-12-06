@@ -89,20 +89,6 @@ pub fn segmented(
         .children(options.iter().map(|o| Tab::new().label(*o).flex_1()))
 }
 
-/// A segmented choice that keeps its natural width.
-pub fn segmented_compact(
-    id: impl Into<ElementId>,
-    options: &[&'static str],
-    selected: usize,
-    on_change: impl Fn(&usize, &mut Window, &mut App) + 'static,
-) -> TabBar {
-    TabBar::new(id)
-        .segmented()
-        .selected_index(selected)
-        .on_click(on_change)
-        .children(options.iter().map(|o| Tab::new().label(*o)))
-}
-
 /// An inline error under a field: the title in danger, what to do in the
 /// body colour, then the actions (fix and retry, Copy details).
 pub fn inline_error(title: &str, body: &str, actions: AnyElement, theme: &Theme) -> Div {
