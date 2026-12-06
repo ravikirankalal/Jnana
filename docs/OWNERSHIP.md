@@ -244,7 +244,8 @@ pub mod found {
 }
 ```
 
-`ConnectionProfile` gains `pub origin: Option<Origin>` (serde default, old
+(`found::Origin` is not re-exported at the root: `jnana_db::Origin` is the activity log's.)
+`ConnectionProfile` gains `pub origin: Option<found::Origin>` (serde default, old
 stores load): `Origin { key, sources: Vec<SourceRef>, imported_at: SystemTime,
 last_sign_in: Option<(SignInKind, SystemTime)>, scripts, history }` so found
 connections keep where they came from. `discover::local()` stays for the
