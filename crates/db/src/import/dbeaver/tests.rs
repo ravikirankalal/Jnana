@@ -165,6 +165,9 @@ fn reads_connections_as_profiles() {
     assert_eq!(prod.open_in, Some(("shop".into(), Some("public".into()))));
     assert_eq!(prod.folder.as_deref(), Some("Shop"));
     assert_eq!(prod.project, "General");
+    // Phase 11f: the folder is the group, the default schema is Opens in.
+    assert_eq!((p.group.as_deref(), p.opens_in.as_deref()), (Some("Shop"), Some("public")));
+    assert_eq!(p.password_source, crate::PasswordSource::Keychain);
     assert_eq!(p.tls_mode, TlsMode::VerifyFull);
     assert_eq!(p.ca_cert.as_deref(), Some(Path::new("/etc/ca.pem")));
     let ssh = p.ssh.as_ref().unwrap();
@@ -186,6 +189,7 @@ fn reads_connections_as_profiles() {
     assert_eq!(ora.profile.engine_settings.oracle.connect_by, OracleConnectBy::Sid);
     assert_eq!(ora.profile.database, "BILL");
     assert!(ora.profile.password.is_empty());
+    assert_eq!(ora.profile.password_source, crate::PasswordSource::AskEachTime, "no password: Jnana asks");
 
     let aws = by_name(&found, "billing-aws");
     assert_eq!(aws.needs_you.len(), 2, "{:?}", aws.needs_you);

@@ -508,6 +508,36 @@ mod tests {
     }
 
     #[test]
+    fn opens_in_per_engine() {
+        let mut p = ConnectionProfile::new(Engine::Postgres);
+        p.opens_in = Some("sales".into());
+        // With the server's path: only the server knows it.
+        assert_eq!(
+            setup_statements(&p, false),
+            ["SELECT set_config('search_path', 'sales' || ', ' || current_setting('search_path'), false)"]
+        );
+        // With a configured path: Opens in first, not twice.
+        p.engine_settings.postgres.search_path = "app, sales, public".into();
+        assert_eq!(setup_statements(&p, false), ["SET search_path TO sales, app, public"]);
+        p.opens_in = Some("It's".into());
+        p.engine_settings.postgres.search_path.clear();
+        assert!(setup_statements(&p, false)[0].contains("'\"It''s\"' ||"), "{:?}", setup_statements(&p, false));
+        p.opens_in = Some("  ".into());
+        assert!(setup_statements(&p, false).is_empty(), "blank is none");
+
+        let mut o = ConnectionProfile::new(Engine::Oracle);
+        o.opens_in = Some("sales".into());
+        assert_eq!(setup_statements(&o, false), ["ALTER SESSION SET CURRENT_SCHEMA = SALES"]);
+        o.opens_in = Some("MixedCase".into());
+        assert_eq!(setup_statements(&o, false), ["ALTER SESSION SET CURRENT_SCHEMA = \"MixedCase\""]);
+
+        let mut m = ConnectionProfile::new(Engine::MySql);
+        m.opens_in = Some("sales".into());
+        assert!(setup_statements(&m, false).is_empty(), "MySQL: the database is the schema");
+        assert_eq!(m.opens_in(), None);
+    }
+
+    #[test]
     fn setup_per_engine() {
         let mut p = ConnectionProfile::new(Engine::Postgres);
         assert!(setup_statements(&p, false).is_empty());

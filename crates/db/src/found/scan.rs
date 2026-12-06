@@ -181,6 +181,9 @@ impl Merge {
         }
         c.scripts += h.scripts;
         c.history += h.history;
+        // No password from any place: Jnana asks on connect (QA #3).
+        c.profile.password_source =
+            if c.profile.password.is_empty() { crate::PasswordSource::AskEachTime } else { crate::PasswordSource::Keychain };
         c.profile.origin = Some(Origin {
             key: c.key.clone(),
             sources: c.sources.clone(),

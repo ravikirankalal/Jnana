@@ -139,7 +139,7 @@ pub enum SourceKind {
     QueryTab,
     Terminal,
     Palette,
-    /// Imported from another tool ("From DBeaver").
+    /// Imported from another tool, not run in Jnana yet.
     Imported,
     Unknown,
 }
@@ -162,9 +162,8 @@ impl SourceKind {
             SourceKind::QueryTab => "Query tab",
             SourceKind::Terminal => "Terminal",
             SourceKind::Palette => "Palette",
-            // DBeaver is the only tool Jnana imports from so far; a second
-            // one would label by [`ImportedFrom::label`].
-            SourceKind::Imported => "From DBeaver",
+            // Where it came from is shown only while importing (phase 11f).
+            SourceKind::Imported => "Not run yet",
             SourceKind::Unknown => "Unknown",
         }
     }
@@ -203,10 +202,10 @@ impl RunSource {
             }
             RunSource::QueryTab { title } | RunSource::Terminal { title } => title.clone(),
             RunSource::Palette => "Palette".into(),
-            RunSource::Imported { from, path: Some(p), .. } => {
-                p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| format!("From {from}"))
+            RunSource::Imported { path: Some(p), .. } => {
+                p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Not run yet".into())
             }
-            RunSource::Imported { from, path: None, .. } => format!("From {from}"),
+            RunSource::Imported { path: None, .. } => "Not run yet".into(),
             RunSource::Unknown => "Unknown".into(),
         }
     }
@@ -386,9 +385,9 @@ pub struct ImportedFrom {
 }
 
 impl ImportedFrom {
-    /// "From DBeaver".
+    /// "Not run yet": where it came from is shown only while importing.
     pub fn label(&self) -> String {
-        format!("From {}", self.from)
+        "Not run yet".into()
     }
 
     /// As a [`RunSource`], for code that labels sources.

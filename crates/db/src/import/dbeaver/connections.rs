@@ -195,6 +195,26 @@ fn convert(id: &str, c: &Value, cfg: &Value, engine: Engine, name: String, folde
         (None, Some(s)) => Some((p.database.clone(), Some(s))),
         _ => None,
     };
+    // Phase 11f: the folder becomes the group, and where DBeaver opens
+    // becomes the database and Opens in.
+    p.group = folder.clone();
+    if let Some((catalog, schema)) = &open_in {
+        match engine {
+            Engine::Postgres => {
+                if !catalog.is_empty() {
+                    p.database = catalog.clone();
+                }
+                p.opens_in = schema.clone();
+            }
+            // A MySQL database is its schema.
+            Engine::MySql => {
+                if let Some(db) = Some(catalog).filter(|c| !c.is_empty()).or(schema.as_ref()) {
+                    p.database = db.clone();
+                }
+            }
+            Engine::Oracle => p.opens_in = schema.clone(),
+        }
+    }
 
     // Driver properties that matter.
     if let Some(mode) = cfg.get("properties").and_then(|pr| str_at(pr, "sslmode")) {
@@ -205,6 +225,10 @@ fn convert(id: &str, c: &Value, cfg: &Value, engine: Engine, name: String, folde
     handlers(id, cfg, creds, &mut p, &mut brings, &mut needs_you);
 
     p.name = if name.trim().is_empty() { p.host.clone() } else { name.trim().to_string() };
+    // No saved password: Jnana asks on connect rather than trying none.
+    if p.password.is_empty() {
+        p.password_source = crate::PasswordSource::AskEachTime;
+    }
     Imported {
         project: String::new(),
         dbeaver_id: id.to_string(),

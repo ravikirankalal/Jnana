@@ -176,7 +176,9 @@ fn merging_by_key_keeps_every_source_and_the_first_password() {
     let mut m = Merge::new(Default::default());
     let a = m.add(pg_hit("projects", ""), false).unwrap();
     assert_eq!((a.sources.len(), a.profile.password.as_str()), (1, ""));
+    assert_eq!(a.profile.password_source, crate::PasswordSource::AskEachTime, "no password yet: asks");
     let b = m.add(pg_hit("pg", "secret"), false).unwrap();
+    assert_eq!(b.profile.password_source, crate::PasswordSource::Keychain);
     assert_eq!(b.key, a.key);
     assert_eq!((b.sources.len(), b.profile.password.as_str()), (2, "secret"));
     let c = m.add(pg_hit("dbeaver", "other"), false).unwrap();
@@ -680,4 +682,21 @@ fn last_used_is_saved_and_old_profiles_load_without_it() {
     assert!(p.connect_settings_eq(&before), "using it changes nothing about how it connects");
     let back: ConnectionProfile = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
     assert_eq!(back.last_used, p.last_used);
+}
+
+#[test]
+fn group_and_opens_in_load_and_save() {
+    let old = r#"{"id":"6f1c3b1e-1111-4a3c-9d9f-0123456789ab","name":"shop","engine":"Postgres"}"#;
+    let mut p: ConnectionProfile = serde_json::from_str(old).unwrap();
+    assert_eq!((p.group.as_deref(), p.opens_in.as_deref()), (None, None));
+    p.group = Some("prod/finance".into());
+    p.opens_in = Some("sales".into());
+    let back: ConnectionProfile = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+    assert_eq!((back.group.as_deref(), back.opens_in.as_deref()), (Some("prod/finance"), Some("sales")));
+    // The group is only where it is listed; Opens in changes the session.
+    let mut moved = back.clone();
+    moved.group = None;
+    assert!(back.connect_settings_eq(&moved));
+    moved.opens_in = None;
+    assert!(!back.connect_settings_eq(&moved));
 }

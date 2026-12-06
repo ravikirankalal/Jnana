@@ -643,7 +643,7 @@ fn imported_statements_are_queries_without_runs() {
     let q = h.query(key(c, "select * from orders")).unwrap().expect("imported query");
     assert_eq!((q.run_count, q.source_kind), (0, SourceKind::Imported));
     let from = q.imported.clone().unwrap();
-    assert_eq!((from.from.as_str(), from.line, from.label()), ("DBeaver", Some(1), "From DBeaver".to_string()));
+    assert_eq!((from.from.as_str(), from.line, from.label()), ("DBeaver", Some(1), "Not run yet".to_string()));
     assert_eq!(from.source().label(), "report.sql");
     assert_eq!(h.len(), 0, "an import is not a run");
     // Imported again: nothing new.
@@ -702,10 +702,10 @@ fn often_used_tables_count_runs_and_imports() {
 fn imported_source_round_trips() {
     let s = RunSource::Imported { from: "DBeaver".into(), path: Some(PathBuf::from("/a/b.sql")), line: Some(12) };
     assert_eq!(RunSource::from_stored(6, s.detail()), s);
-    assert_eq!((s.kind(), s.kind().label(), s.label()), (SourceKind::Imported, "From DBeaver", "b.sql".to_string()));
+    assert_eq!((s.kind(), s.kind().label(), s.label()), (SourceKind::Imported, "Not run yet", "b.sql".to_string()));
     let bare = RunSource::Imported { from: "DBeaver".into(), path: None, line: None };
     assert_eq!(RunSource::from_stored(6, bare.detail()), bare);
-    assert_eq!(bare.label(), "From DBeaver");
+    assert_eq!(bare.label(), "Not run yet", "no source label outside the import");
 }
 
 #[test]

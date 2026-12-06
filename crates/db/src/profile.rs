@@ -100,6 +100,15 @@ pub struct ConnectionProfile {
     /// listed last used first. Set by [`ConnectionProfile::touch`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_used: Option<std::time::SystemTime>,
+    /// The group it is listed in (phase 11f): "Shop", "prod/finance" (a
+    /// `/` nests); none at the top level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// The schema a session opens in (phase 11f): first in PostgreSQL's
+    /// `search_path`, Oracle's `CURRENT_SCHEMA`; MySQL ignores it (the
+    /// database is the schema). See [`ConnectionProfile::opens_in`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opens_in: Option<String>,
 }
 
 /// What happens after the session of a connection is lost.
@@ -331,6 +340,8 @@ impl std::fmt::Debug for ConnectionProfile {
             .field("keep_results", &self.keep_results)
             .field("origin", &self.origin)
             .field("last_used", &self.last_used)
+            .field("group", &self.group)
+            .field("opens_in", &self.opens_in)
             .finish()
     }
 }
@@ -506,6 +517,7 @@ impl ConnectionProfile {
             p.color = None;
             p.origin = None;
             p.last_used = None;
+            p.group = None;
             p
         };
         strip(self) == strip(other)
@@ -542,7 +554,18 @@ impl ConnectionProfile {
             keep_results: true,
             origin: None,
             last_used: None,
+            group: None,
+            opens_in: None,
         }
+    }
+
+    /// The schema to open in, when set and the engine has schemas apart
+    /// from the database (not MySQL/MariaDB).
+    pub fn opens_in(&self) -> Option<&str> {
+        if self.engine == Engine::MySql {
+            return None;
+        }
+        self.opens_in.as_deref().map(str::trim).filter(|s| !s.is_empty())
     }
 
     /// Marks it used now (on connect).
@@ -691,6 +714,11 @@ struct ProfileFile {
     /// Before phase 11d: none.
     #[serde(default)]
     last_used: Option<std::time::SystemTime>,
+    /// Before phase 11f: none.
+    #[serde(default)]
+    group: Option<String>,
+    #[serde(default)]
+    opens_in: Option<String>,
 }
 
 fn default_max_sessions() -> u8 {
@@ -751,6 +779,8 @@ impl From<ProfileFile> for ConnectionProfile {
             keep_results: f.keep_results,
             origin: f.origin,
             last_used: f.last_used,
+            group: f.group.filter(|g| !g.trim().is_empty()),
+            opens_in: f.opens_in.filter(|s| !s.trim().is_empty()),
         }
     }
 }

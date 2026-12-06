@@ -195,8 +195,16 @@ impl Dialect for PgDialect {
             out.push(format!("SET statement_timeout = {}", t.as_millis().max(1)));
         }
         let path = p.engine_settings.postgres.search_path.trim();
-        if !path.is_empty() {
-            out.push(format!("SET search_path TO {path}"));
+        match (p.opens_in(), path.is_empty()) {
+            // Opens in first, then the configured path…
+            (Some(schema), false) => out.push(self.schema_switch_sql(schema, Some(path))),
+            // …or the server's, which only the server knows.
+            (Some(schema), true) => out.push(format!(
+                "SELECT set_config('search_path', '{}' || ', ' || current_setting('search_path'), false)",
+                self.quote_ident(schema).replace('\'', "''")
+            )),
+            (None, false) => out.push(format!("SET search_path TO {path}")),
+            (None, true) => {}
         }
         out
     }
