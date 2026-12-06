@@ -688,7 +688,7 @@ impl ConnectionsPage {
             .child(tool("connections-page-new", AppIcon::Add, "New connection").on_click(|_, window, cx| {
                 jnana_connections::open_new_connection_in(None, window, cx);
             }))
-            .child(tool("connections-page-new-group", AppIcon::Schema, "New group").on_click(cx.listener(
+            .child(tool("connections-page-new-group", AppIcon::NewGroup, "New group").on_click(cx.listener(
                 |this, _, window, cx| this.new_group(None, window, cx),
             )))
             .child(tool("connections-page-look", AppIcon::Refresh, "Look for databases").on_click(|_, _, cx| {

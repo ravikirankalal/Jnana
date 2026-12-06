@@ -8,7 +8,7 @@ use jnana_ui::actions::{
     CloseTab, CopyResults, DockOutput, ExplainAnalyze, ExplainStatement, FindInResults, FormatSql, MaximizeOutput,
     NavigateBack, NavigateForward, NewConnection, NewTab, NextConnectionTab, NextQueryTab, OpenPreferences,
     OpenScriptFile, OpenStatements, PrevConnectionTab, PrevQueryTab, RefreshSidebar, RenameTab, RunScript,
-    RunStatement, RunTableQuery, SaveAll, SaveScript, SaveScriptAs, ShowDatabaseView, ShowHistory, ShowScriptsView,
+    RunStatement, RunTableQuery, SaveAll, SaveScript, SaveScriptAs, ShowConnectionsView, ShowDatabaseView, ShowHistory, ShowScriptsView,
     ToggleActivity, ToggleDetails, ToggleEditMode, ToggleOutput, ToggleRawResults, ToggleSidebar,
 };
 use jnana_db::ThemeMode;
@@ -262,6 +262,8 @@ pub fn pane_commands(dock: OutputDock) -> Vec<PaletteCommand> {
         pane("dock-output", dock_label, AppIcon::DockRight, Route::Shell(C::DockOutput), Box::new(DockOutput)),
         pane("toggle-details", "Toggle table details", AppIcon::Inspector, Route::Shell(C::ToggleDetails), Box::new(ToggleDetails)),
         pane("toggle-sidebar", "Toggle sidebar", AppIcon::Sidebar, Route::Shell(C::ToggleSidebar), Box::new(ToggleSidebar)),
+        // The workspace root handles it (⌘⇧O, phase 11f).
+        pane("connections-view", "Show Connections page", AppIcon::Connections, Route::Dispatch, Box::new(ShowConnectionsView)),
         pane("database-view", "Show Database view", AppIcon::Database, Route::Shell(C::ShowDatabaseView), Box::new(ShowDatabaseView)),
         pane("scripts-view", "Show Scripts view", AppIcon::Scripts, Route::Shell(C::ShowScriptsView), Box::new(ShowScriptsView)),
         pane("refresh-sidebar", "Refresh sidebar", AppIcon::Refresh, Route::Shell(C::RefreshSidebar), Box::new(RefreshSidebar)),
