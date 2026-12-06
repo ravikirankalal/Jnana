@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The Jnana name comment</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono&amp;display=swap">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;padding:28px 44px;background:#F7F7F4;color:#1E222B;font-family:Inter,sans-serif;font-size:13px;overflow:hidden">
+  <h1 style="margin:0;font-size:20px;font-weight:600">The Jnana name comment</h1>
+  <div style="color:#5B616C;margin-top:4px">One line directly above a statement: <span style="font-family:'JetBrains Mono',monospace;color:#1E222B">-- jnana: Revenue by country this month</span>. Sentence case, at most about 48 characters. The same in PostgreSQL, MySQL, MariaDB and Oracle.</div>
+  <div style="display:grid;grid-template-columns:230px minmax(0,1fr) minmax(0,1fr) 220px;gap:0 18px;margin-top:18px;font-size:12px;color:#5B616C;padding-bottom:6px;border-bottom:1px solid #DADAD2">
+    <span>Above the statement</span><span>Before the run</span><span>After the run</span><span>Why</span>
+  </div>
+
+  <div style="display:grid;grid-template-columns:230px minmax(0,1fr) minmax(0,1fr) 220px;gap:0 18px;align-items:start;padding:10px 0;border-bottom:1px solid #DADAD2">
+    <div style="font-weight:600">Nothing</div>
+    <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:19px;padding:6px 10px;border-radius:6px;background:#FFFFFF;border:1px solid #DADAD2"><span style="color:#2D56C8">select</span> * <span style="color:#2D56C8">from</span> payments<br><span style="color:#2D56C8">where</span> status = <span style="color:#2E8070">'failed'</span>;</div>
+    <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:19px;padding:6px 10px;border-radius:6px;background:#FFFFFF;border:1px solid #2D56C8"><span style="color:#5B616C">-- jnana: </span>Failed payments<br><span style="color:#2D56C8">select</span> * <span style="color:#2D56C8">from</span> payments<br><span style="color:#2D56C8">where</span> status = <span style="color:#2E8070">'failed'</span>;</div>
+    <div style="line-height:18px"><span style="color:#2D56C8;font-weight:500">Added.</span> Every unnamed query gets one when it runs.</div>
+  </div>
+
+  <div style="display:grid;grid-template-columns:230px minmax(0,1fr) minmax(0,1fr) 220px;gap:0 18px;align-items:start;padding:10px 0;border-bottom:1px solid #DADAD2">
+    <div style="font-weight:600">A Jnana name, and the query changed</div>
+    <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:19px;padding:6px 10px;border-radius:6px;background:#FFFFFF;border:1px solid #DADAD2"><span style="color:#5B616C">-- jnana: </span>Failed payments<br><span style="color:#2D56C8">select</span> * <span style="color:#2D56C8">from</span> payments<br><span style="color:#2D56C8">where</span> status = <span style="color:#2E8070">'refunded'</span>;</div>
+    <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:19px;padding:6px 10px;border-radius:6px;background:#FFFFFF;border:1px solid #2D56C8"><span style="color:#5B616C">-- jnana: </span>Refunded payments<br><span style="color:#2D56C8">select</span> * <span style="color:#2D56C8">from</span> payments<br><span style="color:#2D56C8">where</span> status = <span style="color:#2E8070">'refunded'</span>;</div>
+    <div style="line-height:18px"><span style="color:#2D56C8;font-weight:500">Updated.</span> Edited and run, so the name follows the SQL. Unchanged and run: left as it is.</div>
+  </div>
+
+  <div style="display:grid;grid-template-columns:230px minmax(0,1fr) minmax(0,1fr) 220px;gap:0 18px;align-items:start;padding:10px 0;border-bottom:1px solid #DADAD2">
+    <div style="font-weight:600">A Jnana name you changed</div>
+    <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:19px;padding:6px 10px;border-radius:6px;background:#FFFFFF;border:1px solid #DADAD2"><span style="color:#5B616C">-- jnana: </span>Chargebacks to chase<br><span style="color:#2D56C8">select</span> * <span style="color:#2D56C8">from</span> payments<br><span style="color:#2D56C8">where</span> status = <span style="color:#2E8070">'disputed'</span>;</div>
+    <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:19px;padding:6px 10px;border-radius:6px;background:#FFFFFF;border:1px solid #DADAD2"><span style="color:#5B616C">-- jnana: </span>Chargebacks to chase<br><span style="color:#2D56C8">select</span> * <span style="color:#2D56C8">from</span> payments<br><span style="color:#2D56C8">where</span> status = <span style="color:#2E8070">'disputed'</span>;</div>
+    <div style="line-height:18px"><span style="font-weight:500">Kept, from now on.</span> It differs from the last name Jnana wrote there, so it’s yours. Rename › Let Jnana name it hands it back.</div>
+  </div>
+
+  <div style="display:grid;grid-template-columns:230px minmax(0,1fr) minmax(0,1fr) 220px;gap:0 18px;align-items:start;padding:10px 0;border-bottom:1px solid #DADAD2">
+    <div style="font-weight:600">Any other comment<div style="font-weight:400;color:#5B616C;font-size:12px;margin-top:3px;line-height:17px">-- a note, /* a block */, sqlc’s -- name:, # in MySQL, an Oracle REM</div></div>
+    <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:19px;padding:6px 10px;border-radius:6px;background:#FFFFFF;border:1px solid #DADAD2"><span style="color:#5B616C">/* daily check for support */</span><br><span style="color:#2D56C8">select</span> * <span style="color:#2D56C8">from</span> payments<br><span style="color:#2D56C8">where</span> status = <span style="color:#2E8070">'failed'</span>;</div>
+    <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:19px;padding:6px 10px;border-radius:6px;background:#FFFFFF;border:1px solid #DADAD2"><span style="color:#5B616C">/* daily check for support */</span><br><span style="color:#2D56C8">select</span> * <span style="color:#2D56C8">from</span> payments<br><span style="color:#2D56C8">where</span> status = <span style="color:#2E8070">'failed'</span>;</div>
+    <div style="line-height:18px"><span style="font-weight:500">Never touched.</span> Not even when the query changes. Search still finds it by its comment’s first line.</div>
+  </div>
+
+  <div style="display:grid;grid-template-columns:230px minmax(0,1fr) minmax(0,1fr) 220px;gap:0 18px;align-items:start;padding:10px 0;border-bottom:1px solid #DADAD2">
+    <div style="font-weight:600">A comment, then a blank line</div>
+    <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:19px;padding:6px 10px;border-radius:6px;background:#FFFFFF;border:1px solid #DADAD2"><span style="color:#5B616C">-- Payments checks, Q4</span><br>&#160;<br><span style="color:#2D56C8">select</span> count(*) <span style="color:#2D56C8">from</span> payments;</div>
+    <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:19px;padding:6px 10px;border-radius:6px;background:#FFFFFF;border:1px solid #2D56C8"><span style="color:#5B616C">-- Payments checks, Q4</span><br>&#160;<br><span style="color:#5B616C">-- jnana: </span>Count of payments<br><span style="color:#2D56C8">select</span> count(*) <span style="color:#2D56C8">from</span> payments;</div>
+    <div style="line-height:18px"><span style="color:#2D56C8;font-weight:500">Added below it.</span> A comment belongs to a statement only when it sits directly above, with no blank line.</div>
+  </div>
+
+  <div style="display:grid;grid-template-columns:230px minmax(0,1fr) 220px;gap:0 18px;align-items:start;padding:10px 0">
+    <div style="font-weight:600">Terminal tabs and one-liners</div>
+    <div style="line-height:18px;color:#5B616C">There is no file to write into, so the name lives with the run in History, where search finds it too. Save the query to a file and the name comes with it.</div>
+    <div style="line-height:18px"><span style="font-weight:500">History only.</span></div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

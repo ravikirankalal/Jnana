@@ -3,7 +3,7 @@
 
 use chrono::{DateTime, Datelike as _, Local, NaiveDate};
 use jnana_db::fmt;
-use jnana_db::history::{QuerySummary, ResultShape, ResultState, RunRecord, pretty_number};
+use jnana_db::history::{ImportedFrom, QuerySummary, ResultShape, ResultState, RunRecord, pretty_number};
 
 /// Characters of the query the tab's label shows.
 const TITLE_CHARS: usize = 24;
@@ -139,10 +139,49 @@ pub fn elapsed_label(run: &RunRecord) -> String {
     fmt::duration(run.elapsed)
 }
 
+/// The script and line of an imported statement: "refund_audit.sql, line
+/// 12", the file's name only; "a script" when the import kept no path.
+pub fn imported_where(from: &ImportedFrom) -> String {
+    let name = from
+        .path
+        .as_deref()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "a script".into());
+    match from.line {
+        Some(line) => format!("{name}, line {line}"),
+        None => name,
+    }
+}
+
+/// The Source filter's choice for a statement known from a script and not
+/// run yet. Where it came from (another tool) is never named outside the
+/// import (phase 11f, board ConnNoSource).
+pub const NOT_RUN_YET: &str = "Not run yet";
+
+/// The import's row on the timeline once the query has run, its oldest
+/// entry: "A statement from refund_audit.sql, line 12 · 3 Oct" (the date is
+/// the script file's time, kept by the import).
+pub fn imported_row(from: &ImportedFrom, now: DateTime<Local>) -> String {
+    format!("A statement from {} · {}", imported_where(from), day_label(from.at, now))
+}
+
+/// A statement known from a script and never run: "A statement from
+/// refund_audit.sql, line 12, not run yet" (phase 11f). Never "ran".
+pub fn imported_not_run(from: &ImportedFrom) -> String {
+    format!("A statement from {}, not run yet", imported_where(from))
+}
+
 /// Under the query text: "48 runs since 27 Nov · last run today 14:32 · 3
-/// different results kept" (`kept`: distinct results the runs kept).
+/// different results kept" (`kept`: distinct results the runs kept). A
+/// statement known from a script and never run: "A statement from
+/// refund_audit.sql, line 12, not run yet · script of 3 Oct" (its times
+/// are the file's, so no "last run").
 pub fn meta_line(summary: Option<&QuerySummary>, kept: u64, connection: &str, now: DateTime<Local>) -> String {
     let Some(s) = summary.filter(|s| s.run_count > 0) else {
+        if let Some(from) = summary.and_then(|s| s.imported.as_ref()) {
+            return format!("{} · script of {}", imported_not_run(from), date_label(from.at.date_naive(), now.date_naive()));
+        }
         return format!("Not run on {connection} yet");
     };
     let today = now.date_naive();
@@ -272,6 +311,8 @@ mod tests {
             last_run: at(2026, 12, 4, 14, 32, 7),
             run_count: 48,
             last_ok: true,
+            source_kind: jnana_db::history::SourceKind::File,
+            imported: None,
         };
         assert_eq!(meta_line(Some(&summary), 0, "shop", now), "48 runs since 27 Nov · last run today 14:32");
         assert_eq!(
@@ -279,6 +320,42 @@ mod tests {
             "48 runs since 27 Nov · last run today 14:32 · 3 different results kept"
         );
         assert_eq!(meta_line(None, 0, "shop", now), "Not run on shop yet");
+    }
+
+    #[test]
+    fn imported_queries_name_their_script_line_and_file_time() {
+        let now = at(2026, 12, 4, 15, 0, 0);
+        let from = ImportedFrom {
+            from: "DBeaver".into(),
+            path: Some("/home/me/.local/share/DBeaverData/workspace6/General/Scripts/refund_audit.sql".into()),
+            line: Some(12),
+            at: at(2026, 10, 3, 18, 20, 0),
+        };
+        let summary = QuerySummary {
+            key: QueryKey([0; 16]),
+            connection: uuid::Uuid::nil(),
+            text: "-- refund_audit.sql: refunds without a matching payment".into(),
+            first_run: from.at,
+            last_run: from.at,
+            run_count: 0,
+            last_ok: true,
+            source_kind: jnana_db::history::SourceKind::Imported,
+            imported: Some(from.clone()),
+        };
+        assert_eq!(imported_not_run(&from), "A statement from refund_audit.sql, line 12, not run yet");
+        let meta = meta_line(Some(&summary), 0, "shop", now);
+        assert_eq!(meta, "A statement from refund_audit.sql, line 12, not run yet · script of 3 Oct");
+        assert_eq!(imported_row(&from, now), "A statement from refund_audit.sql, line 12 · 3 Oct");
+        // Never "ran", never the tool it came from (phase 11f, QA #9).
+        for text in [meta.as_str(), &imported_not_run(&from), &imported_row(&from, now)] {
+            assert!(!text.to_lowercase().contains("ran") && !text.contains("DBeaver"), "{text}");
+        }
+        let bare = ImportedFrom { path: None, line: None, ..from.clone() };
+        assert_eq!(imported_where(&bare), "a script");
+        assert_eq!(imported_not_run(&bare), "A statement from a script, not run yet");
+        // Once it ran, the line counts its runs as any query's.
+        let ran = QuerySummary { run_count: 2, last_run: at(2026, 12, 4, 14, 0, 0), ..summary };
+        assert!(meta_line(Some(&ran), 0, "shop", now).starts_with("2 runs since "));
     }
 
     #[test]

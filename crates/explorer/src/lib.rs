@@ -1,5 +1,6 @@
 //! The sidebar: the schema tree of the active connection in sections —
-//! Favorites (when it has favorites), then the schemas (or object types, per Group and sort) →
+//! Often used (the tables its queries use most, from History), Favorites
+//! (when it has favorites), then the schemas (or object types, per Group and sort) →
 //! tables and views → columns.
 //! Connections are tabs in the window's title bar; with none open the sidebar
 //! says where to open one.
@@ -9,10 +10,14 @@
 //! the front table tab's table here ([`Explorer::reveal_table`]). The tree is virtualised by `Tree`; only expanded branches
 //! are materialised, so schemas with thousands of tables stay fast.
 
+mod connections;
+mod failure;
 mod favorites;
 mod inspector;
 mod model;
+mod often;
 
+pub use connections::{ConnectionsPage, ConnectionsPageEvent, OpenConnection, PAGE_CONTEXT as CONNECTIONS_PAGE_CONTEXT};
 pub use favorites::favorites_first;
 
 use std::collections::{HashMap, HashSet};
@@ -85,6 +90,7 @@ pub fn init(cx: &mut App) {
         key_binding("secondary-d", Box::new(favorites::ToggleFavorite), Some(TREE_CONTEXT), cx),
     ];
     cx.bind_keys(bindings);
+    connections::bind_keys(cx);
 }
 
 enum Columns {
@@ -113,6 +119,8 @@ struct SchemaView {
     /// Whether the Favorites folder was there at the last rebuild, so it
     /// opens when it first appears.
     favorites_shown: bool,
+    /// Likewise for the Often used folder.
+    often_shown: bool,
 }
 
 /// Display data of one materialised tree node, keyed by node id.
@@ -121,8 +129,10 @@ enum Node {
     Schema { meta: SharedString },
     /// An object-type section (Group by › Object type).
     KindGroup { meta: SharedString },
-    /// The Favorites folder, first in the tree.
+    /// The Favorites folder.
     Favorites { meta: SharedString },
+    /// The Often used folder, first in the tree ("runs, 90 days").
+    Often { meta: SharedString },
     Object { index: usize, kind: ObjectKind, meta: SharedString },
     /// A favorite the loaded schema lacks: flagged `missing` once loaded,
     /// not judged while loading.
@@ -157,6 +167,12 @@ pub struct Explorer {
     revealed: Option<InspectedObject>,
     reveal_pending: bool,
     window: WindowId,
+    /// Each connection's often used tables, as History last said.
+    often: HashMap<Uuid, Vec<jnana_db::history::OftenUsed>>,
+    often_task: Option<Task<()>>,
+    /// When each connection's connect failed this run (the last few), for
+    /// "Connection refused, tried 10:07 and 10:08".
+    tries: HashMap<Uuid, Vec<std::time::SystemTime>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -174,7 +190,16 @@ impl Explorer {
             cx.subscribe(&ProfileStore::global(cx), |this, profiles, _: &ProfileEvent, cx| {
                 let known: HashSet<Uuid> = profiles.read(cx).profiles().iter().map(|p| p.id).collect();
                 this.views.retain(|id, _| known.contains(id));
+                this.often.retain(|id, _| known.contains(id));
+                // An import brings statements to History with its profiles.
+                this.history_grew(cx);
                 cx.notify();
+            }),
+            // Runs reach History: Often used follows.
+            cx.subscribe(&jnana_connections::StatementLog::global(cx), |this, _, event: &jnana_connections::log::LogEvent, cx| {
+                if matches!(event, jnana_connections::log::LogEvent::Appended { .. }) {
+                    this.history_grew(cx);
+                }
             }),
             cx.subscribe(&tree, Self::on_tree_event),
             cx.subscribe_in(&filter, window, |this, input, event: &InputEvent, window, cx| {
@@ -215,6 +240,9 @@ impl Explorer {
             revealed: None,
             reveal_pending: false,
             window: window.window_handle().window_id(),
+            often: HashMap::new(),
+            often_task: None,
+            tries: HashMap::new(),
             _subscriptions: subscriptions,
         };
         this.ensure_loaded(cx);
@@ -392,6 +420,18 @@ impl Explorer {
                 if matches!(status, ConnStatus::Idle | ConnStatus::Failed(_)) {
                     self.views.remove(id);
                 }
+                match status {
+                    ConnStatus::Failed(_) => {
+                        let tries = self.tries.entry(*id).or_default();
+                        tries.push(std::time::SystemTime::now());
+                        let extra = tries.len().saturating_sub(2);
+                        tries.drain(..extra);
+                    }
+                    ConnStatus::Connected => {
+                        self.tries.remove(id);
+                    }
+                    _ => {}
+                }
                 self.ensure_loaded(cx);
                 if self.active(cx) == Some(*id) {
                     self.rebuild(cx);
@@ -450,6 +490,7 @@ impl Explorer {
         }
         self.catalog.update(cx, |c, cx| c.ensure(id, jnana_db::MetaPriority::Soon, cx));
         self.sync_view(id, cx);
+        self.load_often(false, std::time::Duration::ZERO, cx);
     }
 
     /// Takes `id`'s state from the catalog: loading, the error, and a new
@@ -495,11 +536,22 @@ impl Explorer {
     }
 
     /// The connection's current schema (its first open query
-    /// connection's), as last read: the tree leads with it.
+    /// connection's), as last read: the tree leads with it. Until the
+    /// session says, the schema it opens in (phase 11f).
     fn current_schema(&self, id: Uuid, cx: &App) -> Option<String> {
         let connections = self.connections.read(cx);
         let key = connections.primary(id).unwrap_or(SessionKey::first(id));
-        connections.current_schema(key).map(|s| s.to_string())
+        connections
+            .current_schema(key)
+            .map(|s| s.to_string())
+            .or_else(|| connections.profile(id).and_then(|p| p.opens_in()).map(str::to_string))
+    }
+
+    /// The schema the active connection opens in ("opens here"); none for
+    /// MySQL and MariaDB, where the database is the schema.
+    fn opens_in(&self, cx: &App) -> Option<String> {
+        let id = self.active(cx)?;
+        ProfileStore::global(cx).read(cx).profile(id).and_then(|p| p.opens_in()).map(str::to_string)
     }
 
     /// The engine and server details the tree is grouped by: the live
@@ -574,9 +626,13 @@ impl Explorer {
             .map(|e| {
                 let item = e.item();
                 let meta = match self.nodes.get(&item.id) {
-                    Some(Node::Schema { meta } | Node::KindGroup { meta } | Node::Favorites { meta } | Node::Column { meta, .. }) => {
-                        format!(" · {meta}")
-                    }
+                    Some(
+                        Node::Schema { meta }
+                        | Node::KindGroup { meta }
+                        | Node::Favorites { meta }
+                        | Node::Often { meta }
+                        | Node::Column { meta, .. },
+                    ) => format!(" · {meta}"),
                     Some(Node::Absent { missing: true, .. }) => " · missing".into(),
                     _ => String::new(),
                 };
@@ -716,6 +772,7 @@ impl Explorer {
         let mut items = Vec::new();
         let mut shown = 0;
         self.open_new_favorites(cx);
+        self.open_new_often(cx);
         let active = self.active(cx);
         let engine = active.and_then(|id| self.connections.read(cx).profile(id)).map(|p| p.engine);
         if let Some(id) = active
@@ -725,6 +782,11 @@ impl Explorer {
         {
             let objects = &snapshot.objects;
             let filtering = !self.query.is_empty();
+            let often = self.often_entries(id, view, view.current_schema.as_deref());
+            if let Some((folder, hits)) = often::folder_item(&often, view, objects, &self.query, &mut nodes) {
+                shown += hits;
+                items.push(folder);
+            }
             let favorites = favorites::of(id, cx);
             if let Some((folder, hits)) = favorites::folder_item(&favorites, view, objects, &self.query, &mut nodes) {
                 shown += hits;
@@ -741,7 +803,7 @@ impl Explorer {
                 let meta: SharedString = model::object_count(hits.len(), group.objects.len(), filtering).into();
                 nodes.insert(sid.clone(), if group.kind.is_some() { Node::KindGroup { meta } } else { Node::Schema { meta } });
                 let children: Vec<TreeItem> = if expanded {
-                    hits.iter().map(|&ix| object_item(view, &objects[ix], ix, false, &mut nodes)).collect()
+                    hits.iter().map(|&ix| object_item(view, &objects[ix], ix, Place::Section, &mut nodes)).collect()
                 } else {
                     vec![collapsed_child(&sid)]
                 };
@@ -856,10 +918,39 @@ impl Explorer {
             .into_any_element()
     }
 
-    /// Why the active connection has no tables to show, with the way back.
+    /// Why the active connection has no tables to show, with the way back
+    /// (board `ConnRefusedClean`): "Not answering" in ochre (red for a
+    /// refused password), the plain cause, what the system said with when
+    /// it was tried, then Try again and Edit connection….
     fn render_connection_problem(&self, id: Uuid, error: SharedString, cx: &App) -> AnyElement {
-        let danger = cx.theme().danger;
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let state = jnana_ui::status::ConnState::Failed(error.to_string());
+        let color = state.text_color(cx);
+        let trouble = failure::trouble_of(&error);
+        let profile = self.connections.read(cx).profile(id).cloned();
+        let target = profile.as_ref().and_then(|p| p.reach_target());
+        let cause = profile.as_ref().map(|p| {
+            failure::cause(trouble, p.engine, target.as_ref().map(|(h, port)| (h.as_str(), *port)), &p.user)
+        });
+        // What the system said, in plain words: the last check's when it
+        // has one, else the connect error's.
+        let reach = jnana_connections::Discovery::try_global(cx).map(|d| d.read(cx).reach(id));
+        let (detail, checked_at) = match reach {
+            Some(jnana_db::found::reach::Reach::NotAnswering { at, detail }) if trouble == failure::Trouble::NotAnswering => {
+                // A failed connect notes its whole error here: short too.
+                (failure::short_detail(&detail), Some(at))
+            }
+            _ => (failure::short_detail(&error), None),
+        };
+        let mut times: Vec<std::time::SystemTime> = self.tries.get(&id).cloned().unwrap_or_default();
+        if times.is_empty() {
+            times.extend(checked_at);
+        }
+        let times: Vec<String> = times.into_iter().map(jnana_ui::status::clock).collect();
+        let tried = failure::tried_line(&detail, &times);
         let conns = self.connections.clone();
+        let section = (trouble == failure::Trouble::PasswordRefused).then_some(jnana_connections::Section::Password);
         let tip = error.clone();
         v_flex()
             .px_2()
@@ -868,27 +959,55 @@ impl Explorer {
             .items_start()
             .child(
                 h_flex()
-                    .gap_1p5()
+                    .gap_2()
                     .text_sm()
-                    .child(Icon::new(AppIcon::Error).small().text_color(danger))
-                    .child("Couldn’t connect"),
+                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                    .child(div().flex_none().size(rems(0.5)).rounded_full().bg(color))
+                    .child(div().text_color(color).child(state.words())),
             )
             .child(
-                div()
-                    .id("explorer-connect-error")
-                    .text_xs()
-                    .text_color(danger)
-                    .line_clamp(6)
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .child(error),
+                v_flex()
+                    .gap_1()
+                    .children(cause.map(|c| div().text_sm().child(c)))
+                    .child(
+                        div()
+                            .id("explorer-connect-error")
+                            .text_xs()
+                            .text_color(muted)
+                            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                            .child(tried),
+                    ),
             )
             .child(
-                Button::new("explorer-retry-connect")
-                    .outline()
-                    .small()
-                    .label("Retry")
-                    .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.connect(id, cx))),
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Button::new("explorer-retry-connect")
+                            .primary()
+                            .small()
+                            .label("Try again")
+                            .on_click(move |_, _, cx| conns.update(cx, |c, cx| c.connect(id, cx))),
+                    )
+                    .when(section.is_some(), |row| {
+                        row.child(
+                            Button::new("explorer-enter-password")
+                                .outline()
+                                .small()
+                                .label("Enter password…")
+                                .on_click(move |_, window, cx| jnana_connections::password_prompt::enter_password(id, window, cx)),
+                        )
+                    })
+                    .child(
+                        Button::new("explorer-edit-connection")
+                            .ghost()
+                            .small()
+                            .label("Edit connection…")
+                            .on_click(move |_, window, cx| {
+                                jnana_connections::open_connection_dialog(jnana_connections::Mode::Edit(id, section), window, cx)
+                            }),
+                    ),
             )
+            .children(failure::hint(trouble).map(|h| div().text_xs().text_color(muted).child(h)))
             .into_any_element()
     }
 
@@ -1114,7 +1233,7 @@ impl Render for Explorer {
 impl Node {
     /// A top-level section of the tree: it folds, and its row is a header.
     fn is_section(&self) -> bool {
-        matches!(self, Node::Schema { .. } | Node::KindGroup { .. } | Node::Favorites { .. })
+        matches!(self, Node::Schema { .. } | Node::KindGroup { .. } | Node::Favorites { .. } | Node::Often { .. })
     }
 }
 
@@ -1128,22 +1247,37 @@ fn collapsed_child(parent: &SharedString) -> TreeItem {
     TreeItem::new(model::placeholder_id(parent), "").disabled(true)
 }
 
-/// The tree item of a table or view, under its schema or, with `favorite`,
-/// under Favorites: there it has ids of its own (it expands and selects on its
+/// Where a table's row is in the tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// Under its schema (or object type).
+    Section,
+    Favorites,
+    /// Under Often used, with how often it was used (its row's meta).
+    Often(u64),
+}
+
+/// The tree item of a table or view, under its schema or under Favorites or
+/// Often used: there it has ids of its own (it expands and selects on its
 /// own) and reads the same columns cache.
 fn object_item(
     view: &SchemaView,
     obj: &DbObject,
     index: usize,
-    favorite: bool,
+    under: Place,
     nodes: &mut HashMap<SharedString, Node>,
 ) -> TreeItem {
     let key = model::object_id(&[&obj.schema], &obj.name);
-    let place = |id: SharedString| if favorite { model::favorite_id(&id) } else { id };
+    let place = |id: SharedString| match under {
+        Place::Section => id,
+        Place::Favorites => model::favorite_id(&id),
+        Place::Often(_) => model::often_id(&id),
+    };
     let oid = place(key.clone());
-    let meta: SharedString = match obj.kind {
-        ObjectKind::Table => obj.row_estimate.map(fmt::estimate).unwrap_or_default().into(),
-        kind => kind.label().into(),
+    let meta: SharedString = match (under, obj.kind) {
+        (Place::Often(uses), _) => fmt::count(uses).into(),
+        (_, ObjectKind::Table) => obj.row_estimate.map(fmt::estimate).unwrap_or_default().into(),
+        (_, kind) => kind.label().into(),
     };
     nodes.insert(oid.clone(), Node::Object { index, kind: obj.kind, meta });
     let expanded = view.expanded.contains(&oid);
@@ -1197,10 +1331,19 @@ fn render_section(
         Node::Schema { meta } | Node::KindGroup { meta } => meta.clone(),
         // Favorites shows how many; the meta reads "2 objects".
         Node::Favorites { meta } => meta.split(' ').next().unwrap_or_default().to_string().into(),
+        // Often used says what its counts are: "runs, 90 days".
+        Node::Often { meta } => meta.clone(),
         _ => SharedString::default(),
     };
     let group = SharedString::from(format!("explorer-section-{}", item.id));
     let group_hover = group.clone();
+    // The schema the connection opens in says so (phase 11f).
+    let opens_here = matches!(node, Node::Schema { .. })
+        && explorer
+            .upgrade()
+            .and_then(|e| e.read(cx).opens_in(cx))
+            .is_some_and(|s| s.eq_ignore_ascii_case(&item.label));
+    let link = cx.theme().link;
     // A schema offers Refresh schema while hovered, in place of its count.
     let refresh = matches!(node, Node::Schema { .. }).then(|| {
         let weak = explorer.clone();
@@ -1257,6 +1400,9 @@ fn render_section(
                         .xsmall()
                         .text_color(muted),
                 )
+                .when(opens_here, |row| {
+                    row.child(div().flex_none().font_weight(gpui_kit::FontWeight::NORMAL).text_color(link).child("opens here"))
+                })
                 .child(div().flex_1())
                 // The count and the refresh button share one slot: the button
                 // takes the count's place while the row is hovered.
@@ -1323,7 +1469,9 @@ fn render_row(
     // when there are several.
     let schema_hint = (is_object || is_absent)
         && several_schemas
-        && (model::is_favorite_node(&item.id) || Explorer::sidebar_prefs(cx).group_by == SidebarGroup::ObjectType);
+        && (model::is_favorite_node(&item.id)
+            || model::is_often_node(&item.id)
+            || Explorer::sidebar_prefs(cx).group_by == SidebarGroup::ObjectType);
     let toggle = explorer.clone();
     let toggle_id = item.id.clone();
     let caret = div()
@@ -1349,9 +1497,9 @@ fn render_row(
             )
         });
     let (meta, is_column, error) = match &node {
-        Some(Node::Schema { meta } | Node::KindGroup { meta } | Node::Favorites { meta } | Node::Object { meta, .. }) => {
-            (Some(meta.clone()), false, false)
-        }
+        Some(
+            Node::Schema { meta } | Node::KindGroup { meta } | Node::Favorites { meta } | Node::Often { meta } | Node::Object { meta, .. },
+        ) => (Some(meta.clone()), false, false),
         Some(Node::Column { meta, .. }) => (Some(meta.clone()), true, false),
         Some(Node::Note { error }) => (None, false, *error),
         Some(Node::Absent { .. }) | None => (None, false, false),
@@ -1551,6 +1699,40 @@ fn object_menu(this: &Entity<Explorer>, node: &SharedString, menu: PopupMenu, cx
         .when_some(favorites::menu_item(this, node, cx), |menu, star| menu.item(star))
 }
 
+/// "Open shop-prod in audit" (board `ConnOpensIn`): makes the schema the
+/// one the connection opens in; open tabs keep theirs. None for MySQL and
+/// MariaDB (the database is the schema) and for the schema it opens in.
+fn open_in_item(explorer: &Entity<Explorer>, node: &SharedString, cx: &App) -> Option<PopupMenuItem> {
+    let id = explorer.read(cx).active(cx)?;
+    let profile = ProfileStore::global(cx).read(cx).profile(id)?.clone();
+    if profile.engine == Engine::MySql {
+        return None;
+    }
+    let schema = node_label(node)?;
+    let was = profile.opens_in().map(str::to_string);
+    if was.as_deref().is_some_and(|w| w.eq_ignore_ascii_case(&schema)) {
+        return None;
+    }
+    let label = format!("Open {} in {schema}", profile.display_name());
+    let note = match &was {
+        Some(was) => format!("New tabs and the sidebar start in this schema. Was {was}."),
+        None => "New tabs and the sidebar start in this schema. Was the server’s default.".to_string(),
+    };
+    Some(
+        PopupMenuItem::element(move |_, cx| {
+            v_flex()
+                .max_w(rems(15.))
+                .gap_0p5()
+                .child(label.clone())
+                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(note.clone()))
+        })
+        .on_click(move |_, _, cx| {
+            let schema = schema.clone();
+            ProfileStore::global(cx).update(cx, |s, cx| s.set_opens_in(id, Some(schema), cx));
+        }),
+    )
+}
+
 fn tree_menu(explorer: &WeakEntity<Explorer>, entry: &TreeEntry, menu: PopupMenu, cx: &mut Context<TreeState>) -> PopupMenu {
     let Some(this) = explorer.upgrade() else { return menu };
     let node = entry.item().id.clone();
@@ -1564,12 +1746,20 @@ fn tree_menu(explorer: &WeakEntity<Explorer>, entry: &TreeEntry, menu: PopupMenu
     };
     match kind {
         Some(Node::Object { .. } | Node::Absent { .. }) => object_menu(&this, &node, menu, cx),
-        Some(Node::Favorites { .. } | Node::KindGroup { .. }) => menu.item(item("Refresh", |this, _, cx| this.refresh(cx))),
-        Some(Node::Schema { .. }) => menu
-            .item(item("New query", |this, _, cx| this.new_query(cx)))
-            .item(item("Copy name", |this, node, cx| this.copy(node, false, cx)))
-            .separator()
-            .item(item("Refresh", |this, _, cx| this.refresh(cx))),
+        Some(Node::Favorites { .. } | Node::KindGroup { .. } | Node::Often { .. }) => {
+            menu.item(item("Refresh", |this, _, cx| this.refresh(cx)))
+        }
+        Some(Node::Schema { .. }) => {
+            let menu = menu
+                .item(item("New query", |this, _, cx| this.new_query(cx)))
+                .item(item("Copy name", |this, node, cx| this.copy(node, false, cx)))
+                .separator()
+                .item(item("Refresh", |this, _, cx| this.refresh(cx)));
+            match open_in_item(&this, &node, cx) {
+                Some(open_in) => menu.separator().item(open_in),
+                None => menu,
+            }
+        }
         Some(Node::Column { .. }) => menu.item(item("Copy name", |this, node, cx| this.copy(node, false, cx))),
         _ => menu,
     }

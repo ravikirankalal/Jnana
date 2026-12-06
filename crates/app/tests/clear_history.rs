@@ -3,11 +3,10 @@
 //! or everyone's. Its own binary: clearing all would empty the History
 //! the other tests of a binary share.
 //!
-//! Run: `cargo test -p jnana --test clear_history`.
+//! Run: `cargo test -p jnana --test app clear_history::`.
 
-mod common;
 
-use common::*;
+use crate::common::*;
 use gpui_kit::TestAppContext;
 use uuid::Uuid;
 

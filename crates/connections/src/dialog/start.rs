@@ -1,7 +1,7 @@
 //! The start of a new connection: paste a connection string, pick an engine,
 //! find local databases, or enter details manually. [`StartPanel`] is the
-//! content, shared by the dialog's first step and [`StartView`], the window
-//! the shell shows on first run.
+//! content of the dialog's first step. (The window's start view, with what
+//! Jnana found on this computer, is `crate::start_view`.)
 
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, h_flex,
@@ -17,7 +17,7 @@ use gpui_kit::{
 use jnana_db::Engine;
 
 use super::style::{cv, field, hint, label, panel};
-use super::{CONTEXT, Entry, Mode, PasteConnectionString, logic, open_with};
+use super::{CONTEXT, PasteConnectionString};
 use crate::core_api::{self, Found, ParsedConnection};
 
 #[derive(Debug, Clone)]
@@ -222,7 +222,11 @@ impl StartPanel {
                             h_flex()
                                 .w_full()
                                 .gap(cv(10.))
-                                .child(glyph(f.engine, &theme))
+                                .child(if f.product.contains("MariaDB") {
+                                    marks_slot(&[jnana_db::EngineMark::MariaDb], &theme).into_any_element()
+                                } else {
+                                    glyph(f.engine, &theme).into_any_element()
+                                })
                                 .child(
                                     v_flex()
                                         .flex_1()
@@ -288,20 +292,29 @@ impl StartPanel {
     }
 }
 
-/// The two-letter engine mark on a muted square.
+/// The database's mark (phase 11f), muted; MySQL or MariaDB shows both
+/// until the server says which.
 pub(crate) fn glyph(engine: Engine, theme: &gpui_kit::component::Theme) -> impl IntoElement + use<> {
-    div()
-        .size(cv(28.))
+    let marks: &[jnana_db::EngineMark] = match engine {
+        Engine::Postgres => &[jnana_db::EngineMark::Postgres],
+        Engine::MySql => &[jnana_db::EngineMark::MySql, jnana_db::EngineMark::MariaDb],
+        Engine::Oracle => &[jnana_db::EngineMark::Oracle],
+    };
+    marks_slot(marks, theme)
+}
+
+/// One mark, or two side by side, in the 28-unit slot.
+pub(crate) fn marks_slot(marks: &[jnana_db::EngineMark], theme: &gpui_kit::component::Theme) -> impl IntoElement + use<> {
+    let size = if marks.len() > 1 { cv(14.) } else { cv(20.) };
+    let color = theme.muted_foreground;
+    gpui_kit::component::h_flex()
+        .min_w(cv(28.))
+        .h(cv(28.))
         .flex_none()
-        .flex()
+        .gap(cv(2.))
         .items_center()
         .justify_center()
-        .rounded(theme.radius)
-        .bg(theme.muted)
-        .text_xs()
-        .font_weight(FontWeight::MEDIUM)
-        .font_family(theme.mono_font_family.clone())
-        .child(logic::engine_glyph(engine))
+        .children(marks.iter().map(move |m| jnana_ui::engine_mark(*m).size(size).text_color(color)))
 }
 
 impl Focusable for StartPanel {
@@ -337,65 +350,5 @@ impl Render for StartPanel {
             .child(self.render_engines(cx))
             .child(self.render_actions(cx))
             .children(self.render_scan(cx))
-    }
-}
-
-/// The first-run window content: no saved connections yet, so the start
-/// screen is the window. The shell places it between its title bar and
-/// status bar ("No connections yet").
-pub struct StartView {
-    panel: Entity<StartPanel>,
-    _subscriptions: Vec<Subscription>,
-}
-
-impl StartView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let panel = cx.new(|cx| StartPanel::new(true, window, cx));
-        let subscriptions = vec![cx.subscribe_in(&panel, window, |_, _, event: &StartEvent, window, cx| {
-            let (entry, connect) = match event.clone() {
-                StartEvent::Pasted(p) => (Entry::Pasted(p), false),
-                StartEvent::Submitted(p) => (Entry::Pasted(p), true),
-                StartEvent::Engine(e) => (Entry::Engine(e), false),
-                StartEvent::Manual => (Entry::ChooseEngine, false),
-                StartEvent::Local(f) => (Entry::Local(f), false),
-            };
-            open_with(Mode::New, entry, connect, window, cx);
-        })];
-        Self { panel, _subscriptions: subscriptions }
-    }
-
-    /// Starts finding local databases (the window's own button does too).
-    pub fn find_local(&mut self, cx: &mut Context<Self>) {
-        self.panel.update(cx, |p, cx| p.scan(cx));
-    }
-}
-
-impl Focusable for StartView {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.panel.read(cx).focus_handle(cx)
-    }
-}
-
-impl Render for StartView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        div().size_full().flex().items_center().justify_center().bg(theme.background).child(
-            v_flex()
-                .w(cv(super::style::DIALOG_WIDTH))
-                .gap(cv(20.))
-                .child(
-                    v_flex()
-                        .gap(cv(6.))
-                        .child(div().pb(cv(14.)).child(jnana_ui::BrandMark::new("start-mark", gpui_kit::px(56.))))
-                        .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Where’s your database?"))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(theme.muted_foreground)
-                                .child("Jnana talks to PostgreSQL, MySQL, MariaDB and Oracle directly. Nothing else to install."),
-                        ),
-                )
-                .child(self.panel.clone()),
-        )
     }
 }

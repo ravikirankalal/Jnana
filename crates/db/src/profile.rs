@@ -92,6 +92,64 @@ pub struct ConnectionProfile {
     /// default for every connection, Production included). Run records are
     /// kept either way.
     pub keep_results: bool,
+    /// Where Jnana found this connection on the computer (phase 11b); none
+    /// for one the user made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<crate::found::Origin>,
+    /// When Jnana last connected with it (phase 11d): saved connections are
+    /// listed last used first. Set by [`ConnectionProfile::touch`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used: Option<std::time::SystemTime>,
+    /// The group it is listed in (phase 11f): "Shop", "prod/finance" (a
+    /// `/` nests); none at the top level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// The schema a session opens in (phase 11f): first in PostgreSQL's
+    /// `search_path`, Oracle's `CURRENT_SCHEMA`; MySQL ignores it (the
+    /// database is the schema). See [`ConnectionProfile::opens_in`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opens_in: Option<String>,
+    /// Which server of the MySQL family it is, once known (phase 11f,
+    /// database marks): from the server version on connect, DBeaver's
+    /// driver, or the port check's greeting. Only shown (the mark); it
+    /// changes nothing about how Jnana connects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_flavor: Option<Flavor>,
+}
+
+/// The server behind a MySQL-protocol connection: they speak alike, but the
+/// user knows them apart (the sea lion, not the dolphin).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Flavor {
+    MySql,
+    MariaDb,
+}
+
+impl Flavor {
+    /// The flavor a server version names: MariaDB says so in it
+    /// (`10.11.6-MariaDB-1:10.11.6+maria~ubu2204`, or `5.5.5-10.6.12-MariaDB`
+    /// through the MySQL handshake); any other version is MySQL. None for an
+    /// empty version.
+    pub fn from_server_version(version: &str) -> Option<Flavor> {
+        let v = version.trim();
+        if v.is_empty() {
+            None
+        } else if v.to_ascii_lowercase().contains("mariadb") {
+            Some(Flavor::MariaDb)
+        } else {
+            Some(Flavor::MySql)
+        }
+    }
+}
+
+/// The mark a connection is shown with (phase 11f, database marks).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EngineMark {
+    Postgres,
+    MySql,
+    MariaDb,
+    Oracle,
 }
 
 /// What happens after the session of a connection is lost.
@@ -321,6 +379,11 @@ impl std::fmt::Debug for ConnectionProfile {
             .field("reconnect", &self.reconnect)
             .field("max_sessions", &self.max_sessions)
             .field("keep_results", &self.keep_results)
+            .field("origin", &self.origin)
+            .field("last_used", &self.last_used)
+            .field("group", &self.group)
+            .field("opens_in", &self.opens_in)
+            .field("server_flavor", &self.server_flavor)
             .finish()
     }
 }
@@ -494,6 +557,10 @@ impl ConnectionProfile {
             p.name.clear();
             p.environment = None;
             p.color = None;
+            p.origin = None;
+            p.last_used = None;
+            p.group = None;
+            p.server_flavor = None;
             p
         };
         strip(self) == strip(other)
@@ -528,7 +595,37 @@ impl ConnectionProfile {
             reconnect: ReconnectMode::Automatic,
             max_sessions: DEFAULT_MAX_SESSIONS,
             keep_results: true,
+            origin: None,
+            last_used: None,
+            group: None,
+            opens_in: None,
+            server_flavor: None,
         }
+    }
+
+    /// The mark to show: MariaDB's only once the server is known to be
+    /// MariaDB; until then a MySQL-family connection shows MySQL's.
+    pub fn mark(&self) -> EngineMark {
+        match self.engine {
+            Engine::Postgres => EngineMark::Postgres,
+            Engine::Oracle => EngineMark::Oracle,
+            Engine::MySql if self.server_flavor == Some(Flavor::MariaDb) => EngineMark::MariaDb,
+            Engine::MySql => EngineMark::MySql,
+        }
+    }
+
+    /// The schema to open in, when set and the engine has schemas apart
+    /// from the database (not MySQL/MariaDB).
+    pub fn opens_in(&self) -> Option<&str> {
+        if self.engine == Engine::MySql {
+            return None;
+        }
+        self.opens_in.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+
+    /// Marks it used now (on connect).
+    pub fn touch(&mut self) {
+        self.last_used = Some(std::time::SystemTime::now());
     }
 
     pub fn display_name(&self) -> String {
@@ -666,6 +763,20 @@ struct ProfileFile {
     /// Before phase 7: none (on).
     #[serde(default = "default_keep_results")]
     keep_results: bool,
+    /// Before phase 11b: none.
+    #[serde(default)]
+    origin: Option<crate::found::Origin>,
+    /// Before phase 11d: none.
+    #[serde(default)]
+    last_used: Option<std::time::SystemTime>,
+    /// Before phase 11f: none.
+    #[serde(default)]
+    group: Option<String>,
+    #[serde(default)]
+    opens_in: Option<String>,
+    /// Before the database marks: none.
+    #[serde(default)]
+    server_flavor: Option<Flavor>,
 }
 
 fn default_max_sessions() -> u8 {
@@ -724,6 +835,11 @@ impl From<ProfileFile> for ConnectionProfile {
             reconnect: f.reconnect.unwrap_or(ReconnectMode::default_for(f.environment)),
             max_sessions: clamp_sessions(f.max_sessions),
             keep_results: f.keep_results,
+            origin: f.origin,
+            last_used: f.last_used,
+            group: f.group.filter(|g| !g.trim().is_empty()),
+            opens_in: f.opens_in.filter(|s| !s.trim().is_empty()),
+            server_flavor: f.server_flavor,
         }
     }
 }
@@ -934,6 +1050,30 @@ mod tests {
         assert_eq!(g("db.internal"), None);
         assert_eq!(g("product-catalog.example.com"), None, "a word that only starts with prod");
         assert_eq!(g(""), None);
+    }
+
+    #[test]
+    fn flavor_and_mark() {
+        assert_eq!(Flavor::from_server_version("10.11.6-MariaDB-1:10.11.6+maria~ubu2204"), Some(Flavor::MariaDb));
+        assert_eq!(Flavor::from_server_version("5.5.5-10.6.12-MariaDB"), Some(Flavor::MariaDb));
+        assert_eq!(Flavor::from_server_version("8.4.0"), Some(Flavor::MySql));
+        assert_eq!(Flavor::from_server_version(" "), None);
+        let mut p = ConnectionProfile::new(Engine::MySql);
+        assert_eq!(p.mark(), EngineMark::MySql, "the dolphin until the server is known");
+        let before = p.clone();
+        p.server_flavor = Some(Flavor::MariaDb);
+        assert_eq!(p.mark(), EngineMark::MariaDb);
+        assert!(p.connect_settings_eq(&before), "the flavor is not a connect setting");
+        // Saved and loaded; left out when unknown.
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(json.contains("\"server_flavor\":\"mariadb\""));
+        let back: ConnectionProfile = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.server_flavor, Some(Flavor::MariaDb));
+        assert!(!serde_json::to_string(&before).unwrap().contains("server_flavor"));
+        let old: ConnectionProfile = serde_json::from_str(OLD).unwrap();
+        assert_eq!(old.server_flavor, None);
+        assert_eq!(ConnectionProfile::new(Engine::Postgres).mark(), EngineMark::Postgres);
+        assert_eq!(ConnectionProfile::new(Engine::Oracle).mark(), EngineMark::Oracle);
     }
 
     #[test]

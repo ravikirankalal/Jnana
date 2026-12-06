@@ -9,11 +9,10 @@
 //! with a fixed id, also on a port where nothing listens. Saving it again is
 //! harmless, so tests of this binary may run in any order.
 
-mod common;
 
 use std::time::{Duration, Instant};
 
-use common::*;
+use crate::common::*;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::TestAppContext;
@@ -141,18 +140,21 @@ fn open_txn(cx: &mut TestAppContext, connection: Uuid, tab: &gpui_kit::Entity<Qu
 fn each_state_shows_its_shape_and_words_in_the_tab_the_sidebar_and_the_status_bar(cx: &mut TestAppContext) {
     let ui = boot(cx);
     ui.settle_connection(cx);
-    // Nothing listens on the test port: the connect failed.
-    assert_eq!(state_label(&ui, cx, profile().id), "Couldn’t connect");
+    // Nothing listens on the test port: the server isn't answering (phase
+    // 11f: ochre, named once; the header only names the connection).
+    assert_eq!(state_label(&ui, cx, profile().id), "Not answering");
     ui.look(cx, |window, _| {
-        assert_eq!(window.find("sidebar-connection-state").label(), Some("Couldn’t connect"));
+        assert!(!shown(window, "sidebar-connection-state"), "the header only names the connection");
         let status = window.find("status-connection-state");
-        assert!(status.label().unwrap().starts_with("Couldn’t connect to shop (test)"), "{status:?}");
-        assert!(shown(window, "sidebar-reconnect"), "a failed connection offers Reconnect in the sidebar");
+        assert!(status.label().unwrap().starts_with("shop (test) isn’t answering. Tried at "), "{status:?}");
+        assert!(!shown(window, "sidebar-reconnect") && !shown(window, "sidebar-edit-connection"));
     });
-    // Reconnect from the sidebar: connecting again, then failed again.
-    ui.click(cx, "sidebar-reconnect");
+    // Try again: connecting again, then not answering again.
+    let id = profile().id;
+    let ws = ui.workspace.clone();
+    ui.act(cx, move |window, cx| ws.update(cx, |ws, cx| ws.request_reconnect(id, window, cx)));
     ui.settle_connection(cx);
-    assert_eq!(state_label(&ui, cx, profile().id), "Couldn’t connect");
+    assert_eq!(state_label(&ui, cx, profile().id), "Not answering");
 }
 
 #[gpui_kit::test]

@@ -95,7 +95,13 @@ fn load(
     let mut counts = Counts { total: history.count_runs(key, &RunFilter::default())?, ..Counts::default() };
     counts.matching = history.count_runs(key, &filter)?;
     for kind in SourceKind::ALL {
-        counts.sources.insert(kind, history.count_runs(key, &with_sources(&filter, Some(vec![kind])))?);
+        // An import is not a run: "Not run yet" counts the query's one
+        // import while it has no run.
+        let n = match kind {
+            SourceKind::Imported => u64::from(summary.as_ref().is_some_and(|s| s.imported.is_some() && s.run_count == 0)),
+            _ => history.count_runs(key, &with_sources(&filter, Some(vec![kind])))?,
+        };
+        counts.sources.insert(kind, n);
     }
     for (i, time) in TimeRange::PRESETS.into_iter().enumerate() {
         let (since, until) = time.bounds(now);
@@ -530,10 +536,22 @@ impl HistoryTab {
             markers: &self.markers,
             cells: &self.cells,
             filtered: self.filters.is_filtered(),
+            imported: self.import_row(),
         };
         self.items = timeline::build(&input, Local::now());
         self.list.reset(self.items.len());
         cx.notify();
+    }
+
+    /// The import's timeline row, once the oldest run is read and while the
+    /// filters show it.
+    fn import_row(&self) -> Option<String> {
+        let from = self.imported()?;
+        let now = Local::now();
+        let offers = self.offered_sources().contains(&SourceKind::Imported);
+        let ran = self.summary.as_ref().is_some_and(|s| s.run_count > 0);
+        let row = if ran { text::imported_row(from, now) } else { text::imported_not_run(from) };
+        (self.next_page.is_none() && self.filters.shows_import(from.at, now, offers)).then_some(row)
     }
 
     /// The change lines: the newer run's recorded change ([`RunRecord::change`]).
@@ -607,7 +625,13 @@ impl HistoryTab {
     // -----------------------------------------------------------------------
 
     pub(crate) fn offered_sources(&self) -> Vec<SourceKind> {
-        offered_sources(self.counts.sources.get(&SourceKind::Unknown).copied().unwrap_or(0))
+        let not_run_yet = self.imported().is_some() && self.summary.as_ref().is_some_and(|s| s.run_count == 0);
+        offered_sources(self.counts.sources.get(&SourceKind::Unknown).copied().unwrap_or(0), not_run_yet)
+    }
+
+    /// The script the statement was known from before it ran here, if any.
+    pub fn imported(&self) -> Option<&jnana_db::history::ImportedFrom> {
+        self.summary.as_ref().and_then(|s| s.imported.as_ref())
     }
 
     pub(crate) fn toggle_source(&mut self, kind: SourceKind, cx: &mut Context<Self>) {

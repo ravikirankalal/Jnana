@@ -3,11 +3,10 @@
 //! actions panel, no results, and what it remembers. No display and no
 //! database: see `common` for the fixtures.
 //!
-//! Run: `cargo test -p jnana --test palette`.
+//! Run: `cargo test -p jnana --test app palette::`.
 
-mod common;
 
-use common::*;
+use crate::common::*;
 use gpui_kit::TestAppContext;
 #[allow(unused_imports)]
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};

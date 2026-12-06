@@ -8,7 +8,7 @@ use jnana_ui::actions::{
     CloseTab, CopyResults, DockOutput, ExplainAnalyze, ExplainStatement, FindInResults, FormatSql, MaximizeOutput,
     NavigateBack, NavigateForward, NewConnection, NewTab, NextConnectionTab, NextQueryTab, OpenPreferences,
     OpenScriptFile, OpenStatements, PrevConnectionTab, PrevQueryTab, RefreshSidebar, RenameTab, RunScript,
-    RunStatement, RunTableQuery, SaveAll, SaveScript, SaveScriptAs, ShowDatabaseView, ShowHistory, ShowScriptsView,
+    RunStatement, RunTableQuery, SaveAll, SaveScript, SaveScriptAs, ShowConnectionsView, ShowDatabaseView, ShowHistory, ShowScriptsView,
     ToggleActivity, ToggleDetails, ToggleEditMode, ToggleOutput, ToggleRawResults, ToggleSidebar,
 };
 use jnana_db::ThemeMode;
@@ -35,6 +35,11 @@ pub enum Route {
     TerminalPreferences,
     /// The palette's Recent queries scope (`!`): the palette stays open.
     RecentQueries,
+    /// Scan again for databases on this computer; the palette stays open,
+    /// in its Connections scope (`+`), to show them arrive.
+    ScanForDatabases,
+    /// The Import from DBeaver dialog (`dialogs::import_dbeaver`).
+    ImportDbeaver,
 }
 
 /// The terminal in front when the palette opened: its title and its
@@ -93,11 +98,32 @@ fn pane(id: &'static str, label: impl Into<SharedString>, icon: AppIcon, route: 
 /// so the dock command names the other side; `dark` is the theme showing,
 /// so the theme command names the other one; `terminal` is the terminal in
 /// front, which the terminal settings commands act on.
-pub fn all(connection: Option<&str>, dock: OutputDock, dark: bool, terminal: Option<&FrontTerminal>) -> Vec<PaletteCommand> {
+/// `dbeaver_unread`: the last scan found DBeaver but could not read it, so
+/// Import from DBeaver… is offered (phase 11d: the dialog is only the
+/// fallback when the scan's own import could not happen).
+pub fn all(
+    connection: Option<&str>,
+    dock: OutputDock,
+    dark: bool,
+    terminal: Option<&FrontTerminal>,
+    dbeaver_unread: bool,
+) -> Vec<PaletteCommand> {
     let mut out = commands(connection, dark);
+    out.extend(import_commands(dbeaver_unread));
     out.extend(terminal_commands(terminal));
     out.extend(pane_commands(dock));
     out
+}
+
+/// Import from DBeaver…, only while the last scan could not read DBeaver.
+pub fn import_commands(dbeaver_unread: bool) -> Vec<PaletteCommand> {
+    if !dbeaver_unread {
+        return Vec::new();
+    }
+    vec![PaletteCommand {
+        keywords: "dbeaver connections scripts",
+        ..command("import-dbeaver", "Import from DBeaver…", AppIcon::Database, Route::ImportDbeaver, None)
+    }]
 }
 
 /// The terminal settings commands (phase 6 decision 14, canvas 6.8), which
@@ -197,6 +223,10 @@ pub fn commands(connection: Option<&str>, dark: bool) -> Vec<PaletteCommand> {
             ..command("search-terminal-history", "Search terminal history", AppIcon::History, Route::Dispatch, Some(Box::new(jnana_terminal::SearchHistory)))
         },
         command("new-connection", "New connection…", AppIcon::Add, Route::Shell(C::NewConnection), Some(Box::new(NewConnection))),
+        PaletteCommand {
+            keywords: "find discover import found",
+            ..command("scan-for-databases", "Scan for databases", AppIcon::Refresh, Route::ScanForDatabases, None)
+        },
         command("close-connection", "Close connection…", AppIcon::Close, Route::Shell(C::CloseConnection), None),
         // Recent queries (decision 8): the palette's own `!` scope, shown
         // with ⌘Y, the key that opens it from anywhere.
@@ -232,6 +262,8 @@ pub fn pane_commands(dock: OutputDock) -> Vec<PaletteCommand> {
         pane("dock-output", dock_label, AppIcon::DockRight, Route::Shell(C::DockOutput), Box::new(DockOutput)),
         pane("toggle-details", "Toggle table details", AppIcon::Inspector, Route::Shell(C::ToggleDetails), Box::new(ToggleDetails)),
         pane("toggle-sidebar", "Toggle sidebar", AppIcon::Sidebar, Route::Shell(C::ToggleSidebar), Box::new(ToggleSidebar)),
+        // The workspace root handles it (⌘⇧O, phase 11f).
+        pane("connections-view", "Show Connections page", AppIcon::Connections, Route::Dispatch, Box::new(ShowConnectionsView)),
         pane("database-view", "Show Database view", AppIcon::Database, Route::Shell(C::ShowDatabaseView), Box::new(ShowDatabaseView)),
         pane("scripts-view", "Show Scripts view", AppIcon::Scripts, Route::Shell(C::ShowScriptsView), Box::new(ShowScriptsView)),
         pane("refresh-sidebar", "Refresh sidebar", AppIcon::Refresh, Route::Shell(C::RefreshSidebar), Box::new(RefreshSidebar)),
@@ -248,16 +280,19 @@ mod tests {
         let terminal = FrontTerminal { name: "Terminal 1".into(), connection: "nfs-prod".into() };
         // Every command, with every terminal settings target in the tree.
         let mut all: Vec<PaletteCommand> = commands(Some("nfs-prod"), true);
+        all.extend(import_commands(true));
         all.extend(terminal_commands(Some(&terminal)));
         all.extend(pane_commands(OutputDock::Bottom));
         let mut ids: Vec<&str> = all.iter().map(|c| c.id).collect();
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), all.len(), "ids are unique");
+        assert!(ids.contains(&"connections-view"), "Show Connections page (⌘⇧O)");
         for entry in pane_commands(OutputDock::Bottom) {
             assert!(entry.pane);
             assert!(entry.action.is_some(), "{} has no shortcut", entry.label);
-            assert!(matches!(entry.route, Route::Shell(_)), "{}", entry.label);
+            // Show Connections page goes to the workspace root as its action.
+            assert!(matches!(entry.route, Route::Shell(_)) || entry.id == "connections-view", "{}", entry.label);
         }
     }
 
@@ -271,6 +306,18 @@ mod tests {
         assert!(light.iter().any(|l| l == "Switch to dark theme") && !light.iter().any(|l| l == "Switch to light theme"));
         assert_eq!(pane_commands(OutputDock::Bottom)[2].label, "Dock output panel right");
         assert_eq!(pane_commands(OutputDock::Right)[2].label, "Dock output panel at the bottom");
+    }
+
+    #[test]
+    fn import_from_dbeaver_only_when_the_scan_could_not_read_it() {
+        assert!(import_commands(false).is_empty());
+        let cmds = import_commands(true);
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].label, "Import from DBeaver…");
+        assert!(matches!(cmds[0].route, Route::ImportDbeaver));
+        let labels = |unread| all(None, OutputDock::Bottom, false, None, unread).iter().map(|c| c.label.to_string()).collect::<Vec<_>>();
+        assert!(labels(true).contains(&"Import from DBeaver…".to_string()));
+        assert!(!labels(false).contains(&"Import from DBeaver…".to_string()));
     }
 
     #[test]

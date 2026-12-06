@@ -2,11 +2,10 @@
 //! re-run on change), local sort and filter in regular tabs, find in
 //! results and the Edit toggle. No database: runs are replayed (see `common`).
 //!
-//! Run: `cargo test -p jnana --test grid`.
+//! Run: `cargo test -p jnana --test app grid::`.
 
-mod common;
 
-use common::*;
+use crate::common::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{ElementId, TestAppContext};
 

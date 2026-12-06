@@ -240,6 +240,8 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
             out.place = match file {
                 Some(f) if f.exists => format!("from {}", item.file_note).into(),
                 Some(_) => "its file was moved or deleted".into(),
+                // Imported, never run here (QA #9): no "ran".
+                None if *runs == 0 => "Not run yet".into(),
                 None => format!("ran {}", super::sources::ran_at(*at, cx.local_now)).into(),
             };
             out.sql = sql_lines(sql);
@@ -260,10 +262,15 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
             }
             let day = super::sources::day_label(*at, cx.local_now);
             let since = ago((cx.local_now - *at).num_seconds());
-            out.facts.push(fact("Ran", format!("{day} {}, {since}", at.format("%H:%M"))));
-            if *ok {
-                out.facts.push(fact("Result", format!("{summary} in {}", fmt::duration(*elapsed))));
+            if *runs == 0 {
+                // Imported only (phase 11d): its script's time, no result yet.
+                out.facts.push(fact("Added", format!("{day} {}, {since}", at.format("%H:%M"))));
             } else {
+                out.facts.push(fact("Ran", format!("{day} {}, {since}", at.format("%H:%M"))));
+            }
+            if *runs > 0 && *ok {
+                out.facts.push(fact("Result", format!("{summary} in {}", fmt::duration(*elapsed))));
+            } else if *runs > 0 {
                 out.facts.push(fact("Error", summary.lines().next().unwrap_or_default().to_string()));
             }
             // The run count on its connection, and the results kept once
@@ -313,8 +320,8 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
                 out.facts.push(fact("Tab", "Previous tab"));
             }
         }
-        (Kind::ConnTab | Kind::SavedConn, _) => {
-            out.place = if item.kind == Kind::ConnTab { "connection tab".into() } else { "saved connection, not open".into() };
+        (Kind::ConnTab, _) => {
+            out.place = "connection tab".into();
             if let Some(p) = cx.profile {
                 out.facts.push(fact("Engine", p.engine.label()));
                 if !p.host.is_empty() {

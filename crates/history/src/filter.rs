@@ -108,17 +108,42 @@ impl Filters {
         }
     }
 
-    /// The store filter for these choices at `now`.
+    /// The store filter for these choices at `now`. "Not run yet" is not a
+    /// run's source (a statement known from a script is a query with no
+    /// run), so it never reaches the store: it only shows or hides the
+    /// import's row.
     pub fn run_filter(&self, now: DateTime<Local>) -> RunFilter {
         let (since, until) = self.time.bounds(now);
-        RunFilter { sources: self.sources.clone(), since, until, status: self.outcome }
+        let sources = self.sources.as_ref().map(|s| s.iter().copied().filter(|k| *k != SourceKind::Imported).collect());
+        RunFilter { sources, since, until, status: self.outcome }
+    }
+
+    /// Whether the timeline shows the query's import row ("A statement from
+    /// refund_audit.sql, line 12 …"): "Not run yet" is on when the menu
+    /// `offers` it, and the Time filter takes its time in. The Outcome
+    /// filter hides it unless it is All (it has no outcome).
+    pub fn shows_import(&self, at: DateTime<Local>, now: DateTime<Local>, offers: bool) -> bool {
+        let (since, until) = self.time.bounds(now);
+        (!offers || self.shows_source(SourceKind::Imported))
+            && self.outcome == StatusFilter::All
+            && since.is_none_or(|s| at >= s)
+            && until.is_none_or(|u| at < u)
     }
 }
 
-/// The sources the Source menu lists: the five places a run starts, and
-/// Unknown only when some run (imported from before phase 7) has it.
-pub fn offered_sources(unknown_runs: u64) -> Vec<SourceKind> {
-    SourceKind::ALL.into_iter().filter(|k| *k != SourceKind::Unknown || unknown_runs > 0).collect()
+/// The sources the Source menu lists: the five places a run starts,
+/// Unknown only when some run (imported from before phase 7) has it, and
+/// "Not run yet" only for a statement known from a script that has not run
+/// (once it runs, its runs have their own sources).
+pub fn offered_sources(unknown_runs: u64, not_run_yet: bool) -> Vec<SourceKind> {
+    SourceKind::ALL
+        .into_iter()
+        .filter(|k| match k {
+            SourceKind::Unknown => unknown_runs > 0,
+            SourceKind::Imported => not_run_yet,
+            _ => true,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -161,7 +186,7 @@ mod tests {
 
     #[test]
     fn sources_toggle_off_then_back_to_all() {
-        let offered = offered_sources(0);
+        let offered = offered_sources(0, false);
         assert_eq!(offered.len(), 5);
         let mut f = Filters::default();
         f.toggle_source(SourceKind::Terminal, &offered);
@@ -176,7 +201,34 @@ mod tests {
 
     #[test]
     fn unknown_is_offered_only_when_runs_have_it() {
-        assert!(!offered_sources(0).contains(&SourceKind::Unknown));
-        assert!(offered_sources(3).contains(&SourceKind::Unknown));
+        assert!(!offered_sources(0, false).contains(&SourceKind::Unknown));
+        assert!(offered_sources(3, false).contains(&SourceKind::Unknown));
+    }
+
+    #[test]
+    fn not_run_yet_is_offered_for_statements_never_run_and_never_reaches_the_store() {
+        assert!(!offered_sources(0, false).contains(&SourceKind::Imported));
+        let offered = offered_sources(0, true);
+        assert!(offered.contains(&SourceKind::Imported));
+        let mut f = Filters::default();
+        let imported_at = Local.with_ymd_and_hms(2026, 10, 3, 9, 0, 0).unwrap();
+        assert!(f.shows_import(imported_at, now(), true));
+        // Only "Not run yet" on: no runs, the import's row shows.
+        for kind in offered.iter().copied().filter(|k| *k != SourceKind::Imported) {
+            f.toggle_source(kind, &offered);
+        }
+        assert_eq!(f.sources, Some(vec![SourceKind::Imported]));
+        assert_eq!(f.run_filter(now()).sources, Some(vec![]));
+        assert!(f.shows_import(imported_at, now(), true));
+        // Off: the row hides, runs of every other source show.
+        let mut f = Filters::default();
+        f.toggle_source(SourceKind::Imported, &offered);
+        assert!(!f.shows_import(imported_at, now(), true));
+        // Not offered (the query has run): the Source filter leaves the row alone.
+        assert!(f.shows_import(imported_at, now(), false));
+        assert_eq!(f.run_filter(now()).sources.map(|s| s.len()), Some(5));
+        // Today leaves out an import of October.
+        let f = Filters { time: TimeRange::Today, ..Filters::default() };
+        assert!(!f.shows_import(imported_at, now(), false));
     }
 }

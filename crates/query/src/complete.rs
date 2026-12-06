@@ -1,16 +1,21 @@
 //! SQL completions: keywords, schemas and tables from the connection's schema
 //! snapshot, and columns of the tables the statement names (fetched on first
-//! use and cached per tab).
+//! use and cached per tab). Tables the connection's queries use most
+//! (`History::often_used_tables`, runs of the last 90 days and imported
+//! statements) rank first, "table · often used" (phase 11d, board
+//! ConnImported).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use anyhow::Result;
 use gpui_kit::component::input::{CompletionProvider, Rope, RopeExt as _};
 use gpui_kit::{App, Task, WeakEntity, Window};
 use jnana_connections::ConnectionRegistry;
 use jnana_db::sql::{TokenKind, completion_keywords, statement_at};
+use jnana_db::history::{History, OftenUsed};
 use jnana_db::{ColumnInfo, Engine, MetaRequest, MetaSlot};
 use lsp_types::{CompletionContext, CompletionTriggerKind, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit, TextEdit};
 
@@ -22,17 +27,85 @@ const MAX_ITEMS: usize = 300;
 /// Columns by lower-cased `(schema, table)`.
 pub type ColumnCache = Rc<RefCell<HashMap<(String, String), Rc<Vec<ColumnInfo>>>>>;
 
+/// The days of runs "often used" counts, as the sidebar's section.
+const OFTEN_USED_DAYS: u32 = 90;
+/// Often used tables read per connection.
+const OFTEN_USED_LIMIT: usize = 20;
+
+/// The connection's often used tables, read off the UI thread and kept
+/// until History changes (its change counter) or the connection does.
+#[derive(Default)]
+struct OftenUsedCache {
+    connection: Option<uuid::Uuid>,
+    /// History's change counter when read.
+    version: u64,
+    tables: Rc<Vec<OftenUsed>>,
+    /// A read is under way (one at a time).
+    reading: bool,
+}
+
 pub struct SqlCompletions {
     tab: WeakEntity<QueryTab>,
     columns: ColumnCache,
+    often: Rc<RefCell<OftenUsedCache>>,
     /// The tab's latest-wins slot on the metadata lane.
     slot: MetaSlot,
 }
 
 impl SqlCompletions {
     pub fn new(tab: WeakEntity<QueryTab>) -> Self {
-        Self { tab, columns: Rc::default(), slot: MetaSlot::new() }
+        Self { tab, columns: Rc::default(), often: Rc::default(), slot: MetaSlot::new() }
     }
+}
+
+/// How this request gets the often used tables: at once from the cache, or
+/// when the first read for this connection ends.
+enum OftenUsedRead {
+    Ready(Rc<Vec<OftenUsed>>),
+    Wait(tokio::sync::oneshot::Receiver<Rc<Vec<OftenUsed>>>),
+}
+
+impl SqlCompletions {
+    /// The cached tables for `connection`. A stale cache is used as is while
+    /// a fresh read runs for the next request; with nothing kept for this
+    /// connection the request waits for the read. The read fills the cache
+    /// even when the request that started it is gone.
+    fn often_used(&self, connection: Option<uuid::Uuid>, cx: &mut App) -> OftenUsedRead {
+        let none = || OftenUsedRead::Ready(Rc::default());
+        let Some(connection) = connection else { return none() };
+        let Some(history) = jnana_connections::StatementLog::global(cx).read(cx).history() else { return none() };
+        let version = *history.changes().borrow();
+        let mut cache = self.often.borrow_mut();
+        let same = cache.connection == Some(connection);
+        if same && (cache.version == version || cache.reading) {
+            return OftenUsedRead::Ready(cache.tables.clone());
+        }
+        let kept = if same { cache.tables.clone() } else { Rc::default() };
+        let kept_version = cache.version;
+        *cache = OftenUsedCache { connection: Some(connection), version: kept_version, tables: kept.clone(), reading: true };
+        drop(cache);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let read = read_often_used(history, connection, cx);
+        let often = self.often.clone();
+        cx.spawn(async move |_| {
+            let tables = Rc::new(read.await);
+            {
+                let mut cache = often.borrow_mut();
+                if cache.connection == Some(connection) {
+                    *cache = OftenUsedCache { connection: Some(connection), version, tables: tables.clone(), reading: false };
+                }
+            }
+            _ = tx.send(tables);
+        })
+        .detach();
+        if same { OftenUsedRead::Ready(kept) } else { OftenUsedRead::Wait(rx) }
+    }
+}
+
+fn read_often_used(history: Arc<History>, connection: uuid::Uuid, cx: &mut App) -> Task<Vec<OftenUsed>> {
+    cx.background_executor().spawn(async move {
+        history.often_used_tables(connection, OFTEN_USED_DAYS, OFTEN_USED_LIMIT).unwrap_or_default()
+    })
 }
 
 /// What is being completed: the word before the cursor, and the name before
@@ -138,6 +211,65 @@ struct Candidate {
     kind: CompletionItemKind,
     detail: Option<String>,
     rank: u8,
+    /// A table's schema, to match it with History's often used tables.
+    schema: Option<String>,
+    /// Uses counted by `often_used_tables`; 0 for everything else.
+    uses: u64,
+}
+
+/// Ranks of the list, first to last.
+const RANK_OFTEN_USED: u8 = 0;
+const RANK_COLUMN: u8 = 1;
+const RANK_TABLE: u8 = 2;
+const RANK_SCHEMA: u8 = 3;
+const RANK_KEYWORD: u8 = 4;
+
+/// Whether `often` names the table `(schema, name)`: by name, and by schema
+/// when History knows it (an unqualified statement's table has none).
+fn is_often_used(often: &OftenUsed, schema: Option<&str>, name: &str) -> bool {
+    often.table.eq_ignore_ascii_case(name)
+        && match (&often.schema, schema) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            _ => true,
+        }
+}
+
+/// Moves the tables History counts as often used to the top, labelled
+/// "table · often used" (their kind, then "often used"). Without a schema
+/// snapshot (`with_snapshot` false) the often used tables are offered
+/// themselves; with one, only tables it has (a dropped table is not).
+fn mark_often_used(candidates: &mut Vec<Candidate>, often: &[OftenUsed], qualifier: Option<&str>, with_snapshot: bool, engine: Option<Engine>) {
+    if often.is_empty() {
+        return;
+    }
+    for c in candidates.iter_mut().filter(|c| c.rank == RANK_TABLE) {
+        let Some(hit) = often.iter().find(|o| is_often_used(o, c.schema.as_deref(), &c.label)) else { continue };
+        let kind = c.detail.as_deref().and_then(|d| d.split(" in ").next()).unwrap_or("table").to_string();
+        c.rank = RANK_OFTEN_USED;
+        c.uses = hit.uses;
+        c.detail = Some(format!("{kind} · often used"));
+    }
+    if !with_snapshot {
+        for o in often {
+            if qualifier.is_some_and(|q| o.schema.as_deref().is_none_or(|s| !s.eq_ignore_ascii_case(q))) {
+                continue;
+            }
+            candidates.push(Candidate {
+                label: o.table.clone(),
+                insert: insert_ident(&o.table, engine),
+                kind: CompletionItemKind::STRUCT,
+                detail: Some("table · often used".into()),
+                rank: RANK_OFTEN_USED,
+                schema: o.schema.clone(),
+                uses: o.uses,
+            });
+        }
+    }
+}
+
+/// The list's order: rank, then most used, then by name.
+fn sort_candidates(candidates: &mut [Candidate]) {
+    candidates.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| b.uses.cmp(&a.uses)).then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase())));
 }
 
 impl CompletionProvider for SqlCompletions {
@@ -202,7 +334,9 @@ impl CompletionProvider for SqlCompletions {
                             insert: insert_ident(&o.name, engine),
                             kind: CompletionItemKind::STRUCT,
                             detail: Some(o.kind.label().to_string()),
-                            rank: 1,
+                            rank: RANK_TABLE,
+                            schema: Some(o.schema.clone()),
+                            uses: 0,
                         });
                     }
                 }
@@ -210,7 +344,15 @@ impl CompletionProvider for SqlCompletions {
             None => {
                 if let Some(snapshot) = &schema {
                     for s in snapshot.schemas() {
-                        fixed.push(Candidate { label: s.to_string(), insert: insert_ident(s, engine), kind: CompletionItemKind::MODULE, detail: Some("schema".into()), rank: 2 });
+                        fixed.push(Candidate {
+                            label: s.to_string(),
+                            insert: insert_ident(s, engine),
+                            kind: CompletionItemKind::MODULE,
+                            detail: Some("schema".into()),
+                            rank: RANK_SCHEMA,
+                            schema: None,
+                            uses: 0,
+                        });
                     }
                     for o in &snapshot.objects {
                         fixed.push(Candidate {
@@ -218,12 +360,22 @@ impl CompletionProvider for SqlCompletions {
                             insert: insert_ident(&o.name, engine),
                             kind: CompletionItemKind::STRUCT,
                             detail: Some(format!("{} in {}", o.kind.label(), o.schema)),
-                            rank: 1,
+                            rank: RANK_TABLE,
+                            schema: Some(o.schema.clone()),
+                            uses: 0,
                         });
                     }
                 }
                 for kw in completion_keywords() {
-                    fixed.push(Candidate { label: kw.to_string(), insert: kw.to_string(), kind: CompletionItemKind::KEYWORD, detail: None, rank: 3 });
+                    fixed.push(Candidate {
+                        label: kw.to_string(),
+                        insert: kw.to_string(),
+                        kind: CompletionItemKind::KEYWORD,
+                        detail: None,
+                        rank: RANK_KEYWORD,
+                        schema: None,
+                        uses: 0,
+                    });
                 }
             }
         }
@@ -257,8 +409,15 @@ impl CompletionProvider for SqlCompletions {
         let start_pos = text.offset_to_position(site.start);
         let end_pos = text.offset_to_position(offset);
         let prefix = site.prefix.clone();
+        let with_snapshot = schema.is_some();
+        let qualifier = site.qualifier.clone();
+        let often = self.often_used(connection_id, cx);
 
         cx.spawn(async move |_| {
+            let often = match often {
+                OftenUsedRead::Ready(tables) => tables,
+                OftenUsedRead::Wait(rx) => rx.await.unwrap_or_default(),
+            };
             if let Some(fetch) = fetch {
                 for ((s, t), cols) in fetch.await {
                     cache.borrow_mut().insert((s.to_lowercase(), t.to_lowercase()), Rc::new((*cols).clone()));
@@ -273,14 +432,17 @@ impl CompletionProvider for SqlCompletions {
                             insert: insert_ident(&c.name, engine),
                             kind: CompletionItemKind::FIELD,
                             detail: Some(format!("{} · {t}", c.data_type)),
-                            rank: 0,
+                            rank: RANK_COLUMN,
+                            schema: None,
+                            uses: 0,
                         });
                     }
                 }
             }
             candidates.extend(fixed);
+            mark_often_used(&mut candidates, &often, qualifier.as_deref(), with_snapshot, engine);
             candidates.retain(|c| matches_prefix(&c.label, &prefix));
-            candidates.sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase())));
+            sort_candidates(&mut candidates);
             candidates.dedup_by(|a, b| a.rank == b.rank && a.label == b.label);
             candidates.truncate(MAX_ITEMS);
             let items = candidates
@@ -379,6 +541,49 @@ mod tests {
         assert_eq!(insert_ident("Order Lines", Some(Engine::Postgres)), "\"Order Lines\"");
         assert_eq!(insert_ident("orders", Some(Engine::MySql)), "orders");
         assert_eq!(insert_ident("order lines", Some(Engine::MySql)), "`order lines`");
+    }
+
+    fn table(name: &str, schema: &str) -> Candidate {
+        Candidate {
+            label: name.into(),
+            insert: name.into(),
+            kind: CompletionItemKind::STRUCT,
+            detail: Some(format!("table in {schema}")),
+            rank: RANK_TABLE,
+            schema: Some(schema.into()),
+            uses: 0,
+        }
+    }
+
+    fn often(schema: Option<&str>, table: &str, uses: u64) -> OftenUsed {
+        OftenUsed { schema: schema.map(Into::into), table: table.into(), uses }
+    }
+
+    #[test]
+    fn often_used_tables_rank_first_most_used_first() {
+        // Board ConnImported: `from or` lists orders, order_items (often used), then order_status_log.
+        let mut list = vec![table("order_status_log", "public"), table("order_items", "public"), table("orders", "public")];
+        let used = [often(Some("public"), "orders", 46), often(None, "order_items", 12), often(Some("audit"), "order_status_log", 9)];
+        mark_often_used(&mut list, &used, None, true, None);
+        sort_candidates(&mut list);
+        let shown: Vec<_> = list.iter().map(|c| (c.label.as_str(), c.detail.as_deref().unwrap_or(""))).collect();
+        assert_eq!(
+            shown,
+            [("orders", "table · often used"), ("order_items", "table · often used"), ("order_status_log", "table in public")]
+        );
+    }
+
+    #[test]
+    fn without_a_snapshot_the_often_used_tables_are_offered_themselves() {
+        let mut list = Vec::new();
+        mark_often_used(&mut list, &[often(Some("shop"), "orders", 3), often(Some("audit"), "events", 1)], Some("shop"), false, None);
+        assert_eq!(list.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["orders"]);
+        assert_eq!(list[0].detail.as_deref(), Some("table · often used"));
+        // With a snapshot, a table it lacks (dropped) is not offered.
+        let mut list = vec![table("customers", "shop")];
+        mark_often_used(&mut list, &[often(Some("shop"), "orders", 3)], None, true, None);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].rank, RANK_TABLE);
     }
 
     #[test]

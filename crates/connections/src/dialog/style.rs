@@ -18,8 +18,15 @@ pub fn cv(px: f32) -> Rems {
     rems(px / 15.0)
 }
 
-/// The dialog's width (560 px on the canvas).
-pub const DIALOG_WIDTH: f32 = 560.0;
+/// The dialog's width (880 px on the phase 11 boards).
+pub const DIALOG_WIDTH: f32 = 880.0;
+
+/// The body's height between the header and the footer (424 px), the same
+/// on every step so the frame doesn't jump.
+pub const BODY_HEIGHT: f32 = 424.0;
+
+/// The page list's width at the left of the form (220 px).
+pub const NAV_WIDTH: f32 = 220.0;
 
 /// Success at the canvas strength (12 % dark, 10 % light), behind "Connected".
 pub fn success_tint(theme: &Theme) -> Hsla {
@@ -66,8 +73,9 @@ pub fn field(label: impl IntoElement, control: impl IntoElement) -> Div {
     v_flex().gap(cv(6.)).min_w_0().child(label).child(control)
 }
 
-/// A segmented choice: the kit's segmented tab bar, each option filling an
-/// equal share of the row.
+/// A segmented choice: the kit's segmented tab bar. Each option keeps its
+/// label's full width (never clipped) and the row's spare width is shared
+/// between them.
 pub fn segmented(
     id: impl Into<ElementId>,
     options: &[&'static str],
@@ -79,21 +87,24 @@ pub fn segmented(
         .w_full()
         .selected_index(selected)
         .on_click(on_change)
-        .children(options.iter().map(|o| Tab::new().label(*o).flex_1()))
+        .children(options.iter().map(|o| Tab::new().label(*o).flex_grow_1().flex_shrink_0()))
 }
 
-/// A segmented choice that keeps its natural width.
-pub fn segmented_compact(
+/// A segmented choice as wide as its labels, for options too long to share a
+/// half-width cell (Environment: "Development", "Production").
+pub fn segmented_fit(
     id: impl Into<ElementId>,
     options: &[&'static str],
     selected: usize,
     on_change: impl Fn(&usize, &mut Window, &mut App) + 'static,
-) -> TabBar {
-    TabBar::new(id)
-        .segmented()
-        .selected_index(selected)
-        .on_click(on_change)
-        .children(options.iter().map(|o| Tab::new().label(*o)))
+) -> Div {
+    h_flex().child(
+        TabBar::new(id)
+            .segmented()
+            .selected_index(selected)
+            .on_click(on_change)
+            .children(options.iter().map(|o| Tab::new().label(*o).flex_shrink_0())),
+    )
 }
 
 /// An inline error under a field: the title in danger, what to do in the

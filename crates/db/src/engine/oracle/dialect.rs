@@ -183,6 +183,13 @@ impl Dialect for OraDialect {
                 out.push(format!("ALTER SESSION SET {} = {}", name.to_ascii_uppercase(), quote(value)));
             }
         }
+        if let Some(schema) = p.opens_in() {
+            // Typed in lower case it means the folded name (sales → SALES);
+            // mixed case is taken as written.
+            let simple = schema.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '$' || c == '#');
+            let name = if simple { schema.to_ascii_uppercase() } else { schema.to_string() };
+            out.push(format!("ALTER SESSION SET CURRENT_SCHEMA = {}", self.quote_ident(&name)));
+        }
         out
     }
 

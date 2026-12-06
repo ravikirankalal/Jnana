@@ -13,7 +13,7 @@ gpui_kit::assets::icon_assets!(
     Lucide,
     [Table, View, KeyRound, FilePlay, ListTree, RotateCcwClock, Download, ListFilter, Pin, CircleStop, RefreshCw, Maximize2, Minimize2, FileCode,
      Columns2, Activity, ListIndentIncrease, TextWrap, TextSearch, ArrowDownWideNarrow, Braces, CornerDownLeft,
-     Database, FileText, RotateCw, LoaderCircle, Pencil, Pill, Code, NotebookPen, SquareTerminal, Layers, Lock, SquareArrowOutUpRight, Command, Clock, ListEnd, GitCommitHorizontal, Bot]
+     Database, FileText, RotateCw, LoaderCircle, Pencil, Pill, Code, NotebookPen, SquareTerminal, Layers, Lock, SquareArrowOutUpRight, Command, Clock, ListEnd, GitCommitHorizontal, Bot, FolderPlus, Plug]
 );
 
 /// Drawn for Jnana on Lucide's 24-unit grid (2-unit round stroke, no fill,
@@ -24,6 +24,11 @@ const OWN: &[(&str, &[u8])] = &[
     // A filled stop square, as the Run file button draws it while a file runs.
     ("icons/jnana-stop.svg", include_bytes!("../assets/icons/jnana-stop.svg")),
     ("icons/jnana-power.svg", include_bytes!("../assets/icons/jnana-power.svg")),
+    // Database marks (phase 11f): sources and licences in engines/NOTICE.md.
+    ("icons/engines/postgresql.svg", include_bytes!("../assets/icons/engines/postgresql.svg")),
+    ("icons/engines/mysql.svg", include_bytes!("../assets/icons/engines/mysql.svg")),
+    ("icons/engines/mariadb.svg", include_bytes!("../assets/icons/engines/mariadb.svg")),
+    ("icons/engines/oracle.svg", include_bytes!("../assets/icons/engines/oracle.svg")),
 ];
 
 impl AssetSource for JnanaAssets {

@@ -3,9 +3,8 @@
 //! restored by the next Workspace. A test binary of its own, so no other test
 //! writes the same settings directory meanwhile.
 
-mod common;
 
-use common::*;
+use crate::common::*;
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
 use jnana_ui::{OutputDock, PaneLayout};

@@ -613,3 +613,130 @@ fn a_schema_1_file_gets_the_new_columns() {
     h.flush();
     assert_eq!(h.run(id).unwrap().expect("run").shape, ResultShape::Cell);
 }
+
+// ---------------------------------------------------------------------------
+// Imported statements (phase 11d)
+// ---------------------------------------------------------------------------
+
+fn imported(conn: uuid::Uuid, sql: &str, line: u32) -> ImportedStatement {
+    ImportedStatement {
+        connection: conn,
+        engine: Some(Engine::Postgres),
+        sql: sql.into(),
+        path: Some(PathBuf::from("/dbeaver/Scripts/report.sql")),
+        line: Some(line),
+        at: base() - chrono::Duration::days(3),
+    }
+}
+
+#[test]
+fn imported_statements_are_queries_without_runs() {
+    let (_d, h) = open(HistoryLimits::default());
+    let c = uuid::Uuid::new_v4();
+    let n = h
+        .import_statements(
+            "DBeaver",
+            vec![imported(c, "select * from orders", 1), imported(c, "SELECT *\n  FROM orders;", 4), imported(c, "select * from customers", 9)],
+        )
+        .unwrap();
+    assert_eq!(n, 2, "the same text twice is one query");
+    let q = h.query(key(c, "select * from orders")).unwrap().expect("imported query");
+    assert_eq!((q.run_count, q.source_kind), (0, SourceKind::Imported));
+    let from = q.imported.clone().unwrap();
+    assert_eq!((from.from.as_str(), from.line, from.label()), ("DBeaver", Some(1), "Not run yet".to_string()));
+    assert_eq!(from.source().label(), "report.sql");
+    assert_eq!(h.len(), 0, "an import is not a run");
+    // Imported again: nothing new.
+    assert_eq!(h.import_statements("DBeaver", vec![imported(c, "select * from orders", 1)]).unwrap(), 0);
+
+    // Run in Jnana: it is the same query, keeps its mark, and its times are the run's.
+    h.record_run(read(c, "select * from orders", 10, answer(2, "a")));
+    h.flush();
+    let q = h.query(key(c, "select * from orders")).unwrap().unwrap();
+    assert_eq!((q.run_count, q.source_kind), (1, SourceKind::QueryTab));
+    assert!(q.imported.is_some(), "the mark stays after a run");
+    assert_eq!(q.first_run, base() + chrono::Duration::seconds(10));
+
+    // Undo: the never-run query goes, the run one stays without its mark.
+    assert_eq!(h.remove_imported("DBeaver", c).unwrap(), 1);
+    assert!(h.query(key(c, "select * from customers")).unwrap().is_none());
+    let q = h.query(key(c, "select * from orders")).unwrap().unwrap();
+    assert!(q.imported.is_none());
+    assert!(h.search_queries("customers", Some(c), 10).unwrap().is_empty(), "gone from search too");
+}
+
+#[test]
+fn pruning_runs_keeps_imported_queries() {
+    let (_d, h) = open(HistoryLimits { max_runs: 1, ..HistoryLimits::default() });
+    let c = uuid::Uuid::new_v4();
+    h.import_statements("DBeaver", vec![imported(c, "select * from orders", 1)]).unwrap();
+    h.record_run(read(c, "select * from orders", 1, answer(1, "a")));
+    h.record_run(read(c, "select 2", 2, count_of("2")));
+    h.flush();
+    let q = h.query(key(c, "select * from orders")).unwrap().expect("kept for its import");
+    assert_eq!(q.run_count, 0);
+}
+
+#[test]
+fn often_used_tables_count_runs_and_imports() {
+    let (_d, h) = open(HistoryLimits::default());
+    let c = uuid::Uuid::new_v4();
+    let now = Local::now();
+    let run = |sql: &str, days_ago: i64| {
+        let mut r = read(c, sql, 0, answer(1, "x"));
+        r.at = now - chrono::Duration::days(days_ago);
+        h.record_run(r);
+    };
+    run("select * from orders o join customers c on c.id = o.customer_id", 1);
+    run("select * from orders o join customers c on c.id = o.customer_id", 2);
+    run("select count(*) from orders", 3);
+    run("select * from ancient", 200);
+    h.import_statements("DBeaver", vec![imported(c, "select * from products", 1), imported(c, "update orders set x = 1", 2)]).unwrap();
+    h.flush();
+    let t = h.often_used_tables(c, 90, 3).unwrap();
+    assert_eq!(t.iter().map(|u| (u.table.as_str(), u.uses)).collect::<Vec<_>>(), [("orders", 4), ("customers", 2), ("products", 1)]);
+    assert!(h.often_used_tables(uuid::Uuid::new_v4(), 90, 5).unwrap().is_empty());
+}
+
+#[test]
+fn imported_source_round_trips() {
+    let s = RunSource::Imported { from: "DBeaver".into(), path: Some(PathBuf::from("/a/b.sql")), line: Some(12) };
+    assert_eq!(RunSource::from_stored(6, s.detail()), s);
+    assert_eq!((s.kind(), s.kind().label(), s.label()), (SourceKind::Imported, "Not run yet", "b.sql".to_string()));
+    let bare = RunSource::Imported { from: "DBeaver".into(), path: None, line: None };
+    assert_eq!(RunSource::from_stored(6, bare.detail()), bare);
+    assert_eq!(bare.label(), "Not run yet", "no source label outside the import");
+}
+
+#[test]
+fn a_schema_2_file_gets_the_import_columns() {
+    let dir = Dir(temp_dir());
+    let c = uuid::Uuid::new_v4();
+    {
+        let h = History::open(&dir.0, HistoryLimits::default()).unwrap();
+        h.record_run(read(c, "select * from orders", 1, answer(1, "a")));
+        h.flush();
+    }
+    // Back to schema 2: no import columns, the old trigger.
+    {
+        let conn = rusqlite::Connection::open(dir.0.join(HISTORY_DB)).unwrap();
+        conn.execute_batch(
+            "DROP TRIGGER runs_delete;
+             ALTER TABLE queries DROP COLUMN imported_from; ALTER TABLE queries DROP COLUMN imported_path;
+             ALTER TABLE queries DROP COLUMN imported_line; ALTER TABLE queries DROP COLUMN imported_at;
+             CREATE TRIGGER runs_delete AFTER DELETE ON runs BEGIN
+                 UPDATE queries SET run_count = run_count - 1 WHERE id = old.query_id;
+                 DELETE FROM queries WHERE id = old.query_id AND run_count <= 0;
+             END;
+             UPDATE meta SET value = '2' WHERE key = 'schema';",
+        )
+        .unwrap();
+    }
+    let h = History::open(&dir.0, HistoryLimits { max_runs: 1, ..HistoryLimits::default() }).unwrap();
+    let q = h.query(key(c, "select * from orders")).unwrap().expect("old query loads");
+    assert_eq!((q.run_count, q.imported.as_ref(), q.source_kind), (1, None, SourceKind::QueryTab));
+    h.import_statements("DBeaver", vec![imported(c, "select * from orders", 1)]).unwrap();
+    h.record_run(read(c, "select 2", 2, count_of("2")));
+    h.flush();
+    assert!(h.query(key(c, "select * from orders")).unwrap().is_some(), "the new trigger keeps imported queries");
+}

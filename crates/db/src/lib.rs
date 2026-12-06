@@ -9,8 +9,10 @@ pub mod engine;
 pub mod control;
 pub mod discover;
 pub mod fmt;
+pub mod found;
 pub mod gate;
 pub mod history;
+pub mod import;
 pub mod inspect;
 pub mod parse;
 pub mod meta;
@@ -31,14 +33,14 @@ pub mod ssh;
 mod url;
 
 pub use history::{
-    History, HistoryEntry, HistoryLimits, QueryKey, QuerySummary, ResultDiff, ResultId, ResultState, RunFilter,
+    History, HistoryEntry, HistoryLimits, ImportedFrom, ImportedStatement, OftenUsed, QueryKey, QuerySummary, ResultDiff, ResultId, ResultState, RunFilter,
     HistoryRunId, RunPage, RunRecord, RunSource, SourceKind, StatusFilter,
 };
 pub use agents::{AgentAccess, AgentAccessByEnvironment, AgentPrefs, AllowedClient, BringToFront};
 pub use inspect::{ConstraintInfo, ConstraintKind, DetailsPart, IndexInfo, PartialDetails, TableDetails};
 pub use plan::{Plan, PlanNode};
 pub use profile::{
-    ConnectionProfile, DEFAULT_AUTO_ROLLBACK, DEFAULT_KEEP_ALIVE, DEFAULT_MAX_SESSIONS, EngineSettings, Environment, MySqlSettings,
+    ConnectionProfile, DEFAULT_AUTO_ROLLBACK, DEFAULT_KEEP_ALIVE, DEFAULT_MAX_SESSIONS, EngineMark, EngineSettings, Environment, Flavor, MySqlSettings,
     OracleConnectAs, OracleConnectBy, OracleSettings, PasswordSource, PgSettings, ReconnectMode, SshAuth, SshHop,
     SshTunnel, TabColor, TlsMode, MAX_SESSIONS_RANGE, clamp_sessions,
 };

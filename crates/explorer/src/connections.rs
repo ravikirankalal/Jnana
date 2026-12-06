@@ -1,0 +1,1402 @@
+//! The Connections page (phase 11f, boards `ConnPage` and `ConnPageManage`):
+//! first in the side panel, above Database; ⌘⇧O shows it. It lists every
+//! connection Jnana has: Open (those with a tab, in tab order, with how many
+//! tabs each has), then all of them by the user's groups, the open ones
+//! marked with a dot. Enter or a click switches to a connection's tab, or
+//! connects in a new one (the shell does that: never a second tab).
+//!
+//! Rows are quiet: they say nothing about sign-in when it works, only a
+//! refused password, a missing one or a host that can't be reached. Found
+//! and imported connections are plain connections here: where one came from
+//! is never shown (board `ConnNoSource`).
+//!
+//! Managing: drag a row onto a group's header (or a row in it) to move it
+//! there; F2 renames the selection in place; Delete asks first; ← → fold.
+//! Groups, folding and the profiles live in [`ProfileStore`]; the shell hosts
+//! the page and answers [`ConnectionsPageEvent`].
+
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, IconName, Sizable as _, Theme, h_flex, v_flex,
+    button::{Button, ButtonVariants as _},
+    input::{Input, InputEvent, InputState},
+    menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
+    tooltip::Tooltip,
+};
+use gpui_kit::{
+    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, ElementId, Entity, EventEmitter,
+    FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, actions, div, prelude::FluentBuilder as _, rems,
+};
+use jnana_connections::{
+    ConnStatus, ConnectionRegistry, Discovery, Mode, ProfileStore, SignIn, group_label, normalize_group,
+    open_connection_dialog,
+};
+use jnana_db::{ConnectionProfile, EngineMark, Environment};
+use jnana_ui::{AppIcon, actions::key_binding};
+use uuid::Uuid;
+
+actions!(
+    connections_page,
+    [
+        /// Select the row above.
+        SelectPrev,
+        /// Select the row below.
+        SelectNext,
+        /// Fold the selected group (or the group of the selected row).
+        Fold,
+        /// Unfold the selected group.
+        Unfold,
+        /// Switch to the selected connection's tab, or connect in a new one;
+        /// on a group, fold or unfold it.
+        OpenSelected,
+        /// Edit connection… on the selected connection.
+        EditSelected,
+        /// Rename the selected connection or group in place.
+        RenameSelected,
+        /// Delete the selected connection or group, asking first.
+        DeleteSelected,
+        /// Cancel a rename.
+        CancelRename,
+    ]
+);
+
+/// Key context of the page's list (F2 and Delete act only here).
+pub const PAGE_CONTEXT: &str = "ConnectionsPage";
+
+/// Binds the page's keys. Called from [`crate::init`].
+pub(crate) fn bind_keys(cx: &mut App) {
+    let context = Some(PAGE_CONTEXT);
+    let bindings = [
+        key_binding("up", Box::new(SelectPrev), context, cx),
+        key_binding("down", Box::new(SelectNext), context, cx),
+        key_binding("left", Box::new(Fold), context, cx),
+        key_binding("right", Box::new(Unfold), context, cx),
+        key_binding("enter", Box::new(OpenSelected), context, cx),
+        key_binding("secondary-enter", Box::new(EditSelected), context, cx),
+        key_binding("f2", Box::new(RenameSelected), context, cx),
+        key_binding("delete", Box::new(DeleteSelected), context, cx),
+        key_binding("secondary-backspace", Box::new(DeleteSelected), context, cx),
+        key_binding("escape", Box::new(CancelRename), context, cx),
+    ];
+    cx.bind_keys(bindings);
+}
+
+/// A connection with a tab open in the window, as the shell lists them (in
+/// tab order).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenConnection {
+    pub id: Uuid,
+    /// Tabs on it (its connection tab and the query tabs, terminals in it).
+    pub tabs: usize,
+    /// It is the connection tab in front ("this tab").
+    pub current: bool,
+}
+
+/// What the page asks the shell for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionsPageEvent {
+    /// Switch to its tab when it has one, else connect in a new tab.
+    Open(Uuid),
+    /// A new query tab on it.
+    NewQueryTab(Uuid),
+    /// A new terminal on it.
+    NewTerminal(Uuid),
+    /// Disconnect it (the shell asks about open transactions).
+    Disconnect(Uuid),
+}
+
+// ---------------------------------------------------------------------------
+// The list, as data
+// ---------------------------------------------------------------------------
+
+/// The one thing a row says about sign-in: only what needs you.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Warning {
+    Refused,
+    NoPassword,
+    /// The server didn't answer (the reachability check, a failed connect
+    /// or the scan's sign-in try).
+    NotAnswering,
+    /// Connecting failed for another reason (TLS, SSH, a server error).
+    Failed,
+}
+
+impl Warning {
+    /// The mark a row shows in its status slot.
+    fn mark(self) -> &'static str {
+        match self {
+            Warning::Refused | Warning::Failed => "✕",
+            Warning::NoPassword | Warning::NotAnswering => "!",
+        }
+    }
+
+    /// The mark's tooltip.
+    fn words(self) -> &'static str {
+        match self {
+            Warning::Refused => "Password refused",
+            Warning::NoPassword => "Needs a password",
+            Warning::NotAnswering => "Not answering",
+            Warning::Failed => "Couldn’t connect",
+        }
+    }
+
+    fn color(self, theme: &Theme) -> Hsla {
+        match self {
+            Warning::Refused | Warning::Failed => theme.danger,
+            Warning::NoPassword | Warning::NotAnswering => theme.warning,
+        }
+    }
+}
+
+/// The warning for a connect that failed (QA 11e: an open connection whose
+/// connect failed shows it too, not the green dot).
+pub(crate) fn warning_of_failure(error: &str) -> Warning {
+    match crate::failure::trouble_of(error) {
+        crate::failure::Trouble::NotAnswering => Warning::NotAnswering,
+        crate::failure::Trouble::PasswordRefused => Warning::Refused,
+        crate::failure::Trouble::Other => Warning::Failed,
+    }
+}
+
+/// The warning for a sign-in result (none when it works or wasn't tried).
+pub(crate) fn warning_of(sign_in: &SignIn) -> Option<Warning> {
+    match sign_in {
+        SignIn::Refused { .. } => Some(Warning::Refused),
+        SignIn::NoPassword => Some(Warning::NoPassword),
+        SignIn::Unreachable { .. } => Some(Warning::NotAnswering),
+        _ => None,
+    }
+}
+
+/// What the list needs of a profile.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Facts {
+    pub id: Uuid,
+    pub name: String,
+    pub group: Option<String>,
+    pub host: String,
+    pub database: String,
+}
+
+impl Facts {
+    fn of(p: &ConnectionProfile) -> Self {
+        Facts {
+            id: p.id,
+            name: p.display_name(),
+            group: p.group.clone(),
+            host: p.host.clone(),
+            database: p.database.clone(),
+        }
+    }
+
+    /// The filter matches names, groups, hosts and databases.
+    fn matches(&self, query: &str) -> bool {
+        let has = |s: &str| s.to_lowercase().contains(query);
+        has(&self.name) || has(&self.host) || has(&self.database) || self.group.as_deref().is_some_and(|g| group_matches(g, query))
+    }
+}
+
+fn group_matches(path: &str, query: &str) -> bool {
+    path.to_lowercase().contains(query) || group_label(path).to_lowercase().contains(query)
+}
+
+/// One line of the page's list.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Line {
+    /// "Open", with every open connection's tabs counted.
+    OpenHeader { tabs: usize },
+    Open { id: Uuid, tabs: usize, current: bool },
+    /// "All connections", "12 in 3 groups".
+    AllHeader { connections: usize, groups: usize },
+    /// A group's header; `count` the connections shown in it.
+    Group { path: String, count: usize, folded: bool },
+    /// An empty group: "Empty. Drag connections here."
+    Empty { path: String },
+    /// A connection under its group (`group`), or at the top level.
+    Conn { id: Uuid, group: Option<String> },
+    /// The filter matched nothing.
+    NoMatch,
+}
+
+/// What can be selected: a connection under Open, one in the list, or a
+/// group.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Sel {
+    Open(Uuid),
+    Conn(Uuid),
+    Group(String),
+}
+
+impl Line {
+    pub(crate) fn sel(&self) -> Option<Sel> {
+        match self {
+            Line::Open { id, .. } => Some(Sel::Open(*id)),
+            Line::Conn { id, .. } => Some(Sel::Conn(*id)),
+            Line::Group { path, .. } => Some(Sel::Group(path.clone())),
+            _ => None,
+        }
+    }
+}
+
+/// The page's lines: Open in tab order, then every group in the order it was
+/// made (an empty one says so), then the connections in no group. While
+/// filtering (`query`, any case) only what matches is listed, a group whose
+/// name matches with all of its connections, and folded groups open.
+pub(crate) fn lines(
+    profiles: &[Facts],
+    groups: &[String],
+    open: &[OpenConnection],
+    folded: &dyn Fn(&str) -> bool,
+    query: &str,
+) -> Vec<Line> {
+    let query = query.trim().to_lowercase();
+    let filtering = !query.is_empty();
+    let name_of = |id: Uuid| profiles.iter().find(|p| p.id == id);
+    let mut out = Vec::new();
+
+    let open: Vec<&OpenConnection> =
+        open.iter().filter(|o| name_of(o.id).is_some_and(|p| !filtering || p.matches(&query))).collect();
+    if !open.is_empty() {
+        out.push(Line::OpenHeader { tabs: open.iter().map(|o| o.tabs).sum() });
+        out.extend(open.iter().map(|o| Line::Open { id: o.id, tabs: o.tabs, current: o.current }));
+    }
+
+    let mut body = Vec::new();
+    let mut shown_groups = 0;
+    for path in groups {
+        let members: Vec<&Facts> = profiles.iter().filter(|p| p.group.as_deref() == Some(path.as_str())).collect();
+        let whole = filtering && group_matches(path, &query);
+        let members: Vec<&Facts> = if filtering && !whole { members.into_iter().filter(|p| p.matches(&query)).collect() } else { members };
+        if filtering && !whole && members.is_empty() {
+            continue;
+        }
+        shown_groups += 1;
+        let is_folded = !filtering && folded(path);
+        body.push(Line::Group { path: path.clone(), count: members.len(), folded: is_folded });
+        if is_folded {
+            continue;
+        }
+        if members.is_empty() {
+            body.push(Line::Empty { path: path.clone() });
+        }
+        body.extend(members.iter().map(|p| Line::Conn { id: p.id, group: Some(path.clone()) }));
+    }
+    // In no group, or in one the list doesn't know.
+    let loose = profiles
+        .iter()
+        .filter(|p| p.group.as_ref().is_none_or(|g| !groups.contains(g)))
+        .filter(|p| !filtering || p.matches(&query));
+    body.extend(loose.map(|p| Line::Conn { id: p.id, group: None }));
+
+    if filtering && out.is_empty() && body.is_empty() {
+        return vec![Line::NoMatch];
+    }
+    let connections = if filtering { body.iter().filter(|l| matches!(l, Line::Conn { .. })).count() } else { profiles.len() };
+    out.push(Line::AllHeader { connections, groups: if filtering { shown_groups } else { groups.len() } });
+    out.extend(body);
+    out
+}
+
+/// "12 in 3 groups", "4" with no groups.
+pub(crate) fn all_meta(connections: usize, groups: usize) -> String {
+    match groups {
+        0 => connections.to_string(),
+        1 => format!("{connections} in 1 group"),
+        n => format!("{connections} in {n} groups"),
+    }
+}
+
+/// "1 tab", "4 tabs".
+pub(crate) fn tabs_text(tabs: usize) -> String {
+    if tabs == 1 { "1 tab".into() } else { format!("{tabs} tabs") }
+}
+
+/// The footer: when Jnana last looked for databases on this computer.
+pub(crate) fn footer_text(running: bool, done: usize, total: usize, scanned: bool, finished_ago: Option<u64>) -> String {
+    if running {
+        return format!("Looking for databases on this computer: {done} of {total} places.");
+    }
+    match finished_ago {
+        Some(secs) => format!("Looked for databases on this computer {}.", ago(secs)),
+        None if scanned => "Looked for databases on this computer.".into(),
+        None => "Jnana hasn’t looked for databases on this computer yet.".into(),
+    }
+}
+
+/// "just now", "2 min ago", "3 h ago", "yesterday", "4 days ago".
+pub(crate) fn ago(secs: u64) -> String {
+    match secs {
+        0..60 => "just now".into(),
+        60..3_600 => format!("{} min ago", secs / 60),
+        3_600..86_400 => format!("{} h ago", secs / 3_600),
+        86_400..172_800 => "yesterday".into(),
+        _ => format!("{} days ago", secs / 86_400),
+    }
+}
+
+/// The name a new group gets: "New group", then "New group 2"…, inside
+/// `parent` when given.
+pub(crate) fn new_group_name(groups: &[String], parent: Option<&str>) -> String {
+    let path = |n: usize| {
+        let leaf = if n == 1 { "New group".to_string() } else { format!("New group {n}") };
+        match parent {
+            Some(p) => format!("{p}/{leaf}"),
+            None => leaf,
+        }
+    };
+    (1..).map(path).find(|p| !groups.contains(p)).unwrap_or_default()
+}
+
+/// The new path of group `path` renamed to `typed` ("prod / live" → "prod/live").
+pub(crate) fn renamed_path(typed: &str) -> Option<String> {
+    normalize_group(typed)
+}
+
+// ---------------------------------------------------------------------------
+// The page
+// ---------------------------------------------------------------------------
+
+/// What is being renamed in place.
+#[derive(Clone, Debug, PartialEq)]
+enum Renaming {
+    Conn(Uuid),
+    Group(String),
+}
+
+/// A connection being dragged.
+#[derive(Clone)]
+struct Dragged {
+    id: Uuid,
+    name: SharedString,
+    mark: EngineMark,
+}
+
+/// The ghost under the pointer while dragging.
+struct DragGhost(Dragged);
+
+impl Render for DragGhost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .gap_1p5()
+            .px_2()
+            .py_1()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .shadow_md()
+            .text_sm()
+            .text_color(theme.popover_foreground)
+            .child(jnana_ui::engine_mark(self.0.mark).small().text_color(theme.popover_foreground))
+            .child(self.0.name.clone())
+    }
+}
+
+pub struct ConnectionsPage {
+    focus: FocusHandle,
+    filter: Entity<InputState>,
+    open: Vec<OpenConnection>,
+    selected: Option<Sel>,
+    renaming: Option<(Renaming, Entity<InputState>)>,
+    /// The row whose menu was opened last: its tooltip stays off.
+    menu_row: Option<Uuid>,
+    scroll: ScrollHandle,
+    _subscriptions: Vec<Subscription>,
+    _rename_subscription: Option<Subscription>,
+}
+
+impl EventEmitter<ConnectionsPageEvent> for ConnectionsPage {}
+
+impl Focusable for ConnectionsPage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl ConnectionsPage {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter connections and groups"));
+        let mut subscriptions = vec![
+            cx.subscribe(&ProfileStore::global(cx), |_, _, _: &jnana_connections::ProfileEvent, cx| cx.notify()),
+            cx.observe(&ConnectionRegistry::global(cx), |_, _, cx| cx.notify()),
+            cx.subscribe_in(&filter, window, |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    this.keep_selection_shown(cx);
+                    cx.notify();
+                }
+                // From the filter: ↵ opens the selected row, ⌘↵ edits it.
+                InputEvent::PressEnter { secondary: true, .. } => this.on_edit_selected(&EditSelected, window, cx),
+                InputEvent::PressEnter { .. } => this.on_open_selected(&OpenSelected, window, cx),
+                _ => {}
+            }),
+        ];
+        if let Some(discovery) = Discovery::try_global(cx) {
+            subscriptions.push(cx.observe(&discovery, |_, _, cx| cx.notify()));
+        }
+        Self {
+            focus: cx.focus_handle(),
+            filter,
+            open: Vec::new(),
+            selected: None,
+            renaming: None,
+            menu_row: None,
+            scroll: ScrollHandle::new(),
+            _subscriptions: subscriptions,
+            _rename_subscription: None,
+        }
+    }
+
+    /// The connections with a tab open, in tab order (the shell calls this
+    /// whenever its tabs change).
+    pub fn set_open(&mut self, open: Vec<OpenConnection>, cx: &mut Context<Self>) {
+        if open != self.open {
+            self.open = open;
+            cx.notify();
+        }
+    }
+
+    /// A click on the rail: read everything again.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        cx.notify();
+    }
+
+    fn lines(&self, cx: &App) -> Vec<Line> {
+        let store = ProfileStore::global(cx);
+        let store = store.read(cx);
+        let facts: Vec<Facts> = store.profiles().iter().map(Facts::of).collect();
+        let groups: Vec<String> = store.groups().into_iter().map(|(g, _)| g).collect();
+        let query = self.filter.read(cx).value();
+        lines(&facts, &groups, &self.open, &|g| store.is_folded(g), &query)
+    }
+
+    fn selectable(&self, cx: &App) -> Vec<Sel> {
+        self.lines(cx).iter().filter_map(Line::sel).collect()
+    }
+
+    /// The selected row stays selected only while it is listed.
+    fn keep_selection_shown(&mut self, cx: &App) {
+        if let Some(sel) = &self.selected
+            && !self.selectable(cx).contains(sel)
+        {
+            self.selected = None;
+        }
+    }
+
+    fn select(&mut self, sel: Sel, cx: &mut Context<Self>) {
+        self.menu_row = None;
+        let lines = self.lines(cx);
+        if let Some(ix) = lines.iter().position(|l| l.sel().as_ref() == Some(&sel)) {
+            self.scroll.scroll_to_item(ix);
+        }
+        self.selected = Some(sel);
+        cx.notify();
+    }
+
+    fn move_selection(&mut self, down: bool, cx: &mut Context<Self>) {
+        let all = self.selectable(cx);
+        if all.is_empty() {
+            return;
+        }
+        let at = self.selected.as_ref().and_then(|s| all.iter().position(|a| a == s));
+        let next = match (at, down) {
+            (None, true) => 0,
+            (None, false) => all.len() - 1,
+            (Some(i), true) => (i + 1).min(all.len() - 1),
+            (Some(i), false) => i.saturating_sub(1),
+        };
+        self.select(all[next].clone(), cx);
+    }
+
+    fn selected_id(&self) -> Option<Uuid> {
+        match &self.selected {
+            Some(Sel::Open(id) | Sel::Conn(id)) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// The group the selection is or is in.
+    fn selected_group(&self, cx: &App) -> Option<String> {
+        match &self.selected {
+            Some(Sel::Group(path)) => Some(path.clone()),
+            Some(Sel::Conn(id)) => ProfileStore::global(cx).read(cx).profile(*id).and_then(|p| p.group.clone()),
+            _ => None,
+        }
+    }
+
+    fn is_open(&self, id: Uuid) -> bool {
+        self.open.iter().any(|o| o.id == id)
+    }
+
+    fn open_connection(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        cx.emit(ConnectionsPageEvent::Open(id));
+    }
+
+    fn set_folded(&mut self, path: &str, folded: bool, cx: &mut Context<Self>) {
+        ProfileStore::global(cx).update(cx, |s, cx| s.set_folded(path, folded, cx));
+    }
+
+    fn fold_all(&mut self, cx: &mut Context<Self>) {
+        let store = ProfileStore::global(cx);
+        let groups: Vec<String> = store.read(cx).groups().into_iter().map(|(g, _)| g).collect();
+        store.update(cx, |s, cx| {
+            for g in &groups {
+                s.set_folded(g, true, cx);
+            }
+        });
+    }
+
+    fn on_select_prev(&mut self, _: &SelectPrev, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_selection(false, cx);
+    }
+
+    fn on_select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_selection(true, cx);
+    }
+
+    /// ←: fold the selected group; on a row in a group, fold its group and
+    /// select the group.
+    fn on_fold(&mut self, _: &Fold, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.selected_group(cx) else { return };
+        self.set_folded(&path, true, cx);
+        self.select(Sel::Group(path), cx);
+    }
+
+    fn on_unfold(&mut self, _: &Unfold, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Sel::Group(path)) = self.selected.clone() {
+            self.set_folded(&path, false, cx);
+        }
+    }
+
+    fn on_open_selected(&mut self, _: &OpenSelected, _: &mut Window, cx: &mut Context<Self>) {
+        match self.selected.clone() {
+            Some(Sel::Open(id) | Sel::Conn(id)) => self.open_connection(id, cx),
+            Some(Sel::Group(path)) => {
+                let folded = ProfileStore::global(cx).read(cx).is_folded(&path);
+                self.set_folded(&path, !folded, cx);
+            }
+            None => {}
+        }
+    }
+
+    fn on_edit_selected(&mut self, _: &EditSelected, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.selected_id() {
+            open_connection_dialog(Mode::Edit(id, None), window, cx);
+        }
+    }
+
+    fn on_rename_selected(&mut self, _: &RenameSelected, window: &mut Window, cx: &mut Context<Self>) {
+        match self.selected.clone() {
+            Some(Sel::Open(id) | Sel::Conn(id)) => self.start_rename(Renaming::Conn(id), window, cx),
+            Some(Sel::Group(path)) => self.start_rename(Renaming::Group(path), window, cx),
+            None => {}
+        }
+    }
+
+    fn on_delete_selected(&mut self, _: &DeleteSelected, window: &mut Window, cx: &mut Context<Self>) {
+        match self.selected.clone() {
+            Some(Sel::Open(id) | Sel::Conn(id)) => jnana_connections::confirm_delete_connection(id, window, cx),
+            Some(Sel::Group(path)) => self.ask_delete_group(path, window, cx),
+            None => {}
+        }
+    }
+
+    fn on_cancel_rename(&mut self, _: &CancelRename, window: &mut Window, cx: &mut Context<Self>) {
+        if self.renaming.is_some() {
+            self.renaming = None;
+            self._rename_subscription = None;
+            self.focus.focus(window, cx);
+            cx.notify();
+        } else {
+            cx.propagate();
+        }
+    }
+
+    // -- Rename ------------------------------------------------------------
+
+    fn start_rename(&mut self, what: Renaming, window: &mut Window, cx: &mut Context<Self>) {
+        let value = match &what {
+            Renaming::Conn(id) => ProfileStore::global(cx).read(cx).profile(*id).map(|p| p.display_name()),
+            Renaming::Group(path) => Some(group_label(path)),
+        };
+        let Some(value) = value else { return };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
+        input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
+        self._rename_subscription = Some(cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.finish_rename(true, window, cx),
+            InputEvent::Blur => this.finish_rename(true, window, cx),
+            _ => {}
+        }));
+        self.renaming = Some((what, input));
+        cx.notify();
+    }
+
+    /// Enter (or leaving the field) saves; Esc doesn't.
+    fn finish_rename(&mut self, save: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((what, input)) = self.renaming.take() else { return };
+        self._rename_subscription = None;
+        let typed = input.read(cx).value().trim().to_string();
+        let store = ProfileStore::global(cx);
+        if save && !typed.is_empty() {
+            match &what {
+                Renaming::Conn(id) => {
+                    if let Some(mut profile) = store.read(cx).profile(*id).cloned()
+                        && profile.display_name() != typed
+                    {
+                        profile.name = typed;
+                        store.update(cx, |s, cx| s.save(profile, cx));
+                    }
+                }
+                Renaming::Group(from) => {
+                    if let Some(to) = renamed_path(&typed).filter(|to| to != from) {
+                        store.update(cx, |s, cx| s.rename_group(from, &to, cx));
+                        if self.selected == Some(Sel::Group(from.clone())) {
+                            self.selected = Some(Sel::Group(to));
+                        }
+                    }
+                }
+            }
+        }
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    // -- Groups ------------------------------------------------------------
+
+    /// New group (inside `parent`): made empty, then named in place.
+    fn new_group(&mut self, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let store = ProfileStore::global(cx);
+        let groups: Vec<String> = store.read(cx).groups().into_iter().map(|(g, _)| g).collect();
+        let name = new_group_name(&groups, parent.as_deref());
+        let Some(path) = store.update(cx, |s, cx| s.add_group(&name, cx)) else { return };
+        if let Some(parent) = parent {
+            store.update(cx, |s, cx| s.set_folded(&parent, false, cx));
+        }
+        self.filter.update(cx, |f, cx| f.set_value("", window, cx));
+        self.select(Sel::Group(path.clone()), cx);
+        self.start_rename(Renaming::Group(path), window, cx);
+    }
+
+    fn move_to_group(&mut self, id: Uuid, group: Option<String>, cx: &mut Context<Self>) {
+        ProfileStore::global(cx).update(cx, |s, cx| s.set_group(id, group, cx));
+    }
+
+    /// Delete group: asks whether its connections go too or stay, ungrouped
+    /// (the shared prompt; an empty group goes at once).
+    fn ask_delete_group(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let empty = !ProfileStore::global(cx)
+            .read(cx)
+            .profiles()
+            .iter()
+            .any(|p| p.group.as_deref().is_some_and(|g| g == path || g.starts_with(&format!("{path}/"))));
+        if empty {
+            ProfileStore::global(cx).update(cx, |s, cx| s.delete_group(&path, false, cx));
+        } else {
+            jnana_connections::groups_ui::confirm_delete_group(path, window, cx);
+        }
+    }
+
+    // -- Rendering ---------------------------------------------------------
+
+    fn render_header(&self, count: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let muted = cx.theme().muted_foreground;
+        let tool = |id: &'static str, icon: AppIcon, tip: &'static str| {
+            Button::new(id).ghost().xsmall().icon(icon).tooltip(tip).accessibility_label(tip)
+        };
+        h_flex()
+            .flex_none()
+            .h(jnana_ui::BAR_HEIGHT)
+            .pl(rems(0.875))
+            .pr(rems(0.375))
+            .gap_1()
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Connections"))
+            .child(div().text_xs().text_color(muted).child(count.to_string()))
+            .child(div().flex_1())
+            .child(tool("connections-page-new", AppIcon::Add, "New connection").on_click(|_, window, cx| {
+                jnana_connections::open_new_connection_in(None, window, cx);
+            }))
+            .child(tool("connections-page-new-group", AppIcon::NewGroup, "New group").on_click(cx.listener(
+                |this, _, window, cx| this.new_group(None, window, cx),
+            )))
+            .child(tool("connections-page-look", AppIcon::Refresh, "Look for databases").on_click(|_, _, cx| {
+                if let Some(d) = Discovery::try_global(cx) {
+                    d.update(cx, |d, cx| d.scan_again(cx));
+                }
+            }))
+    }
+
+    fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let text = match Discovery::try_global(cx) {
+            Some(d) => {
+                let d = d.read(cx);
+                let p = d.progress();
+                // As the start view reads it (QA 11e): a scan ran, this run or
+                // before, even when its end time isn't kept.
+                let scanned = d.has_scanned() || p.done > 0 || p.finished_at.is_some();
+                let at = p.finished_at.or_else(|| scanned.then(|| d.checked_at().map(|(t, _)| t)).flatten());
+                let ago = at.and_then(|t| t.elapsed().ok()).map(|d| d.as_secs());
+                footer_text(p.running, p.done, p.total, scanned, ago)
+            }
+            None => footer_text(false, 0, 0, false, None),
+        };
+        div()
+            .flex_none()
+            .px(rems(0.875))
+            .py(rems(0.625))
+            .border_t_1()
+            .border_color(theme.border)
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(text)
+            .child(" ")
+            .child(
+                div()
+                    .id("connections-page-where")
+                    .text_color(theme.link)
+                    .cursor_pointer()
+                    .hover(|s| s.underline())
+                    .child("Where Jnana looks…")
+                    .on_click(|_, window, cx| jnana_connections::open_where_jnana_looks(window, cx)),
+            )
+    }
+
+    /// A section header: "Open 3 tabs", "All connections 12 in 3 groups".
+    fn render_section(label: &'static str, meta: String, theme: &Theme) -> AnyElement {
+        h_flex()
+            .h(rems(1.625))
+            .pl(rems(0.5))
+            .pr(rems(0.375))
+            .mt(rems(0.375))
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(div().flex_1().child(label))
+            .child(div().font_weight(FontWeight::NORMAL).text_color(theme.muted_foreground).child(meta))
+            .into_any_element()
+    }
+
+    fn render_line(&self, line: &Line, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        match line {
+            Line::OpenHeader { tabs } => Self::render_section("Open", tabs_text(*tabs), &theme),
+            Line::AllHeader { connections, groups } => {
+                Self::render_section("All connections", all_meta(*connections, *groups), &theme)
+            }
+            Line::NoMatch => div()
+                .px_2()
+                .py_2()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(format!("No connections or groups match “{}”", self.filter.read(cx).value().trim()))
+                .into_any_element(),
+            Line::Empty { path } => self.render_empty(path, &theme, cx),
+            Line::Group { path, count, folded } => self.render_group(path, *count, *folded, &theme, cx),
+            Line::Open { id, tabs, current } => self.render_conn(*id, Place::Open { tabs: *tabs, current: *current }, &theme, cx),
+            Line::Conn { id, group } => self.render_conn(*id, Place::List { grouped: group.is_some(), group: group.clone() }, &theme, cx),
+        }
+    }
+
+    fn render_empty(&self, path: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let target = path.to_string();
+        div()
+            .id(ElementId::Name(format!("connections-page-empty-{path}").into()))
+            .h(rems(1.625))
+            .pl(rems(2.0))
+            .flex()
+            .items_center()
+            .rounded(theme.radius)
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .drag_over::<Dragged>(|s, _, _, cx| s.bg(cx.theme().drop_target))
+            .on_drop(cx.listener(move |this, d: &Dragged, _, cx| this.move_to_group(d.id, Some(target.clone()), cx)))
+            .child("Empty. Drag connections here.")
+            .into_any_element()
+    }
+
+    fn render_group(&self, path: &str, count: usize, folded: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let selected = self.selected == Some(Sel::Group(path.to_string()));
+        let renaming = match &self.renaming {
+            Some((Renaming::Group(p), input)) if p == path => Some(input.clone()),
+            _ => None,
+        };
+        let weak = cx.weak_entity();
+        let (click_path, drop_path, menu_path) = (path.to_string(), path.to_string(), path.to_string());
+        let focus = self.focus.clone();
+        let label: AnyElement = match renaming {
+            Some(input) => div().w(rems(9.)).child(Input::new(&input).xsmall()).into_any_element(),
+            None => div().min_w_0().truncate().child(group_label(path)).into_any_element(),
+        };
+        h_flex()
+            .id(ElementId::Name(format!("connections-page-group-{path}").into()))
+            .h(rems(1.625))
+            .pl(rems(0.375))
+            .pr(rems(0.375))
+            .gap_1p5()
+            .rounded(theme.radius)
+            .text_sm()
+            .when(selected, |s| s.bg(theme.list_active))
+            .when(!selected, |s| s.hover(|s| s.bg(theme.list_hover)))
+            .drag_over::<Dragged>(|s, _, _, cx| s.bg(cx.theme().drop_target).border_1().border_color(cx.theme().ring))
+            .on_drop(cx.listener(move |this, d: &Dragged, _, cx| this.move_to_group(d.id, Some(drop_path.clone()), cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener({
+                let path = path.to_string();
+                move |this, _: &MouseDownEvent, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.selected = Some(Sel::Group(path.clone()));
+                    this.menu_row = None;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.focus.focus(window, cx);
+                this.selected = Some(Sel::Group(click_path.clone()));
+                let folded = ProfileStore::global(cx).read(cx).is_folded(&click_path);
+                this.set_folded(&click_path, !folded, cx);
+            }))
+            .child(
+                Icon::new(if folded { IconName::ChevronRight } else { IconName::ChevronDown })
+                    .xsmall()
+                    .text_color(theme.muted_foreground),
+            )
+            .child(Icon::new(AppIcon::Schema).small().text_color(theme.muted_foreground))
+            .child(label)
+            .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(count.to_string()))
+            .context_menu(move |menu, window, cx| group_menu(&weak, &menu_path, &focus, menu, window, cx))
+            .into_any_element()
+    }
+
+    fn render_conn(&self, id: Uuid, place: Place, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let store = ProfileStore::global(cx);
+        let Some(profile) = store.read(cx).profile(id).cloned() else { return div().into_any_element() };
+        let open = self.is_open(id);
+        let sel = match place {
+            Place::Open { .. } => Sel::Open(id),
+            Place::List { .. } => Sel::Conn(id),
+        };
+        let selected = self.selected.as_ref() == Some(&sel);
+        let discovery = Discovery::try_global(cx);
+        let sign_in = discovery.as_ref().map(|d| d.read(cx).sign_in(id));
+        // The database's mark (phase 11f "Database marks"): muted, the
+        // open or selected row's in the text colour.
+        let mark = profile.mark();
+        // Only what needs you: not for an open connection, which works.
+        let reach = discovery.as_ref().map(|d| d.read(cx).reach(id));
+        let status = ConnectionRegistry::global(cx).read(cx).status(id);
+        // The green dot only while its session works.
+        let live = open && matches!(status, ConnStatus::Connected | ConnStatus::Connecting);
+        let warning = match &status {
+            ConnStatus::Failed(e) => Some(warning_of_failure(e)),
+            _ if open => None,
+            _ if reach.as_ref().is_some_and(|r| r.is_not_answering()) => Some(Warning::NotAnswering),
+            _ => sign_in.as_ref().and_then(warning_of),
+        };
+        let warning_id = match place {
+            Place::Open { .. } => format!("connections-page-open-warning-{id}"),
+            Place::List { .. } => format!("connections-page-warning-{id}"),
+        };
+        // A refused or missing password: the menu offers Enter password….
+        let needs_password = matches!(warning, Some(Warning::Refused | Warning::NoPassword));
+        let warning_el = warning.map(|w| {
+            let mark = div()
+                .id(ElementId::Name(warning_id.into()))
+                .flex_none()
+                .tooltip(move |window, cx| Tooltip::new(w.words()).build(window, cx));
+            match w {
+                Warning::NotAnswering => mark.size(rems(0.5)).rounded_full().bg(w.color(theme)).into_any_element(),
+                _ => mark.text_xs().font_weight(FontWeight::SEMIBOLD).text_color(w.color(theme)).child(w.mark()).into_any_element(),
+            }
+        });
+        let renaming = match &self.renaming {
+            Some((Renaming::Conn(r), input)) if *r == id && matches!(place, Place::List { .. }) => Some(input.clone()),
+            Some((Renaming::Conn(r), input)) if *r == id && !self.lines(cx).iter().any(|l| matches!(l, Line::Conn { id: c, .. } if *c == id)) => {
+                Some(input.clone())
+            }
+            _ => None,
+        };
+        let env = profile.environment.filter(|e| e.is_marked());
+        let name: SharedString = profile.display_name().into();
+        let weak = cx.weak_entity();
+        let focus = self.focus.clone();
+        let element_id = match place {
+            Place::Open { .. } => format!("connections-page-open-{id}"),
+            Place::List { .. } => format!("connections-page-conn-{id}"),
+        };
+        let (indent, group) = match &place {
+            Place::List { grouped: true, group } => (rems(1.5), group.clone()),
+            Place::List { group, .. } => (rems(0.375), group.clone()),
+            Place::Open { .. } => (rems(0.375), None),
+        };
+        let right: Option<AnyElement> = match place {
+            Place::Open { tabs, current } => Some(
+                h_flex()
+                    .flex_none()
+                    .gap_2()
+                    .text_xs()
+                    .children(warning_el)
+                    .when(current, |s| s.child(div().text_color(theme.link).child("this tab")))
+                    .child(div().text_color(theme.muted_foreground).child(tabs_text(tabs)))
+                    .into_any_element(),
+            ),
+            // A mark, its words in the tooltip: the name wins the row's
+            // width (QA 11e). Not answering is an ochre dot.
+            Place::List { .. } => warning_el,
+        };
+        let label: AnyElement = match renaming {
+            Some(input) => div().flex_1().min_w_0().child(Input::new(&input).xsmall()).into_any_element(),
+            None => h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1p5()
+                // The name first; the environment gives way.
+                .child(div().flex_shrink_0().max_w_full().truncate().child(name.clone()))
+                .children(env.map(|e| div().min_w_0().truncate().text_xs().text_color(env_color(e, theme)).child(e.label())))
+                .into_any_element(),
+        };
+        let dragged = Dragged { id, name: name.clone(), mark };
+        let sel_click = sel.clone();
+        let sel_right = sel.clone();
+        let drop_group = group.clone();
+        let in_open = matches!(place, Place::Open { .. });
+        h_flex()
+            .id(ElementId::Name(element_id.into()))
+            .h(rems(1.625))
+            .pl(indent)
+            .pr(rems(0.375))
+            .gap_1p5()
+            .rounded(theme.radius)
+            .text_sm()
+            .when(selected, |s| s.bg(theme.list_active))
+            .when(!selected, |s| s.hover(|s| s.bg(theme.list_hover)))
+            // Not while its menu is open: it would cover the first item.
+            .when(self.menu_row != Some(id), |row| {
+                let address = address(&profile);
+                row.tooltip(move |window, cx| Tooltip::new(address.clone()).build(window, cx))
+            })
+            .on_drag(dragged, |d, _, _, cx| cx.new(|_| DragGhost(d.clone())))
+            // Dropped on a row of a group: into that group. Open isn't a group.
+            .when(!in_open, |row| {
+                row.drag_over::<Dragged>(|s, _, _, cx| s.border_b_1().border_color(cx.theme().ring))
+                    .on_drop(cx.listener(move |this, d: &Dragged, _, cx| this.move_to_group(d.id, drop_group.clone(), cx)))
+            })
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                this.focus.focus(window, cx);
+                this.selected = Some(sel_right.clone());
+                this.menu_row = Some(id);
+                cx.notify();
+            }))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.focus.focus(window, cx);
+                this.selected = Some(sel_click.clone());
+                this.menu_row = None;
+                this.open_connection(id, cx);
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .w(rems(0.5))
+                    .flex()
+                    .justify_center()
+                    .when(live, |s| s.child(div().size(rems(0.375)).rounded_full().bg(theme.success))),
+            )
+            .child(
+                jnana_ui::engine_mark(mark)
+                    .small()
+                    .text_color(if open || selected { theme.foreground } else { theme.muted_foreground }),
+            )
+            .child(label)
+            .children(right)
+            .context_menu(move |menu, window, cx| conn_menu(&weak, id, open, needs_password, &focus, menu, window, cx))
+            .into_any_element()
+    }
+}
+
+/// Where a connection row is.
+#[derive(Clone, Debug)]
+enum Place {
+    Open { tabs: usize, current: bool },
+    List { grouped: bool, group: Option<String> },
+}
+
+impl Render for ConnectionsPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let count = ProfileStore::global(cx).read(cx).profiles().len();
+        let lines = self.lines(cx);
+        let header = self.render_header(count, cx);
+        let footer = self.render_footer(cx);
+        let rows: Vec<AnyElement> = lines.iter().map(|l| self.render_line(l, cx)).collect();
+        let (sidebar, foreground, muted) = {
+            let theme = cx.theme();
+            (theme.sidebar, theme.sidebar_foreground, theme.muted_foreground)
+        };
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .bg(sidebar)
+            .text_color(foreground)
+            .child(header)
+            .child(
+                div().flex_none().px(rems(0.5)).pb(rems(0.375)).child(
+                    Input::new(&self.filter)
+                        .id("connections-page-filter")
+                        .small()
+                        .cleanable(true)
+                        .prefix(Icon::new(AppIcon::Filter).small().text_color(muted)),
+                ),
+            )
+            .child(
+                v_flex()
+                    .id("connections-page-list")
+                    .key_context(PAGE_CONTEXT)
+                    .track_focus(&self.focus)
+                    .flex_1()
+                    .min_h_0()
+                    .px(rems(0.375))
+                    .pb(rems(0.5))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .on_action(cx.listener(Self::on_select_prev))
+                    .on_action(cx.listener(Self::on_select_next))
+                    .on_action(cx.listener(Self::on_fold))
+                    .on_action(cx.listener(Self::on_unfold))
+                    .on_action(cx.listener(Self::on_open_selected))
+                    .on_action(cx.listener(Self::on_edit_selected))
+                    .on_action(cx.listener(Self::on_rename_selected))
+                    .on_action(cx.listener(Self::on_delete_selected))
+                    .on_action(cx.listener(Self::on_cancel_rename))
+                    // Dropped below the rows: out of any group.
+                    .on_drop(cx.listener(|this, d: &Dragged, _, cx| this.move_to_group(d.id, None, cx)))
+                    .children(rows),
+            )
+            .child(footer)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Menus
+// ---------------------------------------------------------------------------
+
+fn danger_item(label: &'static str) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, cx| div().text_color(cx.theme().danger).child(label))
+}
+
+/// A connection's menu (board `ConnPageManage`, left).
+fn conn_menu(
+    page: &gpui_kit::WeakEntity<ConnectionsPage>,
+    id: Uuid,
+    open: bool,
+    needs_password: bool,
+    focus: &FocusHandle,
+    menu: PopupMenu,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let item = |label: &'static str, f: fn(&mut ConnectionsPage, Uuid, &mut Window, &mut Context<ConnectionsPage>)| {
+        let page = page.clone();
+        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            _ = page.update(cx, |this, cx| f(this, id, window, cx));
+        })
+    };
+    let emit = |label: &'static str, event: fn(Uuid) -> ConnectionsPageEvent| {
+        let page = page.clone();
+        PopupMenuItem::new(label).on_click(move |_, _, cx| {
+            _ = page.update(cx, |_, cx| cx.emit(event(id)));
+        })
+    };
+    let groups: Vec<String> = ProfileStore::global(cx).read(cx).groups().into_iter().map(|(g, _)| g).collect();
+    let current = ProfileStore::global(cx).read(cx).profile(id).and_then(|p| p.group.clone());
+    let move_page = page.clone();
+    let menu = menu
+        .action_context(focus.clone())
+        .item(emit(if open { "Switch to its tab" } else { "Connect" }, ConnectionsPageEvent::Open).action(Box::new(OpenSelected)))
+        // The prompt with the field focused; it connects with what was typed.
+        .when(needs_password, |menu| {
+            menu.item(
+                PopupMenuItem::new("Enter password…")
+                    .on_click(move |_, window, cx| jnana_connections::password_prompt::enter_password(id, window, cx)),
+            )
+        })
+        .item(emit("New query tab in it", ConnectionsPageEvent::NewQueryTab))
+        .item(emit("New terminal in it", ConnectionsPageEvent::NewTerminal))
+        .separator()
+        .item(
+            PopupMenuItem::new("Edit connection…")
+                .action(Box::new(EditSelected))
+                .on_click(move |_, window, cx| open_connection_dialog(Mode::Edit(id, None), window, cx)),
+        )
+        .item(item("Rename", |this, id, window, cx| this.start_rename(Renaming::Conn(id), window, cx)).action(Box::new(RenameSelected)))
+        .item(PopupMenuItem::new("Duplicate…").on_click(move |_, window, cx| open_connection_dialog(Mode::Duplicate(id), window, cx)))
+        .submenu("Move to group", window, cx, move |menu, _, _| {
+            let mut menu = menu;
+            for g in &groups {
+                let page = move_page.clone();
+                let target = g.clone();
+                menu = menu.item(PopupMenuItem::new(group_label(g)).checked(current.as_deref() == Some(g.as_str())).on_click(
+                    move |_, _, cx| {
+                        _ = page.update(cx, |this, cx| this.move_to_group(id, Some(target.clone()), cx));
+                    },
+                ));
+            }
+            let page = move_page.clone();
+            let new_page = move_page.clone();
+            menu.separator()
+                .item(PopupMenuItem::new("No group").checked(current.is_none()).on_click(move |_, _, cx| {
+                    _ = page.update(cx, |this, cx| this.move_to_group(id, None, cx));
+                }))
+                .item(PopupMenuItem::new("New group…").on_click(move |_, window, cx| {
+                    _ = new_page.update(cx, |this, cx| {
+                        let groups: Vec<String> = ProfileStore::global(cx).read(cx).groups().into_iter().map(|(g, _)| g).collect();
+                        let name = new_group_name(&groups, None);
+                        let path = ProfileStore::global(cx).update(cx, |s, cx| s.add_group(&name, cx));
+                        if let Some(path) = path {
+                            this.move_to_group(id, Some(path.clone()), cx);
+                            this.select(Sel::Group(path.clone()), cx);
+                            this.start_rename(Renaming::Group(path), window, cx);
+                        }
+                    });
+                }))
+        })
+        .item(PopupMenuItem::new("Check again").on_click(|_, _, cx| {
+            // Knocks on every saved connection's server once (never a sign-in).
+            if let Some(d) = Discovery::try_global(cx) {
+                d.update(cx, |d, cx| d.check_again(cx));
+            }
+        }))
+        .item(PopupMenuItem::new("Copy connection string").on_click(move |_, _, cx| {
+            if let Some(p) = ProfileStore::global(cx).read(cx).profile(id) {
+                cx.write_to_clipboard(ClipboardItem::new_string(p.to_url(false)));
+            }
+        }))
+        .separator();
+    let menu = if open { menu.item(emit("Disconnect", ConnectionsPageEvent::Disconnect)) } else { menu };
+    menu.item(
+        danger_item("Delete…")
+            .action(Box::new(DeleteSelected))
+            .on_click(move |_, window, cx| jnana_connections::confirm_delete_connection(id, window, cx)),
+    )
+}
+
+/// A group's menu (board `ConnPageManage`, right).
+fn group_menu(
+    page: &gpui_kit::WeakEntity<ConnectionsPage>,
+    path: &str,
+    focus: &FocusHandle,
+    menu: PopupMenu,
+    _: &mut Window,
+    _: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let label = group_label(path);
+    let item = |text: String, f: fn(&mut ConnectionsPage, &str, &mut Window, &mut Context<ConnectionsPage>)| {
+        let page = page.clone();
+        let path = path.to_string();
+        PopupMenuItem::new(text).on_click(move |_, window, cx| {
+            _ = page.update(cx, |this, cx| f(this, &path, window, cx));
+        })
+    };
+    let ungroup_path = path.to_string();
+    menu.action_context(focus.clone())
+        .item(item(format!("New connection in {label}"), |_, path, window, cx| {
+            jnana_connections::open_new_connection_in(Some(path.to_string()), window, cx)
+        }))
+        .item(item(format!("New group inside {label}"), |this, path, window, cx| {
+            this.new_group(Some(path.to_string()), window, cx)
+        }))
+        .separator()
+        .item(
+            item("Rename group".into(), |this, path, window, cx| this.start_rename(Renaming::Group(path.to_string()), window, cx))
+                .action(Box::new(RenameSelected)),
+        )
+        .item(item("Fold all groups".into(), |this, _, _, cx| this.fold_all(cx)))
+        .separator()
+        .item(
+            PopupMenuItem::element(|_, cx| {
+                h_flex()
+                    .w_full()
+                    .gap_4()
+                    .child(div().flex_1().child("Ungroup"))
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child("keeps its connections"))
+            })
+            .on_click(move |_, _, cx| ProfileStore::global(cx).update(cx, |s, cx| s.ungroup(&ungroup_path, cx))),
+        )
+        .item({
+            let page = page.clone();
+            let path = path.to_string();
+            danger_item("Delete group…").on_click(move |_, window, cx| {
+                _ = page.update(cx, |this, cx| this.ask_delete_group(path.clone(), window, cx));
+            })
+        })
+}
+
+// ---------------------------------------------------------------------------
+// Small pieces
+// ---------------------------------------------------------------------------
+
+fn env_color(env: Environment, theme: &Theme) -> Hsla {
+    match env {
+        Environment::Production => theme.danger,
+        _ => theme.warning,
+    }
+}
+
+/// `host:port/database`, the row's tooltip.
+fn address(p: &ConnectionProfile) -> SharedString {
+    let mut s = if p.host.is_empty() { String::new() } else { format!("{}:{}", p.host, p.port) };
+    if !p.database.is_empty() {
+        if !s.is_empty() {
+            s.push('/');
+        }
+        s.push_str(&p.database);
+    }
+    s.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn conn(name: &str, group: Option<&str>) -> Facts {
+        Facts {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            group: group.map(String::from),
+            host: "localhost".into(),
+            database: "shop".into(),
+        }
+    }
+
+    fn names(lines: &[Line], profiles: &[Facts]) -> Vec<String> {
+        let name = |id: &Uuid| profiles.iter().find(|p| p.id == *id).map(|p| p.name.clone()).unwrap_or_default();
+        lines
+            .iter()
+            .map(|l| match l {
+                Line::OpenHeader { tabs } => format!("## Open {}", tabs_text(*tabs)),
+                Line::Open { id, current, .. } => format!("open {}{}", name(id), if *current { " (this tab)" } else { "" }),
+                Line::AllHeader { connections, groups } => format!("## All connections {}", all_meta(*connections, *groups)),
+                Line::Group { path, count, folded } => format!("{} {} {count}", if *folded { "▸" } else { "▾" }, group_label(path)),
+                Line::Empty { .. } => "  (empty)".into(),
+                Line::Conn { id, group: Some(_) } => format!("  {}", name(id)),
+                Line::Conn { id, group: None } => name(id),
+                Line::NoMatch => "no match".into(),
+            })
+            .collect()
+    }
+
+    fn board() -> (Vec<Facts>, Vec<String>) {
+        let profiles = vec![
+            conn("shop-pg", Some("Shop")),
+            conn("shop-prod", Some("Shop")),
+            conn("shop-staging", Some("Shop")),
+            conn("shop-api", Some("Shop")),
+            conn("BILL", Some("Billing")),
+            conn("billing-aws", Some("Billing")),
+            conn("ledger", Some("prod/finance")),
+            conn("payroll", Some("prod/finance")),
+            conn("ora-free", None),
+            conn("reports", None),
+        ];
+        (profiles, vec!["Shop".into(), "Billing".into(), "prod/finance".into()])
+    }
+
+    #[test]
+    fn open_first_then_every_connection_by_group() {
+        let (profiles, groups) = board();
+        let open = [
+            OpenConnection { id: profiles[0].id, tabs: 4, current: true },
+            OpenConnection { id: profiles[1].id, tabs: 2, current: false },
+        ];
+        let folded = |g: &str| g == "prod/finance";
+        let lines = lines(&profiles, &groups, &open, &folded, "");
+        assert_eq!(
+            names(&lines, &profiles),
+            vec![
+                "## Open 6 tabs",
+                "open shop-pg (this tab)",
+                "open shop-prod",
+                "## All connections 10 in 3 groups",
+                "▾ Shop 4",
+                "  shop-pg",
+                "  shop-prod",
+                "  shop-staging",
+                "  shop-api",
+                "▾ Billing 2",
+                "  BILL",
+                "  billing-aws",
+                "▸ prod / finance 2",
+                "ora-free",
+                "reports",
+            ],
+            "board ConnPage: open ones are in their groups too"
+        );
+        assert_eq!(lines[1].sel(), Some(Sel::Open(profiles[0].id)));
+        assert_eq!(lines[4].sel(), Some(Sel::Group("Shop".into())));
+    }
+
+    #[test]
+    fn an_empty_group_says_so() {
+        let (profiles, mut groups) = board();
+        groups.push("Reports".into());
+        let lines = lines(&profiles, &groups, &[], &|_| false, "");
+        let shown = names(&lines, &profiles);
+        let at = shown.iter().position(|l| l == "▾ Reports 0").expect("listed");
+        assert_eq!(shown[at + 1], "  (empty)");
+        assert_eq!(shown[0], "## All connections 10 in 4 groups", "board ConnPageManage");
+    }
+
+    #[test]
+    fn the_filter_finds_names_groups_hosts_and_databases() {
+        let (mut profiles, groups) = board();
+        profiles[9].host = "reports.internal".into();
+        let folded = |_: &str| true;
+        // A group's name lists all of it, folded or not.
+        let by_group = lines(&profiles, &groups, &[], &folded, "BILLING");
+        assert_eq!(names(&by_group, &profiles), vec!["## All connections 2 in 1 group", "▾ Billing 2", "  BILL", "  billing-aws"]);
+        // A name inside a folded group opens it.
+        let by_name = lines(&profiles, &groups, &[], &folded, "ledg");
+        assert_eq!(names(&by_name, &profiles), vec!["## All connections 1 in 1 group", "▾ prod / finance 1", "  ledger"]);
+        let by_host = lines(&profiles, &groups, &[], &folded, "internal");
+        assert_eq!(names(&by_host, &profiles), vec!["## All connections 1", "reports"]);
+        assert_eq!(lines(&profiles, &groups, &[], &folded, "zzz"), vec![Line::NoMatch]);
+        // A nested group answers to its path as shown.
+        let nested = lines(&profiles, &groups, &[], &folded, "prod / fin");
+        assert_eq!(nested.len(), 4);
+    }
+
+    #[test]
+    fn rows_only_warn() {
+        assert_eq!(warning_of(&SignIn::Refused { message: String::new(), server: None }), Some(Warning::Refused));
+        assert_eq!(warning_of(&SignIn::NoPassword), Some(Warning::NoPassword));
+        assert_eq!(warning_of(&SignIn::Unreachable { message: String::new() }), Some(Warning::NotAnswering));
+        assert_eq!(Warning::NotAnswering.words(), "Not answering", "board ConnReachEntry: was “can’t reach”");
+        assert_eq!(warning_of(&SignIn::Untried), None);
+        // An open connection whose connect failed (QA 11e).
+        assert_eq!(warning_of_failure("Rejected for user postgres. Check the password."), Warning::Refused);
+        assert_eq!(warning_of_failure("Connection refused (os error 111)"), Warning::NotAnswering);
+        assert_eq!(warning_of_failure("server requires SSL"), Warning::Failed);
+        assert_eq!(warning_of(&SignIn::Trying), None);
+        // Marks with their words in the tooltip (QA 11e: the name wins).
+        assert_eq!((Warning::Refused.mark(), Warning::Refused.words()), ("✕", "Password refused"));
+        assert_eq!((Warning::NoPassword.mark(), Warning::NoPassword.words()), ("!", "Needs a password"));
+    }
+
+    #[test]
+    fn small_texts_read_as_drawn() {
+        assert_eq!(tabs_text(1), "1 tab");
+        assert_eq!(tabs_text(3), "3 tabs");
+        assert_eq!(all_meta(12, 3), "12 in 3 groups");
+        assert_eq!(all_meta(4, 0), "4");
+        assert_eq!(footer_text(false, 17, 17, true, Some(150)), "Looked for databases on this computer 2 min ago.");
+        assert_eq!(footer_text(true, 9, 17, true, None), "Looking for databases on this computer: 9 of 17 places.");
+        assert_eq!(footer_text(false, 17, 17, true, None), "Looked for databases on this computer.", "QA 11e: scanned, no time kept");
+        assert_eq!(footer_text(false, 0, 17, false, None), "Jnana hasn’t looked for databases on this computer yet.");
+        assert_eq!(ago(90_000), "yesterday");
+        let groups = vec!["New group".to_string(), "Shop/New group".to_string()];
+        assert_eq!(new_group_name(&groups, None), "New group 2");
+        assert_eq!(new_group_name(&groups, Some("Billing")), "Billing/New group");
+        assert_eq!(new_group_name(&groups, Some("Shop")), "Shop/New group 2");
+        assert_eq!(renamed_path(" prod / live "), Some("prod/live".into()));
+        assert_eq!(renamed_path(" / "), None);
+    }
+}

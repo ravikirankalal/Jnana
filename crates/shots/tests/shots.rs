@@ -380,6 +380,8 @@ mod shots {
                 std::env::set_var("JNANA_CONFIG_DIR", &dir);
                 std::env::set_var("JNANA_NO_KEYCHAIN", "1");
                 std::env::set_var("JNANA_NO_SESSION", "1");
+                // Never scan this machine for databases in a screenshot run (phase 11b).
+                std::env::set_var("JNANA_NO_DISCOVERY", "1");
             }
             let profiles = profiles();
             if !empty {
@@ -617,7 +619,7 @@ mod shots {
 
     /// 1. No saved connection: the start screen is the window.
     fn start(shot: &mut Shot) {
-        shot.look(|w, _| assert!(w.try_find("first-run").is_some(), "the start screen shows"));
+        shot.look(|w, _| assert!(w.try_find("start-view").is_some(), "the start screen shows"));
         shot.capture("start");
     }
 

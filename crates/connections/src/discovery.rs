@@ -1,0 +1,996 @@
+//! `Discovery` (phase 11b): finds the databases this computer already knows
+//! about, imports each into [`ProfileStore`] as it arrives and tries to sign
+//! in to it, read only.
+//!
+//! The scanner is [`jnana_db::found`]; this entity owns one run of it, the
+//! progress per place, the sign-in results of this run and the keys the
+//! user asked to forget. The first launch scans by itself; later runs start
+//! only from Scan again.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
+use jnana_db::ConnectionProfile;
+use jnana_db::found::{self, Candidate, PlaceGroup, ScanEvent, ScanOptions};
+use uuid::Uuid;
+
+use crate::profiles::{ProfileEvent, ProfileStore};
+
+pub use jnana_db::found::SignIn;
+pub use jnana_db::found::reach::Reach;
+
+/// Whether `host` is this computer.
+pub fn is_local(host: &str) -> bool {
+    matches!(host.trim().to_ascii_lowercase().as_str(), "localhost" | "127.0.0.1" | "::1" | "0.0.0.0" | "host.docker.internal")
+}
+
+/// How many sign-in tries run at once.
+const SIGN_IN_AT_ONCE: usize = 4;
+
+/// What [`Discovery`] announces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiscoveryEvent {
+    /// Progress, a sign-in result, freshness or the found list changed.
+    Changed,
+    /// A connection found on this computer was saved as a new profile (the
+    /// shell brings a DBeaver one's scripts and statements along).
+    Imported(Uuid),
+    /// A reachability check started or ended ([`Discovery::reach`]).
+    Reach,
+}
+
+/// Where one place stands in the current (or last) run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaceState {
+    /// Not looked at yet in this run.
+    Waiting,
+    /// Being read now.
+    Looking,
+    /// Read; `found` and `note` say what came of it.
+    Done,
+    /// The run was stopped before this place was read.
+    Stopped,
+}
+
+/// One row of the places column.
+#[derive(Debug, Clone)]
+pub struct PlaceStatus {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub group: PlaceGroup,
+    pub state: PlaceState,
+    /// Connections found here in this run.
+    pub found: usize,
+    /// "not installed", "2 open", an error; `None` when there's nothing to say.
+    pub note: Option<String>,
+    /// Where it reads (the first is the usual one), for Where Jnana looks.
+    pub paths: Vec<PathBuf>,
+}
+
+/// The scan's progress, for the start view, the palette and the status bar.
+#[derive(Debug, Clone, Default)]
+pub struct Progress {
+    /// A scan is running.
+    pub running: bool,
+    pub places: Vec<PlaceStatus>,
+    /// Places read so far.
+    pub done: usize,
+    /// Places in this run.
+    pub total: usize,
+    /// What is being read now ("DBeaver").
+    pub now: Option<String>,
+    /// Connections found in this run (each key once).
+    pub found: usize,
+    /// When the last run finished or was stopped.
+    pub finished_at: Option<SystemTime>,
+}
+
+impl Progress {
+    /// 0.0 ..= 1.0, for the progress bars.
+    pub fn fraction(&self) -> f32 {
+        if self.total == 0 { 0.0 } else { self.done as f32 / self.total as f32 }
+    }
+}
+
+/// Scanning, auto-import and sign-in state. One entity, stored as a global.
+pub struct Discovery {
+    progress: Progress,
+    /// Sign-in results: this run's, else from each profile's `last_sign_in`.
+    sign_ins: HashMap<Uuid, SignIn>,
+    /// Arrived in the running scan; cleared when its sign-in try ends.
+    fresh: HashSet<Uuid>,
+    /// Sign-in tried since Jnana started (the others are "last time").
+    this_run: HashSet<Uuid>,
+    /// Keys seen in this run (counts each connection once).
+    seen: HashSet<String>,
+    /// Keys the user forgot: the next scans skip them.
+    forgotten: HashSet<String>,
+    scanned_once: bool,
+    /// Keys whose DBeaver scripts and statements came along already.
+    brought: HashSet<String>,
+    /// The two switches of Where Jnana looks.
+    shell_history: bool,
+    project_folders: bool,
+    /// The last scan could not read DBeaver (no workspace, or unreadable).
+    dbeaver_unread: bool,
+    /// The DBeaver workspace Import from DBeaver read (picked by hand when
+    /// it isn't in the usual places) and its connection count: the DBeaver
+    /// place shows it as found, not "Not installed".
+    dbeaver_workspace: Option<(PathBuf, usize)>,
+    /// Where `discovery.txt` lives; none in tests (nothing is saved and no
+    /// scan starts by itself).
+    dir: Option<PathBuf>,
+    scan: Option<Task<()>>,
+    queue: VecDeque<Uuid>,
+    trying: HashMap<Uuid, Task<()>>,
+    /// Tests: sign-in tries wait in the queue.
+    hold: bool,
+    /// Whether each saved connection's server answers (phase 11f), from
+    /// the check at launch, Scan again or Check again; never on a timer.
+    reach: HashMap<Uuid, Reach>,
+    /// When the last check ran, and whether it was the launch's.
+    checked_at: Option<(SystemTime, bool)>,
+    /// Checks running (one per launch, Check again, or batch of new rows).
+    checking: usize,
+    _profiles: gpui_kit::Subscription,
+}
+
+struct GlobalDiscovery(Entity<Discovery>);
+impl Global for GlobalDiscovery {}
+
+impl EventEmitter<DiscoveryEvent> for Discovery {}
+
+/// Creates the global [`Discovery`]. With a store directory it reads what
+/// earlier runs left (`scanned_once`, forgotten keys) and, on the first
+/// launch, starts scanning.
+pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
+    let profiles = ProfileStore::global(cx);
+    let state = dir.as_ref().map(|d| load_state(d)).unwrap_or_default();
+    let entity = cx.new(|cx: &mut Context<Discovery>| {
+        let mut this = Discovery {
+            progress: Progress::default(),
+            sign_ins: HashMap::new(),
+            fresh: HashSet::new(),
+            this_run: HashSet::new(),
+            seen: HashSet::new(),
+            forgotten: state.forgotten.clone(),
+            scanned_once: state.scanned_once,
+            brought: state.brought.clone(),
+            shell_history: !state.no_shell_history,
+            project_folders: !state.no_project_folders,
+            dbeaver_unread: state.dbeaver_unread,
+            dbeaver_workspace: state.dbeaver_workspace.clone(),
+            dir,
+            scan: None,
+            queue: VecDeque::new(),
+            trying: HashMap::new(),
+            hold: false,
+            reach: HashMap::new(),
+            checked_at: None,
+            checking: 0,
+            _profiles: cx.subscribe(&profiles, |this: &mut Discovery, _, e: &ProfileEvent, cx| {
+                if *e == ProfileEvent::Changed {
+                    this.sync_last_sign_ins(cx);
+                    // Rows added since (an import, a new connection) get
+                    // their check; a scan's rows get theirs when it ends.
+                    if !this.progress.running {
+                        this.check_unchecked(cx);
+                    }
+                }
+            }),
+        };
+        this.sync_last_sign_ins(cx);
+        this.progress.places = places_now(&this.options()).into_iter().map(waiting).collect();
+        this.progress.total = this.progress.places.len();
+        // What the last run found, until the next one.
+        if state.finished_at.is_some() {
+            for (id, found, note) in &state.places {
+                if let Some(p) = this.progress.places.iter_mut().find(|p| p.id == id.as_str()) {
+                    p.state = PlaceState::Done;
+                    p.found = *found;
+                    p.note = note.clone().filter(|n| !n.is_empty());
+                }
+            }
+            this.progress.done = this.progress.places.iter().filter(|p| p.state == PlaceState::Done).count();
+            this.progress.found = this.progress.places.iter().map(|p| p.found).sum();
+            this.progress.finished_at = state.finished_at;
+        }
+        this.show_dbeaver_workspace();
+        this
+    });
+    cx.set_global(GlobalDiscovery(entity.clone()));
+    entity.update(cx, |this, cx| {
+        let live = this.dir.is_some() && std::env::var_os("JNANA_NO_DISCOVERY").is_none();
+        if live && !this.scanned_once {
+            this.scan_again(cx);
+        } else if live {
+            // Every launch knocks once on each saved server.
+            this.check(true, cx);
+        }
+    });
+    entity
+}
+
+impl Discovery {
+    pub fn global(cx: &App) -> Entity<Self> {
+        cx.global::<GlobalDiscovery>().0.clone()
+    }
+
+    /// The global, when installed (tests and windows that run without it).
+    pub fn try_global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<GlobalDiscovery>().map(|g| g.0.clone())
+    }
+
+    pub fn progress(&self) -> &Progress {
+        &self.progress
+    }
+
+    /// The sign-in state of profile `id`: this run's result, else the
+    /// profile's `last_sign_in`, else [`SignIn::Untried`].
+    pub fn sign_in(&self, id: Uuid) -> SignIn {
+        self.sign_ins.get(&id).cloned().unwrap_or(SignIn::Untried)
+    }
+
+    /// Its sign-in was tried since Jnana started; otherwise [`Self::sign_in`]
+    /// is the one kept from last time ("Signed in last time").
+    pub fn tried_this_run(&self, id: Uuid) -> bool {
+        self.this_run.contains(&id)
+    }
+
+    /// Arrived in the running scan and its sign-in try hasn't ended.
+    pub fn is_fresh(&self, id: Uuid) -> bool {
+        self.fresh.contains(&id)
+    }
+
+    /// The last scan could not read DBeaver: no workspace in the usual
+    /// places, or one it could not read. Only then do the doors to Import
+    /// from DBeaver… show.
+    pub fn dbeaver_unread(&self) -> bool {
+        self.dbeaver_unread
+    }
+
+    /// Import from DBeaver brought it in (or Undo took it back): the doors
+    /// to the import follow.
+    pub fn set_dbeaver_unread(&mut self, unread: bool, cx: &mut Context<Self>) {
+        self.dbeaver_unread = unread;
+        if unread {
+            // Undone: the workspace is no longer one Jnana brought in.
+            self.dbeaver_workspace = None;
+        }
+        self.save_state();
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    /// Read psql, mysql, sqlplus and usql commands from shell history.
+    pub fn is_shell_history(&self) -> bool {
+        self.shell_history
+    }
+
+    /// Look in project folders for `.env`, compose files and `database.yml`.
+    pub fn is_project_folders(&self) -> bool {
+        self.project_folders
+    }
+
+    /// Switches shell history on or off for the next scans (kept).
+    pub fn set_shell_history(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.shell_history = on;
+        self.save_state();
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    /// Switches project folders on or off for the next scans (kept).
+    pub fn set_project_folders(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.project_folders = on;
+        self.save_state();
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    /// Whether `key`'s DBeaver scripts and statements were brought already.
+    pub fn is_brought(&self, key: &str) -> bool {
+        self.brought.contains(key)
+    }
+
+    /// Notes that `key`'s DBeaver scripts and statements came along (once
+    /// per key; kept across launches).
+    pub fn mark_brought(&mut self, key: String) {
+        if self.brought.insert(key) {
+            self.save_state();
+        }
+    }
+
+    /// The folders searched for project files (when switched on).
+    pub fn project_dirs(&self) -> Vec<PathBuf> {
+        self.options().project_dirs
+    }
+
+    /// A scan has run on this computer before (first launch: false).
+    pub fn has_scanned(&self) -> bool {
+        self.scanned_once
+    }
+
+    /// Starts a new run over every place. Nothing while one runs.
+    pub fn scan_again(&mut self, cx: &mut Context<Self>) {
+        if self.progress.running {
+            return;
+        }
+        let launch = self.checked_at.is_none();
+        self.check(launch, cx);
+        let opts = self.options();
+        self.progress = Progress {
+            running: true,
+            places: places_now(&opts).into_iter().map(waiting).collect(),
+            ..Progress::default()
+        };
+        self.progress.total = self.progress.places.len();
+        self.seen.clear();
+        let mut rx = {
+            // The scanner spawns its readers on the database runtime.
+            let _rt = jnana_db::runtime().enter();
+            found::scan(opts)
+        };
+        self.scan = Some(cx.spawn(async move |this, cx| {
+            while let Some(event) = rx.recv().await {
+                if this.update(cx, |this, cx| this.apply(event, cx)).is_err() {
+                    return;
+                }
+            }
+            // The scanner went away without Finished: settle anyway.
+            let _ = this.update(cx, |this, cx| {
+                if this.progress.running {
+                    this.apply(ScanEvent::Finished, cx);
+                }
+            });
+        }));
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    /// Whether connection `id`'s server answered the last check:
+    /// [`Reach::Checking`] while one runs for it, [`Reach::Answering`] (say
+    /// nothing) when none has (made since, or checks are off).
+    pub fn reach(&self, id: Uuid) -> Reach {
+        self.reach.get(&id).cloned().unwrap_or(Reach::Answering)
+    }
+
+    /// When the last reachability check started, and whether it was the
+    /// one at launch.
+    pub fn checked_at(&self) -> Option<(SystemTime, bool)> {
+        self.checked_at
+    }
+
+    /// Whether a reachability check is running.
+    pub fn is_checking(&self) -> bool {
+        self.checking > 0
+    }
+
+    /// Check again: knocks on every saved connection's server once (a
+    /// plain network connection, 2 s at most, never a sign-in).
+    pub fn check_again(&mut self, cx: &mut Context<Self>) {
+        self.check(false, cx);
+    }
+
+    /// Notes what a connect found out: its server answers, or not.
+    pub fn note_reach(&mut self, id: Uuid, reach: Reach, cx: &mut Context<Self>) {
+        if self.reach.get(&id) == Some(&reach) {
+            return;
+        }
+        self.reach.insert(id, reach);
+        cx.emit(DiscoveryEvent::Reach);
+        cx.notify();
+    }
+
+    fn check(&mut self, launch: bool, cx: &mut Context<Self>) {
+        let profiles: Vec<jnana_db::ConnectionProfile> = ProfileStore::global(cx).read(cx).profiles().to_vec();
+        self.check_these(profiles, launch, cx);
+    }
+
+    /// Checks the rows no check has covered yet: found by a scan that just
+    /// ended, brought by an import, made since launch. Only in a live run
+    /// (tests drive checks by hand).
+    fn check_unchecked(&mut self, cx: &mut Context<Self>) {
+        if !self.is_live() {
+            return;
+        }
+        let profiles: Vec<jnana_db::ConnectionProfile> = ProfileStore::global(cx)
+            .read(cx)
+            .profiles()
+            .iter()
+            .filter(|p| !self.reach.contains_key(&p.id) && p.reach_target().is_some())
+            .cloned()
+            .collect();
+        // The first check of this run counts as the launch's.
+        let launch = self.checked_at.is_none();
+        self.check_these(profiles, launch, cx);
+    }
+
+    fn is_live(&self) -> bool {
+        self.dir.is_some() && std::env::var_os("JNANA_NO_DISCOVERY").is_none()
+    }
+
+    fn check_these(&mut self, profiles: Vec<jnana_db::ConnectionProfile>, launch: bool, cx: &mut Context<Self>) {
+        if profiles.is_empty() {
+            return;
+        }
+        for p in &profiles {
+            self.reach.insert(p.id, Reach::Checking);
+        }
+        self.checked_at = Some((SystemTime::now(), launch));
+        self.checking += 1;
+        let task = jnana_ui::on_tokio(&(), async move { found::reach::check_all(&profiles).await });
+        cx.spawn(async move |this, cx| {
+            let results = task.await;
+            _ = this.update(cx, |this, cx| {
+                this.checking = this.checking.saturating_sub(1);
+                for (id, reach) in results {
+                    this.reach.insert(id, reach);
+                }
+                this.ports_from_reach(cx);
+                cx.emit(DiscoveryEvent::Reach);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.emit(DiscoveryEvent::Reach);
+        cx.notify();
+    }
+
+    /// The Ports place says what this launch found: the local ports that
+    /// answered, so it never says "3 open" for servers that have stopped.
+    fn ports_from_reach(&mut self, cx: &mut Context<Self>) {
+        if self.progress.running {
+            return; // the scan's own Ports result comes
+        }
+        let store = ProfileStore::global(cx);
+        let mut open: Vec<u16> = store
+            .read(cx)
+            .profiles()
+            .iter()
+            .filter(|p| self.reach.get(&p.id) == Some(&Reach::Answering))
+            .filter_map(|p| p.reach_target())
+            .filter(|(host, _)| is_local(host))
+            .map(|(_, port)| port)
+            .collect();
+        open.sort_unstable();
+        open.dedup();
+        if let Some(place) = self.progress.places.iter_mut().find(|p| p.id == "ports") {
+            place.state = PlaceState::Done;
+            place.found = open.len();
+            place.note = Some(if open.is_empty() { "None open".into() } else { format!("{} open", open.len()) });
+        }
+    }
+
+    /// Stops the running scan (sign-in tries already started finish).
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if !self.progress.running {
+            return;
+        }
+        self.scan = None; // dropping the receiver stops the scanner
+        for place in &mut self.progress.places {
+            if matches!(place.state, PlaceState::Waiting | PlaceState::Looking) {
+                place.state = PlaceState::Stopped;
+            }
+        }
+        self.settle(cx);
+    }
+
+    /// Deletes the found profile `id` and remembers its key, so the next
+    /// scans skip it.
+    pub fn forget(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let store = ProfileStore::global(cx);
+        let Some(profile) = store.read(cx).profile(id).cloned() else { return };
+        let key = profile.origin.as_ref().map(|o| o.key.clone()).unwrap_or_else(|| found::key(&profile));
+        self.forgotten.insert(key);
+        self.save_state();
+        self.queue.retain(|q| *q != id);
+        self.trying.remove(&id);
+        self.sign_ins.remove(&id);
+        self.fresh.remove(&id);
+        store.update(cx, |s, cx| s.delete(id, cx));
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    /// Remembers the key of a connection the user deleted, so the next
+    /// scans skip it ([`ProfileStore::delete`] calls this).
+    pub fn remember_deleted(&mut self, key: String) {
+        if self.forgotten.insert(key) {
+            self.save_state();
+        }
+    }
+
+    /// Tries signing in to profile `id` again (Try again on a refused or
+    /// unreachable one). Nothing while a try for it runs.
+    pub fn try_again(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if ProfileStore::global(cx).read(cx).profile(id).is_none() {
+            return;
+        }
+        self.try_sign_in(id, cx);
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    /// Imports one connection found outside a scan (Find DBeaver… on a
+    /// folder the user chose), as a scan would.
+    pub fn add_found(&mut self, candidate: Candidate, cx: &mut Context<Self>) {
+        self.import(candidate, cx);
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    /// Tests: starts a run without the scanner, so [`Self::apply`] can play
+    /// its events.
+    #[doc(hidden)]
+    pub fn begin_simulated(&mut self, cx: &mut Context<Self>) {
+        let opts = self.options();
+        self.progress = Progress { running: true, places: places_now(&opts).into_iter().map(waiting).collect(), ..Progress::default() };
+        self.progress.total = self.progress.places.len();
+        self.seen.clear();
+        self.scan = None;
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    /// Tests: queue sign-in tries without running them (rows stay "Trying
+    /// sign-in…" until [`Self::signed_in`] is called by hand).
+    #[doc(hidden)]
+    pub fn hold_sign_ins(&mut self, hold: bool) {
+        self.hold = hold;
+    }
+
+    /// Applies one scanner event: what the scanner task does with each, and
+    /// what tests call to drive a scan without a computer to scan.
+    pub fn apply(&mut self, event: ScanEvent, cx: &mut Context<Self>) {
+        match event {
+            ScanEvent::PlaceStarted(id) => {
+                if let Some(place) = self.place_mut(id) {
+                    place.state = PlaceState::Looking;
+                    self.progress.now = Some(place.label.to_string());
+                }
+            }
+            ScanEvent::Found(candidate) => self.import(candidate, cx),
+            ScanEvent::PlaceDone { place, found, note } => {
+                let dbeaver = place == "dbeaver";
+                if dbeaver {
+                    let imported = self.dbeaver_workspace.as_ref().is_some_and(|(w, _)| w.is_dir());
+                    // Not installed is not unread: Find DBeaver… is only for a
+                    // DBeaver that is there but could not be read.
+                    let missing = note.as_deref() == Some("Not installed");
+                    self.dbeaver_unread = found == 0 && note.is_some() && !missing && !imported;
+                    self.save_state();
+                }
+                if let Some(p) = self.place_mut(place) {
+                    if p.state != PlaceState::Done {
+                        p.state = PlaceState::Done;
+                        p.found = found;
+                        p.note = note;
+                    }
+                }
+                if dbeaver {
+                    self.show_dbeaver_workspace();
+                }
+                self.progress.done = self.progress.places.iter().filter(|p| p.state == PlaceState::Done).count();
+                if self.progress.now.as_deref() == self.progress.places.iter().find(|p| p.id == place).map(|p| p.label) {
+                    self.progress.now = self.progress.places.iter().find(|p| p.state == PlaceState::Looking).map(|p| p.label.to_string());
+                }
+            }
+            ScanEvent::Finished => {
+                self.scan = None;
+                self.settle(cx);
+                return;
+            }
+        }
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    /// Ends the run: not running, the time noted, `scanned_once` saved.
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        self.progress.running = false;
+        self.progress.now = None;
+        self.progress.finished_at = Some(SystemTime::now());
+        self.scanned_once = true;
+        self.save_state();
+        // The rows this scan found get their reach check (QA: a fresh
+        // config with its servers stopped said nothing about them).
+        self.check_unchecked(cx);
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    /// Saves `candidate` to the profile store at once: a new found profile,
+    /// or its places merged into the found profile with the same key. A
+    /// profile the user made is never changed; its key is just counted.
+    fn import(&mut self, candidate: Candidate, cx: &mut Context<Self>) {
+        if self.forgotten.contains(&candidate.key) {
+            return;
+        }
+        if self.seen.insert(candidate.key.clone()) {
+            self.progress.found += 1;
+        }
+        let store = ProfileStore::global(cx);
+        let existing = store
+            .read(cx)
+            .profiles()
+            .iter()
+            .find(|p| match &p.origin {
+                Some(o) => o.key == candidate.key,
+                None => found::key(p) == candidate.key,
+            })
+            .cloned();
+        let id = match existing {
+            // The user's own: leave it as it is.
+            Some(p) if p.origin.is_none() => return,
+            Some(mut p) => {
+                let origin = p.origin.as_mut().expect("a found profile");
+                let before = origin.sources.len();
+                for s in candidate.sources {
+                    if !origin.sources.iter().any(|o| o.place == s.place && o.label == s.label) {
+                        origin.sources.push(s);
+                    }
+                }
+                let more = origin.sources.len() != before
+                    || origin.scripts != candidate.scripts
+                    || origin.history != candidate.history;
+                origin.scripts = origin.scripts.max(candidate.scripts);
+                origin.history = origin.history.max(candidate.history);
+                // A password where the profile had none (never over one).
+                let password = p.password.is_empty() && !candidate.profile.password.is_empty();
+                if password {
+                    p.password = candidate.profile.password.clone();
+                }
+                let id = p.id;
+                if more || password {
+                    store.update(cx, |s, cx| s.save(p, cx));
+                }
+                if !password && self.sign_ins.contains_key(&id) && !self.fresh.contains(&id) {
+                    return;
+                }
+                id
+            }
+            None => {
+                let mut p = candidate.profile;
+                p.origin = Some(jnana_db::found::Origin {
+                    key: candidate.key,
+                    sources: candidate.sources,
+                    imported_at: SystemTime::now(),
+                    last_sign_in: None,
+                    scripts: candidate.scripts,
+                    history: candidate.history,
+                });
+                let id = p.id;
+                store.update(cx, |s, cx| s.save(p, cx));
+                cx.emit(DiscoveryEvent::Imported(id));
+                id
+            }
+        };
+        self.fresh.insert(id);
+        self.try_sign_in(id, cx);
+    }
+
+    /// Queues a sign-in try for `id` (at most [`SIGN_IN_AT_ONCE`] run).
+    fn try_sign_in(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if self.trying.contains_key(&id) || self.queue.contains(&id) {
+            return;
+        }
+        self.sign_ins.insert(id, SignIn::Trying);
+        self.queue.push_back(id);
+        self.pump(cx);
+    }
+
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        while !self.hold && self.trying.len() < SIGN_IN_AT_ONCE {
+            let Some(id) = self.queue.pop_front() else { return };
+            let Some(profile) = ProfileStore::global(cx).read(cx).profile(id).cloned() else { continue };
+            let task = cx.spawn(async move |this, cx| {
+                let result = jnana_ui::on_tokio(&(), async move { found::try_sign_in(&profile).await }).await;
+                let _ = this.update(cx, |this, cx| this.signed_in(id, result, cx));
+            });
+            self.trying.insert(id, task);
+        }
+    }
+
+    /// A sign-in try ended: keep it, store it on the profile, settle `id`.
+    pub fn signed_in(&mut self, id: Uuid, result: SignIn, cx: &mut Context<Self>) {
+        self.trying.remove(&id);
+        self.fresh.remove(&id);
+        self.this_run.insert(id);
+        let store = ProfileStore::global(cx);
+        if let Some(mut p) = store.read(cx).profile(id).cloned()
+            && let Some(origin) = p.origin.as_mut()
+        {
+            origin.last_sign_in = Some((jnana_db::found::SignInKind::of(&result), SystemTime::now()));
+            store.update(cx, |s, cx| s.save(p, cx));
+        }
+        self.sign_ins.insert(id, result);
+        self.pump(cx);
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    /// Sign-in states for profiles not tried in this run, from their
+    /// `last_sign_in`; drops profiles that are gone.
+    fn sync_last_sign_ins(&mut self, cx: &mut Context<Self>) {
+        let profiles = ProfileStore::global(cx);
+        let profiles = profiles.read(cx).profiles();
+        self.sign_ins.retain(|id, _| profiles.iter().any(|p| p.id == *id));
+        self.fresh.retain(|id| profiles.iter().any(|p| p.id == *id));
+        for p in profiles {
+            if let Some((kind, _)) = p.origin.as_ref().and_then(|o| o.last_sign_in.as_ref())
+                && !self.sign_ins.contains_key(&p.id)
+            {
+                self.sign_ins.insert(p.id, kind.to_sign_in(p));
+            }
+        }
+    }
+
+    fn place_mut(&mut self, id: &str) -> Option<&mut PlaceStatus> {
+        self.progress.places.iter_mut().find(|p| p.id == id)
+    }
+
+    fn options(&self) -> ScanOptions {
+        let mut opts = ScanOptions::for_this_user();
+        opts.forgotten = self.forgotten.clone();
+        opts.shell_history = self.shell_history;
+        if !self.project_folders {
+            opts.project_dirs.clear();
+        }
+        opts
+    }
+
+    /// Import from DBeaver read `workspace` (`connections` in it): Where
+    /// Jnana looks shows the DBeaver place as found there, now and after
+    /// later scans that don't look in that folder.
+    pub fn note_dbeaver_workspace(&mut self, workspace: PathBuf, connections: usize, cx: &mut Context<Self>) {
+        self.dbeaver_workspace = Some((workspace, connections));
+        self.dbeaver_unread = false;
+        self.show_dbeaver_workspace();
+        self.save_state();
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    /// Puts the imported workspace on the DBeaver place when the scanner
+    /// found none there (it reads only the usual places).
+    fn show_dbeaver_workspace(&mut self) {
+        let Some((workspace, count)) = self.dbeaver_workspace.clone() else { return };
+        if !workspace.is_dir() {
+            return;
+        }
+        let Some(place) = self.place_mut("dbeaver") else { return };
+        if !place.paths.contains(&workspace) {
+            place.paths.insert(0, workspace);
+        }
+        if place.found == 0 {
+            place.state = PlaceState::Done;
+            place.found = count;
+            place.note = None;
+        }
+        self.progress.done = self.progress.places.iter().filter(|p| p.state == PlaceState::Done).count();
+    }
+
+    fn save_state(&self) {
+        let Some(dir) = &self.dir else { return };
+        let mut text = String::new();
+        if self.scanned_once {
+            text.push_str("scanned_once\n");
+        }
+        if !self.shell_history {
+            text.push_str("no_shell_history\n");
+        }
+        if !self.project_folders {
+            text.push_str("no_project_folders\n");
+        }
+        if self.dbeaver_unread {
+            text.push_str("dbeaver_unread\n");
+        }
+        if let Some((workspace, count)) = &self.dbeaver_workspace {
+            text.push_str(&format!("dbeaver_workspace {count} {}\n", workspace.display()));
+        }
+        if let Some(at) = self.progress.finished_at.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()) {
+            text.push_str(&format!("finished_at {}\n", at.as_secs()));
+            for p in self.progress.places.iter().filter(|p| p.state == PlaceState::Done) {
+                let note = p.note.as_deref().map(|n| n.replace('\n', " ")).unwrap_or_default();
+                text.push_str(&format!("place {} {} {note}\n", p.id, p.found).trim_end());
+                text.push('\n');
+            }
+        }
+        for (word, set) in [("forget", &self.forgotten), ("brought", &self.brought)] {
+            let mut keys: Vec<&String> = set.iter().collect();
+            keys.sort();
+            for key in keys {
+                text.push_str(word);
+                text.push(' ');
+                text.push_str(key);
+                text.push('\n');
+            }
+        }
+        let _ = std::fs::write(dir.join(STATE_FILE), text);
+    }
+}
+
+/// What earlier runs left, one item per line next to the connections
+/// file: `scanned_once`, the switches, `dbeaver_unread`, `forget <key>`,
+/// `brought <key>`.
+const STATE_FILE: &str = "discovery.txt";
+
+#[derive(Default)]
+struct State {
+    scanned_once: bool,
+    no_shell_history: bool,
+    no_project_folders: bool,
+    dbeaver_unread: bool,
+    dbeaver_workspace: Option<(PathBuf, usize)>,
+    forgotten: HashSet<String>,
+    brought: HashSet<String>,
+    /// The last run's result per place: (id, found, note).
+    places: Vec<(String, usize, Option<String>)>,
+    finished_at: Option<SystemTime>,
+}
+
+fn load_state(dir: &std::path::Path) -> State {
+    let text = std::fs::read_to_string(dir.join(STATE_FILE)).unwrap_or_default();
+    let mut state = State::default();
+    for line in text.lines() {
+        match line {
+            "scanned_once" => state.scanned_once = true,
+            "no_shell_history" => state.no_shell_history = true,
+            "no_project_folders" => state.no_project_folders = true,
+            "dbeaver_unread" => state.dbeaver_unread = true,
+            _ => {
+                if let Some(key) = line.strip_prefix("forget ") {
+                    state.forgotten.insert(key.to_string());
+                } else if let Some(rest) = line.strip_prefix("dbeaver_workspace ") {
+                    // dbeaver_workspace <count> <path>
+                    if let Some((count, path)) = rest.split_once(' ')
+                        && let Ok(count) = count.parse()
+                    {
+                        state.dbeaver_workspace = Some((PathBuf::from(path), count));
+                    }
+                } else if let Some(key) = line.strip_prefix("brought ") {
+                    state.brought.insert(key.to_string());
+                } else if let Some(rest) = line.strip_prefix("place ") {
+                    // place <id> <found> [note]
+                    let mut parts = rest.splitn(3, ' ');
+                    if let (Some(id), Some(found)) = (parts.next(), parts.next().and_then(|n| n.parse().ok())) {
+                        state.places.push((id.to_string(), found, parts.next().map(str::to_string)));
+                    }
+                } else if let Some(secs) = line.strip_prefix("finished_at ").and_then(|s| s.parse::<u64>().ok()) {
+                    state.finished_at = Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs));
+                }
+            }
+        }
+    }
+    state
+}
+
+fn places_now(opts: &ScanOptions) -> Vec<found::Place> {
+    found::places(opts)
+}
+
+fn waiting(p: found::Place) -> PlaceStatus {
+    PlaceStatus { id: p.id, label: p.label, group: p.group, state: PlaceState::Waiting, found: 0, note: None, paths: p.paths }
+}
+
+/// The profiles found on this computer (with an origin), in store order.
+pub fn found_profiles(cx: &App) -> Vec<ConnectionProfile> {
+    ProfileStore::global(cx).read(cx).profiles().iter().filter(|p| p.origin.is_some()).cloned().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+    use jnana_db::Engine;
+    use jnana_db::found::SourceRef;
+
+    use super::*;
+
+    fn candidate(host: &str) -> Candidate {
+        let mut profile = ConnectionProfile::new(Engine::Postgres);
+        profile.host = host.into();
+        profile.database = "shop".into();
+        profile.user = "jnana".into();
+        Candidate {
+            key: found::key(&profile),
+            profile,
+            sources: vec![SourceRef { place: "pgpass", label: "~/.pgpass".into(), detail: None, has_password: false }],
+            needs_you: Vec::new(),
+            scripts: 0,
+            history: 0,
+        }
+    }
+
+    #[gpui_kit::test]
+    fn found_connections_are_saved_merged_and_never_over_the_users_own(cx: &mut TestAppContext) {
+        let store = cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, None));
+        // The user's own connection to the same database.
+        let mut own = candidate("db.internal").profile;
+        own.name = "mine".into();
+        let own_id = own.id;
+        cx.update(|cx| store.update(cx, |s, cx| s.save(own, cx)));
+        cx.update(|cx| {
+            discovery.update(cx, |d, cx| {
+                d.hold_sign_ins(true);
+                d.begin_simulated(cx);
+                d.apply(ScanEvent::Found(candidate("db.internal")), cx);
+                d.apply(ScanEvent::Found(candidate("localhost")), cx);
+                let mut again = candidate("127.0.0.1");
+                again.sources[0] = SourceRef { place: "docker", label: "Docker".into(), detail: None, has_password: false };
+                d.apply(ScanEvent::Found(again), cx);
+            })
+        });
+        cx.update(|cx| {
+            let s = store.read(cx);
+            assert_eq!(s.profiles().len(), 2, "the user's own plus one found; the same key merges");
+            assert_eq!(s.profile(own_id).map(|p| p.name.as_str()), Some("mine"));
+            assert!(s.profile(own_id).is_some_and(|p| p.origin.is_none()), "never turned into a found one");
+            let found = s.profiles().iter().find(|p| p.origin.is_some()).expect("the found one");
+            assert_eq!(found.origin.as_ref().map(|o| o.sources.len()), Some(2), "both places kept");
+            let d = discovery.read(cx);
+            assert!(d.is_fresh(found.id));
+            assert_eq!(d.progress().found, 2);
+        });
+        cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Finished, cx)));
+        cx.update(|cx| assert!(!discovery.read(cx).progress().running));
+    }
+
+    #[gpui_kit::test]
+    fn an_imported_dbeaver_workspace_shows_as_found_after_later_scans(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("jnana-discovery-{}", Uuid::new_v4()));
+        let workspace = dir.join("my dbeaver");
+        std::fs::create_dir_all(&workspace).expect("a temp dir");
+        std::fs::write(dir.join(STATE_FILE), "scanned_once\n").expect("seed the state");
+        cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, Some(dir.clone())));
+        cx.update(|cx| {
+            discovery.update(cx, |d, cx| {
+                d.note_dbeaver_workspace(workspace.clone(), 4, cx);
+                assert!(!d.dbeaver_unread());
+                d.begin_simulated(cx);
+                d.apply(ScanEvent::PlaceDone { place: "dbeaver", found: 0, note: Some("Not installed".into()) }, cx);
+                assert!(!d.dbeaver_unread(), "the imported workspace is DBeaver's");
+                let place = d.progress().places.iter().find(|p| p.id == "dbeaver").expect("the DBeaver place");
+                assert_eq!((place.found, place.note.clone()), (4, None));
+                assert_eq!(place.paths.first(), Some(&workspace));
+            })
+        });
+        assert_eq!(load_state(&dir).dbeaver_workspace, Some((workspace, 4)));
+    }
+
+    #[gpui_kit::test]
+    fn the_switches_brought_keys_and_an_unread_dbeaver_are_kept(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("jnana-discovery-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        // Something in the file, so no scan starts by itself.
+        std::fs::write(dir.join(STATE_FILE), "scanned_once\n").expect("seed the state");
+        cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, Some(dir.clone())));
+        cx.update(|cx| {
+            discovery.update(cx, |d, cx| {
+                assert!(d.is_shell_history() && d.is_project_folders(), "both on by default");
+                assert!(!d.dbeaver_unread());
+                d.set_shell_history(false, cx);
+                d.mark_brought("postgres://a@localhost:5432/shop".into());
+                d.begin_simulated(cx);
+                d.apply(ScanEvent::PlaceDone { place: "dbeaver", found: 0, note: Some("Not installed".into()) }, cx);
+                assert!(d.dbeaver_unread(), "no workspace: the import is the way in");
+                assert!(d.options().shell_history == false);
+            })
+        });
+        let state = load_state(&dir);
+        assert!(state.no_shell_history && !state.no_project_folders && state.dbeaver_unread);
+        assert!(state.brought.contains("postgres://a@localhost:5432/shop"));
+        // Read the next time: the doors go away.
+        cx.update(|cx| {
+            discovery.update(cx, |d, cx| {
+                d.apply(ScanEvent::PlaceDone { place: "dbeaver", found: 3, note: None }, cx);
+                assert!(!d.dbeaver_unread());
+            })
+        });
+    }
+}

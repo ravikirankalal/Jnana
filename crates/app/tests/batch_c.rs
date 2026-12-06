@@ -3,13 +3,12 @@
 //! engine labels read from capabilities. No database: runs are replayed and
 //! the log is written directly (see `common`).
 //!
-//! Run: `cargo test -p jnana --test batch_c`.
+//! Run: `cargo test -p jnana --test app batch_c::`.
 
-mod common;
 
 use std::time::Instant;
 
-use common::*;
+use crate::common::*;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use jnana_connections::StatementLog;

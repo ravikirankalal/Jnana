@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Terminal history search</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono&amp;display=swap">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;background:#17191E;color:#E4E2DC;font-family:Inter,sans-serif;font-size:13px;overflow:hidden;display:flex;flex-direction:column">
+  <div style="height:34px;flex:none;display:flex;align-items:center;padding:0 10px;background:#1B1E24;border-bottom:1px solid #2C3039;color:#9AA0AB"><span style="width:110px">◧ ‹ ›</span><span style="display:flex;align-items:center;gap:7px;padding:8px 14px;background:#17191E;color:#E4E2DC;box-shadow:inset 0 -2px 0 #7D9BF0"><span style="width:7px;height:7px;border-radius:4px;background:#6CC3A9"></span>shop-pg</span><span style="padding:0 10px">+</span></div>
+  <div style="height:32px;flex:none;display:flex;align-items:center;gap:22px;padding:0 16px;background:#1B1E24;border-bottom:1px solid #2C3039;color:#9AA0AB;font-size:12.5px"><span>month_end.sql</span><span style="color:#E4E2DC;display:flex;gap:8px;align-items:center">Terminal <span style="color:#9AA0AB">×</span></span><span>customers</span><span>+</span></div>
+  <div style="height:28px;flex:none;display:flex;align-items:center;gap:6px;padding:0 16px;border-bottom:1px solid #2C3039;color:#9AA0AB;font-size:12.5px">shop-pg / <span style="color:#E4E2DC">Terminal 1</span><span style="flex:1"></span>jnana@shop, its own session</div>
+  <div style="flex:1;padding:14px 22px;font-family:'JetBrains Mono',monospace;font-size:12.5px;line-height:21px;color:#9AA0AB">
+    <div>jnana@shop ❯ <span style="color:#E4E2DC"><span style="color:#8EA8F5">select</span> <span style="color:#8EA8F5">count</span>(*) <span style="color:#8EA8F5">from</span> orders <span style="color:#8EA8F5">where</span> status = &#x27;paid&#x27;;</span></div>
+    <div>1 row, 3 ms</div>
+  </div>
+  <div style="flex:none;margin:0 22px 18px;border:1px solid #2C3039;border-radius:10px;background:#1E2128;box-shadow:0 14px 40px rgba(0,0,0,.45);overflow:hidden">
+    <div style="display:flex;align-items:center;gap:10px;padding:10px 16px;border-bottom:1px solid #2C3039">
+      <span style="color:#9AA0AB;font-size:12.5px">Search history</span>
+      <span style="font-family:'JetBrains Mono',monospace;font-size:12.5px">refund<span style="display:inline-block;width:7px;height:15px;background:#7D9BF0;vertical-align:-2px;margin-left:1px"></span></span>
+      <span style="flex:1"></span>
+      <span style="color:#9AA0AB;font-size:12px">Matches names, tables and SQL on this connection</span>
+    </div>
+    <div style="display:grid;grid-template-columns:16px minmax(0,1fr) 150px 110px 90px 70px;gap:14px;align-items:start;padding:8px 16px;background:rgba(125,155,240,0.12);">
+  <span style="display:block;width:8px;height:8px;border-radius:4px;border:1.5px solid #9AA0AB;box-sizing:border-box;margin-top:6px"></span>
+  <div style="min-width:0"><div style="font-size:13.5px;font-weight:500;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Customers with more than two <mark style="background:rgba(125,155,240,0.16);color:inherit;border-radius:2px">refund</mark>s<span style="font-weight:400;color:#9AA0AB;font-size:12px;margin-left:8px">by Claude Code</span></div><div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:18px;color:#9AA0AB;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><span style="color:#8EA8F5">select</span> c.full_name, <span style="color:#8EA8F5">count</span>(*) <span style="color:#8EA8F5">from</span> <mark style="background:rgba(125,155,240,0.16);color:inherit;border-radius:2px">refund</mark>s r <span style="color:#8EA8F5">join</span> customers c <span style="color:#8EA8F5">on</span> c.id = r.customer_id <span style="color:#8EA8F5">group by</span> 1 <span style="color:#8EA8F5">having</span> <span style="color:#8EA8F5">count</span>(*) &gt; 2</div></div>
+  <span style="color:#9AA0AB;font-size:12.5px;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">refunds, customers</span>
+  <span style="padding-top:2px"><span style="display:flex;align-items:flex-end;gap:2px;height:16px"><i style="display:block;width:3px;height:9px;background:#5E646F"></i><i style="display:block;width:3px;height:8px;background:#7D9BF0"></i><span style="margin-left:6px;color:#9AA0AB;font-size:12px">2 runs</span></span></span>
+  <span style="font-size:12.5px;line-height:20px;text-align:right">14 rows</span>
+  <span style="color:#9AA0AB;font-size:12px;line-height:20px;text-align:right">07:31</span>
+</div><div style="padding:2px 16px 12px 46px;background:rgba(125,155,240,0.12);border-bottom:1px solid #2C3039"><div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:19px;overflow:hidden;padding:10px 12px;border-radius:6px;background:#17191E;border:1px solid #2C3039"><div style="white-space:pre"><span style="color:#9AA0AB">-- jnana: </span>Customers with more than two refunds</div><div style="white-space:pre"><span style="color:#8EA8F5">select</span> c.full_name, <span style="color:#8EA8F5">count</span>(*)</div><div style="white-space:pre"><span style="color:#8EA8F5">from</span> <mark style="background:rgba(125,155,240,0.16);color:inherit;border-radius:2px">refund</mark>s r</div><div style="white-space:pre"><span style="color:#8EA8F5">join</span> customers c <span style="color:#8EA8F5">on</span> c.id = r.customer_id</div><div style="white-space:pre"><span style="color:#8EA8F5">group by</span> 1</div><div style="white-space:pre"><span style="color:#8EA8F5">having</span> <span style="color:#8EA8F5">count</span>(*) &gt; 2;</div></div></div>
+    <div style="display:grid;grid-template-columns:16px minmax(0,1fr) 150px 110px 90px 70px;gap:14px;align-items:start;padding:8px 16px;border-bottom:1px solid #2C3039;">
+  <span style="display:block;width:8px;height:8px;border-radius:4px;border:1.5px solid #9AA0AB;box-sizing:border-box;margin-top:6px"></span>
+  <div style="min-width:0"><div style="font-size:13.5px;font-weight:500;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><mark style="background:rgba(125,155,240,0.16);color:inherit;border-radius:2px">Refund</mark>s in the last 7 days</div><div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:18px;color:#9AA0AB;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><span style="color:#8EA8F5">select</span> * <span style="color:#8EA8F5">from</span> <mark style="background:rgba(125,155,240,0.16);color:inherit;border-radius:2px">refund</mark>s <span style="color:#8EA8F5">where</span> created_at &gt; <span style="color:#8EA8F5">now</span>() - <span style="color:#8EA8F5">interval</span> &#x27;7 days&#x27; <span style="color:#8EA8F5">order by</span> created_at <span style="color:#8EA8F5">desc</span></div></div>
+  <span style="color:#9AA0AB;font-size:12.5px;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">refunds</span>
+  <span style="padding-top:2px"><span style="display:flex;align-items:flex-end;gap:2px;height:16px"><i style="display:block;width:3px;height:6px;background:#5E646F"></i><i style="display:block;width:3px;height:7px;background:#5E646F"></i><i style="display:block;width:3px;height:12px;background:#F07C72"></i><i style="display:block;width:3px;height:6px;background:#5E646F"></i><i style="display:block;width:3px;height:7px;background:#5E646F"></i><i style="display:block;width:3px;height:6px;background:#7D9BF0"></i><span style="margin-left:6px;color:#9AA0AB;font-size:12px">6 runs</span></span></span>
+  <span style="font-size:12.5px;line-height:20px;text-align:right">38 rows</span>
+  <span style="color:#9AA0AB;font-size:12px;line-height:20px;text-align:right">yesterday</span>
+</div>
+    <div style="display:grid;grid-template-columns:16px minmax(0,1fr) 150px 110px 90px 70px;gap:14px;align-items:start;padding:8px 16px;border-bottom:1px solid #2C3039;">
+  <span style="display:block;width:8px;height:8px;border-radius:4px;background:#E0AE5C;margin-top:6px"></span>
+  <div style="min-width:0"><div style="font-size:13.5px;font-weight:500;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Close <mark style="background:rgba(125,155,240,0.16);color:inherit;border-radius:2px">refund</mark>ed orders</div><div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:18px;color:#9AA0AB;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><span style="color:#8EA8F5">update</span> orders <span style="color:#8EA8F5">set</span> status = &#x27;closed&#x27; <span style="color:#8EA8F5">where</span> id <span style="color:#8EA8F5">in</span> (<span style="color:#8EA8F5">select</span> order_id <span style="color:#8EA8F5">from</span> <mark style="background:rgba(125,155,240,0.16);color:inherit;border-radius:2px">refund</mark>s <span style="color:#8EA8F5">where</span> status = &#x27;approved&#x27;)</div></div>
+  <span style="color:#9AA0AB;font-size:12.5px;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">orders <span style="color:#E0AE5C">changed</span></span>
+  <span style="padding-top:2px"><span style="display:flex;align-items:flex-end;gap:2px;height:16px"><i style="display:block;width:3px;height:11px;background:#7D9BF0"></i></span></span>
+  <span style="font-size:12.5px;line-height:20px;text-align:right">19 updated</span>
+  <span style="color:#9AA0AB;font-size:12px;line-height:20px;text-align:right">Dec 2</span>
+</div>
+    <div style="display:grid;grid-template-columns:16px minmax(0,1fr) 150px 110px 90px 70px;gap:14px;align-items:start;padding:8px 16px;">
+  <span style="display:block;width:8px;height:8px;border-radius:4px;border:1.5px solid #9AA0AB;box-sizing:border-box;margin-top:6px"></span>
+  <div style="min-width:0"><div style="font-family:'JetBrains Mono',monospace;font-size:12.5px;line-height:20px;color:#E4E2DC;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><span style="color:#8EA8F5">select</span> * <span style="color:#8EA8F5">from</span> <mark style="background:rgba(125,155,240,0.16);color:inherit;border-radius:2px">refund</mark>s <span style="color:#8EA8F5">where</span> amount &gt; 500</div><div style="font-size:12px;line-height:18px;color:#9AA0AB">No name yet</div></div>
+  <span style="color:#9AA0AB;font-size:12.5px;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">refunds</span>
+  <span style="padding-top:2px"><span style="display:flex;align-items:flex-end;gap:2px;height:16px"><i style="display:block;width:3px;height:5px;background:#7D9BF0"></i></span></span>
+  <span style="font-size:12.5px;line-height:20px;text-align:right">4 rows</span>
+  <span style="color:#9AA0AB;font-size:12px;line-height:20px;text-align:right">Nov 28</span>
+</div>
+    <div style="display:flex;gap:20px;padding:8px 16px;border-top:1px solid #2C3039;font-size:12px;color:#9AA0AB">
+      <span><span style="color:#E4E2DC">↵</span> put the SQL at the prompt</span>
+      <span><span style="color:#E4E2DC">⌃R</span> older matches</span>
+      <span><span style="color:#E4E2DC">Esc</span> back</span>
+      <span style="flex:1"></span>
+      <span>The prompt gets the SQL; the name stays with the run in History.</span>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

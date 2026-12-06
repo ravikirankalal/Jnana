@@ -25,6 +25,7 @@ mod codec;
 mod diff;
 mod identity;
 mod shape;
+mod tables;
 mod writer;
 
 #[cfg(test)]
@@ -62,6 +63,7 @@ pub(crate) fn codec_cell_bytes(cell: &Option<Box<str>>) -> usize {
 }
 pub use diff::{CellChange, ColumnDiff, ResultDiff, RowChange, diff_results, diff_results_by};
 pub use identity::{QueryKey, normalize};
+pub use tables::tables_used;
 pub use shape::{ColumnShape, KeyRule, ResultShape, RunError, change_summary, command_tag, pretty_number};
 pub(crate) use shape::{key_rule, single_table};
 
@@ -118,6 +120,11 @@ pub enum RunSource {
     Terminal { title: String },
     /// The command palette.
     Palette,
+    /// A statement brought over from another tool (phase 11d: DBeaver's
+    /// scripts). Imports are not runs: an imported statement is a query
+    /// with no run ([`QuerySummary::imported`]); this names where it came
+    /// from for labels and filters.
+    Imported { from: String, path: Option<PathBuf>, line: Option<u32> },
     /// Not known (history imported from before phase 7, or a caller that
     /// did not say).
     #[default]
@@ -132,12 +139,21 @@ pub enum SourceKind {
     QueryTab,
     Terminal,
     Palette,
+    /// Imported from another tool, not run in Jnana yet.
+    Imported,
     Unknown,
 }
 
 impl SourceKind {
-    pub const ALL: [SourceKind; 6] =
-        [SourceKind::File, SourceKind::Scratch, SourceKind::QueryTab, SourceKind::Terminal, SourceKind::Palette, SourceKind::Unknown];
+    pub const ALL: [SourceKind; 7] = [
+        SourceKind::File,
+        SourceKind::Scratch,
+        SourceKind::QueryTab,
+        SourceKind::Terminal,
+        SourceKind::Palette,
+        SourceKind::Imported,
+        SourceKind::Unknown,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -146,6 +162,8 @@ impl SourceKind {
             SourceKind::QueryTab => "Query tab",
             SourceKind::Terminal => "Terminal",
             SourceKind::Palette => "Palette",
+            // Where it came from is shown only while importing (phase 11f).
+            SourceKind::Imported => "Not run yet",
             SourceKind::Unknown => "Unknown",
         }
     }
@@ -158,6 +176,7 @@ impl SourceKind {
             SourceKind::QueryTab => 3,
             SourceKind::Terminal => 4,
             SourceKind::Palette => 5,
+            SourceKind::Imported => 6,
         }
     }
 }
@@ -170,6 +189,7 @@ impl RunSource {
             RunSource::QueryTab { .. } => SourceKind::QueryTab,
             RunSource::Terminal { .. } => SourceKind::Terminal,
             RunSource::Palette => SourceKind::Palette,
+            RunSource::Imported { .. } => SourceKind::Imported,
             RunSource::Unknown => SourceKind::Unknown,
         }
     }
@@ -182,14 +202,19 @@ impl RunSource {
             }
             RunSource::QueryTab { title } | RunSource::Terminal { title } => title.clone(),
             RunSource::Palette => "Palette".into(),
+            RunSource::Imported { path: Some(p), .. } => {
+                p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Not run yet".into())
+            }
+            RunSource::Imported { path: None, .. } => "Not run yet".into(),
             RunSource::Unknown => "Unknown".into(),
         }
     }
 
-    /// The file it ran from (a script or scratch file).
+    /// The file it ran from (a script or scratch file, or an imported script).
     pub fn path(&self) -> Option<&Path> {
         match self {
             RunSource::File(p) | RunSource::Scratch(p) => Some(p),
+            RunSource::Imported { path, .. } => path.as_deref(),
             _ => None,
         }
     }
@@ -198,6 +223,12 @@ impl RunSource {
         match self {
             RunSource::File(p) | RunSource::Scratch(p) => Some(p.to_string_lossy().into_owned()),
             RunSource::QueryTab { title } | RunSource::Terminal { title } => Some(title.clone()),
+            // "DBeaver\n/path/to/a.sql\n12": tool, file, line.
+            RunSource::Imported { from, path, line } => Some(format!(
+                "{from}\n{}\n{}",
+                path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+                line.map(|l| l.to_string()).unwrap_or_default()
+            )),
             RunSource::Palette | RunSource::Unknown => None,
         }
     }
@@ -210,6 +241,13 @@ impl RunSource {
             3 => RunSource::QueryTab { title: d },
             4 => RunSource::Terminal { title: d },
             5 => RunSource::Palette,
+            6 => {
+                let mut parts = d.splitn(3, '\n');
+                let from = parts.next().unwrap_or_default().to_string();
+                let path = parts.next().filter(|p| !p.is_empty()).map(PathBuf::from);
+                let line = parts.next().and_then(|l| l.parse().ok());
+                RunSource::Imported { from, path, line }
+            }
             _ => RunSource::Unknown,
         }
     }
@@ -323,9 +361,62 @@ pub struct QuerySummary {
     pub text: String,
     pub first_run: DateTime<Local>,
     pub last_run: DateTime<Local>,
-    /// Runs kept.
+    /// Runs kept; 0 for a query only imported (not run in Jnana yet).
     pub run_count: u64,
     pub last_ok: bool,
+    /// The source of its latest run, or [`SourceKind::Imported`] when it
+    /// has no run or the import is newer.
+    pub source_kind: SourceKind,
+    /// Where it was imported from; stays after the query is run.
+    pub imported: Option<ImportedFrom>,
+}
+
+/// Where an imported query came from (phase 11d).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedFrom {
+    /// The tool: "DBeaver".
+    pub from: String,
+    /// The script it was in.
+    pub path: Option<PathBuf>,
+    /// Its first line in the script (1-based).
+    pub line: Option<u32>,
+    /// The script's modification time when it was imported.
+    pub at: DateTime<Local>,
+}
+
+impl ImportedFrom {
+    /// "Not run yet": where it came from is shown only while importing.
+    pub fn label(&self) -> String {
+        "Not run yet".into()
+    }
+
+    /// As a [`RunSource`], for code that labels sources.
+    pub fn source(&self) -> RunSource {
+        RunSource::Imported { from: self.from.clone(), path: self.path.clone(), line: self.line }
+    }
+}
+
+/// A statement to import ([`History::import_statements`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ImportedStatement {
+    pub connection: uuid::Uuid,
+    /// The connection's engine, so the statement is the same query as the
+    /// same text run in Jnana later (`None`: guessed from the text).
+    pub engine: Option<Engine>,
+    pub sql: String,
+    pub path: Option<PathBuf>,
+    pub line: Option<u32>,
+    /// The script's modification time.
+    pub at: DateTime<Local>,
+}
+
+/// A table a connection's queries use ([`History::often_used_tables`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OftenUsed {
+    pub schema: Option<String>,
+    pub table: String,
+    /// Runs in the window, plus one per imported statement.
+    pub uses: u64,
 }
 
 /// One run. `Default` lets callers build one with `..Default::default()`,
@@ -631,17 +722,42 @@ fn run_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRecord> {
     })
 }
 
-const QUERY_COLUMNS: &str = "q.key, q.connection, q.text, q.first_run, q.last_run, q.run_count, q.last_ok";
+const QUERY_COLUMNS: &str = "q.key, q.connection, q.text, q.first_run, q.last_run, q.run_count, q.last_ok, \
+     q.imported_from, q.imported_path, q.imported_line, q.imported_at, \
+     (SELECT r.source_kind FROM runs r WHERE r.query_id = q.id ORDER BY r.id DESC LIMIT 1), \
+     (SELECT r.source_detail FROM runs r WHERE r.query_id = q.id ORDER BY r.id DESC LIMIT 1), \
+     (SELECT max(r.at) FROM runs r WHERE r.query_id = q.id)";
 
 fn query_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<QuerySummary> {
+    let run_count = row.get::<_, i64>(5)?.max(0) as u64;
+    let imported = match row.get::<_, Option<String>>(7)? {
+        Some(from) => Some(ImportedFrom {
+            from,
+            path: row.get::<_, Option<String>>(8)?.map(PathBuf::from),
+            line: row.get::<_, Option<i64>>(9)?.and_then(|l| u32::try_from(l).ok()),
+            at: local(row.get::<_, Option<i64>>(10)?.unwrap_or_default()),
+        }),
+        None => None,
+    };
+    let last_kind: Option<i64> = row.get(11)?;
+    let last_detail: Option<String> = row.get(12)?;
+    let last_run_at: Option<i64> = row.get(13)?;
+    let source_kind = match (&imported, last_kind) {
+        (Some(_), None) => SourceKind::Imported,
+        (Some(i), Some(_)) if last_run_at.is_some_and(|at| micros(i.at) > at) => SourceKind::Imported,
+        (_, Some(code)) => RunSource::from_stored(code, last_detail).kind(),
+        (None, None) => SourceKind::Unknown,
+    };
     Ok(QuerySummary {
         key: key_of(row.get(0)?),
         connection: uuid_of(row.get(1)?),
         text: row.get(2)?,
         first_run: local(row.get(3)?),
         last_run: local(row.get(4)?),
-        run_count: row.get::<_, i64>(5)?.max(0) as u64,
+        run_count,
         last_ok: row.get(6)?,
+        source_kind,
+        imported,
     })
 }
 
@@ -1078,6 +1194,52 @@ impl History {
             log::warn!("history: {e:#}");
             Vec::new()
         })
+    }
+
+    // -- Imports (phase 11d) --------------------------------------------------
+
+    /// Adds statements as known queries with no run ("not run in Jnana
+    /// yet"), marked as imported `from` (a query that already exists only
+    /// gets the mark, if it has none). Same text on the same connection is
+    /// one query; returns how many were new. Waits until committed.
+    pub fn import_statements(&self, from: &str, statements: Vec<ImportedStatement>) -> Result<usize> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        if !self.send(writer::Msg::Import { from: from.to_string(), statements, ack: tx }) {
+            anyhow::bail!("the history writer stopped");
+        }
+        rx.recv().context("the history writer stopped")?
+    }
+
+    /// Undo of an import: removes the queries imported `from` on
+    /// `connection` that still have no run, and the mark from those that
+    /// were run since. Returns how many queries were removed. Waits until
+    /// committed.
+    pub fn remove_imported(&self, from: &str, connection: uuid::Uuid) -> Result<usize> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        if !self.send(writer::Msg::RemoveImported { from: from.to_string(), connection, ack: tx }) {
+            anyhow::bail!("the history writer stopped");
+        }
+        rx.recv().context("the history writer stopped")?
+    }
+
+    /// Tables the connection's queries use, most used first: each run in
+    /// the last `days` days counts once for every table its query names,
+    /// and an imported statement counts once. Read with the SQL lexer
+    /// ([`tables_used`]); the most recent 5,000 queries are looked at.
+    pub fn often_used_tables(&self, connection: uuid::Uuid, days: u32, limit: usize) -> Result<Vec<OftenUsed>> {
+        let since = micros(Local::now() - chrono::Duration::days(i64::from(days)));
+        let rows: Vec<(String, i64, bool)> = {
+            let db = self.read.lock();
+            let mut stmt = db.prepare_cached(
+                "SELECT q.text, (SELECT count(*) FROM runs r WHERE r.query_id = q.id AND r.at >= ?2), q.imported_from IS NOT NULL \
+                 FROM queries q WHERE q.connection = ?1 ORDER BY q.last_run DESC LIMIT 5000",
+            )?;
+            let rows = stmt.query_map(rusqlite::params![connection.as_bytes().as_slice(), since], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        Ok(tables::rank(rows.into_iter().map(|(text, runs, imported)| (text, runs.max(0) as u64 + u64::from(imported))), limit))
     }
 
     /// Forgets everything (see [`History::clear_all`]).

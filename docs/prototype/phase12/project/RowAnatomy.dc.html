@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A query row, name and SQL</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono&amp;display=swap">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;padding:28px 44px;background:#F7F7F4;color:#1E222B;font-family:Inter,sans-serif;font-size:13px;overflow:hidden">
+  <h1 style="margin:0;font-size:20px;font-weight:600">The name goes on top; the query stays</h1>
+  <div style="color:#5B616C;margin-top:4px">Every list of queries uses one row. The name is a heading above the compacted SQL, never instead of it. Select a row and the SQL opens in full.</div>
+
+  <div style="margin-top:18px;font-weight:600">Today</div>
+  <div style="margin-top:6px;border:1px solid #DADAD2;border-radius:8px;background:#FFFFFF;overflow:hidden;font-size:12.5px">
+    <div style="display:grid;grid-template-columns:80px 70px minmax(0,1fr) 80px 90px;gap:14px;padding:6px 14px;border-bottom:1px solid #DADAD2;"><span style="font-family:'JetBrains Mono',monospace;color:#5B616C">07:27:06</span><span>You</span><span style="font-family:'JetBrains Mono',monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">select c.full_name as customer, c.country, sum(o.total) as revenue from customers c join orders o on o.customer_id = c.id where o.status = &#x27;delivered&#x27; group by 1, 2 order by 3 desc</span><span style="text-align:right">42.9 ms</span><span>24 rows</span></div>
+    <div style="display:grid;grid-template-columns:80px 70px minmax(0,1fr) 80px 90px;gap:14px;padding:6px 14px;border-bottom:1px solid #DADAD2;"><span style="font-family:'JetBrains Mono',monospace;color:#5B616C">07:26:03</span><span>Jnana</span><span style="font-family:'JetBrains Mono',monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">SELECT a.attname, format_type(a.atttypid, a.atttypmod) FROM pg_attribute a</span><span style="text-align:right">3.90 ms</span><span>7 rows</span></div>
+    <div style="display:grid;grid-template-columns:80px 70px minmax(0,1fr) 80px 90px;gap:14px;padding:6px 14px;"><span style="font-family:'JetBrains Mono',monospace;color:#5B616C">07:25:49</span><span>You</span><span style="font-family:'JetBrains Mono',monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">select c.full_name as customer, c.country, sum(o.total) as revenue from customers c join orders o on o.customer_id = c.id where o.status = &#x27;delivered&#x27; group by 1, 2 order by 3 desc</span><span style="text-align:right">59.3 ms</span><span>24 rows</span></div>
+  </div>
+
+  <div style="margin-top:18px;font-weight:600">With names</div>
+  <div style="margin-top:6px;border:1px solid #DADAD2;border-radius:8px;background:#FFFFFF;overflow:hidden">
+    <div style="display:grid;grid-template-columns:16px minmax(0,1fr) 150px 110px 90px 56px;gap:14px;align-items:start;padding:8px 16px;border-bottom:1px solid #DADAD2;">
+  <span style="display:block;width:8px;height:8px;border-radius:4px;border:1.5px solid #5B616C;box-sizing:border-box;margin-top:6px"></span>
+  <div style="min-width:0"><div style="font-size:13.5px;font-weight:500;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Revenue by customer, delivered orders</div><div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:18px;color:#5B616C;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><span style="color:#2D56C8">select</span> c.full_name <span style="color:#2D56C8">as</span> customer, c.country, <span style="color:#2D56C8">sum</span>(o.total) <span style="color:#2D56C8">as</span> revenue <span style="color:#2D56C8">from</span> customers c <span style="color:#2D56C8">join</span> orders o <span style="color:#2D56C8">on</span> o.customer_id = c.id <span style="color:#2D56C8">where</span> o.status = &#x27;delivered&#x27; <span style="color:#2D56C8">group by</span> 1, 2 <span style="color:#2D56C8">order by</span> 3 <span style="color:#2D56C8">desc</span></div></div>
+  <span style="color:#5B616C;font-size:12.5px;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">customers, orders</span>
+  <span style="padding-top:2px"><span style="display:flex;align-items:flex-end;gap:2px;height:16px"><i style="display:block;width:3px;height:11px;background:#9BA1AB"></i><i style="display:block;width:3px;height:16px;background:#B3362F"></i><i style="display:block;width:3px;height:12px;background:#9BA1AB"></i><i style="display:block;width:3px;height:9px;background:#2D56C8"></i><span style="margin-left:6px;color:#5B616C;font-size:12px">4 runs</span></span></span>
+  <span style="font-size:12.5px;line-height:20px;text-align:right">24 rows</span>
+  <span style="color:#5B616C;font-size:12px;line-height:20px;text-align:right">07:27</span>
+</div>
+    <div style="display:grid;grid-template-columns:16px minmax(0,1fr) 150px 110px 90px 56px;gap:14px;align-items:start;padding:8px 16px;background:rgba(45,86,200,0.08);">
+  <span style="display:block;width:8px;height:8px;border-radius:4px;background:#8F5A0D;margin-top:6px"></span>
+  <div style="min-width:0"><div style="font-size:13.5px;font-weight:500;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Mark this month’s paid orders as closed</div><div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:18px;color:#5B616C;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><span style="color:#2D56C8">update</span> orders <span style="color:#2D56C8">set</span> status = &#x27;closed&#x27; <span style="color:#2D56C8">where</span> status = &#x27;paid&#x27; <span style="color:#2D56C8">and</span> placed_at &gt;= date_trunc(&#x27;month&#x27;, <span style="color:#2D56C8">now</span>())</div></div>
+  <span style="color:#5B616C;font-size:12.5px;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">orders <span style="color:#8F5A0D">changed</span></span>
+  <span style="padding-top:2px"><span style="display:flex;align-items:flex-end;gap:2px;height:16px"><i style="display:block;width:3px;height:13px;background:#2D56C8"></i></span></span>
+  <span style="font-size:12.5px;line-height:20px;text-align:right">812 updated</span>
+  <span style="color:#5B616C;font-size:12px;line-height:20px;text-align:right">07:12</span>
+</div><div style="padding:2px 16px 12px 46px;background:rgba(45,86,200,0.08);border-bottom:1px solid #DADAD2"><div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:19px;overflow:hidden;padding:10px 12px;border-radius:6px;background:#F2F2EE;border:1px solid #DADAD2"><div style="white-space:pre"><span style="color:#5B616C">-- jnana: </span>Mark this month’s paid orders as closed</div><div style="white-space:pre"><span style="color:#2D56C8">update</span> orders <span style="color:#2D56C8">set</span> status = &#x27;closed&#x27;</div><div style="white-space:pre"><span style="color:#2D56C8">where</span> status = &#x27;paid&#x27;</div><div style="white-space:pre">  <span style="color:#2D56C8">and</span> placed_at &gt;= date_trunc(&#x27;month&#x27;, <span style="color:#2D56C8">now</span>());</div></div></div>
+    <div style="display:grid;grid-template-columns:16px minmax(0,1fr) 150px 110px 90px 56px;gap:14px;align-items:start;padding:8px 16px;border-bottom:1px solid #DADAD2;">
+  <span style="display:block;width:8px;height:8px;border-radius:4px;border:1.5px solid #5B616C;box-sizing:border-box;margin-top:6px"></span>
+  <div style="min-width:0"><div style="font-family:'JetBrains Mono',monospace;font-size:12.5px;line-height:20px;color:#1E222B;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><span style="color:#2D56C8">select</span> <span style="color:#2D56C8">count</span>(*) <span style="color:#2D56C8">from</span> customers <span style="color:#2D56C8">where</span> country = &#x27;IN&#x27;</div><div style="font-size:12px;line-height:18px;color:#5B616C">No name yet</div></div>
+  <span style="color:#5B616C;font-size:12.5px;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">customers</span>
+  <span style="padding-top:2px"><span style="display:flex;align-items:flex-end;gap:2px;height:16px"><i style="display:block;width:3px;height:5px;background:#2D56C8"></i></span></span>
+  <span style="font-size:12.5px;line-height:20px;text-align:right">1 row</span>
+  <span style="color:#5B616C;font-size:12px;line-height:20px;text-align:right">06:40</span>
+</div>
+    <div style="display:grid;grid-template-columns:16px minmax(0,1fr) 150px 110px 90px 56px;gap:14px;align-items:start;padding:8px 16px;background:#EFEFEA">
+  <span style="color:#5B616C;font-size:12px;line-height:20px">▸</span>
+  <div style="min-width:0"><div style="font-size:13px;line-height:20px;color:#5B616C">Jnana read the catalog</div><div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:18px;color:#5B616C;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><span style="color:#2D56C8">select</span> a.attname, format_type(a.atttypid, a.atttypmod) <span style="color:#2D56C8">from</span> pg_attribute a <span style="color:#2D56C8">where</span> a.attrelid = $1</div></div>
+  <span style="color:#5B616C;font-size:12.5px;line-height:20px">columns of 6 tables</span>
+  <span style="padding-top:2px"><span style="display:flex;align-items:flex-end;gap:2px;height:16px"><i style="display:block;width:3px;height:5px;background:#9BA1AB"></i><i style="display:block;width:3px;height:5px;background:#9BA1AB"></i><i style="display:block;width:3px;height:6px;background:#9BA1AB"></i><i style="display:block;width:3px;height:5px;background:#9BA1AB"></i><i style="display:block;width:3px;height:4px;background:#9BA1AB"></i><i style="display:block;width:3px;height:5px;background:#9BA1AB"></i><span style="margin-left:6px;color:#5B616C;font-size:12px">14</span></span></span>
+  <span style="font-size:12.5px;line-height:20px;text-align:right;color:#5B616C">hidden</span>
+  <span style="color:#5B616C;font-size:12px;line-height:20px;text-align:right">07:26</span>
+</div>
+  </div>
+
+  <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:22px;margin-top:16px;font-size:12px;line-height:17px;color:#5B616C">
+    <div><div style="color:#1E222B;font-weight:600;font-size:13px;margin-bottom:3px">Name above, SQL below</div>The name is Inter, the SQL stays in mono on its own line, cut to the width. Search matches both.</div>
+    <div><div style="color:#1E222B;font-weight:600;font-size:13px;margin-bottom:3px">Selected: the whole query</div>The selected row opens to the full SQL with its -- jnana: line, laid out as written. Palettes show it in the preview.</div>
+    <div><div style="color:#1E222B;font-weight:600;font-size:13px;margin-bottom:3px">The mark and the run strip</div>A ring reads, an ochre dot writes. One tick per run: height is time, red failed, blue latest.</div>
+    <div><div style="color:#1E222B;font-weight:600;font-size:13px;margin-bottom:3px">No name yet</div>The SQL is the first line, as today, with “No name yet” under it. Nothing is hidden.</div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

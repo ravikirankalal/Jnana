@@ -59,6 +59,14 @@ impl Found {
             p.user = u.clone();
         }
         p.environment = Some(Environment::Local);
+        // The greeting (or the container's image) tells MariaDB from MySQL.
+        if self.engine == Engine::MySql {
+            p.server_flavor = match self.product.as_str() {
+                "MariaDB" => Some(crate::Flavor::MariaDb),
+                "MySQL" if self.version.is_some() => Some(crate::Flavor::MySql),
+                _ => None,
+            };
+        }
         p.name = p.suggested_name();
         p
     }
@@ -98,7 +106,7 @@ fn merge(mut found: Vec<Found>, containers: Vec<Found>) -> Vec<Found> {
     found
 }
 
-async fn probe_port(host: &str, port: u16) -> Option<Found> {
+pub(crate) async fn probe_port(host: &str, port: u16) -> Option<Found> {
     let addr = format!("{host}:{port}");
     let mut s = tokio::time::timeout(PROBE_TIMEOUT, TcpStream::connect(&addr)).await.ok()?.ok()?;
     let base = |engine: Engine, product: &str, version: Option<String>| Found {
@@ -152,7 +160,12 @@ fn mysql_product(version: &str) -> (&'static str, String) {
 /// Runs `docker` with `args`, killing it after [`DOCKER_TIMEOUT`]. `None`
 /// when the CLI is missing, fails or is too slow.
 fn docker(args: &[&str]) -> Option<String> {
-    let mut child = std::process::Command::new("docker")
+    cli("docker", args)
+}
+
+/// Runs `program` (docker or podman) with `args`, like [`docker`].
+fn cli(program: &str, args: &[&str]) -> Option<String> {
+    let mut child = std::process::Command::new(program)
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -177,6 +190,45 @@ fn docker(args: &[&str]) -> Option<String> {
     Some(out)
 }
 
+/// The running containers of `program` (docker or podman) with the
+/// databases they publish, each with the container's environment (one
+/// `KEY=value` per line) and image. `None` when the CLI is missing or not
+/// running.
+pub(crate) fn containers_of(program: &str) -> Option<Vec<(Found, String, String)>> {
+    let list = cli(program, &["ps", "--format", "{{.Names}}\t{{.Image}}\t{{.Ports}}"])?;
+    let mut out = Vec::new();
+    for line in list.lines() {
+        let mut cols = line.split('\t');
+        let (Some(name), Some(image), Some(ports)) = (cols.next(), cols.next(), cols.next()) else { continue };
+        let entries = container_entries(name, image, ports, "");
+        if entries.is_empty() {
+            continue;
+        }
+        let env = cli(program, &["inspect", "--format", "{{range .Config.Env}}{{println .}}{{end}}", name]).unwrap_or_default();
+        for f in container_entries(name, image, ports, &env) {
+            out.push((f, env.clone(), image.to_string()));
+        }
+    }
+    Some(out)
+}
+
+/// The password a database container was started with, for `user` (the
+/// container's own user, `None` for the engine's admin): `POSTGRES_PASSWORD`,
+/// `MYSQL_PASSWORD` / `MYSQL_ROOT_PASSWORD` (and the `MARIADB_` ones),
+/// `APP_USER_PASSWORD` / `ORACLE_PASSWORD`. Only found connections use it;
+/// "Find local databases" never reads passwords.
+pub(crate) fn container_password(engine: Engine, user: Option<&str>, env: &str) -> Option<String> {
+    let var = |k: &str| env.lines().find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('='))).map(str::to_string).filter(|v| !v.is_empty());
+    let admin = user.is_none() || matches!(user, Some("root" | "system" | "postgres"));
+    match engine {
+        Engine::Postgres => var("POSTGRES_PASSWORD"),
+        Engine::MySql if admin => var("MYSQL_ROOT_PASSWORD").or_else(|| var("MARIADB_ROOT_PASSWORD")),
+        Engine::MySql => var("MYSQL_PASSWORD").or_else(|| var("MARIADB_PASSWORD")),
+        Engine::Oracle if admin => var("ORACLE_PASSWORD"),
+        Engine::Oracle => var("APP_USER_PASSWORD"),
+    }
+}
+
 fn docker_containers() -> Vec<Found> {
     let Some(list) = docker(&["ps", "--format", "{{.Names}}\t{{.Image}}\t{{.Ports}}"]) else { return Vec::new() };
     let mut found = Vec::new();
@@ -191,7 +243,7 @@ fn docker_containers() -> Vec<Found> {
 
 /// The databases a container publishes on the host. `env` is its
 /// environment, one `KEY=value` per line (only names and users are read).
-fn container_entries(name: &str, image: &str, ports: &str, env: &str) -> Vec<Found> {
+pub(crate) fn container_entries(name: &str, image: &str, ports: &str, env: &str) -> Vec<Found> {
     let img = image.to_ascii_lowercase();
     let by_image = if img.contains("postgres") || img.contains("postgis") || img.contains("timescale") {
         Some(Engine::Postgres)

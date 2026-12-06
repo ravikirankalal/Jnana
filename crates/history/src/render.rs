@@ -43,6 +43,8 @@ pub(crate) fn source_icon(kind: SourceKind) -> Icon {
         SourceKind::Terminal => Icon::new(AppIcon::Terminal),
         SourceKind::Palette => Icon::new(AppIcon::Palette),
         SourceKind::Unknown => Icon::new(AppIcon::Info),
+        // A statement from another tool's script.
+        SourceKind::Imported => Icon::new(AppIcon::Scripts),
     }
 }
 
@@ -82,7 +84,7 @@ impl Render for HistoryTab {
                 .child(SharedString::from(format!("Couldn’t read the history: {error}")))
                 .into_any_element()
         } else if self.counts.total == 0 {
-            self.render_empty(cx).into_any_element()
+            self.render_empty(cx)
         } else {
             h_flex()
                 .flex_1()
@@ -205,7 +207,45 @@ impl HistoryTab {
             .child(div().px_3().pb_2().text_xs().text_color(theme.muted_foreground).child(SharedString::from(meta)))
     }
 
-    fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// A statement known from a script and never run here: its script and
+    /// line, and the way to run it. Not the tool it came from (phase 11f).
+    fn render_imported_empty(&self, from: &jnana_db::history::ImportedFrom, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let place = format!("Script of {}", text::date_label(from.at.date_naive(), Local::now().date_naive()));
+        v_flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .px_6()
+            .child(source_icon(SourceKind::Imported).large().text_color(theme.muted_foreground))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(SharedString::from(text::imported_not_run(from))))
+            .child(
+                // No path: the original one names the tool it came from.
+                div().max_w(rems(28.)).truncate().text_sm().text_color(theme.muted_foreground).child(SharedString::from(place)),
+            )
+            .child(
+                Button::new("empty-open")
+                    .primary()
+                    .small()
+                    .label("Open in new query tab")
+                    .disabled(self.sql().trim().is_empty())
+                    .on_click(cx.listener(|this, _, _, cx| this.open_in_query_tab(cx))),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .max_w(rems(28.))
+                    .text_center()
+                    .child("Run statement ⌘↵ in the new tab; each run then appears here with its result"),
+            )
+    }
+
+    fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(from) = self.imported().cloned() {
+            return self.render_imported_empty(&from, cx).into_any_element();
+        }
         let theme = cx.theme().clone();
         let name = self.connection_name(cx);
         v_flex()
@@ -239,6 +279,7 @@ impl HistoryTab {
                         "Run statement ⌘↵ in the new tab, then come back with the result’s Result history button or Show result history in the tab’s menu",
                     ),
             )
+            .into_any_element()
     }
 
     // -----------------------------------------------------------------------
@@ -256,7 +297,7 @@ impl HistoryTab {
         let list_el = list(self.list.clone(), cx.processor(|this, ix: usize, window, cx| this.render_item(ix, window, cx)))
             .flex_1()
             .min_h_0();
-        let empty_filtered = self.runs.is_empty() && self.filters.is_filtered();
+        let empty_filtered = self.items.is_empty() && self.filters.is_filtered();
         v_flex()
             .w(rems(TIMELINE_WIDTH))
             .flex_none()
@@ -400,13 +441,15 @@ impl HistoryTab {
                 let entity = entity.clone();
                 let count = counts.get(&kind).copied().unwrap_or(0);
                 let on = filters.shows_source(kind);
+                // Never the tool a statement came from (phase 11f).
+                let label = SharedString::from(if kind == SourceKind::Imported { text::NOT_RUN_YET } else { kind.label() });
                 menu = menu.item(
                     PopupMenuItem::element(move |_, cx| {
                         h_flex()
                             .w_full()
                             .gap_2()
                             .child(source_icon(kind).xsmall().text_color(cx.theme().muted_foreground))
-                            .child(div().flex_1().child(kind.label()))
+                            .child(div().flex_1().child(label.clone()))
                             .child(div().text_xs().text_color(cx.theme().muted_foreground).child(SharedString::from(jnana_db::fmt::count(count))))
                     })
                     .checked(on)
@@ -547,6 +590,25 @@ impl HistoryTab {
                         .on_click(cx.listener(move |this, _, window, cx| this.compare(older, newer, window, cx))),
                 )
                 .child(div().flex_1().h(gpui_kit::px(1.)).bg(theme.warning.opacity(0.5)))
+                .into_any_element(),
+            Item::Imported(label) => h_flex()
+                .px_3()
+                .py_1p5()
+                .gap_1p5()
+                .items_center()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .border_t_1()
+                .border_color(theme.border)
+                .child(source_icon(SourceKind::Imported).xsmall())
+                .child(div().flex_1().min_w_0().truncate().child(SharedString::from(label)))
+                .child(
+                    Button::new("imported-open")
+                        .link()
+                        .xsmall()
+                        .label("Open in new query tab")
+                        .on_click(cx.listener(|this, _, _, cx| this.open_in_query_tab(cx))),
+                )
                 .into_any_element(),
             Item::Marker(label) => h_flex()
                 .px_3()

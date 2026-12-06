@@ -1,0 +1,59 @@
+{
+    "workbench.enablePreviewFeatures": true,
+    "editor.fontSize": 20,
+    "datasource.connectionGroups": [
+        {
+            "name": "ROOT",
+            "id": "C777F06B-202E-4480-B475-FA416154D458"
+        },
+        {
+            "name": "Data Hub",
+            "id": "b29451b9-a759-4b3f-acb8-67a17919003f",
+            "parentId": "C777F06B-202E-4480-B475-FA416154D458",
+            "color": "#85AE72",
+            "description": "Connections Related to the Data Hub"
+        }
+    ],
+    "datasource.connections": [
+        {
+            "options": {
+                "connectionName": "risingwave",
+                "host": "localhost",
+                "authenticationType": "SqlLogin",
+                "dbname": "dev",
+                "user": "root",
+                "password": "",
+                "port": "4566",
+                "connectTimeout": "15",
+                "applicationName": "azdata",
+                "sslmode": "prefer",
+                "originalDatabase": "dev",
+                "groupId": "b29451b9-a759-4b3f-acb8-67a17919003f",
+                "databaseDisplayName": "dev"
+            },
+            "groupId": "b29451b9-a759-4b3f-acb8-67a17919003f",
+            "providerName": "PGSQL",
+            "savePassword": true,
+            "id": "8ca87eae-aeb7-413f-97aa-9c317bb17c2f"
+        },
+        {
+            "options": {
+                "server": "sql-reports01",
+                "database": "QBS",
+                "authenticationType": "Integrated",
+                "user": "",
+                "password": "",
+                "applicationName": "sqlops",
+                "databaseDisplayName": "QBS"
+            },
+            "groupId": "C777F06B-202E-4480-B475-FA416154D458",
+            "providerName": "MSSQL",
+            "savePassword": true,
+            "id": "31a76778-5499-4c06-bdda-e66f6a7ad85f"
+        }
+    ],
+    /*
+        section: fonts
+    */
+    "editor.fontFamily": "Consolas",
+}

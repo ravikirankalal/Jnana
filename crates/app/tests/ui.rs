@@ -2,14 +2,13 @@
 //! real `Workspace` in a test window, driven by clicks, keys and menus.
 //! No display and no database: see `common` for the fixtures.
 //!
-//! Run: `cargo test -p jnana --test ui` (the whole workspace:
+//! Run: `cargo test -p jnana --test app ui::` (the whole workspace:
 //! `cargo test --workspace --all-targets`).
 
-mod common;
 
 use std::time::Duration;
 
-use common::*;
+use crate::common::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{ElementId, Modifiers, TestAppContext};
 use jnana_query::OutputKind;
@@ -360,7 +359,7 @@ fn a_fresh_tab_lists_what_to_do_next(cx: &mut TestAppContext) {
         assert_eq!(w.find("start-run").label(), Some("Run a statement"));
         assert_eq!(w.find("start-palette").label(), Some("Open a table or command"));
         assert_eq!(w.find("start-history").label(), Some("Recent queries"));
-        assert!(!shown(w, "no-connection"));
+        assert!(!shown(w, "start-view"));
     });
     let tab = ui.front(cx);
     ui.replay_customers(cx, &tab);
@@ -368,23 +367,23 @@ fn a_fresh_tab_lists_what_to_do_next(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn without_an_open_connection_the_saved_ones_are_listed(cx: &mut TestAppContext) {
+fn without_an_open_connection_the_start_view_lists_the_saved_ones(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let id = profile().id;
     ui.click(cx, ElementId::Name(format!("close-connection-{id}").into()));
     assert!(ui.workspace.read_with(cx, |ws, _| ws.front_query()).is_none());
-    let open = ElementId::Name(format!("no-connection-open-{id}").into());
+    let row = ElementId::Name(format!("start-row-{id}").into());
     ui.look(cx, |w, _| {
-        assert!(shown(w, "no-connection"));
-        assert_eq!(w.find(open.clone()).label(), Some(format!("Open {PROFILE_NAME}").as_str()));
-        assert!(shown(w, "no-connection-new"));
+        assert!(shown(w, "start-view"));
+        assert!(shown(w, row.clone()));
+        assert!(shown(w, "start-open-connect"), "the first row is open, with Connect");
         assert!(!shown(w, "start-commands"));
     });
 
-    ui.click(cx, open);
+    ui.click(cx, "start-open-connect");
     assert!(ui.workspace.read_with(cx, |ws, _| ws.front_query()).is_some());
     ui.look(cx, |w, _| {
-        assert!(!shown(w, "no-connection"));
+        assert!(!shown(w, "start-view"));
         assert!(shown(w, "start-commands"));
     });
 }
@@ -1323,6 +1322,12 @@ fn every_preferences_section_opens_and_general_switches_persist(cx: &mut TestApp
         ("pref-General", "confirm-dml"),
     ] {
         ui.click(cx, section);
+        // History is long: its last control sits below the fold. One scroll
+        // over the page (clamped at the end) brings it into view.
+        if section == "pref-History" {
+            let delta = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-2000.)));
+            ui.act(cx, |w, cx| w.scroll("history-runs", delta, cx));
+        }
         ui.look(cx, |w, _| assert!(shown(w, control), "{section} shows {control}"));
     }
     let before = cx.update(|cx| AppPrefs::global(cx).is_confirm_unsafe_dml());

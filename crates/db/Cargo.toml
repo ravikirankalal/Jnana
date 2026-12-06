@@ -36,6 +36,10 @@ ring = "0.17"
 # history.db (phase 7). 0.32 shares the libsqlite3-sys 0.30 already in the
 # lock file; bundled SQLite (with FTS5) so no system library is needed.
 rusqlite = { version = "0.32", features = ["bundled"] }
+# Reading DBeaver's saved passwords (phase 11 import): AES-128-CBC, the same
+# aes 0.8 / cbc 0.1 russh already builds.
+aes = "0.8"
+cbc = "0.1"
 # Compression of the results kept in history.db.
 zstd = "0.13"
 # SSH tunnels: pure Rust, ring crypto (no aws-lc build), RSA keys supported.

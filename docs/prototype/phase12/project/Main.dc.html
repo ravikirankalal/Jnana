@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Named when you run it</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono&amp;display=swap">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="position:relative;width:1280px;height:800px;overflow:hidden;background:#F7F7F4;color:#1E222B;font-family:Inter,sans-serif;font-size:13px;display:grid;grid-template-rows:34px 32px 28px 1fr 26px">
+  <div style="display:flex;align-items:center;padding:0 10px;background:#EFEFEA;border-bottom:1px solid #DADAD2;color:#5B616C">
+    <span style="width:110px">◧ ‹ ›</span>
+    <span style="display:flex;align-items:center;gap:7px;padding:8px 14px;background:#F7F7F4;color:#1E222B;box-shadow:inset 0 -2px 0 #2D56C8"><span style="width:7px;height:7px;border-radius:4px;background:#2E8070"></span>shop-pg</span>
+    <span style="padding:0 10px">+</span>
+  </div>
+  <div style="display:flex;align-items:center;gap:22px;padding:0 16px;background:#EFEFEA;border-bottom:1px solid #DADAD2;color:#5B616C;font-size:12.5px">
+    <span style="color:#1E222B;display:flex;gap:8px;align-items:center">Refunds in the last 7 days <span style="color:#5B616C">×</span></span><span>Terminal</span><span>customers</span><span>+</span>
+  </div>
+  <div style="display:flex;align-items:center;gap:6px;padding:0 16px;border-bottom:1px solid #DADAD2;color:#5B616C;font-size:12.5px">shop-pg / shop / public / <span style="color:#1E222B">Refunds in the last 7 days</span></div>
+  <div style="display:grid;grid-template-columns:44px 260px 1fr;min-height:0">
+    <div style="background:#EFEFEA;border-right:1px solid #DADAD2"></div>
+    <div style="background:#EFEFEA;border-right:1px solid #DADAD2;padding:12px 14px;line-height:26px;color:#5B616C">
+      <div style="color:#1E222B;font-weight:600">Database <span style="font-weight:400;color:#5B616C">shop-pg</span></div>
+      <div>▸ customers</div><div>▸ order_items</div><div>▸ orders</div><div>▸ payments</div><div>▸ refunds</div>
+    </div>
+    <div style="display:grid;grid-template-rows:auto 1fr;min-height:0">
+      <div style="padding:12px 0 14px;font-family:'JetBrains Mono',monospace;font-size:13px;line-height:22px;position:relative">
+        <div style="display:grid;grid-template-columns:44px 1fr;background:rgba(45,86,200,0.07)"><span style="color:#8A8F99;text-align:right;padding-right:12px">1</span><span><span style="color:#5B616C">-- jnana: </span><span style="color:#1E222B">Refunds in the last 7 days</span></span></div>
+        <div style="display:grid;grid-template-columns:44px 1fr"><span style="color:#8A8F99;text-align:right;padding-right:12px">2</span><span><span style="color:#2D56C8">select</span> r.id, r.amount, r.created_at, c.full_name</span></div>
+        <div style="display:grid;grid-template-columns:44px 1fr"><span style="color:#8A8F99;text-align:right;padding-right:12px">3</span><span><span style="color:#2D56C8">from</span> refunds r</span></div>
+        <div style="display:grid;grid-template-columns:44px 1fr"><span style="color:#8A8F99;text-align:right;padding-right:12px">4</span><span><span style="color:#2D56C8">join</span> customers c <span style="color:#2D56C8">on</span> c.id = r.customer_id</span></div>
+        <div style="display:grid;grid-template-columns:44px 1fr"><span style="color:#8A8F99;text-align:right;padding-right:12px">5</span><span><span style="color:#2D56C8">where</span> r.created_at &gt; now() - <span style="color:#2D56C8">interval</span> <span style="color:#2E8070">'7 days'</span>;</span></div>
+        <div style="position:absolute;left:420px;top:8px;display:flex;align-items:center;gap:10px;padding:5px 10px;border-radius:7px;background:#FBFBF9;border:1px solid #DADAD2;box-shadow:0 6px 18px rgba(0,0,0,.10);font-family:Inter,sans-serif;font-size:12px">
+          <span style="color:#2D56C8">✦</span><span>Named when you ran it</span>
+          <button style="font:inherit;border:0;background:none;color:#2D56C8;padding:0;cursor:pointer">Rename</button>
+          <button style="font:inherit;border:0;background:none;color:#2D56C8;padding:0;cursor:pointer">Undo ⌘Z</button>
+        </div>
+      </div>
+      <div style="border-top:1px solid #DADAD2;display:grid;grid-template-rows:32px 1fr;min-height:0">
+        <div style="display:flex;align-items:center;gap:20px;padding:0 16px;background:#EFEFEA;border-bottom:1px solid #DADAD2;color:#5B616C;font-size:12.5px"><span style="color:#1E222B">Results</span><span>Messages</span><span style="flex:1"></span><span>38 rows · 41 ms</span></div>
+        <div style="font-size:12.5px">
+          <div style="display:grid;grid-template-columns:50px 90px 110px 190px 1fr;padding:6px 16px;color:#5B616C;border-bottom:1px solid #DADAD2"><span>#</span><span>id</span><span>amount</span><span>created_at</span><span>full_name</span></div>
+          <div style="display:grid;grid-template-columns:50px 90px 110px 190px 1fr;padding:5px 16px"><span style="color:#5B616C">1</span><span>4417</span><span>129.00</span><span>2026-12-05 18:02</span><span>Grace Hopper</span></div>
+          <div style="display:grid;grid-template-columns:50px 90px 110px 190px 1fr;padding:5px 16px"><span style="color:#5B616C">2</span><span>4416</span><span>42.50</span><span>2026-12-05 11:40</span><span>Ken Ritchie</span></div>
+          <div style="display:grid;grid-template-columns:50px 90px 110px 190px 1fr;padding:5px 16px"><span style="color:#5B616C">3</span><span>4409</span><span>310.00</span><span>2026-12-04 09:13</span><span>Ada Thompson</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;align-items:center;gap:18px;padding:0 14px;background:#EFEFEA;border-top:1px solid #DADAD2;color:#5B616C;font-size:12px"><span>PostgreSQL 16.4</span><span>shop</span><span>public</span><span style="flex:1"></span><span>Ln 2, Col 1</span></div>
+  <div style="position:absolute;right:28px;top:150px;width:330px;padding:14px 16px;border-radius:10px;background:#FBFBF9;border:1px solid #DADAD2;font-size:12px;line-height:18px;color:#5B616C">
+    <div style="color:#1E222B;font-weight:600;font-size:13px;margin-bottom:4px">What happened</div>
+    The query had no comment above it, so running it (⌘↵) added line 1. The tab, the location row and History take the same name.
+    <div style="color:#1E222B;font-weight:600;font-size:13px;margin:12px 0 4px">The name</div>
+    Made on this computer from the SQL: the main table, the filter and the join. Sentence case, at most about 48 characters. Nothing is sent anywhere.
+    <div style="color:#1E222B;font-weight:600;font-size:13px;margin:12px 0 4px">Undo</div>
+    The new line is part of the run, so one ⌘Z takes it out. Rename edits the comment in place.
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

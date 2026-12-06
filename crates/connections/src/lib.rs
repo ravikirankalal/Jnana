@@ -11,22 +11,31 @@
 mod core_api;
 pub mod catalog;
 mod dialog;
+pub mod discovery;
+pub mod doors;
+pub mod groups_ui;
 pub mod log;
 mod model;
 pub mod profiles;
 mod projection;
 pub mod schema_menu;
+pub mod password_prompt;
+pub mod places;
 pub mod pool_ui;
 pub mod sessions;
+mod start_view;
 mod status;
 
-pub use dialog::{Mode, Section, StartView, open_connection_dialog};
+pub use discovery::{Discovery, DiscoveryEvent, PlaceState, PlaceStatus, Progress, SignIn};
+pub use dialog::{Mode, Section, confirm_delete_connection, open_connection_dialog, open_new_connection_in};
+pub use places::open_where_jnana_looks;
+pub use start_view::StartView;
 pub use jnana_db::SchemaSnapshot;
 pub use catalog::{CatalogEntry, CatalogEvent, CatalogState, SchemaCatalog};
 pub use jnana_db::LogPage;
 pub use log::{LogEvent, StatementLog};
 pub use model::{ConnStatus, ConnectionRegistry, MetaSource, RegistryEvent, SessionView, borrower};
-pub use profiles::{ProfileEvent, ProfileStore};
+pub use profiles::{ProfileEvent, ProfileStore, group_label, normalize_group};
 pub use schema_menu::SchemaMenu;
 pub use projection::{SessionKey, SessionNotice, TxnEnding};
 pub use sessions::session_id_label;
@@ -36,4 +45,5 @@ pub use status::StatusIndicator;
 pub fn init(cx: &mut gpui_kit::App) {
     model::init(cx);
     dialog::bind_keys(cx);
+    start_view::bind_keys(cx);
 }

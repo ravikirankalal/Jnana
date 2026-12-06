@@ -14,6 +14,40 @@ pub enum ProfileEvent {
     /// The user deleted a profile (after `Changed`), keeping its scratch
     /// file or not; [`ProfileStore::deleted_name`] has what it was called.
     Deleted { id: Uuid, keep_scratch: bool },
+    /// A group was folded or unfolded (nothing saved changed).
+    Folded,
+}
+
+const GROUPS_FILE: &str = "groups.txt";
+
+/// A group path as kept: segments trimmed, empty ones dropped, joined by
+/// '/' ("prod / finance" is "prod/finance"). None when nothing is left.
+pub fn normalize_group(path: &str) -> Option<String> {
+    let parts: Vec<&str> = path.split('/').map(str::trim).filter(|s| !s.is_empty()).collect();
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// How a group path reads: "prod / finance".
+pub fn group_label(path: &str) -> String {
+    path.replace('/', " / ")
+}
+
+fn join(parent: &str, rest: &str) -> String {
+    if rest.is_empty() { parent.to_string() } else { format!("{parent}/{rest}") }
+}
+
+fn read_groups(path: &std::path::Path) -> (Vec<String>, Vec<String>) {
+    let (mut groups, mut folded) = (Vec::new(), Vec::new());
+    for line in std::fs::read_to_string(path).unwrap_or_default().lines() {
+        if let Some(g) = line.strip_prefix("group ").and_then(normalize_group) {
+            if !groups.contains(&g) {
+                groups.push(g);
+            }
+        } else if let Some(g) = line.strip_prefix("folded ").and_then(normalize_group) {
+            folded.push(g);
+        }
+    }
+    (groups, folded)
 }
 
 /// The saved connection profiles. One entity, stored as a global.
@@ -23,6 +57,11 @@ pub struct ProfileStore {
     store_error: Option<SharedString>,
     /// What the profiles deleted this run were called.
     deleted: Vec<(Uuid, String)>,
+    /// Every group, in the order they were made ("prod/finance" nests),
+    /// empty ones included; kept in `groups.txt` next to the profiles.
+    groups: Vec<String>,
+    /// Groups folded in the start view, the palette and the Connections page.
+    folded: Vec<String>,
 }
 
 pub(crate) struct GlobalProfilesRef(pub(crate) Entity<ProfileStore>);
@@ -38,7 +77,10 @@ pub(crate) fn install(cx: &mut App, store: Option<Store>) -> Entity<ProfileStore
         Some(Err(e)) => (Vec::new(), Some(format!("Couldn’t read saved connections: {e:#}").into())),
         None => (Vec::new(), None),
     };
-    let entity = cx.new(|_| ProfileStore { profiles, store, store_error, deleted: Vec::new() });
+    let (groups, folded) = store.as_ref().map(|s| read_groups(&s.dir().join(GROUPS_FILE))).unwrap_or_default();
+    let mut this = ProfileStore { profiles, store, store_error, deleted: Vec::new(), groups, folded };
+    this.sync_groups();
+    let entity = cx.new(|_| this);
     cx.set_global(GlobalProfilesRef(entity.clone()));
     entity
 }
@@ -62,6 +104,7 @@ impl ProfileStore {
             Some(slot) => *slot = profile,
             None => self.profiles.push(profile),
         }
+        self.sync_groups();
         self.persist();
         cx.emit(ProfileEvent::Changed);
         cx.notify();
@@ -81,8 +124,62 @@ impl ProfileStore {
         cx.notify();
     }
 
+    /// Sets the schema connection `id` opens in (none or blank: the
+    /// server's default) and saves; an open connection gets it on its next
+    /// connect (open tabs keep theirs).
+    pub fn set_opens_in(&mut self, id: Uuid, schema: Option<String>, cx: &mut Context<Self>) {
+        let schema = schema.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) else { return };
+        if profile.opens_in == schema {
+            return;
+        }
+        profile.opens_in = schema;
+        self.persist();
+        cx.emit(ProfileEvent::Changed);
+        cx.notify();
+    }
+
+    /// Remembers which MySQL-family server connection `id` is (its mark),
+    /// from the version a connect reported; saved, nothing when unchanged.
+    pub fn set_server_flavor(&mut self, id: Uuid, flavor: Option<jnana_db::Flavor>, cx: &mut Context<Self>) {
+        let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) else { return };
+        if flavor.is_none() || profile.server_flavor == flavor {
+            return;
+        }
+        profile.server_flavor = flavor;
+        self.persist();
+        cx.emit(ProfileEvent::Changed);
+        cx.notify();
+    }
+
+    /// Notes that profile `id` was just opened (`last_used`), so saved
+    /// connections list last used first. Saved; nothing when `id` is unknown.
+    pub fn touch(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) else { return };
+        profile.touch();
+        self.persist();
+        cx.emit(ProfileEvent::Changed);
+        cx.notify();
+    }
+
     /// Deletes a profile and saves the list (the registry disconnects it).
+    /// Discovery forgets its key, so the next scan doesn't bring it back.
     pub fn delete(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if let Some(p) = self.profile(id) {
+            let key = p.origin.as_ref().map(|o| o.key.clone()).unwrap_or_else(|| jnana_db::found::key(p));
+            // Later: `delete` may run inside Discovery's own update.
+            cx.defer(move |cx| {
+                if let Some(d) = crate::Discovery::try_global(cx) {
+                    d.update(cx, |d, _| d.remember_deleted(key));
+                }
+            });
+        }
+        self.take_back(id, cx);
+    }
+
+    /// Deletes a profile without Discovery forgetting it (Undo import: the
+    /// next scan or import may bring it again).
+    pub fn take_back(&mut self, id: Uuid, cx: &mut Context<Self>) {
         if let Some(p) = self.profile(id) {
             self.deleted.push((id, p.display_name()));
         }
@@ -90,6 +187,187 @@ impl ProfileStore {
         self.persist();
         cx.emit(ProfileEvent::Changed);
         cx.notify();
+    }
+
+    /// Every group with how many connections are directly in it, in the
+    /// order they were made. A nested group is its own entry ("prod/finance");
+    /// empty groups are listed too.
+    pub fn groups(&self) -> Vec<(String, usize)> {
+        self.groups
+            .iter()
+            .map(|g| (g.clone(), self.profiles.iter().filter(|p| p.group.as_deref() == Some(g.as_str())).count()))
+            .collect()
+    }
+
+    /// The connections in group `path` (none: those without a group), in
+    /// list order.
+    pub fn in_group(&self, path: Option<&str>) -> impl Iterator<Item = &ConnectionProfile> {
+        self.profiles.iter().filter(move |p| p.group.as_deref() == path)
+    }
+
+    /// Makes an empty group `path` (New group); nothing if it exists.
+    /// Returns the normalized path.
+    pub fn add_group(&mut self, path: &str, cx: &mut Context<Self>) -> Option<String> {
+        let path = normalize_group(path)?;
+        if !self.groups.contains(&path) {
+            self.groups.push(path.clone());
+            self.persist_groups();
+            cx.emit(ProfileEvent::Changed);
+            cx.notify();
+        }
+        Some(path)
+    }
+
+    /// Moves connection `id` into `group` (none or blank: no group), making
+    /// the group if it is new.
+    pub fn set_group(&mut self, id: Uuid, group: Option<String>, cx: &mut Context<Self>) {
+        let group = group.as_deref().and_then(normalize_group);
+        let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) else { return };
+        if profile.group == group {
+            return;
+        }
+        profile.group = group;
+        self.sync_groups();
+        self.persist();
+        cx.emit(ProfileEvent::Changed);
+        cx.notify();
+    }
+
+    /// Renames group `from` to `to`; its nested groups follow ("prod/x"
+    /// becomes "live/x"). Nothing when `to` is blank or `from` unknown.
+    pub fn rename_group(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
+        let (Some(from), Some(to)) = (normalize_group(from), normalize_group(to)) else { return };
+        if from == to {
+            return;
+        }
+        self.repath(&from, |rest| Some(join(&to, rest)));
+        self.changed_groups(cx);
+    }
+
+    /// Ungroup: group `path` goes; its connections and nested groups move
+    /// up a level (to its parent, or to no group).
+    pub fn ungroup(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Some(path) = normalize_group(path) else { return };
+        let parent = path.rsplit_once('/').map(|(p, _)| p.to_string());
+        self.repath(&path, |rest| match (&parent, rest) {
+            (_, "") => parent.clone(),
+            (Some(parent), rest) => Some(join(parent, rest)),
+            (None, rest) => Some(rest.to_string()),
+        });
+        self.changed_groups(cx);
+    }
+
+    /// Delete group: `path` and its nested groups go; their connections are
+    /// deleted when `delete_connections` (as Delete connection does, scripts
+    /// kept), else they keep no group.
+    pub fn delete_group(&mut self, path: &str, delete_connections: bool, cx: &mut Context<Self>) {
+        let Some(path) = normalize_group(path) else { return };
+        let inside = |g: &str| g == path || g.starts_with(&format!("{path}/"));
+        let members: Vec<Uuid> = self.profiles.iter().filter(|p| p.group.as_deref().is_some_and(inside)).map(|p| p.id).collect();
+        self.groups.retain(|g| !inside(g));
+        self.folded.retain(|g| !inside(g));
+        if delete_connections {
+            self.persist_groups();
+            for id in members {
+                self.delete_by_user(id, true, cx);
+            }
+            cx.emit(ProfileEvent::Changed);
+            cx.notify();
+            return;
+        }
+        for p in self.profiles.iter_mut().filter(|p| p.group.as_deref().is_some_and(inside)) {
+            p.group = None;
+        }
+        self.persist();
+        self.changed_groups(cx);
+    }
+
+    /// Whether group `path` is folded.
+    pub fn is_folded(&self, path: &str) -> bool {
+        self.folded.iter().any(|g| g == path)
+    }
+
+    /// Folds or unfolds group `path` (kept for the next launch).
+    pub fn set_folded(&mut self, path: &str, folded: bool, cx: &mut Context<Self>) {
+        if self.is_folded(path) == folded {
+            return;
+        }
+        if folded {
+            self.folded.push(path.to_string());
+        } else {
+            self.folded.retain(|g| g != path);
+        }
+        self.persist_groups();
+        cx.emit(ProfileEvent::Folded);
+        cx.notify();
+    }
+
+    /// Rewrites every group path under `path` (itself: `rest` is "") with
+    /// `to(rest)`, in the group list, the folded list and the profiles.
+    fn repath(&mut self, path: &str, to: impl Fn(&str) -> Option<String>) {
+        let map = |g: &str| -> Option<Option<String>> {
+            if g == path {
+                Some(to(""))
+            } else {
+                g.strip_prefix(path).and_then(|r| r.strip_prefix('/')).map(&to)
+            }
+        };
+        let mut groups = Vec::new();
+        for g in &self.groups {
+            let g = match map(g) {
+                Some(new) => new,
+                None => Some(g.clone()),
+            };
+            if let Some(g) = g
+                && !groups.contains(&g)
+            {
+                groups.push(g);
+            }
+        }
+        self.groups = groups;
+        self.folded = self.folded.iter().filter_map(|g| map(g).unwrap_or_else(|| Some(g.clone()))).collect();
+        for p in &mut self.profiles {
+            if let Some(new) = p.group.as_deref().and_then(map) {
+                p.group = new;
+            }
+        }
+    }
+
+    fn changed_groups(&mut self, cx: &mut Context<Self>) {
+        self.sync_groups();
+        self.persist();
+        cx.emit(ProfileEvent::Changed);
+        cx.notify();
+    }
+
+    /// Lists every group a profile is in (new ones last) and saves the list
+    /// when it grew.
+    fn sync_groups(&mut self) {
+        let before = self.groups.len();
+        for p in &self.profiles {
+            if let Some(g) = &p.group
+                && !self.groups.contains(g)
+            {
+                self.groups.push(g.clone());
+            }
+        }
+        if self.groups.len() != before {
+            self.persist_groups();
+        }
+    }
+
+    fn persist_groups(&mut self) {
+        let Some(store) = &self.store else { return };
+        let mut text = String::new();
+        for g in &self.groups {
+            text.push_str(&format!("group {g}\n"));
+        }
+        for g in &self.folded {
+            text.push_str(&format!("folded {g}\n"));
+        }
+        if let Err(e) = std::fs::create_dir_all(store.dir()).and_then(|_| std::fs::write(store.dir().join(GROUPS_FILE), text)) {
+            self.store_error = Some(format!("Couldn’t save groups: {e}").into());
+        }
     }
 
     /// Deletes a profile as the user asked (Delete connection), keeping its
@@ -113,6 +391,7 @@ impl ProfileStore {
     }
 
     fn persist(&mut self) {
+        self.persist_groups();
         if let Some(store) = &self.store {
             self.store_error = store.save_profiles(&self.profiles).err().map(|e| format!("Couldn’t save connections: {e:#}").into());
         }
@@ -262,5 +541,43 @@ mod tests {
             assert!(hosts.iter().any(|h| h.host == "db.internal:6543"), "another port is its own host");
             assert_eq!(hosts.len(), 2, "a connection without a host adds none");
         });
+    }
+
+    #[gpui_kit::test]
+    fn groups_rename_ungroup_delete_and_fold(cx: &mut TestAppContext) {
+        let profiles = cx.update(|cx| install(cx, Some(temp_store())));
+        let (a, b, c) = (named("a", "h", 5432), named("b", "h", 5432), named("c", "h", 5432));
+        let (ia, ib, ic) = (a.id, b.id, c.id);
+        cx.update(|cx| {
+            profiles.update(cx, |s, cx| {
+                s.save(a, cx);
+                s.save(b, cx);
+                s.save(c, cx);
+                s.set_group(ia, Some(" prod / finance ".into()), cx);
+                s.set_group(ib, Some("Shop".into()), cx);
+                s.add_group("Reports", cx);
+            })
+        });
+        cx.update(|cx| {
+            let s = profiles.read(cx);
+            assert_eq!(s.groups(), vec![("prod/finance".into(), 1), ("Shop".into(), 1), ("Reports".into(), 0)]);
+            assert_eq!(s.in_group(None).map(|p| p.id).collect::<Vec<_>>(), vec![ic]);
+            assert_eq!(group_label("prod/finance"), "prod / finance");
+        });
+        cx.update(|cx| profiles.update(cx, |s, cx| s.rename_group("prod", "live", cx)));
+        cx.update(|cx| assert_eq!(profiles.read(cx).profile(ia).and_then(|p| p.group.clone()).as_deref(), Some("live/finance")));
+        cx.update(|cx| profiles.update(cx, |s, cx| s.ungroup("live/finance", cx)));
+        cx.update(|cx| assert_eq!(profiles.read(cx).profile(ia).and_then(|p| p.group.clone()).as_deref(), Some("live")));
+        cx.update(|cx| profiles.update(cx, |s, cx| s.set_folded("Shop", true, cx)));
+        cx.update(|cx| assert!(profiles.read(cx).is_folded("Shop")));
+        cx.update(|cx| profiles.update(cx, |s, cx| s.delete_group("Shop", false, cx)));
+        cx.update(|cx| {
+            let s = profiles.read(cx);
+            assert_eq!(s.profile(ib).and_then(|p| p.group.clone()), None, "kept, with no group");
+            assert!(!s.is_folded("Shop"));
+            assert!(s.groups().iter().all(|(g, _)| g != "Shop"));
+        });
+        cx.update(|cx| profiles.update(cx, |s, cx| s.delete_group("live", true, cx)));
+        cx.update(|cx| assert!(profiles.read(cx).profile(ia).is_none(), "deleted with its group"));
     }
 }

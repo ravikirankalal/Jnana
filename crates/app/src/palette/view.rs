@@ -77,7 +77,13 @@ actions!(palette, [
     /// Copy the selected row's SQL, path or name (⌘C with nothing selected
     /// in the box).
     CopyRow,
+    /// Scan again for databases (⌘R in the Connections scope).
+    ScanAgain,
+    /// ⌘N: the Connections scope; inside it, the New connection dialog.
+    NewConnectionHere,
 ]);
+
+mod conns;
 
 /// The kind as the Top hit names it.
 fn kind_word(item: &Item) -> &'static str {
@@ -87,7 +93,7 @@ fn kind_word(item: &Item) -> &'static str {
         (Kind::Table, _) => "Table",
         (Kind::QueryTab, _) => "Query tab",
         (Kind::ConnTab, _) => "Connection tab",
-        (Kind::SavedConn, _) => "Connection",
+        (Kind::Conn, _) => "Connection",
         (Kind::Query, _) => "Recent query",
         (Kind::File, _) => "File",
         (Kind::Scratch, _) => "Scratch file",
@@ -152,6 +158,11 @@ pub struct PaletteView {
     preview_scroll: ScrollHandle,
     preview_for: RefCell<Option<String>>,
     first_render: bool,
+    /// The Connections scope: the selected row's key and place in its
+    /// group, kept there by the next rebuild (rows arriving live).
+    pin: Option<(String, usize)>,
+    /// A scan was running when the rows were last laid out.
+    scanning: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -176,7 +187,7 @@ impl PaletteView {
         let tabs = open.connections.iter().flat_map(|c| c.tabs.iter()).map(|t| (t.entity_id(), t.clone())).collect();
         let roots = sources::file_roots(&open, cx);
         let view = cx.entity().downgrade();
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.text_changed(window, cx);
@@ -213,6 +224,51 @@ impl PaletteView {
                 }
             }),
         ];
+        // Found connections arrive, sign in, are forgotten: the Connections
+        // rows follow live.
+        if let Some(discovery) = jnana_connections::Discovery::try_global(cx) {
+            subscriptions.push(cx.subscribe(&discovery, |this, _, _: &jnana_connections::DiscoveryEvent, cx| {
+                this.connections_changed(cx);
+            }));
+        }
+        subscriptions.push(cx.observe(&ConnectionRegistry::global(cx), |this, _, cx| this.connections_changed(cx)));
+        // Groups (phase 11f): a fold redraws the rows; a move, a rename or a
+        // new group changes the connections.
+        subscriptions.push(cx.subscribe(&jnana_connections::ProfileStore::global(cx), |this, _, event: &jnana_connections::ProfileEvent, cx| {
+            if matches!(event, jnana_connections::ProfileEvent::Folded) {
+                let keep = this.selected_key();
+                this.rebuild_rows(keep, cx);
+            } else {
+                this.connections_changed(cx);
+            }
+        }));
+        // ← → fold the selected group in Connections while the box is empty
+        // (the input keeps them otherwise).
+        let fold_view = cx.entity().downgrade();
+        subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
+            let k = &event.keystroke;
+            let fold = match k.key.as_str() {
+                "left" => true,
+                "right" => false,
+                _ => return,
+            };
+            if k.modifiers.modified() {
+                return;
+            }
+            let Some(view) = fold_view.upgrade() else { return };
+            let target = {
+                let this = view.read(cx);
+                (this.input.read(cx).focus_handle(cx).is_focused(window)
+                    && this.scope == Scope::Connections
+                    && this.input.read(cx).value().is_empty())
+                .then(|| this.fold_target(cx))
+                .flatten()
+            };
+            if let Some(path) = target {
+                view.update(cx, |this, cx| this.fold(&path, fold, cx));
+                cx.stop_propagation();
+            }
+        }));
         let files_task = cx.spawn(async move |this, cx| {
             let found = cx.background_spawn(async move { sources::walk(roots) }).await;
             _ = this.update(cx, |this, cx| {
@@ -254,6 +310,8 @@ impl PaletteView {
             preview_scroll: ScrollHandle::new(),
             preview_for: RefCell::default(),
             first_render: true,
+            pin: None,
+            scanning: false,
             _subscriptions: subscriptions,
         };
         this.rebuild_rows(None, cx);
@@ -282,7 +340,7 @@ impl PaletteView {
     /// Everything again (a catalog arrived, the files were found), keeping
     /// the selected item selected.
     fn rebuild_items(&mut self, cx: &mut Context<Self>) {
-        let keep = self.selected_item().map(|i| i.key.clone());
+        let keep = self.selected_key();
         let mut items = sources::gather(&self.open, &self.commands, &self.queries, &self.memory, self.now, cx);
         let names = sources::connection_names(cx);
         items.extend(sources::file_items(&self.files, &names, &self.memory, self.now));
@@ -290,19 +348,64 @@ impl PaletteView {
         self.rebuild_rows(keep, cx);
     }
 
+    /// The connections again (a scan found one, a sign-in ended, one was
+    /// forgotten, a session changed), keeping the selected row where it is.
+    fn connections_changed(&mut self, cx: &mut Context<Self>) {
+        let keep = self.selected_key();
+        if self.scope == Scope::Connections
+            && let Some(&row) = self.selectable.get(self.selected)
+            && let (Some(item), Some(at)) = (self.rows[row].item(), index::place_in_group(&self.items, &self.rows, row))
+        {
+            self.pin = Some((self.items[item].key.clone(), at));
+        }
+        let fresh = sources::connection_items(&self.open, &self.memory, cx);
+        // The registry notifies on every session event: only a change to
+        // what the rows show rebuilds them.
+        let same = {
+            let old: Vec<&Item> = self.items.iter().filter(|i| i.kind == Kind::Conn).collect();
+            old.len() == fresh.len() && old.iter().zip(&fresh).all(|(a, b)| *a == b)
+        };
+        // Scanning starts or ends: the found group counts "so far" or not.
+        let scanning = jnana_connections::Discovery::try_global(cx).is_some_and(|d| d.read(cx).progress().running);
+        if same && scanning == self.scanning {
+            self.pin = None;
+            cx.notify();
+            return;
+        }
+        self.items.retain(|i| i.kind != Kind::Conn);
+        self.items.extend(fresh);
+        self.rebuild_rows(keep, cx);
+    }
+
     /// The rows for the scope and query; selects the item with key `keep`
-    /// when it is still listed, else the first row.
+    /// when it is still listed, else the first row that isn't the tab you
+    /// are on.
     fn rebuild_rows(&mut self, keep: Option<String>, cx: &mut Context<Self>) {
         let query = self.query(cx);
         let front = ConnectionRegistry::global(cx).read(cx).active();
-        self.rows = index::rows(&self.items, self.scope, &query, &self.memory, self.now, front);
+        let scanning = jnana_connections::Discovery::try_global(cx).is_some_and(|d| d.read(cx).progress().running);
+        self.scanning = scanning;
+        let folders = {
+            let store = jnana_connections::ProfileStore::global(cx);
+            let store = store.read(cx);
+            store.groups().into_iter().map(|(g, _)| { let folded = store.is_folded(&g); (g, folded) }).collect()
+        };
+        let live = index::Live { scanning, folders, pin: self.pin.take() };
+        let before = self.selected_item().map(|i| i.key.clone());
+        self.rows = index::rows_with(&self.items, self.scope, &query, &self.memory, self.now, front, &live);
         self.selectable = index::selectable(&self.rows);
         self.selected = keep
             .and_then(|key| {
-                self.selectable.iter().position(|&r| self.rows[r].item().is_some_and(|i| self.items[i].key == key))
+                self.selectable.iter().position(|&r| match &self.rows[r] {
+                    Row::Folder { path, .. } => key == folder_key(path),
+                    row => row.item().is_some_and(|i| self.items[i].key == key),
+                })
             })
-            .unwrap_or(0);
-        self.panel = None;
+            .unwrap_or_else(|| index::first_pick(&self.items, &self.rows, &self.selectable));
+        // The actions panel stays open over the same row.
+        if self.selected_item().map(|i| &i.key) != before.as_ref() {
+            self.panel = None;
+        }
         self.scroll_to_selected();
         self.load_preview(cx);
         cx.notify();
@@ -400,10 +503,21 @@ impl PaletteView {
         self.selected_row().and_then(Row::item).map(|i| &self.items[i])
     }
 
+    /// What keeps the selection across a rebuild: the item's key, or a
+    /// group's (`folder_key`).
+    fn selected_key(&self) -> Option<String> {
+        match self.selected_row()? {
+            Row::Folder { path, .. } => Some(folder_key(path)),
+            row => row.item().map(|i| self.items[i].key.clone()),
+        }
+    }
+
     fn scroll_to_selected(&self) {
         let Some(&row) = self.selectable.get(self.selected) else { return };
-        // The first row brings its group header into view too.
-        self.scroll.scroll_to_item(if self.selected == 0 { 0 } else { row });
+        // The first row brings its group header into view too; the
+        // Connections strip is the list's first child.
+        let strip = usize::from(self.scope == Scope::Connections);
+        self.scroll.scroll_to_item(if self.selected == 0 { 0 } else { row + strip });
     }
 
     fn move_selection(&mut self, down: bool, cx: &mut Context<Self>) {
@@ -600,6 +714,12 @@ impl PaletteView {
     /// Runs `action` on the selected row: closes the palette, then goes
     /// where the row points.
     fn run(&mut self, action: RowAction, window: &mut Window, cx: &mut Context<Self>) {
+        // A group's header: Enter folds or unfolds it.
+        if let Some(Row::Folder { path, folded, .. }) = self.selected_row() {
+            let (path, folded) = (path.clone(), *folded);
+            self.fold(&path, !folded, cx);
+            return;
+        }
         if let Some(Row::Prefix(scope)) = self.selected_row() {
             let scope = *scope;
             self.input.update(cx, |input, cx| input.set_value("", window, cx));
@@ -607,10 +727,23 @@ impl PaletteView {
             return;
         }
         let Some(item) = self.selected_item().cloned() else { return };
+        // ↵ (or a click) runs the row's default: Enter password… for a
+        // connection without a password that works.
+        let action = if action == RowAction::Primary { actions::default_action(&item) } else { action };
         if !actions_for(&item).iter().any(|e| e.action == action) {
             return;
         }
         memory::record(&item.key, cx);
+        // Scan for databases: the scan starts and the palette shows it in
+        // its Connections scope.
+        if let Target::Command(ix) = item.target
+            && self.commands.get(ix).is_some_and(|c| matches!(c.route, Route::ScanForDatabases))
+        {
+            self.scan_again(cx);
+            self.input.update(cx, |input, cx| input.set_value("", window, cx));
+            self.set_scope(Scope::Connections, window, cx);
+            return;
+        }
         // Recent queries is this palette's own `!` scope: it stays open.
         if let Target::Command(ix) = item.target
             && self.commands.get(ix).is_some_and(|c| matches!(c.route, Route::RecentQueries))
@@ -728,10 +861,16 @@ impl PaletteView {
                 match row {
                     Row::Header { label, conn, show_all } => self.render_header(label, conn.as_ref(), *show_all, cx),
                     Row::Top { item, hits } => self.render_top(ix, &self.items[*item], hits, cx),
+                    Row::Item { item, hits, .. } if self.items[*item].kind == Kind::Conn => {
+                        self.render_conn(ix, &self.items[*item], hits, selected, cx)
+                    }
                     Row::Item { item, hits, with_conn } => {
                         self.render_item(ix, &self.items[*item], hits, *with_conn, selected, window, cx)
                     }
                     Row::Prefix(scope) => self.render_prefix(ix, *scope, selected, cx),
+                    Row::Group { label, meta } => self.render_group(label, meta, cx),
+                    Row::Folder { path, count, folded } => self.render_folder(ix, path, *count, *folded, selected, cx),
+                    Row::NewConn { item } => self.render_new_conn(ix, &self.items[*item], selected, cx),
                     Row::Note { title, help } => v_flex()
                         .px(rems(0.5333))
                         .pt(rems(0.8))
@@ -958,7 +1097,7 @@ impl PaletteView {
             Kind::ConnTab if !in_tabs => SharedString::from("Connection tab"),
             _ => item.detail_text(with_conn),
         };
-        let env = item.env.filter(|_| in_tabs && matches!(item.kind, Kind::ConnTab | Kind::SavedConn));
+        let env = item.env.filter(|_| in_tabs && item.kind == Kind::ConnTab);
         let shortcut = match &item.target {
             Target::Command(c) => self.commands.get(*c).and_then(|c| shortcut(c, window)),
             _ => None,
@@ -1091,7 +1230,8 @@ impl PaletteView {
             Scope::Tables if names.is_empty() => format!("No tables match “{query}”. Open a connection to search its tables."),
             Scope::Tables => format!("No tables match “{query}” in {}.", join_or(&names)),
             Scope::Actions => format!("No actions match “{query}”."),
-            Scope::Tabs => format!("No tabs or connections match “{query}”."),
+            Scope::Tabs => format!("No tabs match “{query}”."),
+            Scope::Connections => format!("No connections match “{query}”."),
             Scope::Files => format!("No files match “{query}”."),
             Scope::Queries => format!("No recent queries match “{query}”."),
             Scope::All | Scope::Help => format!("Nothing matches “{query}”."),
@@ -1198,9 +1338,18 @@ impl PaletteView {
                             "open": i.open,
                             "current": i.current,
                             "favorite": i.favorite,
+                            "status": i.conn.as_ref().and_then(super::conns::status_of).map(|s| s.text),
+                            "open_conn": i.conn.as_ref().is_some_and(|c| c.group == super::conns::ConnGroup::Open),
+                            "group": i.conn.as_ref().and_then(|c| c.folder.clone()),
+                            "fresh": i.conn.as_ref().is_some_and(|c| c.fresh),
                         })
                     }
                     Row::Prefix(scope) => json!({ "row": "prefix", "index": index, "selected": selected, "scope": scope.label() }),
+                    Row::Group { label, meta } => json!({ "row": "group", "label": label, "meta": meta }),
+                    Row::Folder { path, count, folded } => json!({ "row": "folder", "path": path, "count": count, "folded": folded }),
+                    Row::NewConn { item } => {
+                        json!({ "row": "new_connection", "index": index, "selected": selected, "label": self.items[*item].label })
+                    }
                     Row::More { shown, total } => json!({ "row": "more", "shown": shown, "total": total }),
                     Row::Note { title, help } => json!({ "row": "note", "label": title, "detail": help }),
                     Row::Hint { text, meta } => json!({ "row": "hint", "label": text, "meta": meta }),
@@ -1229,7 +1378,12 @@ impl PaletteView {
                 .collect();
             Some(entries)
         });
+        let strip = (self.scope == Scope::Connections).then(|| {
+            let (lead, rest) = self.strip(cx).text();
+            json!([lead, rest])
+        });
         json!({
+            "strip": strip,
             "scope": self.scope.label(),
             "query": self.query(cx),
             "text": self.input.read(cx).value().to_string(),
@@ -1244,6 +1398,9 @@ impl PaletteView {
     fn render_preview(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.scope.has_preview() || self.selectable.is_empty() {
             return None;
+        }
+        if let Some(item) = self.selected_item().filter(|i| i.kind == Kind::Conn) {
+            return Some(self.render_conn_details(item, cx));
         }
         let theme = cx.theme().clone();
         let p = self.preview(cx)?;
@@ -1455,14 +1612,18 @@ impl PaletteView {
         // actions panel.
         let empty_state = index::is_empty_state(&self.rows);
         let entries = self.selected_item().map(actions_for).unwrap_or_default();
+        let new_conn = matches!(self.selected_row(), Some(Row::NewConn { .. }));
         let primary: Option<SharedString> = if help {
             Some("Use prefix".into())
-        } else if empty_state {
+        } else if empty_state || new_conn {
             self.selected_item().map(|i| SharedString::from(i.label.trim_end_matches('…').to_string()))
         } else {
-            entries.first().map(|e| e.label.clone())
+            entries.first().map(|e| e.short.map(SharedString::from).unwrap_or_else(|| e.label.clone()))
         };
-        let secondary = entries.iter().find(|e| e.action == RowAction::Secondary).map(|e| e.label.clone());
+        let secondary = entries
+            .iter()
+            .find(|e| e.action == RowAction::Secondary)
+            .map(|e| e.short.map(SharedString::from).unwrap_or_else(|| e.label.clone()));
         let hint = |key: AnyElement, text: &'static str| h_flex().gap(rems(0.4)).child(key).child(text);
         h_flex()
             .flex_none()
@@ -1481,6 +1642,10 @@ impl PaletteView {
                     .gap(rems(0.9333))
                     .child(hint(keycap("↑↓", cx), "Navigate"))
                     .child(hint(keycap_for("tab", cx), "Scope"))
+                    // Board ConnGroups: ← → fold the group under the cursor.
+                    .when(self.scope == Scope::Connections && self.rows.iter().any(|r| matches!(r, Row::Folder { .. })), |this| {
+                        this.child(hint(keycap("←→", cx), "Fold a group"))
+                    })
                     // As text: the ⎋ glyph reads like the history icon
                     // (DESIGN prefers text key hints).
                     .child(hint(keycap("esc", cx), "Close")),
@@ -1617,6 +1782,7 @@ impl Render for PaletteView {
             }
         }
         let has_preview = preview.is_some();
+        let strip = (self.scope == Scope::Connections).then(|| self.render_strip(cx));
         let list = div()
             .id("palette-results")
             .test_support()
@@ -1631,6 +1797,7 @@ impl Render for PaletteView {
             .pb(rems(0.4))
             // 600px beside the preview, as drawn.
             .map(|this| if has_preview { this.w(rems(40.)).flex_none() } else { this.flex_1().min_w_0() })
+            .children(strip)
             .when(empty, |this| this.child(self.render_empty(cx)))
             .children(rows);
         v_flex()
@@ -1647,6 +1814,8 @@ impl Render for PaletteView {
             .on_action(cx.listener(Self::on_toggle_actions))
             .on_action(cx.listener(Self::on_close_actions))
             .on_action(cx.listener(Self::on_copy_row))
+            .on_action(cx.listener(Self::on_scan_again))
+            .on_action(cx.listener(Self::on_new_connection_here))
             // ⌘Y with the palette open: its own Recent queries scope, not a
             // second palette.
             .on_action(cx.listener(|this, _: &jnana_ui::actions::ShowHistory, window, cx| {
@@ -1910,4 +2079,9 @@ mod tests {
             "the last line is inside the box: {late:?} in {viewport:?}"
         );
     }
+}
+
+/// The selection key of a group's header row.
+fn folder_key(path: &str) -> String {
+    format!("folder:{path}")
 }

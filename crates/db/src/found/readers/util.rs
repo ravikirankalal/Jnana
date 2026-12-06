@@ -1,0 +1,387 @@
+//! Small, bounded helpers the readers share: capped file reads, `~` paths,
+//! INI, JSON with comments, a tolerant XML scan, the project-folder walk.
+
+use std::io::{Read as _, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+use super::Hit;
+use crate::found::SourceRef;
+use crate::ConnectionProfile;
+
+/// Larger files are not a tool's settings; they are skipped with a note.
+pub(crate) const MAX_FILE: u64 = 4 * 1024 * 1024;
+
+/// The file's text: `Ok(None)` when there is none, `Err` when it can't be
+/// read or is too large.
+pub(crate) fn read_text(path: &Path) -> Result<Option<String>, String> {
+    let meta = match std::fs::metadata(path) {
+        Ok(m) if m.is_file() => m,
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("couldn't read {} ({e})", path.display())),
+    };
+    if meta.len() > MAX_FILE {
+        return Err(format!("{} is too large to read", path.display()));
+    }
+    std::fs::read(path).map(|b| Some(String::from_utf8_lossy(&b).into_owned())).map_err(|e| format!("couldn't read {} ({e})", path.display()))
+}
+
+/// The last `max` bytes of the file (shell histories grow without end; the
+/// recent commands are the ones that matter).
+pub(crate) fn read_tail(path: &Path, max: u64) -> Option<String> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    if len > max {
+        f.seek(SeekFrom::Start(len - max)).ok()?;
+    }
+    let mut buf = Vec::new();
+    f.take(max).read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    // Cut the partial first line.
+    Some(if len > max { text.split_once('\n').map(|(_, r)| r.to_string()).unwrap_or_default() } else { text })
+}
+
+/// `path` with the home folder shown as `~`.
+pub(crate) fn tilde(home: &Path, path: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+/// `~/x` and `$HOME/x` against `home`.
+pub(crate) fn expand(home: &Path, s: &str) -> PathBuf {
+    let s = s.trim().trim_matches('"');
+    if let Some(rest) = s.strip_prefix("~/").or_else(|| s.strip_prefix("$HOME/")).or_else(|| s.strip_prefix("${HOME}/")) {
+        home.join(rest)
+    } else if s == "~" {
+        home.to_path_buf()
+    } else {
+        PathBuf::from(s)
+    }
+}
+
+/// The platform's settings folder under `home` (`~/.config`,
+/// `~/Library/Application Support`, `AppData/Roaming`).
+pub(crate) fn config_dir(home: &Path) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else if cfg!(windows) {
+        home.join("AppData/Roaming")
+    } else {
+        home.join(".config")
+    }
+}
+
+/// The platform's data folder under `home` (`~/.local/share` on Linux).
+pub(crate) fn data_dir(home: &Path) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else if cfg!(windows) {
+        home.join("AppData/Roaming")
+    } else {
+        home.join(".local/share")
+    }
+}
+
+/// The subfolders of `dir` (none when it can't be read), sorted.
+pub(crate) fn subdirs(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).take(500).collect();
+    out.sort();
+    out
+}
+
+/// A found connection from `place`, labelled; the profile gets a name when
+/// it has none.
+pub(crate) fn hit(place: &'static str, label: impl Into<String>, detail: Option<String>, mut profile: ConnectionProfile) -> Hit {
+    if profile.name.trim().is_empty() {
+        profile.name = profile.suggested_name();
+    }
+    let has_password = !profile.password.is_empty();
+    Hit { profile, source: SourceRef { place, label: label.into(), detail, has_password }, needs_you: Vec::new(), scripts: 0, history: 0 }
+}
+
+/// INI sections in file order: `(section, [(key, value)])`. Keys before
+/// any section go under "". `#` and `;` start comments; values lose quotes.
+pub(crate) fn ini(text: &str) -> Vec<(String, Vec<(String, String)>)> {
+    let mut out: Vec<(String, Vec<(String, String)>)> = vec![(String::new(), Vec::new())];
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            out.push((name.trim().to_string(), Vec::new()));
+            continue;
+        }
+        let (k, v) = match line.split_once('=') {
+            Some((k, v)) => (k.trim(), v.trim()),
+            None => (line, ""),
+        };
+        let v = unquote(v);
+        if let Some(last) = out.last_mut() {
+            last.1.push((k.to_ascii_lowercase().replace('_', "-"), v.to_string()));
+        }
+    }
+    out.retain(|(name, kv)| !name.is_empty() || !kv.is_empty());
+    out
+}
+
+pub(crate) fn unquote(v: &str) -> &str {
+    let v = v.trim();
+    for q in ['"', '\''] {
+        if v.len() >= 2 && v.starts_with(q) && v.ends_with(q) {
+            return &v[1..v.len() - 1];
+        }
+    }
+    v
+}
+
+/// The value of `key` in an INI section.
+pub(crate) fn get<'a>(kv: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    kv.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str()).filter(|v| !v.is_empty())
+}
+
+/// JSON with `//` and `/* */` comments and trailing commas (VS Code's
+/// settings) made plain JSON.
+pub(crate) fn strip_jsonc(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut in_str = false;
+    while let Some(c) = chars.next() {
+        if in_str {
+            out.push(c);
+            if c == '\\' {
+                if let Some(n) = chars.next() {
+                    out.push(n);
+                }
+            } else if c == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => {
+                in_str = true;
+                out.push(c);
+            }
+            '/' if chars.peek() == Some(&'/') => {
+                for n in chars.by_ref() {
+                    if n == '\n' {
+                        out.push('\n');
+                        break;
+                    }
+                }
+            }
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut prev = ' ';
+                for n in chars.by_ref() {
+                    if prev == '*' && n == '/' {
+                        break;
+                    }
+                    prev = n;
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    // Trailing commas: a comma followed only by whitespace and } or ].
+    let mut clean = String::with_capacity(out.len());
+    let bytes: Vec<char> = out.chars().collect();
+    let mut in_str = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if in_str {
+            clean.push(c);
+            if c == '\\' && i + 1 < bytes.len() {
+                clean.push(bytes[i + 1]);
+                i += 1;
+            } else if c == '"' {
+                in_str = false;
+            }
+        } else if c == '"' {
+            in_str = true;
+            clean.push(c);
+        } else if c == ',' {
+            let next = bytes[i + 1..].iter().find(|c| !c.is_whitespace());
+            if !matches!(next, Some('}') | Some(']')) {
+                clean.push(c);
+            }
+        } else {
+            clean.push(c);
+        }
+        i += 1;
+    }
+    clean
+}
+
+/// One XML element found by [`xml_elements`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct El<'a> {
+    pub attrs: &'a str,
+    pub inner: &'a str,
+}
+
+impl<'a> El<'a> {
+    pub fn attr(&self, name: &str) -> Option<String> {
+        xml_attr(self.attrs, name)
+    }
+
+    /// The text of the first child element `tag`.
+    pub fn child(&self, tag: &str) -> Option<String> {
+        xml_elements(self.inner, tag).first().map(|e| xml_unescape(e.inner.trim())).filter(|s| !s.is_empty())
+    }
+
+    pub fn text(&self) -> String {
+        xml_unescape(self.inner.trim())
+    }
+}
+
+/// Every `<tag …>…</tag>` (or `<tag …/>`) in `text`, outermost first and
+/// nested ones of the same tag inside them skipped. Tolerant: enough for the
+/// settings files of SQL clients, not a validating parser.
+pub(crate) fn xml_elements<'a>(text: &'a str, tag: &str) -> Vec<El<'a>> {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while let Some(i) = text[pos..].find(&open) {
+        let start = pos + i;
+        let after = start + open.len();
+        // `<tag` must end the name: `<value` is not `<values`.
+        match text[after..].chars().next() {
+            Some(c) if c.is_whitespace() || c == '>' || c == '/' => {}
+            _ => {
+                pos = after;
+                continue;
+            }
+        }
+        let Some(gt) = tag_end(&text[after..]) else { break };
+        let head_end = after + gt;
+        let self_closing = text[..head_end].ends_with('/');
+        let attrs = text[after..if self_closing { head_end - 1 } else { head_end }].trim();
+        if self_closing {
+            out.push(El { attrs, inner: "" });
+            pos = head_end + 1;
+            continue;
+        }
+        // Find the matching close, counting nested opens of the same tag.
+        let body_start = head_end + 1;
+        let mut depth = 1usize;
+        let mut scan = body_start;
+        let mut end = None;
+        while depth > 0 {
+            let next_open = text[scan..].find(&open).map(|i| scan + i);
+            let next_close = text[scan..].find(&close).map(|i| scan + i);
+            match (next_open, next_close) {
+                (Some(o), Some(c)) if o < c => {
+                    let a = o + open.len();
+                    let is_tag = text[a..].chars().next().is_some_and(|c| c.is_whitespace() || c == '>' || c == '/');
+                    let self_close = is_tag && tag_end(&text[a..]).is_some_and(|g| text[..a + g].ends_with('/'));
+                    if is_tag && !self_close {
+                        depth += 1;
+                    }
+                    scan = a;
+                }
+                (_, Some(c)) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(c);
+                    }
+                    scan = c + close.len();
+                }
+                _ => break,
+            }
+        }
+        let Some(end) = end else { break };
+        out.push(El { attrs, inner: &text[body_start..end] });
+        pos = end + close.len();
+    }
+    out
+}
+
+/// The offset of the `>` ending a start tag, quotes respected.
+fn tag_end(s: &str) -> Option<usize> {
+    let mut quote = None;
+    for (i, c) in s.char_indices() {
+        match (quote, c) {
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(q), c) if c == q => quote = None,
+            (None, '>') => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The value of attribute `name` in a start tag's attribute text.
+pub(crate) fn xml_attr(attrs: &str, name: &str) -> Option<String> {
+    let mut rest = attrs;
+    loop {
+        let i = rest.find(name)?;
+        let before_ok = i == 0 || rest[..i].ends_with(|c: char| c.is_whitespace());
+        let after = rest[i + name.len()..].trim_start();
+        if before_ok && let Some(v) = after.strip_prefix('=') {
+            let v = v.trim_start();
+            let q = v.chars().next()?;
+            if q == '"' || q == '\'' {
+                let end = v[1..].find(q)?;
+                return Some(xml_unescape(&v[1..1 + end]));
+            }
+        }
+        rest = &rest[i + name.len()..];
+    }
+}
+
+pub(crate) fn xml_unescape(s: &str) -> String {
+    let s = s.strip_prefix("<![CDATA[").and_then(|s| s.strip_suffix("]]>")).unwrap_or(s);
+    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&#10;", "\n").replace("&amp;", "&")
+}
+
+/// Folders the project walk skips: dependencies, build output, VCS.
+const SKIP: &[&str] = &["node_modules", ".git", "target", "vendor", "dist", "build", ".venv", "venv", "__pycache__", ".cache", ".gradle", ".m2", "Pods"];
+/// How deep under each project folder: `~/code/org/repo/sub`.
+pub(crate) const PROJECT_DEPTH: usize = 3;
+const MAX_DIRS: usize = 5_000;
+
+/// The folders under `roots`, `roots` included, at most [`PROJECT_DEPTH`]
+/// deep and [`MAX_DIRS`] in all; hidden folders and dependency folders are
+/// skipped. Symlinks are not followed.
+pub(crate) fn project_dirs(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack: Vec<(PathBuf, usize)> = roots.iter().rev().filter(|r| r.is_dir()).map(|r| (r.clone(), 0)).collect();
+    while let Some((dir, depth)) = stack.pop() {
+        if out.len() >= MAX_DIRS {
+            break;
+        }
+        out.push(dir.clone());
+        if depth >= PROJECT_DEPTH {
+            continue;
+        }
+        let mut children: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter(|e| {
+                let n = e.file_name();
+                let n = n.to_string_lossy();
+                !n.starts_with('.') && !SKIP.contains(&n.as_ref())
+            })
+            .map(|e| e.path())
+            .collect();
+        children.sort();
+        for c in children.into_iter().rev() {
+            stack.push((c, depth + 1));
+        }
+    }
+    out
+}
+
+/// "~/code/shop-api" for a file in that folder.
+pub(crate) fn folder_of(home: &Path, file: &Path) -> String {
+    tilde(home, file.parent().unwrap_or(file))
+}

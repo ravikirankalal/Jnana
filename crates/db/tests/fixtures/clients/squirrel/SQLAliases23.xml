@@ -1,0 +1,58 @@
+<Beans>
+    <Bean Class="net.sourceforge.squirrel_sql.client.gui.db.SQLAlias">
+        <aliasVersionTimeMills>1636539863555</aliasVersionTimeMills>
+        <autoLogon>true</autoLogon>
+        <colorProperties Class="net.sourceforge.squirrel_sql.client.gui.db.SQLAliasColorProperties">
+            <aliasBackgroundColorRgbValue>0</aliasBackgroundColorRgbValue>
+            <overrideAliasBackgroundColor>false</overrideAliasBackgroundColor>
+        </colorProperties>
+        <connectAtStartup>false</connectAtStartup>
+        <driverIdentifier Class="net.sourceforge.squirrel_sql.fw.id.UidIdentifier">
+            <string>-65</string>
+        </driverIdentifier>
+        <driverProperties Class="net.sourceforge.squirrel_sql.fw.sql.SQLDriverPropertyCollection">
+            <driverProperties Indexed="true"/>
+        </driverProperties>
+        <encryptPassword>false</encryptPassword>
+        <identifier Class="net.sourceforge.squirrel_sql.fw.id.UidIdentifier">
+            <string>741f67d8:17d095ecdce:-7f23</string>
+        </identifier>
+        <name>test</name>
+        <password/>
+        <schemaProperties Class="net.sourceforge.squirrel_sql.client.gui.db.SQLAliasSchemaProperties">
+            <byLikeStringExclude/>
+            <byLikeStringInclude/>
+            <globalState>0</globalState>
+            <schemaDetails Indexed="true"/>
+        </schemaProperties>
+        <url>jdbc:sqlite:/database/chinook.db</url>
+        <useDriverProperties>false</useDriverProperties>
+        <userName/>
+    </Bean>
+    <Bean Class="net.sourceforge.squirrel_sql.client.gui.db.SQLAlias">
+        <autoLogon>false</autoLogon>
+        <connectAtStartup>false</connectAtStartup>
+        <driverIdentifier Class="net.sourceforge.squirrel_sql.fw.id.UidIdentifier">
+            <string>-9</string>
+        </driverIdentifier>
+        <identifier Class="net.sourceforge.squirrel_sql.fw.id.UidIdentifier">
+            <string>5d2f1a0b:0000000000:-7ffe</string>
+        </identifier>
+        <name>policy admin</name>
+        <password>fixture-pw</password>
+        <url>jdbc:postgresql://db:5432/policy</url>
+        <useDriverProperties>false</useDriverProperties>
+        <userName>admin</userName>
+    </Bean>
+    <Bean Class="net.sourceforge.squirrel_sql.client.gui.db.SQLAlias">
+        <autoLogon>false</autoLogon>
+        <encryptPassword>true</encryptPassword>
+        <identifier Class="net.sourceforge.squirrel_sql.fw.id.UidIdentifier">
+            <string>5d2f1a0b:0000000000:-7ffd</string>
+        </identifier>
+        <name>reports</name>
+        <password>RW5jcnlwdGVkTm90UGxhaW4=</password>
+        <url>jdbc:mysql://reports.example.com:3306/reports</url>
+        <userName>reader</userName>
+    </Bean>
+</Beans>

@@ -48,7 +48,7 @@ use jnana_ui::actions::{
     NavigateBack, NavigateForward, NewConnection, NewTab, NextConnectionTab, NextQueryTab, OpenPalette, OpenPreferences,
     PrevConnectionTab, PrevQueryTab, QUERY_CONTEXT, RenameTab, RunScript, RunStatement, ShowHistory, ShowStatementHistory, ToggleActivity,
     ToggleDetails, ToggleOutput, ToggleSidebar, OpenScriptFile, RefreshSidebar, SaveAll, SaveScript, SaveScriptAs,
-    ShowDatabaseView, ShowScriptsView, Quit,
+    ShowConnectionsView, ShowDatabaseView, ShowScriptsView, Quit,
 };
 use jnana_ui::{AppIcon, AppPrefs, PaneLayout, Shortcut};
 use uuid::Uuid;
@@ -127,6 +127,8 @@ pub enum ShellCommand {
 /// The view the sidebar shows: the schema tree or the connection's scripts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SidebarView {
+    /// Every connection, in its groups (phase 11f; explorer's page).
+    Connections,
     #[default]
     Database,
     Scripts,
@@ -198,6 +200,11 @@ const QUERY_TAB_FRONT_MAX_REMS: f32 = 20.;
 
 pub struct Workspace {
     focus_handle: FocusHandle,
+    /// Focus sat outside the drawn tree at the last render. Something focused
+    /// just before its first frame (a card's button, the find bar, a sheet's
+    /// field) looks like that for one frame, so focus counts as lost only when
+    /// it is still outside at the next render (see `render`).
+    focus_outside: bool,
     explorer: Entity<Explorer>,
     /// The sidebar's Scripts view: the front connection's script folders.
     scripts_view: Entity<ScriptsView>,
@@ -258,8 +265,11 @@ pub struct Workspace {
     /// The Restore card's "Connect nfs-prod" has the default focus.
     restore_focus: FocusHandle,
     restore_focus_first: Rc<Cell<bool>>,
-    /// The first-run start view (the connection dialog's), made on first use.
-    start_view: Option<gpui_kit::AnyView>,
+    /// The start view (no connection tab open): saved and found
+    /// connections, the scan's places (boards `ConnStart*`).
+    start_view: Entity<jnana_connections::StartView>,
+    /// The side panel's Connections page (⌘⇧O).
+    connections_page: Entity<jnana_explorer::ConnectionsPage>,
     /// The query tab that last started a run on each connection: session
     /// notices go to it (else to the connection's front tab).
     last_ran: HashMap<SessionKey, gpui_kit::WeakEntity<QueryTab>>,
@@ -398,10 +408,44 @@ impl Workspace {
                 }
             }),
         ];
+        let mut subscriptions = subscriptions;
+        // Import from DBeaver's Open goes to this window's workspace.
+        crate::import_dbeaver::register_workspace(window, cx.entity().downgrade(), cx);
+        // Enter password… (start view, Connections page, palette) opens the
+        // connection here once the password is typed.
+        jnana_connections::doors::set_open_connection(
+            |id, window, cx| {
+                if let Some(workspace) = crate::import_dbeaver::workspace_of(window, cx).and_then(|w| w.upgrade()) {
+                    workspace.update(cx, |this, cx| this.open_connection(id, window, cx));
+                }
+            },
+            cx,
+        );
+        // The start view says where to go (Connect on a row); the shell goes.
+        let start_view = cx.new(|cx| jnana_connections::StartView::new(window, cx));
+        subscriptions.push(cx.subscribe_in(&start_view, window, |this, _, intent: &Intent, window, cx| {
+            this.handle_intent(intent, window, cx)
+        }));
+        // The Connections page asks; the shell goes.
+        let connections_page = cx.new(|cx| jnana_explorer::ConnectionsPage::new(window, cx));
+        subscriptions.push(cx.subscribe_in(&connections_page, window, |this, _, event: &jnana_explorer::ConnectionsPageEvent, window, cx| {
+            use jnana_explorer::ConnectionsPageEvent as E;
+            match event {
+                E::Open(id) => this.open_connection(*id, window, cx),
+                E::NewQueryTab(id) => this.open_sql_on(*id, String::new(), false, window, cx),
+                E::NewTerminal(id) => this.open_terminal(Some(*id), window, cx),
+                E::Disconnect(id) => this.request_disconnect(*id, window, cx),
+            }
+        }));
+        // The scan's progress in the status bar and the dot on +.
+        if let Some(discovery) = jnana_connections::Discovery::try_global(cx) {
+            subscriptions.push(cx.observe(&discovery, |_, _, cx| cx.notify()));
+        }
         let layout = PaneLayout::global(cx);
         let (show_sidebar, show_inspector) = (layout.is_sidebar_visible(), layout.is_inspector_visible());
         let mut this = Self {
             focus_handle: cx.focus_handle(),
+            focus_outside: false,
             explorer,
             scripts_view,
             sidebar_view: SidebarView::default(),
@@ -430,7 +474,8 @@ impl Workspace {
             restoring: true,
             restore_focus: cx.focus_handle(),
             restore_focus_first: Rc::new(Cell::new(true)),
-            start_view: None,
+            start_view,
+            connections_page,
             last_ran: HashMap::new(),
             pool_popover: None,
             _subscriptions: subscriptions,
@@ -577,6 +622,18 @@ impl Workspace {
         if ConnectionRegistry::global(cx).read(cx).profile(id).is_none() {
             return;
         }
+        // No password kept (Ask each time): ask first; the tab opens once
+        // there is one (phase 11f, QA #1).
+        if self.conns.get(id).is_none() && jnana_connections::password_prompt::needs_password(id, cx) {
+            let this = cx.entity().downgrade();
+            jnana_connections::password_prompt::ask_password(id, window, cx, move |window, cx| {
+                _ = this.update(cx, |this, cx| this.open_connection(id, window, cx));
+            });
+            return;
+        }
+        // Opened by the user: saved connections list last used first (not
+        // the registry's own first connect at launch, which is dropped).
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.touch(id, cx));
         if self.conns.open(id) && self.ensure_scratch_tab(id, false, window, cx).is_none() {
             // No scratch file could be made: an empty query tab instead.
             self.add_query_tab(id, String::new(), false, window, cx);
@@ -824,6 +881,9 @@ impl Workspace {
             self.set_sidebar_visible(false, cx);
         } else {
             self.show_sidebar_view(view, cx);
+            if view == SidebarView::Connections {
+                self.connections_page.update(cx, |page, cx| page.refresh(cx));
+            }
         }
     }
 
@@ -838,6 +898,7 @@ impl Workspace {
         match self.shown_sidebar_view(cx) {
             SidebarView::Database => self.explorer.update(cx, |explorer, cx| explorer.refresh(cx)),
             SidebarView::Scripts => self.scripts_view.update(cx, |view, cx| view.refresh(cx)),
+            SidebarView::Connections => self.connections_page.update(cx, |page, cx| page.refresh(cx)),
             SidebarView::Agent => cx.notify(),
         }
     }
@@ -1030,7 +1091,7 @@ impl Workspace {
                     self.request_close_connection(id, window, cx);
                 }
             }
-            ShellCommand::NewConnection => crate::dialogs::new_connection(window, cx),
+            ShellCommand::NewConnection => self.open_connections_palette(window, cx),
             ShellCommand::Preferences => crate::preferences::open_preferences(window, cx),
             ShellCommand::ToggleSidebar => self.set_sidebar_visible(!self.show_sidebar, cx),
             ShellCommand::ShowDatabaseView => self.show_sidebar_view(SidebarView::Database, cx),
@@ -1384,6 +1445,13 @@ impl Workspace {
         crate::palette::open_palette(cx.entity().downgrade(), open, window, cx);
     }
 
+    /// ⌘N and the + after the connection tabs: the palette at
+    /// Connections (phase 11b), where ⌘N again opens New connection….
+    pub fn open_connections_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.palette_tabs();
+        crate::palette::open_palette_in(cx.entity().downgrade(), crate::palette::Scope::Connections, open, window, cx);
+    }
+
     /// ⌘Y, "Recent queries": the palette in its `!` scope (phase 7,
     /// decision 8).
     pub fn open_recent_queries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1539,6 +1607,7 @@ impl Workspace {
             note: Option<SharedString>,
             tip: SharedString,
             agent_mode: bool,
+            mark: jnana_db::EngineMark,
         }
         let infos: Vec<TabInfo> = self
             .conns
@@ -1548,7 +1617,7 @@ impl Workspace {
                 let profile = connections.profile(t.id)?;
                 let state = crate::session::state_of(connections, t.id);
                 // The tooltip says everything the tab abbreviates, its state last.
-                let mut tip = format!("{}\n{} · {}", profile.display_name(), profile.engine.label(), profile.target());
+                let mut tip = format!("{}\n{} · {}", profile.display_name(), jnana_ui::engine_mark_label(profile.mark()), profile.target());
                 if let Some(env) = profile.environment {
                     tip.push_str(&format!("\n{}", env.label()));
                 }
@@ -1570,6 +1639,7 @@ impl Workspace {
                     note: self.apply_pending.contains(&t.id).then(|| "Reconnect to apply".into()),
                     tip: tip.into(),
                     agent_mode: crate::agent_mode::AgentMode::is_on(t.id, cx),
+                    mark: profile.mark(),
                 })
             })
             .collect();
@@ -1614,6 +1684,23 @@ impl Workspace {
                     // 12px, as a child: the kit's own label is always text_sm.
                     .aria_label(info.name.clone())
                     .child(jnana_ui::tab_label(info.name.clone()))
+                    // Its state after the name: a dot when connected, ochre
+                    // when not answering, the red cross for a refused sign-in.
+                    // Agent mode (phase 9): the bot in its place unless down.
+                    .child(
+                        div()
+                            .id(ElementId::Name(format!("connection-state-{id}").into()))
+                            .test_support()
+                            .aria_label(SharedString::from(if info.agent_mode { "Agent mode on".to_string() } else { info.state.words().to_string() }))
+                            .ml_1()
+                            .map(|d| {
+                                if info.agent_mode && !down {
+                                    d.child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
+                                } else {
+                                    d.child(StatusMark::new(info.state.clone()))
+                                }
+                            }),
+                    )
                     // Production and staging carry their role on the tab itself,
                     // in words and colour, set right after the name.
                     .when_some(marked, |tab, env| {
@@ -1631,41 +1718,26 @@ impl Workspace {
                     // A transaction waits for Commit or Roll back.
                     .when(info.uncommitted, |tab| tab.child(txn::pending_badge(id, cx)))
                     .when(unseen.contains(&id), |tab| tab.child(new_results_dot(ElementId::Name(format!("unseen-{id}").into()), &theme)))
-                    // Drawn into the label's leading padding, so the mark sits
-                    // close to the name it belongs to.
+                    // The database's mark before the name (phase 11f), drawn
+                    // into the label's leading padding.
                     .prefix(
                         div()
-                            .id(ElementId::Name(format!("connection-state-{id}").into()))
-                            .test_support()
-                            .aria_label(SharedString::from(if info.agent_mode { "Agent mode on".to_string() } else { info.state.words().to_string() }))
+                            .id(ElementId::Name(format!("connection-mark-{id}").into()))
                             .pl_2()
                             .mr(rems(-0.375))
-                            // Agent mode (phase 9): the bot in place of the
-                            // state mark, unless the connection is down.
-                            .map(|d| {
-                                if info.agent_mode && !down {
-                                    d.child(Icon::new(AppIcon::Agent).xsmall().text_color(theme.primary))
-                                } else {
-                                    d.child(StatusMark::new(info.state.clone()))
-                                }
-                            }),
+                            .flex()
+                            .items_center()
+                            .child(
+                                jnana_ui::engine_mark(info.mark)
+                                    .size(rems(0.875))
+                                    .text_color(if active_ix == ix { theme.foreground } else { theme.muted_foreground }),
+                            ),
                     )
                     .suffix(jnana_ui::tab_suffix(
                         h_flex()
                             .items_center()
-                            .when(down, |this| {
-                                this.child(
-                                    Button::new(ElementId::Name(format!("reconnect-{id}").into()))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(AppIcon::Reconnect)
-                                        .accessibility_label(format!("Reconnect {}", info.name))
-                                        .tooltip("Reconnect")
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.request_reconnect(id, window, cx)
-                                        })),
-                                )
-                            })
+                            // No reconnect icon on the tab (phase 11f): Try again
+                            // sits in the sidebar's panel; the mark says it's down.
                             .child(tab_close(
                                 group,
                                 active_ix == ix,
@@ -1703,17 +1775,41 @@ impl Workspace {
             })
             .collect();
 
-        let workspace = cx.entity().downgrade();
-        let menu_workspace = workspace.clone();
+        let menu_workspace = cx.entity().downgrade();
         let menu_target = self.menu_target.clone();
         let clear_target = self.menu_target.clone();
-        let add = Button::new("open-connection")
-            .ghost()
-            .xsmall()
-            .icon(AppIcon::Add)
-            .accessibility_label("Open connection")
-            .tooltip("Open connection")
-            .dropdown_menu(move |menu, _, cx| connection_menu(menu, &workspace, cx));
+        // The palette at Connections, as ⌘N; a dot while Jnana is still
+        // looking for databases (board ConnPlusScanning).
+        let scanning = jnana_connections::Discovery::try_global(cx).is_some_and(|d| d.read(cx).progress().running);
+        let theme = cx.theme().clone();
+        let add = h_flex()
+            .relative()
+            .child(
+                Button::new("open-connection")
+                    .ghost()
+                    .xsmall()
+                    .icon(AppIcon::Add)
+                    .accessibility_label(if scanning { "Connections, still finding databases" } else { "Connections" })
+                    .tooltip_with_action("Connections", &NewConnection, None)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_connections_palette(window, cx))),
+            )
+            .when(scanning, |plus| {
+                plus.child(
+                    div()
+                        .id("open-connection-dot")
+                        .test_support()
+                        // A badge on the icon's corner, ringed in the bar's
+                        // colour so it reads as part of the button.
+                        .absolute()
+                        .top(rems(0.125))
+                        .right(rems(0.125))
+                        .size_2()
+                        .rounded_full()
+                        .border_2()
+                        .border_color(theme.title_bar)
+                        .bg(theme.primary),
+                )
+            });
 
         let scroll =
             window.use_keyed_state("connection-tabs-scroll", cx, |_, _| gpui_kit::ScrollHandle::new()).read(cx).clone();
@@ -2168,7 +2264,7 @@ impl Workspace {
                     .label(label)
                     .dropdown_caret(true)
                     .accessibility_label("Schema for this session")
-                    .dropdown_menu(move |menu, window, _| {
+                    .dropdown_menu(move |menu, window, cx| {
                         let menu = menu.min_w(rems(16.25).to_pixels(window.rem_size()));
                         // On the front tab's own session: a tab without one
                         // attaches first, so another tab's session never changes.
@@ -2183,7 +2279,9 @@ impl Workspace {
                             }
                             _ = ws.update(cx, |_, cx| cx.notify());
                         });
-                        SchemaMenu::build(menu, key, current.clone(), &choices, &hover, pick)
+                        let menu = SchemaMenu::build(menu, key, current.clone(), &choices, &hover, pick);
+                        // "Make this the default" (phase 11f): sets Opens in.
+                        jnana_query::default_schema::menu_item(menu, key.connection, current.clone(), cx)
                     }),
             );
         }
@@ -2283,7 +2381,8 @@ impl Workspace {
         let terminal = self.front_terminal();
         let history = self.front_history();
         let body: AnyElement = match (self.conns.active(), self.active_tab()) {
-            (None, _) => self.render_no_connection(cx),
+            // No connection tab open (the first run too): the start view.
+            (None, _) => div().id("no-connection").test_support().size_full().child(self.start_view.clone()).into_any_element(),
             // A terminal draws its own status header: no path bar above it.
             (Some(_), None) if terminal.is_some() => div().size_full().children(terminal).into_any_element(),
             // A history tab draws its own query header: read-only, no path bar.
@@ -2358,100 +2457,6 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Saved connections exist but none is open: the main area lists them,
-    /// each with its state, environment and engine, then New connection….
-    fn render_no_connection(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let saved: Vec<(Uuid, String, jnana_db::Engine, Option<jnana_db::Environment>, ConnState)> = {
-            let connections = ConnectionRegistry::global(cx).read(cx);
-            connections
-                .profiles()
-                .iter()
-                .map(|p| (p.id, p.display_name(), p.engine, p.environment, crate::session::state_of(connections, p.id)))
-                .collect()
-        };
-        let rows: Vec<AnyElement> = saved
-            .into_iter()
-            .map(|(id, name, engine, environment, state)| {
-                let environment = environment.filter(|e| e.is_marked());
-                let env_color = match environment {
-                    Some(jnana_db::Environment::Production) => theme.danger,
-                    _ => theme.warning,
-                };
-                Button::new(ElementId::Name(format!("no-connection-open-{id}").into()))
-                    .ghost()
-                    .w_full()
-                    .h(rems(2.125))
-                    .justify_start()
-                    .accessibility_label(format!("Open {name}"))
-                    .child(div().flex_none().w(rems(1.25)).child(StatusMark::new(state)))
-                    .child(div().flex_1().min_w_0().truncate().text_left().child(name))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(rems(5.))
-                            .text_right()
-                            .text_xs()
-                            .text_color(env_color)
-                            .children(environment.map(|e| e.label())),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(rems(5.5))
-                            .text_right()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(engine.label()),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_connection(id, window, cx)))
-                    .into_any_element()
-            })
-            .collect();
-        let new_connection = Button::new("no-connection-new")
-            .ghost()
-            .w_full()
-            .h(rems(2.125))
-            .justify_start()
-            .child(div().flex_none().w(rems(1.25)).child(Icon::new(AppIcon::Add).xsmall().text_color(theme.muted_foreground)))
-            .child(div().flex_1().text_left().child("New connection…"))
-            .child(div().text_xs().text_color(theme.muted_foreground).child(Shortcut::new(Box::new(NewConnection), None).plain()))
-            .on_click(self.listener_for(ShellCommand::NewConnection, cx));
-        div()
-            .id("no-connection")
-            .test_support()
-            .size_full()
-            .overflow_y_scroll()
-            .child(
-                v_flex().min_h_full().items_center().justify_center().py_6().child(
-                    v_flex()
-                        .w(rems(26.25))
-                        .gap_3p5()
-                        .child(
-                            v_flex()
-                                .px_3()
-                                .gap_1()
-                                .child(div().pb_3().child(jnana_ui::BrandMark::new("no-connection-mark", px(36.))))
-                                .child(div().text_lg().font_weight(gpui_kit::FontWeight::SEMIBOLD).child("No connection open"))
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(theme.muted_foreground)
-                                        .child("Open a saved connection, or add one. Each opens as a tab above."),
-                                ),
-                        )
-                        .child(v_flex().gap_0p5().children(rows).child(new_connection)),
-                ),
-            )
-            .into_any_element()
-    }
-
-    /// First run: the connection dialog's start view fills the window.
-    fn render_first_run(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let view = crate::dialogs::start_view(&mut self.start_view, window, cx);
-        div().size_full().children(view).into_any_element()
-    }
-
     /// The view rail at the window's left edge: Database and Scripts.
     /// Clicking the view in front again hides the sidebar.
     fn render_rail(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2479,6 +2484,7 @@ impl Workspace {
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.border)
+            .child(button("rail-connections", AppIcon::Connections, "Connections", SidebarView::Connections, Box::new(ShowConnectionsView)))
             .child(button("rail-database", AppIcon::Database, "Database", SidebarView::Database, Box::new(ShowDatabaseView)))
             .child(button("rail-scripts", AppIcon::Scripts, "Scripts", SidebarView::Scripts, Box::new(ShowScriptsView)))
             // The Agent page, while the connection in front is in agent mode.
@@ -2511,6 +2517,23 @@ impl Workspace {
         {
             return self.render_agent_page(connection, cx);
         }
+        if view == SidebarView::Connections {
+            // The page shows which connections have tabs, in tab order.
+            let active = self.conns.active_id();
+            let open: Vec<jnana_explorer::OpenConnection> = self
+                .conns
+                .tabs()
+                .iter()
+                .map(|t| jnana_explorer::OpenConnection { id: t.id, tabs: 1 + t.all().count(), current: Some(t.id) == active })
+                .collect();
+            self.connections_page.update(cx, |page, cx| page.set_open(open, cx));
+            return v_flex()
+                .size_full()
+                .bg(theme.sidebar)
+                .text_color(theme.sidebar_foreground)
+                .child(self.connections_page.clone())
+                .into_any_element();
+        }
         if view == SidebarView::Scripts {
             return v_flex()
                 .size_full()
@@ -2520,16 +2543,12 @@ impl Workspace {
                 .into_any_element();
         }
         let connection = self.conns.active_id();
-        let name: Option<SharedString> = connection
-            .and_then(|id| ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name().into()));
+        let name: Option<(SharedString, jnana_db::EngineMark)> = connection
+            .and_then(|id| ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| (p.display_name().into(), p.mark())));
         let refreshing = self.explorer.read(cx).is_refreshing(cx);
         let state = connection.map(|id| self.connection_state(id, cx));
-        let note = state.as_ref().and_then(|s| s.note().map(|n| (n, s.text_color(cx))));
         let down = state.as_ref().is_some_and(|s| s.is_down());
-        let fix = match &state {
-            Some(ConnState::Failed(error)) => Some(crate::dialogs::fix_section(error)),
-            _ => None,
-        };
+        let note = state.as_ref().filter(|_| !down).and_then(|s| s.note().map(|n| (n, s.text_color(cx))));
         let header = h_flex()
             .id("sidebar-header")
             .flex_none()
@@ -2566,7 +2585,17 @@ impl Workspace {
                                 .overflow_hidden()
                                 .gap(rems(0.375))
                                 .items_baseline()
-                                .children(name.map(|n| div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(n)))
+                                .children(name.map(|(n, mark)| {
+                                    // The database's mark before its name (phase 11f).
+                                    h_flex()
+                                        .min_w_0()
+                                        .gap_1()
+                                        .items_center()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(jnana_ui::engine_mark(mark).size(rems(0.75)).flex_none())
+                                        .child(div().min_w_0().truncate().child(n))
+                                }))
                     // The session's state in words, as on the tab and in the status bar.
                     .children(note.map(|(note, color)| {
                         div()
@@ -2581,30 +2610,8 @@ impl Workspace {
                     })),
                     ),
             )
-            // A connect that failed: open the dialog where it is fixed.
-            .when_some(connection.zip(fix), |this, (id, section)| {
-                this.child(
-                    Button::new("sidebar-edit-connection")
-                        .ghost()
-                        .xsmall()
-                        .compact()
-                        .flex_none()
-                        .label(section.command_label())
-                        .on_click(move |_, window, cx| crate::dialogs::edit_connection(id, section, window, cx)),
-                )
-            })
-            .when_some(connection.filter(|_| down), |this, id| {
-                this.child(
-                    Button::new("sidebar-reconnect")
-                        .ghost()
-                        .xsmall()
-                        .compact()
-                        .flex_none()
-                        .label("Reconnect")
-                        .text_color(theme.primary)
-                        .on_click(cx.listener(move |this, _, window, cx| this.request_reconnect(id, window, cx))),
-                )
-            })
+            // Down: the header only names the connection; the panel below
+            // holds Try again and Edit connection… (phase 11f).
             .when(connection.is_some() && !down, |this| {
                 if refreshing {
                     // A primary arc that spins in the button's place, as drawn.
@@ -2682,6 +2689,40 @@ impl Workspace {
         )
     }
 
+    /// While Jnana looks for databases: "◌ Finding databases · 9 of 17 ·
+    /// 19 found" and a small bar (board ConnPlusScanning); a click opens
+    /// the palette at Connections, the progress at its top.
+    fn render_scan_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let discovery = jnana_connections::Discovery::try_global(cx)?;
+        let progress = discovery.read(cx).progress();
+        if !progress.running {
+            return None;
+        }
+        let text = format!("Finding databases · {} of {} · {} found", progress.done, progress.total, progress.found);
+        let value = progress.fraction() * 100.;
+        let muted = cx.theme().muted_foreground;
+        Some(
+            h_flex()
+                .id("status-scan")
+                .test_support()
+                .aria_label(SharedString::from(text.clone()))
+                .px_2()
+                .gap_2()
+                .text_xs()
+                .text_color(muted)
+                .cursor_default()
+                .child("◌")
+                .child(text)
+                .child(
+                    div()
+                        .w(rems(4.375))
+                        .child(gpui_kit::component::progress::Progress::new("status-scan-progress").xsmall().value(value)),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.open_connections_palette(window, cx)))
+                .into_any_element(),
+        )
+    }
+
     fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let me = cx.entity().downgrade();
         // Reconnect beside a lost session's state, whichever branch shows it.
@@ -2742,6 +2783,7 @@ impl Workspace {
                 let state = crate::session::derive(&connections.status(id), connections.snapshot(key).map(|s| s.link));
                 let lost = state == ConnState::Lost;
                 let name = connections.profile(id).map(|p| p.display_name()).unwrap_or_default();
+                let mark = connections.profile(id).map(|p| p.mark()).unwrap_or(jnana_db::EngineMark::Postgres);
                 let words = (state != ConnState::Connected).then(|| state.status_text(&name, self.sessions.since(id, now)));
                 bar = bar.left(state_segment(id, state, words, cx));
                 let full_version: SharedString = info.version.clone().into();
@@ -2751,11 +2793,15 @@ impl Workspace {
                 bar = bar
                     .when(!info.version.trim().is_empty(), |bar| {
                         bar.left(
-                            div()
+                            h_flex()
                                 .id("server-version")
                                 .px_2()
+                                .gap_1()
+                                .items_center()
                                 .text_xs()
                                 .text_color(foreground)
+                                // The database's mark before its version (phase 11f).
+                                .child(jnana_ui::engine_mark(mark).size(rems(0.75)).text_color(muted))
                                 .child(short_version(&info.version))
                                 .tooltip(move |window, cx| Tooltip::new(full_version.clone()).build(window, cx)),
                         )
@@ -2831,6 +2877,9 @@ impl Workspace {
             // colour: Jnana is being worked in (the user asked for it).
             bar = bar.border_color(cx.theme().primary);
         }
+        if let Some(scan) = self.render_scan_status(cx) {
+            bar = bar.right(scan);
+        }
         if let Some(status) = self.render_save_status(cx) {
             bar = bar.right(status);
         }
@@ -2895,42 +2944,6 @@ fn fit_middle(name: &str, max: Pixels, width: &impl Fn(&str) -> Pixels) -> Strin
     (1..count).rev().map(|n| middle_ellipsis(name, n)).find(|label| width(label) <= max).unwrap_or_else(|| "…".into())
 }
 
-
-/// The "+" menu: saved connections that are not open, then New connection….
-fn connection_menu(menu: PopupMenu, workspace: &WeakEntity<Workspace>, cx: &App) -> PopupMenu {
-    let Some(ws) = workspace.upgrade() else { return menu };
-    let open: HashSet<Uuid> = ws.read(cx).open_connections().into_iter().collect();
-    let connections = ConnectionRegistry::global(cx).read(cx);
-    let mut menu = menu;
-    let mut listed = false;
-    for profile in connections.profiles().iter().filter(|p| !open.contains(&p.id)) {
-        let id = profile.id;
-        // Not open yet, so a closed session needs no word here.
-        let state = crate::session::state_of(connections, id);
-        let state = if state == ConnState::Idle { "" } else { state.words() };
-        // Name the role of production and staging before the tab is even open.
-        let mut label = format!("{} — {}", profile.display_name(), profile.engine.label());
-        if let Some(env) = profile.environment.filter(|e| e.is_marked()) {
-            label.push_str(&format!(" · {}", env.label()));
-        }
-        if !state.is_empty() {
-            label.push_str(&format!(" · {state}"));
-        }
-        let ws = workspace.clone();
-        menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-            _ = ws.update(cx, |ws, cx| ws.handle_intent(&Intent::OpenConnection(id), window, cx));
-        }));
-        listed = true;
-    }
-    if listed {
-        menu = menu.separator();
-    }
-    menu.item(
-        PopupMenuItem::new("New connection…")
-            .action(Box::new(NewConnection))
-            .on_click(|_, window, cx| crate::dialogs::new_connection(window, cx)),
-    )
-}
 
 /// The context menu of a connection tab.
 fn connection_tab_menu(menu: PopupMenu, id: Option<Uuid>, workspace: &WeakEntity<Workspace>, cx: &App) -> PopupMenu {
@@ -3075,18 +3088,41 @@ impl Render for Workspace {
         // A focused control that goes away (a closed pane, a hidden editor)
         // takes keyboard focus with it, and no shortcut reaches the app until
         // the next click. Give it back to the tab in front.
-        if window.focused(cx).is_none()
+        // A dialog that closes hands focus back to what had it, which may be
+        // gone by then (a menu, the palette's field): focus outside the
+        // window's tree with no dialog or sheet open is lost too (phase 11e).
+        // The Connections page focused before its first frame isn't in the
+        // last frame's tree yet: not lost.
+        // Containment is checked against the last frame, so something focused
+        // just before its first frame (the Connections page, a card's button,
+        // the find bar, a sheet's field) is outside for one render: it gets
+        // that frame's grace, and focus counts as lost only when it is still
+        // outside at the next render (one more frame is asked for).
+        let outside = window.focused(cx).is_some()
+            && !self.focus_handle.contains_focused(window, cx)
+            && !window.has_active_dialog(cx)
+            && !window.has_active_sheet(cx);
+        let lost = window.focused(cx).is_none() || (outside && self.focus_outside);
+        self.focus_outside = outside && !lost;
+        if self.focus_outside {
+            cx.defer_in(window, |_, _, cx| cx.notify());
+        }
+        if lost
             && let Some(tab) = self.active_tab().cloned()
         {
             cx.defer_in(window, move |_, window, cx| tab.focus_handle(cx).focus(window, cx));
-        } else if window.focused(cx).is_none()
+        } else if lost
             && let Some(terminal) = self.front_terminal()
         {
             cx.defer_in(window, move |_, window, cx| terminal.update(cx, |t, cx| t.focus_prompt(window, cx)));
-        } else if window.focused(cx).is_none()
+        } else if lost
             && let Some(history) = self.front_history()
         {
             cx.defer_in(window, move |_, window, cx| history.focus_handle(cx).focus(window, cx));
+        } else if lost && self.conns.active_id().is_none() {
+            // The start view: its find field, so ⌘K and typing work at once.
+            let start = self.start_view.clone();
+            cx.defer_in(window, move |_, window, cx| start.focus_handle(cx).focus(window, cx));
         }
         let theme = cx.theme().clone();
         let rem = window.rem_size();
@@ -3095,39 +3131,6 @@ impl Render for Workspace {
         let sidebar_min = rems(12.5).to_pixels(rem);
         let sidebar_max = rems(26.25).to_pixels(rem);
 
-        // First run: no saved connections. The start screen is the window:
-        // the title bar with Preferences, and the start view.
-        if ConnectionRegistry::global(cx).read(cx).profiles().is_empty() {
-            let start = self.render_first_run(window, cx);
-            return v_flex()
-                .id("workspace")
-                .key_context("Workspace")
-                .track_focus(&self.focus_handle)
-                .size_full()
-                .bg(theme.background)
-                .text_color(theme.foreground)
-                .on_action(cx.listener(|this, _: &NewConnection, window, cx| {
-                    this.run_command(ShellCommand::NewConnection, window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &OpenPreferences, window, cx| {
-                    this.run_command(ShellCommand::Preferences, window, cx)
-                }))
-                .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
-                .child(
-                    TitleBar::new().child(
-                        h_flex().flex_1().h_full().justify_end().pr_2().child(
-                            Button::new("first-run-preferences")
-                                .ghost()
-                                .small()
-                                .icon(AppIcon::Preferences)
-                                .accessibility_label("Preferences")
-                                .tooltip_with_action("Preferences…", &OpenPreferences, None)
-                                .on_click(self.listener_for(ShellCommand::Preferences, cx)),
-                        ),
-                    ),
-                )
-                .child(div().id("first-run").test_support().flex_1().min_h_0().child(start));
-        }
         let title_bar = self.render_title_bar(window, cx);
         let documents = self.render_documents(window, cx);
         let status_bar = self.render_status_bar(cx);
@@ -3215,6 +3218,13 @@ impl Render for Workspace {
                 } else {
                     cx.propagate();
                 }
+            }))
+            .on_action(cx.listener(|this, _: &ShowConnectionsView, window, cx| {
+                this.show_sidebar_view(SidebarView::Connections, cx);
+                this.connections_page.update(cx, |page, cx| page.refresh(cx));
+                // The render fallback leaves it there (see `lost`).
+                let handle = this.connections_page.read(cx).focus_handle(cx);
+                handle.focus(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowDatabaseView, window, cx| {
                 this.run_command(ShellCommand::ShowDatabaseView, window, cx)

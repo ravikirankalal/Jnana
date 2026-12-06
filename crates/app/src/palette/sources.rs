@@ -21,6 +21,7 @@ use jnana_ui::AppIcon;
 use uuid::Uuid;
 
 use super::commands::PaletteCommand;
+use super::conns::{ConnGroup, ConnInfo, ConnState, Sign};
 use super::index::{Item, Kind, QueryFile, Target};
 use super::memory::Memory;
 
@@ -159,9 +160,24 @@ pub fn query_sub(ok: bool, summary: &str, elapsed: Duration, runs: u64) -> Strin
     if runs > 1 { format!("{} runs · {last}", fmt::count(runs)) } else { last }
 }
 
+/// An imported query's second line (phase 11f: never where it came from):
+/// "A statement from refund_audit.sql, line 12, not run yet", or "Not run
+/// yet" when its script isn't known.
+pub fn not_run_yet(imported: Option<&jnana_db::history::ImportedFrom>) -> String {
+    let file = imported.and_then(|i| i.path.as_ref()).and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+    match (file, imported.and_then(|i| i.line)) {
+        (Some(file), Some(line)) => format!("A statement from {file}, line {line}, not run yet"),
+        (Some(file), None) => format!("A statement from {file}, not run yet"),
+        _ => "Not run yet".into(),
+    }
+}
+
 /// The preview's Results line: "48 runs on shop", "1 run on shop"; with
 /// the results kept once counted: "48 runs on shop, 3 results kept".
 pub fn runs_line(runs: u64, connection: &str, kept: Option<u64>) -> String {
+    if runs == 0 {
+        return "Not run yet".into();
+    }
     let mut runs_text = if runs == 1 { "1 run".to_string() } else { format!("{} runs", fmt::count(runs)) };
     if !connection.is_empty() {
         runs_text.push_str(&format!(" on {connection}"));
@@ -269,10 +285,15 @@ pub fn query_items(queries: &[RecentQuery], names: &HashMap<Uuid, String>, memor
                 Some(run) => (run.elapsed, run.summary.clone()),
                 None => (Duration::ZERO, String::new()),
             };
+            // Imported only (phase 11d): where it came from, not "0 runs".
+            let sub = match (&s.imported, s.run_count) {
+                (imported, 0) => not_run_yet(imported.as_ref()),
+                _ => query_sub(s.last_ok, &summary, elapsed, s.run_count),
+            };
             Some(Item {
-                sub: query_sub(s.last_ok, &summary, elapsed, s.run_count).into(),
+                sub: sub.into(),
                 file_note: file.as_ref().map(file_note).unwrap_or_default().into(),
-                bad: !s.last_ok,
+                bad: !s.last_ok && s.run_count > 0,
                 meta: ran_at(s.last_run, local_now).into(),
                 connection: Some(s.connection),
                 conn_name,
@@ -404,7 +425,8 @@ pub fn gather(
         }
     }
 
-    // Connection tabs, then the saved connections not open.
+    // Connection tabs (the `@` scope); every connection, open, saved or
+    // found, is listed once more in the `+` scope.
     let registry = ConnectionRegistry::global(cx).read(cx);
     let mut saved: Vec<(Uuid, String, jnana_db::Engine, Option<jnana_db::Environment>)> = registry
         .profiles()
@@ -428,22 +450,7 @@ pub fn gather(
             ..base(Kind::ConnTab, key, name)
         });
     }
-    for (rank, (id, name, engine, env)) in saved.iter().enumerate() {
-        if open.is_open(*id) {
-            continue;
-        }
-        let key = format!("conn:{id}");
-        items.push(Item {
-            detail: engine.label().into(),
-            meta: ago_used(&key).into(),
-            env: *env,
-            icon: AppIcon::Database,
-            used: used(&key),
-            rank: rank as u32,
-            target: Target::Connection(*id),
-            ..base(Kind::SavedConn, key, name.clone())
-        });
-    }
+    items.extend(connection_items(open, memory, cx));
 
     // Tables, views and materialized views of every open connection.
     for (conn_rank, id) in order.iter().enumerate() {
@@ -559,9 +566,103 @@ fn base(kind: Kind, key: String, label: impl Into<SharedString>) -> Item {
         previous: false,
         favorite: false,
         used: None,
+        conn: None,
         rank: 0,
         target: Target::Command(0),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Connections (the `+` scope)
+// ---------------------------------------------------------------------------
+
+/// The palette's copy of a sign-in result.
+pub fn sign_of(sign: jnana_connections::SignIn) -> Sign {
+    use jnana_connections::SignIn as S;
+    match sign {
+        S::Untried => Sign::Untried,
+        S::Trying => Sign::Trying,
+        S::Ok { user, server } => Sign::Ok { user, server },
+        S::NoPassword => Sign::NoPassword,
+        S::Refused { message, server } => Sign::Refused { message, server },
+        S::Unreachable { message } => Sign::Unreachable { message },
+        S::NeedsYou { what } => Sign::NeedsYou { what },
+    }
+}
+
+fn unix(t: std::time::SystemTime) -> Option<i64> {
+    t.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs() as i64)
+}
+
+/// Every connection: those with a tab open (Open) and the others, each in
+/// its group, with their status from the registry and `Discovery`. Found
+/// ones are told apart only for how a sign-in reads; where one came from is
+/// never shown (phase 11f).
+pub fn connection_items(open: &OpenTabs, memory: &Memory, cx: &App) -> Vec<Item> {
+    let registry = ConnectionRegistry::global(cx).read(cx);
+    let discovery = jnana_connections::Discovery::try_global(cx).map(|d| d.read(cx));
+    // How recently each open connection was in front: the latest visit to
+    // any of its query tabs (the one in front counts as the latest).
+    let tab_conn: HashMap<EntityId, Uuid> =
+        open.connections.iter().flat_map(|c| c.tabs.iter().map(move |t| (t.entity_id(), c.id))).collect();
+    let mut visits: Vec<Uuid> = Vec::new();
+    for id in open.active.into_iter().chain(open.visited.iter().rev().filter_map(|t| tab_conn.get(t).copied())) {
+        if !visits.contains(&id) {
+            visits.push(id);
+        }
+    }
+    let previous = visits.iter().copied().find(|id| Some(*id) != open.active && open.is_open(*id));
+    let mut items = Vec::new();
+    for p in registry.profiles() {
+        let id = p.id;
+        let is_open = open.is_open(id);
+        let group = if is_open {
+            ConnGroup::Open
+        } else if p.origin.is_some() {
+            ConnGroup::Found
+        } else {
+            ConnGroup::Saved
+        };
+        let state = if is_open {
+            match registry.status(id) {
+                ConnStatus::Connected => ConnState::Connected,
+                ConnStatus::Connecting => ConnState::Connecting,
+                ConnStatus::Failed(why) => ConnState::Failed(why),
+                ConnStatus::Idle => ConnState::Connecting,
+            }
+        } else {
+            ConnState::Sign(discovery.map(|d| sign_of(d.sign_in(id))).unwrap_or(Sign::Untried))
+        };
+        let key = format!("conn:{id}");
+        let visit = visits.iter().position(|v| *v == id).map(|p| p as u32).unwrap_or(u32::MAX);
+        let address = p.target();
+        items.push(Item {
+            detail: address.clone().into(),
+            env: p.environment,
+            icon: AppIcon::Database,
+            current: is_open && open.active == Some(id),
+            previous: previous == Some(id),
+            used: memory.get(&key).map(|u| u.last),
+            keywords: format!("{} {}", p.engine.label(), p.host).into(),
+            conn: Some(ConnInfo {
+                group,
+                engine: p.engine,
+                mark: p.mark(),
+                address: address.into(),
+                state,
+                fresh: discovery.is_some_and(|d| d.is_fresh(id)),
+                visit,
+                tried_at: p.origin.as_ref().and_then(|o| o.last_sign_in.as_ref()).and_then(|(_, at)| unix(*at)),
+                folder: p.group.clone(),
+                last_used: p.last_used.and_then(unix),
+                earlier: !is_open && discovery.is_some_and(|d| !d.tried_this_run(id)),
+                not_answering: !is_open && discovery.is_some_and(|d| d.reach(id).is_not_answering()),
+            }),
+            target: Target::Connection(id),
+            ..base(Kind::Conn, key, p.display_name())
+        });
+    }
+    items
 }
 
 // ---------------------------------------------------------------------------
@@ -703,6 +804,15 @@ mod tests {
         assert_eq!(runs_line(48, "shop", Some(1)), "48 runs on shop, 1 result kept");
         assert_eq!(runs_line(2, "shop", Some(0)), "2 runs on shop");
         assert_eq!(runs_line(2, "", None), "2 runs");
+        assert_eq!(runs_line(0, "shop", None), "Not run yet", "imported only");
+        assert_eq!(not_run_yet(None), "Not run yet");
+        let imported = jnana_db::history::ImportedFrom {
+            from: "DBeaver".into(),
+            path: Some("/home/u/.local/share/DBeaverData/Scripts/refund_audit.sql".into()),
+            line: Some(12),
+            at: chrono::Local::now(),
+        };
+        assert_eq!(not_run_yet(Some(&imported)), "A statement from refund_audit.sql, line 12, not run yet", "board ConnNoSource: no DBeaver");
     }
 
     fn run(id: i64, source: RunSource) -> RunRecord {
@@ -745,6 +855,8 @@ mod tests {
                 last_run: at,
                 run_count: 1,
                 last_ok: true,
+                source_kind: jnana_db::SourceKind::QueryTab,
+                imported: None,
             },
             last: None,
             file: None,

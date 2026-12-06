@@ -1,0 +1,165 @@
+//! Asks for the password of a connection that keeps none (phase 11f, QA
+//! #1): Ask each time, or a found connection whose place had no password.
+//! Opening it asks first; the connection tab opens once there is one.
+
+use gpui_kit::component::{
+    ActiveTheme as _, WindowExt as _,
+    button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    v_flex,
+};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Subscription, Window, div, prelude::FluentBuilder as _, rems,
+};
+use jnana_db::PasswordSource;
+use uuid::Uuid;
+
+use crate::{ConnectionRegistry, ProfileStore};
+
+/// Whether opening connection `id` needs a password first: it has no
+/// session open, keeps no password, and either asks each time or its
+/// sign-in said "Needs a password" (kept in the keychain, but nothing is
+/// there). The same test the rows use for "Needs a password".
+pub fn needs_password(id: Uuid, cx: &App) -> bool {
+    let Some(p) = ProfileStore::global(cx).read(cx).profile(id) else { return false };
+    if !p.password.is_empty() {
+        return false;
+    }
+    let says_so = crate::Discovery::try_global(cx).is_some_and(|d| {
+        matches!(d.read(cx).sign_in(id), jnana_db::found::SignIn::NoPassword | jnana_db::found::SignIn::Refused { .. })
+    });
+    if p.password_source != PasswordSource::AskEachTime && !says_so {
+        return false;
+    }
+    !matches!(ConnectionRegistry::global(cx).read(cx).status(id), crate::ConnStatus::Connected | crate::ConnStatus::Connecting)
+}
+
+/// Enter password…: wherever a row says "Needs a password" or "Password
+/// refused". Asks for it (the field focused), then opens the connection
+/// with what was typed.
+pub fn enter_password(id: Uuid, window: &mut Window, cx: &mut App) {
+    ask_password(id, window, cx, move |window, cx| crate::doors::open_connection(id, window, cx));
+}
+
+type Then = Box<dyn FnOnce(&mut Window, &mut App)>;
+
+struct PasswordPrompt {
+    id: Uuid,
+    password: Entity<InputState>,
+    save: bool,
+    /// Connect with nothing typed: say so, and stay open.
+    empty: bool,
+    /// Focus goes to the field on the first frame (the dialog takes it as
+    /// it opens).
+    focused: bool,
+    then: Option<Then>,
+    _subscription: Subscription,
+}
+
+impl PasswordPrompt {
+    fn done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.password.read(cx).value().to_string();
+        if typed.is_empty() {
+            self.empty = true;
+            let handle = self.password.read(cx).focus_handle(cx);
+            handle.focus(window, cx);
+            cx.notify();
+            return;
+        }
+        let store = ProfileStore::global(cx);
+        if let Some(mut p) = store.read(cx).profile(self.id).cloned() {
+            p.password = typed;
+            // Kept for this run only, unless the user asked to save it.
+            if self.save {
+                p.password_source = PasswordSource::Keychain;
+            }
+            store.update(cx, |s, cx| s.save(p, cx));
+        }
+        window.close_dialog(cx);
+        if let Some(then) = self.then.take() {
+            then(window, cx);
+        }
+    }
+}
+
+impl Render for PasswordPrompt {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !std::mem::replace(&mut self.focused, true) {
+            let handle = self.password.read(cx).focus_handle(cx);
+            cx.defer_in(window, move |_, window, cx| handle.focus(window, cx));
+        }
+        let theme = cx.theme();
+        let (muted, danger) = (theme.muted_foreground, theme.danger);
+        let empty = self.empty;
+        v_flex()
+            .gap_3()
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(Input::new(&self.password).id("ask-password").aria_label("Password").mask_toggle())
+                    .when(empty, |d| d.child(div().id("ask-password-empty").text_xs().text_color(danger).child("Type the password, or Cancel."))),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        Checkbox::new("ask-password-save")
+                            .label("Save it in the keychain")
+                            .checked(self.save)
+                            .on_change(cx.listener(|this, on: &bool, _, cx| {
+                                this.save = *on;
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().pl(rems(1.375)).text_xs().text_color(muted).child("Otherwise Jnana asks again after it quits.")),
+            )
+    }
+}
+
+/// Asks for connection `id`'s password, then runs `then` (which opens it).
+pub fn ask_password(id: Uuid, window: &mut Window, cx: &mut App, then: impl FnOnce(&mut Window, &mut App) + 'static) {
+    let Some(p) = ProfileStore::global(cx).read(cx).profile(id).cloned() else { return };
+    let title: SharedString = format!("Sign in to {}", p.display_name()).into();
+    let user = if p.user.is_empty() { p.engine.default_user().to_string() } else { p.user.clone() };
+    let subtitle: SharedString = format!("Password for {user} on {}", if p.host.is_empty() { "this computer".into() } else { p.host.clone() }).into();
+    let view = cx.new(|cx| {
+        let password = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let subscription = cx.subscribe_in(&password, window, |this: &mut PasswordPrompt, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => this.done(window, cx),
+            InputEvent::Change if this.empty => {
+                this.empty = false;
+                cx.notify();
+            }
+            _ => {}
+        });
+        PasswordPrompt { id, password, save: false, empty: false, focused: false, then: Some(Box::new(then)), _subscription: subscription }
+    });
+    let width = rems(28.).to_pixels(window.rem_size());
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let muted = cx.theme().muted_foreground;
+        let ok = view.clone();
+        let enter = view.clone();
+        dialog
+            .w(width)
+            // The dialog's own Enter: Connect, which closes only with a password.
+            .on_ok(move |_, window, cx| {
+                enter.update(cx, |this, cx| this.done(window, cx));
+                false
+            })
+            .title(v_flex().gap_0p5().child(title.clone()).child(div().text_sm().text_color(muted).child(subtitle.clone())))
+            .child(view.clone())
+            .footer(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap_2()
+                    .child(Button::new("ask-password-cancel").ghost().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(Button::new("ask-password-connect").primary().label("Connect").on_click(move |_, window, cx| {
+                        ok.update(cx, |this, cx| this.done(window, cx));
+                    })),
+            )
+    });
+}

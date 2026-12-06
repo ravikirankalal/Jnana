@@ -1,0 +1,12 @@
+# sample ~/.usqlpass file
+# 
+# format is:
+# protocol:host:port:dbname:user:pass
+postgres:*:*:*:postgres:fixture-pw
+
+cql:*:*:*:cassandra:cassandra
+godror:*:*:*:system:fixture-pw
+mysql:*:*:*:root:fixture-pw
+oracle:*:*:*:system:fixture-pw
+pgx:db.example.com:5432:*:app:fixture-pw
+sqlserver:*:*:*:sa:fixture-pw

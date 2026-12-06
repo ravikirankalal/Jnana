@@ -13,6 +13,7 @@
 mod autosave;
 mod fsio;
 mod header;
+pub mod import;
 pub mod paths;
 mod scan;
 mod settings;

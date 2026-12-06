@@ -456,6 +456,7 @@ pub(super) fn history_read(args: &Value, t: &Target, cx: &mut AsyncApp) -> Res {
                 TimelineItem::More { group, hidden } => json!({ "item": "more", "group": group.0, "hidden": hidden }),
                 TimelineItem::Change { older, newer, text } => json!({ "item": "change", "older": older.0, "newer": newer.0, "text": text }),
                 TimelineItem::Marker(text) => json!({ "item": "marker", "text": text }),
+                TimelineItem::Imported(text) => json!({ "item": "imported", "text": text }),
             })
             .collect();
         let f = h.filters();

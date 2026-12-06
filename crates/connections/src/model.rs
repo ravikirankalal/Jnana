@@ -186,8 +186,10 @@ impl EventEmitter<RegistryEvent> for ConnectionRegistry {}
 /// or written). `restore` opens the first saved connection, as at launch.
 pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Entity<ConnectionRegistry> {
     let history = store.as_ref().and_then(|s| s.open_history().ok());
+    let dir = store.as_ref().map(|s| s.dir().to_path_buf());
     let profiles = crate::profiles::install(cx, store);
     crate::log::install(cx, history);
+    crate::discovery::install(cx, dir);
     let entity = cx.new(|cx: &mut Context<ConnectionRegistry>| {
         let mirrored = profiles.read(cx).profiles().to_vec();
         ConnectionRegistry {
@@ -611,11 +613,30 @@ impl ConnectionRegistry {
                 let status = match opened {
                     Ok(conn) => {
                         this.bridge(id, &conn, cx);
+                        // MySQL or MariaDB: the server says which (its mark).
+                        if conn.engine() == jnana_db::Engine::MySql {
+                            let flavor = jnana_db::Flavor::from_server_version(&conn.info.version);
+                            ProfileStore::global(cx).update(cx, |s, cx| s.set_server_flavor(id, flavor, cx));
+                        }
                         Session::Connected(conn)
                     }
                     Err(e) => Session::Failed(format!("{e:#}")),
                 };
                 let connected = matches!(status, Session::Connected(_));
+                // What the connect found out about the server (phase 11f).
+                let reach = match &status {
+                    Session::Connected(_) => Some(crate::discovery::Reach::Answering),
+                    Session::Failed(e) if jnana_ui::status::is_not_answering(e) => Some(crate::discovery::Reach::NotAnswering {
+                        at: std::time::SystemTime::now(),
+                        detail: e.lines().next().unwrap_or_default().to_string(),
+                    }),
+                    _ => None,
+                };
+                if let Some(reach) = reach
+                    && let Some(d) = crate::Discovery::try_global(cx)
+                {
+                    d.update(cx, |d, cx| d.note_reach(id, reach, cx));
+                }
                 this.sessions.insert(id, status);
                 this.tasks.remove(&id);
                 if let Some(schema) = this.pending_schema.remove(&id)

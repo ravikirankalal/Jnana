@@ -226,9 +226,25 @@ pub(crate) fn is_favorite_node(node: &str) -> bool {
     node.strip_prefix('f').is_some_and(|rest| rest.starts_with(SEP))
 }
 
-/// The id of the same node under its schema; it keys the columns cache.
+/// The Often used folder (phase 11d).
+pub(crate) fn often_folder_id() -> SharedString {
+    format!("U{SEP}").into()
+}
+
+/// A node under the Often used folder, like [`favorite_id`].
+pub(crate) fn often_id(node: &str) -> SharedString {
+    format!("u{SEP}{node}").into()
+}
+
+/// Whether `node` lies under the Often used folder.
+pub(crate) fn is_often_node(node: &str) -> bool {
+    node.strip_prefix('u').is_some_and(|rest| rest.starts_with(SEP))
+}
+
+/// The id of the same node under its schema (from under Favorites or Often
+/// used); it keys the columns cache.
 pub(crate) fn canonical_id(node: &str) -> SharedString {
-    node.strip_prefix('f').and_then(|rest| rest.strip_prefix(SEP)).unwrap_or(node).to_string().into()
+    node.strip_prefix(['f', 'u']).and_then(|rest| rest.strip_prefix(SEP)).unwrap_or(node).to_string().into()
 }
 
 /// Schema and name of an object node id (under its schema or Favorites).
@@ -388,6 +404,20 @@ mod tests {
         assert_ne!(container_id(&["a"]), object_id(&["a"], ""));
         assert_ne!(object_id(&["a.b"], "c"), object_id(&["a"], "b.c"));
         assert_ne!(column_id(&["s"], "t", "c"), placeholder_id(&object_id(&["s"], "t")));
+    }
+
+    #[test]
+    fn often_used_ids_are_their_own_and_map_back() {
+        let table = object_id(&["shop"], "orders");
+        let often = often_id(&table);
+        for other in [&table, &favorite_id(&table), &often_folder_id(), &favorites_id(), &container_id(&["u"])] {
+            assert_ne!(&often, other);
+        }
+        assert!(is_often_node(&often) && !is_often_node(&table) && !is_favorite_node(&often));
+        assert!(!is_often_node(&object_id(&["u"], "x")));
+        assert_eq!(canonical_id(&often), table);
+        assert_eq!(object_of(&often), Some(("shop".into(), "orders".into())));
+        assert_eq!(canonical_id(&often_id(&column_id(&["shop"], "orders", "id"))), column_id(&["shop"], "orders", "id"));
     }
 
     #[test]

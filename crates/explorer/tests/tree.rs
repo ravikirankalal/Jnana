@@ -36,6 +36,9 @@ fn config_dir() {
         unsafe {
             std::env::set_var("JNANA_CONFIG_DIR", &dir);
             std::env::set_var("JNANA_NO_KEYCHAIN", "1");
+            // No scan from `jnana_connections::init` (phase 11): it would run
+            // on another thread and save what it finds into the config.
+            std::env::set_var("JNANA_NO_DISCOVERY", "1");
             std::env::set_var("JNANA_NO_SESSION", "1");
         }
     });

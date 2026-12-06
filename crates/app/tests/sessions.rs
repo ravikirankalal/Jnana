@@ -6,9 +6,8 @@
 //! (`Connections::simulate_session`) and its pool published as events: no
 //! server.
 
-mod common;
 
-use common::*;
+use crate::common::*;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, TestAppContext};
 use jnana::ShellCommand;

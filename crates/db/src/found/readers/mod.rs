@@ -1,0 +1,215 @@
+//! The readers, one per place, and the table that lists them in board order.
+
+pub(crate) mod cli;
+pub(crate) mod files;
+pub(crate) mod gui;
+pub(crate) mod local;
+pub(crate) mod util;
+
+use std::path::PathBuf;
+
+use super::{PlaceGroup, ScanOptions, SourceRef};
+use crate::ConnectionProfile;
+
+/// One connection a place gave, before merging.
+#[derive(Debug, Clone)]
+pub(crate) struct Hit {
+    pub profile: ConnectionProfile,
+    pub source: SourceRef,
+    pub needs_you: Vec<String>,
+    pub scripts: usize,
+    pub history: usize,
+}
+
+/// What one place gave.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Read {
+    pub hits: Vec<Hit>,
+    /// The count to show when it is not the number of hits (Ports: open ports).
+    pub found: Option<usize>,
+    pub note: Option<String>,
+}
+
+impl Read {
+    pub fn note(note: impl Into<String>) -> Self {
+        Self { note: Some(note.into()), ..Self::default() }
+    }
+}
+
+pub(crate) enum Kind {
+    /// File reading and CLI calls, on a blocking thread.
+    Blocking(fn(&ScanOptions) -> Read),
+    /// Port probes (async, after the others; see `scan`).
+    Ports,
+}
+
+/// A row of "Where Jnana looks" and how it is read.
+pub(crate) struct Reader {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub group: PlaceGroup,
+    pub switchable: bool,
+    /// Whether the place is listed on this platform at all.
+    pub exists: fn(&ScanOptions) -> bool,
+    pub paths: fn(&ScanOptions) -> Vec<PathBuf>,
+    pub kind: Kind,
+}
+
+/// Place ids saved in older origins that are not rows (none yet).
+pub(crate) const EXTRA_IDS: &[&str] = &[];
+
+fn always(_: &ScanOptions) -> bool {
+    true
+}
+
+fn no_paths(_: &ScanOptions) -> Vec<PathBuf> {
+    Vec::new()
+}
+
+fn dbeaver(o: &ScanOptions) -> Read {
+    gui::dbeaver(&o.home)
+}
+fn dbeaver_paths(o: &ScanOptions) -> Vec<PathBuf> {
+    gui::dbeaver_places(&o.home).into_iter().map(|p| p.path).collect()
+}
+fn jetbrains(o: &ScanOptions) -> Read {
+    gui::jetbrains(&o.home, &o.project_dirs)
+}
+fn jetbrains_paths(o: &ScanOptions) -> Vec<PathBuf> {
+    gui::jetbrains_paths(&o.home)
+}
+fn pgadmin(o: &ScanOptions) -> Read {
+    gui::pgadmin(&o.home)
+}
+fn pgadmin_paths(o: &ScanOptions) -> Vec<PathBuf> {
+    vec![gui::pgadmin_path(&o.home)]
+}
+fn workbench(o: &ScanOptions) -> Read {
+    gui::workbench(&o.home)
+}
+fn workbench_paths(o: &ScanOptions) -> Vec<PathBuf> {
+    vec![gui::workbench_path(&o.home)]
+}
+fn sqldeveloper(o: &ScanOptions) -> Read {
+    gui::sqldeveloper(&o.home)
+}
+fn sqldeveloper_paths(o: &ScanOptions) -> Vec<PathBuf> {
+    vec![gui::sqldeveloper_root(&o.home)]
+}
+fn gui_others(o: &ScanOptions) -> Read {
+    gui::others(&o.home)
+}
+fn gui_others_paths(o: &ScanOptions) -> Vec<PathBuf> {
+    gui::others_paths(&o.home)
+}
+fn vscode(o: &ScanOptions) -> Read {
+    gui::vscode(&o.home, &o.project_dirs)
+}
+fn vscode_paths(o: &ScanOptions) -> Vec<PathBuf> {
+    let files = gui::vscode_files(&o.home);
+    vec![files[0].0.clone(), files[files.len() - 1].0.clone()]
+}
+fn native_clients_exist(o: &ScanOptions) -> bool {
+    !cfg!(target_os = "linux") && native_clients_paths(o).iter().any(|p| p.exists())
+}
+/// TablePlus, Navicat, HeidiSQL, Postico and Sequel Ace keep their
+/// connections in formats Jnana does not read yet (plists, the registry,
+/// encrypted stores); they are listed where installed so the user knows.
+fn native_clients_paths(o: &ScanOptions) -> Vec<PathBuf> {
+    let h = &o.home;
+    if cfg!(target_os = "macos") {
+        vec![
+            h.join("Library/Application Support/com.tinyapp.TablePlus"),
+            h.join("Library/Application Support/PremiumSoft CyberTech"),
+            h.join("Library/Containers/at.eggerapps.Postico"),
+            h.join("Library/Containers/com.sequel-ace.sequel-ace"),
+        ]
+    } else if cfg!(windows) {
+        vec![h.join("AppData/Roaming/com.tinyapp.TablePlus"), h.join("AppData/Roaming/HeidiSQL"), h.join("Documents/Navicat")]
+    } else {
+        Vec::new()
+    }
+}
+fn native_clients(_: &ScanOptions) -> Read {
+    Read::note("Not read yet")
+}
+fn pg(o: &ScanOptions) -> Read {
+    cli::pg(&o.home)
+}
+fn pg_paths(o: &ScanOptions) -> Vec<PathBuf> {
+    cli::pg_paths(&o.home)
+}
+fn mysql(o: &ScanOptions) -> Read {
+    cli::mysql(&o.home)
+}
+fn mysql_paths(o: &ScanOptions) -> Vec<PathBuf> {
+    cli::mysql_paths(&o.home)
+}
+fn oracle(o: &ScanOptions) -> Read {
+    cli::oracle(&o.home)
+}
+fn oracle_paths(o: &ScanOptions) -> Vec<PathBuf> {
+    cli::oracle_paths(&o.home)
+}
+fn usql(o: &ScanOptions) -> Read {
+    cli::usql(&o.home)
+}
+fn usql_paths(o: &ScanOptions) -> Vec<PathBuf> {
+    cli::usql_paths(&o.home)
+}
+fn shell_history(o: &ScanOptions) -> Read {
+    files::shell_history(&o.home)
+}
+fn shell_history_paths(o: &ScanOptions) -> Vec<PathBuf> {
+    files::history_files(&o.home).into_iter().map(|(p, _)| p).collect()
+}
+fn projects(o: &ScanOptions) -> Read {
+    files::projects(&o.home, &o.project_dirs)
+}
+fn projects_paths(o: &ScanOptions) -> Vec<PathBuf> {
+    o.project_dirs.clone()
+}
+fn environment(_: &ScanOptions) -> Read {
+    files::environment()
+}
+fn docker(_: &ScanOptions) -> Read {
+    local::containers()
+}
+fn ssh(o: &ScanOptions) -> Read {
+    local::ssh(&o.home)
+}
+fn ssh_paths(o: &ScanOptions) -> Vec<PathBuf> {
+    vec![local::ssh_config_path(&o.home)]
+}
+
+/// The rows of "Where Jnana looks", in board order (ConnFindSources): 17 on
+/// Linux; the native clients' row only where one of them is installed.
+pub(crate) const PLACES: &[Reader] = &[
+    Reader { id: "dbeaver", label: "DBeaver", group: PlaceGroup::SqlClients, switchable: false, exists: always, paths: dbeaver_paths, kind: Kind::Blocking(dbeaver) },
+    Reader { id: "jetbrains", label: "DataGrip and JetBrains IDEs", group: PlaceGroup::SqlClients, switchable: false, exists: always, paths: jetbrains_paths, kind: Kind::Blocking(jetbrains) },
+    Reader { id: "pgadmin", label: "pgAdmin 4", group: PlaceGroup::SqlClients, switchable: false, exists: always, paths: pgadmin_paths, kind: Kind::Blocking(pgadmin) },
+    Reader { id: "workbench", label: "MySQL Workbench", group: PlaceGroup::SqlClients, switchable: false, exists: always, paths: workbench_paths, kind: Kind::Blocking(workbench) },
+    Reader { id: "sqldeveloper", label: "Oracle SQL Developer", group: PlaceGroup::SqlClients, switchable: false, exists: always, paths: sqldeveloper_paths, kind: Kind::Blocking(sqldeveloper) },
+    Reader { id: "gui_others", label: "Beekeeper Studio, DbVisualizer, SQuirreL", group: PlaceGroup::SqlClients, switchable: false, exists: always, paths: gui_others_paths, kind: Kind::Blocking(gui_others) },
+    Reader { id: "vscode", label: "VS Code (SQLTools), Azure Data Studio", group: PlaceGroup::SqlClients, switchable: false, exists: always, paths: vscode_paths, kind: Kind::Blocking(vscode) },
+    Reader { id: "native_clients", label: "TablePlus, Navicat, HeidiSQL, Postico, Sequel Ace", group: PlaceGroup::SqlClients, switchable: false, exists: native_clients_exist, paths: native_clients_paths, kind: Kind::Blocking(native_clients) },
+    Reader { id: "pg", label: "psql and pgcli", group: PlaceGroup::CommandLine, switchable: false, exists: always, paths: pg_paths, kind: Kind::Blocking(pg) },
+    Reader { id: "mysql", label: "mysql, mariadb and mycli", group: PlaceGroup::CommandLine, switchable: false, exists: always, paths: mysql_paths, kind: Kind::Blocking(mysql) },
+    Reader { id: "oracle", label: "sqlplus and SQLcl", group: PlaceGroup::CommandLine, switchable: false, exists: always, paths: oracle_paths, kind: Kind::Blocking(oracle) },
+    Reader { id: "usql", label: "usql", group: PlaceGroup::CommandLine, switchable: false, exists: always, paths: usql_paths, kind: Kind::Blocking(usql) },
+    Reader { id: "shell_history", label: "Shell history", group: PlaceGroup::YourFiles, switchable: true, exists: always, paths: shell_history_paths, kind: Kind::Blocking(shell_history) },
+    Reader { id: "projects", label: "Project folders", group: PlaceGroup::YourFiles, switchable: true, exists: always, paths: projects_paths, kind: Kind::Blocking(projects) },
+    Reader { id: "env", label: "Environment", group: PlaceGroup::YourFiles, switchable: false, exists: always, paths: no_paths, kind: Kind::Blocking(environment) },
+    Reader { id: "docker", label: "Docker and Podman", group: PlaceGroup::RunningHere, switchable: false, exists: always, paths: no_paths, kind: Kind::Blocking(docker) },
+    Reader { id: "ports", label: "Ports", group: PlaceGroup::RunningHere, switchable: false, exists: always, paths: no_paths, kind: Kind::Ports },
+    Reader { id: "ssh", label: "SSH", group: PlaceGroup::RunningHere, switchable: false, exists: always, paths: ssh_paths, kind: Kind::Blocking(ssh) },
+];
+
+/// The order the scan starts them in: what is quick and most likely to
+/// find something first (the start view fills from the top), the port
+/// probes last (they only add what nothing else found; see `scan`).
+pub(crate) const RUN_ORDER: &[&str] =
+    &["docker", "dbeaver", "pg", "projects", "jetbrains", "pgadmin", "workbench", "sqldeveloper", "oracle", "mysql", "shell_history", "ssh", "vscode", "gui_others", "usql", "env", "native_clients", "ports"];
+
+/// Localhost ports probed (ConnFindSources: 5432–5439, 3306–3307, 1521).
+pub(crate) const PORTS: &[u16] = &[5432, 5433, 5434, 5435, 5436, 5437, 5438, 5439, 3306, 3307, 1521];

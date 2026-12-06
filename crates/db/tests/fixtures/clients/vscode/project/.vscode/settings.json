@@ -1,0 +1,66 @@
+{
+    "sqltools.connections": [
+        {
+            "ssh": "Disabled",
+            "previewLimit": 100,
+            "server": "localhost",
+            "port": 50000,
+            "askForPassword": true,
+            "sshOptions": {
+                "port": 22
+            },
+            "driver": "PostgreSQL",
+            "name": "Szakdoga",
+            "username": "postgres",
+            "database": "AutoServiceDb",
+            "connectionTimeout": 15
+        },
+        {
+            "mysqlOptions": {
+                "authProtocol": "default"
+            },
+            "previewLimit": 50,
+            "server": "localhost",
+            "port": 3306,
+            "driver": "MySQL",
+            "name": "dev",
+            "database": "Booker",
+            "username": "booker",
+            "password": "fixture-pw",
+            "group": "Library"
+        },
+        {
+            "pgOptions": {
+                "ssl": true
+            },
+            "previewLimit": 50,
+            "server": "localhost",
+            "port": 5432,
+            "askForPassword": true,
+            "driver": "CockroachDB",
+            "connectString": "postgresql://booker@db-booker.example.cloud:26257/booker?sslmode=verify-full",
+            "name": "prod"
+        },
+        {
+            "ssh": "Enabled",
+            "previewLimit": 50,
+            "server": "10.0.0.5",
+            "port": 5432,
+            "sshOptions": {
+                "host": "bastion.example.com",
+                "port": 2222,
+                "username": "ops",
+                "privateKeyPath": "/home/someone/.ssh/id_ed25519"
+            },
+            "driver": "PostgreSQL",
+            "name": "behind bastion",
+            "username": "app",
+            "database": "app"
+        },
+        {
+            "driver": "SQLite",
+            "name": "local file",
+            "database": "./data.db"
+        }
+    ]
+}

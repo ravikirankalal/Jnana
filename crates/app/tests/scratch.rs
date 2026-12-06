@@ -4,13 +4,12 @@
 //! it, and what Delete connection does with the file. No display and no
 //! database: see `common` for the fixtures.
 //!
-//! Run: `cargo test -p jnana --test scratch`.
+//! Run: `cargo test -p jnana --test app scratch::`.
 
-mod common;
 
 use std::path::PathBuf;
 
-use common::*;
+use crate::common::*;
 use gpui_kit::{Entity, TestAppContext};
 #[allow(unused_imports)]
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};

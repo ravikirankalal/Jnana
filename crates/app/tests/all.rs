@@ -1,0 +1,26 @@
+//! The headless UI suite as one test binary (each file under `tests/` used
+//! to link its own ~1.4 GB binary). Run: `cargo test -p jnana --test app`,
+//! or one file's tests with `cargo test -p jnana --test app <module>::`.
+//!
+//! `first_run`, `start_view` and `startup_restore` stay separate binaries:
+//! the tests here run as threads of one process over one settings folder,
+//! and those three change it for everyone (`first_run` deletes the shared
+//! saved profile, `start_view` adds and deletes profiles, `startup_restore`
+//! unsets `JNANA_NO_SESSION`).
+
+mod common;
+
+mod batch_c;
+mod clear_history;
+mod connections;
+mod grid;
+mod history_tab;
+mod layout_memory;
+mod palette;
+mod palette_focus;
+mod scratch;
+mod session_events;
+mod sessions;
+mod terminal;
+mod title_bar;
+mod ui;

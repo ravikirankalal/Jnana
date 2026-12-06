@@ -17,15 +17,6 @@ pub fn engine_title(engine: Engine) -> &'static str {
     }
 }
 
-/// The two-letter glyph on engine rows: PG, My, Or.
-pub fn engine_glyph(engine: Engine) -> &'static str {
-    match engine {
-        Engine::Postgres => "PG",
-        Engine::MySql => "My",
-        Engine::Oracle => "Or",
-    }
-}
-
 /// The example shown in an empty connection-string preview.
 pub fn preview_placeholder(engine: Engine) -> &'static str {
     match engine {
@@ -94,59 +85,6 @@ pub fn color_label(color: Option<TabColor>) -> &'static str {
     color.map_or("No colour", |c| c.label())
 }
 
-/// `bastion` from `bastion.nfs.internal` (an IP stays whole).
-fn short_host(host: &str) -> &str {
-    if host.parse::<std::net::IpAddr>().is_ok() {
-        return host;
-    }
-    host.split('.').next().filter(|h| !h.is_empty()).unwrap_or(host)
-}
-
-fn tls_short(mode: TlsMode) -> &'static str {
-    match mode {
-        TlsMode::Off => "TLS off",
-        TlsMode::Prefer => "TLS preferred",
-        TlsMode::Require => "TLS required",
-        TlsMode::VerifyCa => "TLS verify CA",
-        TlsMode::VerifyFull => "TLS full",
-    }
-}
-
-/// The summary beside "Advanced options": what differs from the defaults.
-/// `None` when nothing does (PostgreSQL), "Session defaults" (Oracle).
-pub fn advanced_summary(p: &ConnectionProfile) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(ssh) = &p.ssh {
-        parts.push(format!("SSH via {}", short_host(&ssh.host)));
-    }
-    match p.engine {
-        Engine::MySql => {
-            parts.push(tls_short(p.tls_mode).into());
-            let charset = &p.engine_settings.mysql.charset;
-            parts.push(if charset.is_empty() { "utf8mb4".into() } else { charset.clone() });
-        }
-        _ if p.tls_mode != TlsMode::default_for(p.engine) => parts.push(tls_short(p.tls_mode).into()),
-        _ => {}
-    }
-    if p.read_only {
-        parts.push("Read-only".into());
-    }
-    if p.confirm_commits {
-        parts.push("Confirm commits".into());
-    }
-    if p.reconnect == ReconnectMode::Manual {
-        parts.push("Manual reconnect".into());
-    }
-    let pool = jnana_db::clamp_sessions(p.max_sessions);
-    if pool != jnana_db::DEFAULT_MAX_SESSIONS {
-        parts.push(format!("Up to {pool} connections"));
-    }
-    if parts.is_empty() {
-        return if p.engine == Engine::Oracle { "Session defaults".into() } else { "None".into() };
-    }
-    parts.join(" · ")
-}
-
 /// "Read-only" in the Safety summary: who enforces it (approved mockup 2.3).
 pub fn read_only_summary(engine: Engine) -> &'static str {
     if engine.capabilities().server_read_only { "Read-only, enforced by the server" } else { "Read-only, checked by Jnana" }
@@ -204,7 +142,7 @@ pub fn oracle_read_only_advice(p: &ConnectionProfile) -> Option<Advice> {
 /// The hint under "Reconnect after a lost session" (approved mockup 3.0d).
 pub const RECONNECT_HINT: &str = "Manual: after a lost session nothing runs until you choose Reconnect, and you see what was lost first. Automatic: the next statement reconnects. Production connections start on Manual.";
 
-/// The Advanced sections of an engine, in order.
+/// A settings section, shown on a page (see [`Page::sections`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SectionKey {
     Ssh,
@@ -224,15 +162,6 @@ pub enum SectionKey {
 }
 
 impl SectionKey {
-    pub fn for_engine(engine: Engine) -> &'static [SectionKey] {
-        use SectionKey::*;
-        match engine {
-            Engine::Postgres => &[Ssh, Tls, Safety, Connections, PgSettings, SessionSql, PasswordSource],
-            Engine::MySql => &[Ssh, Tls, Safety, Connections, MyCharset, MyTimeZone, MySqlMode],
-            Engine::Oracle => &[Ssh, Tls, Safety, Connections, OraWallet, OraTns, OraNls],
-        }
-    }
-
     pub fn title(self) -> &'static str {
         use SectionKey::*;
         match self {
@@ -251,26 +180,187 @@ impl SectionKey {
             OraNls => "NLS: date and number formats",
         }
     }
+}
 
-    /// A stable id fragment.
-    pub fn id(self) -> &'static str {
-        use SectionKey::*;
+/// The pages of the connection dialog (phase 11, boards ConnNew2 and
+/// ConnEdit*): one list at the left for New and Edit alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Page {
+    Connection,
+    Safety,
+    Ssh,
+    Tls,
+    /// The engine's own session settings.
+    Session,
+    Connections,
+}
+
+impl Page {
+    pub const ALL: [Page; 6] = [Page::Connection, Page::Safety, Page::Ssh, Page::Tls, Page::Session, Page::Connections];
+
+    pub fn title(self, engine: Engine) -> String {
         match self {
-            Ssh => "ssh",
-            Tls => "tls",
-            Safety => "safety",
-            Connections => "connections",
-            PgSettings => "pg",
-            SessionSql => "session-sql",
-            PasswordSource => "password-source",
-            MyCharset => "charset",
-            MyTimeZone => "time-zone",
-            MySqlMode => "sql-mode",
-            OraWallet => "wallet",
-            OraTns => "tnsnames",
-            OraNls => "nls",
+            Page::Connection => "Connection".into(),
+            Page::Safety => "Safety and agents".into(),
+            Page::Ssh => "SSH tunnel".into(),
+            Page::Tls => "TLS".into(),
+            Page::Session => format!("{} session", engine.label()),
+            Page::Connections => "Connections".into(),
         }
     }
+
+    /// The line under the page's title.
+    pub fn intro(self) -> &'static str {
+        match self {
+            Page::Connection => "Where Jnana connects and who it signs in as.",
+            Page::Safety => "Commits, lost sessions, big results, and what agents may do.",
+            Page::Ssh => "Reach a database that is only open to a gateway host.",
+            Page::Tls => "Encrypt the connection and check who the server is.",
+            Page::Session => "Settings Jnana applies each time it opens a session.",
+            Page::Connections => "How many sessions Jnana may open for queries.",
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Page::Connection => "connection",
+            Page::Safety => "safety",
+            Page::Ssh => "ssh",
+            Page::Tls => "tls",
+            Page::Session => "session",
+            Page::Connections => "connections",
+        }
+    }
+
+    /// The settings sections the page shows, in order.
+    pub fn sections(self, engine: Engine) -> &'static [SectionKey] {
+        use SectionKey::*;
+        match (self, engine) {
+            (Page::Connection, _) => &[],
+            (Page::Safety, _) => &[Safety],
+            (Page::Ssh, _) => &[Ssh],
+            (Page::Tls, _) => &[Tls],
+            (Page::Session, Engine::Postgres) => &[PgSettings, SessionSql],
+            (Page::Session, Engine::MySql) => &[MyCharset, MyTimeZone, MySqlMode, SessionSql],
+            (Page::Session, Engine::Oracle) => &[OraWallet, OraTns, OraNls, SessionSql],
+            (Page::Connections, _) => &[Connections],
+        }
+    }
+
+    /// The page a settings section is on.
+    pub fn of(key: SectionKey) -> Page {
+        use SectionKey::*;
+        match key {
+            Ssh => Page::Ssh,
+            Tls => Page::Tls,
+            Safety => Page::Safety,
+            Connections => Page::Connections,
+            PasswordSource => Page::Connection,
+            PgSettings | SessionSql | MyCharset | MyTimeZone | MySqlMode | OraWallet | OraTns | OraNls => Page::Session,
+        }
+    }
+}
+
+/// The line under a page's name in the list: what is set there.
+/// `agents` is what agents may do here, in lower case ("ask before writes").
+pub fn page_summary(page: Page, p: &ConnectionProfile, agents: &str) -> String {
+    let or = |s: &str, d: &str| if s.trim().is_empty() { d.to_string() } else { s.trim().to_string() };
+    match page {
+        Page::Connection => {
+            if let Some(alias) = tns_alias(p) {
+                return format!("{}@{alias}", or(&p.user, p.engine.default_user()));
+            }
+            let host = or(&p.host, "localhost");
+            let db = if p.database.trim().is_empty() { String::new() } else { format!("/{}", p.database.trim()) };
+            format!("{}@{host}:{}{db}", or(&p.user, p.engine.default_user()), p.port)
+        }
+        Page::Safety => {
+            let safety = section_summary(SectionKey::Safety, p, 0);
+            if agents.is_empty() { safety } else { format!("{safety} · agents {agents}") }
+        }
+        Page::Ssh => section_summary(SectionKey::Ssh, p, 0),
+        Page::Tls => match p.tls_mode {
+            TlsMode::Off => "Off",
+            TlsMode::Prefer => "Preferred",
+            TlsMode::Require => "Required",
+            TlsMode::VerifyCa => "Required · verify CA",
+            TlsMode::VerifyFull => "Required · verify full",
+        }
+        .into(),
+        Page::Session => {
+            let mut parts: Vec<String> = Vec::new();
+            match p.engine {
+                Engine::Postgres => {
+                    let pg = section_summary(SectionKey::PgSettings, p, 0);
+                    if pg != "Default" {
+                        parts.push(pg);
+                    }
+                }
+                Engine::MySql => {
+                    let my = &p.engine_settings.mysql;
+                    parts.push(or(&my.charset, "utf8mb4"));
+                    if !my.time_zone.trim().is_empty() {
+                        parts.push(my.time_zone.trim().to_string());
+                    }
+                    if !my.sql_mode.trim().is_empty() {
+                        parts.push("own sql_mode".into());
+                    }
+                }
+                Engine::Oracle => {
+                    parts.push(if p.engine_settings.oracle.wallet.is_some() { "Wallet".into() } else { "No wallet".into() });
+                    if p.engine_settings.oracle.nls.iter().all(|(_, v)| v.trim().is_empty()) {
+                        parts.push("NLS default".into());
+                    } else {
+                        parts.push("own NLS".into());
+                    }
+                }
+            }
+            let sql = section_summary(SectionKey::SessionSql, p, 0);
+            if sql != "None" {
+                parts.push(format!("setup SQL: {}", sql.to_lowercase()));
+            }
+            if parts.is_empty() { "Default".into() } else { parts.join(" · ") }
+        }
+        Page::Connections => format!("Up to {} for queries", jnana_db::clamp_sessions(p.max_sessions)),
+    }
+}
+
+/// A problem with the SSH key file: `None` unless SSH signs in with a key
+/// file that isn't there. The path as typed (`~/.ssh/id_shop`).
+pub fn key_file_problem(typed: &str) -> Option<String> {
+    let t = typed.trim();
+    if t.is_empty() {
+        return Some("Choose the key file.".into());
+    }
+    (!crate::core_api::expand(t).is_file()).then(|| format!("No file at {t}."))
+}
+
+/// The footer's status line on an Edit: what saving does to the
+/// connection. `first` is the plain lead; `rest` follows in muted text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditStatus {
+    pub first: String,
+    pub rest: String,
+}
+
+pub fn edit_status(name: &str, open: bool, changes: &[Change], reconnect: bool) -> EditStatus {
+    if !open {
+        return EditStatus { first: "Not open, so changes apply the next time you connect.".into(), rest: String::new() };
+    }
+    if changes.is_empty() {
+        return EditStatus {
+            first: format!("{name} is open."),
+            rest: " Changes to where and how it connects reconnect it; the rest apply at once.".into(),
+        };
+    }
+    if reconnect {
+        let what = changes.iter().find(|c| !matches!(c.label, "Name" | "Tab colour" | "Query connections" | "Keep results")).map_or("A setting", |c| c.label);
+        return EditStatus {
+            first: format!("{what} changed, so {name} reconnects."),
+            rest: " Its tabs stay open with their unsaved work; an open transaction is rolled back.".into(),
+        };
+    }
+    EditStatus { first: "These apply at once.".into(), rest: format!(" {name} stays open.") }
 }
 
 /// "10,000".
@@ -342,12 +432,17 @@ pub const POOL_NOTE_IDLE: &str = "Connections open when a run needs one. Idle on
 pub const POOL_SERVER_HINT: &str = "Each is one more connection on the server, so keep the total within its limit.";
 
 /// Whether saving `new` over `old` on an open connection needs a
-/// reconnect: any change but the query connection limit and Keep results,
-/// which apply at once ("Save").
+/// reconnect: any change but the query connection limit, Keep results, the
+/// name and the tab colour, which apply at once ("Save").
 pub fn needs_reconnect(old: &ConnectionProfile, new: &ConnectionProfile) -> bool {
     let mut same = old.clone();
     same.max_sessions = new.max_sessions;
     same.keep_results = new.keep_results;
+    // A new name or tab colour shows at once: tabs read the saved profile (phase 11).
+    same.name = new.name.clone();
+    same.color = new.color;
+    // A group is only where it's listed (phase 11f).
+    same.group = new.group.clone();
     same != *new
 }
 
@@ -403,6 +498,8 @@ pub fn section_summary(key: SectionKey, p: &ConnectionProfile, tns_count: usize)
             let mut parts = Vec::new();
             if !pg.search_path.trim().is_empty() {
                 parts.push(format!("search_path {}", pg.search_path.trim()));
+            } else if p.opens_in().is_some() {
+                parts.push("search_path from Opens in".into());
             }
             if !pg.application_name.trim().is_empty() {
                 parts.push(pg.application_name.trim().to_string());
@@ -521,6 +618,27 @@ pub struct Change {
     pub new: String,
 }
 
+impl Change {
+    /// The page the changed setting is on.
+    pub fn page(&self) -> Page {
+        match self.label {
+            "Read-only" | "Confirm commits" | "Keep results" | "Reconnect" | "Row limit" | "Timeout" => Page::Safety,
+            "Query connections" => Page::Connections,
+            "TLS" | "CA certificate" | "Client cert" | "Client key" => Page::Tls,
+            l if l.starts_with("SSH") || l == "Jump hosts" => Page::Ssh,
+            "Session SQL" | "search_path" | "App name" | "Charset" | "Collation" | "Time zone" | "sql_mode" | "Wallet" | "NLS" => {
+                Page::Session
+            }
+            _ => Page::Connection,
+        }
+    }
+}
+
+/// "Was: localhost" under a changed field: the old value of `label`.
+pub fn was(changes: &[Change], label: &str) -> Option<String> {
+    changes.iter().find(|c| c.label == label).map(|c| format!("Was: {}", c.old))
+}
+
 fn opt(s: &Option<std::path::PathBuf>) -> String {
     s.as_ref().map(|p| p.display().to_string()).unwrap_or_default()
 }
@@ -547,6 +665,9 @@ pub fn changes(old: &ConnectionProfile, new: &ConnectionProfile) -> Vec<Change> 
     push("Port", old.port.to_string(), new.port.to_string());
     push(if new.engine == Engine::Oracle { "Service" } else { "Database" }, old.database.clone(), new.database.clone());
     push("User", old.user.clone(), new.user.clone());
+    let none = |g: &Option<String>, empty: &str| g.as_deref().map(crate::group_label).unwrap_or_else(|| empty.to_string());
+    push("Group", none(&old.group, "No group"), none(&new.group, "No group"));
+    push("Opens in", none(&old.opens_in, "Server default"), none(&new.opens_in, "Server default"));
     if old.password != new.password {
         out.push(Change { label: "Password", old: "••••".into(), new: if new.password.is_empty() { "None".into() } else { "New".into() } });
     }
@@ -680,21 +801,18 @@ mod tests {
     }
 
     #[test]
-    fn summarises_advanced_options() {
+    fn summarises_each_page() {
         let mut p = pg();
-        assert_eq!(advanced_summary(&p), "None");
-        p.tls_mode = TlsMode::Require;
-        assert_eq!(advanced_summary(&p), "TLS required");
-        p.ssh = Some(jnana_db::SshTunnel::new("bastion.nfs.internal", "deploy"));
+        assert_eq!(page_summary(Page::Tls, &p, ""), "Preferred");
+        assert_eq!(page_summary(Page::Ssh, &p, ""), "Off");
+        assert_eq!(page_summary(Page::Session, &p, ""), "Default");
         p.tls_mode = TlsMode::VerifyFull;
-        p.read_only = true;
-        assert_eq!(advanced_summary(&p), "SSH via bastion · TLS full · Read-only");
-        assert_eq!(advanced_summary(&ConnectionProfile::new(Engine::MySql)), "TLS preferred · utf8mb4");
-        assert_eq!(advanced_summary(&ConnectionProfile::new(Engine::Oracle)), "Session defaults");
-        p.row_limit = Some(10_000);
-        assert_eq!(section_summary(SectionKey::Safety, &p, 0), "Read-only, enforced by the server · 10,000 rows");
-        assert_eq!(section_summary(SectionKey::Tls, &p, 0), "Required · verify full");
-        assert_eq!(section_summary(SectionKey::Ssh, &p, 0), "Via bastion.nfs.internal");
+        p.ssh = Some(jnana_db::SshTunnel::new("bastion.nfs.internal", "deploy"));
+        assert_eq!(page_summary(Page::Tls, &p, ""), "Required · verify full");
+        assert_eq!(page_summary(Page::Ssh, &p, ""), "Via bastion.nfs.internal");
+        assert_eq!(page_summary(Page::Session, &ConnectionProfile::new(Engine::MySql), ""), "utf8mb4");
+        assert_eq!(page_summary(Page::Session, &ConnectionProfile::new(Engine::Oracle), ""), "No wallet · NLS default");
+        assert_eq!(Page::Session.title(Engine::Oracle), "Oracle session");
     }
 
     fn error(stage: Stage, kind: ConnectErrorKind, title: &str, hint: &str, fix: Option<Fix>) -> ConnectError {
@@ -848,7 +966,7 @@ mod tests {
         let old = p.clone();
         p.reconnect = ReconnectMode::Manual;
         assert_eq!(section_summary(SectionKey::Safety, &p, 0), "Confirm commits · Manual reconnect");
-        assert_eq!(advanced_summary(&p), "Confirm commits · Manual reconnect");
+        assert_eq!(page_summary(Page::Safety, &p, "ask before writes"), "Confirm commits · Manual reconnect · agents ask before writes");
         let c = changes(&old, &p);
         assert!(c.iter().any(|c| c.label == "Reconnect" && c.old == "Automatic" && c.new == "Manual"), "{c:?}");
         assert_eq!(section_summary(SectionKey::Safety, &old, 0), "Confirm commits");
@@ -857,9 +975,7 @@ mod tests {
     #[test]
     fn connections_section_for_every_engine() {
         for e in [Engine::Postgres, Engine::MySql, Engine::Oracle] {
-            let keys = SectionKey::for_engine(e);
-            let safety = keys.iter().position(|k| *k == SectionKey::Safety).unwrap();
-            assert_eq!(keys[safety + 1], SectionKey::Connections, "right after Safety");
+            assert_eq!(Page::Connections.sections(e), [SectionKey::Connections]);
         }
         let mut p = pg();
         assert_eq!(section_summary(SectionKey::Connections, &p, 0), "Up to 4 for queries · 1 for the schema");
@@ -867,7 +983,7 @@ mod tests {
         // Not only with Confirm commits any more.
         p.max_sessions = 6;
         assert_eq!(section_summary(SectionKey::Connections, &p, 0), "Up to 6 for queries · 1 for the schema");
-        assert_eq!(advanced_summary(&p), "Up to 6 connections");
+        assert_eq!(page_summary(Page::Connections, &p, ""), "Up to 6 for queries");
     }
 
     #[test]
