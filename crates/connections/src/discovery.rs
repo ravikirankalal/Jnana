@@ -255,6 +255,14 @@ impl Discovery {
         cx.notify();
     }
 
+    /// Imports one connection found outside a scan (Find DBeaver… on a
+    /// folder the user chose), as a scan would.
+    pub fn add_found(&mut self, candidate: Candidate, cx: &mut Context<Self>) {
+        self.import(candidate, cx);
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
     /// Tests: queue sign-in tries without running them (rows stay "Trying
     /// sign-in…" until [`Self::signed_in`] is called by hand).
     #[doc(hidden)]

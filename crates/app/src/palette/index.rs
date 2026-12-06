@@ -23,6 +23,7 @@ use jnana_db::{Environment, ObjectKind, QueryKey};
 use jnana_ui::AppIcon;
 use uuid::Uuid;
 
+use super::conns::{self, ConnGroup, ConnInfo};
 use super::matcher::{self, Match};
 use super::memory::Memory;
 
@@ -39,6 +40,8 @@ pub enum Scope {
     All,
     Actions,
     Tabs,
+    /// `+`: open, saved and found connections (phase 11b).
+    Connections,
     Tables,
     Files,
     Queries,
@@ -48,7 +51,8 @@ pub enum Scope {
 
 impl Scope {
     /// The scope tabs, in the order Tab cycles them.
-    pub const TABS: [Scope; 6] = [Scope::All, Scope::Actions, Scope::Tabs, Scope::Tables, Scope::Files, Scope::Queries];
+    pub const TABS: [Scope; 7] =
+        [Scope::All, Scope::Actions, Scope::Tabs, Scope::Connections, Scope::Tables, Scope::Files, Scope::Queries];
 
     /// The prefix typed first to search only this kind.
     pub fn prefix(self) -> Option<char> {
@@ -56,6 +60,7 @@ impl Scope {
             Scope::All => None,
             Scope::Actions => Some('>'),
             Scope::Tabs => Some('@'),
+            Scope::Connections => Some('+'),
             Scope::Tables => Some('#'),
             Scope::Files => Some('/'),
             Scope::Queries => Some('!'),
@@ -72,6 +77,7 @@ impl Scope {
             Scope::All => "All",
             Scope::Actions => "Actions",
             Scope::Tabs => "Tabs",
+            Scope::Connections => "Connections",
             Scope::Tables => "Tables",
             Scope::Files => "Files",
             Scope::Queries => "Recent queries",
@@ -83,7 +89,8 @@ impl Scope {
     pub fn description(self) -> &'static str {
         match self {
             Scope::Actions => "commands and pane commands, with shortcuts",
-            Scope::Tabs => "connection tabs, query tabs, saved connections",
+            Scope::Tabs => "query tabs and connection tabs",
+            Scope::Connections => "open, saved and found connections",
             Scope::Tables => "tables, views and functions in every open connection",
             Scope::Files => "saved .sql scripts",
             Scope::Queries => "from query history",
@@ -93,9 +100,10 @@ impl Scope {
 
     pub fn placeholder(self) -> &'static str {
         match self {
-            Scope::All | Scope::Help => "Search actions, tabs, tables, files and recent queries",
+            Scope::All | Scope::Help => "Search actions, tabs, connections, tables, files and recent queries",
             Scope::Actions => "Search actions",
-            Scope::Tabs => "Search connection tabs, query tabs and saved connections",
+            Scope::Tabs => "Search query tabs and connection tabs",
+            Scope::Connections => "Switch to or connect to a database…",
             Scope::Tables => "Search tables",
             Scope::Files => "Search files",
             Scope::Queries => "Search recent queries",
@@ -121,7 +129,8 @@ pub enum Kind {
     Action,
     QueryTab,
     ConnTab,
-    SavedConn,
+    /// A connection in the `+` scope: open, saved or found.
+    Conn,
     Table,
     Query,
     File,
@@ -133,7 +142,8 @@ impl Kind {
     pub fn scope(self) -> Scope {
         match self {
             Kind::Action => Scope::Actions,
-            Kind::QueryTab | Kind::ConnTab | Kind::SavedConn => Scope::Tabs,
+            Kind::QueryTab | Kind::ConnTab => Scope::Tabs,
+            Kind::Conn => Scope::Connections,
             Kind::Table => Scope::Tables,
             Kind::Query => Scope::Queries,
             Kind::File | Kind::Scratch => Scope::Files,
@@ -233,6 +243,8 @@ pub struct Item {
     pub favorite: bool,
     /// Last picked in the palette (unix seconds), if ever.
     pub used: Option<i64>,
+    /// Connections (`Kind::Conn`): its group, address and sign-in.
+    pub conn: Option<ConnInfo>,
     /// The order when nothing is typed: lower first (tab visits, history
     /// time, file time, catalog order).
     pub rank: u32,
@@ -320,6 +332,11 @@ pub enum Row {
     Item { item: usize, hits: Vec<usize>, with_conn: bool },
     /// A `?` row: Enter puts the prefix in the box.
     Prefix(Scope),
+    /// A connections group's header: its label and, on the right, how
+    /// many ("7 · 3 sign in").
+    Group { label: SharedString, meta: SharedString },
+    /// The Connections scope's last row, "+ New connection…" (the action).
+    NewConn { item: usize },
     /// "Showing 200 of 1,204 — keep typing to narrow".
     More { shown: usize, total: usize },
     /// A source with nothing in it yet: what it will hold, before the
@@ -378,13 +395,13 @@ pub fn asks_for_terminal_settings(query: &str) -> bool {
 
 impl Row {
     pub fn selectable(&self) -> bool {
-        matches!(self, Row::Top { .. } | Row::Item { .. } | Row::Prefix(_))
+        matches!(self, Row::Top { .. } | Row::Item { .. } | Row::Prefix(_) | Row::NewConn { .. })
     }
 
     /// The item the row shows, if it shows one.
     pub fn item(&self) -> Option<usize> {
         match self {
-            Row::Top { item, .. } | Row::Item { item, .. } => Some(*item),
+            Row::Top { item, .. } | Row::Item { item, .. } | Row::NewConn { item } => Some(*item),
             _ => None,
         }
     }
@@ -479,9 +496,33 @@ fn group_by<K: PartialEq + Clone>(ixs: &[usize], key: impl Fn(usize) -> K) -> Ve
 /// The rows for `scope` and `query` (trimmed by the caller). `front` is the
 /// connection in front: its tables and files are listed first.
 pub fn rows(items: &[Item], scope: Scope, query: &str, memory: &Memory, now: i64, front: Option<Uuid>) -> Vec<Row> {
+    rows_with(items, scope, query, memory, now, front, &Live::default())
+}
+
+/// What the Connections scope's rows need besides the items.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Live {
+    /// A scan is running: the found group counts "so far".
+    pub scanning: bool,
+    /// The selected item's key and its place in its group: it stays there
+    /// while the others re-sort (rows arriving live).
+    pub pin: Option<(String, usize)>,
+}
+
+/// [`rows`], with what the Connections scope's rows need of the scan.
+pub fn rows_with(
+    items: &[Item],
+    scope: Scope,
+    query: &str,
+    memory: &Memory,
+    now: i64,
+    front: Option<Uuid>,
+    live: &Live,
+) -> Vec<Row> {
     let query = query.trim();
     let mut rows = match scope {
         Scope::Help => help_rows(),
+        Scope::Connections => connection_rows(items, query, live),
         Scope::All if query.is_empty() => recent_rows(items),
         Scope::All => typed_rows(items, query, memory, now),
         scope => scope_rows(items, scope, query, memory, now, front),
@@ -529,7 +570,7 @@ fn empty_rows(items: &[Item], scope: Scope, front: Option<Uuid>) -> Option<Vec<R
             "Scripts you save, and .sql files in folders you add, show up here.",
             &["action:add-folder", "action:new-tab"],
         ),
-        Scope::Actions | Scope::Tabs | Scope::Help => return None,
+        Scope::Actions | Scope::Tabs | Scope::Connections | Scope::Help => return None,
     };
     let mut out = vec![Row::Note { title: title.into(), help: help.into() }];
     out.extend(
@@ -593,7 +634,8 @@ fn recent_rows(items: &[Item]) -> Vec<Row> {
 
 /// Something typed in All: the Top hit, then each kind's best matches.
 fn typed_rows(items: &[Item], query: &str, memory: &Memory, now: i64) -> Vec<Row> {
-    let mut scored = score_all(items, query, memory, now, |_| true);
+    // A connection tab is listed once, as its connection.
+    let mut scored = score_all(items, query, memory, now, |i| i.kind != Kind::ConnTab);
     if scored.is_empty() {
         return Vec::new();
     }
@@ -604,8 +646,8 @@ fn typed_rows(items: &[Item], query: &str, memory: &Memory, now: i64) -> Vec<Row
     let mut out = vec![Row::Header { label: "Top hit".into(), conn: None, show_all: None }, Row::Top { item: top.item, hits: top.hits }];
     let groups: [(&str, &[Kind]); 6] = [
         ("Tables", &[Kind::Table]),
-        ("Tabs", &[Kind::QueryTab, Kind::ConnTab]),
-        ("Saved connections", &[Kind::SavedConn]),
+        ("Tabs", &[Kind::QueryTab]),
+        ("Connections", &[Kind::Conn]),
         ("Recent queries", &[Kind::Query]),
         ("Files", &[Kind::Scratch, Kind::File]),
         ("Actions", &[Kind::Action]),
@@ -679,8 +721,6 @@ fn scope_rows(items: &[Item], scope: Scope, query: &str, memory: &Memory, now: i
             }
             let conns: Vec<usize> = ordered.iter().copied().filter(|&ix| items[ix].kind == Kind::ConnTab).collect();
             push_group(&mut out, items, "Connection tabs", with_hits(conns), None);
-            let saved: Vec<usize> = ordered.iter().copied().filter(|&ix| items[ix].kind == Kind::SavedConn).collect();
-            push_group(&mut out, items, "Saved connections, not open", with_hits(saved), None);
         }
         Scope::Files => {
             // Each connection's scratch file first, then the .sql files.
@@ -707,12 +747,67 @@ fn scope_rows(items: &[Item], scope: Scope, query: &str, memory: &Memory, now: i
             // 7.10). The header names the shortcut that opens it.
             push_group(&mut out, items, recent_queries_label(), with_hits(ordered.clone()), None);
         }
-        Scope::All | Scope::Help => {}
+        Scope::All | Scope::Connections | Scope::Help => {}
     }
     if total > shown {
         out.push(Row::More { shown, total });
     }
     out
+}
+
+/// The Connections scope: Open, Saved, then found ones, each in its own
+/// order (`conns::order_group`), the selected one kept where it was; then
+/// "+ New connection…".
+fn connection_rows(items: &[Item], query: &str, live: &Live) -> Vec<Row> {
+    let mut out = Vec::new();
+    for group in [ConnGroup::Open, ConnGroup::Saved, ConnGroup::Found] {
+        let mut hits: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+        let mut list: Vec<(usize, &ConnInfo, &str, bool, Option<i64>)> = items
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, item)| {
+                let info = item.conn.as_ref().filter(|c| item.kind == Kind::Conn && c.group == group)?;
+                if !query.is_empty() {
+                    hits.insert(ix, item.matches(query)?.hits);
+                }
+                Some((ix, info, item.label.as_ref(), item.current, item.used))
+            })
+            .collect();
+        if list.is_empty() {
+            continue;
+        }
+        conns::order_group(group, &mut list);
+        let mut order: Vec<usize> = list.iter().map(|r| r.0).collect();
+        if let Some((key, at)) = &live.pin
+            && let Some(selected) = order.iter().copied().find(|&ix| items[ix].key == *key)
+        {
+            conns::pin_in_place(&mut order, &selected, *at);
+        }
+        let infos: Vec<&ConnInfo> = order.iter().filter_map(|&ix| items[ix].conn.as_ref()).collect();
+        let meta = conns::group_meta(group, &infos, live.scanning);
+        out.push(Row::Group { label: group.label().into(), meta: meta.into() });
+        out.extend(order.into_iter().map(|ix| Row::Item { item: ix, hits: hits.remove(&ix).unwrap_or_default(), with_conn: false }));
+    }
+    if let Some(item) = items.iter().position(|i| i.key == NEW_CONNECTION) {
+        out.push(Row::NewConn { item });
+    }
+    out
+}
+
+/// The New connection action's key.
+pub const NEW_CONNECTION: &str = "action:new-connection";
+
+/// The row selected when the rows are new: the first that isn't the tab
+/// you are on ("This tab" is listed, never selected first).
+pub fn first_pick(items: &[Item], rows: &[Row], selectable: &[usize]) -> usize {
+    selectable.iter().position(|&r| rows[r].item().is_none_or(|i| !items[i].current)).unwrap_or(0)
+}
+
+/// The place of row `row` in its connections group (0 the first after the
+/// header), to keep it there across a re-sort.
+pub fn place_in_group(rows: &[Row], row: usize) -> Option<usize> {
+    let header = rows[..=row.min(rows.len().saturating_sub(1))].iter().rposition(|r| matches!(r, Row::Group { .. }))?;
+    Some(row - header - 1)
 }
 
 /// Which actions group an item belongs to.
@@ -767,6 +862,7 @@ pub(crate) mod tests {
             previous: false,
             favorite: false,
             used: None,
+            conn: None,
             rank: 0,
             target: Target::Command(0),
         }
@@ -801,6 +897,8 @@ pub(crate) mod tests {
                 Row::Top { item, .. } => format!("TOP {}", items[*item].label),
                 Row::Item { item, .. } => items[*item].label.to_string(),
                 Row::Prefix(s) => format!("{}", s.prefix().unwrap()),
+                Row::Group { label, meta } => format!("## {label} [{meta}]"),
+                Row::NewConn { item } => format!("NEW {}", items[*item].label),
                 Row::More { shown, total } => format!("more {shown}/{total}"),
                 Row::Note { title, .. } => format!("NOTE {title}"),
                 Row::Hint { text, .. } => format!("HINT {text}"),
@@ -950,7 +1048,7 @@ pub(crate) mod tests {
             on(item(Kind::QueryTab, "orders report"), s, "shop"),
             here,
             item(Kind::ConnTab, "shop"),
-            item(Kind::SavedConn, "nfs-uat"),
+            item(Kind::Conn, "nfs-uat"),
         ];
         let rows = rows(&items, Scope::Tabs, "", &Memory::default(), 0, None);
         assert_eq!(
@@ -965,9 +1063,8 @@ pub(crate) mod tests {
                 "# Connection tabs",
                 "shop",
                 "nfs-prod",
-                "# Saved connections, not open",
-                "nfs-uat",
-            ]
+            ],
+            "saved connections are in the + scope now"
         );
     }
 
@@ -1112,6 +1209,116 @@ pub(crate) mod tests {
         assert_eq!(t.detail_text(false), "public");
         let tab = on(item(Kind::QueryTab, "Query 1"), s, "shop");
         assert_eq!(tab.detail_text(true), "shop");
-        assert_eq!(help_rows().iter().filter(|r| r.selectable()).count(), 5);
+        assert_eq!(help_rows().iter().filter(|r| r.selectable()).count(), 6);
+    }
+
+    fn conn(label: &str, group: ConnGroup, state: conns::ConnState) -> Item {
+        let mut i = item(Kind::Conn, label);
+        i.conn = Some(ConnInfo {
+            group,
+            engine: jnana_db::Engine::Postgres,
+            address: "localhost:5432/shop".into(),
+            state,
+            fresh: false,
+            visit: u32::MAX,
+            origin: None,
+        });
+        i
+    }
+
+    fn connections_items() -> Vec<Item> {
+        use conns::{ConnState as S, Sign};
+        let ok = || S::Sign(Sign::Ok { user: "u".into(), server: "PostgreSQL 16".into() });
+        let mut this_tab = conn("shop-maria", ConnGroup::Open, S::Connected);
+        this_tab.current = true;
+        this_tab.conn.as_mut().unwrap().visit = 0;
+        let mut previous = conn("shop-pg", ConnGroup::Open, S::Connected);
+        previous.previous = true;
+        previous.conn.as_mut().unwrap().visit = 1;
+        let mut new_conn = item(Kind::Action, "New connection…");
+        new_conn.key = NEW_CONNECTION.into();
+        vec![
+            this_tab,
+            conn("analytics", ConnGroup::Found, S::Sign(Sign::NoPassword)),
+            conn("shop-prod", ConnGroup::Found, ok()),
+            previous,
+            conn("ora-free", ConnGroup::Saved, ok()),
+            conn("BILL", ConnGroup::Found, S::Sign(Sign::Refused { message: String::new(), server: None })),
+            conn("reports", ConnGroup::Found, ok()),
+            new_conn,
+        ]
+    }
+
+    #[test]
+    fn connections_are_open_saved_then_found_by_sign_in() {
+        let items = connections_items();
+        let rows = rows(&items, Scope::Connections, "", &Memory::default(), 0, None);
+        assert_eq!(
+            labels(&items, &rows),
+            vec![
+                "## Open [2]",
+                "shop-pg",
+                "shop-maria",
+                "## Saved [1]",
+                "ora-free",
+                "## Found on this computer, imported [4 · 2 sign in]",
+                "reports",
+                "shop-prod",
+                "analytics",
+                "BILL",
+                "NEW New connection…",
+            ],
+            "board ConnPlusMenu"
+        );
+        let selectable = selectable(&rows);
+        assert_eq!(first_pick(&items, &rows, &selectable), 0, "the previous tab first");
+        // Typed: groups keep their order, New connection stays last.
+        let typed = labels(&items, &super::rows(&items, Scope::Connections, "shop", &Memory::default(), 0, None));
+        assert_eq!(typed, vec!["## Open [2]", "shop-pg", "shop-maria", "## Found on this computer, imported [1 · 1 sign in]", "shop-prod", "NEW New connection…"]);
+        // While scanning the found ones count "so far".
+        let live = Live { scanning: true, pin: None };
+        let scanning = labels(&items, &rows_with(&items, Scope::Connections, "", &Memory::default(), 0, None, &live));
+        assert!(scanning.contains(&"## Found on this computer, imported [4 so far · 2 sign in]".to_string()));
+    }
+
+    #[test]
+    fn this_tab_alone_is_never_selected_first() {
+        let items: Vec<Item> = connections_items().into_iter().filter(|i| i.label != "shop-pg").collect();
+        let rows = rows(&items, Scope::Connections, "", &Memory::default(), 0, None);
+        let selectable = selectable(&rows);
+        let pick = first_pick(&items, &rows, &selectable);
+        assert_eq!(rows[selectable[pick]].item().map(|i| items[i].label.to_string()).as_deref(), Some("ora-free"));
+    }
+
+    #[test]
+    fn the_selected_connection_keeps_its_place_while_others_re_sort() {
+        use conns::{ConnState as S, Sign};
+        let mut items = connections_items();
+        let rows0 = rows(&items, Scope::Connections, "", &Memory::default(), 0, None);
+        // BILL is selected, last of the found ones.
+        let bill = rows0.iter().position(|r| r.item().is_some_and(|i| items[i].label == "BILL")).unwrap();
+        let at = place_in_group(&rows0, bill).unwrap();
+        assert_eq!(at, 3);
+        // A new one arrives and signs in: it sorts ahead of BILL.
+        items.push(conn("crm", ConnGroup::Found, S::Sign(Sign::Ok { user: "u".into(), server: String::new() })));
+        let key = items.iter().find(|i| i.label == "BILL").unwrap().key.clone();
+        let live = Live { scanning: true, pin: Some((key, at)) };
+        let rows1 = rows_with(&items, Scope::Connections, "", &Memory::default(), 0, None, &live);
+        let bill1 = rows1.iter().position(|r| r.item().is_some_and(|i| items[i].label == "BILL")).unwrap();
+        assert_eq!(bill1, bill, "the selected row doesn't move");
+        assert_eq!(place_in_group(&rows1, bill1), Some(at));
+    }
+
+    #[test]
+    fn in_all_connections_are_one_group_and_tabs_only_query_tabs() {
+        let mut items = connections_items();
+        items.push(item(Kind::ConnTab, "shop-pg"));
+        let rows = rows(&items, Scope::All, "shop-p", &Memory::default(), 0, None);
+        let shown = labels(&items, &rows);
+        assert_eq!(shown.iter().filter(|l| l.ends_with("shop-pg")).count(), 1, "listed once: {shown:?}");
+        assert!(shown.contains(&"# Connections".to_string()), "{shown:?}");
+        assert_eq!(Scope::from_prefix('+'), Some(Scope::Connections));
+        assert_eq!(Scope::Tabs.step(true), Scope::Connections);
+        assert_eq!(Scope::Connections.step(true), Scope::Tables);
     }
 }

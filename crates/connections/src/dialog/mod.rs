@@ -94,6 +94,9 @@ pub enum Section {
     Engine,
     SessionSql,
     PasswordSource,
+    /// The Connection page with the password field focused ("Enter
+    /// password…" on a found connection without a working one).
+    Password,
 }
 
 /// What the dialog is for.
@@ -545,10 +548,14 @@ impl ConnectionDialog {
                     this.origin = Origin::Existing;
                     this.fill(&profile, window, cx);
                     this.step = Step::Form;
-                    if let Some(section) = section {
+                    if let Some(section) = section.filter(|s| *s != Section::Password) {
                         this.page = Page::of(this.section_key(section));
                     }
-                    this.pending_focus = Some(if section == Some(Section::Ssh) { Focus::SshHost } else { Focus::Name });
+                    this.pending_focus = Some(match section {
+                        Some(Section::Ssh) => Focus::SshHost,
+                        Some(Section::Password) => Focus::Password,
+                        _ => Focus::Name,
+                    });
                 } else {
                     this.enter(Entry::Start, window, cx);
                 }
@@ -575,6 +582,8 @@ impl ConnectionDialog {
             (Section::Engine, Engine::Oracle) => SectionKey::OraWallet,
             (Section::SessionSql, _) => SectionKey::SessionSql,
             (Section::PasswordSource, _) => SectionKey::PasswordSource,
+            // The Connection page itself: the caller never asks for its key.
+            (Section::Password, _) => SectionKey::PasswordSource,
         }
     }
 

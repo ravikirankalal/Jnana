@@ -92,6 +92,10 @@ pub struct ConnectionProfile {
     /// default for every connection, Production included). Run records are
     /// kept either way.
     pub keep_results: bool,
+    /// Where Jnana found this connection on the computer (phase 11b); none
+    /// for one the user made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<crate::found::Origin>,
 }
 
 /// What happens after the session of a connection is lost.
@@ -321,6 +325,7 @@ impl std::fmt::Debug for ConnectionProfile {
             .field("reconnect", &self.reconnect)
             .field("max_sessions", &self.max_sessions)
             .field("keep_results", &self.keep_results)
+            .field("origin", &self.origin)
             .finish()
     }
 }
@@ -494,6 +499,7 @@ impl ConnectionProfile {
             p.name.clear();
             p.environment = None;
             p.color = None;
+            p.origin = None;
             p
         };
         strip(self) == strip(other)
@@ -528,6 +534,7 @@ impl ConnectionProfile {
             reconnect: ReconnectMode::Automatic,
             max_sessions: DEFAULT_MAX_SESSIONS,
             keep_results: true,
+            origin: None,
         }
     }
 
@@ -666,6 +673,9 @@ struct ProfileFile {
     /// Before phase 7: none (on).
     #[serde(default = "default_keep_results")]
     keep_results: bool,
+    /// Before phase 11b: none.
+    #[serde(default)]
+    origin: Option<crate::found::Origin>,
 }
 
 fn default_max_sessions() -> u8 {
@@ -724,6 +734,7 @@ impl From<ProfileFile> for ConnectionProfile {
             reconnect: f.reconnect.unwrap_or(ReconnectMode::default_for(f.environment)),
             max_sessions: clamp_sessions(f.max_sessions),
             keep_results: f.keep_results,
+            origin: f.origin,
         }
     }
 }

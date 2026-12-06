@@ -21,6 +21,7 @@ use jnana_ui::AppIcon;
 use uuid::Uuid;
 
 use super::commands::PaletteCommand;
+use super::conns::{self, ConnGroup, ConnInfo, ConnState, Sign};
 use super::index::{Item, Kind, QueryFile, Target};
 use super::memory::Memory;
 
@@ -404,7 +405,8 @@ pub fn gather(
         }
     }
 
-    // Connection tabs, then the saved connections not open.
+    // Connection tabs (the `@` scope); every connection, open, saved or
+    // found, is listed once more in the `+` scope.
     let registry = ConnectionRegistry::global(cx).read(cx);
     let mut saved: Vec<(Uuid, String, jnana_db::Engine, Option<jnana_db::Environment>)> = registry
         .profiles()
@@ -428,22 +430,7 @@ pub fn gather(
             ..base(Kind::ConnTab, key, name)
         });
     }
-    for (rank, (id, name, engine, env)) in saved.iter().enumerate() {
-        if open.is_open(*id) {
-            continue;
-        }
-        let key = format!("conn:{id}");
-        items.push(Item {
-            detail: engine.label().into(),
-            meta: ago_used(&key).into(),
-            env: *env,
-            icon: AppIcon::Database,
-            used: used(&key),
-            rank: rank as u32,
-            target: Target::Connection(*id),
-            ..base(Kind::SavedConn, key, name.clone())
-        });
-    }
+    items.extend(connection_items(open, memory, cx));
 
     // Tables, views and materialized views of every open connection.
     for (conn_rank, id) in order.iter().enumerate() {
@@ -559,9 +546,112 @@ fn base(kind: Kind, key: String, label: impl Into<SharedString>) -> Item {
         previous: false,
         favorite: false,
         used: None,
+        conn: None,
         rank: 0,
         target: Target::Command(0),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Connections (the `+` scope)
+// ---------------------------------------------------------------------------
+
+/// The palette's copy of a sign-in result.
+pub fn sign_of(sign: jnana_connections::SignIn) -> Sign {
+    use jnana_connections::SignIn as S;
+    match sign {
+        S::Untried => Sign::Untried,
+        S::Trying => Sign::Trying,
+        S::Ok { user, server } => Sign::Ok { user, server },
+        S::NoPassword => Sign::NoPassword,
+        S::Refused { message, server } => Sign::Refused { message, server },
+        S::Unreachable { message } => Sign::Unreachable { message },
+        S::NeedsYou { what } => Sign::NeedsYou { what },
+    }
+}
+
+fn unix(t: std::time::SystemTime) -> Option<i64> {
+    t.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs() as i64)
+}
+
+/// Where a found profile came from, as the details show it.
+fn origin_of(p: &jnana_db::ConnectionProfile) -> Option<conns::Origin> {
+    let o = p.origin.as_ref()?;
+    Some(conns::Origin {
+        sources: o
+            .sources
+            .iter()
+            .map(|s| conns::FoundIn { label: s.label.clone(), detail: s.detail.clone(), has_password: s.has_password })
+            .collect(),
+        scripts: o.scripts,
+        history: o.history,
+        tried_at: o.last_sign_in.as_ref().and_then(|(_, at)| unix(*at)),
+    })
+}
+
+/// Every connection: those with a tab open (Open), those the user made
+/// (Saved) and those found on this computer (Found), with their status
+/// from the registry and `Discovery`.
+pub fn connection_items(open: &OpenTabs, memory: &Memory, cx: &App) -> Vec<Item> {
+    let registry = ConnectionRegistry::global(cx).read(cx);
+    let discovery = jnana_connections::Discovery::try_global(cx).map(|d| d.read(cx));
+    // How recently each open connection was in front: the latest visit to
+    // any of its query tabs (the one in front counts as the latest).
+    let tab_conn: HashMap<EntityId, Uuid> =
+        open.connections.iter().flat_map(|c| c.tabs.iter().map(move |t| (t.entity_id(), c.id))).collect();
+    let mut visits: Vec<Uuid> = Vec::new();
+    for id in open.active.into_iter().chain(open.visited.iter().rev().filter_map(|t| tab_conn.get(t).copied())) {
+        if !visits.contains(&id) {
+            visits.push(id);
+        }
+    }
+    let previous = visits.iter().copied().find(|id| Some(*id) != open.active && open.is_open(*id));
+    let mut items = Vec::new();
+    for p in registry.profiles() {
+        let id = p.id;
+        let is_open = open.is_open(id);
+        let group = if is_open {
+            ConnGroup::Open
+        } else if p.origin.is_some() {
+            ConnGroup::Found
+        } else {
+            ConnGroup::Saved
+        };
+        let state = if is_open {
+            match registry.status(id) {
+                ConnStatus::Connected => ConnState::Connected,
+                ConnStatus::Connecting => ConnState::Connecting,
+                ConnStatus::Failed(why) => ConnState::Failed(why),
+                ConnStatus::Idle => ConnState::Connecting,
+            }
+        } else {
+            ConnState::Sign(discovery.map(|d| sign_of(d.sign_in(id))).unwrap_or(Sign::Untried))
+        };
+        let key = format!("conn:{id}");
+        let visit = visits.iter().position(|v| *v == id).map(|p| p as u32).unwrap_or(u32::MAX);
+        let address = p.target();
+        items.push(Item {
+            detail: address.clone().into(),
+            env: p.environment,
+            icon: AppIcon::Database,
+            current: is_open && open.active == Some(id),
+            previous: previous == Some(id),
+            used: memory.get(&key).map(|u| u.last),
+            keywords: format!("{} {}", p.engine.label(), p.host).into(),
+            conn: Some(ConnInfo {
+                group,
+                engine: p.engine,
+                address: address.into(),
+                state,
+                fresh: discovery.is_some_and(|d| d.is_fresh(id)),
+                visit,
+                origin: origin_of(p),
+            }),
+            target: Target::Connection(id),
+            ..base(Kind::Conn, key, p.display_name())
+        });
+    }
+    items
 }
 
 // ---------------------------------------------------------------------------

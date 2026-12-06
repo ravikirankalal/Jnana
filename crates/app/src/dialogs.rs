@@ -15,6 +15,8 @@ pub enum EditSection {
     /// The connection itself: host, database, user, password.
     #[default]
     Connection,
+    /// The connection page with the password field focused ("Enter password…").
+    Password,
     Ssh,
     Tls,
     Safety,
@@ -28,7 +30,7 @@ impl EditSection {
         match self {
             EditSection::Ssh => "Edit SSH…",
             EditSection::Tls => "Edit TLS…",
-            EditSection::Safety | EditSection::Connections | EditSection::Connection => "Edit connection…",
+            EditSection::Safety | EditSection::Connections | EditSection::Connection | EditSection::Password => "Edit connection…",
         }
     }
 }
@@ -56,6 +58,7 @@ pub fn new_connection(window: &mut Window, cx: &mut App) {
 pub fn edit_connection(id: Uuid, section: EditSection, window: &mut Window, cx: &mut App) {
     let section = match section {
         EditSection::Connection => None,
+        EditSection::Password => Some(Section::Password),
         EditSection::Ssh => Some(Section::Ssh),
         EditSection::Tls => Some(Section::Tls),
         EditSection::Safety => Some(Section::Safety),

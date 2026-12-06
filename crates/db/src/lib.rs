@@ -9,6 +9,7 @@ pub mod engine;
 pub mod control;
 pub mod discover;
 pub mod fmt;
+pub mod found;
 pub mod gate;
 pub mod history;
 pub mod import;
