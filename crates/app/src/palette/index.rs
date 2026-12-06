@@ -212,6 +212,8 @@ pub struct QueryInfo {
     pub write: bool,
     /// Its runs, newest first: time and whether it worked.
     pub ticks: Vec<(Duration, bool)>,
+    /// The distinct names its runs carried.
+    pub run_names: usize,
     /// In an open tab or an open file: listed first in Queries.
     pub open: bool,
     /// The day of its latest run, as its group says it ("Today").

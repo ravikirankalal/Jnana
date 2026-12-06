@@ -210,12 +210,12 @@ fn query_place(
     }
 }
 
-/// A query's Runs fact: "5", "2, both by Claude Code"; with the results
-/// History keeps once counted, "48, 3 results kept".
-/// TODO(phase12 schema 4): "5, under 2 names" needs the names of its runs.
-fn runs_fact(runs: u64, name: Option<&super::qnames::QName>, kept: Option<u64>) -> String {
+/// A query's Runs fact: "5", "5, under 2 names", "2, both by Claude
+/// Code"; with the results History keeps once counted, "48, 3 results kept".
+fn runs_fact(runs: u64, names: usize, name: Option<&super::qnames::QName>, kept: Option<u64>) -> String {
     let mut out = fmt::count(runs);
     match name.map(|n| &n.by) {
+        _ if names > 1 => out.push_str(&format!(", under {names} names")),
         Some(super::qnames::NamedBy::Agent(agent)) if runs == 2 => out.push_str(&format!(", both by {agent}")),
         Some(super::qnames::NamedBy::Agent(agent)) if runs > 2 => out.push_str(&format!(", all by {agent}")),
         _ => {}
@@ -313,7 +313,7 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
                 out.facts.push(fact("Last run", format!("{}, failed: {}", since(*at), summary.lines().next().unwrap_or_default())));
             }
             if *runs > 0 {
-                out.facts.push(fact("Runs", runs_fact(*runs, q.name.as_ref(), cx.kept)));
+                out.facts.push(fact("Runs", runs_fact(*runs, q.run_names, q.name.as_ref(), cx.kept)));
                 out.ticks = q.ticks.clone();
             }
             if let Some(was) = q.name.as_ref().and_then(|n| n.was.clone()) {
@@ -482,7 +482,8 @@ mod tests {
         assert_eq!(fact_of("Tables").as_deref(), Some("refunds, customers"));
         assert!(p.query_actions);
         assert!(!preview(&crate::palette::index::tests::item(Kind::File, "a.sql"), &pcx).query_actions);
-        assert_eq!(runs_fact(2, Some(&QName::new("x", NamedBy::Agent("Claude Code".into()))), None), "2, both by Claude Code");
+        assert_eq!(runs_fact(5, 2, None, None), "5, under 2 names", "board Search");
+        assert_eq!(runs_fact(2, 1, Some(&QName::new("x", NamedBy::Agent("Claude Code".into()))), None), "2, both by Claude Code");
     }
 
     #[test]

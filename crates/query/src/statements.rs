@@ -124,13 +124,6 @@ impl Statements {
     }
 }
 
-/// A statement's first line, as the Statements dialog lists it (trailing
-/// space dropped; the dialog shortens what does not fit).
-pub fn first_line_of<'a>(text: &'a str, statement: &Statement) -> &'a str {
-    let rest = text.get(statement.range.clone()).unwrap_or_default();
-    rest.lines().next().unwrap_or_default().trim_end()
-}
-
 /// Whether `statement` (number `number`, 1-based) matches the dialog's
 /// search: its number, or words of its name and text in any case.
 pub fn matches_search(text: &str, statement: &Statement, number: usize, query: &str) -> bool {
@@ -242,7 +235,6 @@ mod tests {
     fn the_dialog_shows_first_lines_and_searches_words() {
         let s = Statements::parse(FILE, Engine::Postgres);
         let update = s.get(2).unwrap();
-        assert_eq!(first_line_of(FILE, update), "UPDATE t SET a = 1");
         assert!(matches_search(FILE, update, 3, "3"));
         assert!(matches_search(FILE, update, 3, "where update"));
         assert!(!matches_search(FILE, update, 3, "select"));

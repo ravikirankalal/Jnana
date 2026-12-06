@@ -93,7 +93,7 @@ actions!(
     ]
 );
 
-/// [`ShowHistory`]: "Recent queries", the palette in its `!` scope. ⌘Y on
+/// [`ShowHistory`]: "Queries", the palette in its `!` scope. ⌘Y on
 /// macOS, Ctrl+H elsewhere, in every context (phase 7, decision 8).
 pub const SHOW_HISTORY_KEYS: &str = if cfg!(target_os = "macos") { "cmd-y" } else { "ctrl-h" };
 
@@ -132,7 +132,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-b", Box::new(ToggleSidebar), None, cx),
         key_binding("secondary-j", Box::new(ToggleActivity), None, cx),
         key_binding("secondary-q", Box::new(Quit), None, cx),
-        // Recent queries everywhere, a query tab and a terminal included.
+        // Queries everywhere, a query tab and a terminal included.
         key_binding(SHOW_HISTORY_KEYS, Box::new(ShowHistory), None, cx),
         key_binding("secondary-shift-w", Box::new(CloseWindow), None, cx),
         key_binding("secondary-enter", Box::new(RunStatement), Some(QUERY_CONTEXT), cx),
@@ -234,7 +234,7 @@ pub fn shortcut_reference() -> Vec<(&'static str, Box<dyn Action>, Option<&'stat
         ("Save all", Box::new(SaveAll), None),
         ("Close tab", Box::new(CloseTab), None),
         ("New connection", Box::new(NewConnection), None),
-        ("Recent queries", Box::new(ShowHistory), None),
+        ("Queries", Box::new(ShowHistory), None),
         ("Rename tab", Box::new(RenameTab), None),
         ("Previous connection tab", Box::new(PrevConnectionTab), None),
         ("Next connection tab", Box::new(NextConnectionTab), None),
@@ -283,7 +283,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn the_documented_shortcuts_are_bound(cx: &mut TestAppContext) {
-        // CLAUDE.md's list, plus tab switching and Recent queries.
+        // CLAUDE.md's list, plus tab switching and Queries.
         cx.update(|cx| {
             bind_keys(cx);
             let expected: Vec<(&str, Box<dyn Action>)> = vec![

@@ -54,7 +54,7 @@ fn find_query(ui: &Ui, cx: &mut TestAppContext, text: &str) {
     ui.press(cx, "secondary-k");
     ui.look(cx, |w, _| assert!(shown(w, "command"), "⌘K opens the palette"));
     ui.type_text(cx, &format!("!{text}"));
-    ui.look(cx, |w, _| assert!(has_visible_label(w, "Scope: Recent queries")));
+    ui.look(cx, |w, _| assert!(has_visible_label(w, "Scope: Queries")));
 }
 
 /// Lets the palette's exit transition (and anything it scheduled) finish.

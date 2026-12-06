@@ -203,6 +203,8 @@ pub struct RecentQuery {
     /// Its latest runs, newest first: time and whether each worked (the
     /// run strip).
     pub ticks: Vec<(Duration, bool)>,
+    /// The distinct names its runs read carried ("5, under 2 names").
+    pub run_names: usize,
     /// The file it opens in: that of the newest run not started from the
     /// palette (a palette run goes back to the query's own file, so it
     /// doesn't move the query away from it).
@@ -226,7 +228,8 @@ fn with_runs(history: &History, summaries: Vec<QuerySummary>) -> Vec<RecentQuery
         .map(|summary| {
             let runs = history.runs(summary.key, &RunFilter::default(), None, RUNS_READ).map(|p| p.runs).unwrap_or_default();
             let ticks = runs.iter().map(|r| (r.elapsed, r.ok)).collect();
-            RecentQuery { file: file_of(&runs), last: runs.into_iter().next(), ticks, summary }
+            let run_names = runs.iter().filter_map(|r| r.name.as_deref()).collect::<HashSet<&str>>().len();
+            RecentQuery { file: file_of(&runs), last: runs.into_iter().next(), ticks, run_names, summary }
         })
         .collect()
 }
@@ -487,6 +490,7 @@ pub fn query_items(
                     place: place.into(),
                     write,
                     ticks: q.ticks.clone(),
+                    run_names: q.run_names,
                     open: tab.is_some(),
                     day: day_label(s.last_run, local_now).into(),
                     // TODO(phase12): History doesn't record Jnana's own
@@ -1112,6 +1116,7 @@ mod tests {
             },
             last: None,
             ticks: vec![(Duration::from_millis(5), true)],
+            run_names: 0,
             file: None,
         }
     }

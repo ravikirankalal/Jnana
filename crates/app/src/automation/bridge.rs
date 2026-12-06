@@ -357,7 +357,7 @@ pub fn tool_list() -> Vec<Value> {
         // The palette.
         json!({
             "name": "palette_open",
-            "description": "Opens the ⌘K palette (scope queries opens Recent queries, ⌘Y; another scope types its prefix) and types the query into its box. Returns palette_read.",
+            "description": "Opens the ⌘K palette (scope queries opens Queries, ⌘Y; another scope types its prefix) and types the query into its box. Returns palette_read.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

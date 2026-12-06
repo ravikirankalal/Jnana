@@ -1872,6 +1872,52 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_filter_finds_query_names_and_opens_at_the_statement(cx: &mut TestAppContext) {
+        let (_, view, jnana) = boot(cx);
+        let month_end = jnana.join("month_end.sql");
+        std::fs::write(&month_end, "-- jnana: Revenue by country this month\nselect 1;\n\nselect 2;\n-- jnana: Orders still open\nselect 3;\n").unwrap();
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let sink = opened.clone();
+        cx.update(|cx| {
+            cx.subscribe(&view, move |_, event: &jnana_ui::intent::Intent, _| sink.borrow_mut().push(event.clone())).detach();
+        });
+        view.update(cx, |v, cx| {
+            v.searches.clear();
+            v.query = "still open".into();
+            v.rebuild(cx);
+        });
+        cx.run_until_parked();
+        assert!(has(&view, cx, script_id(&month_end)), "the file shows for a query's name");
+        assert!(has(&view, cx, query_id(&month_end, 3)), "with the matching query under it");
+        assert!(!has(&view, cx, query_id(&month_end, 1)), "only the matches");
+        view.update(cx, |v, cx| {
+            let Some(Node::Query { path, line, .. }) = v.nodes.get(&query_id(&month_end, 3)).cloned() else { panic!("a query row") };
+            assert_eq!(line, 5);
+            v.open_at(&path, line, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(opened.borrow().as_slice(), [jnana_ui::intent::Intent::OpenFileAt { path: month_end.clone(), connection: None, line: 5 }]);
+    }
+
+    #[gpui_kit::test]
+    fn a_script_opens_to_its_queries_with_query_n_labels(cx: &mut TestAppContext) {
+        let (_, view, jnana) = boot(cx);
+        let refunds = jnana.join("refund_audit.sql");
+        std::fs::write(&refunds, "select 1;\n-- jnana: Refunds without a matching payment\nselect 2;\n").unwrap();
+        view.update(cx, |v, cx| v.refresh_folder(&jnana, cx));
+        cx.run_until_parked();
+        view.update(cx, |v, cx| v.toggle_script(&refunds, cx));
+        cx.run_until_parked();
+        let labels = view.read_with(cx, |v, cx| {
+            let tree = v.tree.read(cx);
+            [query_id(&refunds, 1), query_id(&refunds, 2)].map(|id| tree.index_of(&id).and_then(|ix| tree.entry(ix)).map(|e| e.item().label.to_string()))
+        });
+        assert_eq!(labels, [Some("Query 1".to_string()), Some("Refunds without a matching payment".to_string())]);
+        // Query N is a label only: the file is unchanged.
+        assert_eq!(std::fs::read_to_string(&refunds).unwrap(), "select 1;\n-- jnana: Refunds without a matching payment\nselect 2;\n");
+    }
+
+    #[gpui_kit::test]
     fn new_script_creates_opens_and_rejects_a_taken_name(cx: &mut TestAppContext) {
         let (_, view, jnana) = boot(cx);
         let opened = Rc::new(RefCell::new(Vec::new()));

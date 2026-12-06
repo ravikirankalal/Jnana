@@ -1457,7 +1457,7 @@ impl Workspace {
         crate::palette::open_palette_in(cx.entity().downgrade(), crate::palette::Scope::Connections, open, window, cx);
     }
 
-    /// ⌘Y, "Recent queries": the palette in its `!` scope (phase 7,
+    /// ⌘Y, "Queries": the palette in its `!` scope (phase 7,
     /// decision 8).
     pub fn open_recent_queries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.palette_tabs();
@@ -3204,7 +3204,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &PrevQueryTab, window, cx| this.run_command(ShellCommand::PrevQueryTab, window, cx)))
             .on_action(cx.listener(|this, _: &NextQueryTab, window, cx| this.run_command(ShellCommand::NextQueryTab, window, cx)))
             .on_action(cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)))
-            // ⌘Y: Recent queries, the palette in its `!` scope (decision 8).
+            // ⌘Y: Queries, the palette in its `!` scope (decision 8).
             .on_action(cx.listener(|this, _: &ShowHistory, window, cx| this.open_recent_queries(window, cx)))
             // Show result history: a query tab answers it itself; in a
             // terminal it is the selected block's statement (else the last

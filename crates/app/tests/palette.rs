@@ -52,7 +52,7 @@ fn tab_cycles_the_scopes(cx: &mut TestAppContext) {
         assert!(!has_visible_label(w, "Scope: Actions") && !has_visible_label(w, "Scope: Tabs"), "back to All");
     });
     ui.press(cx, "shift-tab");
-    ui.look(cx, |w, _| assert!(has_visible_label(w, "Scope: Recent queries"), "⇧Tab wraps around"));
+    ui.look(cx, |w, _| assert!(has_visible_label(w, "Scope: Queries"), "⇧Tab wraps around"));
 }
 
 #[gpui_kit::test]
@@ -61,7 +61,7 @@ fn question_mark_lists_the_prefixes_and_enter_uses_one(cx: &mut TestAppContext) 
     open(&ui, cx);
     ui.type_text(cx, "?");
     ui.look(cx, |w, _| {
-        for label in ["> Actions", "@ Tabs", "# Tables", "/ Files", "! Recent queries"] {
+        for label in ["> Actions", "@ Tabs", "# Tables", "/ Files", "! Queries"] {
             assert!(has_visible_label(w, label), "lists {label:?}");
         }
     });
