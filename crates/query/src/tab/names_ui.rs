@@ -376,7 +376,7 @@ impl QueryTab {
         let Some(note) = self.name_note.take() else { return };
         if self.editor.read(cx).value().as_ref() == note.text_after {
             // The editor's own Undo: the naming was its last edit.
-            self.editor.read(cx).focus_handle(cx).focus(window, cx);
+            self.editor.focus_handle(cx).focus(window, cx);
             window.dispatch_action(Box::new(gpui_kit::component::input::Undo), cx);
         }
         cx.notify();

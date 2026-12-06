@@ -82,7 +82,7 @@ impl QueryTab {
         self.editor.update(cx, |editor, cx| {
             editor.set_cursor_position(lsp_types::Position::new(line as u32, 0), window, cx);
         });
-        self.editor.read(cx).focus_handle(cx).focus(window, cx);
+        self.editor.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 

@@ -106,13 +106,20 @@ pub(crate) fn render(window: &Window, cx: &App) -> AnyElement {
                 .text_xs()
                 .text_color(muted)
                 .child("A name is a comment on the line above a query: ")
+                // The code sample and its period are one unit, so they never
+                // wrap apart (a lone "." starting a line).
                 .child(
-                    div()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_color(theme.foreground)
-                        .child(SharedString::from(format!("{} Revenue by country this month", jnana_db::names::PREFIX))),
+                    h_flex()
+                        .flex_none()
+                        .child(
+                            div()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_color(theme.foreground)
+                                .child(SharedString::from(format!("{} Revenue by country this month", jnana_db::names::PREFIX))),
+                        )
+                        .child(".\u{a0}"),
                 )
-                .child(". Search finds queries by it everywhere."),
+                .child("Search finds queries by it everywhere."),
         )
         .child(
             v_flex()
