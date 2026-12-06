@@ -92,7 +92,8 @@ actions!(
         RenameQuery,
         /// Phase 13: open the suggestion list now, at the caret (Ctrl+Space,
         /// ⌥Esc on macOS where Ctrl+Space may switch input sources). The
-        /// query tab and the terminal handle it.
+        /// query tab handles it; the terminal's prompt binds the same keys to its
+        /// own `SuggestOpen`.
         ShowSuggestions,
     ]
 );
@@ -100,10 +101,6 @@ actions!(
 /// [`ShowSuggestions`]: Ctrl+Space, or ⌥Esc on macOS (Ctrl+Space switches
 /// input sources there by default).
 pub const SHOW_SUGGESTIONS_KEYS: &str = if cfg!(target_os = "macos") { "alt-escape" } else { "ctrl-space" };
-
-/// Key context of a terminal tab (`jnana_terminal::CONTEXT`; spelled here so
-/// `jnana_ui` doesn't depend on the terminal).
-const TERMINAL_CONTEXT: &str = "Terminal";
 
 /// [`ShowHistory`]: "Queries", the palette in its `!` scope. ⌘Y on
 /// macOS, Ctrl+H elsewhere, in every context (phase 7, decision 8).
@@ -191,11 +188,11 @@ pub(crate) fn bind_keys(cx: &mut App) {
         key_binding("secondary-shift-f", Box::new(FormatSql), Some(QUERY_CONTEXT), cx),
         key_binding("secondary-shift-f", Box::new(FormatSql), Some(EDITOR_IN_QUERY), cx),
         key_binding("f2", Box::new(RenameTab), None, cx),
-        // Suggestions (phase 13): in a query tab, its editor (after the kit's
-        // Input bindings, so it wins there) and a terminal.
+        // Suggestions (phase 13): in a query tab and its editor (after the
+        // kit's Input bindings, so it wins there). The terminal binds the
+        // same keys in its prompt to its own `SuggestOpen`.
         key_binding(SHOW_SUGGESTIONS_KEYS, Box::new(ShowSuggestions), Some(QUERY_CONTEXT), cx),
         key_binding(SHOW_SUGGESTIONS_KEYS, Box::new(ShowSuggestions), Some(EDITOR_IN_QUERY), cx),
-        key_binding(SHOW_SUGGESTIONS_KEYS, Box::new(ShowSuggestions), Some(TERMINAL_CONTEXT), cx),
     ];
     cx.bind_keys(bindings);
     // ⌘1–⌘9 run statement 1–9 of the front tab.
