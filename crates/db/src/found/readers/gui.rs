@@ -214,6 +214,15 @@ pub(crate) fn jetbrains_sources(home: &Path, project: Option<&Path>, main: &str,
             p.client_cert = path("client-cert");
             p.client_key = path("client-key");
         }
+        // The MariaDB driver, or the server the IDE last saw (`dbms="MARIADB"`).
+        let dbms = local.and_then(|l| first(l, "database-info")).and_then(|i| i.attr("dbms")).unwrap_or_default();
+        if p.engine == Engine::MySql {
+            if driver.to_ascii_lowercase().contains("mariadb") || dbms.eq_ignore_ascii_case("mariadb") {
+                p.server_flavor = Some(crate::Flavor::MariaDb);
+            } else if dbms.eq_ignore_ascii_case("mysql") {
+                p.server_flavor = Some(crate::Flavor::MySql);
+            }
+        }
         if let Some(group) = ds.attr("group-name").filter(|g| !g.trim().is_empty()) {
             p.group = Some(group);
         }

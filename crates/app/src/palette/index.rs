@@ -1299,6 +1299,7 @@ pub(crate) mod tests {
         i.conn = Some(ConnInfo {
             group,
             engine: jnana_db::Engine::Postgres,
+            mark: jnana_db::EngineMark::Postgres,
             address: "localhost:5432/shop".into(),
             state,
             fresh: false,

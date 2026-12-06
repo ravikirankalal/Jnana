@@ -647,6 +647,7 @@ pub fn connection_items(open: &OpenTabs, memory: &Memory, cx: &App) -> Vec<Item>
             conn: Some(ConnInfo {
                 group,
                 engine: p.engine,
+                mark: p.mark(),
                 address: address.into(),
                 state,
                 fresh: discovery.is_some_and(|d| d.is_fresh(id)),

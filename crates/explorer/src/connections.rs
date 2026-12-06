@@ -32,7 +32,7 @@ use jnana_connections::{
     ConnStatus, ConnectionRegistry, Discovery, Mode, ProfileStore, SignIn, group_label, normalize_group,
     open_connection_dialog,
 };
-use jnana_db::{ConnectionProfile, Engine, Environment};
+use jnana_db::{ConnectionProfile, EngineMark, Environment};
 use jnana_ui::{AppIcon, actions::key_binding};
 use uuid::Uuid;
 
@@ -346,7 +346,7 @@ enum Renaming {
 struct Dragged {
     id: Uuid,
     name: SharedString,
-    glyph: &'static str,
+    mark: EngineMark,
 }
 
 /// The ghost under the pointer while dragging.
@@ -366,7 +366,7 @@ impl Render for DragGhost {
             .shadow_md()
             .text_sm()
             .text_color(theme.popover_foreground)
-            .child(glyph(self.0.glyph, theme))
+            .child(jnana_ui::engine_mark(self.0.mark).small().text_color(theme.popover_foreground))
             .child(self.0.name.clone())
     }
 }
@@ -842,11 +842,9 @@ impl ConnectionsPage {
         let selected = self.selected.as_ref() == Some(&sel);
         let discovery = Discovery::try_global(cx);
         let sign_in = discovery.as_ref().map(|d| d.read(cx).sign_in(id));
-        let server = match &sign_in {
-            Some(SignIn::Ok { server, .. }) => Some(server.clone()),
-            _ => None,
-        };
-        let glyph_text = engine_glyph(profile.engine, server.as_deref());
+        // The database's mark (phase 11f "Database marks"): muted, the
+        // open or selected row's in the text colour.
+        let mark = profile.mark();
         // Only what needs you: not for an open connection, which works.
         let reach = discovery.as_ref().map(|d| d.read(cx).reach(id));
         let warning = if open {
@@ -902,7 +900,7 @@ impl ConnectionsPage {
                 .children(env.map(|e| div().flex_none().text_xs().text_color(env_color(e, theme)).child(e.label())))
                 .into_any_element(),
         };
-        let dragged = Dragged { id, name: name.clone(), glyph: glyph_text };
+        let dragged = Dragged { id, name: name.clone(), mark };
         let sel_click = sel.clone();
         let sel_right = sel.clone();
         let drop_group = group.clone();
@@ -944,7 +942,11 @@ impl ConnectionsPage {
                     .justify_center()
                     .when(open, |s| s.child(div().size(rems(0.375)).rounded_full().bg(theme.success))),
             )
-            .child(glyph(glyph_text, theme))
+            .child(
+                jnana_ui::engine_mark(mark)
+                    .small()
+                    .text_color(if open || selected { theme.foreground } else { theme.muted_foreground }),
+            )
             .child(label)
             .children(right)
             .context_menu(move |menu, window, cx| conn_menu(&weak, id, open, &focus, menu, window, cx))
@@ -1164,36 +1166,6 @@ fn group_menu(
 // Small pieces
 // ---------------------------------------------------------------------------
 
-/// "PG", "My", "Or"; "Ma" once the server said it is MariaDB.
-pub(crate) fn engine_glyph(engine: Engine, server: Option<&str>) -> &'static str {
-    match engine {
-        Engine::Postgres => "PG",
-        Engine::MySql if server.is_some_and(|s| s.to_lowercase().contains("maria")) => "Ma",
-        Engine::MySql => "My",
-        Engine::Oracle => "Or",
-    }
-}
-
-/// The engine mark on a muted square.
-fn glyph(text: &'static str, theme: &Theme) -> impl IntoElement + use<> {
-    div()
-        .flex_none()
-        .h(rems(1.125))
-        .min_w(rems(1.375))
-        .px(rems(0.1875))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.muted)
-        .text_color(theme.muted_foreground)
-        .text_xs()
-        .font_weight(FontWeight::MEDIUM)
-        .child(text)
-}
-
 fn env_color(env: Environment, theme: &Theme) -> Hsla {
     match env {
         Environment::Production => theme.danger,
@@ -1351,6 +1323,5 @@ mod tests {
         assert_eq!(new_group_name(&groups, Some("Shop")), "Shop/New group 2");
         assert_eq!(renamed_path(" prod / live "), Some("prod/live".into()));
         assert_eq!(renamed_path(" / "), None);
-        assert_eq!(engine_glyph(Engine::MySql, Some("11.4.2-MariaDB")), "Ma");
     }
 }

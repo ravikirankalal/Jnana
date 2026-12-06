@@ -317,15 +317,18 @@ fn status(row: &Row, theme: &Theme) -> (&'static str, String, Hsla) {
 fn engine_name(row: &Row) -> &'static str {
     match row.profile.engine {
         Engine::Postgres => "PostgreSQL",
-        Engine::MySql if row.server().is_some_and(|s| s.contains("MariaDB")) => "MariaDB",
+        Engine::MySql if engine_mark(row) == jnana_db::EngineMark::MariaDb => "MariaDB",
         Engine::MySql => "MySQL",
         Engine::Oracle => "Oracle",
     }
 }
 
-/// The engine's two letters; "Ma" once the server said it is MariaDB.
-fn engine_mark(row: &Row) -> &'static str {
-    if row.server().is_some_and(|s| s.contains("MariaDB")) { "Ma" } else { logic::engine_glyph(row.profile.engine) }
+/// The database's mark; the sea lion once the server said it is MariaDB.
+fn engine_mark(row: &Row) -> jnana_db::EngineMark {
+    match row.profile.mark() {
+        jnana_db::EngineMark::MySql if row.server().is_some_and(|s| s.contains("MariaDB")) => jnana_db::EngineMark::MariaDb,
+        mark => mark,
+    }
 }
 
 /// "Nothing listens on localhost at 5432, 3306 or 1521": the summary
@@ -376,21 +379,20 @@ fn row_id(prefix: &str, id: Uuid) -> ElementId {
     ElementId::Name(format!("{prefix}-{id}").into())
 }
 
-/// The two-letter engine mark on a muted square.
-fn glyph(mark: &'static str, theme: &Theme) -> impl IntoElement + use<> {
+/// The database's mark (phase 11f): muted, the text colour when the row
+/// is open.
+fn glyph(mark: jnana_db::EngineMark, open: bool, theme: &Theme) -> impl IntoElement + use<> {
     div()
         .size(rems(1.75))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.muted)
-        .text_xs()
-        .font_weight(FontWeight::MEDIUM)
-        .child(mark)
+        .child(
+            jnana_ui::engine_mark(mark)
+                .size(rems(1.125))
+                .text_color(if open { theme.foreground } else { theme.muted_foreground }),
+        )
 }
 
 /// One label/value pair of the open row's details.
@@ -536,7 +538,7 @@ impl StartView {
         let environment = p.environment.filter(|e| e.is_marked());
         let line = h_flex()
             .gap_3()
-            .child(glyph(engine_mark(row), &theme))
+            .child(glyph(engine_mark(row), open, &theme))
             .child(
                 v_flex()
                     .flex_1()

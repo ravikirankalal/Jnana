@@ -109,6 +109,47 @@ pub struct ConnectionProfile {
     /// database is the schema). See [`ConnectionProfile::opens_in`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opens_in: Option<String>,
+    /// Which server of the MySQL family it is, once known (phase 11f,
+    /// database marks): from the server version on connect, DBeaver's
+    /// driver, or the port check's greeting. Only shown (the mark); it
+    /// changes nothing about how Jnana connects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_flavor: Option<Flavor>,
+}
+
+/// The server behind a MySQL-protocol connection: they speak alike, but the
+/// user knows them apart (the sea lion, not the dolphin).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Flavor {
+    MySql,
+    MariaDb,
+}
+
+impl Flavor {
+    /// The flavor a server version names: MariaDB says so in it
+    /// (`10.11.6-MariaDB-1:10.11.6+maria~ubu2204`, or `5.5.5-10.6.12-MariaDB`
+    /// through the MySQL handshake); any other version is MySQL. None for an
+    /// empty version.
+    pub fn from_server_version(version: &str) -> Option<Flavor> {
+        let v = version.trim();
+        if v.is_empty() {
+            None
+        } else if v.to_ascii_lowercase().contains("mariadb") {
+            Some(Flavor::MariaDb)
+        } else {
+            Some(Flavor::MySql)
+        }
+    }
+}
+
+/// The mark a connection is shown with (phase 11f, database marks).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EngineMark {
+    Postgres,
+    MySql,
+    MariaDb,
+    Oracle,
 }
 
 /// What happens after the session of a connection is lost.
@@ -342,6 +383,7 @@ impl std::fmt::Debug for ConnectionProfile {
             .field("last_used", &self.last_used)
             .field("group", &self.group)
             .field("opens_in", &self.opens_in)
+            .field("server_flavor", &self.server_flavor)
             .finish()
     }
 }
@@ -518,6 +560,7 @@ impl ConnectionProfile {
             p.origin = None;
             p.last_used = None;
             p.group = None;
+            p.server_flavor = None;
             p
         };
         strip(self) == strip(other)
@@ -556,6 +599,18 @@ impl ConnectionProfile {
             last_used: None,
             group: None,
             opens_in: None,
+            server_flavor: None,
+        }
+    }
+
+    /// The mark to show: MariaDB's only once the server is known to be
+    /// MariaDB; until then a MySQL-family connection shows MySQL's.
+    pub fn mark(&self) -> EngineMark {
+        match self.engine {
+            Engine::Postgres => EngineMark::Postgres,
+            Engine::Oracle => EngineMark::Oracle,
+            Engine::MySql if self.server_flavor == Some(Flavor::MariaDb) => EngineMark::MariaDb,
+            Engine::MySql => EngineMark::MySql,
         }
     }
 
@@ -719,6 +774,9 @@ struct ProfileFile {
     group: Option<String>,
     #[serde(default)]
     opens_in: Option<String>,
+    /// Before the database marks: none.
+    #[serde(default)]
+    server_flavor: Option<Flavor>,
 }
 
 fn default_max_sessions() -> u8 {
@@ -781,6 +839,7 @@ impl From<ProfileFile> for ConnectionProfile {
             last_used: f.last_used,
             group: f.group.filter(|g| !g.trim().is_empty()),
             opens_in: f.opens_in.filter(|s| !s.trim().is_empty()),
+            server_flavor: f.server_flavor,
         }
     }
 }

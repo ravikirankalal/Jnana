@@ -23,6 +23,11 @@ pub enum AppIcon {
     Connections,
     /// New group, on the Connections page's toolbar.
     NewGroup,
+    /// Database marks (phase 11f): which database a connection is.
+    EnginePostgres,
+    EngineMySql,
+    EngineMariaDb,
+    EngineOracle,
 
     // Schema objects.
     Schema,
@@ -149,10 +154,14 @@ pub enum AppIcon {
 }
 
 impl AppIcon {
-    pub const ALL: [AppIcon; 68] = [
+    pub const ALL: [AppIcon; 72] = [
         Self::Brand,
         Self::Connections,
         Self::NewGroup,
+        Self::EnginePostgres,
+        Self::EngineMySql,
+        Self::EngineMariaDb,
+        Self::EngineOracle,
         Self::Schema,
         Self::SchemaOpen,
         Self::Table,
@@ -230,10 +239,43 @@ impl AppIcon {
     }
 }
 
+impl AppIcon {
+    /// The database mark of `mark` (phase 11f).
+    pub fn engine(mark: jnana_db::EngineMark) -> Self {
+        match mark {
+            jnana_db::EngineMark::Postgres => Self::EnginePostgres,
+            jnana_db::EngineMark::MySql => Self::EngineMySql,
+            jnana_db::EngineMark::MariaDb => Self::EngineMariaDb,
+            jnana_db::EngineMark::Oracle => Self::EngineOracle,
+        }
+    }
+}
+
+/// A connection's database mark as an icon: draws in the text colour, so a
+/// caller sets `muted_foreground` (or `foreground` on an open or selected
+/// row). No brand colours. Its accessible label names the database.
+pub fn engine_mark(mark: jnana_db::EngineMark) -> gpui_kit::component::Icon {
+    gpui_kit::component::Icon::new(AppIcon::engine(mark))
+}
+
+/// The database's name for a mark: "PostgreSQL", "MariaDB", …
+pub fn engine_mark_label(mark: jnana_db::EngineMark) -> &'static str {
+    match mark {
+        jnana_db::EngineMark::Postgres => "PostgreSQL",
+        jnana_db::EngineMark::MySql => "MySQL",
+        jnana_db::EngineMark::MariaDb => "MariaDB",
+        jnana_db::EngineMark::Oracle => "Oracle",
+    }
+}
+
 impl IconNamed for AppIcon {
     fn path(self) -> SharedString {
         let lucide = match self {
             Self::Brand => return "icons/jnana-mark.svg".into(),
+            Self::EnginePostgres => return "icons/engines/postgresql.svg".into(),
+            Self::EngineMySql => return "icons/engines/mysql.svg".into(),
+            Self::EngineMariaDb => return "icons/engines/mariadb.svg".into(),
+            Self::EngineOracle => return "icons/engines/oracle.svg".into(),
             // A view's eye in a table's closed frame: a query whose rows are stored.
             Self::MaterializedView => return "icons/jnana-materialized-view.svg".into(),
             Self::Schema => Lucide::Folder,

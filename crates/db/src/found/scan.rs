@@ -167,6 +167,10 @@ impl Merge {
         if c.profile.environment.is_none() {
             c.profile.environment = p.environment;
         }
+        // An open port's greeting knows the server a settings file doesn't.
+        if c.profile.server_flavor.is_none() {
+            c.profile.server_flavor = p.server_flavor;
+        }
         if !c.sources.contains(&h.source) {
             c.sources.push(h.source);
         }

@@ -25,7 +25,7 @@ pub use assets::JnanaAssets;
 pub use brand::{BrandMark, LOADING_TURN};
 pub use components::{EngineBadge, Shortcut};
 pub use history::HistoryCleared;
-pub use icons::AppIcon;
+pub use icons::{AppIcon, engine_mark, engine_mark_label};
 pub use layout::{OutputDock, PaneLayout};
 pub use prefs::AppPrefs;
 pub use tab_line::{ACTIVE_TAB_LINE, ACTIVE_TAB_LINE_ID, TAB_HEIGHT, TAB_LABEL_SIZE, TabMenuEntry, active_tab_line_color, tab_label, tab_line_env_color, tab_overflow_menu,

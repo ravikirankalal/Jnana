@@ -55,22 +55,11 @@ fn key_text(key: &str) -> String {
 }
 
 /// The engine glyph's box (20px, as drawn).
-fn glyph(text: &'static str, cx: &App) -> impl IntoElement + use<> {
+/// The database's mark (phase 11f "Database marks"): muted; `strong` (an
+/// open or selected row, the details' header) in the text colour.
+fn mark_el(mark: jnana_db::EngineMark, strong: bool, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(rems(1.3333))
-        .rounded(theme.radius * 0.75)
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.background)
-        .text_xs()
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.muted_foreground)
-        .child(text)
+    jnana_ui::engine_mark(mark).small().text_color(if strong { theme.foreground } else { theme.muted_foreground })
 }
 
 /// "✓ Signs in", in its tone.
@@ -289,10 +278,6 @@ impl PaletteView {
         let Some(info) = item.conn.as_ref() else { return div().into_any_element() };
         let status = conns::status_of(info);
         let env = item.env.filter(|e| e.is_marked());
-        let server = match &info.state {
-            ConnState::Sign(conns::Sign::Ok { server, .. }) => Some(server.as_str()),
-            _ => None,
-        };
         h_flex()
             .id(Self::row_id(item))
             .test_support()
@@ -313,7 +298,7 @@ impl PaletteView {
             .when(!selected && info.fresh, |this| this.bg(theme.muted))
             .when(!selected && !info.fresh, |this| this.hover(|s| s.bg(theme.list_hover)))
             .on_click(self.on_row_click(ix, cx))
-            .child(glyph(conns::engine_glyph(info.engine, server), cx))
+            .child(mark_el(info.mark, selected || info.group == ConnGroup::Open, cx))
             .when(info.group == ConnGroup::Open, |this| {
                 let color = match info.state {
                     ConnState::Connected => theme.success,
@@ -397,10 +382,6 @@ impl PaletteView {
         let Some(info) = item.conn.as_ref() else { return div().into_any_element() };
         let Target::Connection(id) = item.target else { return div().into_any_element() };
         let details = self.conn_details(id, item, info, cx);
-        let server = match &info.state {
-            ConnState::Sign(conns::Sign::Ok { server, .. }) => Some(server.clone()),
-            _ => None,
-        };
         let header = v_flex()
             .flex_none()
             .gap(rems(0.4))
@@ -410,7 +391,7 @@ impl PaletteView {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(glyph(conns::engine_glyph(info.engine, server.as_deref()), cx))
+                    .child(mark_el(info.mark, true, cx))
                     .child(div().min_w_0().truncate().text_base().font_weight(FontWeight::SEMIBOLD).child(item.label.clone()))
                     .when(item.open, |this| this.child(open_dot(&theme))),
             )

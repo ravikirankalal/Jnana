@@ -140,6 +140,8 @@ fn row_status_of(group: ConnGroup, state: &ConnState, last_used: Option<i64>) ->
 pub struct ConnInfo {
     pub group: ConnGroup,
     pub engine: Engine,
+    /// The database's mark (`ConnectionProfile::mark`): MariaDB once known.
+    pub mark: jnana_db::EngineMark,
     /// `host:port/db`, or the TNS alias.
     pub address: SharedString,
     pub state: ConnState,
@@ -174,17 +176,6 @@ impl ConnInfo {
     /// Enter opens Edit at the password instead of connecting.
     pub fn needs_password(&self) -> bool {
         self.sign().is_some_and(Sign::needs_password)
-    }
-}
-
-/// The engine as the row's glyph names it: "PG", "My", "Or" (MariaDB is
-/// "Ma" once the server said so).
-pub fn engine_glyph(engine: Engine, server: Option<&str>) -> &'static str {
-    match engine {
-        Engine::Postgres => "PG",
-        Engine::MySql if server.is_some_and(|s| s.to_lowercase().contains("maria")) => "Ma",
-        Engine::MySql => "My",
-        Engine::Oracle => "Or",
     }
 }
 
@@ -495,6 +486,7 @@ mod tests {
         ConnInfo {
             group,
             engine: Engine::Postgres,
+            mark: jnana_db::EngineMark::Postgres,
             address: "localhost:5432/shop".into(),
             state,
             fresh: false,
@@ -607,6 +599,7 @@ mod tests {
     fn details_never_say_where_it_was_found() {
         let refused = ConnInfo {
             engine: Engine::Oracle,
+            mark: jnana_db::EngineMark::Oracle,
             tried_at: Some(0),
             folder: Some("Billing".into()),
             ..info(ConnGroup::Found, ConnState::Sign(Sign::Refused { message: "ORA-01017: invalid username/password".into(), server: Some("Oracle 19c".into()) }))
@@ -669,7 +662,5 @@ mod tests {
         assert_eq!(get("Transaction").as_deref(), Some("Open · 2 changes not committed"));
         assert_eq!(get("Database").as_deref(), Some("shop · schema public"));
         assert!(d.note.is_some());
-        assert_eq!(engine_glyph(Engine::MySql, Some("11.4.2-MariaDB")), "Ma");
-        assert_eq!(engine_glyph(Engine::MySql, None), "My");
     }
 }

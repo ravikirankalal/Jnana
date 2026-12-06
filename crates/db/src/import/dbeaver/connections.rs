@@ -92,7 +92,13 @@ pub fn parse(text: &str, creds: &Credentials) -> Result<(Vec<Imported>, Vec<Unsu
             no.push(Unsupported { name, kind: kind_name(&provider, &driver), folder, location });
             continue;
         };
-        ok.push(convert(id, c, &cfg, engine, name, folder, &types, creds));
+        let mut imported = convert(id, c, &cfg, engine, name, folder, &types, creds);
+        // DBeaver's MariaDB driver says which server it is; its MySQL driver
+        // says nothing (it connects to MariaDB too).
+        if engine == Engine::MySql && (driver.contains("mariadb") || provider.contains("mariadb")) {
+            imported.profile.server_flavor = Some(crate::Flavor::MariaDb);
+        }
+        ok.push(imported);
     }
     ok.sort_by(|a, b| (&a.folder, &a.profile.name).cmp(&(&b.folder, &b.profile.name)));
     no.sort_by(|a, b| a.name.cmp(&b.name));

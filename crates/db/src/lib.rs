@@ -40,7 +40,7 @@ pub use agents::{AgentAccess, AgentAccessByEnvironment, AgentPrefs, AllowedClien
 pub use inspect::{ConstraintInfo, ConstraintKind, DetailsPart, IndexInfo, PartialDetails, TableDetails};
 pub use plan::{Plan, PlanNode};
 pub use profile::{
-    ConnectionProfile, DEFAULT_AUTO_ROLLBACK, DEFAULT_KEEP_ALIVE, DEFAULT_MAX_SESSIONS, EngineSettings, Environment, MySqlSettings,
+    ConnectionProfile, DEFAULT_AUTO_ROLLBACK, DEFAULT_KEEP_ALIVE, DEFAULT_MAX_SESSIONS, EngineMark, EngineSettings, Environment, Flavor, MySqlSettings,
     OracleConnectAs, OracleConnectBy, OracleSettings, PasswordSource, PgSettings, ReconnectMode, SshAuth, SshHop,
     SshTunnel, TabColor, TlsMode, MAX_SESSIONS_RANGE, clamp_sessions,
 };

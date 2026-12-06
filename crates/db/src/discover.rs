@@ -59,6 +59,14 @@ impl Found {
             p.user = u.clone();
         }
         p.environment = Some(Environment::Local);
+        // The greeting (or the container's image) tells MariaDB from MySQL.
+        if self.engine == Engine::MySql {
+            p.server_flavor = match self.product.as_str() {
+                "MariaDB" => Some(crate::Flavor::MariaDb),
+                "MySQL" if self.version.is_some() => Some(crate::Flavor::MySql),
+                _ => None,
+            };
+        }
         p.name = p.suggested_name();
         p
     }

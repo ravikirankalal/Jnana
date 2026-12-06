@@ -466,6 +466,7 @@ mod tests {
         c.conn = Some(ConnInfo {
             group,
             engine: jnana_db::Engine::Oracle,
+            mark: jnana_db::EngineMark::Oracle,
             address: "ora-bill:1521/BILL".into(),
             state,
             fresh: false,
