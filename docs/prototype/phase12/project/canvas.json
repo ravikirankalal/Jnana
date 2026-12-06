@@ -120,6 +120,13 @@
       "w": 1280,
       "h": 800,
       "title": "Terminal names: every case, and name vs reason vs SQL (light)"
+    },
+    "AgentActivity.dc.html": {
+      "x": 0,
+      "y": 5520,
+      "w": 1280,
+      "h": 800,
+      "title": "Agent Activity: steps that run SQL take the query name; other steps keep their action and list the queries inside (light)"
     }
   },
   "createdOnFiles": {
@@ -169,7 +176,8 @@
     "HistoryPaletteSearch.dc.html",
     "TerminalAgent.dc.html",
     "TerminalAsk.dc.html",
-    "TerminalRules.dc.html"
+    "TerminalRules.dc.html",
+    "AgentActivity.dc.html"
   ],
   "pages": [],
   "title": "Jnana query names"
