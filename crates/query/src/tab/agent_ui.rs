@@ -5,7 +5,7 @@
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
-use gpui_kit::{AnyElement, Context, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, rems};
+use gpui_kit::{AnyElement, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, rems};
 use jnana_ui::AppIcon;
 
 use gpui_kit::component::input::{RangeDecoration, RangeDecorationStyle};

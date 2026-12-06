@@ -786,6 +786,14 @@ fn name_select(ts: &[Tok], sel: usize) -> Option<String> {
         Some(h) => format!("{h} of {rows}"),
         None => rows,
     };
+    // A short list of plain columns says what is read: "Order totals in the
+    // last 7 days" rather than "Orders …" for every list over that table.
+    if head.is_none() && group.is_none() && f.after.is_empty() && f.id.is_none() && f.other.is_none()
+        && let Some(cols) = plain_columns(ts, sel, from)
+        && let Some(s) = columns_phrase(&table, &f, &cols)
+    {
+        return finish(s);
+    }
     let extra = !f.after.is_empty() || (head.is_none() && time.is_some());
     match (head.as_deref(), &group) {
         (Some(h), Some(g)) if h != "count" => {
@@ -814,6 +822,95 @@ fn name_select(ts: &[Tok], sel: usize) -> Option<String> {
         s = format!("{s} with {j}");
     }
     finish(s)
+}
+
+/// The select list when it is 1 to 3 plain columns (`id`, `o.total`,
+/// `total as amount`), as words; None for anything else (`*`, expressions,
+/// DISTINCT), which keeps the table-only name.
+fn plain_columns(ts: &[Tok], select: usize, from: usize) -> Option<Vec<String>> {
+    let list = ts.get(select + 1..from)?;
+    let mut items: Vec<&[Tok]> = Vec::new();
+    let mut start = 0;
+    for (i, t) in list.iter().enumerate() {
+        if t.text == "," {
+            items.push(&list[start..i]);
+            start = i + 1;
+        }
+    }
+    items.push(&list[start..]);
+    if items.is_empty() || items.len() > 3 {
+        return None;
+    }
+    let ident = |t: &Tok| matches!(t.kind, TokenKind::Ident | TokenKind::QuotedIdent);
+    let column = |t: &Tok| ident(t) || (t.kind == TokenKind::Keyword && !NOT_COLUMNS.iter().any(|w| t.is(w)));
+    let mut out = Vec::new();
+    for it in items {
+        // `col`, or `t.col`: the column is the last name.
+        let (col, rest) = match it {
+            [c, r @ ..] if column(c) && r.first().is_none_or(|t| t.text != ".") => (c, r),
+            [q, dot, c, r @ ..] if ident(q) && dot.text == "." && column(c) => (c, r),
+            _ => return None,
+        };
+        // An alias names it best.
+        let name = match rest {
+            [] => col,
+            [a] if ident(a) => a,
+            [as_, a] if as_.is("AS") && (ident(a) || a.kind == TokenKind::Keyword) => a,
+            _ => return None,
+        };
+        out.push(words_of(name.text));
+    }
+    Some(out)
+}
+
+/// Keywords that start a select list, not a column.
+const NOT_COLUMNS: &[&str] = &["DISTINCT", "ALL", "TOP", "UNIQUE", "STRAIGHT_JOIN", "SQL_CALC_FOUND_ROWS", "SQL_NO_CACHE", "HIGH_PRIORITY", "FROM", "CASE", "NULL", "TRUE", "FALSE"];
+
+/// "Order ids and totals, last 7 days": the row's noun and its columns, then
+/// the time. None when it would not fit in a name.
+fn columns_phrase(table: &str, f: &Filter, cols: &[String]) -> Option<String> {
+    let row = singular(table);
+    let mut words: Vec<String> = Vec::new();
+    for c in cols {
+        // `order_id` on orders is the order's id.
+        let c = c.strip_prefix(&format!("{row} ")).unwrap_or(c);
+        let w = plural_column(c);
+        if !words.contains(&w) {
+            words.push(w);
+        }
+    }
+    let list = match words.as_slice() {
+        [a] => a.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [a, b, c] => format!("{a}, {b} and {c}"),
+        _ => return None,
+    };
+    let mut parts: Vec<String> = f.adjectives.clone();
+    parts.push(row);
+    parts.push(list);
+    let mut s = parts.join(" ");
+    if let Some(t) = &f.time {
+        s = if words.len() == 1 { format!("{s} {t}") } else { format!("{s}, {}", t.strip_prefix("in the ").unwrap_or(t)) };
+    }
+    (s.chars().count() <= MAX_CHARS).then_some(s)
+}
+
+/// A column's words as a plural: "total" → "totals", "status" → "statuses",
+/// "created at" → "created times".
+fn plural_column(words: &str) -> String {
+    if let Some(stem) = words.strip_suffix(" at").or_else(|| words.strip_suffix(" on")) {
+        return format!("{stem} times");
+    }
+    let w = words;
+    if w.ends_with('s') || w.ends_with('x') || w.ends_with('z') || w.ends_with("ch") || w.ends_with("sh") {
+        format!("{w}es")
+    } else if let Some(stem) = w.strip_suffix('y')
+        && !stem.ends_with(['a', 'e', 'i', 'o', 'u'])
+    {
+        format!("{stem}ies")
+    } else {
+        format!("{w}s")
+    }
 }
 
 /// "this month" → "this month’s" (before a noun); other times go after.

@@ -1219,10 +1219,13 @@ impl TerminalTab {
                 .text_size(theme.font_size * 0.9)
                 .child(div().min_w_0().truncate().text_color(theme.muted_foreground).font_weight(FontWeight::MEDIUM).child(name.text.clone()))
                 .child(
+                    // Greyed like the name (board TerminalRules: "greyed,
+                    // with Rename"); the ghost hover still says it's a button.
                     Button::new(("terminal-name-rename", id as usize))
                         .ghost()
                         .xsmall()
-                        .label("Rename")
+                        .text_color(theme.muted_foreground)
+                        .child("Rename")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.start_rename(id, window, cx);

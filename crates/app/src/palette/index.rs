@@ -214,6 +214,9 @@ pub struct QueryInfo {
     pub ticks: Vec<(Duration, bool)>,
     /// The distinct names its runs carried.
     pub run_names: usize,
+    /// Its file as people know it ("month_end.sql", "shop scratch"):
+    /// never a scratch file's id.
+    pub file_label: SharedString,
     /// In an open tab or an open file: listed first in Queries.
     pub open: bool,
     /// The day of its latest run, as its group says it ("Today").

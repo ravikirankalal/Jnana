@@ -169,7 +169,11 @@ pub fn open_place(item: &Item) -> OpenPlace {
     match &item.target {
         Target::Query { tab: Some(_), .. } => OpenPlace::Tab,
         target => match target.live_file().and_then(Path::file_name) {
-            Some(name) => OpenPlace::File(name.to_string_lossy().to_string()),
+            // As people know it: "shop scratch", never its id.
+            Some(name) => OpenPlace::File(match item.q.as_ref().map(|q| &q.file_label).filter(|l| !l.is_empty()) {
+                Some(label) => label.to_string(),
+                None => name.to_string_lossy().to_string(),
+            }),
             None => OpenPlace::NewTab,
         },
     }

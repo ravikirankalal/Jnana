@@ -13,7 +13,7 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    Styled as _, Window, div, prelude::FluentBuilder as _, rems,
+    Styled as _, Window, div, prelude::FluentBuilder as _, relative, rems,
 };
 use jnana_db::Engine;
 use jnana_db::gate::RunName;
@@ -411,66 +411,55 @@ impl QueryTab {
 
     /// The note under the editor after a run that named.
     pub(super) fn render_name_note(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let note = &self.name_note.as_ref()?.note;
+        let current = self.name_note.as_ref()?;
+        // The pill is about the text the naming left: any edit since hides it.
+        if self.editor.read(cx).value().as_ref() != current.text_after {
+            return None;
+        }
+        let note = &current.note;
         let theme = cx.theme().clone();
         let headline = SharedString::from(note.headline());
         let was = note.was().map(SharedString::from);
         let renamed = matches!(note, Note::Renamed { .. });
-        let single = matches!(note, Note::Named { .. } | Note::Renamed { .. });
         let start = match note {
-            Note::Named { statement_start, .. } | Note::Renamed { statement_start, .. } => Some(*statement_start),
-            Note::Script { .. } => None,
+            Note::Named { statement_start, .. } => Some(*statement_start),
+            Note::Renamed { .. } | Note::Script { .. } => None,
         };
         let undo_label = if cfg!(target_os = "macos") { "Undo ⌘Z" } else { "Undo Ctrl+Z" };
+        let action = |id: &'static str, label: &'static str| Button::new(id).link().xsmall().label(label);
+        // Boards Main and EditedRerun: a small floating pill at the top
+        // right of the editor, over the text, not a bar under it.
         Some(
             h_flex()
                 .id("query-name-note")
-                .flex_none()
-                .w_full()
-                .h(rems(2.2667))
-                .px_3()
-                .gap_2()
+                .absolute()
+                .top_2()
+                .right_4()
+                .max_w(relative(0.9))
+                .pl_2p5()
+                .pr_1()
+                .py_0p5()
+                .gap_1p5()
                 .items_center()
-                .text_size(rems(0.8))
-                .bg(theme.primary.opacity(0.07))
-                .border_t_1()
+                .text_size(rems(0.75))
+                .bg(theme.popover)
+                .text_color(theme.popover_foreground)
+                .border_1()
                 .border_color(theme.border)
+                .rounded(theme.radius)
+                .shadow_md()
+                .occlude()
                 // The board's mark for a name Jnana made.
                 .child(div().flex_none().text_color(theme.primary).child("✦"))
-                .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(headline))
+                .child(div().flex_none().child(headline))
                 .when_some(was, |this, was| this.child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(was)))
-                .child(div().flex_1())
-                .when(single, |this| {
-                    this.child(Button::new("name-note-rename").ghost().xsmall().label("Rename").on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(start) = start {
-                            this.rename_query_at(start, window, cx);
-                        }
-                    })))
+                .when_some(start, |this, start| {
+                    this.child(action("name-note-rename", "Rename").on_click(cx.listener(move |this, _, window, cx| this.rename_query_at(start, window, cx))))
                 })
                 .when(renamed, |this| {
-                    this.child(
-                        Button::new("name-note-keep")
-                            .ghost()
-                            .xsmall()
-                            .label("Keep the old name")
-                            .on_click(cx.listener(|this, _, window, cx| this.keep_old_name(window, cx))),
-                    )
+                    this.child(action("name-note-keep", "Keep the old name").on_click(cx.listener(|this, _, window, cx| this.keep_old_name(window, cx))))
                 })
-                .when(!renamed, |this| {
-                    this.child(
-                        Button::new("name-note-undo").ghost().xsmall().label(undo_label).on_click(cx.listener(|this, _, window, cx| this.undo_naming(window, cx))),
-                    )
-                })
-                .child(
-                    Button::new("name-note-close")
-                        .ghost()
-                        .xsmall()
-                        .icon(AppIcon::Close)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.name_note = None;
-                            cx.notify();
-                        })),
-                )
+                .child(action("name-note-undo", undo_label).on_click(cx.listener(|this, _, window, cx| this.undo_naming(window, cx))))
                 .into_any_element(),
         )
     }

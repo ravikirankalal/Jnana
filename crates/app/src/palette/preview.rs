@@ -199,7 +199,10 @@ fn query_place(
     }
     let (what, line) = match (tab, file) {
         (Some(t), _) => (t.file.as_deref().map(file_name).unwrap_or_else(|| "query tab".into()), Some(t.line)),
-        (None, Some(f)) if f.exists => (file_name(&f.path), file_line.flatten()),
+        (None, Some(f)) if f.exists => {
+            let label = if q.file_label.is_empty() { file_name(&f.path) } else { q.file_label.to_string() };
+            (label, file_line.flatten())
+        }
         (None, Some(_)) => ("its file was moved or deleted".into(), None),
         // Ran elsewhere: the terminal, or History.
         (None, None) => (q.place.split(", ").next().filter(|p| p.starts_with("Terminal")).unwrap_or("History").to_string(), None),

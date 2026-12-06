@@ -3468,9 +3468,10 @@ impl Render for QueryTab {
                 )
                 // After the editor: its layout of this frame is known when
                 // the badges are placed.
-                .children(gutter),
-            )
-            .children(self.render_name_note(cx));
+                .children(gutter)
+                // The note after a run floats over the editor's top right.
+                .children(self.render_name_note(cx)),
+            );
         let layout = PaneLayout::global(cx);
         let dock = layout.output_dock();
         let editor_height = layout.editor_height().unwrap_or(rems(15.5).to_pixels(rem));

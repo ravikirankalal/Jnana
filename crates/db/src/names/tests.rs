@@ -232,3 +232,34 @@ fn edits_on_a_shared_line_and_in_each_engine() {
     let (_, s) = edit("select 1", 0, &Decision::Add("Two\nlines".into()), PG).unwrap();
     assert_eq!(s, "-- jnana: Two lines\n");
 }
+
+#[test]
+fn a_short_select_list_shapes_the_name() {
+    let week = "from orders where created_at > now() - interval '7 days'";
+    let name = |cols: &str| g(&format!("select {cols} {week}"));
+    // Lists over the same rows no longer look alike.
+    assert_eq!(name("*").as_deref(), Some("Orders in the last 7 days"));
+    assert_eq!(name("total").as_deref(), Some("Order totals in the last 7 days"));
+    assert_eq!(name("count(*)").as_deref(), Some("Count of orders in the last 7 days"));
+    assert_eq!(name("id, total").as_deref(), Some("Order ids and totals, last 7 days"));
+    assert_eq!(name("o.id, o.total, o.status").as_deref(), Some("Order ids, totals and statuses, last 7 days"));
+    // `order_id` on orders is the order's id; an alias names the column.
+    assert_eq!(name("order_id").as_deref(), Some("Order ids in the last 7 days"));
+    assert_eq!(name("total as amount").as_deref(), Some("Order amounts in the last 7 days"));
+    assert_eq!(name("created_at").as_deref(), Some("Order created times in the last 7 days"));
+    // Four columns, expressions and DISTINCT keep the table-only name.
+    assert_eq!(name("id, total, status, country").as_deref(), Some("Orders in the last 7 days"));
+    assert_eq!(name("upper(country)").as_deref(), Some("Orders in the last 7 days"));
+    assert_eq!(name("distinct country").as_deref(), Some("Orders in the last 7 days"));
+    assert_eq!(name("o.*").as_deref(), Some("Orders in the last 7 days"));
+    // Without a time, with adjectives, and per engine.
+    assert_eq!(g("select email from customers").as_deref(), Some("Customer emails"));
+    assert_eq!(g("select amount from refunds where status = 'approved'").as_deref(), Some("Approved refund amounts"));
+    assert_eq!(generate("select `id`, `total` from `orders`", MY).as_deref(), Some("Order ids and totals"));
+    assert_eq!(generate("SELECT ID, TOTAL FROM ORDERS WHERE CREATED_AT > SYSDATE - 30", ORA).as_deref(), Some("Order ids and totals, last 30 days"));
+    // A name that would not fit falls back to the table's.
+    let long = "select customer_lifetime_value_estimate, customer_acquisition_channel_name from customers";
+    assert_eq!(g(long).as_deref(), Some("Customers"));
+    // Deterministic.
+    assert_eq!(name("id, total"), name("id, total"));
+}
