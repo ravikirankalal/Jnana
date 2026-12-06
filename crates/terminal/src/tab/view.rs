@@ -1217,7 +1217,9 @@ impl TerminalTab {
                 .items_center()
                 .font_family(theme.font_family.clone())
                 .text_size(theme.font_size * 0.9)
-                .child(div().min_w_0().truncate().text_color(theme.muted_foreground).font_weight(FontWeight::MEDIUM).child(name.text.clone()))
+                // Greyed and at regular weight: the medium weight made the
+                // muted colour read as normal text (QA round 2).
+                .child(div().min_w_0().truncate().text_color(theme.muted_foreground).font_weight(FontWeight::NORMAL).child(name.text.clone()))
                 .child(
                     // Greyed like the name (board TerminalRules: "greyed,
                     // with Rename"); the ghost hover still says it's a button.

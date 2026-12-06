@@ -134,6 +134,7 @@ impl QueryTab {
             disk_change: None,
             auto_named: false,
             _subscriptions: subscriptions,
+            sent: Default::default(),
         });
         self.file_detached = false;
         // A script is named after its file, as the Scripts tree shows it; a
@@ -262,13 +263,14 @@ impl QueryTab {
     /// creates it (see [`Self::new_file_target`]).
     pub(super) fn schedule_save(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let body = self.sql(cx);
-        if let Some(file) = &self.file {
+        if let Some(file) = &mut self.file {
             // The file changed on disk meanwhile: nothing is written until
             // Reload or Keep mine.
             if file.disk_change.is_some() {
                 return;
             }
             let text = file_text(file.header.as_ref(), &body);
+            file.note_sent(&text);
             file.saver.update(cx, |saver, cx| saver.schedule(text, cx));
             return;
         }
@@ -279,7 +281,8 @@ impl QueryTab {
         let Some((path, header, auto_named)) = self.new_file_target(cx) else { return };
         let text = file_text(header.as_ref(), &body);
         self.attach_new_file(path, header, auto_named, cx);
-        if let Some(file) = &self.file {
+        if let Some(file) = &mut self.file {
+            file.note_sent(&text);
             file.saver.update(cx, |saver, cx| saver.save_now(text, cx));
         }
     }
@@ -358,6 +361,7 @@ impl QueryTab {
         let Some(file) = self.file.as_mut() else { return SaveOutcome::NothingToSave };
         let text = file_text(file.header.as_ref(), body);
         file.disk_change = None;
+        file.note_sent(&text);
         let outcome = match jnana_scripts::write_script(&file.path, &text) {
             Ok(()) => {
                 file.saver.update(cx, |saver, cx| saver.discard(cx));
@@ -385,6 +389,11 @@ impl QueryTab {
             return;
         };
         let Some(file) = self.file.as_mut() else { return };
+        // A late event for an earlier write of this tab's own (see
+        // `ScriptFile::sent`): never a change made elsewhere.
+        if file.was_sent(&text) {
+            return;
+        }
         let body = match (&file.header, jnana_scripts::parse_header(&text)) {
             (Some(_), Some((_, body))) => body.to_string(),
             _ => text,
@@ -442,6 +451,12 @@ impl QueryTab {
     pub(super) fn keep_mine(&mut self, cx: &mut Context<Self>) {
         let body = self.sql(cx);
         self.write_file_now(&body, cx);
+        // The bar goes whatever the write did (a failure shows its own).
+        if let Some(file) = self.file.as_mut() {
+            file.disk_change = None;
+        }
+        cx.emit(QueryTabEvent::SaveStateChanged);
+        cx.notify();
     }
 
     fn retry_save(&mut self, cx: &mut Context<Self>) {
@@ -454,7 +469,12 @@ impl QueryTab {
     pub(super) fn render_file_bars(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(file) = &self.file else { return Vec::new() };
         let theme = cx.theme().clone();
-        let name = file.file_name().unwrap_or_default();
+        // A scratch file is "Shop Postgres scratch", never the id it is
+        // stored under.
+        let name = match (&self.custom_title, self.scratch) {
+            (Some(title), true) => title.clone(),
+            _ => file.file_name().unwrap_or_default(),
+        };
         let dark = theme.is_dark();
         let bar = |id: &'static str, tint: gpui_kit::Hsla| {
             h_flex()
