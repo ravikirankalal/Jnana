@@ -57,9 +57,7 @@ pub fn remember(record: ImportRecord, cx: &mut App) -> usize {
 /// of import `ix` (once).
 pub fn undo(ix: usize, cx: &mut App) {
     let Some(record) = cx.try_global::<Undo>().and_then(|u| u.records.get(ix).cloned()) else { return };
-    if let Some(u) = cx.try_global_mut::<Undo>() {
-        u.records[ix] = ImportRecord::default();
-    }
+    cx.default_global::<Undo>().records[ix] = ImportRecord::default();
     let store = ProfileStore::global(cx);
     for id in &record.profiles {
         store.update(cx, |s, cx| s.delete(*id, cx));
@@ -117,12 +115,19 @@ pub fn scripts_of(found: &Found, dbeaver_id: &str) -> Vec<Script> {
 /// Copies `scripts` into connection `conn`'s `DBeaver/` folder and adds
 /// their statements to History (From DBeaver), off the main thread.
 pub fn bring(conn: Uuid, engine: Engine, scripts: Vec<Script>, cx: &mut App) -> Task<Brought> {
+    bring_with(conn, engine, scripts, true, true, cx)
+}
+
+/// [`bring`], copying the files only when `copy` and adding the statements
+/// only when `statements` (Import from DBeaver's step 1 switches).
+pub fn bring_with(conn: Uuid, engine: Engine, scripts: Vec<Script>, copy: bool, statements: bool, cx: &mut App) -> Task<Brought> {
     let into = match jnana_scripts::Scripts::try_global(cx) {
         Some(s) => s.read(cx).jnana_folder(conn, cx).join(jnana_scripts::import::DBEAVER_FOLDER),
         None => return Task::ready(Brought::default()),
     };
     let history = StatementLog::global(cx).read(cx).history();
-    let task = cx.background_spawn(async move { bring_now(conn, engine, &scripts, &into, history) });
+    let history = history.filter(|_| statements);
+    let task = cx.background_spawn(async move { bring_now(conn, engine, &scripts, copy.then_some(into.as_path()), history) });
     cx.spawn(async move |cx| {
         let brought = task.await;
         if !brought.files.is_empty() {
@@ -136,14 +141,19 @@ pub fn bring(conn: Uuid, engine: Engine, scripts: Vec<Script>, cx: &mut App) -> 
     })
 }
 
-fn bring_now(conn: Uuid, engine: Engine, scripts: &[Script], into: &Path, history: Option<Arc<jnana_db::History>>) -> Brought {
+fn bring_now(conn: Uuid, engine: Engine, scripts: &[Script], into: Option<&Path>, history: Option<Arc<jnana_db::History>>) -> Brought {
     let mut brought = Brought { scripts: scripts.len(), ..Brought::default() };
     let mut statements = Vec::new();
     for script in scripts {
-        match jnana_scripts::import::copy_script(&script.path, &script.relative, into) {
-            Ok(Some(path)) => brought.files.push(path),
-            Ok(None) => {}
-            Err(e) => log::warn!("import: couldn’t copy {}: {e}", script.path.display()),
+        if let Some(into) = into {
+            match jnana_scripts::import::copy_script(&script.path, &script.relative, into) {
+                Ok(Some(path)) => brought.files.push(path),
+                Ok(None) => {}
+                Err(e) => log::warn!("import: couldn’t copy {}: {e}", script.path.display()),
+            }
+        }
+        if history.is_none() {
+            continue;
         }
         let at = script.modified.map(chrono::DateTime::<chrono::Local>::from).unwrap_or_else(chrono::Local::now);
         for (sql, line) in dbeaver::statements_as(script, engine) {

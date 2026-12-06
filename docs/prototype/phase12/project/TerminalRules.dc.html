@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Terminal name rules</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono&amp;display=swap">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;padding:28px 44px;background:#F7F7F4;color:#1E222B;font-family:Inter,sans-serif;font-size:13px;overflow:hidden">
+  <h1 style="margin:0;font-size:20px;font-weight:600">Names in the terminal: every case</h1>
+  <div style="color:#5B616C;margin-top:4px">A terminal has no file, so a name lives on the block and in History. Everything the terminal already does stays as it is.</div>
+  <div style="display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:40px;margin-top:16px">
+    <div><div style="display:grid;grid-template-columns:250px minmax(0,1fr) 140px;gap:18px;padding:8px 0;border-top:1px solid #DADAD2">
+<span style="font-weight:500">An agent’s statement</span><span style="color:#5B616C;font-size:12.5px;line-height:18px">The name it sent, then its reason in italics, then the SQL. All three, always.</span><span style="font-size:12px;color:#2D56C8">Named by the agent</span></div><div style="display:grid;grid-template-columns:250px minmax(0,1fr) 140px;gap:18px;padding:8px 0;border-top:1px solid #DADAD2">
+<span style="font-weight:500">Its reason says the same as the name</span><span style="color:#5B616C;font-size:12.5px;line-height:18px">Only the name shows. Jnana compares the words, so the header never repeats itself.</span><span style="font-size:12px;color:#2D56C8">One line</span></div><div style="display:grid;grid-template-columns:250px minmax(0,1fr) 140px;gap:18px;padding:8px 0;border-top:1px solid #DADAD2">
+<span style="font-weight:500">An agent call without a name</span><span style="color:#5B616C;font-size:12.5px;line-height:18px">Refused before it runs, with the hint. Nothing appears in the terminal.</span><span style="font-size:12px;color:#5B616C">Refused</span></div><div style="display:grid;grid-template-columns:250px minmax(0,1fr) 140px;gap:18px;padding:8px 0;border-top:1px solid #DADAD2">
+<span style="font-weight:500">You type a statement</span><span style="color:#5B616C;font-size:12.5px;line-height:18px">After it runs, its name appears above the prompt line, greyed, with Rename. It’s kept in History; nothing is typed into your line.</span><span style="font-size:12px;color:#2D56C8">Named by Jnana</span></div><div style="display:grid;grid-template-columns:250px minmax(0,1fr) 140px;gap:18px;padding:8px 0;border-top:1px solid #DADAD2">
+<span style="font-weight:500">You type -- jnana: above it</span><span style="color:#5B616C;font-size:12.5px;line-height:18px">Your name, used as is: the block shows it, History keeps it, Jnana never changes it.</span><span style="font-size:12px;color:#2D56C8">Yours</span></div><div style="display:grid;grid-template-columns:250px minmax(0,1fr) 140px;gap:18px;padding:8px 0;border-top:1px solid #DADAD2">
+<span style="font-weight:500">Any other comment above it</span><span style="color:#5B616C;font-size:12.5px;line-height:18px">Left alone, and no name: the block shows the SQL only, as today.</span><span style="font-size:12px;color:#5B616C">No name</span></div><div style="display:grid;grid-template-columns:250px minmax(0,1fr) 140px;gap:18px;padding:8px 0;border-top:1px solid #DADAD2">
+<span style="font-weight:500">Several statements in one go</span><span style="color:#5B616C;font-size:12.5px;line-height:18px">Each statement is its own block with its own name.</span><span style="font-size:12px;color:#2D56C8">One name each</span></div><div style="display:grid;grid-template-columns:250px minmax(0,1fr) 140px;gap:18px;padding:8px 0;border-top:1px solid #DADAD2">
+<span style="font-weight:500;font-family:'JetBrains Mono',monospace;font-size:12.5px">\d, \dt, SET, SHOW, terminal settings</span><span style="color:#5B616C;font-size:12.5px;line-height:18px">Commands, not queries: no name. Settings changes keep their own lines.</span><span style="font-size:12px;color:#5B616C">No name</span></div><div style="display:grid;grid-template-columns:250px minmax(0,1fr) 140px;gap:18px;padding:8px 0;border-top:1px solid #DADAD2">
+<span style="font-weight:500">BEGIN, COMMIT, ROLLBACK</span><span style="color:#5B616C;font-size:12.5px;line-height:18px">No name. Jnana’s own BEGIN and ROLLBACK around a dry run stay “added by Jnana”.</span><span style="font-size:12px;color:#5B616C">No name</span></div><div style="display:grid;grid-template-columns:250px minmax(0,1fr) 140px;gap:18px;padding:8px 0;border-top:1px solid #DADAD2">
+<span style="font-weight:500">A dry run, then the real run</span><span style="color:#5B616C;font-size:12.5px;line-height:18px">Same name on both, so the transcript reads dry run, your answer, the run, under one name.</span><span style="font-size:12px;color:#2D56C8">Same name</span></div><div style="display:grid;grid-template-columns:250px minmax(0,1fr) 140px;gap:18px;padding:8px 0;border-top:1px solid #DADAD2">
+<span style="font-weight:500">↑ recall, ⌃R search</span><span style="color:#5B616C;font-size:12.5px;line-height:18px">↑ brings back the SQL only. ⌃R finds runs by name and puts the SQL at the prompt.</span><span style="font-size:12px;color:#5B616C">SQL only</span></div><div style="display:grid;grid-template-columns:250px minmax(0,1fr) 140px;gap:18px;padding:8px 0;border-top:1px solid #DADAD2">
+<span style="font-weight:500">Naming off in Preferences</span><span style="color:#5B616C;font-size:12.5px;line-height:18px">No name lines for your statements. Agents still name theirs: History needs them.</span><span style="font-size:12px;color:#2D56C8">Agents only</span></div></div>
+    <div>
+      <div style="font-weight:600;margin-bottom:8px">The block header, by voice</div>
+      <div style="border:1px solid #DADAD2;border-radius:8px;background:#FFFFFF;padding:12px 14px;font-family:'JetBrains Mono',monospace;font-size:12px;line-height:20px">
+        <div style="display:flex;gap:8px;align-items:center;font-family:Inter,sans-serif;font-size:12px;color:#5B616C;line-height:20px"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#2D56C8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8V4H8"></path><rect width="16" height="12" x="4" y="8" rx="2"></rect><path d="M2 14h2M20 14h2M15 13v2M9 13v2"></path></svg><span style="color:#2D56C8;font-weight:600">Claude Code</span><span style="color:#1E222B;font-size:13px;font-weight:500">Orders this week, by status</span><span style="flex:1"></span><span style="height:18px;padding:0 6px;border:1px solid #DADAD2;border-radius:4px;color:#5B616C;font-size:11px;line-height:16px;box-sizing:border-box">Step 2</span></div><div style="font-family:Inter,sans-serif;font-size:12px;line-height:18px;color:#5B616C;font-style:italic;padding-left:20px">You asked why pending orders went up</div>
+        <div style="display:flex;align-items:flex-start;gap:8px;line-height:20px"><span style="flex:none;font-family:Inter,sans-serif;font-size:12px;color:#5B616C">jnana_ro@shop</span><span style="flex:none;color:#9BA1AB">❯</span><span style="flex:1;min-width:0;color:#1E222B;"><span style="color:#2D56C8">select</span> status, <span style="color:#2D56C8">count</span>(*) <span style="color:#2D56C8">from</span> orders …</span><span style="flex:none;display:flex;gap:6px;color:#5B616C;padding-left:16px;font-family:Inter,sans-serif;font-size:12px"><span style="color:#2E8070">✓</span>9.4 ms</span></div>
+      </div>
+      <div style="display:grid;grid-template-columns:70px minmax(0,1fr);gap:6px 10px;margin-top:10px;font-size:12.5px;line-height:18px">
+        <span style="font-weight:600">Name</span><span style="color:#5B616C">What it does. Sentence case, the same everywhere the query is listed.</span>
+        <span style="font-weight:600">Reason</span><span style="color:#5B616C">Why the agent ran it, in its words. Italic, muted, only on agent blocks.</span>
+        <span style="font-weight:600">SQL</span><span style="color:#5B616C">How. Mono at the prompt, never shortened in the terminal.</span>
+      </div>
+      <div style="margin-top:16px;font-weight:600;margin-bottom:6px">Rename a terminal run</div>
+      <div style="color:#5B616C;font-size:12.5px;line-height:18px">Rename on the block, or ⌘K on the block, or Rename query… in History. The new name goes to History and to every list; the terminal block updates in place.</div>
+      <div style="margin-top:16px;font-weight:600;margin-bottom:6px">What an agent is told</div>
+      <div style="color:#5B616C;font-size:12.5px;line-height:18px">name: what the statement finds or changes. reason: why you are running it now, for the user. Don’t repeat the name in the reason.</div>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

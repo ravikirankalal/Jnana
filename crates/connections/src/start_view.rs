@@ -9,7 +9,7 @@
 //! [`jnana_ui::intent::Intent::OpenConnection`] and the shell goes there.
 
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, Theme, WindowExt as _,
+    ActiveTheme as _, Icon, IconName, Sizable as _, Theme,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -20,7 +20,7 @@ use gpui_kit::{
     FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, actions, div, prelude::FluentBuilder as _, rems,
 };
-use jnana_db::found::{Candidate, SignIn, SourceRef};
+use jnana_db::found::{SignIn, SourceRef};
 use jnana_db::{ConnectionProfile, Engine, Environment};
 use jnana_ui::actions::NewConnection;
 use jnana_ui::Shortcut;

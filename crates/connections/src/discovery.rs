@@ -683,4 +683,36 @@ mod tests {
         cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Finished, cx)));
         cx.update(|cx| assert!(!discovery.read(cx).progress().running));
     }
+
+    #[gpui_kit::test]
+    fn the_switches_brought_keys_and_an_unread_dbeaver_are_kept(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("jnana-discovery-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("a temp dir");
+        // Something in the file, so no scan starts by itself.
+        std::fs::write(dir.join(STATE_FILE), "scanned_once\n").expect("seed the state");
+        cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, Some(dir.clone())));
+        cx.update(|cx| {
+            discovery.update(cx, |d, cx| {
+                assert!(d.is_shell_history() && d.is_project_folders(), "both on by default");
+                assert!(!d.dbeaver_unread());
+                d.set_shell_history(false, cx);
+                d.mark_brought("postgres://a@localhost:5432/shop".into());
+                d.begin_simulated(cx);
+                d.apply(ScanEvent::PlaceDone { place: "dbeaver", found: 0, note: Some("Not installed".into()) }, cx);
+                assert!(d.dbeaver_unread(), "no workspace: the import is the way in");
+                assert!(d.options().shell_history == false);
+            })
+        });
+        let state = load_state(&dir);
+        assert!(state.no_shell_history && !state.no_project_folders && state.dbeaver_unread);
+        assert!(state.brought.contains("postgres://a@localhost:5432/shop"));
+        // Read the next time: the doors go away.
+        cx.update(|cx| {
+            discovery.update(cx, |d, cx| {
+                d.apply(ScanEvent::PlaceDone { place: "dbeaver", found: 3, note: None }, cx);
+                assert!(!d.dbeaver_unread());
+            })
+        });
+    }
 }

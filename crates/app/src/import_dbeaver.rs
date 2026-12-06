@@ -1,0 +1,980 @@
+//! Import from DBeaver… (phase 11d, boards `ConnImportFind`, `ConnImport1`,
+//! `ConnImport2`, `ConnImport3`): the fallback when the scan could not read
+//! DBeaver. Find (only when no workspace is in the usual places) → What to
+//! bring → Connections (each saved password tried read only, live) → Done
+//! (each connection with its Often used tables and Open; Undo import until
+//! Jnana quits).
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, Theme, WindowExt as _,
+    button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
+    h_flex, v_flex,
+};
+use gpui_kit::{
+    AnyElement, AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, FontWeight, Global, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, rems,
+};
+use jnana_connections::{Discovery, ProfileStore, StatementLog};
+use jnana_db::found::{SignIn, SignInKind};
+use jnana_db::import::dbeaver::{self, Found, Looked, PlanRow, Workspace as DbWorkspace};
+use jnana_db::{Environment, PasswordSource};
+use jnana_ui::intent::Intent;
+use uuid::Uuid;
+
+use crate::dbeaver::ImportRecord;
+use crate::workspace::Workspace;
+
+/// How many sign-in tries run at once.
+const AT_ONCE: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    /// Looking in the usual places.
+    Looking,
+    Find,
+    What,
+    Connections,
+    /// Importing (scripts copied, statements added).
+    Importing,
+    Done,
+}
+
+/// What step 1 lets the user leave behind.
+#[derive(Debug, Clone, Copy)]
+struct Bring {
+    passwords: bool,
+    session: bool,
+    scripts: bool,
+    statements: bool,
+}
+
+/// One imported connection, for step 3.
+struct Imported {
+    id: Uuid,
+    name: String,
+    environment: Option<Environment>,
+    sign_in: SignIn,
+    asks: bool,
+    scripts: usize,
+    statements: usize,
+    session_sql: String,
+    tnsalias: Option<String>,
+    often: Vec<String>,
+    host: String,
+}
+
+pub struct ImportDialog {
+    page: Page,
+    looked: Vec<Looked>,
+    root: Option<PathBuf>,
+    found: Option<Arc<Found>>,
+    plan: Vec<PlanRow>,
+    error: Option<String>,
+    bring: Bring,
+    ticked: HashSet<String>,
+    sign_ins: HashMap<String, SignIn>,
+    queue: VecDeque<String>,
+    trying: HashMap<String, Task<()>>,
+    imported: Vec<Imported>,
+    undo: Option<usize>,
+    undone: bool,
+    workspace: Option<WeakEntity<Workspace>>,
+    _task: Option<Task<()>>,
+}
+
+/// The workspace of each window, for Open on step 3.
+#[derive(Default)]
+struct Workspaces(HashMap<AnyWindowHandle, WeakEntity<Workspace>>);
+
+impl Global for Workspaces {}
+
+/// The shell notes its workspace for the window (Open on step 3 goes there).
+pub(crate) fn register_workspace(window: &Window, workspace: WeakEntity<Workspace>, cx: &mut App) {
+    cx.default_global::<Workspaces>().0.insert(window.window_handle(), workspace);
+}
+
+impl ImportDialog {
+    fn new(workspace: Option<WeakEntity<Workspace>>, cx: &mut Context<Self>) -> Self {
+        let mut this = Self {
+            page: Page::Looking,
+            looked: Vec::new(),
+            root: None,
+            found: None,
+            plan: Vec::new(),
+            error: None,
+            bring: Bring { passwords: true, session: true, scripts: true, statements: true },
+            ticked: HashSet::new(),
+            sign_ins: HashMap::new(),
+            queue: VecDeque::new(),
+            trying: HashMap::new(),
+            imported: Vec::new(),
+            undo: None,
+            undone: false,
+            workspace,
+            _task: None,
+        };
+        let task = cx.background_spawn(async move { dbeaver::locate::find(&crate::dbeaver::usual_places()) });
+        this._task = Some(cx.spawn(async move |this, cx| {
+            let (ws, looked) = task.await;
+            _ = this.update(cx, |this, cx| {
+                this.looked = looked;
+                match ws {
+                    Some(ws) => this.read_workspace(ws, cx),
+                    None => {
+                        this.page = Page::Find;
+                        cx.notify();
+                    }
+                }
+            });
+        }));
+        this
+    }
+
+    /// Reads `ws` and plans the import against the saved connections.
+    fn read_workspace(&mut self, ws: DbWorkspace, cx: &mut Context<Self>) {
+        let existing = ProfileStore::global(cx).read(cx).profiles().to_vec();
+        let task = cx.background_spawn(async move {
+            let found = dbeaver::read(&ws);
+            let plan = dbeaver::plan(&found, &existing);
+            (ws.root, found, plan)
+        });
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let (root, found, plan) = task.await;
+            _ = this.update(cx, |this, cx| {
+                if found.connections.is_empty() && found.unsupported.is_empty() {
+                    this.error = Some(match found.notes.first() {
+                        Some(note) => format!("No connections there: {note}"),
+                        None => "No DBeaver connections there.".into(),
+                    });
+                    this.page = Page::Find;
+                } else {
+                    this.ticked = plan.iter().filter(|r| r.existing.is_none()).map(|r| r.key.clone()).collect();
+                    this.root = Some(root);
+                    this.found = Some(Arc::new(found));
+                    this.plan = plan;
+                    this.error = None;
+                    this.page = Page::What;
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Choose folder… / Choose file…: what the user points to.
+    fn choose(&mut self, files: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files,
+            directories: !files,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(path) = picked.await.ok().and_then(Result::ok).flatten().and_then(|p| p.into_iter().next()) else {
+                return;
+            };
+            _ = this.update(cx, |this, cx| match dbeaver::locate::open(&path) {
+                Ok(ws) => this.read_workspace(ws, cx),
+                Err(e) => {
+                    this.error = Some(e);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Step 2: every saved password is tried, read only, 4 at a time.
+    fn start_sign_ins(&mut self, cx: &mut Context<Self>) {
+        if !self.bring.passwords {
+            self.sign_ins.clear();
+            return;
+        }
+        for row in &self.plan {
+            if self.sign_ins.contains_key(&row.key) || row.imported.profile.password.is_empty() || !row.imported.needs_you.is_empty() {
+                continue;
+            }
+            self.sign_ins.insert(row.key.clone(), SignIn::Trying);
+            self.queue.push_back(row.key.clone());
+        }
+        self.pump(cx);
+    }
+
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        while self.trying.len() < AT_ONCE {
+            let Some(key) = self.queue.pop_front() else { return };
+            let Some(profile) = self.plan.iter().find(|r| r.key == key).map(|r| r.imported.profile.clone()) else { continue };
+            let k = key.clone();
+            let task = cx.spawn(async move |this, cx| {
+                let result = jnana_ui::on_tokio(&(), async move { jnana_db::found::try_sign_in(&profile).await }).await;
+                _ = this.update(cx, |this, cx| {
+                    this.trying.remove(&k);
+                    this.sign_ins.insert(k, result);
+                    this.pump(cx);
+                    cx.notify();
+                });
+            });
+            self.trying.insert(key, task);
+        }
+    }
+
+    /// Import: saves the ticked connections, copies their scripts and adds
+    /// their statements; a connection already in Jnana gets only those.
+    fn import(&mut self, cx: &mut Context<Self>) {
+        let (Some(found), Some(root)) = (self.found.clone(), self.root.clone()) else { return };
+        self.page = Page::Importing;
+        cx.notify();
+        let bring = self.bring;
+        let store = ProfileStore::global(cx);
+        let mut record = ImportRecord::default();
+        let mut tasks = Vec::new();
+        let mut imported = Vec::new();
+        for row in self.plan.iter().filter(|r| self.ticked.contains(&r.key)) {
+            let sign_in = self.sign_ins.get(&row.key).cloned().unwrap_or(SignIn::Untried);
+            let id = match row.existing {
+                Some(id) => id,
+                None => {
+                    let mut p = crate::dbeaver::profile_of(&row.imported, row.key.clone(), &root);
+                    p.environment = Some(row.environment);
+                    if !bring.passwords {
+                        p.password.clear();
+                        p.password_source = PasswordSource::AskEachTime;
+                    }
+                    if !bring.session {
+                        p.session_sql.clear();
+                    }
+                    if let Some(origin) = p.origin.as_mut() {
+                        origin.scripts = row.scripts;
+                        if !matches!(sign_in, SignIn::Untried | SignIn::Trying) {
+                            origin.last_sign_in = Some((SignInKind::of(&sign_in), std::time::SystemTime::now()));
+                        }
+                    }
+                    let id = p.id;
+                    store.update(cx, |s, cx| s.save(p, cx));
+                    record.profiles.push(id);
+                    id
+                }
+            };
+            record.connections.push(id);
+            if let Some(d) = Discovery::try_global(cx) {
+                d.update(cx, |d, cx| {
+                    d.mark_brought(row.key.clone());
+                    if !matches!(sign_in, SignIn::Untried | SignIn::Trying) && row.existing.is_none() {
+                        d.signed_in(id, sign_in.clone(), cx);
+                    }
+                });
+            }
+            let p = &row.imported.profile;
+            let scripts = if bring.scripts || bring.statements { crate::dbeaver::scripts_of(&found, &row.imported.dbeaver_id) } else { Vec::new() };
+            tasks.push((imported.len(), crate::dbeaver::bring_with(id, p.engine, scripts, bring.scripts, bring.statements, cx)));
+            imported.push(Imported {
+                id,
+                name: p.display_name(),
+                environment: Some(row.environment),
+                asks: p.password.is_empty() || !bring.passwords,
+                sign_in,
+                scripts: 0,
+                statements: 0,
+                session_sql: if bring.session { p.session_sql.clone() } else { String::new() },
+                tnsalias: row.imported.brings.iter().any(|b| *b == "TNS alias").then(|| p.database.clone()),
+                often: Vec::new(),
+                host: p.host.clone(),
+            });
+        }
+        let history = StatementLog::global(cx).read(cx).history();
+        self._task = Some(cx.spawn(async move |this, cx| {
+            for (ix, task) in tasks {
+                let brought = task.await;
+                record.files.extend(brought.files.iter().cloned());
+                if let Some(row) = imported.get_mut(ix) {
+                    row.scripts = brought.scripts;
+                    row.statements = brought.statements;
+                }
+            }
+            // Often used tables, now that the statements are in History.
+            if let Some(history) = history {
+                let ids: Vec<Uuid> = imported.iter().map(|r| r.id).collect();
+                let often = cx
+                    .background_spawn(async move {
+                        ids.into_iter()
+                            .map(|id| {
+                                history
+                                    .often_used_tables(id, 90, 3)
+                                    .map(|t| t.into_iter().map(|t| t.table).collect::<Vec<_>>())
+                                    .unwrap_or_default()
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .await;
+                for (row, often) in imported.iter_mut().zip(often) {
+                    row.often = often;
+                }
+            }
+            _ = this.update(cx, |this, cx| {
+                this.undo = Some(crate::dbeaver::remember(record, cx));
+                this.imported = imported;
+                this.page = Page::Done;
+                cx.notify();
+            });
+        }));
+    }
+
+    fn undo_import(&mut self, cx: &mut Context<Self>) {
+        if let Some(ix) = self.undo.take() {
+            crate::dbeaver::undo(ix, cx);
+            self.undone = true;
+            cx.notify();
+        }
+    }
+
+    fn open(&self, id: Uuid, window: &mut Window, cx: &mut App) {
+        window.close_dialog(cx);
+        if let Some(ws) = self.workspace.as_ref().and_then(|w| w.upgrade()) {
+            ws.update(cx, |ws, cx| ws.handle_intent(&Intent::OpenConnection(id), window, cx));
+        }
+    }
+
+    fn subtitle(&self) -> &'static str {
+        match self.page {
+            Page::Looking | Page::Find => "Find DBeaver",
+            Page::What => "Step 1 of 3 · What to bring",
+            Page::Connections => "Step 2 of 3 · Connections",
+            Page::Importing | Page::Done => "Step 3 of 3 · Done",
+        }
+    }
+}
+
+fn status(sign_in: &SignIn, asks: bool, needs_you: Option<&str>, host: &str, ssh: bool, theme: &Theme) -> (&'static str, String, Hsla) {
+    if let Some(what) = needs_you {
+        return ("!", format!("{what} · not tried"), theme.warning);
+    }
+    if asks {
+        return ("–", "Not saved · asks first time".into(), theme.muted_foreground);
+    }
+    match sign_in {
+        SignIn::Ok { .. } => ("✓", if ssh { "Saved · works, via SSH".into() } else { "Saved · works".into() }, theme.success),
+        SignIn::Trying => ("○", "Trying…".into(), theme.muted_foreground),
+        SignIn::Refused { .. } => ("✕", "Saved · refused".into(), theme.danger),
+        SignIn::Unreachable { .. } => ("!", format!("Saved · {host} didn’t answer"), theme.warning),
+        SignIn::NoPassword => ("–", "Not saved · asks first time".into(), theme.muted_foreground),
+        SignIn::NeedsYou { what } => ("!", what.clone(), theme.warning),
+        SignIn::Untried => ("–", "Saved · not tried".into(), theme.muted_foreground),
+    }
+}
+
+fn env_color(env: Environment, theme: &Theme) -> Hsla {
+    match env {
+        Environment::Production => theme.danger,
+        Environment::Staging => theme.warning,
+        _ => theme.muted_foreground,
+    }
+}
+
+fn table(id: &'static str, theme: &Theme) -> gpui_kit::Stateful<gpui_kit::Div> {
+    v_flex().id(id).rounded(theme.radius_lg).border_1().border_color(theme.border)
+}
+
+fn head_row(theme: &Theme) -> gpui_kit::Div {
+    h_flex().px_3().py_1p5().gap_3().bg(theme.muted).rounded_t(theme.radius_lg).text_xs().text_color(theme.muted_foreground)
+}
+
+fn body_row(theme: &Theme) -> gpui_kit::Div {
+    h_flex().px_3().py_2().gap_3().border_t_1().border_color(theme.border).text_sm()
+}
+
+impl ImportDialog {
+    fn render_find(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let rows = self.looked.iter().map(|l| {
+            body_row(&theme)
+                .child(div().w(rems(0.75)).text_color(theme.muted_foreground).child("–"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .font_family(theme.mono_font_family.clone())
+                        .child(l.place.path.display().to_string()),
+                )
+                .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(format!(
+                    "{} · {}",
+                    l.place.label,
+                    if l.found { "unreadable" } else { "not there" }
+                )))
+        });
+        let card = |id: &'static str, title: &'static str, text: &'static str, button: &'static str, files: bool| {
+            v_flex()
+                .id(id)
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .p_3()
+                .rounded(theme.radius_lg)
+                .border_1()
+                .border_color(theme.border)
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
+                .child(div().text_xs().text_color(theme.muted_foreground).child(text))
+                .child(
+                    div().pt_1().child(
+                        Button::new(SharedString::from(format!("{id}-button")))
+                            .outline()
+                            .small()
+                            .label(button)
+                            .on_click(cx.listener(move |this, _, window, cx| this.choose(files, window, cx))),
+                    ),
+                )
+        };
+        v_flex()
+            .gap_3()
+            .child(
+                v_flex()
+                    .gap_0p5()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Where’s DBeaver’s workspace?"))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child("Jnana didn’t find it in the usual places. Point to it and the import continues as usual."),
+                    ),
+            )
+            .child(table("import-looked", &theme).child(head_row(&theme).child("Where Jnana looked")).children(rows))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_start()
+                    .child(card(
+                        "import-choose-folder",
+                        "Choose its workspace folder",
+                        "If DBeaver uses another folder (File › Switch Workspace shows it, or a -data path), choose it here.",
+                        "Choose folder…",
+                        false,
+                    ))
+                    .child(card(
+                        "import-choose-file",
+                        "Choose a file from another computer",
+                        "A copied data-sources.json, or a project exported from DBeaver (File › Export › DBeaver › Project).",
+                        "Choose file…",
+                        true,
+                    )),
+            )
+            .children(self.error.clone().map(|e| div().text_xs().text_color(theme.danger).child(e)))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Copying the whole DBeaverData folder from another computer works too; its saved passwords may need that computer’s master password."),
+            )
+            .into_any_element()
+    }
+
+    fn render_what(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(found) = self.found.clone() else { return div().into_any_element() };
+        let n = found.connections.len();
+        let folders: HashSet<&str> = found.connections.iter().filter_map(|c| c.folder.as_deref()).collect();
+        let with = found.with_password();
+        let session = found.connections.iter().filter(|c| !c.profile.session_sql.trim().is_empty()).count();
+        let statements: usize = self.plan.iter().map(|r| r.statements).sum();
+        let b = self.bring;
+        let row = |id: &'static str,
+                   checked: bool,
+                   disabled: bool,
+                   title: &'static str,
+                   count: String,
+                   right: &'static str,
+                   set: fn(&mut Bring, bool)| {
+            body_row(&theme)
+                .items_start()
+                .child(
+                    Checkbox::new(id)
+                        .checked(checked)
+                        .disabled(disabled)
+                        .accessibility_label(title)
+                        .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                            set(&mut this.bring, *on);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    v_flex()
+                        .w(rems(20.))
+                        .flex_none()
+                        .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(count)),
+                )
+                .child(div().flex_1().min_w_0().text_xs().text_color(theme.muted_foreground).child(right))
+        };
+        let folders = match folders.len() {
+            0 => String::new(),
+            1 => ", in 1 folder".into(),
+            k => format!(", in {k} folders"),
+        };
+        v_flex()
+            .gap_3()
+            .child(
+                v_flex()
+                    .gap_0p5()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Bring your DBeaver work over"))
+                    .child(div().text_sm().text_color(theme.muted_foreground).child(format!(
+                        "Found in {}. Jnana only reads it; DBeaver keeps working as before.",
+                        self.root.as_ref().map(|r| r.display().to_string()).unwrap_or_default()
+                    ))),
+            )
+            .child(
+                table("import-what", &theme)
+                    .child(
+                        head_row(&theme)
+                            .child(div().w(rems(1.)))
+                            .child(div().w(rems(20.)).flex_none().child("In DBeaver"))
+                            .child(div().flex_1().child("In Jnana")),
+                    )
+                    .child(row(
+                        "import-what-connections",
+                        true,
+                        true,
+                        "Connections",
+                        format!("{n}{folders}"),
+                        "Connections with their environments (dev, test, prod), SSH tunnels, TLS, read only and confirm settings.",
+                        |_, _| {},
+                    ))
+                    .child(row(
+                        "import-what-passwords",
+                        b.passwords,
+                        false,
+                        "Saved passwords",
+                        format!("{with} of {n} connections"),
+                        "Your keychain. Jnana tries each one first, read only, so the next step shows which still sign in. Off: Jnana asks the first time you connect.",
+                        |b, on| b.passwords = on,
+                    ))
+                    .child(row(
+                        "import-what-session",
+                        b.session,
+                        false,
+                        "Session setup",
+                        format!("{session} connections run SQL when they open"),
+                        "Session setup SQL, and where each connection’s first tab opens (its default database and schema).",
+                        |b, on| b.session = on,
+                    ))
+                    .child(row(
+                        "import-what-scripts",
+                        b.scripts,
+                        false,
+                        "SQL scripts",
+                        format!("{} .sql files in Scripts", found.scripts.len()),
+                        "Each connection’s Jnana folder, in a DBeaver subfolder. Their statements join history search and suggestions.",
+                        |b, on| b.scripts = on,
+                    ))
+                    .child(row(
+                        "import-what-statements",
+                        b.statements,
+                        false,
+                        "Statements from its scripts",
+                        format!("{statements} statements"),
+                        "DBeaver keeps its run history in its own database, which Jnana can’t read. The statements in its scripts go to History instead, marked From DBeaver.",
+                        |b, on| b.statements = on,
+                    )),
+            )
+            .children(found.notes.first().cloned().map(|n| div().text_xs().text_color(theme.warning).child(n)))
+            .into_any_element()
+    }
+
+    fn render_connections(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(found) = self.found.clone() else { return div().into_any_element() };
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut folder: Option<Option<String>> = None;
+        let mut plan: Vec<&PlanRow> = self.plan.iter().collect();
+        plan.sort_by(|a, b| a.imported.folder.cmp(&b.imported.folder));
+        for row in plan {
+            if folder.as_ref() != Some(&row.imported.folder) {
+                folder = Some(row.imported.folder.clone());
+                if let Some(name) = &row.imported.folder {
+                    rows.push(
+                        div()
+                            .px_3()
+                            .py_1()
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(name.clone())
+                            .into_any_element(),
+                    );
+                }
+            }
+            let p = &row.imported.profile;
+            let key = row.key.clone();
+            let ticked = self.ticked.contains(&row.key);
+            let existing = row.existing.is_some();
+            let sign_in = self.sign_ins.get(&row.key).cloned().unwrap_or(SignIn::Untried);
+            let asks = !self.bring.passwords || p.password.is_empty();
+            let (mark, words, color) =
+                status(&sign_in, asks, row.imported.needs_you.first().map(String::as_str), &p.host, p.ssh.is_some(), &theme);
+            let mut comes: Vec<String> = row.imported.brings.iter().map(|b| b.to_string()).collect();
+            comes.push(format!("{} scripts", row.scripts));
+            comes.push(format!("{} statements", row.statements));
+            let comes = if existing {
+                format!("Already in Jnana: adds {} scripts", row.scripts)
+            } else if !row.imported.needs_you.is_empty() && p.password.is_empty() {
+                "You’ll set a password".into()
+            } else {
+                comes.join(" · ")
+            };
+            let quiet = existing && !ticked;
+            rows.push(
+                body_row(&theme)
+                    .id(ElementId::Name(format!("import-row-{}", row.key).into()))
+                    .when(quiet, |r| r.text_color(theme.muted_foreground))
+                    .child(
+                        Checkbox::new(ElementId::Name(format!("import-tick-{}", row.key).into()))
+                            .checked(ticked)
+                            .accessibility_label(p.display_name())
+                            .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                                if *on {
+                                    this.ticked.insert(key.clone());
+                                } else {
+                                    this.ticked.remove(&key);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        h_flex()
+                            .w(rems(10.5))
+                            .flex_none()
+                            .min_w_0()
+                            .gap_1()
+                            .child(div().truncate().child(p.display_name()))
+                            .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(p.engine.label())),
+                    )
+                    .child(
+                        div()
+                            .w(rems(10.5))
+                            .flex_none()
+                            .truncate()
+                            .text_xs()
+                            .font_family(theme.mono_font_family.clone())
+                            .child(format!("{}:{}", p.host, p.port)),
+                    )
+                    .child(
+                        div()
+                            .w(rems(5.5))
+                            .flex_none()
+                            .text_color(if quiet { theme.muted_foreground } else { env_color(row.environment, &theme) })
+                            .child(row.environment.label()),
+                    )
+                    .child(
+                        h_flex()
+                            .w(rems(12.5))
+                            .flex_none()
+                            .min_w_0()
+                            .gap_1p5()
+                            .text_xs()
+                            .text_color(color)
+                            .child(mark)
+                            .child(div().truncate().child(words)),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(comes))
+                    .into_any_element(),
+            );
+        }
+        for u in &found.unsupported {
+            rows.push(
+                body_row(&theme)
+                    .text_color(theme.muted_foreground)
+                    .child(Checkbox::new(ElementId::Name(format!("import-unsupported-{}", u.name).into())).disabled(true))
+                    .child(
+                        h_flex()
+                            .w(rems(10.5))
+                            .flex_none()
+                            .gap_1()
+                            .child(div().truncate().child(u.name.clone()))
+                            .child(div().text_xs().child(u.kind.clone())),
+                    )
+                    .child(
+                        div()
+                            .w(rems(10.5))
+                            .flex_none()
+                            .truncate()
+                            .text_xs()
+                            .font_family(theme.mono_font_family.clone())
+                            .child(u.location.clone()),
+                    )
+                    .child(div().w(rems(5.5)).flex_none().child("—"))
+                    .child(div().w(rems(12.5)).flex_none())
+                    .child(div().flex_1().min_w_0().truncate().text_xs().child(format!("Jnana doesn’t do {}", u.kind)))
+                    .into_any_element(),
+            );
+        }
+        let n = self.plan.len() + found.unsupported.len();
+        v_flex()
+            .gap_3()
+            .child(
+                v_flex()
+                    .gap_0p5()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{n} connections")))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child("DBeaver’s folders head the list; its dev, test and prod become Development, Staging and Production."),
+                    ),
+            )
+            .child(
+                table("import-connections", &theme)
+                    .child(
+                        head_row(&theme)
+                            .child(div().w(rems(1.)))
+                            .child(div().w(rems(10.5)).flex_none().child("Name"))
+                            .child(div().w(rems(10.5)).flex_none().child("Host"))
+                            .child(div().w(rems(5.5)).flex_none().child("Environment"))
+                            .child(div().w(rems(12.5)).flex_none().child("Sign-in, tried just now"))
+                            .child(div().flex_1().child("Comes with")),
+                    )
+                    .children(rows),
+            )
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                "Jnana tried each saved password read only and closed the session at once; nothing ran. Refused and unreachable ones still import: fix them later in Edit connection.",
+            ))
+            .into_any_element()
+    }
+
+    fn render_done(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        if self.page == Page::Importing {
+            return div().text_sm().text_color(theme.muted_foreground).child("Importing…").into_any_element();
+        }
+        let rows = self.imported.iter().map(|r| {
+            let id = r.id;
+            let (mark, words, color, fix): (&str, &str, Hsla, Option<String>) = match &r.sign_in {
+                SignIn::Ok { .. } => ("✓", "Signs in", theme.success, None),
+                SignIn::Refused { .. } => (
+                    "✕",
+                    "Refused",
+                    theme.danger,
+                    Some("Password refused: the one DBeaver saved no longer works. Enter the new one when you open it.".into()),
+                ),
+                SignIn::Unreachable { .. } => (
+                    "!",
+                    "Not tried",
+                    theme.warning,
+                    Some(format!("Not tried: {} didn’t answer. Its saved password is kept; open it when you’re on that network.", r.host)),
+                ),
+                SignIn::NeedsYou { what } => ("!", "Needs you", theme.warning, Some(format!("Needs you: {what}. Set a password in Edit connection."))),
+                _ if r.asks => ("–", "Asks first time", theme.muted_foreground, None),
+                _ => ("–", "Not tried", theme.muted_foreground, None),
+            };
+            let mut line = vec![format!("{} scripts", r.scripts), format!("{} statements in History", r.statements)];
+            if !r.session_sql.trim().is_empty() {
+                line.push(format!("session setup: {}", r.session_sql.lines().next().unwrap_or_default()));
+            }
+            if let Some(alias) = &r.tnsalias {
+                line.push(format!("TNS alias {alias}"));
+            }
+            body_row(&theme)
+                .id(ElementId::Name(format!("import-done-{id}").into()))
+                .items_start()
+                .child(
+                    v_flex()
+                        .w(rems(10.))
+                        .flex_none()
+                        .child(div().truncate().child(r.name.clone()))
+                        .children(r.environment.map(|e| div().text_xs().text_color(env_color(e, &theme)).child(e.label())))
+                        .child(h_flex().gap_1().text_xs().text_color(color).child(mark).child(words)),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_0p5()
+                        .text_xs()
+                        .child(div().text_color(theme.muted_foreground).child(line.join(" · ")))
+                        .when(!r.often.is_empty(), |c| {
+                            c.child(
+                                h_flex()
+                                    .gap_1()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Often used:")
+                                    .child(div().font_family(theme.mono_font_family.clone()).text_color(theme.foreground).child(r.often.join(", "))),
+                            )
+                        })
+                        .children(fix.map(|f| div().text_color(theme.warning).child(f))),
+                )
+                .child(
+                    Button::new(ElementId::Name(format!("import-open-{id}").into()))
+                        .ghost()
+                        .small()
+                        .label("Open")
+                        .disabled(self.undone)
+                        .on_click(cx.listener(move |this, _, window, cx| this.open(id, window, cx))),
+                )
+        });
+        v_flex()
+            .gap_3()
+            .child(
+                v_flex()
+                    .gap_0p5()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(if self.undone {
+                        "Import undone".to_string()
+                    } else {
+                        format!("Imported {} connections", self.imported.len())
+                    }))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child("Each starts with your DBeaver work: its scripts, their statements in History, and the tables you use most."),
+                    ),
+            )
+            .child(table("import-done", &theme).children(rows))
+            .into_any_element()
+    }
+
+    fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let note: AnyElement;
+        let mut buttons: Vec<AnyElement> = Vec::new();
+        let cancel = || Button::new("import-cancel").outline().label("Cancel").on_click(|_, window, cx| window.close_dialog(cx));
+        match self.page {
+            Page::Looking | Page::Find => {
+                note = div().child("Jnana only reads these files; DBeaver isn’t changed.").into_any_element();
+                buttons.push(cancel().into_any_element());
+            }
+            Page::What => {
+                note = div().child("Everything stays on this computer.").into_any_element();
+                buttons.push(cancel().into_any_element());
+                buttons.push(
+                    Button::new("import-next")
+                        .primary()
+                        .label("Next: choose connections")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.page = Page::Connections;
+                            this.start_sign_ins(cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+            Page::Connections => {
+                let selected = self.ticked.len();
+                let of = |pred: fn(&SignIn) -> bool| {
+                    self.plan.iter().filter(|r| self.ticked.contains(&r.key) && self.sign_ins.get(&r.key).is_some_and(pred)).count()
+                };
+                let ok = of(|s| matches!(s, SignIn::Ok { .. }));
+                let refused = of(|s| matches!(s, SignIn::Refused { .. }));
+                let not_saved = self
+                    .plan
+                    .iter()
+                    .filter(|r| self.ticked.contains(&r.key) && (r.imported.profile.password.is_empty() || !self.bring.passwords))
+                    .count();
+                let need = self.plan.iter().filter(|r| self.ticked.contains(&r.key) && !r.imported.needs_you.is_empty()).count();
+                note = h_flex()
+                    .gap_1()
+                    .child(format!("{selected} selected ·"))
+                    .child(div().text_color(theme.success).child(format!("{ok} signs in")))
+                    .child("·")
+                    .child(div().text_color(theme.danger).child(format!("{refused} refused")))
+                    .child(format!("· {not_saved} not saved · {need} need you"))
+                    .into_any_element();
+                buttons.push(
+                    Button::new("import-back")
+                        .ghost()
+                        .label("Back")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.page = Page::What;
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+                buttons.push(cancel().into_any_element());
+                let label = match selected {
+                    1 => "Import 1 connection".to_string(),
+                    n => format!("Import {n} connections"),
+                };
+                buttons.push(
+                    Button::new("import-go")
+                        .primary()
+                        .label(label)
+                        .disabled(selected == 0)
+                        .on_click(cx.listener(|this, _, _, cx| this.import(cx)))
+                        .into_any_element(),
+                );
+            }
+            Page::Importing | Page::Done => {
+                note = if self.undone {
+                    div().child("Undone: the connections, copied scripts and their statements are gone.").into_any_element()
+                } else {
+                    h_flex()
+                        .gap_1()
+                        .child(div().text_color(theme.success).child("✓ Done"))
+                        .child("· Undo import removes all of it until you quit Jnana.")
+                        .into_any_element()
+                };
+                buttons.push(
+                    Button::new("import-undo")
+                        .ghost()
+                        .label("Undo import")
+                        .disabled(self.undo.is_none() || self.page == Page::Importing)
+                        .on_click(cx.listener(|this, _, _, cx| this.undo_import(cx)))
+                        .into_any_element(),
+                );
+                buttons.push(
+                    Button::new("import-done")
+                        .primary()
+                        .label("Done")
+                        .on_click(|_, window, cx| window.close_dialog(cx))
+                        .into_any_element(),
+                );
+            }
+        }
+        h_flex()
+            .w_full()
+            .gap_2()
+            .child(div().flex_1().min_w_0().text_xs().text_color(theme.muted_foreground).child(note))
+            .children(buttons)
+            .into_any_element()
+    }
+}
+
+impl Render for ImportDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let body = match self.page {
+            Page::Looking => div().text_sm().text_color(theme.muted_foreground).child("Looking for DBeaver…").into_any_element(),
+            Page::Find => self.render_find(cx),
+            Page::What => self.render_what(cx),
+            Page::Connections => self.render_connections(cx),
+            Page::Importing | Page::Done => self.render_done(cx),
+        };
+        div().id("import-dbeaver").test_support().max_h(rems(26.)).overflow_y_scroll().child(body)
+    }
+}
+
+/// Opens Import from DBeaver… over the window.
+pub fn open(window: &mut Window, cx: &mut App) {
+    let workspace = cx.try_global::<Workspaces>().and_then(|w| w.0.get(&window.window_handle()).cloned());
+    let view: Entity<ImportDialog> = cx.new(|cx| ImportDialog::new(workspace, cx));
+    let width = rems(58.).to_pixels(window.rem_size());
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let theme = cx.theme().clone();
+        let subtitle = view.read(cx).subtitle();
+        let footer = view.update(cx, |v, cx| v.render_footer(cx));
+        dialog
+            .w(width)
+            .title(
+                h_flex()
+                    .gap_3()
+                    .child("Import from DBeaver")
+                    .child(div().text_sm().text_color(theme.muted_foreground).child(subtitle)),
+            )
+            .child(view.clone())
+            .footer(footer)
+    });
+}

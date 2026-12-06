@@ -74,6 +74,13 @@ pub fn duplicate_connection(id: Uuid, window: &mut Window, cx: &mut App) {
     open_connection_dialog(Mode::Duplicate(id), window, cx);
 }
 
+/// Import from DBeaver…: the fallback when the scan could not read DBeaver
+/// (the start view's Find DBeaver…, the Where Jnana looks DBeaver row, the
+/// palette action shown while `Discovery::dbeaver_unread`).
+pub fn import_dbeaver(window: &mut Window, cx: &mut App) {
+    crate::import_dbeaver::open(window, cx);
+}
+
 /// Where Jnana looks…: every place the scan reads, what each gave, and
 /// Scan again (board ConnFindSources; this round the places list only).
 pub fn where_jnana_looks(window: &mut Window, cx: &mut App) {

@@ -126,3 +126,33 @@ fn new_connection_opens_the_palette_at_connections(cx: &mut TestAppContext) {
     ui.press(cx, "secondary-n");
     ui.look(cx, |w, _| assert!(shown(w, "command"), "⌘N opens the palette (at Connections)"));
 }
+
+#[gpui_kit::test]
+fn find_dbeaver_shows_only_when_the_scan_could_not_read_it(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    let saved = profile().id;
+    ui.click(cx, ElementId::Name(format!("close-connection-{saved}").into()));
+    ui.look(cx, |w, _| assert!(!shown(w, "start-find-dbeaver"), "DBeaver read (or never looked at): no door"));
+    cx.update(|cx| {
+        Discovery::global(cx).update(cx, |d, cx| {
+            d.begin_simulated(cx);
+            d.apply(ScanEvent::PlaceDone { place: "dbeaver", found: 0, note: Some("Not installed".into()) }, cx);
+            d.apply(ScanEvent::Finished, cx);
+        })
+    });
+    ui.look(cx, |w, _| assert!(shown(w, "start-find-dbeaver"), "unread: Find DBeaver… opens the import"));
+    ui.click(cx, "start-find-dbeaver");
+    ui.look(cx, |w, _| assert!(shown(w, "import-dbeaver"), "the Import from DBeaver dialog"));
+}
+
+#[gpui_kit::test]
+fn where_jnana_looks_lists_every_place_with_its_two_switches(cx: &mut TestAppContext) {
+    let ui = boot(cx);
+    ui.act(cx, |window, cx| jnana::dialogs::where_jnana_looks(window, cx));
+    ui.look(cx, |w, _| {
+        assert!(shown(w, "where-jnana-looks"));
+        assert!(shown(w, "where-shell-history"));
+        assert!(shown(w, "where-project-folders"));
+        assert!(shown(w, "where-dbeaver"));
+    });
+}
