@@ -123,6 +123,17 @@ fn after_on(before: &str) -> bool {
         && !t[..t.len() - 2].ends_with(|c: char| c.is_alphanumeric() || c == '_')
 }
 
+/// Whether `before` ends on a clause keyword (`select`, `from `, `where`,
+/// `order by `): after it, History's next word is grey text only when most
+/// runs agree on it.
+fn after_bare_keyword(before: &str) -> bool {
+    let t = before.trim_end();
+    let last = t.rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or_default();
+    ["select", "from", "where", "by", "set", "join", "on", "having", "and", "or", "distinct"]
+        .iter()
+        .any(|k| last.eq_ignore_ascii_case(k))
+}
+
 /// The kind word of a completion: "keyword", "table", "table · often
 /// used", "view", "column", "schema".
 pub fn kind_word(kind: Option<CompletionItemKind>, detail: Option<&str>) -> String {
@@ -166,6 +177,10 @@ pub struct Cont {
     pub first_word: Range<usize>,
     /// Good enough to be the grey text.
     pub strong: bool,
+    /// Its first word is what most History runs continue with here (a
+    /// share of at least `DOMINANT_SHARE`): right after a bare clause
+    /// keyword only such a word is grey text.
+    pub dominant: bool,
     /// When it last ran ("07:12", "Mon").
     pub time: Option<String>,
 }
@@ -438,7 +453,7 @@ impl Suggest {
         } else if strong.is_some() {
             let c = &conts[0];
             (Grey::new(c.insert.clone(), c.first_word.end), Lead::History)
-        } else if let Some(c) = conts.first() {
+        } else if let Some(c) = conts.first().filter(|c| c.dominant || !after_bare_keyword(&text[..caret])) {
             let end = c.first_word.end.min(c.insert.len());
             (Grey::new(c.insert[..end].to_string(), end), Lead::History)
         } else if found.sure && let Some(Row::Word { inserted, .. }) = words.first() {
@@ -677,7 +692,7 @@ mod tests {
 
     fn cont(insert: &str, strong: bool) -> Cont {
         let end = first_word_end(insert);
-        Cont { insert: insert.into(), first_word: 0..end, strong, time: Some("07:12".into()) }
+        Cont { insert: insert.into(), first_word: 0..end, strong, dominant: true, time: Some("07:12".into()) }
     }
 
     fn recent(sql: &str) -> Recent {
@@ -729,6 +744,27 @@ mod tests {
         assert!(g.rest().starts_with(" = 'paid'"));
         assert!(matches!(&s.rows()[0], Row::Cont { insert, .. } if insert.starts_with("status")), "the grey text is the top row");
         assert!(s.rows().last().unwrap().is_query());
+    }
+
+    #[test]
+    fn after_a_bare_keyword_only_a_dominant_next_word_is_grey() {
+        let text = "select ";
+        let mut split = cont("*", false);
+        split.dominant = false;
+        let found = || Found {
+            words: vec![word("id", "column", 7)],
+            continuations: vec![split.clone(), cont("id, email", false)],
+            recent: vec![recent("select * from orders")],
+            statement: 0..text.len(),
+            sure: false,
+        };
+        let s = Suggest::build(text, text.len(), "", found(), Switches::default());
+        assert!(s.grey().is_none(), "History is split: no grey text");
+        assert!(!s.rows().is_empty() && s.chosen().is_none());
+        // Past the keyword the old rule holds: the top continuation's word.
+        let text = "select id, ";
+        let s = Suggest::build(text, text.len(), "", Found { statement: 0..text.len(), ..found() }, Switches::default());
+        assert_eq!(s.grey().map(|g| g.text.as_str()), Some("*"));
     }
 
     #[test]

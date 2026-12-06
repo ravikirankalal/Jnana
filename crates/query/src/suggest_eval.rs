@@ -287,7 +287,7 @@ fn suggest_at(ctx: &Ctx, text: &str) -> Suggest {
         let conts = ctx.history.continuations(ctx.connection, &p.typed, engine, 8).expect("continuations");
         let recent = ctx.history.recent_matching(ctx.connection, &p.typed, 8).expect("recent");
         (
-            conts.into_iter().map(|c| Cont { insert: c.insert, first_word: c.first_word, strong: c.strong, time: None }).collect(),
+            conts.into_iter().map(|c| Cont { insert: c.insert, first_word: c.first_word, strong: c.strong, dominant: c.share >= jnana_db::suggest::DOMINANT_SHARE, time: None }).collect(),
             recent.into_iter().map(|q| Recent { sql: q.sql, name: q.name, hits: q.hits, time: None }).collect(),
         )
     };

@@ -656,7 +656,7 @@ mod suggestions {
     }
 
     fn cont(insert: &str, strong: bool) -> Cont {
-        Cont { insert: insert.into(), first_word: 0..first_word_end(insert), strong, time: Some("07:12".into()) }
+        Cont { insert: insert.into(), first_word: 0..first_word_end(insert), strong, dominant: true, time: Some("07:12".into()) }
     }
 
     /// A tab holding `sql`, the caret at its end, the editor focused and

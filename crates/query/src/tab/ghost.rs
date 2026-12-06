@@ -336,7 +336,7 @@ impl QueryTab {
                         .collect(),
                     continuations: conts
                         .into_iter()
-                        .map(|c| Cont { insert: c.insert, first_word: c.first_word, strong: c.strong, time: Some(when(c.last_run, now)) })
+                        .map(|c| Cont { insert: c.insert, first_word: c.first_word, strong: c.strong, dominant: c.share >= jnana_db::suggest::DOMINANT_SHARE, time: Some(when(c.last_run, now)) })
                         .collect(),
                     recent: recent
                         .into_iter()
@@ -641,7 +641,7 @@ mod tests {
         let text = "select id, total from orders where ";
         let insert = "status = 'paid' and placed_at >= now()";
         let found = Found {
-            continuations: vec![Cont { insert: insert.into(), first_word: 0..6, strong: true, time: None }],
+            continuations: vec![Cont { insert: insert.into(), first_word: 0..6, strong: true, dominant: true, time: None }],
             recent: vec![Recent { sql: "select 1".into(), name: None, hits: vec![], time: None }],
             statement: 0..text.len(),
             ..Found::default()
