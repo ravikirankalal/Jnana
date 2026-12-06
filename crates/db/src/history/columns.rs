@@ -49,11 +49,22 @@ pub fn columns_used(sql: &str) -> Vec<(String, String)> {
     // Tables and their aliases (lower-cased) → the table as written.
     let mut tables: Vec<String> = Vec::new();
     let mut alias: HashMap<String, String> = HashMap::new();
+    // For each open bracket: whether it is a function call's (`EXTRACT(YEAR
+    // FROM d)` names no table).
+    let mut calls: Vec<bool> = Vec::new();
     let mut i = 0;
     while i < toks.len() {
+        match text(i) {
+            "(" => calls.push(i > 0 && matches!(toks[i - 1].kind, TokenKind::Function | TokenKind::Ident)),
+            ")" => {
+                calls.pop();
+            }
+            _ => {}
+        }
         let w = upper(i);
         let starts = match w.as_str() {
-            "FROM" | "JOIN" | "UPDATE" => true,
+            "FROM" => !calls.last().copied().unwrap_or(false),
+            "JOIN" | "UPDATE" => true,
             "INTO" => i > 0 && matches!(upper(i - 1).as_str(), "INSERT" | "MERGE" | "REPLACE"),
             _ => false,
         };
@@ -153,14 +164,14 @@ pub fn columns_used(sql: &str) -> Vec<(String, String)> {
         let prev = i.checked_sub(1).map(text).unwrap_or("");
         // An alias (`AS x`), a type after `::`, or a part after a dot is not
         // a column here.
-        if prev.eq_ignore_ascii_case("AS") || prev == "::" || prev == "." {
+        if prev.eq_ignore_ascii_case("AS") || prev == "::" || prev == ":" || prev == "." {
             i += 1;
             continue;
         }
         // `q.col`, `s.t.col`: the qualifier before the last dot names the table.
         let mut last = i;
         let mut parts = vec![i];
-        while last + 2 < toks.len() + 1 && last + 1 < toks.len() && text(last + 1) == "." && last + 2 < toks.len() && is_name(last + 2) {
+        while last + 2 < toks.len() && text(last + 1) == "." && is_name(last + 2) {
             last += 2;
             parts.push(last);
         }
@@ -185,7 +196,6 @@ pub fn columns_used(sql: &str) -> Vec<(String, String)> {
             if let Some(table) = &only
                 && !bare_alias
                 && !table_name
-                && !(w == "LEVEL" && i > 0 && upper(i - 1) == "SELECT" && tables.is_empty())
             {
                 push(table.clone(), unquote(i));
             }

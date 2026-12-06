@@ -23,6 +23,7 @@
 
 mod codec;
 mod diff;
+mod columns;
 mod identity;
 mod shape;
 mod tables;
@@ -64,6 +65,7 @@ pub(crate) fn codec_cell_bytes(cell: &Option<Box<str>>) -> usize {
 pub use diff::{CellChange, ColumnDiff, ResultDiff, RowChange, diff_results, diff_results_by};
 pub use identity::{QueryKey, normalize};
 pub(crate) use identity::{NormWord, norm_words};
+pub use columns::columns_used;
 pub use tables::tables_used;
 pub use shape::{ColumnShape, KeyRule, ResultShape, RunError, change_summary, command_tag, pretty_number};
 pub(crate) use shape::{key_rule, single_table};
@@ -1410,6 +1412,42 @@ impl History {
             rows.collect::<rusqlite::Result<_>>()?
         };
         Ok(tables::rank(rows.into_iter().map(|(text, runs, imported)| (text, runs.max(0) as u64 + u64::from(imported))), limit))
+    }
+
+    /// Columns this connection's queries name on `table` (phase 13), most
+    /// used first: from the select list, WHERE / HAVING, SET and GROUP BY /
+    /// ORDER BY ([`columns_used`]); `o.status` counts for the table `o`
+    /// stands for, and a bare column only when its statement names one
+    /// table. Each run in the last `days` days counts once per column its
+    /// query names, an imported statement once. `table` may be qualified
+    /// (`shop.orders`); it is compared without case and without schema.
+    /// Columns are spelled as in the most recent query naming them; match
+    /// them to the catalog without case.
+    ///
+    /// The connection's counts are worked out once per History change (and
+    /// at most every 10 minutes for the `days` window); call it off the UI
+    /// thread.
+    pub fn often_used_columns(&self, connection: uuid::Uuid, table: &str, days: u32, limit: usize) -> Result<Vec<(String, u32)>> {
+        let generation = *self.inner.changes.borrow();
+        let all = self.suggest.columns(connection, days, generation, || {
+            let since = micros(Local::now() - chrono::Duration::days(i64::from(days)));
+            let rows: Vec<(String, i64, bool)> = {
+                let db = self.read.lock();
+                let mut stmt = db.prepare_cached(
+                    "SELECT q.text, (SELECT count(*) FROM runs r WHERE r.query_id = q.id AND r.at >= ?2), q.imported_from IS NOT NULL \
+                     FROM queries q WHERE q.connection = ?1 ORDER BY q.last_run DESC LIMIT 5000",
+                )?;
+                let rows = stmt.query_map(rusqlite::params![connection.as_bytes().as_slice(), since], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            Ok(columns::rank(rows.into_iter().map(|(text, runs, imported)| (text, runs.max(0) as u64 + u64::from(imported)))))
+        })?;
+        let name = table.rsplit('.').next().unwrap_or(table).trim_matches(|c| c == '"' || c == '`').to_lowercase();
+        let mut cols = all.get(&name).cloned().unwrap_or_default();
+        cols.truncate(limit);
+        Ok(cols)
     }
 
     /// Forgets everything (see [`History::clear_all`]).

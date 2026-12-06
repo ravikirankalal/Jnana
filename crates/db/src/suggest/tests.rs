@@ -229,3 +229,62 @@ fn recent_queries_match_fuzzily_by_name_then_sql() {
     assert!(all[0].sql.contains("orders"));
     assert!(recent_matching(&rows, "zzzz", 10).is_empty());
 }
+
+#[test]
+fn share_counts_runs_by_next_word() {
+    let rows = [row("select * from orders", 3, 0), row("select * from refunds", 2, 1), row("select id, total from orders", 1, 0)];
+    let cs = conts(&rows, "select ", PG);
+    let star = cs.iter().find(|c| c.insert == "*").unwrap();
+    let ids = cs.iter().find(|c| c.insert == "id, total").unwrap();
+    // "*" comes next in 5 of 6 runs, "id" in 1.
+    assert!((star.share - 5.0 / 6.0).abs() < 1e-6);
+    assert!((ids.share - 1.0 / 6.0).abs() < 1e-6);
+    // Right after a bare clause keyword only the dominant one is strong.
+    assert!(star.strong);
+    assert!(!ids.strong);
+    // Normalised: WHERE and where are one next word, whatever follows it.
+    let rows = [row("select * from t WHERE a = 1", 1, 0), row("select * from t where b = 2", 1, 0), row("select * from t order by a", 1, 0)];
+    let cs = conts(&rows, "select * from t ", PG);
+    for c in &cs {
+        let expect = if c.insert.to_lowercase().starts_with("where") { 2.0 / 3.0 } else { 1.0 / 3.0 };
+        assert!((c.share - expect).abs() < 1e-6, "{}: {}", c.insert, c.share);
+    }
+    // Shares by word: the two WHERE continuations together, not each.
+    let total: f32 = cs.iter().filter(|c| !c.insert.to_lowercase().starts_with("where")).map(|c| c.share).sum();
+    assert!((total - 1.0 / 3.0).abs() < 1e-6);
+}
+
+#[test]
+fn no_dominant_word_after_a_keyword_means_no_strong() {
+    // Even split after "select ": neither is grey text, however recent.
+    let rows = [row("select * from orders", 4, 0), row("select id from orders", 4, 0)];
+    assert!(conts(&rows, "select ", PG).iter().all(|c| !c.strong && (c.share - 0.5).abs() < 1e-6));
+    // After "from " the same.
+    let rows = [row("select * from orders", 3, 0), row("select * from refunds", 3, 0)];
+    assert!(conts(&rows, "select * from ", PG).iter().all(|c| !c.strong));
+    // Once the clause has 6 characters, the earlier rule decides alone.
+    assert!(conts(&rows, "select * from o", PG)[0].strong);
+    // A keyword typed without a space is a bare keyword too.
+    let rows = [row("select * from t where a = 1", 3, 0), row("select * from t where b = 2", 3, 0)];
+    assert!(conts(&rows, "select * from t where", PG).iter().all(|c| !c.strong), "two different next words split 50/50");
+    // One query alone dominates.
+    assert!(conts(&[row(PAID, 2, 0)], "select ", PG)[0].strong);
+}
+
+#[test]
+fn share_per_engine() {
+    // MySQL: backticks are one word as written.
+    let my = [row("select * from `orders`", 4, 0), row("select * from `refunds`", 1, 0)];
+    let cs = conts(&my, "select * from ", MY);
+    let o = cs.iter().find(|c| c.insert == "`orders`").unwrap();
+    assert!((o.share - 0.8).abs() < 1e-6 && o.strong);
+    // Oracle: upper and lower case are one word.
+    let ora = [row("SELECT * FROM ORDERS", 2, 0), row("select * from orders", 2, 0), row("select * from refunds", 1, 0)];
+    let cs = conts(&ora, "select * from ", ORA);
+    assert_eq!(cs.len(), 2, "the two spellings merge");
+    let o = cs.iter().find(|c| c.insert.eq_ignore_ascii_case("orders")).unwrap();
+    assert!((o.share - 0.8).abs() < 1e-6 && o.strong);
+    // PostgreSQL: an imported query (no runs) counts once.
+    let pg = [row("select * from orders", 0, 0), row("select * from refunds", 0, 0)];
+    assert!(conts(&pg, "select * from ", PG).iter().all(|c| (c.share - 0.5).abs() < 1e-6 && !c.strong));
+}

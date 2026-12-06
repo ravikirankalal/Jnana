@@ -894,3 +894,29 @@ fn suggestions_come_from_this_connection_and_follow_new_runs() {
     assert_eq!(found.len(), 1);
     assert!(h.recent_matching(other, "status", 10).unwrap().is_empty());
 }
+
+#[test]
+fn often_used_columns_per_table() {
+    let (_d, h) = open(HistoryLimits::default());
+    let (c, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    h.record_run(read(c, "select o.Status, o.total from orders o join customers c on c.id = o.customer_id where c.country = 'DE'", 1, answer(1, "a")));
+    h.record_run(read(c, "select status from orders where placed_at > now() order by placed_at", 2, answer(1, "b")));
+    h.record_run(read(c, "select status from orders where placed_at > now() order by placed_at", 3, answer(1, "b")));
+    h.record_run(write(c, "update orders set status = 'closed' where id = 5", 4));
+    h.record_run(read(other, "select secret from orders", 5, answer(1, "c")));
+    h.flush();
+    let days = 36_500;
+    let cols = h.often_used_columns(c, "orders", days, 10).unwrap();
+    assert_eq!(cols[0], ("status".to_string(), 4));
+    assert_eq!(cols[1], ("placed_at".to_string(), 2));
+    assert!(cols.contains(&("total".to_string(), 1)) && cols.contains(&("id".to_string(), 1)));
+    assert!(!cols.iter().any(|(n, _)| n == "secret" || n == "customer_id"), "this connection only; ON doesn't count");
+    // Qualified and in any case; the limit holds.
+    assert_eq!(h.often_used_columns(c, "Shop.ORDERS", days, 1).unwrap(), vec![("status".to_string(), 4)]);
+    assert_eq!(h.often_used_columns(c, "customers", days, 10).unwrap(), vec![("country".to_string(), 1)]);
+    assert!(h.often_used_columns(c, "nothing", days, 10).unwrap().is_empty());
+    // A new run counts on the next call.
+    h.record_run(read(c, "select total from orders", 6, answer(1, "d")));
+    h.flush();
+    assert!(h.often_used_columns(c, "orders", days, 10).unwrap().contains(&("total".to_string(), 2)));
+}

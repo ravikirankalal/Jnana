@@ -28,7 +28,7 @@ use crate::sql::TokenKind;
 pub use crate::fuzzy::Match;
 
 /// The rest of a clause or line from a query run before.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Continuation {
     /// Text after the caret, to the end of the clause or the line. It starts
     /// with one space when the typed text ends on a whole word and History
@@ -42,11 +42,25 @@ pub struct Continuation {
     /// Good enough to be the grey text: at least 2 runs, or a run in the
     /// last 7 days, and the clause typed so far is at least 6 characters or
     /// a whole clause keyword.
+    ///
+    /// Right after a bare clause keyword (the current clause typed so far
+    /// is only its keyword: `select `, `from `, `where`), it also needs a
+    /// [`Continuation::share`] of at least [`DOMINANT_SHARE`], so History's
+    /// grey text shows there only when one next word clearly dominates.
     pub strong: bool,
     /// Runs of every History query this continuation came from.
     pub run_count: u32,
     pub last_run: DateTime<Utc>,
+    /// Of all History runs that continue at this point, the share (0 to 1)
+    /// whose next word is this continuation's first word (compared
+    /// normalised: `WHERE` and `where` are one word). A query counts its
+    /// runs, an imported one once.
+    pub share: f32,
 }
+
+/// The share a continuation's first word needs to be grey text right after
+/// a bare clause keyword (`select `, `from `).
+pub const DOMINANT_SHARE: f32 = 0.6;
 
 /// A whole query from History matching what is typed.
 #[derive(Debug, Clone, PartialEq)]
@@ -71,7 +85,22 @@ pub(crate) const POOL_MAX: usize = 2000;
 #[derive(Default)]
 pub(crate) struct Cache {
     pools: Mutex<HashMap<uuid::Uuid, Arc<Pool>>>,
+    /// Often used columns per (connection, days): table (lower-cased) →
+    /// columns, with the History generation and when they were counted.
+    columns: Mutex<HashMap<(uuid::Uuid, u32), ColumnCounts>>,
 }
+
+type ColumnMap = Arc<HashMap<String, Vec<(String, u32)>>>;
+
+struct ColumnCounts {
+    generation: u64,
+    at: std::time::Instant,
+    map: ColumnMap,
+}
+
+/// How long column counts stay without a History change (the `days`
+/// window moves on).
+const COLUMNS_FRESH: std::time::Duration = std::time::Duration::from_secs(600);
 
 pub(crate) struct Pool {
     generation: u64,
@@ -116,6 +145,28 @@ impl Cache {
         let pool = Arc::new(Pool { generation, rows, words: Mutex::new(HashMap::new()) });
         self.pools.lock().insert(connection, pool.clone());
         Ok(pool)
+    }
+}
+
+impl Cache {
+    /// Often used columns of `connection` over `days`, counted with `count`
+    /// when not cached, History changed, or they are older than 10 minutes.
+    pub(crate) fn columns(
+        &self,
+        connection: uuid::Uuid,
+        days: u32,
+        generation: u64,
+        count: impl FnOnce() -> anyhow::Result<HashMap<String, Vec<(String, u32)>>>,
+    ) -> anyhow::Result<ColumnMap> {
+        if let Some(c) = self.columns.lock().get(&(connection, days))
+            && c.generation == generation
+            && c.at.elapsed() < COLUMNS_FRESH
+        {
+            return Ok(c.map.clone());
+        }
+        let map = Arc::new(count()?);
+        self.columns.lock().insert((connection, days), ColumnCounts { generation, at: std::time::Instant::now(), map: map.clone() });
+        Ok(map)
     }
 }
 
@@ -164,10 +215,17 @@ fn continuations_in<'a>(
     // Deduplicated by the normalised insert: the newest spelling wins, runs add up.
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut out: Vec<Continuation> = Vec::new();
+    // Runs per next word, for `share`; each continuation's next word.
+    let mut next_runs: HashMap<String, u64> = HashMap::new();
+    let mut total_runs: u64 = 0;
+    let mut next_of: Vec<String> = Vec::new();
     for (row, cand) in rows {
-        let Some((insert, first_word, complete_keyword)) = continue_one(&t, &row.text, cand, engine) else {
+        let Some((insert, first_word, complete_keyword, next)) = continue_one(&t, &row.text, cand, engine) else {
             continue;
         };
+        let weight = u64::from(row.run_count.max(1));
+        total_runs += weight;
+        *next_runs.entry(next.clone()).or_default() += weight;
         let key = crate::history::normalize(&insert, engine);
         if key.is_empty() {
             continue;
@@ -181,10 +239,12 @@ fn continuations_in<'a>(
                     c.last_run = row.last_run;
                     c.insert = insert;
                     c.first_word = first_word;
+                    next_of[i] = next;
                 }
             }
             None => {
                 seen.insert(key, out.len());
+                next_of.push(next);
                 out.push(Continuation {
                     insert,
                     first_word,
@@ -193,14 +253,17 @@ fn continuations_in<'a>(
                     strong: typed_ok,
                     run_count: row.run_count,
                     last_run: row.last_run,
+                    share: 0.0,
                 });
             }
         }
     }
-    for c in &mut out {
+    for (c, next) in out.iter_mut().zip(&next_of) {
         c.score = rank(c.run_count, c.last_run, now);
+        c.share = if total_runs == 0 { 0.0 } else { next_runs.get(next).copied().unwrap_or(0) as f32 / total_runs as f32 };
         let recent = now.signed_duration_since(c.last_run) <= chrono::Duration::days(7);
-        c.strong = c.strong && (c.run_count >= 2 || recent);
+        let dominant = !t.clause_is_keyword || c.share >= DOMINANT_SHARE;
+        c.strong = c.strong && (c.run_count >= 2 || recent) && dominant;
     }
     out.sort_by(|a, b| b.score.cmp(&a.score).then(b.last_run.cmp(&a.last_run)).then(a.insert.cmp(&b.insert)));
     out.truncate(limit);
@@ -243,7 +306,7 @@ impl<'a> Typed<'a> {
 /// One History query continued after `t`: the insert, its first word, and
 /// whether the typed last word is a whole word of the query (so a typed
 /// clause keyword is complete, not the start of a longer word).
-fn continue_one(t: &Typed, text: &str, cand: &[NormWord], engine: Engine) -> Option<(String, Range<usize>, bool)> {
+fn continue_one(t: &Typed, text: &str, cand: &[NormWord], engine: Engine) -> Option<(String, Range<usize>, bool, String)> {
     let n = t.words.len();
     if cand.len() < n {
         return None;
@@ -315,14 +378,13 @@ fn continue_one(t: &Typed, text: &str, cand: &[NormWord], engine: Engine) -> Opt
         return None;
     }
     // The first word: to the end of the word the body starts in.
-    let first_end = cand
-        .iter()
-        .find(|w| w.end > body_start)
-        .map(|w| w.end.min(body_start + body.len()) - body_start)
-        .unwrap_or(body.len());
+    let next = cand.iter().find(|w| w.end > body_start);
+    let first_end = next.map(|w| w.end.min(body_start + body.len()) - body_start).unwrap_or(body.len());
     let insert = format!("{lead}{body}");
     let first_word = 0..lead.len() + first_end;
-    Some((insert, first_word, complete))
+    // The next word as normalised (whole, also when half typed).
+    let next = next.map(|w| w.text.clone()).unwrap_or_default();
+    Some((insert, first_word, complete, next))
 }
 
 fn ends_statement(w: &NormWord) -> bool {
