@@ -668,3 +668,16 @@ fn a_scan_reports_every_place_then_finishes() {
     assert!(done.contains(&("shell_history", Some("Switched off".into()))));
     assert!(done.contains(&("dbeaver", Some("Not installed".into()))));
 }
+
+#[test]
+fn last_used_is_saved_and_old_profiles_load_without_it() {
+    let old = r#"{"id":"6f1c3b1e-1111-4a3c-9d9f-0123456789ab","name":"shop","engine":"MySql"}"#;
+    let mut p: ConnectionProfile = serde_json::from_str(old).unwrap();
+    assert!(p.last_used.is_none());
+    let before = p.clone();
+    p.touch();
+    assert!(p.last_used.is_some());
+    assert!(p.connect_settings_eq(&before), "using it changes nothing about how it connects");
+    let back: ConnectionProfile = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+    assert_eq!(back.last_used, p.last_used);
+}

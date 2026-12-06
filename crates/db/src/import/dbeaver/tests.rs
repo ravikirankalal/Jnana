@@ -232,3 +232,64 @@ fn custom_connection_types_map_by_name() {
     assert_eq!(env("custom-3", Some("Local box")), Some(Environment::Local));
     assert_eq!(env("custom-4", Some("Analytics")), None);
 }
+
+// ---------------------------------------------------------------------------
+// The import plan (phase 11d)
+// ---------------------------------------------------------------------------
+
+fn imported_conn(id: &str, host: &str, env: Option<Environment>) -> Imported {
+    let mut p = crate::ConnectionProfile::new(Engine::Postgres);
+    p.host = host.into();
+    p.database = "shop".into();
+    p.user = "app".into();
+    p.environment = env;
+    Imported {
+        project: "General".into(),
+        dbeaver_id: id.into(),
+        folder: None,
+        description: String::new(),
+        profile: p,
+        open_in: None,
+        brings: Vec::new(),
+        needs_you: Vec::new(),
+    }
+}
+
+#[test]
+fn statements_keep_their_lines() {
+    let dir = Dir::new("statements");
+    let path = dir.0.join("report.sql");
+    std::fs::write(&path, "-- monthly\nselect 1;\n\nselect *\n  from orders;\n").unwrap();
+    let script = Script { path: path.clone(), relative: "report.sql".into(), connection: None, modified: None, bytes: 0 };
+    let s = statements_as(&script, Engine::Postgres);
+    assert_eq!(s.iter().map(|(_, l)| *l).collect::<Vec<_>>(), [2, 4], "{s:?}");
+    assert!(s[1].0.starts_with("select *"));
+    assert_eq!(statements(&script).len(), 2);
+    let missing = Script { path: dir.0.join("gone.sql"), ..script };
+    assert!(statements(&missing).is_empty());
+}
+
+#[test]
+fn plan_marks_what_jnana_has_and_maps_environments() {
+    let dir = Dir::new("plan");
+    let path = dir.0.join("a.sql");
+    std::fs::write(&path, "select 1;\nselect 2;\n").unwrap();
+    let found = Found {
+        connections: vec![
+            imported_conn("pg-1", "db1.internal", Some(Environment::Staging)),
+            imported_conn("pg-2", "db2.internal", None),
+            imported_conn("pg-3", "localhost", None),
+        ],
+        scripts: vec![Script { path, relative: "a.sql".into(), connection: Some("pg-1".into()), modified: None, bytes: 20 }],
+        ..Found::default()
+    };
+    let mut mine = found.connections[1].profile.clone();
+    mine.id = uuid::Uuid::new_v4();
+    mine.host = "DB2.internal".into();
+    let rows = plan(&found, std::slice::from_ref(&mine));
+    assert_eq!((rows[0].scripts, rows[0].statements, rows[0].environment, rows[0].existing), (1, 2, Environment::Staging, None));
+    assert_eq!(rows[1].existing, Some(mine.id), "same key: already in Jnana");
+    assert_eq!(rows[1].environment, Environment::Development);
+    assert_eq!(rows[2].environment, Environment::Local);
+    assert_eq!(rows[0].key, crate::found::key(&found.connections[0].profile));
+}

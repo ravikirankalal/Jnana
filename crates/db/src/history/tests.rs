@@ -682,7 +682,7 @@ fn often_used_tables_count_runs_and_imports() {
     let (_d, h) = open(HistoryLimits::default());
     let c = uuid::Uuid::new_v4();
     let now = Local::now();
-    let mut run = |sql: &str, days_ago: i64| {
+    let run = |sql: &str, days_ago: i64| {
         let mut r = read(c, sql, 0, answer(1, "x"));
         r.at = now - chrono::Duration::days(days_ago);
         h.record_run(r);

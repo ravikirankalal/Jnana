@@ -260,10 +260,15 @@ pub fn preview(item: &Item, cx: &PreviewContext) -> Preview {
             }
             let day = super::sources::day_label(*at, cx.local_now);
             let since = ago((cx.local_now - *at).num_seconds());
-            out.facts.push(fact("Ran", format!("{day} {}, {since}", at.format("%H:%M"))));
-            if *ok {
-                out.facts.push(fact("Result", format!("{summary} in {}", fmt::duration(*elapsed))));
+            if *runs == 0 {
+                // Imported only (phase 11d): its script's time, no result yet.
+                out.facts.push(fact("Imported", format!("{day} {}, {since}", at.format("%H:%M"))));
             } else {
+                out.facts.push(fact("Ran", format!("{day} {}, {since}", at.format("%H:%M"))));
+            }
+            if *runs > 0 && *ok {
+                out.facts.push(fact("Result", format!("{summary} in {}", fmt::duration(*elapsed))));
+            } else if *runs > 0 {
                 out.facts.push(fact("Error", summary.lines().next().unwrap_or_default().to_string()));
             }
             // The run count on its connection, and the results kept once

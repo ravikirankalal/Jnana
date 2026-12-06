@@ -160,9 +160,17 @@ pub fn query_sub(ok: bool, summary: &str, elapsed: Duration, runs: u64) -> Strin
     if runs > 1 { format!("{} runs · {last}", fmt::count(runs)) } else { last }
 }
 
+/// An imported query's second line: "From DBeaver, not run here yet".
+pub fn not_run_yet(from: &str) -> String {
+    if from.is_empty() { "Not run here yet".into() } else { format!("From {from}, not run here yet") }
+}
+
 /// The preview's Results line: "48 runs on shop", "1 run on shop"; with
 /// the results kept once counted: "48 runs on shop, 3 results kept".
 pub fn runs_line(runs: u64, connection: &str, kept: Option<u64>) -> String {
+    if runs == 0 {
+        return "Not run here yet".into();
+    }
     let mut runs_text = if runs == 1 { "1 run".to_string() } else { format!("{} runs", fmt::count(runs)) };
     if !connection.is_empty() {
         runs_text.push_str(&format!(" on {connection}"));
@@ -270,10 +278,16 @@ pub fn query_items(queries: &[RecentQuery], names: &HashMap<Uuid, String>, memor
                 Some(run) => (run.elapsed, run.summary.clone()),
                 None => (Duration::ZERO, String::new()),
             };
+            // Imported only (phase 11d): where it came from, not "0 runs".
+            let sub = match (&s.imported, s.run_count) {
+                (Some(from), 0) => not_run_yet(&from.from),
+                (None, 0) => not_run_yet(""),
+                _ => query_sub(s.last_ok, &summary, elapsed, s.run_count),
+            };
             Some(Item {
-                sub: query_sub(s.last_ok, &summary, elapsed, s.run_count).into(),
+                sub: sub.into(),
                 file_note: file.as_ref().map(file_note).unwrap_or_default().into(),
-                bad: !s.last_ok,
+                bad: !s.last_ok && s.run_count > 0,
                 meta: ran_at(s.last_run, local_now).into(),
                 connection: Some(s.connection),
                 conn_name,
@@ -794,6 +808,8 @@ mod tests {
         assert_eq!(runs_line(48, "shop", Some(1)), "48 runs on shop, 1 result kept");
         assert_eq!(runs_line(2, "shop", Some(0)), "2 runs on shop");
         assert_eq!(runs_line(2, "", None), "2 runs");
+        assert_eq!(runs_line(0, "shop", None), "Not run here yet", "imported only");
+        assert_eq!(not_run_yet("DBeaver"), "From DBeaver, not run here yet");
     }
 
     fn run(id: i64, source: RunSource) -> RunRecord {
@@ -836,6 +852,8 @@ mod tests {
                 last_run: at,
                 run_count: 1,
                 last_ok: true,
+                source_kind: jnana_db::SourceKind::QueryTab,
+                imported: None,
             },
             last: None,
             file: None,
