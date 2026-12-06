@@ -406,6 +406,16 @@ impl Workspace {
         let mut subscriptions = subscriptions;
         // Import from DBeaver's Open goes to this window's workspace.
         crate::import_dbeaver::register_workspace(window, cx.entity().downgrade(), cx);
+        // Enter password… (start view, Connections page, palette) opens the
+        // connection here once the password is typed.
+        jnana_connections::doors::set_open_connection(
+            |id, window, cx| {
+                if let Some(workspace) = crate::import_dbeaver::workspace_of(window, cx).and_then(|w| w.upgrade()) {
+                    workspace.update(cx, |this, cx| this.open_connection(id, window, cx));
+                }
+            },
+            cx,
+        );
         // The start view says where to go (Connect on a row); the shell goes.
         let start_view = cx.new(|cx| jnana_connections::StartView::new(window, cx));
         subscriptions.push(cx.subscribe_in(&start_view, window, |this, _, intent: &Intent, window, cx| {

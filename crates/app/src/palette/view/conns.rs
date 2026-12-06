@@ -78,10 +78,16 @@ impl PaletteView {
     /// What the strip above the list says now.
     pub(super) fn strip(&self, cx: &App) -> Strip {
         let Some(discovery) = Discovery::try_global(cx) else { return Strip::Never };
-        let p = discovery.read(cx).progress();
-        let finished = p.finished_at.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
+        let d = discovery.read(cx);
+        let p = d.progress();
+        // As the start view reads it: a scan ran (this run or before) even
+        // when its end time isn't kept; then the last check's time.
+        let scanned = d.has_scanned() || p.done > 0 || p.finished_at.is_some();
+        let at = p.finished_at.or_else(|| scanned.then(|| d.checked_at().map(|(t, _)| t)).flatten());
+        let finished = at.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
         let total = if p.total == 0 { p.places.len() } else { p.total };
-        conns::strip(p.running, p.now.clone(), p.done, total, p.found, finished, memory::now_secs())
+        let done = if scanned && p.done == 0 { total } else { p.done };
+        conns::strip(p.running, p.now.clone(), done, total, p.found, finished, memory::now_secs())
     }
 
     /// Scan again (⌘R, the strip's button, the Scan for databases action).

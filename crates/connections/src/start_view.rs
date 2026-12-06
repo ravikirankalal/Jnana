@@ -31,7 +31,7 @@ use jnana_ui::Shortcut;
 use jnana_ui::intent::Intent;
 use uuid::Uuid;
 
-use crate::dialog::{Entry, Mode, Section, open_connection_dialog, open_with};
+use crate::dialog::{Entry, Mode, open_connection_dialog, open_with};
 use crate::discovery::{Discovery, Progress};
 use crate::places;
 use crate::profiles::ProfileStore;
@@ -246,9 +246,10 @@ impl StartView {
     /// Edit connection at Password. With no password kept the shell asks
     /// for one first.
     pub fn connect(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        // Needs a password, or it was refused: ask for it, then connect.
         let refused = Discovery::try_global(cx).is_some_and(|d| matches!(d.read(cx).sign_in(id), SignIn::Refused { .. }));
-        if refused {
-            open_connection_dialog(Mode::Edit(id, Some(Section::Password)), window, cx);
+        if refused || crate::password_prompt::needs_password(id, cx) {
+            crate::password_prompt::enter_password(id, window, cx);
         } else {
             cx.emit(Intent::OpenConnection(id));
         }
@@ -523,7 +524,7 @@ impl StartView {
                     .outline()
                     .small()
                     .label("Enter password…")
-                    .on_click(move |_, window, cx| open_connection_dialog(Mode::Edit(id, Some(Section::Password)), window, cx))
+                    .on_click(move |_, window, cx| crate::password_prompt::enter_password(id, window, cx))
                     .into_any_element(),
             ),
             Fix::Edit => Some(

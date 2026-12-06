@@ -19,14 +19,29 @@ use uuid::Uuid;
 
 use crate::{ConnectionRegistry, ProfileStore};
 
-/// Whether opening connection `id` needs a password first: it keeps none
-/// (Ask each time, or none was found) and has no session open.
+/// Whether opening connection `id` needs a password first: it has no
+/// session open, keeps no password, and either asks each time or its
+/// sign-in said "Needs a password" (kept in the keychain, but nothing is
+/// there). The same test the rows use for "Needs a password".
 pub fn needs_password(id: Uuid, cx: &App) -> bool {
     let Some(p) = ProfileStore::global(cx).read(cx).profile(id) else { return false };
-    if !p.password.is_empty() || p.password_source != PasswordSource::AskEachTime {
+    if !p.password.is_empty() {
+        return false;
+    }
+    let says_so = crate::Discovery::try_global(cx).is_some_and(|d| {
+        matches!(d.read(cx).sign_in(id), jnana_db::found::SignIn::NoPassword | jnana_db::found::SignIn::Refused { .. })
+    });
+    if p.password_source != PasswordSource::AskEachTime && !says_so {
         return false;
     }
     !matches!(ConnectionRegistry::global(cx).read(cx).status(id), crate::ConnStatus::Connected | crate::ConnStatus::Connecting)
+}
+
+/// Enter password…: wherever a row says "Needs a password" or "Password
+/// refused". Asks for it (the field focused), then opens the connection
+/// with what was typed.
+pub fn enter_password(id: Uuid, window: &mut Window, cx: &mut App) {
+    ask_password(id, window, cx, move |window, cx| crate::doors::open_connection(id, window, cx));
 }
 
 type Then = Box<dyn FnOnce(&mut Window, &mut App)>;

@@ -106,6 +106,11 @@ pub(crate) fn register_workspace(window: &Window, workspace: WeakEntity<Workspac
     cx.default_global::<Workspaces>().0.insert(window.window_handle(), workspace);
 }
 
+/// The workspace of `window`, as the shell noted it.
+pub(crate) fn workspace_of(window: &Window, cx: &App) -> Option<WeakEntity<Workspace>> {
+    cx.try_global::<Workspaces>().and_then(|w| w.0.get(&window.window_handle()).cloned())
+}
+
 impl ImportDialog {
     fn new(workspace: Option<WeakEntity<Workspace>>, cx: &mut Context<Self>) -> Self {
         let mut this = Self {

@@ -27,7 +27,9 @@ pub(crate) fn trouble_of(error: &str) -> Trouble {
     let auth = e.contains("ora-01017")
         || e.contains("access denied for user")
         || (e.contains("password") && (e.contains("fail") || e.contains("invalid") || e.contains("denied") || e.contains("refused")))
-        || e.contains("authentication failed");
+        || e.contains("authentication failed")
+        || e.contains("rejected for user")
+        || e.contains("check the password");
     if auth { Trouble::PasswordRefused } else { Trouble::Other }
 }
 
@@ -180,6 +182,11 @@ mod tests {
         assert_eq!(trouble_of("password authentication failed for user \"shop\""), Trouble::PasswordRefused);
         assert_eq!(trouble_of("Access denied for user 'jnana'@'localhost' (using password: YES)"), Trouble::PasswordRefused);
         assert_eq!(trouble_of("server requires SSL"), Trouble::Other);
+        // How the session words it now (QA 11e).
+        assert_eq!(
+            trouble_of("Rejected for user postgres. Check the password. If it’s right, the server may not let postgres sign in from this computer."),
+            Trouble::PasswordRefused
+        );
         assert_eq!(cause(Trouble::PasswordRefused, Engine::Postgres, None, "shop"), "The server answered and refused the password for shop.");
     }
 }

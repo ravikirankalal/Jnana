@@ -238,7 +238,8 @@ pub fn strip(running: bool, now_reading: Option<String>, done: usize, total: usi
     }
     match finished_at {
         Some(at) => Strip::Done { places: total, ago: Some(ago(now - at)), found },
-        None if found > 0 => Strip::Done { places: total, ago: None, found },
+        // Looked before, its time not known: still "Looked in 17 places".
+        None if found > 0 || done > 0 => Strip::Done { places: total, ago: None, found },
         None => Strip::Never,
     }
 }
@@ -594,6 +595,8 @@ mod tests {
         let running = strip(true, Some("MySQL Workbench".into()), 9, 17, 19, None, 0);
         assert_eq!(running.text(), ("reading MySQL Workbench".into(), "9 of 17 places · 19 found".into()));
         assert_eq!(strip(false, None, 0, 17, 0, None, 0), Strip::Never);
+        // QA 11e: places read, nothing found, no time kept: not "hasn't looked".
+        assert_eq!(strip(false, None, 17, 17, 0, None, 0), Strip::Done { places: 17, ago: None, found: 0 });
     }
 
     #[test]

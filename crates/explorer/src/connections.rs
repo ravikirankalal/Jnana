@@ -118,13 +118,15 @@ pub(crate) enum Warning {
     /// The server didn't answer (the reachability check, a failed connect
     /// or the scan's sign-in try).
     NotAnswering,
+    /// Connecting failed for another reason (TLS, SSH, a server error).
+    Failed,
 }
 
 impl Warning {
     /// The mark a row shows in its status slot.
     fn mark(self) -> &'static str {
         match self {
-            Warning::Refused => "✕",
+            Warning::Refused | Warning::Failed => "✕",
             Warning::NoPassword | Warning::NotAnswering => "!",
         }
     }
@@ -135,14 +137,25 @@ impl Warning {
             Warning::Refused => "Password refused",
             Warning::NoPassword => "Needs a password",
             Warning::NotAnswering => "Not answering",
+            Warning::Failed => "Couldn’t connect",
         }
     }
 
     fn color(self, theme: &Theme) -> Hsla {
         match self {
-            Warning::Refused => theme.danger,
+            Warning::Refused | Warning::Failed => theme.danger,
             Warning::NoPassword | Warning::NotAnswering => theme.warning,
         }
+    }
+}
+
+/// The warning for a connect that failed (QA 11e: an open connection whose
+/// connect failed shows it too, not the green dot).
+pub(crate) fn warning_of_failure(error: &str) -> Warning {
+    match crate::failure::trouble_of(error) {
+        crate::failure::Trouble::NotAnswering => Warning::NotAnswering,
+        crate::failure::Trouble::PasswordRefused => Warning::Refused,
+        crate::failure::Trouble::Other => Warning::Failed,
     }
 }
 
@@ -300,12 +313,13 @@ pub(crate) fn tabs_text(tabs: usize) -> String {
 }
 
 /// The footer: when Jnana last looked for databases on this computer.
-pub(crate) fn footer_text(running: bool, done: usize, total: usize, finished_ago: Option<u64>) -> String {
+pub(crate) fn footer_text(running: bool, done: usize, total: usize, scanned: bool, finished_ago: Option<u64>) -> String {
     if running {
         return format!("Looking for databases on this computer: {done} of {total} places.");
     }
     match finished_ago {
         Some(secs) => format!("Looked for databases on this computer {}.", ago(secs)),
+        None if scanned => "Looked for databases on this computer.".into(),
         None => "Jnana hasn’t looked for databases on this computer yet.".into(),
     }
 }
@@ -719,11 +733,16 @@ impl ConnectionsPage {
         let theme = cx.theme();
         let text = match Discovery::try_global(cx) {
             Some(d) => {
-                let p = d.read(cx).progress();
-                let ago = p.finished_at.and_then(|t| t.elapsed().ok()).map(|d| d.as_secs());
-                footer_text(p.running, p.done, p.total, ago)
+                let d = d.read(cx);
+                let p = d.progress();
+                // As the start view reads it (QA 11e): a scan ran, this run or
+                // before, even when its end time isn't kept.
+                let scanned = d.has_scanned() || p.done > 0 || p.finished_at.is_some();
+                let at = p.finished_at.or_else(|| scanned.then(|| d.checked_at().map(|(t, _)| t)).flatten());
+                let ago = at.and_then(|t| t.elapsed().ok()).map(|d| d.as_secs());
+                footer_text(p.running, p.done, p.total, scanned, ago)
             }
-            None => footer_text(false, 0, 0, None),
+            None => footer_text(false, 0, 0, false, None),
         };
         div()
             .flex_none()
@@ -866,15 +885,29 @@ impl ConnectionsPage {
         let mark = profile.mark();
         // Only what needs you: not for an open connection, which works.
         let reach = discovery.as_ref().map(|d| d.read(cx).reach(id));
-        let warning = if open {
-            None
-        } else {
-            match ConnectionRegistry::global(cx).read(cx).status(id) {
-                ConnStatus::Failed(e) if jnana_ui::status::is_not_answering(&e) => Some(Warning::NotAnswering),
-                _ if reach.as_ref().is_some_and(|r| r.is_not_answering()) => Some(Warning::NotAnswering),
-                _ => sign_in.as_ref().and_then(warning_of),
-            }
+        let status = ConnectionRegistry::global(cx).read(cx).status(id);
+        // The green dot only while its session works.
+        let live = open && matches!(status, ConnStatus::Connected | ConnStatus::Connecting);
+        let warning = match &status {
+            ConnStatus::Failed(e) => Some(warning_of_failure(e)),
+            _ if open => None,
+            _ if reach.as_ref().is_some_and(|r| r.is_not_answering()) => Some(Warning::NotAnswering),
+            _ => sign_in.as_ref().and_then(warning_of),
         };
+        let warning_id = match place {
+            Place::Open { .. } => format!("connections-page-open-warning-{id}"),
+            Place::List { .. } => format!("connections-page-warning-{id}"),
+        };
+        let warning_el = warning.map(|w| {
+            let mark = div()
+                .id(ElementId::Name(warning_id.into()))
+                .flex_none()
+                .tooltip(move |window, cx| Tooltip::new(w.words()).build(window, cx));
+            match w {
+                Warning::NotAnswering => mark.size(rems(0.5)).rounded_full().bg(w.color(theme)).into_any_element(),
+                _ => mark.text_xs().font_weight(FontWeight::SEMIBOLD).text_color(w.color(theme)).child(w.mark()).into_any_element(),
+            }
+        });
         let renaming = match &self.renaming {
             Some((Renaming::Conn(r), input)) if *r == id && matches!(place, Place::List { .. }) => Some(input.clone()),
             Some((Renaming::Conn(r), input)) if *r == id && !self.lines(cx).iter().any(|l| matches!(l, Line::Conn { id: c, .. } if *c == id)) => {
@@ -901,22 +934,14 @@ impl ConnectionsPage {
                     .flex_none()
                     .gap_2()
                     .text_xs()
+                    .children(warning_el)
                     .when(current, |s| s.child(div().text_color(theme.link).child("this tab")))
                     .child(div().text_color(theme.muted_foreground).child(tabs_text(tabs)))
                     .into_any_element(),
             ),
             // A mark, its words in the tooltip: the name wins the row's
             // width (QA 11e). Not answering is an ochre dot.
-            Place::List { .. } => warning.map(|w| {
-                let mark = div()
-                    .id(ElementId::Name(format!("connections-page-warning-{id}").into()))
-                    .flex_none()
-                    .tooltip(move |window, cx| Tooltip::new(w.words()).build(window, cx));
-                match w {
-                    Warning::NotAnswering => mark.size(rems(0.5)).rounded_full().bg(w.color(theme)).into_any_element(),
-                    _ => mark.text_xs().font_weight(FontWeight::SEMIBOLD).text_color(w.color(theme)).child(w.mark()).into_any_element(),
-                }
-            }),
+            Place::List { .. } => warning_el,
         };
         let label: AnyElement = match renaming {
             Some(input) => div().flex_1().min_w_0().child(Input::new(&input).xsmall()).into_any_element(),
@@ -973,7 +998,7 @@ impl ConnectionsPage {
                     .w(rems(0.5))
                     .flex()
                     .justify_center()
-                    .when(open, |s| s.child(div().size(rems(0.375)).rounded_full().bg(theme.success))),
+                    .when(live, |s| s.child(div().size(rems(0.375)).rounded_full().bg(theme.success))),
             )
             .child(
                 jnana_ui::engine_mark(mark)
@@ -1336,6 +1361,10 @@ mod tests {
         assert_eq!(warning_of(&SignIn::Unreachable { message: String::new() }), Some(Warning::NotAnswering));
         assert_eq!(Warning::NotAnswering.words(), "Not answering", "board ConnReachEntry: was “can’t reach”");
         assert_eq!(warning_of(&SignIn::Untried), None);
+        // An open connection whose connect failed (QA 11e).
+        assert_eq!(warning_of_failure("Rejected for user postgres. Check the password."), Warning::Refused);
+        assert_eq!(warning_of_failure("Connection refused (os error 111)"), Warning::NotAnswering);
+        assert_eq!(warning_of_failure("server requires SSL"), Warning::Failed);
         assert_eq!(warning_of(&SignIn::Trying), None);
         // Marks with their words in the tooltip (QA 11e: the name wins).
         assert_eq!((Warning::Refused.mark(), Warning::Refused.words()), ("✕", "Password refused"));
@@ -1348,8 +1377,10 @@ mod tests {
         assert_eq!(tabs_text(3), "3 tabs");
         assert_eq!(all_meta(12, 3), "12 in 3 groups");
         assert_eq!(all_meta(4, 0), "4");
-        assert_eq!(footer_text(false, 17, 17, Some(150)), "Looked for databases on this computer 2 min ago.");
-        assert_eq!(footer_text(true, 9, 17, None), "Looking for databases on this computer: 9 of 17 places.");
+        assert_eq!(footer_text(false, 17, 17, true, Some(150)), "Looked for databases on this computer 2 min ago.");
+        assert_eq!(footer_text(true, 9, 17, true, None), "Looking for databases on this computer: 9 of 17 places.");
+        assert_eq!(footer_text(false, 17, 17, true, None), "Looked for databases on this computer.", "QA 11e: scanned, no time kept");
+        assert_eq!(footer_text(false, 0, 17, false, None), "Jnana hasn’t looked for databases on this computer yet.");
         assert_eq!(ago(90_000), "yesterday");
         let groups = vec!["New group".to_string(), "Shop/New group".to_string()];
         assert_eq!(new_group_name(&groups, None), "New group 2");
