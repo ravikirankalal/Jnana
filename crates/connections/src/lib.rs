@@ -11,6 +11,7 @@
 mod core_api;
 pub mod catalog;
 mod dialog;
+pub mod discovery;
 pub mod log;
 mod model;
 pub mod profiles;
@@ -20,6 +21,7 @@ pub mod pool_ui;
 pub mod sessions;
 mod status;
 
+pub use discovery::{Discovery, DiscoveryEvent, PlaceState, PlaceStatus, Progress, SignIn};
 pub use dialog::{Mode, Section, StartView, open_connection_dialog};
 pub use jnana_db::SchemaSnapshot;
 pub use catalog::{CatalogEntry, CatalogEvent, CatalogState, SchemaCatalog};

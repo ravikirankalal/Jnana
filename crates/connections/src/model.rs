@@ -186,8 +186,10 @@ impl EventEmitter<RegistryEvent> for ConnectionRegistry {}
 /// or written). `restore` opens the first saved connection, as at launch.
 pub(crate) fn install(cx: &mut App, store: Option<Store>, restore: bool) -> Entity<ConnectionRegistry> {
     let history = store.as_ref().and_then(|s| s.open_history().ok());
+    let dir = store.as_ref().map(|s| s.dir().to_path_buf());
     let profiles = crate::profiles::install(cx, store);
     crate::log::install(cx, history);
+    crate::discovery::install(cx, dir);
     let entity = cx.new(|cx: &mut Context<ConnectionRegistry>| {
         let mirrored = profiles.read(cx).profiles().to_vec();
         ConnectionRegistry {

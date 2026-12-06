@@ -1,0 +1,473 @@
+//! `Discovery` (phase 11b): finds the databases this computer already knows
+//! about, imports each into [`ProfileStore`] as it arrives and tries to sign
+//! in to it, read only.
+//!
+//! The scanner is [`jnana_db::found`]; this entity owns one run of it, the
+//! progress per place, the sign-in results of this run and the keys the
+//! user asked to forget. The first launch scans by itself; later runs start
+//! only from Scan again.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
+use jnana_db::ConnectionProfile;
+use jnana_db::found::{self, Candidate, PlaceGroup, ScanEvent, ScanOptions};
+use uuid::Uuid;
+
+use crate::profiles::{ProfileEvent, ProfileStore};
+
+pub use jnana_db::found::SignIn;
+
+/// How many sign-in tries run at once.
+const SIGN_IN_AT_ONCE: usize = 4;
+
+/// What [`Discovery`] announces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiscoveryEvent {
+    /// Progress, a sign-in result, freshness or the found list changed.
+    Changed,
+}
+
+/// Where one place stands in the current (or last) run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaceState {
+    /// Not looked at yet in this run.
+    Waiting,
+    /// Being read now.
+    Looking,
+    /// Read; `found` and `note` say what came of it.
+    Done,
+    /// The run was stopped before this place was read.
+    Stopped,
+}
+
+/// One row of the places column.
+#[derive(Debug, Clone)]
+pub struct PlaceStatus {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub group: PlaceGroup,
+    pub state: PlaceState,
+    /// Connections found here in this run.
+    pub found: usize,
+    /// "not installed", "2 open", an error; `None` when there's nothing to say.
+    pub note: Option<String>,
+}
+
+/// The scan's progress, for the start view, the palette and the status bar.
+#[derive(Debug, Clone, Default)]
+pub struct Progress {
+    /// A scan is running.
+    pub running: bool,
+    pub places: Vec<PlaceStatus>,
+    /// Places read so far.
+    pub done: usize,
+    /// Places in this run.
+    pub total: usize,
+    /// What is being read now ("DBeaver").
+    pub now: Option<String>,
+    /// Connections found in this run (each key once).
+    pub found: usize,
+    /// When the last run finished or was stopped.
+    pub finished_at: Option<SystemTime>,
+}
+
+impl Progress {
+    /// 0.0 ..= 1.0, for the progress bars.
+    pub fn fraction(&self) -> f32 {
+        if self.total == 0 { 0.0 } else { self.done as f32 / self.total as f32 }
+    }
+}
+
+/// Scanning, auto-import and sign-in state. One entity, stored as a global.
+pub struct Discovery {
+    progress: Progress,
+    /// Sign-in results: this run's, else from each profile's `last_sign_in`.
+    sign_ins: HashMap<Uuid, SignIn>,
+    /// Arrived in the running scan; cleared when its sign-in try ends.
+    fresh: HashSet<Uuid>,
+    /// Keys seen in this run (counts each connection once).
+    seen: HashSet<String>,
+    /// Keys the user forgot: the next scans skip them.
+    forgotten: HashSet<String>,
+    scanned_once: bool,
+    /// Where `discovery.txt` lives; none in tests (nothing is saved and no
+    /// scan starts by itself).
+    dir: Option<PathBuf>,
+    scan: Option<Task<()>>,
+    queue: VecDeque<Uuid>,
+    trying: HashMap<Uuid, Task<()>>,
+    _profiles: gpui_kit::Subscription,
+}
+
+struct GlobalDiscovery(Entity<Discovery>);
+impl Global for GlobalDiscovery {}
+
+impl EventEmitter<DiscoveryEvent> for Discovery {}
+
+/// Creates the global [`Discovery`]. With a store directory it reads what
+/// earlier runs left (`scanned_once`, forgotten keys) and, on the first
+/// launch, starts scanning.
+pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
+    let profiles = ProfileStore::global(cx);
+    let (scanned_once, forgotten) = dir.as_ref().map(|d| load_state(d)).unwrap_or((false, HashSet::new()));
+    let entity = cx.new(|cx: &mut Context<Discovery>| {
+        let mut this = Discovery {
+            progress: Progress::default(),
+            sign_ins: HashMap::new(),
+            fresh: HashSet::new(),
+            seen: HashSet::new(),
+            forgotten,
+            scanned_once,
+            dir,
+            scan: None,
+            queue: VecDeque::new(),
+            trying: HashMap::new(),
+            _profiles: cx.subscribe(&profiles, |this: &mut Discovery, _, e: &ProfileEvent, cx| {
+                if *e == ProfileEvent::Changed {
+                    this.sync_last_sign_ins(cx);
+                }
+            }),
+        };
+        this.sync_last_sign_ins(cx);
+        this.progress.places = places_now(&this.options()).into_iter().map(waiting).collect();
+        this.progress.total = this.progress.places.len();
+        this
+    });
+    cx.set_global(GlobalDiscovery(entity.clone()));
+    entity.update(cx, |this, cx| {
+        if this.dir.is_some() && !this.scanned_once {
+            this.scan_again(cx);
+        }
+    });
+    entity
+}
+
+impl Discovery {
+    pub fn global(cx: &App) -> Entity<Self> {
+        cx.global::<GlobalDiscovery>().0.clone()
+    }
+
+    /// The global, when installed (tests and windows that run without it).
+    pub fn try_global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<GlobalDiscovery>().map(|g| g.0.clone())
+    }
+
+    pub fn progress(&self) -> &Progress {
+        &self.progress
+    }
+
+    /// The sign-in state of profile `id`: this run's result, else the
+    /// profile's `last_sign_in`, else [`SignIn::Untried`].
+    pub fn sign_in(&self, id: Uuid) -> SignIn {
+        self.sign_ins.get(&id).cloned().unwrap_or(SignIn::Untried)
+    }
+
+    /// Arrived in the running scan and its sign-in try hasn't ended.
+    pub fn is_fresh(&self, id: Uuid) -> bool {
+        self.fresh.contains(&id)
+    }
+
+    /// A scan has run on this computer before (first launch: false).
+    pub fn has_scanned(&self) -> bool {
+        self.scanned_once
+    }
+
+    /// Starts a new run over every place. Nothing while one runs.
+    pub fn scan_again(&mut self, cx: &mut Context<Self>) {
+        if self.progress.running {
+            return;
+        }
+        let opts = self.options();
+        self.progress = Progress {
+            running: true,
+            places: places_now(&opts).into_iter().map(waiting).collect(),
+            ..Progress::default()
+        };
+        self.progress.total = self.progress.places.len();
+        self.seen.clear();
+        let mut rx = {
+            // The scanner spawns its readers on the database runtime.
+            let _rt = jnana_db::runtime().enter();
+            found::scan(opts)
+        };
+        self.scan = Some(cx.spawn(async move |this, cx| {
+            while let Some(event) = rx.recv().await {
+                if this.update(cx, |this, cx| this.apply(event, cx)).is_err() {
+                    return;
+                }
+            }
+            // The scanner went away without Finished: settle anyway.
+            let _ = this.update(cx, |this, cx| {
+                if this.progress.running {
+                    this.apply(ScanEvent::Finished, cx);
+                }
+            });
+        }));
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    /// Stops the running scan (sign-in tries already started finish).
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if !self.progress.running {
+            return;
+        }
+        self.scan = None; // dropping the receiver stops the scanner
+        for place in &mut self.progress.places {
+            if matches!(place.state, PlaceState::Waiting | PlaceState::Looking) {
+                place.state = PlaceState::Stopped;
+            }
+        }
+        self.settle(cx);
+    }
+
+    /// Deletes the found profile `id` and remembers its key, so the next
+    /// scans skip it.
+    pub fn forget(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let store = ProfileStore::global(cx);
+        let Some(profile) = store.read(cx).profile(id).cloned() else { return };
+        let key = profile.origin.as_ref().map(|o| o.key.clone()).unwrap_or_else(|| found::key(&profile));
+        self.forgotten.insert(key);
+        self.save_state();
+        self.queue.retain(|q| *q != id);
+        self.trying.remove(&id);
+        self.sign_ins.remove(&id);
+        self.fresh.remove(&id);
+        store.update(cx, |s, cx| s.delete(id, cx));
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    /// Applies one scanner event: what the scanner task does with each, and
+    /// what tests call to drive a scan without a computer to scan.
+    pub fn apply(&mut self, event: ScanEvent, cx: &mut Context<Self>) {
+        match event {
+            ScanEvent::PlaceStarted(id) => {
+                if let Some(place) = self.place_mut(id) {
+                    place.state = PlaceState::Looking;
+                    self.progress.now = Some(place.label.to_string());
+                }
+            }
+            ScanEvent::Found(candidate) => self.import(candidate, cx),
+            ScanEvent::PlaceDone { place, found, note } => {
+                if let Some(p) = self.place_mut(place) {
+                    if p.state != PlaceState::Done {
+                        p.state = PlaceState::Done;
+                        p.found = found;
+                        p.note = note;
+                    }
+                }
+                self.progress.done = self.progress.places.iter().filter(|p| p.state == PlaceState::Done).count();
+                if self.progress.now.as_deref() == self.progress.places.iter().find(|p| p.id == place).map(|p| p.label) {
+                    self.progress.now = self.progress.places.iter().find(|p| p.state == PlaceState::Looking).map(|p| p.label.to_string());
+                }
+            }
+            ScanEvent::Finished => {
+                self.scan = None;
+                self.settle(cx);
+                return;
+            }
+        }
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    /// Ends the run: not running, the time noted, `scanned_once` saved.
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        self.progress.running = false;
+        self.progress.now = None;
+        self.progress.finished_at = Some(SystemTime::now());
+        self.scanned_once = true;
+        self.save_state();
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    /// Saves `candidate` to the profile store at once: a new found profile,
+    /// or its places merged into the found profile with the same key. A
+    /// profile the user made is never changed; its key is just counted.
+    fn import(&mut self, candidate: Candidate, cx: &mut Context<Self>) {
+        if self.forgotten.contains(&candidate.key) {
+            return;
+        }
+        if self.seen.insert(candidate.key.clone()) {
+            self.progress.found += 1;
+        }
+        let store = ProfileStore::global(cx);
+        let existing = store
+            .read(cx)
+            .profiles()
+            .iter()
+            .find(|p| match &p.origin {
+                Some(o) => o.key == candidate.key,
+                None => found::key(p) == candidate.key,
+            })
+            .cloned();
+        let id = match existing {
+            // The user's own: leave it as it is.
+            Some(p) if p.origin.is_none() => return,
+            Some(mut p) => {
+                let origin = p.origin.as_mut().expect("a found profile");
+                let before = origin.sources.len();
+                for s in candidate.sources {
+                    if !origin.sources.iter().any(|o| o.place == s.place && o.label == s.label) {
+                        origin.sources.push(s);
+                    }
+                }
+                let more = origin.sources.len() != before
+                    || origin.scripts != candidate.scripts
+                    || origin.history != candidate.history;
+                origin.scripts = origin.scripts.max(candidate.scripts);
+                origin.history = origin.history.max(candidate.history);
+                // A password where the profile had none (never over one).
+                let password = p.password.is_empty() && !candidate.profile.password.is_empty();
+                if password {
+                    p.password = candidate.profile.password.clone();
+                }
+                let id = p.id;
+                if more || password {
+                    store.update(cx, |s, cx| s.save(p, cx));
+                }
+                if !password && self.sign_ins.contains_key(&id) && !self.fresh.contains(&id) {
+                    return;
+                }
+                id
+            }
+            None => {
+                let mut p = candidate.profile;
+                p.origin = Some(jnana_db::Origin {
+                    key: candidate.key,
+                    sources: candidate.sources,
+                    imported_at: SystemTime::now(),
+                    last_sign_in: None,
+                    scripts: candidate.scripts,
+                    history: candidate.history,
+                });
+                let id = p.id;
+                store.update(cx, |s, cx| s.save(p, cx));
+                id
+            }
+        };
+        self.fresh.insert(id);
+        self.try_sign_in(id, cx);
+    }
+
+    /// Queues a sign-in try for `id` (at most [`SIGN_IN_AT_ONCE`] run).
+    fn try_sign_in(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if self.trying.contains_key(&id) || self.queue.contains(&id) {
+            return;
+        }
+        self.sign_ins.insert(id, SignIn::Trying);
+        self.queue.push_back(id);
+        self.pump(cx);
+    }
+
+    fn pump(&mut self, cx: &mut Context<Self>) {
+        while self.trying.len() < SIGN_IN_AT_ONCE {
+            let Some(id) = self.queue.pop_front() else { return };
+            let Some(profile) = ProfileStore::global(cx).read(cx).profile(id).cloned() else { continue };
+            let task = cx.spawn(async move |this, cx| {
+                let result = jnana_ui::on_tokio(&(), async move { found::try_sign_in(&profile).await }).await;
+                let _ = this.update(cx, |this, cx| this.signed_in(id, result, cx));
+            });
+            self.trying.insert(id, task);
+        }
+    }
+
+    /// A sign-in try ended: keep it, store it on the profile, settle `id`.
+    pub fn signed_in(&mut self, id: Uuid, result: SignIn, cx: &mut Context<Self>) {
+        self.trying.remove(&id);
+        self.fresh.remove(&id);
+        let store = ProfileStore::global(cx);
+        if let Some(mut p) = store.read(cx).profile(id).cloned()
+            && let Some(origin) = p.origin.as_mut()
+        {
+            origin.last_sign_in = Some((jnana_db::found::SignInKind::of(&result), SystemTime::now()));
+            store.update(cx, |s, cx| s.save(p, cx));
+        }
+        self.sign_ins.insert(id, result);
+        self.pump(cx);
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    /// Sign-in states for profiles not tried in this run, from their
+    /// `last_sign_in`; drops profiles that are gone.
+    fn sync_last_sign_ins(&mut self, cx: &mut Context<Self>) {
+        let profiles = ProfileStore::global(cx);
+        let profiles = profiles.read(cx).profiles();
+        self.sign_ins.retain(|id, _| profiles.iter().any(|p| p.id == *id));
+        self.fresh.retain(|id| profiles.iter().any(|p| p.id == *id));
+        for p in profiles {
+            if let Some((kind, _)) = p.origin.as_ref().and_then(|o| o.last_sign_in.as_ref())
+                && !self.sign_ins.contains_key(&p.id)
+            {
+                self.sign_ins.insert(p.id, kind.to_sign_in(p));
+            }
+        }
+    }
+
+    fn place_mut(&mut self, id: &str) -> Option<&mut PlaceStatus> {
+        self.progress.places.iter_mut().find(|p| p.id == id)
+    }
+
+    fn options(&self) -> ScanOptions {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let project_dirs = ["code", "src", "projects", "dev", "work", "repos", "git"]
+            .iter()
+            .map(|d| home.join(d))
+            .filter(|d| d.is_dir())
+            .collect();
+        ScanOptions { home, shell_history: true, project_dirs, forgotten: self.forgotten.clone() }
+    }
+
+    fn save_state(&self) {
+        let Some(dir) = &self.dir else { return };
+        let mut text = String::new();
+        if self.scanned_once {
+            text.push_str("scanned_once\n");
+        }
+        let mut keys: Vec<&String> = self.forgotten.iter().collect();
+        keys.sort();
+        for key in keys {
+            text.push_str("forget ");
+            text.push_str(key);
+            text.push('\n');
+        }
+        let _ = std::fs::write(dir.join(STATE_FILE), text);
+    }
+}
+
+/// `scanned_once` and the forgotten keys, one per line, next to the
+/// connections file.
+const STATE_FILE: &str = "discovery.txt";
+
+fn load_state(dir: &std::path::Path) -> (bool, HashSet<String>) {
+    let text = std::fs::read_to_string(dir.join(STATE_FILE)).unwrap_or_default();
+    let mut scanned = false;
+    let mut forgotten = HashSet::new();
+    for line in text.lines() {
+        if line == "scanned_once" {
+            scanned = true;
+        } else if let Some(key) = line.strip_prefix("forget ") {
+            forgotten.insert(key.to_string());
+        }
+    }
+    (scanned, forgotten)
+}
+
+fn places_now(opts: &ScanOptions) -> Vec<found::Place> {
+    found::places(opts)
+}
+
+fn waiting(p: found::Place) -> PlaceStatus {
+    PlaceStatus { id: p.id, label: p.label, group: p.group, state: PlaceState::Waiting, found: 0, note: None }
+}
+
+/// The profiles found on this computer (with an origin), in store order.
+pub fn found_profiles(cx: &App) -> Vec<ConnectionProfile> {
+    ProfileStore::global(cx).read(cx).profiles().iter().filter(|p| p.origin.is_some()).cloned().collect()
+}
