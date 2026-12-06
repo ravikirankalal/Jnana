@@ -1392,6 +1392,14 @@ impl QueryTab {
     }
 
     fn compute_title(&self, cx: &App) -> SharedString {
+        // A scratch tab's custom title is the workspace's "shop scratch"
+        // (it keeps it in sync, so F2 does not hold there): its one named
+        // statement's name comes first, as on board Main.
+        if self.scratch
+            && let Some(name) = self.title_from_name()
+        {
+            return name;
+        }
         if let Some(title) = &self.custom_title {
             return title.clone();
         }

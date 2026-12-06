@@ -260,7 +260,7 @@ impl ActivityView {
             Row::Query(g) => {
                 let tag = g.agent().map(|a| SharedString::from(format!("by {a}")));
                 QueryRow::new(("activity-query", ix), latest.sql.clone())
-                    .name(g.name().map(|n| SharedString::from(n.to_string())))
+                    .name(g.heading().map(|n| SharedString::from(n.to_string())))
                     .tag(tag)
                     .engine(latest.engine)
                     .place(groups::tables_label(&latest.sql).map(SharedString::from))
@@ -274,7 +274,7 @@ impl ActivityView {
                     .columns(true)
             }
             Row::JnanaReads(entries) => QueryRow::new(("activity-query", ix), latest.sql.clone())
-                .name(Some("Jnana read the catalog".into()))
+                .name(Some(groups::JNANA_READS.into()))
                 .engine(latest.engine)
                 .place(Some(SharedString::from(latest.connection.clone())))
                 .runs(groups::ticks(entries))

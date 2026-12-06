@@ -492,16 +492,16 @@ pub fn query_items(
                 .and_then(Option::as_ref);
             let above = tab.map(|t| &t.above).or(spot.map(|s| &s.above));
             let (name, comment) = name_of(above, qnames::summary_name(s, q.last.as_ref()));
-            let label = file.as_ref().map(|f| file_label(&f.path, scratch_dir, names));
+            let shown_file = file.as_ref().map(|f| file_label(&f.path, scratch_dir, names));
             let place = match tab {
                 Some(t) => tab_place(t),
-                None => history_place(file.as_ref(), label.as_deref(), spot, q.last.as_ref(), s.last_run, local_now),
+                None => history_place(file.as_ref(), shown_file.as_deref(), spot, q.last.as_ref(), s.last_run, local_now),
             };
             let write = q.last.as_ref().and_then(|r| r.class).is_some_and(|c| c.writes());
             let label: SharedString = name.as_ref().map(|n| n.name.clone()).unwrap_or_else(|| line.clone().into());
             Some(Item {
                 sub: sub.into(),
-                file_note: match (&file, &label) {
+                file_note: match (&file, &shown_file) {
                     (Some(f), Some(l)) if scratch_id(&f.path, scratch_dir).is_some() => l.clone(),
                     (Some(f), _) => file_note(f),
                     _ => String::new(),
@@ -522,11 +522,10 @@ pub fn query_items(
                     write,
                     ticks: q.ticks.clone(),
                     run_names: q.run_names,
-                    file_label: tab.and_then(|t| t.file_label.clone()).or(label.clone()).unwrap_or_default().into(),
+                    file_label: tab.and_then(|t| t.file_label.clone()).or(shown_file.clone()).unwrap_or_default().into(),
                     open: tab.is_some(),
                     day: day_label(s.last_run, local_now).into(),
-                    // TODO(phase12): History doesn't record Jnana's own
-                    // reads (the catalog); once it does, mark them here.
+                    // Jnana's own reads come from Activity, never History.
                     by_jnana: false,
                     engine: tab.map(registry_engine),
                     tables: tables_text(&s.text).into(),

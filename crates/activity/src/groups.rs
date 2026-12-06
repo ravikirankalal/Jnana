@@ -67,6 +67,9 @@ pub fn query_key(e: &ActivityEntry) -> String {
 /// newest run; Jnana's own statements folded into one row unless
 /// `show_internal`. `filter` keeps the queries whose name, tables or SQL
 /// hold every word of it (any case).
+/// The heading of Jnana's own catalog reads (board Activity).
+pub const JNANA_READS: &str = "Jnana read the catalog";
+
 pub fn build(entries: &[ActivityEntry], show_internal: bool, filter: &str) -> Vec<Row> {
     let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
     let mut rows: Vec<Row> = Vec::new();
@@ -126,6 +129,13 @@ impl QueryGroup {
         self.entries.iter().find_map(|e| e.name.as_deref())
     }
 
+    /// The row's heading: its name, or "Jnana read the catalog" for a
+    /// statement Jnana ran for itself (shown with Show Jnana's reads on),
+    /// never "No name yet" for one of those.
+    pub fn heading(&self) -> Option<&str> {
+        self.name().or_else(|| self.entries.iter().all(|e| e.origin == Origin::Internal).then_some(JNANA_READS))
+    }
+
     /// The agent that ran it last, for "by Claude Code".
     pub fn agent(&self) -> Option<String> {
         self.latest().agent.as_ref().map(|a| a.name.to_string())
@@ -177,8 +187,15 @@ impl QueryGroup {
     }
 }
 
-/// One tick per entry (newest first given), oldest on the left.
+/// The most ticks a row's run strip shows: the newest runs, so the strip
+/// and its "35 runs" fit the row's runs column and never run into the
+/// result beside it.
+pub const MAX_TICKS: usize = 10;
+
+/// One tick per entry (newest first given), oldest on the left: the
+/// newest [`MAX_TICKS`] only.
 pub fn ticks(entries: &[ActivityEntry]) -> Vec<RunTick> {
+    let entries = &entries[..entries.len().min(MAX_TICKS)];
     let slowest = entries.iter().map(|e| e.elapsed.as_secs_f32()).fold(0., f32::max);
     entries
         .iter()
@@ -273,6 +290,15 @@ mod tests {
         let rows = build(&entries, true, "");
         assert_eq!(rows.len(), 3);
         assert!(rows.iter().all(|r| matches!(r, Row::Query(_))));
+        let many: Vec<ActivityEntry> = (0..35).map(|i| entry(35 - i, Origin::User, a, 5, true)).collect();
+        let strip = super::ticks(&many);
+        assert_eq!(strip.len(), MAX_TICKS, "35 runs: the newest only, so the strip fits");
+        assert!(strip.last().is_some_and(|t| t.latest), "the latest stays on the right");
+        let Row::Query(read) = &rows[2] else { panic!() };
+        assert_eq!(read.heading(), Some(JNANA_READS), "never \"No name yet\" for Jnana's own read");
+        assert_eq!(read.name(), None, "Open does not give it that name");
+        let Row::Query(user) = &rows[0] else { panic!() };
+        assert_eq!(user.heading(), None);
     }
 
     #[test]

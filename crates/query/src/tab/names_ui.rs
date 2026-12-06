@@ -12,7 +12,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    AnyElement, App, AppContext as _, Context, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     Styled as _, Window, div, prelude::FluentBuilder as _, relative, rems,
 };
 use jnana_db::Engine;
@@ -402,7 +402,8 @@ impl QueryTab {
     /// The tab's title from its query's name: a query tab (no file of the
     /// user's) with exactly one statement, named (board Main).
     pub(super) fn title_from_name(&self) -> Option<SharedString> {
-        let user_file = self.file.is_some() && !self.needs_name();
+        // A scratch tab is a file, but not one the user named.
+        let user_file = self.file.is_some() && !self.needs_name() && !self.scratch;
         if user_file || self.statements.len() != 1 {
             return None;
         }
