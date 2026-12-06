@@ -519,11 +519,22 @@ impl Explorer {
     }
 
     /// The connection's current schema (its first open query
-    /// connection's), as last read: the tree leads with it.
+    /// connection's), as last read: the tree leads with it. Until the
+    /// session says, the schema it opens in (phase 11f).
     fn current_schema(&self, id: Uuid, cx: &App) -> Option<String> {
         let connections = self.connections.read(cx);
         let key = connections.primary(id).unwrap_or(SessionKey::first(id));
-        connections.current_schema(key).map(|s| s.to_string())
+        connections
+            .current_schema(key)
+            .map(|s| s.to_string())
+            .or_else(|| connections.profile(id).and_then(|p| p.opens_in()).map(str::to_string))
+    }
+
+    /// The schema the active connection opens in ("opens here"); none for
+    /// MySQL and MariaDB, where the database is the schema.
+    fn opens_in(&self, cx: &App) -> Option<String> {
+        let id = self.active(cx)?;
+        ProfileStore::global(cx).read(cx).profile(id).and_then(|p| p.opens_in()).map(str::to_string)
     }
 
     /// The engine and server details the tree is grouped by: the live
@@ -1252,6 +1263,13 @@ fn render_section(
     };
     let group = SharedString::from(format!("explorer-section-{}", item.id));
     let group_hover = group.clone();
+    // The schema the connection opens in says so (phase 11f).
+    let opens_here = matches!(node, Node::Schema { .. })
+        && explorer
+            .upgrade()
+            .and_then(|e| e.read(cx).opens_in(cx))
+            .is_some_and(|s| s.eq_ignore_ascii_case(&item.label));
+    let link = cx.theme().link;
     // A schema offers Refresh schema while hovered, in place of its count.
     let refresh = matches!(node, Node::Schema { .. }).then(|| {
         let weak = explorer.clone();
@@ -1308,6 +1326,9 @@ fn render_section(
                         .xsmall()
                         .text_color(muted),
                 )
+                .when(opens_here, |row| {
+                    row.child(div().flex_none().font_weight(gpui_kit::FontWeight::NORMAL).text_color(link).child("opens here"))
+                })
                 .child(div().flex_1())
                 // The count and the refresh button share one slot: the button
                 // takes the count's place while the row is hovered.
@@ -1604,6 +1625,40 @@ fn object_menu(this: &Entity<Explorer>, node: &SharedString, menu: PopupMenu, cx
         .when_some(favorites::menu_item(this, node, cx), |menu, star| menu.item(star))
 }
 
+/// "Open shop-prod in audit" (board `ConnOpensIn`): makes the schema the
+/// one the connection opens in; open tabs keep theirs. None for MySQL and
+/// MariaDB (the database is the schema) and for the schema it opens in.
+fn open_in_item(explorer: &Entity<Explorer>, node: &SharedString, cx: &App) -> Option<PopupMenuItem> {
+    let id = explorer.read(cx).active(cx)?;
+    let profile = ProfileStore::global(cx).read(cx).profile(id)?.clone();
+    if profile.engine == Engine::MySql {
+        return None;
+    }
+    let schema = node_label(node)?;
+    let was = profile.opens_in().map(str::to_string);
+    if was.as_deref().is_some_and(|w| w.eq_ignore_ascii_case(&schema)) {
+        return None;
+    }
+    let label = format!("Open {} in {schema}", profile.display_name());
+    let note = match &was {
+        Some(was) => format!("New tabs and the sidebar start in this schema. Was {was}."),
+        None => "New tabs and the sidebar start in this schema. Was the server’s default.".to_string(),
+    };
+    Some(
+        PopupMenuItem::element(move |_, cx| {
+            v_flex()
+                .max_w(rems(15.))
+                .gap_0p5()
+                .child(label.clone())
+                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(note.clone()))
+        })
+        .on_click(move |_, _, cx| {
+            let schema = schema.clone();
+            ProfileStore::global(cx).update(cx, |s, cx| s.set_opens_in(id, Some(schema), cx));
+        }),
+    )
+}
+
 fn tree_menu(explorer: &WeakEntity<Explorer>, entry: &TreeEntry, menu: PopupMenu, cx: &mut Context<TreeState>) -> PopupMenu {
     let Some(this) = explorer.upgrade() else { return menu };
     let node = entry.item().id.clone();
@@ -1620,11 +1675,17 @@ fn tree_menu(explorer: &WeakEntity<Explorer>, entry: &TreeEntry, menu: PopupMenu
         Some(Node::Favorites { .. } | Node::KindGroup { .. } | Node::Often { .. }) => {
             menu.item(item("Refresh", |this, _, cx| this.refresh(cx)))
         }
-        Some(Node::Schema { .. }) => menu
-            .item(item("New query", |this, _, cx| this.new_query(cx)))
-            .item(item("Copy name", |this, node, cx| this.copy(node, false, cx)))
-            .separator()
-            .item(item("Refresh", |this, _, cx| this.refresh(cx))),
+        Some(Node::Schema { .. }) => {
+            let menu = menu
+                .item(item("New query", |this, _, cx| this.new_query(cx)))
+                .item(item("Copy name", |this, node, cx| this.copy(node, false, cx)))
+                .separator()
+                .item(item("Refresh", |this, _, cx| this.refresh(cx)));
+            match open_in_item(&this, &node, cx) {
+                Some(open_in) => menu.separator().item(open_in),
+                None => menu,
+            }
+        }
         Some(Node::Column { .. }) => menu.item(item("Copy name", |this, node, cx| this.copy(node, false, cx))),
         _ => menu,
     }

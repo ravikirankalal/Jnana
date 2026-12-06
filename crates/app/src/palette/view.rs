@@ -1339,7 +1339,8 @@ impl PaletteView {
                             "current": i.current,
                             "favorite": i.favorite,
                             "status": i.conn.as_ref().and_then(super::conns::status_of).map(|s| s.text),
-                            "group": i.conn.as_ref().map(|c| c.group.label()),
+                            "open_conn": i.conn.as_ref().is_some_and(|c| c.group == super::conns::ConnGroup::Open),
+                            "group": i.conn.as_ref().and_then(|c| c.folder.clone()),
                             "fresh": i.conn.as_ref().is_some_and(|c| c.fresh),
                         })
                     }

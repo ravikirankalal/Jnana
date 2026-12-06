@@ -19,6 +19,12 @@ use uuid::Uuid;
 use crate::profiles::{ProfileEvent, ProfileStore};
 
 pub use jnana_db::found::SignIn;
+pub use jnana_db::found::reach::Reach;
+
+/// Whether `host` is this computer.
+pub fn is_local(host: &str) -> bool {
+    matches!(host.trim().to_ascii_lowercase().as_str(), "localhost" | "127.0.0.1" | "::1" | "0.0.0.0" | "host.docker.internal")
+}
 
 /// How many sign-in tries run at once.
 const SIGN_IN_AT_ONCE: usize = 4;
@@ -31,6 +37,8 @@ pub enum DiscoveryEvent {
     /// A connection found on this computer was saved as a new profile (the
     /// shell brings a DBeaver one's scripts and statements along).
     Imported(Uuid),
+    /// A reachability check started or ended ([`Discovery::reach`]).
+    Reach,
 }
 
 /// Where one place stands in the current (or last) run.
@@ -115,6 +123,12 @@ pub struct Discovery {
     trying: HashMap<Uuid, Task<()>>,
     /// Tests: sign-in tries wait in the queue.
     hold: bool,
+    /// Whether each saved connection's server answers (phase 11f), from
+    /// the check at launch, Scan again or Check again; never on a timer.
+    reach: HashMap<Uuid, Reach>,
+    /// When the last check ran, and whether it was the launch's.
+    checked_at: Option<(SystemTime, bool)>,
+    checking: Option<Task<()>>,
     _profiles: gpui_kit::Subscription,
 }
 
@@ -147,6 +161,9 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             queue: VecDeque::new(),
             trying: HashMap::new(),
             hold: false,
+            reach: HashMap::new(),
+            checked_at: None,
+            checking: None,
             _profiles: cx.subscribe(&profiles, |this: &mut Discovery, _, e: &ProfileEvent, cx| {
                 if *e == ProfileEvent::Changed {
                     this.sync_last_sign_ins(cx);
@@ -173,8 +190,12 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
     });
     cx.set_global(GlobalDiscovery(entity.clone()));
     entity.update(cx, |this, cx| {
-        if this.dir.is_some() && !this.scanned_once && std::env::var_os("JNANA_NO_DISCOVERY").is_none() {
+        let live = this.dir.is_some() && std::env::var_os("JNANA_NO_DISCOVERY").is_none();
+        if live && !this.scanned_once {
             this.scan_again(cx);
+        } else if live {
+            // Every launch knocks once on each saved server.
+            this.check(true, cx);
         }
     });
     entity
@@ -281,6 +302,8 @@ impl Discovery {
         if self.progress.running {
             return;
         }
+        let launch = self.checked_at.is_none();
+        self.check(launch, cx);
         let opts = self.options();
         self.progress = Progress {
             running: true,
@@ -309,6 +332,90 @@ impl Discovery {
         }));
         cx.emit(DiscoveryEvent::Changed);
         cx.notify();
+    }
+
+    /// Whether connection `id`'s server answered the last check
+    /// ([`Reach::Checking`] until one has run for it).
+    pub fn reach(&self, id: Uuid) -> Reach {
+        self.reach.get(&id).cloned().unwrap_or_default()
+    }
+
+    /// When the last reachability check started, and whether it was the
+    /// one at launch.
+    pub fn checked_at(&self) -> Option<(SystemTime, bool)> {
+        self.checked_at
+    }
+
+    /// Whether a reachability check is running.
+    pub fn is_checking(&self) -> bool {
+        self.checking.is_some()
+    }
+
+    /// Check again: knocks on every saved connection's server once (a
+    /// plain network connection, 2 s at most, never a sign-in).
+    pub fn check_again(&mut self, cx: &mut Context<Self>) {
+        self.check(false, cx);
+    }
+
+    /// Notes what a connect found out: its server answers, or not.
+    pub fn note_reach(&mut self, id: Uuid, reach: Reach, cx: &mut Context<Self>) {
+        if self.reach.get(&id) == Some(&reach) {
+            return;
+        }
+        self.reach.insert(id, reach);
+        cx.emit(DiscoveryEvent::Reach);
+        cx.notify();
+    }
+
+    fn check(&mut self, launch: bool, cx: &mut Context<Self>) {
+        let profiles: Vec<jnana_db::ConnectionProfile> = ProfileStore::global(cx).read(cx).profiles().to_vec();
+        if profiles.is_empty() {
+            return;
+        }
+        for p in &profiles {
+            self.reach.insert(p.id, Reach::Checking);
+        }
+        self.checked_at = Some((SystemTime::now(), launch));
+        let task = jnana_ui::on_tokio(cx, async move { found::reach::check_all(&profiles).await });
+        self.checking = Some(cx.spawn(async move |this, cx| {
+            let results = task.await;
+            _ = this.update(cx, |this, cx| {
+                this.checking = None;
+                for (id, reach) in results {
+                    this.reach.insert(id, reach);
+                }
+                this.ports_from_reach(cx);
+                cx.emit(DiscoveryEvent::Reach);
+                cx.notify();
+            });
+        }));
+        cx.emit(DiscoveryEvent::Reach);
+        cx.notify();
+    }
+
+    /// The Ports place says what this launch found: the local ports that
+    /// answered, so it never says "3 open" for servers that have stopped.
+    fn ports_from_reach(&mut self, cx: &mut Context<Self>) {
+        if self.progress.running {
+            return; // the scan's own Ports result comes
+        }
+        let store = ProfileStore::global(cx);
+        let mut open: Vec<u16> = store
+            .read(cx)
+            .profiles()
+            .iter()
+            .filter(|p| self.reach.get(&p.id) == Some(&Reach::Answering))
+            .filter_map(|p| p.reach_target())
+            .filter(|(host, _)| is_local(host))
+            .map(|(_, port)| port)
+            .collect();
+        open.sort_unstable();
+        open.dedup();
+        if let Some(place) = self.progress.places.iter_mut().find(|p| p.id == "ports") {
+            place.state = PlaceState::Done;
+            place.found = open.len();
+            place.note = Some(if open.is_empty() { "None open".into() } else { format!("{} open", open.len()) });
+        }
     }
 
     /// Stops the running scan (sign-in tries already started finish).
