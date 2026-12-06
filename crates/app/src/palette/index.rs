@@ -1631,7 +1631,7 @@ pub(crate) mod tests {
     #[test]
     fn connections_are_open_then_by_group_with_no_sources() {
         let items = connections_items();
-        let live = Live { scanning: false, folders: folders(&["prod/finance"]), pin: None };
+        let live = Live { scanning: false, folders: folders(&["prod/finance"]), pin: None, jnana_reads: false };
         let rows = rows_with(&items, Scope::Connections, "", &Memory::default(), 0, None, &live);
         assert_eq!(
             labels(&items, &rows),
@@ -1672,7 +1672,7 @@ pub(crate) mod tests {
         // QA 11e: Shop holds only the open one, Reports is empty; the
         // others are in no group. Still "3 in 2 groups" with both headers.
         let items = connections_items();
-        let live = Live { scanning: false, folders: vec![("Shop".into(), false), ("Reports".into(), true)], pin: None };
+        let live = Live { scanning: false, folders: vec![("Shop".into(), false), ("Reports".into(), true)], pin: None, jnana_reads: false };
         let plain: Vec<Item> = items
             .into_iter()
             .map(|mut i| {
@@ -1693,7 +1693,7 @@ pub(crate) mod tests {
     fn this_tab_alone_is_never_selected_first() {
         let items: Vec<Item> = connections_items().into_iter().filter(|i| i.label != "shop-pg").collect();
         // The groups in the order they were made: Shop first.
-        let live = Live { scanning: false, folders: folders(&[]), pin: None };
+        let live = Live { scanning: false, folders: folders(&[]), pin: None, jnana_reads: false };
         let rows = rows_with(&items, Scope::Connections, "", &Memory::default(), 0, None, &live);
         let selectable = selectable(&rows);
         let pick = first_pick(&items, &rows, &selectable);
@@ -1714,7 +1714,7 @@ pub(crate) mod tests {
         crm.conn.as_mut().unwrap().fresh = true;
         items.push(crm);
         let key = items.iter().find(|i| i.label == "reports").unwrap().key.clone();
-        let live = Live { scanning: true, folders: Vec::new(), pin: Some((key, at)) };
+        let live = Live { scanning: true, folders: Vec::new(), pin: Some((key, at)), jnana_reads: false };
         let rows1 = rows_with(&items, Scope::Connections, "", &Memory::default(), 0, None, &live);
         let reports1 = rows1.iter().position(|r| r.item().is_some_and(|i| items[i].label == "reports")).unwrap();
         assert_eq!(place_in_group(&items, &rows1, reports1), Some(at), "the selected row keeps its place");

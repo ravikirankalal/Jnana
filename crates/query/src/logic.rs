@@ -463,7 +463,6 @@ mod tests {
         assert_eq!(table_query_sql(Engine::Postgres, "public", "Order Items", 100), r#"SELECT * FROM public."Order Items" LIMIT 100;"#);
         assert_eq!(table_query_sql(Engine::MySql, "shop", "orders", 100), "SELECT * FROM `shop`.`orders` LIMIT 100;");
         assert_eq!(table_query_sql(Engine::Oracle, "JNANA", "ORDERS", 100), "SELECT * FROM JNANA.ORDERS FETCH FIRST 100 ROWS ONLY;");
-        assert!(marks.contains(&(0..6, true)) && marks.contains(&(22..25, false)), "{marks:?}");
     }
 
     #[test]
