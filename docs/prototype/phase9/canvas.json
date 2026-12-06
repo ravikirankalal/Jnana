@@ -128,26 +128,61 @@
    "x": 4080,
    "y": 4120
   },
-  "EditConn.dc.html": {
+  "ConnNew1.dc.html": {
    "h": 800,
    "w": 1280,
    "x": 0,
    "y": 5360,
-   "title": "Edit connection, redesigned: one screen, essentials first; the list shows every page's setting (light)"
+   "title": "New 1. Where's your database: paste, pick an engine, or take one found on this computer (light)"
   },
-  "EditConnSafety.dc.html": {
+  "ConnImport.dc.html": {
    "h": 800,
    "w": 1280,
    "x": 1360,
    "y": 5360,
-   "title": "Safety and agents: commits, lost sessions, limits, and the agents' level on one page (dark)"
+   "title": "New, from DBeaver: pick its connections; folders, SSH, environments and passwords come along (light)"
   },
-  "EditConnSsh.dc.html": {
+  "ConnNew2.dc.html": {
    "h": 800,
    "w": 1280,
    "x": 2720,
    "y": 5360,
-   "title": "A page with a problem: its line in the list turns red with the reason (light)"
+   "title": "New 2. Details on the same pages as Edit; name and environment guessed (light)"
+  },
+  "ConnNew3.dc.html": {
+   "h": 800,
+   "w": 1280,
+   "x": 4080,
+   "y": 5360,
+   "title": "New 3. Connected and saved: choose where the first tab opens (light)"
+  },
+  "ConnEditClosed.dc.html": {
+   "h": 800,
+   "w": 1280,
+   "x": 0,
+   "y": 6400,
+   "title": "Edit, not open: changes apply the next time you connect (light)"
+  },
+  "ConnEditOpen.dc.html": {
+   "h": 800,
+   "w": 1280,
+   "x": 1360,
+   "y": 6400,
+   "title": "Edit, open: a change that needs a reconnect says so, and Save becomes Save and reconnect (dark)"
+  },
+  "ConnEditLive.dc.html": {
+   "h": 800,
+   "w": 1280,
+   "x": 2720,
+   "y": 6400,
+   "title": "Edit, open: changes that apply at once keep it open (light)"
+  },
+  "ConnEditError.dc.html": {
+   "h": 800,
+   "w": 1280,
+   "x": 4080,
+   "y": 6400,
+   "title": "Edit: a page with a problem shows it in the list and the footer (light)"
   }
  },
  "createdOnFiles": {
@@ -210,8 +245,8 @@
   },
   "editconn": {
    "kind": "title1",
-   "maxW": 4000,
-   "text": "Edit connection, redesigned",
+   "maxW": 5360,
+   "text": "New and Edit connection: one dialog",
    "w": 240,
    "x": 0,
    "y": 5060
@@ -222,7 +257,7 @@
    "w": 520,
    "x": -600,
    "y": 5360,
-   "text": "Why it changes\n\nToday the dialog is one long column: Name, Environment, Agents, Host, Database, User and Password, Keep the password, 7 Advanced sections in an accordion, then the connection string. It scrolls on a laptop, and collapsed sections hide what is set.\n\nNow: a wider dialog (880 × 540) with a list on the left, like Preferences. Connection holds the essentials in two columns and fits without scrolling. Every other page is one click away, and its line in the list shows its current setting (Off, Preferred, Up to 4), so nothing is hidden.\n\nPages: Connection, Safety and agents, SSH tunnel, TLS, the engine's session settings (PostgreSQL settings, setup SQL, password source; MariaDB character set, time zone, sql_mode; Oracle wallet, tnsnames, NLS), Connections (the pool).\n\n\"Edit SSH…\" and the other deep links open their page. The open-connection notice moves to the footer. New connection uses the same frame after the engine is chosen."
+   "text": "One frame for every step\n\nNew and Edit share one dialog: 880 × 540, a header, a page list on the left, the page, and a footer that says what will happen. Nothing scrolls.\n\nPages: Connection (the essentials, two columns), Safety and agents, SSH tunnel, TLS, the engine's session settings, Connections (the pool). Each line in the list shows its current setting; a changed page gets a dot, a page with a problem turns red with the reason.\n\nNew: 1. Where (paste, engine, found on this computer, or Import from DBeaver), 2. the same pages as Edit with Connect, 3. connected and saved, choose where the first tab opens. Name and Environment move into step 2, so the separate Save step goes away.\n\nEdit says whether the connection is open, in the header (● Open · 3 tabs, or ○ Not open). On an open connection a changed field shows Was:, as in Preferences, and the footer says whether it applies at once (Agents, Connections, Keep results) or needs a reconnect (Save and reconnect: tabs stay, unsaved work kept, an open transaction rolled back).\n\nImport from DBeaver reads its data-sources.json (folders, SSH tunnels, connection types become environments) and, if you choose, its saved passwords into the keychain. DBeaver is not changed."
   }
  },
  "order": [
@@ -244,9 +279,14 @@
   "AskLevel.dc.html",
   "DryRun.dc.html",
   "ProdApprove.dc.html",
-  "EditConn.dc.html",
-  "EditConnSafety.dc.html",
-  "EditConnSsh.dc.html"
+  "ConnNew1.dc.html",
+  "ConnImport.dc.html",
+  "ConnNew2.dc.html",
+  "ConnNew3.dc.html",
+  "ConnEditClosed.dc.html",
+  "ConnEditOpen.dc.html",
+  "ConnEditLive.dc.html",
+  "ConnEditError.dc.html"
  ],
  "pages": [],
  "title": "Jnana phase 9: agent mode"
