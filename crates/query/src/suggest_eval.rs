@@ -11,8 +11,9 @@
 //! grey text and the list:
 //!
 //! - **grey top-1:** at positions where the next token is a word (keyword
-//!   or name, mid-word or after a space), the share where the grey text's
-//!   first word is exactly the rest of that word (case aside).
+//!   or name, mid-word or after a space; not inside a string literal), the
+//!   share where the grey text's first word is exactly the rest of that
+//!   word (case aside).
 //! - **list top-3:** at the same positions, the share where one of the
 //!   list's first three rows gives that word (or is the whole statement).
 //! - **saved:** keystrokes saved by a user who takes the grey text with
@@ -22,8 +23,9 @@
 //!   whose grey text the user then types over (any token kind, typos too).
 //! - **p95:** one suggest call (plan, Words, History, model), p95 of all.
 //!
-//! The scorecard goes to stdout and to `target/suggest-eval.txt`. Floors
-//! (just under the measured numbers) keep a regression from passing.
+//! The scorecard goes to stdout and to `target/suggest-eval.txt` (every
+//! miss to `target/suggest-eval-misses.txt`). Floors (just under the
+//! measured numbers) keep a regression from passing.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -641,8 +643,12 @@ fn suggestion_eval_scorecard() {
     println!("{card}");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/suggest-eval.txt");
     let _ = std::fs::write(&path, &card);
-    // Floors: a regression below the measured numbers fails.
-    assert!(all.top1() >= 0.0, "{card}");
+    // Floors, just under the numbers measured when E2 ended (top-1 75.2%,
+    // top-3 91.4%, wrong 8.8%): a regression below them fails.
+    assert!(all.top1() >= 73.0, "grey top-1 fell\n{card}");
+    assert!(all.top3() >= 89.0, "list top-3 fell\n{card}");
+    assert!(all.wrong() <= 10.5, "wrong grey rose\n{card}");
+    assert!(all.p95_ms() < 30.0, "a suggest call got slow\n{card}");
 }
 
 #[test]
