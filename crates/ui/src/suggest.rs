@@ -81,17 +81,16 @@ impl SuggestKey {
 }
 
 /// The grey text's colours (board Scene, variant C). Read them with
-/// [`GhostColors::first`], [`GhostColors::rest`] and [`GhostColors::line`];
-/// the fields go private once the terminal reads through those.
+/// [`GhostColors::first`], [`GhostColors::rest`] and [`GhostColors::line`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GhostColors {
     /// The first word, what Tab takes: the comment grey, one step darker.
-    pub first: Hsla,
+    first: Hsla,
     /// The rest of the suggestion, the keycap text and the hint labels: the
     /// line-number grey.
-    pub rest: Hsla,
+    rest: Hsla,
     /// A keycap's outline and the shortened mark: the line-number grey, faded.
-    pub line: Hsla,
+    line: Hsla,
 }
 
 /// The grey text's colours from the theme.
