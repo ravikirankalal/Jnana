@@ -225,6 +225,13 @@
       "x": 2720,
       "y": 6400,
       "title": "Fallback, when DBeaver couldn\u2019t be read: Import from DBeaver when it isn't found: where Jnana looked, choose the folder or a file (light)"
+    },
+    "ConnFindSources.dc.html": {
+      "h": 800,
+      "w": 1280,
+      "x": -1360,
+      "y": 7440,
+      "title": "Where Jnana looks: every source, what it found, switches for shell history and project folders (light)"
     }
   },
   "createdOnFiles": {
@@ -305,7 +312,7 @@
     "foundfirst": {
       "fill": "blue",
       "size": 20,
-      "text": "Found first\n\nJnana scans on its own: Docker containers, local ports, DBeaver (connections, saved passwords, SSH tunnels), ~/.pgpass, pg_service.conf, ~/.my.cnf, tnsnames.ora and ~/.ssh/config forwards.\n\nWhen anything is found, connecting to one is the first choice: one button per row, the place it was found under its name, and whether its sign-in works (tried read only). Rows without a working sign-in open the form at Password.\n\nOnly when nothing is found does setting one up yourself lead: paste a string or pick an engine, with the places checked listed.\n\nDBeaver's connections are rows like any other: Connect imports that one connection with its scripts and query history. There is no Import all. Import from DBeaver appears only when DBeaver is there but couldn't be read (a master password, a damaged or moved workspace); it opens the import steps.\n\nNew connection later shows the same list, minus what is already in Jnana.",
+      "text": "Found first\n\nJnana scans on its own, everywhere connection details live: SQL clients (DBeaver, DataGrip and JetBrains IDEs, pgAdmin, MySQL Workbench, SQL Developer, Beekeeper, DbVisualizer, SQuirreL, SQLTools, Azure Data Studio; TablePlus, Navicat, HeidiSQL, Postico, Sequel Ace on their systems), command-line clients (psql, pgcli, mysql, mycli, sqlplus, SQLcl, usql and their files), shell history, project files (.env, docker-compose.yml, database.yml), the environment, Docker, local ports and SSH forwards. The same database found twice is one row.\n\nWhen anything is found, connecting to one is the first choice: one button per row, the place it was found under its name, and whether its sign-in works (tried read only). Rows without a working sign-in open the form at Password.\n\nOnly when nothing is found does setting one up yourself lead: paste a string or pick an engine, with the places checked listed.\n\nDBeaver's connections are rows like any other: Connect imports that one connection with its scripts and query history. There is no Import all. Import from DBeaver appears only when DBeaver is there but couldn't be read (a master password, a damaged or moved workspace); it opens the import steps.\n\nNew connection later shows the same list, minus what is already in Jnana.\n\nNew connection (blue) in the footer starts one by hand.",
       "w": 520,
       "x": -1960,
       "y": 5360
@@ -343,7 +350,8 @@
     "ConnEditClosed.dc.html",
     "ConnEditOpen.dc.html",
     "ConnEditLive.dc.html",
-    "ConnEditError.dc.html"
+    "ConnEditError.dc.html",
+    "ConnFindSources.dc.html"
   ],
   "pages": [],
   "title": "Jnana phase 9: agent mode"
