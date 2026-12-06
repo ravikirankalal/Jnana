@@ -154,14 +154,14 @@
       "w": 1280,
       "x": 0,
       "y": 7440,
-      "title": "Edit, not open: signed in 2 days ago, found in Docker (light)"
+      "title": "Source labels here are replaced, see ConnNoSource. Edit, not open: signed in 2 days ago, found in Docker (light)"
     },
     "ConnEditOpen.dc.html": {
       "h": 800,
       "w": 1280,
       "x": 1360,
       "y": 7440,
-      "title": "Edit, open: host changed, so it reconnects; found in DBeaver and ~/.my.cnf (dark)"
+      "title": "Source labels here are replaced, see ConnNoSource. Edit, open: host changed, so it reconnects; found in DBeaver and ~/.my.cnf (dark)"
     },
     "ConnEditLive.dc.html": {
       "h": 800,
@@ -203,7 +203,7 @@
       "w": 1280,
       "x": 5440,
       "y": 5360,
-      "title": "The imported context at work: Often used tables, ranked suggestions, history From DBeaver (dark)"
+      "title": "Source labels here are replaced, see ConnNoSource. The imported context at work: Often used tables, ranked suggestions, history From DBeaver (dark)"
     },
     "ConnFirstRun.dc.html": {
       "h": 800,
@@ -238,7 +238,7 @@
       "w": 1280,
       "x": 5440,
       "y": 7440,
-      "title": "Edit: the saved password is refused; another place found has one (light)"
+      "title": "Source labels here are replaced, see ConnNoSource. Edit: the saved password is refused; another place found has one (light)"
     },
     "ConnNewFound.dc.html": {
       "h": 800,
@@ -259,14 +259,14 @@
       "w": 1280,
       "x": -1360,
       "y": 9520,
-      "title": "No connection open, first run: the scan starts by itself, connections arrive live with their sign-in (light)"
+      "title": "Source labels here are replaced, see ConnNoSource. No connection open, first run: the scan starts by itself, connections arrive live with their sign-in (light)"
     },
     "ConnStartLater.dc.html": {
       "h": 800,
       "w": 1280,
       "x": 0,
       "y": 9520,
-      "title": "No connection open, later: the same view with Scan again (dark)"
+      "title": "Source labels here are replaced, see ConnNoSource. No connection open, later: the same view with Scan again (dark)"
     },
     "ConnStartNothing.dc.html": {
       "h": 800,
@@ -280,28 +280,28 @@
       "w": 1280,
       "x": -1360,
       "y": 10560,
-      "title": "Command palette, Connections scope (\u2318N or +): every connection with its status, details of the selected one (light)"
+      "title": "Source labels here are replaced, see ConnNoSource. Command palette, Connections scope (\u2318N or +): every connection with its status, details of the selected one (light)"
     },
     "ConnPlusScanning.dc.html": {
       "h": 800,
       "w": 1280,
       "x": 0,
       "y": 10560,
-      "title": "Command palette, Connections scope, while Jnana is still looking: progress, rows arriving, a refused one selected (dark)"
+      "title": "Source labels here are replaced, see ConnNoSource. Command palette, Connections scope, while Jnana is still looking: progress, rows arriving, a refused one selected (dark)"
     },
     "ConnPlusSwitch.dc.html": {
       "h": 800,
       "w": 1280,
       "x": 1360,
       "y": 10560,
-      "title": "Command palette, Connections scope opened to switch tabs: the previous tab selected (light)"
+      "title": "Source labels here are replaced, see ConnNoSource. Command palette, Connections scope opened to switch tabs: the previous tab selected (light)"
     },
     "ConnGroups.dc.html": {
       "x": -1360,
       "y": 11600,
       "w": 1280,
       "h": 800,
-      "title": "Connection groups: DBeaver folders become groups; the Connections scope lists each list by group (light)"
+      "title": "Command palette, Connections scope: Open, then every connection by group; no Saved or Found split (light)"
     },
     "ConnEditGroupSchema.dc.html": {
       "x": 0,
@@ -323,6 +323,27 @@
       "w": 1280,
       "h": 800,
       "title": "Where groups and Opens in are set and used: every way in (light)"
+    },
+    "ConnPage.dc.html": {
+      "x": -1360,
+      "y": 12640,
+      "w": 1280,
+      "h": 800,
+      "title": "Connections page in the side panel (\u2318\u21e7O): open tabs on top, every connection by group; a click switches or connects (light)"
+    },
+    "ConnPageManage.dc.html": {
+      "x": 0,
+      "y": 12640,
+      "w": 1280,
+      "h": 800,
+      "title": "Connections page: drag into groups, rename in place, a connection\u2019s and a group\u2019s menu (dark)"
+    },
+    "ConnNoSource.dc.html": {
+      "x": 1360,
+      "y": 12640,
+      "w": 1280,
+      "h": 800,
+      "title": "Imported connections are just connections: where the source no longer shows, and where it still does (light)"
     }
   },
   "createdOnFiles": {
@@ -458,7 +479,10 @@
     "ConnGroups.dc.html",
     "ConnEditGroupSchema.dc.html",
     "ConnOpensIn.dc.html",
-    "ConnGroupsEntry.dc.html"
+    "ConnGroupsEntry.dc.html",
+    "ConnPage.dc.html",
+    "ConnPageManage.dc.html",
+    "ConnNoSource.dc.html"
   ],
   "pages": [],
   "title": "Jnana phase 9: agent mode"
