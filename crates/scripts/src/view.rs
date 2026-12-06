@@ -1892,11 +1892,11 @@ mod tests {
         assert!(!has(&view, cx, query_id(&month_end, 1)), "only the matches");
         view.update(cx, |v, cx| {
             let Some(Node::Query { path, line, .. }) = v.nodes.get(&query_id(&month_end, 3)).cloned() else { panic!("a query row") };
-            assert_eq!(line, 5);
+            assert_eq!(line, 6, "the statement's own line, 1-based");
             v.open_at(&path, line, cx);
         });
         cx.run_until_parked();
-        assert_eq!(opened.borrow().as_slice(), [jnana_ui::intent::Intent::OpenFileAt { path: month_end.clone(), connection: None, line: 5 }]);
+        assert_eq!(opened.borrow().as_slice(), [jnana_ui::intent::Intent::OpenFileAt { path: month_end.clone(), connection: None, line: 6 }]);
     }
 
     #[gpui_kit::test]
