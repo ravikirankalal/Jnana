@@ -155,6 +155,8 @@ fn history_runs(engine: Engine) -> Vec<(&'static str, u32)> {
         ("select * from revenue_by_country order by revenue desc", 1),
         ("select email from customers where country = 'DE' and is_active = 1", 1),
         ("select count(*) from orders where status = 'refunded'", 1),
+        ("update customers set is_active = 0 where email = 'x@y.z'", 1),
+        ("update products set stock = stock - 1 where sku = 'SKU-2'", 1),
     ];
     let dialect: Vec<(&str, u32)> = match engine {
         Engine::Postgres => vec![
@@ -255,6 +257,9 @@ struct Ctx<'a> {
     history: &'a History,
     connection: uuid::Uuid,
     often: Vec<OftenUsed>,
+    /// History's often used columns by lower-cased table (read once, as
+    /// the editor caches them per History change).
+    column_uses: HashMap<String, Vec<(String, u32)>>,
 }
 
 /// What the editor would suggest with `text` typed and the caret at its end.
@@ -264,7 +269,7 @@ fn suggest_at(ctx: &Ctx, text: &str) -> Suggest {
     let names = |t: &str, c: usize| completes_name(t, c, Some(engine), Some(&ctx.cat.objects), &ctx.cat.columns);
     let Some(p) = plan_with(text, caret, Some(engine), false, &names) else { return Suggest::none() };
     let words = if p.want_words {
-        let src = WordSource { engine: Some(engine), objects: Some(&ctx.cat.objects), columns: &ctx.cat.columns, often: &ctx.often };
+        let src = WordSource { engine: Some(engine), objects: Some(&ctx.cat.objects), columns: &ctx.cat.columns, often: &ctx.often, column_uses: &ctx.column_uses };
         word_items(&p.words_text, p.words_offset, &src)
             .into_iter()
             .map(|w| Word {
@@ -563,7 +568,12 @@ fn evaluate() -> (String, Tally) {
         // Cold start: a connection History has never seen.
         let connection = if s.kind == Kind::ColdStart { uuid::Uuid::new_v4() } else { connections[&s.engine] };
         let often = history.often_used_tables(connection, 90, 20).unwrap_or_default();
-        let ctx = Ctx { cat: &catalogs[&s.engine], history: &history, connection, often };
+        let column_uses = catalogs[&s.engine]
+            .objects
+            .iter()
+            .map(|o| (o.name.to_lowercase(), history.often_used_columns(connection, &o.name, 90, 30).unwrap_or_default()))
+            .collect();
+        let ctx = Ctx { cat: &catalogs[&s.engine], history: &history, connection, often, column_uses };
         let (t, misses) = run_scenario(&ctx, s);
         by_engine.entry(s.engine).or_default().add(&t);
         by_kind.entry(s.kind).or_default().add(&t);

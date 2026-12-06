@@ -49,6 +49,9 @@ pub struct SqlCompletions {
     tab: WeakEntity<QueryTab>,
     columns: ColumnCache,
     often: Rc<RefCell<OftenUsedCache>>,
+    /// History's often used columns per lower-cased table, with History's
+    /// change counter and connection they were read at.
+    column_uses: Rc<RefCell<ColumnUsesCache>>,
     /// The tab's latest-wins slot on the metadata lane.
     slot: MetaSlot,
 }
@@ -60,7 +63,7 @@ impl SqlCompletions {
     }
 
     pub fn new(tab: WeakEntity<QueryTab>) -> Self {
-        Self { tab, columns: Rc::default(), often: Rc::default(), slot: MetaSlot::new() }
+        Self { tab, columns: Rc::default(), often: Rc::default(), column_uses: Rc::default(), slot: MetaSlot::new() }
     }
 }
 
@@ -107,6 +110,18 @@ impl SqlCompletions {
         if same { OftenUsedRead::Ready(kept) } else { OftenUsedRead::Wait(rx) }
     }
 }
+
+/// Often used columns per lower-cased table, read for one connection at
+/// one History change counter.
+#[derive(Default)]
+struct ColumnUsesCache {
+    connection: Option<uuid::Uuid>,
+    version: u64,
+    tables: HashMap<String, Vec<(String, u32)>>,
+}
+
+/// Often used columns read per table.
+const OFTEN_USED_COLUMNS: usize = 30;
 
 fn read_often_used(history: Arc<History>, connection: uuid::Uuid, cx: &mut App) -> Task<Vec<OftenUsed>> {
     cx.background_executor().spawn(async move {
@@ -780,6 +795,9 @@ impl CompletionProvider for SqlCompletions {
         let start_pos = text.offset_to_position(site.start);
         let end_pos = text.offset_to_position(offset);
         let often = self.often_used(connection_id, cx);
+        let history = jnana_connections::StatementLog::global(cx).read(cx).history();
+        let uses_cache = self.column_uses.clone();
+        let executor = cx.background_executor().clone();
 
         cx.spawn(async move |_| {
             let often = match often {
@@ -790,6 +808,7 @@ impl CompletionProvider for SqlCompletions {
             // tables known, for a select list typed before its FROM); one
             // request per table not fetched yet, `Now`, in this tab's slot.
             let wanted = column_tables(&source, offset, engine, schema.as_ref().map(|s| &s.objects[..]), &often);
+            let wanted_tables = wanted.clone();
             let missing: Vec<(String, String)> =
                 wanted.into_iter().filter(|k| !cache.borrow().contains_key(&(k.0.to_lowercase(), k.1.to_lowercase()))).collect();
             if let Some(conn) = connection.as_ref().filter(|_| !missing.is_empty()) {
@@ -803,8 +822,47 @@ impl CompletionProvider for SqlCompletions {
                     }
                 }
             }
+            // History's often used columns of those tables, read off the UI
+            // thread once per History change.
+            if let (Some(history), Some(conn_id)) = (history, connection_id) {
+                let version = *history.changes().borrow();
+                {
+                    let mut c = uses_cache.borrow_mut();
+                    if c.connection != Some(conn_id) || c.version != version {
+                        *c = ColumnUsesCache { connection: Some(conn_id), version, tables: HashMap::new() };
+                    }
+                }
+                let unread: Vec<String> = wanted_tables
+                    .iter()
+                    .map(|(_, t)| t.to_lowercase())
+                    .filter(|t| !uses_cache.borrow().tables.contains_key(t))
+                    .collect();
+                if !unread.is_empty() {
+                    let read = executor.spawn(async move {
+                        unread
+                            .into_iter()
+                            .map(|t| {
+                                let cols = history.often_used_columns(conn_id, &t, OFTEN_USED_DAYS, OFTEN_USED_COLUMNS).unwrap_or_default();
+                                (t, cols)
+                            })
+                            .collect::<Vec<_>>()
+                    });
+                    let read = read.await;
+                    let mut c = uses_cache.borrow_mut();
+                    if c.connection == Some(conn_id) && c.version == version {
+                        c.tables.extend(read);
+                    }
+                }
+            }
             let columns = cache.borrow();
-            let src = WordSource { engine, objects: schema.as_ref().map(|s| &s.objects[..]), columns: &columns, often: &often };
+            let uses = uses_cache.borrow();
+            let src = WordSource {
+                engine,
+                objects: schema.as_ref().map(|s| &s.objects[..]),
+                columns: &columns,
+                often: &often,
+                column_uses: &uses.tables,
+            };
             let items = word_items(&source, offset, &src)
                 .into_iter()
                 .enumerate()
@@ -982,8 +1040,25 @@ mod tests {
 
     fn top(text: &str, often: &[OftenUsed]) -> Vec<String> {
         let (objects, columns) = shop();
-        let src = WordSource { engine: Some(Engine::Postgres), objects: Some(&objects), columns: &columns, often };
+        let uses = HashMap::new();
+        let src = WordSource { engine: Some(Engine::Postgres), objects: Some(&objects), columns: &columns, often, column_uses: &uses };
         word_items(text, text.len(), &src).into_iter().take(3).map(|w| w.insert).collect()
+    }
+
+    #[test]
+    fn history_ranks_columns_after_set_where_a_qualifier_and_the_first_select_column() {
+        let (objects, columns) = shop();
+        let uses: HashMap<String, Vec<(String, u32)>> =
+            [("orders".to_string(), vec![("STATUS".to_string(), 9), ("total".to_string(), 2)])].into();
+        let src = WordSource { engine: Some(Engine::Postgres), objects: Some(&objects), columns: &columns, often: &[], column_uses: &uses };
+        let first = |t: &str| word_items(t, t.len(), &src).into_iter().next().map(|w| w.insert);
+        // The catalog's spelling, History's order.
+        assert_eq!(first("update orders set ").as_deref(), Some("status"));
+        assert_eq!(first("select * from orders where ").as_deref(), Some("status"));
+        assert_eq!(first("select * from orders o where o.status = 1 and ").as_deref(), Some("total"), "a used column stays below");
+        assert_eq!(first("select * from orders o where o.").as_deref(), Some("status"));
+        // In GROUP BY the statement's own columns rule, not History.
+        assert_eq!(first("select total from orders group by ").as_deref(), Some("total"));
     }
 
     #[test]
