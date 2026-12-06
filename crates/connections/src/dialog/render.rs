@@ -616,8 +616,48 @@ impl ConnectionDialog {
             .pb(cv(24.))
             .gap(cv(14.))
             .child(page_heading(page.title(engine), intro, &theme))
+            .when(page == Page::Connection, |body| body.children(self.render_found_strip(cx)))
             .child(content)
             .into_any_element()
+    }
+
+    /// A found connection's strip on its Connection page (board
+    /// ConnEditRefused): its last sign-in try and where Jnana found it.
+    fn render_found_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Kind::Edit { original, .. } = &self.kind else { return None };
+        let origin = original.origin.as_ref()?;
+        let theme = cx.theme().clone();
+        let sign_in = crate::Discovery::try_global(cx).map(|d| d.read(cx).sign_in(original.id));
+        let (mark, words, color) = match sign_in {
+            Some(jnana_db::found::SignIn::Ok { user, .. }) => ("✓", format!("Signs in as {user}"), theme.success),
+            Some(jnana_db::found::SignIn::Refused { .. }) => ("✕", "Password refused".to_string(), theme.danger),
+            Some(jnana_db::found::SignIn::NoPassword) => ("–", "No password".to_string(), theme.muted_foreground),
+            Some(jnana_db::found::SignIn::Unreachable { .. }) => ("✕", "Can’t reach".to_string(), theme.warning),
+            Some(jnana_db::found::SignIn::NeedsYou { what }) if !what.is_empty() => ("!", what, theme.warning),
+            Some(jnana_db::found::SignIn::NeedsYou { .. }) => ("!", "Needs you".to_string(), theme.warning),
+            Some(jnana_db::found::SignIn::Trying) => ("○", "Trying sign-in…".to_string(), theme.muted_foreground),
+            _ => ("", "Not tried yet".to_string(), theme.muted_foreground),
+        };
+        let when = origin.last_sign_in.as_ref().map(|(_, at)| format!(" · {}", crate::places::ago(*at))).unwrap_or_default();
+        let mut found_in = origin.sources.first().map(|s| format!("Found in {}", s.label)).unwrap_or_default();
+        if origin.sources.len() > 1 {
+            let more: Vec<&str> = origin.sources[1..].iter().map(|s| s.label.as_str()).collect();
+            found_in.push_str(&format!(" · also in {}", more.join(", ")));
+        }
+        Some(
+            h_flex()
+                .id("found-strip")
+                .test_support()
+                .gap(cv(12.))
+                .px(cv(12.))
+                .py(cv(6.))
+                .rounded(theme.radius)
+                .bg(theme.muted)
+                .text_xs()
+                .child(h_flex().flex_none().gap(cv(6.)).text_color(color).child(mark).child(format!("{words}{when}")))
+                .child(div().flex_1().min_w_0().truncate().text_color(theme.muted_foreground).child(found_in))
+                .into_any_element(),
+        )
     }
 
     /// The Connection page: where to connect and who signs in, two fields
