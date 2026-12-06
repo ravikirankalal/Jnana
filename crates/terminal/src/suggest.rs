@@ -451,10 +451,12 @@ impl Suggest {
         // Narrow: rows that still extend what is typed.
         let rows: Vec<Row> = std::mem::take(&mut self.rows)
             .into_iter()
-            .filter_map(|mut r| match &mut r.kind {
-                RowKind::Continuation { typed: t } => {
+            .filter_map(|mut r| match r.kind {
+                RowKind::Continuation { .. } => {
                     let rest = r.text.get(..typed.len()).filter(|p| p.eq_ignore_ascii_case(&typed)).map(|_| r.text[typed.len()..].to_string())?;
-                    t.push_str(&typed);
+                    if let RowKind::Continuation { typed: t } = &mut r.kind {
+                        t.push_str(&typed);
+                    }
                     r.label = rest.clone();
                     r.text = rest;
                     r.replace = caret..caret;
