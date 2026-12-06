@@ -796,6 +796,36 @@ mod tests {
     }
 
     #[test]
+    fn a_continuation_that_completes_a_listed_query_is_one_row() {
+        let text = "select * from orders wh";
+        let found = |strong: bool| Found {
+            words: vec![word("WHERE", "keyword", 21)],
+            continuations: vec![cont("ere status = 'paid'", strong), cont("ere total > 100", false)],
+            recent: vec![recent("select * from orders  where status = 'paid';")],
+            statement: 0..text.len(),
+            sure: false,
+        };
+        // Mid-word the word is the grey text: the named query stays.
+        let s = Suggest::build(text, text.len(), "wh", found(true), Switches::default());
+        let rows = s.rows();
+        assert!(!rows.iter().any(|r| matches!(r, Row::Cont { insert, .. } if insert.starts_with("ere status"))));
+        assert_eq!(rows.iter().filter(|r| r.is_query()).count(), 1);
+        assert!(rows.iter().any(|r| matches!(r, Row::Cont { insert, .. } if insert == "ere total > 100")), "others stay");
+        // After a space the continuation is the grey text: it stays on top
+        // and the query goes.
+        let text = "select * from orders ";
+        let found = Found {
+            continuations: vec![cont("where status = 'paid'", true)],
+            recent: vec![recent("select * from orders where status = 'paid'")],
+            statement: 0..text.len(),
+            ..Found::default()
+        };
+        let s = Suggest::build(text, text.len(), "", found, Switches::default());
+        assert!(matches!(&s.rows()[0], Row::Cont { insert, .. } if insert.starts_with("where status")), "the top row equals the grey text");
+        assert!(!s.rows().iter().any(|r| r.is_query()));
+    }
+
+    #[test]
     fn tab_takes_one_word_and_take_all_the_rest() {
         let mut s = segment_board();
         let caret = s.caret();

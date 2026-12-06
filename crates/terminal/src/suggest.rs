@@ -284,10 +284,18 @@ impl Suggest {
         let mid_word = !typed_word.is_empty();
 
         let mut words: Vec<Row> = found.words.into_iter().take(MAX_WORDS).collect();
+        // Mid-word, a continuation's first part finishes the typed word: in
+        // the typed case, as a word would be (`CUST` → `CUSTOMERS_BY_…`).
+        for c in &mut found.continuations {
+            c.insert = in_typed_case(typed_word, &c.insert);
+        }
+        // A continuation that only finishes a listed word adds nothing.
+        found.continuations.retain(|c| {
+            !c.insert.trim().is_empty() && !words.iter().any(|w| rest_of_word(typed_word, &w.text).is_some_and(|r| r.eq_ignore_ascii_case(c.insert.trim_end())))
+        });
         let mut history: Vec<Row> = found
             .continuations
             .iter()
-            .filter(|c| !c.insert.is_empty())
             .take(MAX_CONTINUATIONS)
             .map(|c| Row { kind: RowKind::Continuation { typed: typed_line.to_string(), time: c.time.clone() }, label: c.insert.clone(), replace: caret..caret, text: c.insert.clone() })
             .collect();
@@ -298,17 +306,20 @@ impl Suggest {
             text: r.sql,
         }));
 
-        // The grey text: a strong continuation's clause; else the rest of
-        // the half-typed word; else (after a space) the next word of the
-        // best continuation.
+        // The grey text (as the editor's, crates/query/src/suggest.rs):
+        // mid-word, Words lead and the grey text is the word's rest, even
+        // over a strong continuation; else a strong continuation's clause;
+        // else (after a space) the next word of the best continuation.
         let strong = found.continuations.first().filter(|c| c.strong && !c.insert.is_empty());
+        let word_rest = words.iter().find_map(|w| rest_of_word(typed_word, &w.text)).filter(|_| mid_word);
         let (grey, lead) = if !at_line_end {
             (None, if mid_word { Group::Words } else { Group::History })
+        } else if let Some(rest) = word_rest {
+            (Grey::new(rest, false), Group::Words)
         } else if let Some(c) = strong {
             (Grey::new(c.insert.clone(), true), Group::History)
         } else if mid_word {
-            let rest = words.iter().find_map(|w| rest_of_word(typed_word, &w.text));
-            (rest.and_then(|r| Grey::new(r, false)), Group::Words)
+            (None, if words.is_empty() && !history.is_empty() { Group::History } else { Group::Words })
         } else {
             let next = found.continuations.first().map(|c| c.insert[..first_word_end(&c.insert)].to_string());
             (next.and_then(|n| Grey::new(n, false)), Group::History)
@@ -612,6 +623,21 @@ pub fn rest_of_word(typed: &str, word: &str) -> Option<String> {
     })
 }
 
+/// `insert` with its first part (the rest of the word `typed` is in) in
+/// the typed case, as [`rest_of_word`] gives a word; the rest of the clause
+/// stays as History wrote it. A quoted name keeps its case.
+pub fn in_typed_case(typed: &str, insert: &str) -> String {
+    let end = insert.char_indices().find(|(_, c)| !is_word(*c)).map_or(insert.len(), |(i, _)| i);
+    if typed.is_empty() || end == 0 {
+        return insert.to_string();
+    }
+    let word = format!("{typed}{}", &insert[..end]);
+    match rest_of_word(typed, &word) {
+        Some(rest) => format!("{rest}{}", &insert[end..]),
+        None => insert.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -749,6 +775,48 @@ mod tests {
         s.key(Key::Up);
         s.key(Key::Up);
         assert_eq!(s.footer_keys(true), FooterKeys::Replace, "a whole query: Tab Replace");
+    }
+
+    #[test]
+    fn mid_word_words_lead_and_the_word_is_grey_even_over_a_strong_continuation() {
+        // QA qa2-39s: Oracle `SELECT * FROM CUST`, the often used table and a
+        // strong history line for a view.
+        let text = "SELECT * FROM CUST";
+        let found = Found {
+            words: vec![word("CUSTOMERS", "table · often used", 14..18), word("CUSTOMERS_BY_COUNTRY", "view", 14..18)],
+            continuations: vec![cont("omers_by_country", true)],
+            recent: vec![recent("select * from customers_by_country")],
+            statement_start: 0,
+        };
+        let s = Suggest::build(text, text.len(), found);
+        assert_eq!(s.grey().unwrap().text, "OMERS", "the often used table's rest, in the typed case");
+        assert!(!s.is_strong());
+        assert_eq!(s.rows()[0].group(), Group::Words, "mid-word, Words lead");
+        assert_eq!(s.rows()[0].text, "CUSTOMERS", "the grey text is the top row");
+        // ↑ (or ↓ below) chooses what the grey text shows.
+        let mut s = s;
+        s.key(Key::Up);
+        assert_eq!(s.grey().unwrap().text, "OMERS");
+    }
+
+    #[test]
+    fn mid_word_a_continuation_follows_the_typed_case_and_matches_its_row() {
+        assert_eq!(in_typed_case("CUST", "omers_by_country where x = 1"), "OMERS_BY_COUNTRY where x = 1");
+        assert_eq!(in_typed_case("cust", "OMERS where"), "omers where", "lower typing folds an upper-case name");
+        assert_eq!(in_typed_case("Cust", "omers"), "omers");
+        assert_eq!(in_typed_case("", "status = 1"), "status = 1", "after a space: as History wrote it");
+        assert_eq!(in_typed_case("CUST", " = 1"), " = 1");
+        // With no word for it, the continuation is the grey text and its row
+        // says the same.
+        let text = "SELECT * FROM CUST";
+        let found = Found { continuations: vec![cont("omers_by_country", true)], statement_start: 0, ..Found::default() };
+        let s = Suggest::build(text, text.len(), found);
+        assert_eq!(s.grey().unwrap().text, "OMERS_BY_COUNTRY");
+        assert_eq!(s.rows()[0].label, "OMERS_BY_COUNTRY", "the row matches the grey text");
+        // A continuation that only finishes a listed word adds nothing.
+        let found = Found { words: vec![word("CUSTOMERS", "table", 14..18)], continuations: vec![cont("omers", true)], statement_start: 0, ..Found::default() };
+        let s = Suggest::build(text, text.len(), found);
+        assert_eq!(s.rows().len(), 1);
     }
 
     #[test]
