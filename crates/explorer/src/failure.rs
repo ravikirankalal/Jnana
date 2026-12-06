@@ -20,7 +20,7 @@ pub(crate) enum Trouble {
 /// Reads a connect error: not answering as the status bar and the tab
 /// read it (`jnana_ui::status::is_not_answering`), else a refused sign-in.
 pub(crate) fn trouble_of(error: &str) -> Trouble {
-    if jnana_ui::status::is_not_answering(error) {
+    if jnana_ui::status::is_not_answering(error) || error.to_lowercase().contains("nothing answers") {
         return Trouble::NotAnswering;
     }
     let e = error.to_lowercase();
