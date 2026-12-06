@@ -33,11 +33,11 @@ use gpui_kit::{
 use gpui_kit::component::input::EditorState;
 use jnana_db::{HintKey, HintUses};
 use jnana_ui::{AppPrefs, HintLabel, Keycap, QueryRow, SuggestKey, SuggestionFooter, SuggestionList, SuggestionRow, SuggestionRule};
-use lsp_types::{CompletionContext, CompletionItemKind, CompletionResponse, CompletionTriggerKind};
+use lsp_types::{CompletionContext, CompletionResponse, CompletionTriggerKind};
 
 use super::QueryTab;
 use crate::complete::SqlCompletions;
-use crate::suggest::{Cont, Effect, Found, Key, Recent, Row, Suggest, Switches, Took, Word, at_line_end};
+use crate::suggest::{Cont, Effect, Found, Key, Recent, Row, Suggest, Switches, Took, Word, at_line_end, kind_word};
 
 /// The pause after typing before suggestions are fetched afresh.
 const PAUSE: Duration = Duration::from_millis(120);
@@ -119,22 +119,6 @@ pub(crate) fn ghost_parts(model: &Suggest, hints: bool, uses: HintUses, terminal
         (None, None) => {}
     }
     parts
-}
-
-/// The kind word of a completion: "keyword", "table", "table · often
-/// used", "view", "column", "schema".
-fn kind_word(kind: Option<CompletionItemKind>, detail: Option<&str>) -> String {
-    if let Some(d) = detail
-        && d.ends_with("often used")
-    {
-        return d.to_string();
-    }
-    match kind {
-        Some(CompletionItemKind::KEYWORD) | None => "keyword".into(),
-        Some(CompletionItemKind::FIELD) => "column".into(),
-        Some(CompletionItemKind::MODULE) => "schema".into(),
-        _ => detail.and_then(|d| d.split(" in ").next()).unwrap_or("table").to_string(),
-    }
 }
 
 /// When a query last ran: "07:12" today, "Yesterday", "Mon" this week, else
@@ -268,20 +252,18 @@ impl QueryTab {
             let editor = self.editor.read(cx);
             (editor.value().to_string(), editor.cursor(), editor.selected_range())
         };
-        if !selection.is_empty() || (!invoked && text[..caret].trim().is_empty()) {
+        if !selection.is_empty() {
             self.clear_suggestions(cx);
             return;
         }
-        let site = crate::complete::site(&text, caret);
         let engine = self.engine(cx);
-        let statement = match engine {
-            Some(engine) => jnana_db::sql::statement_at(&text, caret, engine),
-            None => jnana_db::sql::statement_at_by(&text, caret, &jnana_db::sql::LexRules::STANDARD),
-        }
-        .filter(|r| r.start <= caret && caret <= r.end.max(caret))
-        .map_or(caret..caret, |r| r.start..r.end.max(caret));
-        let typed = text[statement.start..caret].to_string();
-        let want_words = on.words && (invoked || site.qualifier.is_some() || !site.prefix.is_empty());
+        let Some(plan) = crate::suggest::plan(&text, caret, engine, invoked) else {
+            self.clear_suggestions(cx);
+            return;
+        };
+        let statement = plan.statement.clone();
+        let typed = plan.typed.clone();
+        let want_words = on.words && plan.want_words;
         // Asked from the task: the provider reads this tab, which is being
         // updated here.
         let words = want_words.then(|| (self.suggest.words.clone(), self.editor.read(cx).text().clone()));
@@ -301,8 +283,8 @@ impl QueryTab {
             });
             (conts, recent)
         });
-        let start = site.start;
-        let prefix = site.prefix.clone();
+        let start = plan.start;
+        let prefix = plan.prefix.clone();
         self.suggest.pending = Some(cx.spawn_in(window, async move |this, cx| {
             let words = words.and_then(|(provider, rope)| {
                 let context = CompletionContext { trigger_kind: CompletionTriggerKind::INVOKED, trigger_character: None };
@@ -638,6 +620,7 @@ fn place_at_caret(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lsp_types::CompletionItemKind;
     use crate::suggest::{Cont, Found, Recent, Switches};
 
     fn segment() -> Suggest {

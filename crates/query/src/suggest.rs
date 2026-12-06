@@ -14,6 +14,59 @@
 
 use std::ops::Range;
 
+use jnana_db::Engine;
+use lsp_types::CompletionItemKind;
+
+/// Where suggestions are asked for at the caret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plan {
+    /// The statement around the caret (to the caret at least).
+    pub statement: Range<usize>,
+    /// The statement from its start to the caret: what History is asked with.
+    pub typed: String,
+    /// Where the word being typed starts.
+    pub start: usize,
+    pub qualifier: Option<String>,
+    /// The word being typed, up to the caret.
+    pub prefix: String,
+    /// Whether to ask for Words at all.
+    pub want_words: bool,
+}
+
+/// What to ask for at `caret` in `text`; `None`: nothing (only white space
+/// before the caret, unless the user asked). `invoked`: Ctrl+Space.
+pub fn plan(text: &str, caret: usize, engine: Option<Engine>, invoked: bool) -> Option<Plan> {
+    if !invoked && text[..caret].trim().is_empty() {
+        return None;
+    }
+    let site = crate::complete::site(text, caret);
+    let statement = match engine {
+        Some(engine) => jnana_db::sql::statement_at(text, caret, engine),
+        None => jnana_db::sql::statement_at_by(text, caret, &jnana_db::sql::LexRules::STANDARD),
+    }
+    .filter(|r| r.start <= caret)
+    .map_or(caret..caret, |r| r.start..r.end.max(caret));
+    let typed = text[statement.start..caret].to_string();
+    let want_words = invoked || site.qualifier.is_some() || !site.prefix.is_empty();
+    Some(Plan { statement, typed, start: site.start, qualifier: site.qualifier, prefix: site.prefix, want_words })
+}
+
+/// The kind word of a completion: "keyword", "table", "table · often
+/// used", "view", "column", "schema".
+pub fn kind_word(kind: Option<CompletionItemKind>, detail: Option<&str>) -> String {
+    if let Some(d) = detail
+        && d.ends_with("often used")
+    {
+        return d.to_string();
+    }
+    match kind {
+        Some(CompletionItemKind::KEYWORD) | None => "keyword".into(),
+        Some(CompletionItemKind::FIELD) => "column".into(),
+        Some(CompletionItemKind::MODULE) => "schema".into(),
+        _ => detail.and_then(|d| d.split(" in ").next()).unwrap_or("table").to_string(),
+    }
+}
+
 /// At most this many Words rows.
 pub const MAX_WORDS: usize = 4;
 /// At most this many continuations, and whole recent queries.
