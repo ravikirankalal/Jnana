@@ -288,6 +288,9 @@ pub struct WordSource<'a> {
     /// Columns known, by lower-cased `(schema, table)`.
     pub columns: &'a HashMap<(String, String), Rc<Vec<ColumnInfo>>>,
     pub often: &'a [OftenUsed],
+    /// History's often used columns (`History::often_used_columns`), by
+    /// lower-cased table name, most used first.
+    pub column_uses: &'a HashMap<String, Vec<(String, u32)>>,
 }
 
 /// One word to offer.
@@ -566,6 +569,20 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
     // ones are the likely ones.
     let demote_used = matches!(clause, Clause::Select | Clause::Where | Clause::Set | Clause::Other);
     let boost_used = matches!(clause, Clause::GroupBy | Clause::OrderBy);
+    // History's often used columns lead after SET, WHERE / AND, `x.` and
+    // in a select list's first column.
+    let rank_by_history = site.qualifier.is_some()
+        || matches!(clause, Clause::Set | Clause::Where)
+        || clause == Clause::Select && clause_used.is_empty();
+    let history_uses = |t: &str, name: &str| -> u64 {
+        if !rank_by_history {
+            return 0;
+        }
+        src.column_uses
+            .get(&t.to_lowercase())
+            .and_then(|cols| cols.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)))
+            .map_or(0, |(_, n)| 50_000 + u64::from((*n).min(4000)) * 10)
+    };
     if refs.is_empty() {
         // Tables guessed before FROM: those with the columns already typed first.
         wanted.sort_by_key(|(s, t)| std::cmp::Reverse(used_cols(s, t)));
@@ -593,7 +610,8 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
                                 + if matches!(clause, Clause::Set | Clause::Other) && c.primary_key { 500 } else { 0 }
                                 + if demote_used && used.contains(&c.name.to_lowercase()) { 100_000 } else { 0 },
                         )
-                            + if boost_used && used.contains(&c.name.to_lowercase()) { 500_000 } else { 0 },
+                            + if boost_used && used.contains(&c.name.to_lowercase()) { 500_000 } else { 0 }
+                            + history_uses(t, &c.name),
                     });
                 }
             }
