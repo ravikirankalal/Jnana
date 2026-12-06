@@ -14,7 +14,7 @@ use super::sources::ago;
 /// What a connection is to the list: open (listed under Open), or not.
 /// Saved and Found are never shown apart (phase 11f); they only decide how
 /// a sign-in result reads ("Signs in" for one the scan tried, "Signed in
-/// last time" for one connected before) and whether Forget is offered.
+/// last time" for one connected before).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ConnGroup {
     /// Has a tab open in this window.

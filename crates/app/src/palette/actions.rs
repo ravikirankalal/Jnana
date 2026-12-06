@@ -38,8 +38,6 @@ pub enum RowAction {
     Duplicate,
     NewTerminal,
     Disconnect,
-    /// A found connection: delete it and skip it in later scans.
-    Forget,
     /// Try a found connection's sign-in again.
     TryAgain,
     /// Move to group…: the group list, or a new name (phase 11f).
@@ -177,11 +175,6 @@ fn perform_on_connection(action: RowAction, id: Uuid, ws: WeakEntity<Workspace>,
         }
         RowAction::Disconnect => {
             _ = ws.update(cx, |ws, cx| ws.request_close_connection(id, window, cx));
-        }
-        RowAction::Forget => {
-            if let Some(d) = jnana_connections::Discovery::try_global(cx) {
-                d.update(cx, |d, cx| d.forget(id, cx));
-            }
         }
         RowAction::TryAgain => {
             if let Some(d) = jnana_connections::Discovery::try_global(cx) {

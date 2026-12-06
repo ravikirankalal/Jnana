@@ -1,6 +1,6 @@
 //! The Connections scope's drawing (boards `ConnPlusMenu`, `ConnPlusSwitch`,
-//! `ConnPlusScanning`): the strip above the list, the group headers, the
-//! connection rows, "+ New connection…" and the details panel with its
+//! `ConnPlusScanning`, `ConnGroups`): the strip above the list, the section
+//! headers, the user's groups (folded with ← →), the connection rows, "+ New connection…" and the details panel with its
 //! actions. What they say is decided in `palette::conns`.
 
 use gpui_kit::component::{
@@ -206,6 +206,66 @@ impl PaletteView {
         }
     }
 
+    /// The group a fold key acts on: the selected group's header, or the
+    /// group of the selected connection (not one under Open).
+    pub(super) fn fold_target(&self, _: &App) -> Option<SharedString> {
+        match self.selected_row()? {
+            index::Row::Folder { path, .. } => Some(path.clone()),
+            row => {
+                let info = self.items.get(row.item()?)?.conn.as_ref()?;
+                if info.group == ConnGroup::Open { None } else { info.folder.clone().map(SharedString::from) }
+            }
+        }
+    }
+
+    /// Folds or unfolds group `path` (shared with the Connections page); a
+    /// fold selects the group's header, so the selection stays listed.
+    pub(super) fn fold(&mut self, path: &str, fold: bool, cx: &mut Context<Self>) {
+        if fold
+            && let Some(pos) = self.selectable.iter().position(|&r| matches!(&self.rows[r], index::Row::Folder { path: p, .. } if p == path))
+        {
+            self.selected = pos;
+            self.panel = None;
+        }
+        jnana_connections::ProfileStore::global(cx).update(cx, |s, cx| s.set_folded(path, fold, cx));
+    }
+
+    /// One of the user's groups: chevron, folder, its path, how many.
+    pub(super) fn render_folder(
+        &self,
+        ix: usize,
+        path: &SharedString,
+        count: usize,
+        folded: bool,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        h_flex()
+            .id(ElementId::Name(format!("palette-folder-{path}").into()))
+            .test_support()
+            .aria_label(SharedString::from(conns::folder_label(path)))
+            .flex_none()
+            .h(rems(1.6))
+            .px(rems(0.5333))
+            .gap(rems(0.4))
+            .rounded(theme.radius)
+            .text_sm()
+            .text_color(theme.foreground)
+            .when(selected, |this| this.bg(jnana_ui::tokens::primary_tint(cx)))
+            .when(!selected, |this| this.hover(|s| s.bg(theme.list_hover)))
+            .on_click(self.on_row_click(ix, cx))
+            .child(
+                Icon::new(if folded { gpui_kit::component::IconName::ChevronRight } else { gpui_kit::component::IconName::ChevronDown })
+                    .xsmall()
+                    .text_color(theme.muted_foreground),
+            )
+            .child(Icon::new(AppIcon::Schema).small().text_color(theme.muted_foreground))
+            .child(div().min_w_0().truncate().child(conns::folder_label(path)))
+            .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(count.to_string()))
+            .into_any_element()
+    }
+
     pub(super) fn render_group(&self, label: &SharedString, meta: &SharedString, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         h_flex()
@@ -240,7 +300,13 @@ impl PaletteView {
             .flex_none()
             // 30px, as drawn.
             .h(rems(2.))
-            .px(rems(0.5333))
+            .pr(rems(0.5333))
+            // Under one of the user's groups: past its chevron.
+            .pl(if self.scope == Scope::Connections && info.group != ConnGroup::Open && info.folder.is_some() {
+                rems(1.6)
+            } else {
+                rems(0.5333)
+            })
             .gap(rems(0.5333))
             .rounded(theme.radius)
             .when(selected, |this| this.bg(jnana_ui::tokens::primary_tint(cx)))
@@ -469,6 +535,12 @@ impl PaletteView {
             read_only: p.read_only,
             ssh,
             tls,
+            group: p.group.clone(),
+            opens_in: p.opens_in().map(str::to_string),
+            last_used: p
+                .last_used
+                .and_then(|t| t.elapsed().ok())
+                .map(|d| crate::palette::sources::ago(d.as_secs() as i64)),
         };
         conns::details(info, &facts, memory::now_secs())
     }
