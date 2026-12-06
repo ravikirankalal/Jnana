@@ -17,6 +17,7 @@ pub use messages::cancel_unavailable_copy;
 mod pins;
 mod plan;
 mod statements;
+pub mod spot;
 pub mod suggest;
 #[cfg(test)]
 mod suggest_eval;
