@@ -135,6 +135,9 @@ pub struct Hint {
     pub key: HintKey,
     /// "insert" with a row chosen.
     pub label: Option<&'static str>,
+    /// Used ten times: drawn as a hairline mark at the same stop, not a
+    /// keycap (hint shortening).
+    pub shortened: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,6 +154,9 @@ pub struct Found {
     pub words: Vec<Row>,
     pub continuations: Vec<Cont>,
     pub recent: Vec<Recent>,
+    /// Where the statement at the caret starts: a chosen whole query
+    /// replaces from here to the end of the prompt.
+    pub statement_start: usize,
 }
 
 /// A history continuation (`jnana_db::suggest::Continuation`).
@@ -206,6 +212,8 @@ pub struct Suggest {
     caret: usize,
     /// Key hints show (Preferences › Show keys next to suggestions).
     key_hints: bool,
+    /// Tab's and take-all's hints are shortened to marks.
+    shortened: (bool, bool),
 }
 
 impl Suggest {
@@ -247,10 +255,11 @@ impl Suggest {
             .take(MAX_CONTINUATIONS)
             .map(|c| Row { kind: RowKind::Continuation { typed: typed_line.to_string() }, label: c.insert.clone(), replace: caret..caret, text: c.insert.clone() })
             .collect();
+        let statement_start = found.statement_start.min(caret);
         history.extend(found.recent.into_iter().take(MAX_RECENT).map(|r| Row {
             kind: RowKind::Query { name: r.name, hits: r.hits },
             label: r.sql.clone(),
-            replace: 0..text.len(),
+            replace: statement_start..text.len(),
             text: r.sql,
         }));
 
@@ -281,7 +290,7 @@ impl Suggest {
             Group::History => history.into_iter().chain(words).collect(),
         };
         let grey = grey.filter(|_| on.grey);
-        Self { open: !rows.is_empty(), grey, rows, chosen: None, text: text.to_string(), caret, key_hints: on.key_hints }
+        Self { open: !rows.is_empty(), grey, rows, chosen: None, text: text.to_string(), caret, key_hints: on.key_hints, shortened: (false, false) }
     }
 
     /// Nothing suggested.
@@ -339,15 +348,21 @@ impl Suggest {
         rows.iter().position(|r| r.group() != first)
     }
 
+    /// Hint shortening: after ten uses a key's keycap becomes a mark.
+    pub fn set_shortened(&mut self, tab: bool, take_all: bool) {
+        self.shortened = (tab, take_all);
+    }
+
     /// The keys drawn in the grey text: never Enter in the terminal.
     pub fn hints(&self) -> Vec<Hint> {
         let Some(g) = self.grey().filter(|_| self.key_hints) else { return Vec::new() };
         if self.chosen.is_some() {
-            return vec![Hint { at: g.text.len(), key: HintKey::Tab, label: Some("insert") }];
+            // Says what Tab does to the chosen row: never shortened.
+            return vec![Hint { at: g.text.len(), key: HintKey::Tab, label: Some("insert"), shortened: false }];
         }
-        let mut out = vec![Hint { at: g.first_word.end, key: HintKey::Tab, label: None }];
+        let mut out = vec![Hint { at: g.first_word.end, key: HintKey::Tab, label: None, shortened: self.shortened.0 }];
         if g.is_clause() {
-            out.push(Hint { at: g.text.len(), key: HintKey::TakeAll, label: None });
+            out.push(Hint { at: g.text.len(), key: HintKey::TakeAll, label: None, shortened: self.shortened.1 });
         }
         out
     }
@@ -468,7 +483,7 @@ impl Suggest {
                     fits.then_some(r)
                 }
                 RowKind::Query { .. } => {
-                    r.replace = 0..text.len();
+                    r.replace = r.replace.start..text.len();
                     Some(r)
                 }
             })
@@ -551,7 +566,7 @@ mod tests {
         assert_eq!(s.rows()[0].group(), Group::Words, "mid-word, Words lead");
         assert_eq!(s.split(), Some(2), "one hairline between the groups");
         assert_eq!(s.chosen(), None, "nothing chosen until ↑");
-        assert_eq!(s.hints(), vec![Hint { at: 3, key: HintKey::Tab, label: None }], "one word: only Tab");
+        assert_eq!(s.hints(), vec![Hint { at: 3, key: HintKey::Tab, label: None, shortened: false }], "one word: only Tab");
     }
 
     #[test]
@@ -563,7 +578,7 @@ mod tests {
         assert_eq!(s.rows()[0].group(), Group::History);
         assert_eq!(s.rows()[0].text, g.text);
         // A clause: Tab after the first word, ⌘→ at the end, never Enter.
-        assert_eq!(s.hints(), vec![Hint { at: 6, key: HintKey::Tab, label: None }, Hint { at: g.text.len(), key: HintKey::TakeAll, label: None }]);
+        assert_eq!(s.hints(), vec![Hint { at: 6, key: HintKey::Tab, label: None, shortened: false }, Hint { at: g.text.len(), key: HintKey::TakeAll, label: None, shortened: false }]);
     }
 
     #[test]
@@ -634,7 +649,7 @@ mod tests {
         s.key(Key::Up);
         // The grey text becomes the row; the hint says Tab insert, never Enter.
         assert_eq!(s.grey().unwrap().text, "rt_date");
-        assert_eq!(s.hints(), vec![Hint { at: 7, key: HintKey::Tab, label: Some("insert") }]);
+        assert_eq!(s.hints(), vec![Hint { at: 7, key: HintKey::Tab, label: Some("insert"), shortened: false }]);
         assert_eq!(s.key(Key::Tab), Effect::Replace { range: 27..30, text: "start_date".into() });
         assert!(s.is_empty());
         // Enter runs what is typed, whatever is chosen.
@@ -654,6 +669,13 @@ mod tests {
         assert_eq!(s.grey(), None, "a whole query is drawn in the list, not after the caret");
         let text_len = "select * from orders where sta".len();
         assert_eq!(s.key(Key::Tab), Effect::Replace { range: 0..text_len, text: "select * from orders where status = 'paid'".into() });
+        // After an earlier statement, only the statement at the caret is replaced.
+        let text = "select 1; select * from orders where sta";
+        let found = Found { words: vec![word("status", "column", 37..40)], recent: vec![recent("select * from orders where status = 'paid'")], statement_start: 10, ..Found::default() };
+        let mut s = Suggest::build(text, text.len(), found);
+        s.key(Key::Up);
+        s.key(Key::Up);
+        assert_eq!(s.key(Key::Tab), Effect::Replace { range: 10..text.len(), text: "select * from orders where status = 'paid'".into() });
     }
 
     #[test]
@@ -709,6 +731,9 @@ mod tests {
         assert_eq!(s.rows()[0].text, "status = 'paid'", "the strong line leads, wherever History ranked it");
         let no_grey = Suggest::build_with(text, text.len(), found(), Switches { grey: false, ..Switches::default() });
         assert!(no_grey.grey().is_none() && no_grey.is_open(), "the list without grey text");
+        let mut short = Suggest::build(text, text.len(), found());
+        short.set_shortened(true, false);
+        assert_eq!(short.hints().iter().map(|h| h.shortened).collect::<Vec<_>>(), vec![true, false], "Tab used ten times: a mark; ⌘→ still a keycap");
         let no_hints = Suggest::build_with(text, text.len(), found(), Switches { key_hints: false, ..Switches::default() });
         assert!(no_hints.grey().is_some() && no_hints.hints().is_empty());
         let no_history = Suggest::build_with(text, text.len(), found(), Switches { history: false, ..Switches::default() });

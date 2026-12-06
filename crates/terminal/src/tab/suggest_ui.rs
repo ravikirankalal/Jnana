@@ -29,6 +29,9 @@ pub(crate) struct PromptSuggest {
     pub model: Suggest,
     /// The fetch waiting for a pause (dropping it cancels it).
     pending: Option<Task<()>>,
+    /// How often Tab and take-all took grey text (hint shortening); read
+    /// from the store on first use.
+    uses: Option<jnana_db::HintUses>,
 }
 
 /// What completes at the prompt now.
@@ -38,6 +41,17 @@ pub(crate) enum Mode {
     Sql,
     /// A file path or a client command: today's completion menu and Tab.
     Classic,
+}
+
+/// Where the statement at the end of `before` starts: after the last
+/// finished statement (a fresh one after `;` starts at the end).
+pub(crate) fn statement_start(before: &str, engine: Engine) -> usize {
+    let ranges = jnana_db::sql::split_with_ranges(before, engine);
+    match ranges.last() {
+        Some(last) if before[last.end..].trim_start().starts_with(';') => before.len(),
+        Some(last) => last.start,
+        None => before.len() - before.trim_start().len(),
+    }
 }
 
 /// The mode for the text before the caret.
@@ -83,7 +97,12 @@ impl TerminalTab {
         if Self::switches(cx).is_none() || self.classic(cx) {
             return false;
         }
-        match self.suggest.model.key(key) {
+        let effect = self.suggest.model.key(key);
+        // Hint shortening counts the keys that took grey text.
+        if let Effect::Insert(_) = &effect {
+            self.bump_hint_use(if key == Key::Tab { jnana_db::HintKey::Tab } else { jnana_db::HintKey::TakeAll }, cx);
+        }
+        match effect {
             Effect::Pass => {
                 cx.notify();
                 false
@@ -163,6 +182,31 @@ impl TerminalTab {
         }
     }
 
+    /// How often each key took grey text, from the store (once).
+    fn hint_uses(&mut self, cx: &App) -> jnana_db::HintUses {
+        *self.suggest.uses.get_or_insert_with(|| jnana_ui::AppPrefs::global(cx).store().map(|s| s.hint_uses()).unwrap_or_default())
+    }
+
+    /// One more use of `key`: kept here at once, written to the store off
+    /// the UI thread.
+    fn bump_hint_use(&mut self, key: jnana_db::HintKey, cx: &mut Context<Self>) {
+        let mut uses = self.hint_uses(cx);
+        match key {
+            jnana_db::HintKey::Tab => uses.tab = uses.tab.saturating_add(1),
+            jnana_db::HintKey::TakeAll => uses.take_all = uses.take_all.saturating_add(1),
+        }
+        self.suggest.uses = Some(uses);
+        self.suggest.model.set_shortened(uses.shortened(jnana_db::HintKey::Tab), uses.shortened(jnana_db::HintKey::TakeAll));
+        if let Some(store) = jnana_ui::AppPrefs::global(cx).store().cloned() {
+            cx.background_spawn(async move {
+                if let Err(e) = store.bump_hint_use(key) {
+                    log::warn!("terminal: could not count a suggestion key: {e}");
+                }
+            })
+            .detach();
+        }
+    }
+
     /// Jnana set the prompt (recall, ⌃R, an ask, after a run): nothing is
     /// suggested for text the user didn't type.
     pub(super) fn clear_suggestions(&mut self) {
@@ -197,7 +241,10 @@ impl TerminalTab {
         };
         let history = on.history.then(|| jnana_connections::StatementLog::global(cx).read(cx).history()).flatten();
         let (connection, engine) = (self.connection, self.engine);
-        let typed = before.to_string();
+        // History matches the statement at the caret, from its start.
+        let start = statement_start(before, engine);
+        let typed = before[start..].to_string();
+        let uses = self.hint_uses(cx);
         let fetch = cx.background_spawn(async move {
             let Some(h) = history else { return (Vec::new(), Vec::new(), Vec::new()) };
             let often: Vec<String> = h.often_used_tables(connection, OFTEN_DAYS, OFTEN_LIMIT).unwrap_or_default().into_iter().map(|t| t.table).collect();
@@ -211,7 +258,8 @@ impl TerminalTab {
                     return;
                 }
                 let words = rank_words(words, &often);
-                let mut model = Suggest::build_with(&text, caret, Found { words, continuations, recent }, on);
+                let mut model = Suggest::build_with(&text, caret, Found { words, continuations, recent, statement_start: start }, on);
+                model.set_shortened(uses.shortened(jnana_db::HintKey::Tab), uses.shortened(jnana_db::HintKey::TakeAll));
                 if invoked && model.is_empty() {
                     model = Suggest::none();
                 }
@@ -254,17 +302,27 @@ mod api {
         jnana_ui::AppPrefs::global(cx).suggestions()
     }
 
-    /// The rest of the clause or line from this connection's History.
-    // TODO(13a): `History::continuations(connection, typed, engine, limit)`
-    // isn't on the branch yet; until it is, no continuations.
-    pub fn continuations(_h: &History, _connection: Uuid, _typed: &str, _engine: Engine, _limit: usize) -> Vec<Cont> {
-        Vec::new()
+    /// The rest of the clause or line from this connection's History:
+    /// `typed` is the statement from its start to the caret.
+    pub fn continuations(h: &History, connection: Uuid, typed: &str, engine: Engine, limit: usize) -> Vec<Cont> {
+        match h.continuations(connection, typed, engine, limit) {
+            Ok(found) => found.into_iter().map(|c| Cont { insert: c.insert, strong: c.strong }).collect(),
+            Err(e) => {
+                log::warn!("terminal: history continuations: {e}");
+                Vec::new()
+            }
+        }
     }
 
     /// Whole recent queries of this connection, fuzzily matched.
-    // TODO(13a): `History::recent_matching(connection, typed, limit)`.
-    pub fn recent_matching(_h: &History, _connection: Uuid, _typed: &str, _limit: usize) -> Vec<Recent> {
-        Vec::new()
+    pub fn recent_matching(h: &History, connection: Uuid, typed: &str, limit: usize) -> Vec<Recent> {
+        match h.recent_matching(connection, typed, limit) {
+            Ok(found) => found.into_iter().map(|q| Recent { sql: q.sql, name: q.name, hits: q.hits }).collect(),
+            Err(e) => {
+                log::warn!("terminal: recent queries: {e}");
+                Vec::new()
+            }
+        }
     }
 }
 
@@ -280,6 +338,15 @@ mod tests {
         assert_eq!(mode(Engine::MySql, "source ~/a"), Mode::Classic);
         assert_eq!(mode(Engine::Postgres, "select * from ord"), Mode::Sql);
         assert_eq!(mode(Engine::Postgres, "select 1;\n\\i x"), Mode::Classic, "the line the caret is on");
+    }
+
+    #[test]
+    fn history_matches_the_statement_at_the_caret() {
+        assert_eq!(statement_start("select * from ord", Engine::Postgres), 0);
+        assert_eq!(statement_start("  select 1", Engine::Postgres), 2);
+        let two = "select 1;\nselect * from ord";
+        assert_eq!(&two[statement_start(two, Engine::Postgres)..], "select * from ord");
+        assert_eq!(statement_start("select 1; ", Engine::Postgres), "select 1; ".len(), "a fresh statement after ;");
     }
 
     #[test]
