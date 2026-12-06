@@ -280,21 +280,21 @@
       "w": 1280,
       "x": -1360,
       "y": 10560,
-      "title": "The + dropdown: every connection with its status, open, saved and found (light)"
+      "title": "Command palette, Connections scope (\u2318N or +): every connection with its status, details of the selected one (light)"
     },
     "ConnPlusScanning.dc.html": {
       "h": 800,
       "w": 1280,
       "x": 0,
       "y": 10560,
-      "title": "The + dropdown while Jnana is still looking: progress, rows arriving (dark)"
+      "title": "Command palette, Connections scope, while Jnana is still looking: progress, rows arriving, a refused one selected (dark)"
     },
     "ConnPlusSwitch.dc.html": {
       "h": 800,
       "w": 1280,
       "x": 1360,
       "y": 10560,
-      "title": "The + dropdown opened to switch tabs: open ones first, the previous tab selected with what is going on in it (light)"
+      "title": "Command palette, Connections scope opened to switch tabs: the previous tab selected (light)"
     }
   },
   "createdOnFiles": {
@@ -387,7 +387,7 @@
       "w": 520,
       "x": -1960,
       "y": 9520,
-      "text": "One start view\n\nWith no connection tabs open, Jnana shows the same view every time: Connect to a database. The only difference on first run is that the scan starts by itself. Later the view has Scan again.\n\nThe list fills as the scan goes. Each connection is imported the moment it's found, arrives tinted just found, and its sign-in is tried read only. The places being read show on the right with a progress bar, and in the status bar.\n\nWhen nothing is found, New connection leads: engines, paste a string, Find DBeaver.\n\nThe + after the tabs opens the same list as a dropdown: open, saved, then found, each with its sign-in status and one action. The selected row (\u2191\u2193 or the pointer) opens up to show its details: who it signs in as and when that was tried, database and schema, server version, SSH and TLS, safety, where the password came from, what came with it, and for one that failed, what the server said and the fix. Its actions (Connect, Edit\u2026, Duplicate\u2026, Copy connection string, Forget) sit under the details. The other rows stay one line. While the scan runs, + has a dot and the dropdown shows the progress. Clicking the status bar progress opens it.\n\nThe Welcome dialog is gone.\n\nOften the + is opened only to switch tabs. Open connections come first, last used first, and the list opens with the previous tab selected, so + then \u21b5 goes back to it. An open row selected shows its sessions, what's running, an open transaction and its tabs, with Switch to first. The tab you're on says This tab."
+      "text": "One start view\n\nWith no connection tabs open, Jnana shows the same view every time: Connect to a database. The only difference on first run is that the scan starts by itself. Later the view has Scan again.\n\nThe list fills as the scan goes. Each connection is imported the moment it's found, arrives tinted just found, and its sign-in is tried read only. The places being read show on the right with a progress bar, and in the status bar.\n\nWhen nothing is found, New connection leads: engines, paste a string, Find DBeaver.\n\nConnections is a scope of the command palette, next to Tabs and Tables (prefix +). \u2318N and the + after the tabs open the palette at that scope; from \u2318K, type + or press Tab. It lists open connections (last used first, the previous tab selected so \u2318N then Enter switches back), saved ones, then found ones, each with its sign-in status. The selected one's details fill the palette's details panel: where it was found, how it signs in, SSH, TLS, safety, what came with it; for an open one, its sessions, what's running and an open transaction; for one that failed, what the server said and the fix. Enter connects or switches, \u2318Enter edits, \u2318K shows its actions. \u2318N again, or the last row, opens the New connection dialog. While the scan runs, its progress tops the list.\n\nThe Welcome dialog is gone."
     }
   },
   "order": [
