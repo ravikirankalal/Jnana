@@ -780,7 +780,7 @@ mod suggestions {
         };
         let (tab, cx) = suggested(cx, sql, "ord", found);
         tab.read_with(cx, |t, _| {
-            assert_eq!(t.suggestions().grey().map(|g| g.text.clone()), Some("ers".into()));
+            assert_eq!(t.suggestions().grey().map(|g| g.text().to_string()), Some("ers".into()));
             assert!(t.suggestions().rows()[0].is_word(), "words lead mid-word");
         });
         cx.simulate_keystrokes("tab");

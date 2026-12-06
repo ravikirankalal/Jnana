@@ -324,8 +324,25 @@ fn next_token(f: &str, i: usize) -> Option<(usize, bool)> {
     Some((j + len, word))
 }
 
+/// Equal as SQL: case folded outside quotes, exact inside them (`'IN'` is
+/// not `'in'`).
 fn eq_ci(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.eq_ignore_ascii_case(b)
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut quote: Option<char> = None;
+    for (x, y) in a.chars().zip(b.chars()) {
+        let same = if quote.is_some() { x == y } else { x.eq_ignore_ascii_case(&y) };
+        if !same {
+            return false;
+        }
+        match quote {
+            Some(q) if x == q => quote = None,
+            None if matches!(x, '\'' | '"' | '`') => quote = Some(x),
+            _ => {}
+        }
+    }
+    true
 }
 
 /// `take` inserted at `i` is what the user goes on to type, ending on a
@@ -343,7 +360,9 @@ fn fits(f: &str, i: usize, take: &str) -> bool {
 fn grey_right(s: &Suggest, f: &str, i: usize) -> Option<bool> {
     let g = s.grey()?;
     let (end, _) = next_token(f, i)?;
-    Some(fits(f, i, g.first()) && i + g.first().len() >= end)
+    // Exactly the next token: a longer insert (a join condition) is not
+    // top-1 for its first token; saved keys still credit it.
+    Some(fits(f, i, g.first()) && i + g.first().len() == end)
 }
 
 fn collapse(s: &str) -> String {
@@ -493,7 +512,7 @@ fn run_scenario(ctx: &Ctx, s: &Scenario) -> (Tally, Vec<Miss>) {
                 top3_hit: top3,
                 typed: text.clone(),
                 expected: f[i..end].to_string(),
-                grey: sug.grey().map(|g| g.text.clone()),
+                grey: sug.grey().map(|g| g.text().to_string()),
                 top3: sug.rows().iter().take(3).map(row_text).collect(),
             });
         }
@@ -505,8 +524,8 @@ fn run_scenario(ctx: &Ctx, s: &Scenario) -> (Tally, Vec<Miss>) {
         let i = text.len();
         let sug = if i > 0 { suggest_at(ctx, &text) } else { Suggest::none() };
         let take = sug.grey().and_then(|g| {
-            if fits(&f, i, &g.text) {
-                Some(g.text.len())
+            if fits(&f, i, g.text()) {
+                Some(g.text().len())
             } else if fits(&f, i, g.first()) {
                 Some(g.first().len())
             } else {
@@ -617,7 +636,7 @@ fn evaluate() -> (String, Tally) {
             );
         }
     }
-    let _ = std::fs::write(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/suggest-eval-misses.txt"), all_misses);
+    write_report("suggest-eval-misses.txt", &all_misses);
     out.push_str("\nWorst 10 scenarios\n");
     scenarios.sort_by(|a, b| a.0.total_cmp(&b.0));
     for (score, s, t, misses) in scenarios.iter().take(10) {
@@ -647,12 +666,21 @@ fn evaluate() -> (String, Tally) {
     (out, all)
 }
 
+/// Writes a report into the workspace's `target/`, made if missing; a
+/// failed write fails the eval with its path.
+fn write_report(name: &str, text: &str) {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+    let path = dir.join(name);
+    if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, text)) {
+        panic!("could not write {}: {e}", path.display());
+    }
+}
+
 #[test]
 fn suggestion_eval_scorecard() {
     let (card, all) = evaluate();
     println!("{card}");
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/suggest-eval.txt");
-    let _ = std::fs::write(&path, &card);
+    write_report("suggest-eval.txt", &card);
     // Floors, just under the numbers measured after phase 13 stage 3
     // (top-1 76.9%, top-3 93.1%, wrong 6.4%): a regression below them fails.
     assert!(all.top1() >= 76.0, "grey top-1 fell\n{card}");

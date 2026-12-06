@@ -126,10 +126,44 @@ fn after_on(before: &str) -> bool {
         && !t[..t.len() - 2].ends_with(|c: char| c.is_alphanumeric() || c == '_')
 }
 
+/// Whether `insert` is a quoted name whose inside starts with `prefix`
+/// (case-insensitive): `"Full_Name"` for `full_n`.
+fn quoted_match(prefix: &str, insert: &str) -> bool {
+    let Some(q) = insert.chars().next().filter(|c| matches!(c, '"' | '`')) else { return false };
+    let inner = &insert[q.len_utf8()..];
+    !prefix.is_empty() && inner.get(..prefix.len()).is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+}
+
 /// A statement compared as SQL: runs of whitespace as one space, no
 /// trailing semicolon, case folded.
 fn same_sql_key(sql: &str) -> String {
-    sql.trim().trim_end_matches(';').split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    let sql = sql.trim().trim_end_matches(';').trim_end();
+    let mut out = String::with_capacity(sql.len());
+    let mut quote: Option<char> = None;
+    let mut space = false;
+    for c in sql.chars() {
+        match quote {
+            // Inside a literal or a quoted name: as written.
+            Some(q) => {
+                out.push(c);
+                if c == q {
+                    quote = None;
+                }
+            }
+            None if c.is_whitespace() => space = true,
+            None => {
+                if space && !out.is_empty() {
+                    out.push(' ');
+                }
+                space = false;
+                if matches!(c, '\'' | '"' | '`') {
+                    quote = Some(c);
+                }
+                out.extend(c.to_lowercase());
+            }
+        }
+    }
+    out
 }
 
 /// Whether `before` ends on a clause keyword (`select`, `from `, `where`,
@@ -265,8 +299,8 @@ impl Row {
 /// what Tab takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grey {
-    pub text: String,
-    pub first_end: usize,
+    text: String,
+    first_end: usize,
 }
 
 impl Grey {
@@ -276,6 +310,11 @@ impl Grey {
             let first_end = (first_end..=text.len()).find(|i| text.is_char_boundary(*i)).unwrap_or(text.len());
             Self { text, first_end }
         })
+    }
+
+    /// All of it: what take-all inserts.
+    pub fn text(&self) -> &str {
+        &self.text
     }
 
     /// The first word: what Tab takes.
@@ -365,7 +404,16 @@ pub fn first_word_end(text: &str) -> usize {
     let mut chars = rest.char_indices();
     let Some((_, c)) = chars.next() else { return text.len() };
     let end = if c == '\'' || c == '"' || c == '`' {
-        rest[c.len_utf8()..].find(c).map_or(rest.len(), |i| i + 2 * c.len_utf8())
+        // To the closing quote; a doubled one (`'O''Brien'`) is inside.
+        let q = c.len_utf8();
+        let mut i = q;
+        loop {
+            match rest[i..].find(c) {
+                None => break rest.len(),
+                Some(j) if rest[i + j + q..].starts_with(c) => i += j + 2 * q,
+                Some(j) => break i + j + q,
+            }
+        }
     } else if is_word(c) {
         rest.char_indices().find(|(_, c)| !is_word(*c)).map_or(rest.len(), |(i, _)| i)
     } else {
@@ -411,7 +459,18 @@ impl Suggest {
                 .words
                 .iter()
                 .filter_map(|w| {
-                    let inserted = rest_of_word(prefix, &w.insert, w.kind == "keyword", lower_typing)?;
+                    let Some(inserted) = rest_of_word(prefix, &w.insert, w.kind == "keyword", lower_typing) else {
+                        // A quoted name (`"Full_Name"` for `full_n`): listed as
+                        // a replacement, never grey text (it does not follow
+                        // what is typed).
+                        return quoted_match(prefix, &w.insert).then(|| Row::Word {
+                            typed: String::new(),
+                            inserted: w.insert.clone(),
+                            kind: w.kind.clone(),
+                            insert: w.insert.clone(),
+                            start: w.start,
+                        });
+                    };
                     // In the typed case when the rest follows it.
                     let insert = if inserted.as_str() == &w.insert[prefix.len()..] { w.insert.clone() } else { format!("{prefix}{inserted}") };
                     Some(Row::Word { typed: prefix.to_string(), inserted, kind: w.kind.clone(), insert, start: w.start })
@@ -457,15 +516,20 @@ impl Suggest {
         // strong continuation is the rest of the clause; else the next word.
         // Right after `alias.` the first column is a guess: no grey text.
         let word_grey = !prefix.is_empty() || found.sure;
-        let (grey, lead) = if mid_word && word_grey && let Some(Row::Word { inserted, .. }) = words.first() {
+        // Right after `x.` History's guess is no surer than the Words': no
+        // grey text from either (both stay in the list).
+        let after_dot = prefix.is_empty() && text[..caret].ends_with('.');
+        // Grey text only from a word that follows what is typed.
+        let appendable = |w: &Row| matches!(w, Row::Word { typed, .. } if typed == prefix);
+        let (grey, lead) = if mid_word && word_grey && let Some(Row::Word { inserted, .. }) = words.first().filter(|w| appendable(w)) {
             (Grey::new(inserted.clone(), inserted.len()), Lead::Words)
-        } else if strong.is_some() {
+        } else if strong.is_some() && !after_dot {
             let c = &conts[0];
             (Grey::new(c.insert.clone(), c.first_word.end), Lead::History)
-        } else if let Some(c) = conts.first().filter(|c| c.dominant || !after_bare_keyword(&text[..caret])) {
+        } else if let Some(c) = conts.first().filter(|c| !after_dot && (c.dominant || !after_bare_keyword(&text[..caret]))) {
             let end = c.first_word.end.min(c.insert.len());
             (Grey::new(c.insert[..end].to_string(), end), Lead::History)
-        } else if found.sure && let Some(Row::Word { inserted, .. }) = words.first() {
+        } else if found.sure && let Some(Row::Word { inserted, .. }) = words.first().filter(|w| appendable(w)) {
             // After a space, where the next word is all but certain (SET
             // after `update t`, a join condition after ON): the top Word.
             (Grey::new(inserted.clone(), inserted.len()), Lead::Words)
@@ -478,11 +542,15 @@ impl Suggest {
         // query's SQL goes, the named query staying; unless it is the grey
         // text's row (the top row equals the grey text), then the query goes.
         let grey_is_cont = grey.is_some() && matches!(lead, Lead::History) && !conts.is_empty();
+        // Only when both rows make the same statement: with text after the
+        // caret a continuation inserts before it, a whole query replaces it.
+        let at_end = text.get(caret..found.statement.end.max(caret)).is_some_and(|t| t.trim().is_empty());
         let typed_stmt = text.get(found.statement.start.min(caret)..caret).unwrap_or_default();
         let mut ix = 0;
         conts.retain(|c| {
             let full = same_sql_key(&format!("{typed_stmt}{}", c.insert));
-            let keep = match queries.iter().position(|q| matches!(q, Row::Query { sql, .. } if same_sql_key(sql) == full)) {
+            let same = if at_end { queries.iter().position(|q| matches!(q, Row::Query { sql, .. } if same_sql_key(sql) == full)) } else { None };
+            let keep = match same {
                 Some(q) if ix == 0 && grey_is_cont => {
                     queries.remove(q);
                     true
@@ -574,7 +642,11 @@ impl Suggest {
     pub fn insert_row(&self, ix: usize) -> Option<Effect> {
         let caret = self.caret;
         Some(match self.rows.get(ix)? {
-            Row::Word { insert, start, .. } => Effect::Edit { range: *start..caret, text: insert.clone(), took: None },
+            // The whole word the caret is in: `custo|mer_id` loses `mer_id` too.
+            Row::Word { insert, start, .. } => {
+                let end = caret + self.text.get(caret..).map_or(0, |t| t.find(|c: char| !is_word(c)).unwrap_or(t.len()));
+                Effect::Edit { range: *start..end, text: insert.clone(), took: None }
+            }
             Row::Cont { insert, .. } => Effect::Edit { range: caret..caret, text: insert.clone(), took: None },
             Row::Query { sql, .. } => Effect::Edit { range: self.statement.clone(), text: sql.clone(), took: None },
         })
@@ -689,7 +761,9 @@ impl Suggest {
                     let end = if first_word.end > shift { first_word.end - shift } else { first_word_end(&r) };
                     Row::Cont { insert: r, first_word: 0..end, time }
                 }),
-                q @ Row::Query { .. } => Some(q),
+                // Past a `;` the statement range is stale: a whole query
+                // would replace the next statement too.
+                q @ Row::Query { .. } => (!added.contains(';')).then_some(q),
             };
             kept.extend(keep);
         }
@@ -822,6 +896,49 @@ mod tests {
         };
         let s = Suggest::build(text, text.len(), "", found, Switches::default());
         assert!(matches!(&s.rows()[0], Row::Cont { insert, .. } if insert.starts_with("where status")), "the top row equals the grey text");
+        assert!(!s.rows().iter().any(|r| r.is_query()));
+    }
+
+    #[test]
+    fn review_cases_of_the_model() {
+        // No grey text right after `o.`, from History either; rows stay.
+        let text = "select o.";
+        let found = Found { continuations: vec![cont("id, o.total", true)], words: vec![word("id", "column", 9)], statement: 0..9, ..Found::default() };
+        let s = Suggest::build(text, 9, "", found, Switches::default());
+        assert!(s.grey().is_none());
+        assert_eq!(s.rows().len(), 2, "both rows stay selectable");
+        // Literals keep their case when rows are compared.
+        assert_ne!(same_sql_key("select 'IN'"), same_sql_key("select 'in'"));
+        assert_eq!(same_sql_key("SELECT  'IN' ;"), same_sql_key("select 'IN'"));
+        // Text after the caret: the continuation and the whole query differ.
+        let text = "select 1 + 3";
+        let found = Found {
+            continuations: vec![cont(" + 2", false)],
+            recent: vec![recent("select 1 + 2")],
+            statement: 0..text.len(),
+            ..Found::default()
+        };
+        let s = Suggest::build(text, 8, "", found, Switches::default());
+        assert!(s.rows().iter().any(|r| r.is_query()), "the whole query stays");
+        // A word chosen inside a word replaces all of it.
+        let text = "select customer_id from orders";
+        let found = Found { words: vec![word("customer_id", "column", 7)], statement: 0..text.len(), ..Found::default() };
+        let s = Suggest::build(text, 12, "custo", found, Switches::default());
+        assert_eq!(s.insert_row(0), Some(Effect::Edit { range: 7..18, text: "customer_id".into(), took: None }));
+        // A quoted name stays listed, as a replacement, never grey.
+        let text = "select full_n";
+        let found = Found { words: vec![word("\"Full_Name\"", "column", 7)], statement: 0..text.len(), ..Found::default() };
+        let s = Suggest::build(text, text.len(), "full_n", found, Switches::default());
+        assert!(s.grey().is_none());
+        assert_eq!(s.insert_row(0), Some(Effect::Edit { range: 7..13, text: "\"Full_Name\"".into(), took: None }));
+        // A doubled quote is inside the token Tab takes.
+        assert_eq!(first_word_end(" 'O''Brien' and"), 11);
+        // Past a typed `;` no whole query can replace the next statement.
+        let text = "select 1 select 2";
+        let found = Found { recent: vec![recent("select 10")], continuations: vec![cont("; -- x", false)], statement: 0..8, ..Found::default() };
+        let mut s = Suggest::build(text, 8, "", found, Switches { grey: false, ..Switches::default() });
+        let typed = "select 1; select 2";
+        s.typed(typed, 9);
         assert!(!s.rows().iter().any(|r| r.is_query()));
     }
 
