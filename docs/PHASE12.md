@@ -93,4 +93,29 @@ No new shortcuts. F2 still renames a tab, ⌘E still lists statements, and ⌘Y 
 
 ## Tests
 
-Unit and headless tests are written with the code. They run together in the QA phase.
+Test status (6 Dec 2026, batched run through the build service): all green.
+
+| Suite | Passed |
+|---|---|
+| db (unit; names fixtures per engine and Rules case, history schema 4) | 455 (1 ignored, as before) |
+| live (Postgres, MariaDB, Oracle) | 30 |
+| app | APP_COUNT |
+| connections | 70 (1 manual: the Oracle advice Copy, from Phase 11) |
+| query | 164 |
+| history | 45 |
+| explorer | 39 |
+| scripts | 38 |
+| terminal | 64 |
+| ui | 37 |
+| activity | 13 |
+
+Written with the code: the editor's own writes (a name written on run, the save after it, the text a tab opened with) never read as a change from elsewhere, even when a run follows a keystroke at once, on a scratch tab and on a file tab (`crates/query/src/tab/ui_tests.rs`). A cancelled run reads Cancelled on every engine (57014, 1317, ORA-01013).
+
+Screenshots: `docs/screenshots/phase12/`, at 2x, from the last QA round (all items pass). `OwnWrites-*` show the cases that once raised a false "changed on disk" bar.
+
+## Backlog
+
+- **psql `\i` and `@` script statements are not named.** They are commands that read another file; naming the statements inside it is left for later.
+- **Terminal name colour.** The boards disagree (TerminalRules: greyed; AgentActivity: regular text). The build follows TerminalRules; a one-line change if the other is wanted.
+- **The file-watcher fix lives in the query tab.** Scripts has its own watcher for the tree; one shared "own writes" record for both would be cleaner.
+- **Names in other clients' scripts.** DBeaver scripts imported in Phase 11 are named when they first run, not on import.
