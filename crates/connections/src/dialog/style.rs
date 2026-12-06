@@ -18,8 +18,15 @@ pub fn cv(px: f32) -> Rems {
     rems(px / 15.0)
 }
 
-/// The dialog's width (560 px on the canvas).
-pub const DIALOG_WIDTH: f32 = 560.0;
+/// The dialog's width (880 px on the phase 11 boards).
+pub const DIALOG_WIDTH: f32 = 880.0;
+
+/// The body's height between the header and the footer (424 px), the same
+/// on every step so the frame doesn't jump.
+pub const BODY_HEIGHT: f32 = 424.0;
+
+/// The page list's width at the left of the form (220 px).
+pub const NAV_WIDTH: f32 = 220.0;
 
 /// Success at the canvas strength (12 % dark, 10 % light), behind "Connected".
 pub fn success_tint(theme: &Theme) -> Hsla {

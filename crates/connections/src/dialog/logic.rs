@@ -273,6 +273,187 @@ impl SectionKey {
     }
 }
 
+/// The pages of the connection dialog (phase 11, boards ConnNew2 and
+/// ConnEdit*): one list at the left for New and Edit alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Page {
+    Connection,
+    Safety,
+    Ssh,
+    Tls,
+    /// The engine's own session settings.
+    Session,
+    Connections,
+}
+
+impl Page {
+    pub const ALL: [Page; 6] = [Page::Connection, Page::Safety, Page::Ssh, Page::Tls, Page::Session, Page::Connections];
+
+    pub fn title(self, engine: Engine) -> String {
+        match self {
+            Page::Connection => "Connection".into(),
+            Page::Safety => "Safety and agents".into(),
+            Page::Ssh => "SSH tunnel".into(),
+            Page::Tls => "TLS".into(),
+            Page::Session => format!("{} session", engine.label()),
+            Page::Connections => "Connections".into(),
+        }
+    }
+
+    /// The line under the page's title.
+    pub fn intro(self) -> &'static str {
+        match self {
+            Page::Connection => "Where Jnana connects and who it signs in as.",
+            Page::Safety => "Commits, lost sessions, big results, and what agents may do.",
+            Page::Ssh => "Reach a database that is only open to a gateway host.",
+            Page::Tls => "Encrypt the connection and check who the server is.",
+            Page::Session => "Settings Jnana applies each time it opens a session.",
+            Page::Connections => "How many sessions Jnana may open for queries.",
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Page::Connection => "connection",
+            Page::Safety => "safety",
+            Page::Ssh => "ssh",
+            Page::Tls => "tls",
+            Page::Session => "session",
+            Page::Connections => "connections",
+        }
+    }
+
+    /// The settings sections the page shows, in order.
+    pub fn sections(self, engine: Engine) -> &'static [SectionKey] {
+        use SectionKey::*;
+        match (self, engine) {
+            (Page::Connection, _) => &[],
+            (Page::Safety, _) => &[Safety],
+            (Page::Ssh, _) => &[Ssh],
+            (Page::Tls, _) => &[Tls],
+            (Page::Session, Engine::Postgres) => &[PgSettings, SessionSql],
+            (Page::Session, Engine::MySql) => &[MyCharset, MyTimeZone, MySqlMode, SessionSql],
+            (Page::Session, Engine::Oracle) => &[OraWallet, OraTns, OraNls, SessionSql],
+            (Page::Connections, _) => &[Connections],
+        }
+    }
+
+    /// The page a settings section is on.
+    pub fn of(key: SectionKey) -> Page {
+        use SectionKey::*;
+        match key {
+            Ssh => Page::Ssh,
+            Tls => Page::Tls,
+            Safety => Page::Safety,
+            Connections => Page::Connections,
+            PasswordSource => Page::Connection,
+            PgSettings | SessionSql | MyCharset | MyTimeZone | MySqlMode | OraWallet | OraTns | OraNls => Page::Session,
+        }
+    }
+}
+
+/// The line under a page's name in the list: what is set there.
+/// `agents` is what agents may do here, in lower case ("ask before writes").
+pub fn page_summary(page: Page, p: &ConnectionProfile, agents: &str) -> String {
+    let or = |s: &str, d: &str| if s.trim().is_empty() { d.to_string() } else { s.trim().to_string() };
+    match page {
+        Page::Connection => {
+            if let Some(alias) = tns_alias(p) {
+                return format!("{}@{alias}", or(&p.user, p.engine.default_user()));
+            }
+            let host = or(&p.host, "localhost");
+            let db = if p.database.trim().is_empty() { String::new() } else { format!("/{}", p.database.trim()) };
+            format!("{}@{host}:{}{db}", or(&p.user, p.engine.default_user()), p.port)
+        }
+        Page::Safety => {
+            let safety = section_summary(SectionKey::Safety, p, 0);
+            if agents.is_empty() { safety } else { format!("{safety} · agents {agents}") }
+        }
+        Page::Ssh => section_summary(SectionKey::Ssh, p, 0),
+        Page::Tls => match p.tls_mode {
+            TlsMode::Off => "Off",
+            TlsMode::Prefer => "Preferred",
+            TlsMode::Require => "Required",
+            TlsMode::VerifyCa => "Required · verify CA",
+            TlsMode::VerifyFull => "Required · verify full",
+        }
+        .into(),
+        Page::Session => {
+            let mut parts: Vec<String> = Vec::new();
+            match p.engine {
+                Engine::Postgres => {
+                    let pg = section_summary(SectionKey::PgSettings, p, 0);
+                    if pg != "Default" {
+                        parts.push(pg);
+                    }
+                }
+                Engine::MySql => {
+                    let my = &p.engine_settings.mysql;
+                    parts.push(or(&my.charset, "utf8mb4"));
+                    if !my.time_zone.trim().is_empty() {
+                        parts.push(my.time_zone.trim().to_string());
+                    }
+                    if !my.sql_mode.trim().is_empty() {
+                        parts.push("own sql_mode".into());
+                    }
+                }
+                Engine::Oracle => {
+                    parts.push(if p.engine_settings.oracle.wallet.is_some() { "Wallet".into() } else { "No wallet".into() });
+                    if p.engine_settings.oracle.nls.iter().all(|(_, v)| v.trim().is_empty()) {
+                        parts.push("NLS default".into());
+                    } else {
+                        parts.push("own NLS".into());
+                    }
+                }
+            }
+            let sql = section_summary(SectionKey::SessionSql, p, 0);
+            if sql != "None" {
+                parts.push(format!("setup SQL: {}", sql.to_lowercase()));
+            }
+            if parts.is_empty() { "Default".into() } else { parts.join(" · ") }
+        }
+        Page::Connections => format!("Up to {} for queries", jnana_db::clamp_sessions(p.max_sessions)),
+    }
+}
+
+/// A problem with the SSH key file: `None` unless SSH signs in with a key
+/// file that isn't there. The path as typed (`~/.ssh/id_shop`).
+pub fn key_file_problem(typed: &str) -> Option<String> {
+    let t = typed.trim();
+    if t.is_empty() {
+        return Some("Choose the key file.".into());
+    }
+    (!crate::core_api::expand(t).is_file()).then(|| format!("No file at {t}."))
+}
+
+/// The footer's status line on an Edit: what saving does to the
+/// connection. `first` is the plain lead; `rest` follows in muted text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditStatus {
+    pub first: String,
+    pub rest: String,
+}
+
+pub fn edit_status(name: &str, open: bool, changes: &[Change], reconnect: bool) -> EditStatus {
+    if !open {
+        return EditStatus { first: "Not open, so changes apply the next time you connect.".into(), rest: String::new() };
+    }
+    if changes.is_empty() {
+        return EditStatus {
+            first: format!("{name} is open."),
+            rest: " Changes to where and how it connects reconnect it; the rest apply at once.".into(),
+        };
+    }
+    if reconnect {
+        let what = changes.iter().find(|c| !matches!(c.label, "Name" | "Tab colour" | "Query connections" | "Keep results")).map_or("A setting", |c| c.label);
+        return EditStatus {
+            first: format!("{what} changed, so {name} reconnects."),
+            rest: " Its tabs stay open with their unsaved work; an open transaction is rolled back.".into(),
+        };
+    }
+    EditStatus { first: "These apply at once.".into(), rest: format!(" {name} stays open.") }
+}
+
 /// "10,000".
 pub fn thousands(n: usize) -> String {
     let s = n.to_string();
@@ -342,12 +523,15 @@ pub const POOL_NOTE_IDLE: &str = "Connections open when a run needs one. Idle on
 pub const POOL_SERVER_HINT: &str = "Each is one more connection on the server, so keep the total within its limit.";
 
 /// Whether saving `new` over `old` on an open connection needs a
-/// reconnect: any change but the query connection limit and Keep results,
-/// which apply at once ("Save").
+/// reconnect: any change but the query connection limit, Keep results, the
+/// name and the tab colour, which apply at once ("Save").
 pub fn needs_reconnect(old: &ConnectionProfile, new: &ConnectionProfile) -> bool {
     let mut same = old.clone();
     same.max_sessions = new.max_sessions;
     same.keep_results = new.keep_results;
+    // A new name or tab colour shows at once: tabs read the saved profile (phase 11).
+    same.name = new.name.clone();
+    same.color = new.color;
     same != *new
 }
 
@@ -519,6 +703,27 @@ pub struct Change {
     pub label: &'static str,
     pub old: String,
     pub new: String,
+}
+
+impl Change {
+    /// The page the changed setting is on.
+    pub fn page(&self) -> Page {
+        match self.label {
+            "Read-only" | "Confirm commits" | "Keep results" | "Reconnect" | "Row limit" | "Timeout" => Page::Safety,
+            "Query connections" => Page::Connections,
+            "TLS" | "CA certificate" | "Client cert" | "Client key" => Page::Tls,
+            l if l.starts_with("SSH") || l == "Jump hosts" => Page::Ssh,
+            "Session SQL" | "search_path" | "App name" | "Charset" | "Collation" | "Time zone" | "sql_mode" | "Wallet" | "NLS" => {
+                Page::Session
+            }
+            _ => Page::Connection,
+        }
+    }
+}
+
+/// "Was: localhost" under a changed field: the old value of `label`.
+pub fn was(changes: &[Change], label: &str) -> Option<String> {
+    changes.iter().find(|c| c.label == label).map(|c| format!("Was: {}", c.old))
 }
 
 fn opt(s: &Option<std::path::PathBuf>) -> String {

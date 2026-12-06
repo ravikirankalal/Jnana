@@ -1,7 +1,8 @@
 //! Headless UI tests of the connection dialog: the start choices, paste
 //! (in the field and anywhere), the engine step, Esc, Edit opening on a
-//! section with its Changes list, Duplicate, the Save step's guesses, and
-//! Unreachable with "Save without connecting". No test reaches a server.
+//! page with its changes marked, Duplicate, the environment following the
+//! host, and Unreachable with "Save without connecting". No test reaches
+//! a server.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -196,20 +197,19 @@ fn escape_closes_the_dialog(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn edit_opens_on_the_ssh_section_and_lists_changes(cx: &mut TestAppContext) {
+fn edit_opens_on_the_ssh_page_and_marks_changes(cx: &mut TestAppContext) {
     let window = setup(cx);
     let profile = saved(cx, "nfs-prod");
     let view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(profile.id, Some(Section::Ssh)), window, cx)).unwrap();
     cx.run_until_parked();
     view.read_with(cx, |d, _| {
         assert!(matches!(d.kind, Kind::Edit { .. }));
-        assert!(d.advanced_open);
-        assert_eq!(d.open_section, Some(super::logic::SectionKey::Ssh));
+        assert_eq!(d.page, super::logic::Page::Ssh);
     });
     look(cx, window, |window, _| {
         assert_eq!(window.find("ssh-host").focused(), Some(true));
-        assert!(window.try_find("changes").is_none(), "nothing changed yet");
         assert!(window.try_find("save").is_some() && window.try_find("more").is_some());
+        assert!(window.try_find("open-chip").is_some(), "Open or Not open beside the title");
     });
     act(cx, window, |window, cx| {
         let input = view.read(cx).inputs.ssh_host.clone();
@@ -221,7 +221,6 @@ fn edit_opens_on_the_ssh_section_and_lists_changes(cx: &mut TestAppContext) {
     });
     assert_eq!(changes.len(), 1);
     assert_eq!((changes[0].old.as_str(), changes[0].new.as_str()), ("bastion.nfs.internal", "bastion-2.nfs.internal"));
-    look(cx, window, |window, _| assert!(window.try_find("changes").is_some()));
     // Save writes it.
     act(cx, window, |window, cx| window.click("save", cx));
     let host = cx.update(|cx| ConnectionRegistry::global(cx).read(cx).profile(profile.id).and_then(|p| p.ssh.clone()).map(|s| s.host));
@@ -246,21 +245,35 @@ fn duplicate_copies_everything_but_the_password(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn save_guesses_production_and_confirms_commits(cx: &mut TestAppContext) {
+fn the_environment_follows_the_host_until_chosen(cx: &mut TestAppContext) {
     let (window, view) = open(cx, Mode::New);
-    let mut p = ConnectionProfile::new(Engine::Postgres);
-    p.host = "db.prod.internal".into();
-    p.database = "shop".into();
-    act(cx, window, |_, cx| view.update(cx, |d, cx| d.enter_save(&p, cx)));
-    look(cx, window, |window, _| assert_eq!(window.find("save-name").focused(), Some(true)));
-    assert_eq!(value(cx, &view, |d| &d.inputs.save_name), "shop on db.prod.internal");
-    view.read_with(cx, |d, _| {
-        assert_eq!(d.step, Step::SaveAs);
+    act(cx, window, |window, cx| window.click("engine-tile-PG", cx));
+    type_in(cx, window, &view, |d| &d.inputs.host, "db.prod.internal");
+    type_in(cx, window, &view, |d| &d.inputs.database, "shop");
+    view.read_with(cx, |d, cx| {
         assert_eq!(d.profile.environment, Some(Environment::Production));
         assert!(d.profile.confirm_commits);
         assert_eq!(d.profile.reconnect, ReconnectMode::Manual, "Production starts on Manual (D9)");
+        assert_eq!(d.name_placeholder(cx), "shop on db.prod.internal");
     });
     look(cx, window, |window, _| assert!(window.try_find("production-line").is_some()));
+    // Once chosen, a new host doesn't move it.
+    act(cx, window, |_, cx| view.update(cx, |d, cx| d.set_environment(Some(Environment::Staging), cx)));
+    type_in(cx, window, &view, |d| &d.inputs.host, "localhost");
+    view.read_with(cx, |d, _| assert_eq!(d.profile.environment, Some(Environment::Staging)));
+}
+
+#[gpui_kit::test]
+fn a_successful_connect_saves_under_the_suggested_name(cx: &mut TestAppContext) {
+    let (window, view) = open(cx, Mode::New);
+    act(cx, window, |window, cx| window.click("engine-tile-PG", cx));
+    type_in(cx, window, &view, |d| &d.inputs.host, "db.internal");
+    type_in(cx, window, &view, |d| &d.inputs.database, "shop");
+    let mut profile = view.read_with(cx, |d, cx| d.collect(cx).unwrap());
+    profile.name.clear();
+    act(cx, window, |_, cx| view.update(cx, |d, cx| d.saved_after_connect(profile.clone(), cx)));
+    let name = cx.update(|cx| ProfileStore::global(cx).read(cx).profile(profile.id).map(|p| p.name.clone()));
+    assert_eq!(name.as_deref(), Some("shop on db.internal"), "saved before the first tab opens; no Save step");
 }
 
 #[gpui_kit::test]
@@ -328,7 +341,7 @@ fn oracle_read_only_shows_the_read_only_user_advice(cx: &mut TestAppContext) {
     let profile = saved_read_only(cx, "nfs-ora", Engine::Oracle);
     cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(profile.id, Some(Section::Safety)), window, cx)).unwrap();
     cx.run_until_parked();
-    scroll_down(cx, window, "name");
+    scroll_down(cx, window, "read-only");
     look(cx, window, |window, _| {
         assert!(window.try_find("oracle-read-only-advice").is_some(), "Oracle can't enforce read-only: advice shown");
         // The user name is part of the sentence, so it wraps with it.
@@ -350,7 +363,6 @@ fn postgres_read_only_says_the_server_enforces_it(cx: &mut TestAppContext) {
     let profile = saved_read_only(cx, "nfs-pg", Engine::Postgres);
     cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(profile.id, Some(Section::Safety)), window, cx)).unwrap();
     cx.run_until_parked();
-    scroll_down(cx, window, "name");
     look(cx, window, |window, _| {
         assert!(window.try_find("read-only-enforced").is_some());
         assert!(window.try_find("oracle-read-only-advice").is_none(), "no advice where the server enforces it");
@@ -372,41 +384,27 @@ fn production_defaults_to_manual_reconnect_until_the_user_chooses(cx: &mut TestA
     view.read_with(cx, |d, _| assert_eq!(d.profile.reconnect, ReconnectMode::Automatic));
 }
 
-/// Edit connection › Connections (phase 5a, moved out of Safety): the
-/// limit's hint is never left under the Changes panel: scrolled down, it
-/// ends above the panel. The Safety section no longer holds the setting.
+/// Edit connection › Connections (phase 5a; its own page since phase 11):
+/// the limit's hint is in view without scrolling, above the footer, and
+/// the footer says a new limit applies at once.
 #[gpui_kit::test]
-fn the_connections_hint_clears_the_changes_panel(cx: &mut TestAppContext) {
+fn the_connections_page_shows_its_hint_and_applies_at_once(cx: &mut TestAppContext) {
     let window = setup(cx);
     let mut p = ConnectionProfile::new(Engine::Postgres);
     p.name = "nfs-prod".into();
     p.host = "db.internal".into();
-    p.confirm_commits = true;
     p.max_sessions = 4;
     let saved = p.clone();
     cx.update(|cx| ProfileStore::global(cx).update(cx, |s, cx| s.save(saved, cx)));
     let view = cx.update_window(window, |_, window, cx| open_for_test(Mode::Edit(p.id, Some(Section::Connections)), window, cx)).unwrap();
     cx.run_until_parked();
-    // An edit: the Changes panel appears in the footer.
-    act(cx, window, |_, cx| view.update(cx, |d, cx| d.set_environment(Some(Environment::Production), cx)));
-    // Scroll the body down as far as it goes, over whatever field is in view.
-    for _ in 0..8 {
-        let over = look(cx, window, |window, _| {
-            ["name", "host", "read-only", "row-limit", "statement-timeout", "pool-hint"]
-                .into_iter()
-                .find(|id| window.try_find(*id).is_some_and(|e| e.visible()))
-        });
-        let Some(over) = over else { break };
-        let delta = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-150.)));
-        act(cx, window, |window, cx| window.scroll(over, delta, cx));
-    }
+    act(cx, window, |_, cx| view.update(cx, |d, _| d.profile.max_sessions = 6));
     look(cx, window, |window, _| {
         assert!(window.try_find("sessions-hint").is_none(), "Safety no longer sets the sessions");
         let hint = window.find("pool-hint");
-        let changes = window.find("changes");
-        assert!(hint.visible(), "the hint scrolls into view");
-        assert!(changes.visible());
-        assert!(hint.bounds().bottom() <= changes.bounds().top(), "{:?} ends above {:?}", hint.bounds(), changes.bounds());
+        let footer = window.find("footer-status");
+        assert!(hint.visible(), "the hint is in view");
+        assert!(hint.bounds().bottom() <= footer.bounds().top(), "{:?} ends above {:?}", hint.bounds(), footer.bounds());
     });
 }
 
@@ -525,12 +523,9 @@ fn oracle_connects_by_service_sid_or_tns_alias(cx: &mut TestAppContext) {
     assert_eq!(collected(cx, &view).engine_settings.oracle.connect_as, OracleConnectAs::Normal);
 }
 
-/// Edit connection at Safety should show Safety without scrolling. It
-/// doesn't yet: the kit's Dialog scrolls its body on a handle we can't
-/// reach, so nothing scrolls to the open section (module sweep). The
-/// Safety tests above scroll first; this one is for the fix.
+/// Edit connection at Safety shows Safety without scrolling: since phase
+/// 11 it is a page of its own.
 #[gpui_kit::test]
-#[ignore = "known bug: Edit at a section doesn't scroll to it; the fix waits on a mockup (module sweep)"]
 fn edit_at_safety_shows_safety_without_scrolling(cx: &mut TestAppContext) {
     let window = setup(cx);
     let profile = saved_read_only(cx, "nfs-pg-scroll", Engine::Postgres);

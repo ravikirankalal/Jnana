@@ -19,10 +19,10 @@ use gpui_kit::{
 };
 use jnana_db::{Engine, Environment, OracleConnectAs, OracleConnectBy, PasswordSource, TlsMode};
 
-use super::logic::{self, ErrorPlace, SectionKey};
+use super::logic::{self, ErrorPlace, Page, SectionKey};
 use super::start::glyph;
 use super::style::{
-    cv, faint, field, hint, inline_error, label, label_with, panel, segmented, segmented_compact, selection_tint,
+    BODY_HEIGHT, NAV_WIDTH, cv, faint, field, hint, inline_error, label, label_with, panel, segmented, selection_tint,
     success_tint, warning_tint,
 };
 use super::{Attempt, CONTEXT, ConnectionDialog, Entry, Kind, Loading, Origin, SshKind, Step};
@@ -30,154 +30,130 @@ use super::RowState;
 use gpui_kit::base::TestSupportExt as _;
 use crate::core_api::Fix;
 
-fn title(this: &ConnectionDialog) -> String {
+/// The title at the top left: what the dialog is for.
+fn title(this: &ConnectionDialog) -> &'static str {
+    match &this.kind {
+        Kind::Edit { .. } => "Edit connection",
+        Kind::Duplicate { .. } => "Duplicate connection",
+        Kind::New => "New connection",
+    }
+}
+
+/// Where a New connection is ("Step 2 of 3 · PostgreSQL").
+fn step_note(this: &ConnectionDialog) -> String {
     match this.step {
-        Step::Start => "Where’s your database?".into(),
-        Step::Engine => "Which database?".into(),
-        Step::Form => match &this.kind {
-            Kind::Edit { .. } => "Edit connection".into(),
-            Kind::Duplicate { .. } => "Duplicate connection".into(),
-            Kind::New => format!("Connect to {}", logic::engine_title(this.profile.engine)),
-        },
-        Step::SaveAs => "Save this connection".into(),
-        Step::Pick => {
-            if this.profile.engine == Engine::Oracle { "Choose a schema".into() } else { "Choose a database".into() }
-        }
+        Step::Start => "Step 1 of 3 · Where".into(),
+        Step::Engine => "Step 1 of 3 · Which database".into(),
+        Step::Form => format!("Step 2 of 3 · {}", logic::engine_title(this.profile.engine)),
+        Step::Pick => "Step 3 of 3 · Where to start".into(),
     }
 }
 
-fn subtitle(this: &ConnectionDialog) -> Option<String> {
-    match (this.step, &this.kind, &this.origin) {
-        (Step::Start, _, _) => Some("Jnana talks to the server directly. Nothing else to install.".into()),
-        (Step::Engine, _, _) => Some("You can change it later.".into()),
-        (Step::Form, Kind::Duplicate { source, .. }, _) => Some(format!("A copy of {source}. The password isn’t copied.")),
-        (Step::Form, Kind::New, Origin::Manual) => Some("Only these four are needed. The rest has sensible defaults.".into()),
-        _ => None,
-    }
+/// Something on a page that stops the connection from working, shown in
+/// red in the page list and the footer.
+pub(crate) struct Problem {
+    pub page: Page,
+    /// Under the page's name: "Key file missing".
+    pub short: String,
+    /// In the footer: "SSH tunnel: key file missing."
+    pub long: String,
 }
 
-fn has_back(this: &ConnectionDialog) -> bool {
-    !matches!(this.step, Step::Start) && !matches!(this.kind, Kind::Edit { .. } if this.step == Step::Form)
-}
-
-/// The dialog's header: Back, the title and subtitle, ⋯ (Edit), Close; then
-/// the Edit banner when the connection is open.
+/// The dialog's header: the title, then the Open chip (Edit) or the step
+/// (New); ⋯ and Close at the right.
 pub(crate) fn header(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut App) -> AnyElement {
     let this = view.read(cx);
     let theme = cx.theme().clone();
-    let back = has_back(this).then(|| {
+    let note: AnyElement = match &this.kind {
+        Kind::Edit { open, .. } => {
+            let (text, color) = if *open { ("Open", theme.success) } else { ("Not open", theme.muted_foreground) };
+            h_flex()
+                .id("open-chip")
+                .test_support()
+                .gap(cv(6.))
+                .px(cv(8.))
+                .py(cv(2.))
+                .rounded_full()
+                .text_xs()
+                .font_weight(FontWeight::NORMAL)
+                .text_color(if *open { theme.foreground } else { theme.muted_foreground })
+                .when(*open, |c| c.bg(success_tint(&theme)))
+                .child(
+                    div()
+                        .size(cv(7.))
+                        .rounded_full()
+                        .map(|d| if *open { d.bg(color) } else { d.border_1().border_color(color) }),
+                )
+                .child(text)
+                .into_any_element()
+        }
+        Kind::Duplicate { source, .. } => muted_note(format!("A copy of {source}. The password isn’t copied."), &theme),
+        Kind::New => muted_note(step_note(this), &theme),
+    };
+    let more = (this.step == Step::Form).then(|| {
         let v = view.clone();
-        Button::new("back")
-            .ghost()
-            .small()
-            .icon(IconName::ChevronLeft)
-            .accessibility_label("Back")
-            .ml(cv(-6.))
-            .mt(cv(-3.))
-            .on_click(move |_, window, cx| v.update(cx, |this, cx| this.back(window, cx)))
-    });
-    let edit_menu = matches!(this.kind, Kind::Edit { .. }).then(|| {
-        let v = view.clone();
-        Button::new("more")
-            .ghost()
-            .small()
-            .icon(IconName::Ellipsis)
-            .accessibility_label("More")
-            .dropdown_menu(move |menu, _, cx| {
-                let danger = cx.theme().danger;
-                let (dup, copy, del) = (v.clone(), v.clone(), v.clone());
+        let edit = matches!(this.kind, Kind::Edit { .. });
+        Button::new("more").ghost().small().icon(IconName::Ellipsis).accessibility_label("More").dropdown_menu(move |menu, _, cx| {
+            let danger = cx.theme().danger;
+            let (a, b, c) = (v.clone(), v.clone(), v.clone());
+            if edit {
                 menu.item(
                     PopupMenuItem::new("Duplicate connection")
-                        .on_click(move |_, window, cx| dup.update(cx, |this, cx| this.duplicate_from_edit(window, cx))),
+                        .on_click(move |_, window, cx| a.update(cx, |this, cx| this.duplicate_from_edit(window, cx))),
                 )
-                .item(
-                    PopupMenuItem::new("Copy connection string")
-                        .on_click(move |_, _, cx| copy.update(cx, |this, cx| this.copy_connection_string(cx))),
-                )
+                .item(PopupMenuItem::new("Copy connection string").on_click(move |_, _, cx| b.update(cx, |this, cx| this.copy_connection_string(cx))))
                 .separator()
                 .item(
                     PopupMenuItem::element(move |_, _| div().text_color(danger).child("Delete connection…"))
-                        .on_click(move |_, window, cx| del.update(cx, |this, cx| this.delete(window, cx))),
+                        .on_click(move |_, window, cx| c.update(cx, |this, cx| this.delete(window, cx))),
                 )
-            })
+            } else {
+                menu.item(
+                    PopupMenuItem::new("Save without connecting")
+                        .on_click(move |_, window, cx| a.update(cx, |this, cx| this.save_without_connecting(window, cx))),
+                )
+                .item(PopupMenuItem::new("Copy connection string").on_click(move |_, _, cx| b.update(cx, |this, cx| this.copy_connection_string(cx))))
+            }
+        })
     });
-    let banner = match &this.kind {
-        Kind::Edit { original, open: true } if this.step == Step::Form => Some(
-            h_flex()
-                .mx(cv(20.))
-                .mb_1()
-                .px(cv(10.))
-                .py_2()
-                .gap_2()
-                .rounded(theme.radius)
-                .text_xs()
-                .font_weight(FontWeight::NORMAL)
-                .bg(selection_tint(&theme))
-                .child(Icon::new(IconName::RefreshCw).small().flex_none().text_color(theme.primary))
-                .child(format!(
-                    "{} is open. Changes apply when you reconnect; unsaved work in its tabs is kept.",
-                    original.display_name()
-                )),
-        ),
-        _ => None,
-    };
-    let sub = subtitle(this);
-    let title = title(this);
-    v_flex()
+    h_flex()
         .id("dialog-header")
         .key_context(CONTEXT)
+        .items_center()
+        .gap_3()
+        .h(cv(56.))
+        .pl(cv(20.))
+        .pr_3()
+        .border_b_1()
+        .border_color(theme.border)
+        .child(div().id("dialog-title").font_weight(FontWeight::SEMIBOLD).child(title(this)))
+        .child(note)
+        .child(div().flex_1())
+        .children(more)
         .child(
-            h_flex()
-                .items_start()
-                .justify_between()
-                .gap_3()
-                .pt(cv(18.))
-                .pr_4()
-                .pb_3()
-                .pl(cv(20.))
-                .child(
-                    h_flex()
-                        .items_start()
-                        .gap(cv(6.))
-                        .children(back)
-                        .child(
-                            v_flex()
-                                .gap_1()
-                                .child(div().id("dialog-title").child(title))
-                                .when_some(sub, |col, sub| {
-                                    col.child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::NORMAL)
-                                            .text_color(theme.muted_foreground)
-                                            .child(sub),
-                                    )
-                                }),
-                        ),
-                )
-                .child(
-                    h_flex().gap(cv(2.)).children(edit_menu).child(
-                        Button::new("close")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Close)
-                            .accessibility_label("Close")
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    ),
-                ),
+            Button::new("close")
+                .ghost()
+                .small()
+                .icon(IconName::Close)
+                .accessibility_label("Close")
+                .on_click(|_, window, cx| window.close_dialog(cx)),
         )
-        .children(banner)
         .into_any_element()
 }
 
-/// The footer: the Edit Changes list, then the step's buttons.
+fn muted_note(text: String, theme: &Theme) -> AnyElement {
+    div().text_sm().font_weight(FontWeight::NORMAL).text_color(theme.muted_foreground).child(text).into_any_element()
+}
+
+/// The footer: what saving or connecting will do, at the left; the step's
+/// buttons at the right.
 pub(crate) fn footer(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut App) -> AnyElement {
     let this = view.read(cx);
     let theme = cx.theme().clone();
     let running = this.attempt.is_running();
     let v = view.clone();
     let cancel = Button::new("cancel")
-        .ghost()
+        .outline()
         .label("Cancel")
         .track_focus(&this.cancel_focus)
         .on_click(move |_, window, cx| {
@@ -193,134 +169,185 @@ pub(crate) fn footer(view: &Entity<ConnectionDialog>, _: &mut Window, cx: &mut A
                 window.close_dialog(cx);
             }
         });
-    let test_only = {
+    let link = |id: &'static str, text: &'static str, action: fn(&mut ConnectionDialog, &mut Window, &mut Context<ConnectionDialog>)| {
         let v = view.clone();
-        Button::new("test-only")
+        Button::new(id)
             .ghost()
-            .label("Test only")
+            .label(text)
             .text_color(theme.primary)
-            .disabled(running)
-            .on_click(move |_, window, cx| v.update(cx, |this, cx| this.connect(true, window, cx)))
+            .on_click(move |_, window, cx| v.update(cx, |this, cx| action(this, window, cx)))
     };
     let primary = |id: &'static str, text: String, action: fn(&mut ConnectionDialog, &mut Window, &mut Context<ConnectionDialog>)| {
         let v = view.clone();
         Button::new(id).primary().label(text).on_click(move |_, window, cx| v.update(cx, |this, cx| action(this, window, cx)))
     };
-    let back = || {
-        let v = view.clone();
-        Button::new("footer-back").ghost().label("Back").on_click(move |_, window, cx| v.update(cx, |this, cx| this.back(window, cx)))
-    };
-    let row = h_flex().items_center().gap_2().pt_1().px(cv(20.)).pb(cv(20.));
-    let row = match (this.step, &this.kind) {
-        (Step::Start, _) => row
-            .child(div().text_xs().text_color(theme.muted_foreground).child("Enter to connect · Esc to close"))
-            .child(div().flex_1())
-            .child(cancel),
-        (Step::Engine, _) => row.child(div().flex_1()).child(cancel),
-        (Step::Form, Kind::Edit { open, .. }) => {
-            // A new query connection limit alone applies without reconnecting.
-            let reconnect = *open
-                && match &this.kind {
-                    Kind::Edit { original, .. } => this.collect(cx).map_or(true, |p| logic::needs_reconnect(original, &p)),
-                    _ => true,
-                };
+    let (status, buttons): (Option<AnyElement>, Vec<AnyElement>) = match (this.step, &this.kind) {
+        (Step::Start, _) => (Some(muted_note("Enter to connect · Esc to close".into(), &theme)), vec![cancel.into_any_element()]),
+        (Step::Engine, _) => (None, vec![link("back", "Back", |this, window, cx| this.back(window, cx)).into_any_element(), cancel.into_any_element()]),
+        (Step::Form, Kind::Edit { original, open }) => {
+            let current = this.preview_profile(cx);
+            let changes = logic::changes(original, &current);
+            let agents_changed = this.agents_changed(cx);
+            let reconnect = *open && this.collect(cx).map_or(true, |p| logic::needs_reconnect(original, &p));
+            let status = match this.problems(cx).into_iter().next() {
+                Some(p) => two_tone(&p.long, " Saving keeps it; connecting will fail until it’s fixed.", theme.danger, &theme),
+                None => {
+                    let mut changes = changes;
+                    if agents_changed {
+                        changes.push(logic::Change { label: "Agents", old: String::new(), new: String::new() });
+                    }
+                    let s = logic::edit_status(&original.display_name(), *open, &changes, reconnect);
+                    two_tone(&s.first, &s.rest, theme.foreground, &theme)
+                }
+            };
             let label = if reconnect { "Save and reconnect" } else { "Save" };
-            row.child(test_only).child(div().flex_1()).child(cancel).child(primary("save", label.into(), |this, window, cx| {
-                this.save_edit(window, cx)
-            }))
+            let test_only = link("test-only", "Test only", |this, window, cx| this.connect(true, window, cx));
+            (
+                Some(status),
+                vec![
+                    test_only.disabled(running).into_any_element(),
+                    cancel.into_any_element(),
+                    primary("save", label.into(), |this, window, cx| this.save_edit(window, cx)).into_any_element(),
+                ],
+            )
         }
         (Step::Form, _) => {
+            let status = match (this.problems(cx).into_iter().next(), &this.attempt) {
+                (_, Attempt::Running { .. }) => muted_note("Connecting… Esc stops.".into(), &theme),
+                (Some(p), _) => two_tone(&p.long, "", theme.danger, &theme),
+                (None, Attempt::Tested { summary, .. }) => two_tone(summary, "", theme.success, &theme),
+                (None, _) if matches!(this.kind, Kind::Duplicate { .. }) => muted_note("Connect saves the copy.".into(), &theme),
+                (None, _) => muted_note("Save without connecting is in ⋯.".into(), &theme),
+            };
             let offer_save = this.attempt.error().is_some_and(|e| e.offer_save);
-            let save_anyway = offer_save.then(|| {
+            let mut buttons = Vec::new();
+            if matches!(this.kind, Kind::New) || matches!(this.kind, Kind::Duplicate { from_edit: Some(_), .. }) {
+                buttons.push(link("back", "Back", |this, window, cx| this.back(window, cx)).into_any_element());
+            }
+            buttons.push(link("test-only", "Test only", |this, window, cx| this.connect(true, window, cx)).disabled(running).into_any_element());
+            if offer_save {
                 let v = view.clone();
-                Button::new("save-without-connecting")
-                    .outline()
-                    .label("Save without connecting")
-                    .tooltip("You can connect later from its tab")
-                    .on_click(move |_, window, cx| v.update(cx, |this, cx| this.save_without_connecting(window, cx)))
-            });
-            let connect = primary(
-                "connect",
-                if running { "Connecting…".into() } else { "Connect".into() },
-                |this, window, cx| this.connect(false, window, cx),
-            )
-            .disabled(running);
-            row.child(test_only).child(div().flex_1()).children(save_anyway).child(cancel).child(connect)
+                buttons.push(
+                    Button::new("save-without-connecting")
+                        .outline()
+                        .label("Save without connecting")
+                        .tooltip("You can connect later from its tab")
+                        .on_click(move |_, window, cx| v.update(cx, |this, cx| this.save_without_connecting(window, cx)))
+                        .into_any_element(),
+                );
+            }
+            buttons.push(cancel.into_any_element());
+            buttons.push(
+                primary("connect", if running { "Connecting…".into() } else { "Connect".into() }, |this, window, cx| this.connect(false, window, cx))
+                    .disabled(running)
+                    .into_any_element(),
+            );
+            (Some(status), buttons)
         }
-        (Step::SaveAs, _) => row.child(back()).child(div().flex_1()).child(primary("save-and-open", "Save and open".into(), |this, window, cx| {
-            this.save_and_open(window, cx)
-        })),
         (Step::Pick, _) => {
             let target = match (&this.picked_db, &this.picked_schema) {
-                (Some(db), Some(s)) => format!("Open {db} / {s}"),
+                (Some(db), Some(s)) => format!("Open {db} › {s}"),
                 (Some(db), None) => format!("Open {db}"),
                 (None, Some(s)) => format!("Open {s}"),
                 (None, None) => "Open".into(),
             };
             let ready = this.picked_db.is_some() || this.picked_schema.is_some();
-            row.child(back())
-                .child(div().flex_1())
-                .child(primary("open-picked", target, |this, window, cx| this.open_picked(window, cx)).disabled(!ready))
+            let status = two_tone("● Connected", " · the connection’s settings stay on the pages at the left.", theme.success, &theme);
+            (
+                Some(status),
+                vec![
+                    cancel.into_any_element(),
+                    primary("open-picked", target, |this, window, cx| this.open_picked(window, cx)).disabled(!ready).into_any_element(),
+                ],
+            )
         }
     };
-    let changes = match &this.kind {
-        Kind::Edit { original, .. } if this.step == Step::Form => {
-            let current = this.preview_profile(cx);
-            let changes = logic::changes(original, &current);
-            (!changes.is_empty()).then(|| render_changes(&changes, &theme))
-        }
-        _ => None,
-    };
-    v_flex().id("dialog-footer").key_context(CONTEXT).children(changes).child(row).into_any_element()
+    h_flex()
+        .id("dialog-footer")
+        .key_context(CONTEXT)
+        .items_center()
+        .gap_2()
+        .min_h(cv(60.))
+        .px(cv(20.))
+        .py(cv(10.))
+        .border_t_1()
+        .border_color(theme.border)
+        .child(div().id("footer-status").test_support().flex_1().min_w_0().text_xs().children(status))
+        .children(buttons)
+        .into_any_element()
 }
 
-fn render_changes(changes: &[logic::Change], theme: &Theme) -> impl IntoElement + use<> {
-    let mono = theme.mono_font_family.clone();
-    v_flex()
-        .id("changes").test_support()
-        .gap(cv(6.))
-        .mx(cv(20.))
-        .mb_2()
-        .px_3()
-        .py(cv(10.))
-        .rounded(theme.radius_lg)
-        .bg(theme.group_box)
-        .border_1()
-        .border_color(theme.border)
-        .child(label("Changes"))
-        .children(changes.iter().map(|c| {
-            h_flex()
-                .gap_2()
-                .text_xs()
-                .child(div().w(cv(72.)).flex_none().text_color(theme.muted_foreground).child(c.label))
-                .child(div().font_family(mono.clone()).line_through().text_color(theme.muted_foreground).child(c.old.clone()))
-                .child(div().text_color(theme.muted_foreground).child("→"))
-                .child(div().font_family(mono.clone()).child(c.new.clone()))
-        }))
+/// A footer line: `first` in `color`, `rest` muted after it.
+fn two_tone(first: &str, rest: &str, color: gpui_kit::Hsla, theme: &Theme) -> AnyElement {
+    let text = format!("{first}{rest}");
+    let lead = 0..first.len();
+    let style = gpui_kit::HighlightStyle { color: Some(color), ..Default::default() };
+    div()
+        .text_color(theme.muted_foreground)
+        .child(gpui_kit::StyledText::new(gpui_kit::SharedString::from(text)).with_highlights(vec![(lead, style)]))
+        .into_any_element()
 }
 
 impl Render for ConnectionDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.apply_pending(window, cx);
+        let theme = cx.theme().clone();
         let body: AnyElement = match self.step {
-            Step::Start => self.start.clone().into_any_element(),
-            Step::Engine => self.render_engines(cx).into_any_element(),
-            Step::Form => self.render_form(window, cx).into_any_element(),
-            Step::SaveAs => self.render_save(cx).into_any_element(),
-            Step::Pick => self.render_pick(cx).into_any_element(),
+            Step::Start => single(
+                "Where’s your database?",
+                "Jnana talks to PostgreSQL, MySQL, MariaDB and Oracle directly. Nothing else to install.",
+                self.start.clone().into_any_element(),
+                &theme,
+            ),
+            Step::Engine => single("Which database?", "You can change it later.", self.render_engines(cx).into_any_element(), &theme),
+            Step::Form | Step::Pick => {
+                let nav = self.render_nav(cx).into_any_element();
+                let page = if self.step == Step::Pick { self.render_pick(cx).into_any_element() } else { self.render_page(cx) };
+                h_flex().size_full().items_stretch().child(nav).child(page).into_any_element()
+            }
         };
         v_flex()
             .id("connection-dialog")
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::paste))
             .w_full()
-            .gap_4()
-            .pt_2()
-            .px(cv(20.))
-            .pb_4()
+            .h(cv(BODY_HEIGHT))
             .text_sm()
             .child(body)
     }
+}
+
+/// A step with one column: its question, a line under it, then `body`.
+fn single(heading: &'static str, intro: &'static str, body: AnyElement, theme: &Theme) -> AnyElement {
+    v_flex()
+        .id("step-body")
+        .size_full()
+        .overflow_y_scroll()
+        .px(cv(28.))
+        .pt(cv(22.))
+        .pb(cv(20.))
+        .gap_4()
+        .child(page_heading(heading.into(), intro.into(), theme))
+        .child(body)
+        .into_any_element()
+}
+
+/// A page's name and the line under it.
+fn page_heading(title: String, intro: AnyElement, theme: &Theme) -> impl IntoElement + use<> {
+    v_flex()
+        .gap(cv(2.))
+        .child(div().id("page-title").font_weight(FontWeight::SEMIBOLD).child(title))
+        .child(div().text_color(theme.muted_foreground).child(intro))
+}
+
+/// Two fields side by side; a missing second one leaves its half empty.
+fn pair(a: AnyElement, b: Option<AnyElement>) -> impl IntoElement + use<> {
+    h_flex()
+        .w_full()
+        .gap(cv(18.))
+        .items_start()
+        .child(div().flex_1().min_w_0().child(a))
+        .child(div().flex_1().min_w_0().children(b))
 }
 
 impl ConnectionDialog {
@@ -410,43 +437,205 @@ impl ConnectionDialog {
         (*f == focus).then(|| div().text_xs().text_color(cx.theme().danger).child(message.clone()).into_any_element())
     }
 
-    fn render_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let _ = window;
+    /// What agents may do here, in words ("Ask before writes"), and whether
+    /// it is set on this connection.
+    fn agents_label(&self, cx: &App) -> String {
+        let prefs = &jnana_ui::AppPrefs::global(cx).prefs().agents;
+        let production = self.profile.environment == Some(Environment::Production);
+        match self.agent_access.filter(|_| !production) {
+            Some(a) => a.label().to_string(),
+            None => prefs.access.get(self.profile.environment).label().to_string(),
+        }
+    }
+
+    /// Whether Edit changed what agents may do on this connection.
+    pub(crate) fn agents_changed(&self, cx: &App) -> bool {
+        let Kind::Edit { original, .. } = &self.kind else { return false };
+        let saved = jnana_ui::AppPrefs::global(cx).prefs().agents.per_connection.get(&original.id).copied();
+        let production = self.profile.environment == Some(Environment::Production);
+        saved != self.agent_access.filter(|_| !production)
+    }
+
+    /// The agents' access as it was before this edit, for "Was:".
+    fn agents_was(&self, cx: &App) -> Option<String> {
+        let Kind::Edit { original, .. } = &self.kind else { return None };
+        if !self.agents_changed(cx) {
+            return None;
+        }
+        let prefs = &jnana_ui::AppPrefs::global(cx).prefs().agents;
+        Some(match prefs.per_connection.get(&original.id) {
+            Some(a) => format!("Was: {}", a.label()),
+            None => format!("Was: As its environment ({})", prefs.access.get(original.environment).label()),
+        })
+    }
+
+    /// What stops the connection from working, page by page.
+    pub(crate) fn problems(&self, cx: &App) -> Vec<Problem> {
+        let mut out = Vec::new();
+        if let Some((focus, message)) = &self.field_error {
+            let page = match focus {
+                super::Focus::SshHost => Page::Ssh,
+                super::Focus::RowLimit | super::Focus::Timeout => Page::Safety,
+                _ => Page::Connection,
+            };
+            out.push(Problem { page, short: message.clone(), long: message.clone() });
+        }
+        if let Some(e) = &self.advanced_error {
+            out.push(Problem { page: self.page, short: e.clone(), long: e.clone() });
+        }
+        if self.ssh_on && self.ssh_kind == SshKind::KeyFile {
+            let typed = self.inputs.ssh_key.read(cx).value().to_string();
+            if logic::key_file_problem(&typed).is_some() {
+                let short = if typed.trim().is_empty() { "No key file" } else { "Key file missing" };
+                out.push(Problem { page: Page::Ssh, short: short.into(), long: format!("SSH tunnel: {}.", short.to_lowercase()) });
+            }
+        }
+        if let Some(copy) = self.attempt.error() {
+            let page = if copy.fix.as_ref().is_some_and(|(f, _)| matches!(f, Fix::EditSsh)) { Page::Ssh } else { Page::Connection };
+            out.push(Problem { page, short: copy.title.clone(), long: copy.title.clone() });
+        }
+        out
+    }
+
+    /// The page list at the left: each page's name, what is set there (in
+    /// red when something there is wrong), and a dot when Edit changed it.
+    fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let p = self.preview_profile(cx);
+        let agents = self.agents_label(cx).to_lowercase();
+        let changed: Vec<Page> = match &self.kind {
+            Kind::Edit { original, .. } => {
+                let mut pages: Vec<Page> = logic::changes(original, &p).iter().map(|c| c.page()).collect();
+                if self.agents_changed(cx) {
+                    pages.push(Page::Safety);
+                }
+                pages
+            }
+            _ => Vec::new(),
+        };
+        let problems = self.problems(cx);
+        let clickable = self.step == Step::Form;
+        v_flex()
+            .id("pages")
+            .w(cv(NAV_WIDTH))
+            .flex_none()
+            .h_full()
+            .p(cv(10.))
+            .gap(cv(2.))
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.border)
+            .children(Page::ALL.into_iter().map(|page| {
+                let selected = clickable && self.page == page;
+                let problem = problems.iter().find(|x| x.page == page);
+                let summary = problem.map_or_else(|| logic::page_summary(page, &p, &agents), |x| x.short.clone());
+                h_flex()
+                    .id(ElementId::Name(format!("page-{}", page.id()).into()))
+                    .test_support()
+                    .gap_2()
+                    .px(cv(10.))
+                    .py(cv(7.))
+                    .rounded(theme.radius)
+                    .when(selected, |r| r.bg(selection_tint(&theme)))
+                    .when(clickable && !selected, |r| r.hover(|r| r.bg(theme.list_hover)))
+                    .when(clickable, |r| r.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.show_page(page, cx))))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().child(page.title(p.engine)))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .truncate()
+                                    .text_color(if problem.is_some() { theme.danger } else { theme.muted_foreground })
+                                    .child(summary),
+                            ),
+                    )
+                    .when(changed.contains(&page), |r| r.child(div().size(cv(6.)).flex_none().rounded_full().bg(theme.primary)))
+            }))
+    }
+
+    /// The page at the right of the form.
+    fn render_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let page = self.page;
+        let engine = self.profile.engine;
+        let intro: AnyElement = match (&self.origin, page, &self.kind) {
+            (Origin::Paste, Page::Connection, Kind::New) => filled_note("Filled from the connection string.".into(), &theme),
+            (Origin::Local(product), Page::Connection, Kind::New) => filled_note(format!("Filled from {product} on this computer."), &theme),
+            (Origin::Manual, Page::Connection, Kind::New) => {
+                div().child("Only Host, User and Password are needed. The other pages have sensible defaults.").into_any_element()
+            }
+            _ => div().child(page.intro()).into_any_element(),
+        };
+        let content: AnyElement = match page {
+            Page::Connection => self.render_connection(cx).into_any_element(),
+            Page::Safety => self.render_section_body(SectionKey::Safety, cx),
+            _ => {
+                let keys = page.sections(engine);
+                let titled = keys.len() > 1;
+                let parts: Vec<AnyElement> = keys
+                    .iter()
+                    .map(|key| {
+                        let body = self.render_section_body(*key, cx);
+                        if titled {
+                            v_flex().gap(cv(8.)).child(label(key.title())).child(body).into_any_element()
+                        } else {
+                            body
+                        }
+                    })
+                    .collect();
+                let mut col = v_flex().gap(cv(20.)).children(parts);
+                if let Some(e) = &self.advanced_error {
+                    col = col.child(div().text_xs().text_color(theme.danger).child(e.clone()));
+                }
+                col.into_any_element()
+            }
+        };
+        v_flex()
+            .id(ElementId::Name(format!("page-body-{}", page.id()).into()))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .px(cv(26.))
+            .pt(cv(20.))
+            .pb(cv(24.))
+            .gap(cv(14.))
+            .child(page_heading(page.title(engine), intro, &theme))
+            .child(content)
+            .into_any_element()
+    }
+
+    /// The Connection page: where to connect and who signs in, two fields
+    /// to a row; Name and Environment first on a saved connection, after
+    /// the sign-in on a new one.
+    fn render_connection(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let engine = self.profile.engine;
         let mono = theme.mono_font_family.clone();
-        let mut col = v_flex().id("form").gap_4();
-
-        // Where the details came from.
-        let filled = match &self.origin {
-            Origin::Paste => Some("Filled from the connection string.".to_string()),
-            Origin::Local(product) => Some(format!("Filled from {product} on this computer.")),
-            _ => None,
+        let p = self.preview_profile(cx);
+        let changes = match &self.kind {
+            Kind::Edit { original, .. } => logic::changes(original, &p),
+            _ => Vec::new(),
         };
-        if let Some(text) = filled.filter(|_| matches!(self.kind, Kind::New)) {
-            col = col.child(
-                h_flex()
-                    .id("filled-note").test_support()
-                    .gap_2()
-                    .text_xs()
-                    .text_color(theme.success)
-                    .child(Icon::new(IconName::Check).xsmall())
-                    .child(text),
-            );
-        }
+        let was = |label: &str| logic::was(&changes, label).map(|w| hint(w, &theme).into_any_element());
+        let new = matches!(self.kind, Kind::New);
 
-        // Name and environment, when the connection already has them.
-        if matches!(self.kind, Kind::Edit { .. } | Kind::Duplicate { .. }) {
-            col = col.child(field(label("Name"), Input::new(&self.inputs.name).id("name")));
-            col = col.child(self.render_environment(cx));
-            if matches!(self.kind, Kind::Edit { .. }) {
-                col = col.child(self.render_agent_access(cx));
-            }
-        }
+        let name = {
+            let below = if new { Some(hint("From the database and host until you change it.", &theme).into_any_element()) } else { was("Name") };
+            field(label("Name"), Input::new(&self.inputs.name).id("name")).children(below).into_any_element()
+        };
+        let environment = {
+            let below = if new && !self.env_chosen { Some(hint("Guessed from the host.", &theme).into_any_element()) } else { was("Environment") };
+            self.render_environment(cx).children(below).into_any_element()
+        };
 
+        let mut cells: Vec<AnyElement> = Vec::new();
         // Host.
         let error_host = self.error_at(ErrorPlace::Host, cx);
-        if !self.is_tns() {
+        let host_cell = (!self.is_tns()).then(|| {
             let typed = self.inputs.host.read(cx).value().to_string();
             let suffix = self.port.filter(|_| !typed.contains(':') || typed.starts_with('[') && !typed.contains("]:")).map(|p| format!(":{p}"));
             let mut host = Input::new(&self.inputs.host).id("host").aria_label("Host");
@@ -459,26 +648,27 @@ impl ConnectionDialog {
             if error_host.is_some() {
                 host = host.border_color(theme.danger);
             }
-            let below = match (error_host, self.field_message(super::Focus::Host, cx)) {
-                (Some(e), _) => e,
-                (None, Some(m)) => m,
-                (None, None) => hint(format!("Add :port if it isn’t {}.", engine.default_port()), &theme).into_any_element(),
-            };
-            col = col.child(field(label("Host"), host).child(below));
+            let below = error_host.or_else(|| self.field_message(super::Focus::Host, cx)).or_else(|| was("Host")).or_else(|| was("Port"));
+            field(label("Host"), host).children(below).into_any_element()
+        });
+        let user = field(label("User"), Input::new(&self.inputs.user).id("user")).children(was("User")).into_any_element();
+        let pass_error = self.attempt.error().is_some_and(|e| e.place == ErrorPlace::Password);
+        let mut password = Input::new(&self.inputs.password).id("password").aria_label("Password");
+        if pass_error {
+            password = password.border_color(theme.danger);
+        } else if !matches!(self.kind, Kind::Edit { .. }) {
+            password = password.mask_toggle();
         }
-
+        let password = field(label("Password"), password).children(self.error_at(ErrorPlace::Password, cx)).into_any_element();
         match engine {
             Engine::Postgres | Engine::MySql => {
                 let l = if engine == Engine::MySql { label_with("Database", "(optional)", &theme) } else { label("Database") };
-                let mut f = field(l, Input::new(&self.inputs.database).id("database"));
-                if engine == Engine::MySql {
-                    f = f.child(hint(
-                        "In MySQL the database is where tables live; there are no schemas inside it. Leave it empty to pick one after connecting.",
-                        &theme,
-                    ));
-                }
-                f = f.children(self.error_at(ErrorPlace::Database, cx));
-                col = col.child(f);
+                let below = self.error_at(ErrorPlace::Database, cx).or_else(|| was("Database"));
+                let database = field(l, Input::new(&self.inputs.database).id("database")).children(below).into_any_element();
+                cells.extend(host_cell);
+                cells.push(database);
+                cells.push(user);
+                cells.push(password);
             }
             Engine::Oracle => {
                 let by = match self.profile.engine_settings.oracle.connect_by {
@@ -486,89 +676,123 @@ impl ConnectionDialog {
                     OracleConnectBy::Sid => 1,
                     OracleConnectBy::Tns(_) => 2,
                 };
-                col = col.child(field(
+                let connect_by = field(
                     label("Connect by"),
-                    segmented("connect-by", &["Service name", "SID", "TNS alias"], by, cx.listener(|this, ix: &usize, _, cx| {
-                        this.set_oracle_by(*ix, cx)
-                    })),
-                ));
-                if by == 2 {
+                    segmented("connect-by", &["Service name", "SID", "TNS alias"], by, cx.listener(|this, ix: &usize, _, cx| this.set_oracle_by(*ix, cx))),
+                )
+                .children(was("Connect by"))
+                .into_any_element();
+                let target = if by == 2 {
                     let path = crate::core_api::tnsnames_label();
                     let help = if self.tns_aliases.is_empty() {
                         format!("No aliases found in {path}.")
                     } else {
                         format!("From {path}. The alias sets host, port and service.")
                     };
-                    col = col.child(
-                        field(label("TNS alias"), Select::new(&self.tns).id("tns-alias").placeholder("Choose an alias").accessibility_label("TNS alias"))
-                            .child(hint(help, &theme)),
-                    );
+                    field(label("TNS alias"), Select::new(&self.tns).id("tns-alias").placeholder("Choose an alias").accessibility_label("TNS alias"))
+                        .child(hint(help, &theme))
+                        .into_any_element()
                 } else {
-                    let (l, h) = if by == 0 {
-                        ("Service name", "The name the database registers with its listener. A SID is the older way to name it.")
-                    } else {
-                        ("SID", "The instance name. Newer databases are reached by service name.")
-                    };
-                    col = col.child(
-                        field(label(l), Input::new(&self.inputs.database).id("database").font_family(mono.clone()))
-                            .child(hint(h, &theme)),
-                    );
+                    let l = if by == 0 { "Service name" } else { "SID" };
+                    let below = self.error_at(ErrorPlace::Database, cx).or_else(|| was("Service"));
+                    field(label(l), Input::new(&self.inputs.database).id("database").font_family(mono.clone())).children(below).into_any_element()
+                };
+                let sysdba = self.profile.engine_settings.oracle.connect_as == OracleConnectAs::Sysdba;
+                let connect_as = field(
+                    label_with("Connect as", "(optional)", &theme),
+                    segmented("connect-as", &["Normal", "SYSDBA"], sysdba as usize, cx.listener(|this, ix: &usize, _, cx| this.set_oracle_as(*ix == 1, cx))),
+                )
+                .children(was("Connect as"))
+                .into_any_element();
+                match host_cell {
+                    Some(host) => cells.extend([host, connect_by, target, connect_as, user, password]),
+                    None => cells.extend([connect_by, target, user, password, connect_as]),
                 }
             }
         }
+        let keep = self.render_keep_password(cx).children(was("Password from")).into_any_element();
+        let preview = self.render_preview(cx).into_any_element();
 
-        // User and password.
-        let pass_error = self.attempt.error().is_some_and(|e| e.place == ErrorPlace::Password);
-        let user_placeholder = engine.default_user();
-        let _ = user_placeholder;
-        let mut password = Input::new(&self.inputs.password).id("password").aria_label("Password");
-        if pass_error {
-            password = password.border_color(theme.danger);
-        } else if !matches!(self.kind, Kind::Edit { .. }) {
-            password = password.mask_toggle();
-        }
-        col = col.child(
-            h_flex()
-                .gap_3()
-                .items_start()
-                .child(field(label("User"), Input::new(&self.inputs.user).id("user")).flex_1())
-                .child(field(label("Password"), password).flex_1()),
-        );
-        if engine == Engine::Oracle {
-            let sysdba = self.profile.engine_settings.oracle.connect_as == OracleConnectAs::Sysdba;
-            col = col.child(field(
-                label_with("Connect as", "(optional)", &theme),
-                h_flex()
-                    .gap(cv(10.))
-                    .child(segmented_compact("connect-as", &["Normal", "SYSDBA"], sysdba as usize, cx.listener(|this, ix: &usize, _, cx| {
-                        this.set_oracle_as(*ix == 1, cx)
-                    })))
-                    .child(hint("SYSDBA is the administrator sign-in.", &theme)),
-            ));
-        }
-        if pass_error {
-            col = col.children(self.error_at(ErrorPlace::Password, cx));
+        let mut ordered: Vec<AnyElement> = Vec::new();
+        if new {
+            ordered.extend(cells);
+            ordered.push(name);
+            ordered.push(environment);
         } else {
-            col = col.child(self.render_keep_password(cx));
+            ordered.push(name);
+            ordered.push(environment);
+            ordered.extend(cells);
         }
+        ordered.push(keep);
+        ordered.push(preview);
+        ordered.push(self.render_tab_colour(&changes, cx).into_any_element());
 
-        // Advanced options.
-        col = col.child(self.render_advanced(cx));
-
-        // The checklist while connecting (and after), else the live string.
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut it = ordered.into_iter();
+        while let Some(a) = it.next() {
+            rows.push(pair(a, it.next()).into_any_element());
+        }
+        let mut col = v_flex().id("form").gap(cv(14.)).children(rows);
+        if self.profile.environment == Some(Environment::Production) && !matches!(self.kind, Kind::Edit { .. }) {
+            col = col.child(
+                div()
+                    .id("production-line")
+                    .test_support()
+                    .px_3()
+                    .py(cv(8.))
+                    .rounded(theme.radius)
+                    .text_xs()
+                    .bg(warning_tint(&theme))
+                    .child("Production: commits wait for your OK and a lost session waits for you. Change them on Safety and agents."),
+            );
+        }
         if let Some(rows) = self.attempt.rows() {
             col = col.child(self.render_checklist(rows, &theme));
-            if let Attempt::Tested { summary, .. } = &self.attempt {
+            if let Attempt::Tested { summary, .. } = &self.attempt
+                && !summary.is_empty()
+            {
                 col = col.child(ok_line("tested", summary.clone(), &theme));
             }
             col = col.children(self.error_at(ErrorPlace::Checklist, cx));
-        } else {
-            col = col.child(self.render_preview(cx));
         }
         col
     }
 
-    fn render_environment(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_tab_colour(&self, changes: &[logic::Change], cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let swatches = logic::COLORS.iter().enumerate().map(|(ix, color)| {
+            let color = *color;
+            let on = self.profile.color == color;
+            let fill = match color {
+                None => None,
+                Some(jnana_db::TabColor::Blue) => Some(theme.primary),
+                Some(jnana_db::TabColor::Green) => Some(theme.success),
+                Some(jnana_db::TabColor::Amber) => Some(theme.warning),
+                Some(jnana_db::TabColor::Red) => Some(theme.danger),
+            };
+            let dot = div()
+                .size(cv(18.))
+                .rounded_full()
+                .map(|d| match fill {
+                    Some(c) => d.bg(c),
+                    None => d.border_1().border_dashed().border_color(theme.muted_foreground),
+                })
+                .when(on, |d| d.border_2().border_color(theme.primary));
+            Button::new(("tab-colour", ix))
+                .ghost()
+                .compact()
+                .rounded(gpui_kit::component::button::ButtonRounded::Large)
+                .accessibility_label(logic::color_label(color))
+                .tooltip(logic::color_label(color))
+                .toggled(on)
+                .child(dot)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_color(color, cx)))
+        });
+        field(label_with("Tab colour", "(optional)", &theme), h_flex().gap_1().children(swatches))
+            .children(logic::was(changes, "Tab colour").map(|w| hint(w, &theme)))
+    }
+
+    fn render_environment(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let selected = logic::ENVIRONMENTS.iter().position(|e| *e == self.profile.environment).unwrap_or(0);
         field(
             label("Environment"),
@@ -580,7 +804,7 @@ impl ConnectionDialog {
 
     /// Agents: what an agent may do here, as its environment says or set
     /// on this connection (phase 10, board "Ask before writes").
-    fn render_agent_access(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_agent_access(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let theme = cx.theme().clone();
         let prefs = &jnana_ui::AppPrefs::global(cx).prefs().agents;
         let env_access = prefs.access.get(self.profile.environment);
@@ -617,7 +841,7 @@ impl ConnectionDialog {
         field(label("Agents"), h_flex().child(button)).child(hint(note, &theme))
     }
 
-    fn render_keep_password(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_keep_password(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
         let theme = cx.theme().clone();
         let source = self.profile.password_source;
         field(
@@ -728,81 +952,6 @@ impl ConnectionDialog {
         }))
     }
 
-    fn render_advanced(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
-        let p = self.preview_profile(cx);
-        let open = self.advanced_open;
-        let toggle = Button::new("advanced-options")
-            .ghost()
-            .w_full()
-            .px(cv(2.))
-            .justify_start()
-            .aria_expanded(open)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_advanced(cx)))
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(div().font_weight(FontWeight::MEDIUM).child("Advanced options"))
-                    .child(div().text_color(theme.muted_foreground).child(logic::advanced_summary(&p)))
-                    .child(div().flex_1())
-                    .child(Icon::new(if open { IconName::ChevronUp } else { IconName::ChevronDown }).small().text_color(theme.muted_foreground)),
-            );
-        let mut col = v_flex().gap_2().child(toggle);
-        if open {
-            let keys = SectionKey::for_engine(p.engine);
-            let last = keys.len() - 1;
-            let sections: Vec<AnyElement> = keys
-                .iter()
-                .enumerate()
-                .map(|(ix, key)| self.render_section(*key, &p, ix == last, cx).into_any_element())
-                .collect();
-            col = col.child(
-                v_flex()
-                    .id("advanced-sections")
-                    .rounded(theme.radius_lg)
-                    .border_1()
-                    .border_color(theme.border)
-                    .overflow_hidden()
-                    .children(sections),
-            );
-            if let Some(e) = &self.advanced_error {
-                col = col.child(div().text_xs().text_color(theme.danger).child(e.clone()));
-            }
-        }
-        col
-    }
-
-    fn render_section(&mut self, key: SectionKey, p: &jnana_db::ConnectionProfile, last: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
-        let open = self.open_section == Some(key);
-        let summary = logic::section_summary(key, p, self.tns_aliases.len());
-        let head = Button::new(ElementId::Name(format!("section-{}", key.id()).into()))
-            .ghost()
-            .w_full()
-            .h(cv(36.))
-            .px_3()
-            .justify_start()
-            .rounded(gpui_kit::component::button::ButtonRounded::None)
-            .aria_expanded(open)
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(key, cx)))
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).xsmall().text_color(theme.muted_foreground))
-                    .child(div().font_weight(FontWeight::MEDIUM).child(key.title()))
-                    .child(div().flex_1())
-                    .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(summary)),
-            );
-        let body = open.then(|| self.render_section_body(key, cx));
-        v_flex()
-            .when(!last, |s| s.border_b_1().border_color(theme.border))
-            .when(open, |s| s.bg(theme.group_box))
-            .child(head)
-            .when_some(body, |s, body| s.child(v_flex().gap(cv(14.)).pt_1().pr(cv(14.)).pb_4().pl(cv(32.)).child(body)))
-    }
-
     fn render_section_body(&mut self, key: SectionKey, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let mono = theme.mono_font_family.clone();
@@ -821,21 +970,38 @@ impl ConnectionDialog {
                     SshKind::Password => 2,
                 };
                 let mut body = v_flex().gap(cv(14.)).child(
-                    gpui_kit::component::checkbox::Checkbox::new("ssh-on")
-                        .label("Connect through an SSH tunnel")
-                        .checked(self.ssh_on)
-                        .on_change(cx.listener(|this, on: &bool, window, cx| this.set_ssh_on(*on, window, cx))),
+                    h_flex()
+                        .items_start()
+                        .gap_3()
+                        .pb(cv(12.))
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .gap(cv(2.))
+                                .child("Connect through an SSH tunnel")
+                                .child(hint("Jnana opens the tunnel, then reaches the host on the Connection page through it.", &theme)),
+                        )
+                        .child(
+                            Switch::new("ssh-on")
+                                .checked(self.ssh_on)
+                                .accessibility_label("Connect through an SSH tunnel")
+                                .on_change(cx.listener(|this, on: &bool, window, cx| this.set_ssh_on(*on, window, cx))),
+                        ),
                 );
                 if self.ssh_on {
                     let credential: AnyElement = match self.ssh_kind {
-                        SshKind::KeyFile => field(
-                            label("Key file"),
-                            h_flex()
-                                .gap_2()
-                                .child(Input::new(&i.ssh_key).id("ssh-key").font_family(mono.clone()).flex_1())
-                                .child(choose("ssh-key-choose", i.ssh_key.clone(), false, cx)),
-                        )
-                        .into_any_element(),
+                        SshKind::KeyFile => {
+                            let problem = logic::key_file_problem(i.ssh_key.read(cx).value());
+                            let mut key = Input::new(&i.ssh_key).id("ssh-key").font_family(mono.clone()).flex_1();
+                            if problem.is_some() {
+                                key = key.border_color(theme.danger);
+                            }
+                            field(label("Key file"), h_flex().gap_2().child(key).child(choose("ssh-key-choose", i.ssh_key.clone(), false, cx)))
+                                .children(problem.map(|m| div().id("ssh-key-problem").test_support().text_xs().text_color(theme.danger).child(m)))
+                                .into_any_element()
+                        }
                         SshKind::Password => field(label("SSH password"), Input::new(&i.ssh_secret).id("ssh-password")).into_any_element(),
                         SshKind::Agent => hint("Uses the keys your SSH agent holds (SSH_AUTH_SOCK).", &theme).into_any_element(),
                     };
@@ -961,11 +1127,20 @@ impl ConnectionDialog {
                     .into_any_element()
             }
             SectionKey::Safety => {
+                let changes = match &self.kind {
+                    Kind::Edit { original, .. } => logic::changes(original, &self.preview_profile(cx)),
+                    _ => Vec::new(),
+                };
+                let was = |label: &str| logic::was(&changes, label).map(|w| hint(w, &theme).text_color(theme.primary));
                 let toggle = |id: &'static str, name: &'static str, help: &'static str, on: bool, set: fn(&mut ConnectionDialog, bool), cx: &mut Context<Self>| {
+                    let was = was(name);
                     h_flex()
                         .items_start()
                         .gap_3()
-                        .child(v_flex().flex_1().gap(cv(2.)).child(name).child(hint(help, &theme)))
+                        .pb(cv(12.))
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(v_flex().flex_1().gap(cv(2.)).child(name).child(hint(help, &theme)).children(was))
                         .child(
                             Switch::new(id)
                                 .checked(on)
@@ -1069,7 +1244,10 @@ impl ConnectionDialog {
                         h_flex()
                             .items_start()
                             .gap_3()
-                            .child(v_flex().flex_1().gap(cv(2.)).child("Confirm commits").child(hint(help, &theme)))
+                            .pb(cv(12.))
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .child(v_flex().flex_1().gap(cv(2.)).child("Confirm commits").child(hint(help, &theme)).children(was("Confirm commits")))
                             .child(
                                 Switch::new("confirm-commits")
                                     .checked(self.profile.confirm_commits || production)
@@ -1081,15 +1259,6 @@ impl ConnectionDialog {
                                     })),
                             )
                     })
-                    // Phase 7: on by default everywhere, Production included.
-                    .child(toggle(
-                        "keep-results",
-                        logic::KEEP_RESULTS_LABEL,
-                        logic::KEEP_RESULTS_HINT,
-                        self.profile.keep_results,
-                        |this, on| this.profile.keep_results = on,
-                        cx,
-                    ))
                     .child(
                         field(
                             h_flex()
@@ -1121,15 +1290,30 @@ impl ConnectionDialog {
                                 }),
                             ),
                         )
-                        .child(hint(logic::RECONNECT_HINT, &theme)),
+                        .child(hint(logic::RECONNECT_HINT, &theme))
+                        .children(was("Reconnect")),
                     )
                     .child(
                         h_flex()
                             .gap_3()
-                            .child(field(label("Row limit"), Input::new(&i.row_limit).id("row-limit").font_family(mono.clone())).flex_1())
-                            .child(field(label("Statement timeout"), Input::new(&i.timeout).id("statement-timeout").font_family(mono.clone())).flex_1()),
+                            .items_start()
+                            .child(field(label("Row limit"), Input::new(&i.row_limit).id("row-limit").font_family(mono.clone())).children(was("Row limit")).flex_1())
+                            .child(
+                                field(label_with("Statement timeout", "(optional)", &theme), Input::new(&i.timeout).id("statement-timeout").font_family(mono.clone()))
+                                    .children(was("Timeout"))
+                                    .flex_1(),
+                            ),
                     )
-                    .child(hint("Production connections always confirm commits.", &theme))
+                    // Phase 7: on by default everywhere, Production included.
+                    .child(toggle(
+                        "keep-results",
+                        logic::KEEP_RESULTS_LABEL,
+                        logic::KEEP_RESULTS_HINT,
+                        self.profile.keep_results,
+                        |this, on| this.profile.keep_results = on,
+                        cx,
+                    ))
+                    .child(self.render_agent_access(cx).children(self.agents_was(cx).map(|w| hint(w, &theme).text_color(theme.primary))))
                     .into_any_element()
             }
             SectionKey::Connections => {
@@ -1261,80 +1445,6 @@ impl ConnectionDialog {
             .children(rows)
     }
 
-    fn render_save(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
-        let env = self.profile.environment;
-        let selected = logic::ENVIRONMENTS.iter().position(|e| *e == env).unwrap_or(0);
-        let production = env == Some(Environment::Production);
-        let swatches = logic::COLORS.iter().enumerate().map(|(ix, color)| {
-            let color = *color;
-            let on = self.profile.color == color;
-            let fill = match color {
-                None => None,
-                Some(jnana_db::TabColor::Blue) => Some(theme.primary),
-                Some(jnana_db::TabColor::Green) => Some(theme.success),
-                Some(jnana_db::TabColor::Amber) => Some(theme.warning),
-                Some(jnana_db::TabColor::Red) => Some(theme.danger),
-            };
-            let dot = div()
-                .size(cv(22.))
-                .rounded_full()
-                .map(|d| match fill {
-                    Some(c) => d.bg(c),
-                    None => d.border_1().border_dashed().border_color(theme.muted_foreground),
-                })
-                .when(on, |d| d.border_2().border_color(theme.primary));
-            Button::new(("tab-colour", ix))
-                .ghost()
-                .compact()
-                .rounded(gpui_kit::component::button::ButtonRounded::Large)
-                .accessibility_label(logic::color_label(color))
-                .tooltip(logic::color_label(color))
-                .toggled(on)
-                .child(dot)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_color(color, cx)))
-        });
-        let mut col = v_flex()
-            .id("save-as")
-            .gap_4()
-            .children(self.connected.clone().map(|s| ok_line("connected", s, &theme)))
-            .child(field(label("Name"), Input::new(&self.inputs.save_name).id("save-name")))
-            .child(
-                field(
-                    label("Environment"),
-                    segmented("save-environment", &["None", "Development", "Staging", "Production"], selected, cx.listener(|this, ix: &usize, _, cx| {
-                        this.set_environment(logic::ENVIRONMENTS[*ix], cx)
-                    })),
-                )
-                .child(hint("Guessed from the host.", &theme)),
-            );
-        if production {
-            col = col.child(
-                v_flex()
-                    .id("production-line").test_support()
-                    .gap(cv(10.))
-                    .px_3()
-                    .py(cv(10.))
-                    .rounded(theme.radius_lg)
-                    .text_xs()
-                    .bg(warning_tint(&theme))
-                    .child("Production: commits are confirmed. Change in Advanced.")
-                    .child(
-                        h_flex().gap_3().child(div().flex_1().child("Confirm commits")).child(
-                            Switch::new("save-confirm-commits")
-                                .checked(self.profile.confirm_commits)
-                                .accessibility_label("Confirm commits")
-                                .on_change(cx.listener(|this, on: &bool, _, cx| {
-                                    this.profile.confirm_commits = *on;
-                                    cx.notify();
-                                })),
-                        ),
-                    ),
-            );
-        }
-        col.child(field(label_with("Tab colour", "(optional)", &theme), h_flex().gap_2().children(swatches)))
-    }
-
     fn render_pick(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let filter = self.inputs.pick_filter.read(cx).value().trim().to_ascii_lowercase();
@@ -1378,18 +1488,31 @@ impl ConnectionDialog {
             };
             field(label(title), list("schemas", &self.schemas, &self.picked_schema, |this, s, cx| this.pick_schema(s, cx), cx)).flex_1()
         });
+        let many = matches!(&self.databases, Loading::Ready(l) if l.len() > 12) || matches!(&self.schemas, Loading::Ready(l) if l.len() > 12);
+        let name = self.profile.display_name();
+        let checklist = self.attempt.rows().map(|rows| self.render_checklist(rows, &theme));
         v_flex()
             .id("pick")
-            .gap_4()
-            .children(self.connected.clone().map(|s| ok_line("connected", s, &theme)))
-            .child(
-                Input::new(&self.inputs.pick_filter)
-                    .id("pick-filter")
-                    .prefix(Icon::new(IconName::Search).small().text_color(theme.muted_foreground))
-                    .aria_label("Filter databases and schemas"),
-            )
-            .child(h_flex().gap_3().items_start().children(db_list).children(schema_list))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .px(cv(26.))
+            .pt(cv(20.))
+            .pb(cv(24.))
+            .gap(cv(14.))
+            .child(page_heading(format!("Connected to {name}"), div().child("Saved. Pick where its first tab opens.").into_any_element(), &theme))
+            .when(many, |c| {
+                c.child(
+                    Input::new(&self.inputs.pick_filter)
+                        .id("pick-filter")
+                        .prefix(Icon::new(IconName::Search).small().text_color(theme.muted_foreground))
+                        .aria_label("Filter databases and schemas"),
+                )
+            })
+            .child(h_flex().gap(cv(18.)).items_start().children(db_list).children(schema_list))
             .child(hint("You can switch later from the path bar.", &theme))
+            .children(checklist)
     }
 }
 

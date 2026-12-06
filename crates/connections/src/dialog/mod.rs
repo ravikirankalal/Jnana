@@ -4,10 +4,12 @@
 //!
 //! One entity, [`ConnectionDialog`], walks the steps: Start (paste, an engine,
 //! find local databases, or enter details) → Which database? → the form
-//! (Connect runs the checklist inline) → Save this connection → Choose a
-//! database. Edit and Duplicate open on the form. The dialog surface is the
+//! (Connect runs the checklist inline, then saves) → Where to start. The
+//! form is one frame for New, Edit and Duplicate (phase 11): a list of pages
+//! at the left (Connection, Safety and agents, SSH tunnel, TLS, the engine's
+//! session, Connections), the page at the right. The dialog surface is the
 //! kit's `Dialog`; its header and footer are built from the entity's state on
-//! every frame so they stay fixed while the body scrolls.
+//! every frame so they stay fixed while the page scrolls.
 
 pub(crate) mod logic;
 mod pickers;
@@ -61,7 +63,7 @@ impl From<StageState> for RowState {
         }
     }
 }
-use logic::{ErrorCopy, SectionKey};
+use logic::{ErrorCopy, Page, SectionKey};
 use pickers::{RecentHostsDelegate, TnsItem};
 pub use start::StartView;
 use start::{StartEvent, StartPanel};
@@ -178,7 +180,7 @@ pub(crate) enum Step {
     Start,
     Engine,
     Form,
-    SaveAs,
+    /// Connected and saved: where its first tab opens.
     Pick,
 }
 
@@ -257,7 +259,8 @@ pub(crate) enum Focus {
     Database,
     Password,
     SshHost,
-    SaveName,
+    RowLimit,
+    Timeout,
     PickFilter,
     Cancel,
 }
@@ -293,7 +296,6 @@ pub(crate) struct Inputs {
     pub nls_date: Entity<InputState>,
     pub nls_timestamp: Entity<InputState>,
     pub nls_numeric: Entity<InputState>,
-    pub save_name: Entity<InputState>,
     pub pick_filter: Entity<InputState>,
 }
 
@@ -319,14 +321,17 @@ pub struct ConnectionDialog {
     pub(crate) recent: Entity<ListState<RecentHostsDelegate>>,
     pub(crate) tns: Entity<SelectState<Vec<TnsItem>>>,
     pub(crate) tns_aliases: Vec<TnsAlias>,
-    pub(crate) advanced_open: bool,
     /// Whether the user picked a reconnect mode; until then it follows the
     /// environment's default (Production: Manual).
     pub(crate) reconnect_chosen: bool,
     /// What agents may do on this connection, set on its own (phase 10);
     /// `None`: as its environment says. Saved with the connection.
     pub(crate) agent_access: Option<jnana_db::AgentAccess>,
-    pub(crate) open_section: Option<SectionKey>,
+    /// The page shown at the right.
+    pub(crate) page: Page,
+    /// Whether the user chose the environment; until then a New connection's
+    /// follows its host.
+    pub(crate) env_chosen: bool,
     pub(crate) ssh_on: bool,
     pub(crate) ssh_kind: SshKind,
     pub(crate) jumps: Vec<SshHop>,
@@ -345,7 +350,11 @@ pub struct ConnectionDialog {
     pub(crate) picked_db: Option<String>,
     pub(crate) picked_schema: Option<String>,
     pub(crate) pending_focus: Option<Focus>,
-    pub(crate) pending_save_name: Option<String>,
+    /// Connected and saved with nothing to pick: open it on the next frame
+    /// (closing the dialog needs the window).
+    pub(crate) pending_finish: bool,
+    /// The suggested name last shown in an empty Name.
+    name_placeholder_shown: String,
     pub(crate) first_engine: FocusHandle,
     pub(crate) cancel_focus: FocusHandle,
     pub(crate) focus_handle: FocusHandle,
@@ -390,7 +399,6 @@ impl ConnectionDialog {
             nls_date: input("Session default", window, cx),
             nls_timestamp: input("Session default", window, cx),
             nls_numeric: input("Session default", window, cx),
-            save_name: input("", window, cx),
             pick_filter: input("Filter", window, cx),
         };
         let row_limit = connections.read(cx).row_limit(cx);
@@ -440,7 +448,6 @@ impl ConnectionDialog {
             &inputs.nls_date,
             &inputs.nls_timestamp,
             &inputs.nls_numeric,
-            &inputs.save_name,
         ];
         for field in fields {
             subscriptions.push(cx.subscribe_in(field, window, |this, _, event: &InputEvent, window, cx| match event {
@@ -498,10 +505,10 @@ impl ConnectionDialog {
             recent,
             tns,
             tns_aliases,
-            advanced_open: false,
             reconnect_chosen: false,
             agent_access: None,
-            open_section: None,
+            page: Page::Connection,
+            env_chosen: false,
             ssh_on: false,
             ssh_kind: SshKind::Agent,
             jumps: Vec::new(),
@@ -517,7 +524,8 @@ impl ConnectionDialog {
             picked_db: None,
             picked_schema: None,
             pending_focus: Some(Focus::Paste),
-            pending_save_name: None,
+            pending_finish: false,
+            name_placeholder_shown: String::new(),
             first_engine: cx.focus_handle(),
             cancel_focus: cx.focus_handle(),
             focus_handle: cx.focus_handle(),
@@ -538,8 +546,7 @@ impl ConnectionDialog {
                     this.fill(&profile, window, cx);
                     this.step = Step::Form;
                     if let Some(section) = section {
-                        this.advanced_open = true;
-                        this.open_section = Some(this.section_key(section));
+                        this.page = Page::of(this.section_key(section));
                     }
                     this.pending_focus = Some(if section == Some(Section::Ssh) { Focus::SshHost } else { Focus::Name });
                 } else {
@@ -583,6 +590,7 @@ impl ConnectionDialog {
             }
         }
         self.kind = Kind::Duplicate { source: source.display_name(), from_edit };
+        self.page = Page::Connection;
         self.origin = Origin::Existing;
         self.fill(&copy, window, cx);
         self.step = Step::Form;
@@ -595,6 +603,8 @@ impl ConnectionDialog {
     pub(crate) fn enter(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
         self.attempt = Attempt::Idle;
         self.field_error = None;
+        self.page = Page::Connection;
+        self.env_chosen = false;
         match entry {
             Entry::Start => {
                 self.step = Step::Start;
@@ -653,6 +663,7 @@ impl ConnectionDialog {
                 self.pending_focus = Some(Focus::Password);
             }
         }
+        self.follow_host(cx);
         cx.notify();
     }
 
@@ -796,9 +807,9 @@ impl ConnectionDialog {
         p.ca_cert = Self::path(&i.tls_ca, cx);
         p.client_cert = Self::path(&i.tls_cert, cx);
         p.client_key = Self::path(&i.tls_key, cx);
-        p.row_limit = logic::parse_row_limit(&Self::value(&i.row_limit, cx)).map_err(|e| (Focus::Name, e))?;
+        p.row_limit = logic::parse_row_limit(&Self::value(&i.row_limit, cx)).map_err(|e| (Focus::RowLimit, e))?;
         p.max_sessions = logic::parse_sessions(&Self::value(&i.sessions, cx), p.max_sessions);
-        p.statement_timeout = logic::parse_timeout(&Self::value(&i.timeout, cx)).map_err(|e| (Focus::Name, e))?;
+        p.statement_timeout = logic::parse_timeout(&Self::value(&i.timeout, cx)).map_err(|e| (Focus::Timeout, e))?;
         let es = &mut p.engine_settings;
         es.postgres.search_path = Self::value(&i.pg_search_path, cx);
         es.postgres.application_name = Self::value(&i.pg_app_name, cx);
@@ -837,6 +848,32 @@ impl ConnectionDialog {
         if matches!(self.attempt, Attempt::Failed { .. } | Attempt::Tested { .. }) {
             self.attempt = Attempt::Idle;
         }
+        self.follow_host(cx);
+        cx.notify();
+    }
+
+    /// A New connection's environment follows its host until the user
+    /// chooses one ("Guessed from the host").
+    fn follow_host(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.kind, Kind::New) || self.env_chosen || self.step != Step::Form {
+            return;
+        }
+        let host = logic::split_host_port(&Self::value(&self.inputs.host, cx)).map(|(h, _)| h).unwrap_or_default();
+        let host = if host.is_empty() { self.profile.host.clone() } else { host };
+        let guess = logic::guess_environment(&host);
+        if guess != self.profile.environment {
+            self.apply_environment(guess);
+        }
+    }
+
+    /// The name a New connection gets when its Name is left empty.
+    pub(crate) fn name_placeholder(&self, cx: &App) -> String {
+        logic::suggested_name(&self.preview_profile(cx))
+    }
+
+    /// Shows `page` at the right.
+    pub(crate) fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
         cx.notify();
     }
 
@@ -883,7 +920,14 @@ impl ConnectionDialog {
         cx.notify();
     }
 
+    /// The user's choice of environment.
     pub(crate) fn set_environment(&mut self, env: Option<Environment>, cx: &mut Context<Self>) {
+        self.env_chosen = true;
+        self.apply_environment(env);
+        cx.notify();
+    }
+
+    fn apply_environment(&mut self, env: Option<Environment>) {
         self.profile.environment = env;
         if env == Some(Environment::Production) {
             self.profile.confirm_commits = true;
@@ -892,7 +936,6 @@ impl ConnectionDialog {
         if !self.reconnect_chosen {
             self.profile.reconnect = jnana_db::ReconnectMode::default_for(env);
         }
-        cx.notify();
     }
 
     /// The user's choice of reconnect mode, kept over the environment's default.
@@ -903,16 +946,6 @@ impl ConnectionDialog {
 
     pub(crate) fn set_color(&mut self, color: Option<TabColor>, cx: &mut Context<Self>) {
         self.profile.color = color;
-        cx.notify();
-    }
-
-    pub(crate) fn toggle_advanced(&mut self, cx: &mut Context<Self>) {
-        self.advanced_open = !self.advanced_open;
-        cx.notify();
-    }
-
-    pub(crate) fn toggle_section(&mut self, key: SectionKey, cx: &mut Context<Self>) {
-        self.open_section = if self.open_section == Some(key) { None } else { Some(key) };
         cx.notify();
     }
 
@@ -1019,7 +1052,6 @@ impl ConnectionDialog {
                     _ => self.connect(false, window, cx),
                 }
             }
-            Step::SaveAs => self.save_and_open(window, cx),
             Step::Pick => self.open_picked(window, cx),
         }
     }
@@ -1079,7 +1111,7 @@ impl ConnectionDialog {
                     self.enter(if to == Step::Engine { Entry::ChooseEngine } else { Entry::Start }, window, cx);
                 }
             },
-            Step::SaveAs | Step::Pick => {
+            Step::Pick => {
                 self.drop_held();
                 self.step = Step::Form;
                 self.attempt = Attempt::Idle;
@@ -1117,6 +1149,7 @@ impl ConnectionDialog {
         self.drop_held();
         let rows = core_api::stages(&profile).into_iter().map(|stage| Row { stage, state: None }).collect();
         self.attempt = Attempt::Running { rows, test_only };
+        self.page = Page::Connection;
         self.field_error = None;
         self.pending_focus = Some(Focus::Cancel);
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<(Stage, StageState)>();
@@ -1184,8 +1217,8 @@ impl ConnectionDialog {
                 } else {
                     self.held = Some(conn);
                     self.connected = Some(summary);
-                    self.profile = profile.clone();
-                    self.enter_save(&profile, cx);
+                    self.attempt = Attempt::Tested { rows, summary: String::new() };
+                    self.saved_after_connect(profile, cx);
                 }
             }
             Err(error) => {
@@ -1249,8 +1282,7 @@ impl ConnectionDialog {
                 }
             }
             Fix::EditSsh => {
-                self.advanced_open = true;
-                self.open_section = Some(SectionKey::Ssh);
+                self.page = Page::Ssh;
                 self.attempt = Attempt::Idle;
                 self.pending_focus = Some(Focus::SshHost);
                 cx.notify();
@@ -1284,35 +1316,31 @@ impl ConnectionDialog {
     // Save and pick
     // -----------------------------------------------------------------------
 
-    pub(crate) fn enter_save(&mut self, profile: &ConnectionProfile, cx: &mut Context<Self>) {
-        let name = if profile.name.trim().is_empty() { logic::suggested_name(profile) } else { profile.name.clone() };
-        // The window isn't at hand in an async completion: the name is set on the next frame.
-        self.pending_save_name = Some(name);
-        if !matches!(self.kind, Kind::Duplicate { .. }) || self.profile.environment.is_none() {
-            let guess = logic::guess_environment(&profile.host);
-            self.set_environment(guess, cx);
+    /// Connect succeeded: the connection is saved under its name (the
+    /// suggested one when Name is empty), then opens, or first asks where
+    /// (phase 11: no separate Save step).
+    pub(crate) fn saved_after_connect(&mut self, mut profile: ConnectionProfile, cx: &mut Context<Self>) {
+        if profile.name.trim().is_empty() {
+            profile.name = logic::suggested_name(&profile);
         }
-        self.step = Step::SaveAs;
-        self.pending_focus = Some(Focus::SaveName);
+        self.profile = profile.clone();
+        ProfileStore::global(cx).update(cx, |s, cx| {
+            s.save(profile.clone(), cx);
+            s.note_recent_host(&profile);
+        });
+        self.step = Step::Pick;
+        self.pending_focus = Some(Focus::PickFilter);
+        if self.needs_pick() {
+            self.load_databases(cx);
+        } else {
+            self.pending_finish = true;
+        }
+        cx.notify();
     }
 
-    /// Whether Save and open needs the database chosen first.
+    /// Whether the user must choose the database before the first tab opens.
     fn needs_pick(&self) -> bool {
         self.held.is_some() && self.profile.engine != Engine::Oracle && self.profile.database.trim().is_empty()
-    }
-
-    pub(crate) fn save_and_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = Self::value(&self.inputs.save_name, cx);
-        self.profile.name = if name.is_empty() { logic::suggested_name(&self.profile) } else { name };
-        if self.needs_pick() {
-            self.step = Step::Pick;
-            self.pending_focus = Some(Focus::PickFilter);
-            self.load_databases(cx);
-            cx.notify();
-            return;
-        }
-        let profile = self.profile.clone();
-        self.finish(profile, None, true, window, cx);
     }
 
     fn load_databases(&mut self, cx: &mut Context<Self>) {
@@ -1539,8 +1567,15 @@ impl ConnectionDialog {
 
     /// Applies the focus a step change asked for (needs the window).
     pub(crate) fn apply_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(name) = self.pending_save_name.take() {
-            self.inputs.save_name.update(cx, |s, cx| s.set_value(name, window, cx));
+        if std::mem::take(&mut self.pending_finish) {
+            let profile = self.profile.clone();
+            self.finish(profile, None, true, window, cx);
+            return;
+        }
+        let placeholder = self.name_placeholder(cx);
+        if self.step == Step::Form && matches!(self.kind, Kind::New) && self.name_placeholder_shown != placeholder {
+            self.name_placeholder_shown = placeholder.clone();
+            self.inputs.name.update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
         }
         let Some(focus) = self.pending_focus.take() else { return };
         let handle = match focus {
@@ -1555,7 +1590,8 @@ impl ConnectionDialog {
             Focus::Database => self.inputs.database.focus_handle(cx),
             Focus::Password => self.inputs.password.focus_handle(cx),
             Focus::SshHost => self.inputs.ssh_host.focus_handle(cx),
-            Focus::SaveName => self.inputs.save_name.focus_handle(cx),
+            Focus::RowLimit => self.inputs.row_limit.focus_handle(cx),
+            Focus::Timeout => self.inputs.timeout.focus_handle(cx),
             Focus::PickFilter => self.inputs.pick_filter.focus_handle(cx),
             Focus::Cancel => self.cancel_focus.clone(),
         };
