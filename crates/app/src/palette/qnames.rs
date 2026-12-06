@@ -156,6 +156,8 @@ pub fn summary_name(summary: &QuerySummary, last: Option<&RunRecord>) -> Option<
         _ => return None,
     };
     q.was = last.and_then(|r| r.name_was.clone()).filter(|w| !w.trim().is_empty() && *w != q.name.as_ref()).map(Into::into);
+    // An agent's reason for its latest run: the preview's Why.
+    q.why = last.and_then(|r| r.reason.clone()).filter(|w| !w.trim().is_empty()).map(Into::into);
     Some(q)
 }
 

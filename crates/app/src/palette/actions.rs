@@ -121,7 +121,10 @@ pub fn actions_for(item: &Item) -> Vec<ActionEntry> {
             if open_place(item) != OpenPlace::NewTab {
                 out.push(entry(A::RenameQuery, "Rename…", AppIcon::Write, None));
             }
-            out.push(entry(A::ShowResultHistory, "Show all runs", AppIcon::ResultHistory, None));
+            // Jnana's own reads are not in History: no runs to show there.
+            if !item.q.as_ref().is_some_and(|q| q.by_jnana) {
+                out.push(entry(A::ShowResultHistory, "Show all runs", AppIcon::ResultHistory, None));
+            }
             out.push(entry(A::Copy, "Copy SQL", AppIcon::Copy, copy));
             out
         }

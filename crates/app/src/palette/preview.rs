@@ -190,6 +190,13 @@ fn query_place(
 ) -> String {
     let conn = if item.conn_name.is_empty() || item.conn_name.as_ref() == "—" { None } else { Some(item.conn_name.as_ref()) };
     let file_name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    if q.by_jnana {
+        // From the Activity log: Jnana's own read, not the user's query.
+        return match conn {
+            Some(conn) => format!("Jnana’s own read on {conn}"),
+            None => "Jnana’s own read".into(),
+        };
+    }
     let (what, line) = match (tab, file) {
         (Some(t), _) => (t.file.as_deref().map(file_name).unwrap_or_else(|| "query tab".into()), Some(t.line)),
         (None, Some(f)) if f.exists => (file_name(&f.path), file_line.flatten()),

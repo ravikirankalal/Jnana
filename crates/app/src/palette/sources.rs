@@ -561,6 +561,83 @@ pub fn query_items(
     items
 }
 
+/// What a folded row of Jnana's own reads is called (boards RowAnatomy,
+/// Activity).
+pub const JNANA_READS: &str = "Jnana read the catalog";
+
+/// Statements of the Activity log read for Jnana's own reads at most.
+const LOG_READ: usize = 2_000;
+
+/// Jnana's own reads on `connection` from the Activity log (History never
+/// records them, HLD D14): one row per statement, its runs folded in as
+/// Activity folds them, named "Jnana read the catalog". Shown only while
+/// "Show Jnana's reads" is on.
+pub fn jnana_read_items(entries: &[jnana_db::ActivityEntry], connection: Option<Uuid>, conn_name: &str) -> Vec<Item> {
+    let Some(connection) = connection else { return Vec::new() };
+    let local_now = chrono::Local::now();
+    // Newest first, as Activity builds its rows.
+    let mine: Vec<jnana_db::ActivityEntry> = entries
+        .iter()
+        .rev()
+        .filter(|e| e.origin == jnana_db::Origin::Internal && e.connection_id == Some(connection) && !e.sql.trim().is_empty())
+        .cloned()
+        .collect();
+    jnana_activity::groups::build(&mine, true, "")
+        .into_iter()
+        .filter_map(|row| match row {
+            jnana_activity::groups::Row::Query(g) => Some(g),
+            jnana_activity::groups::Row::JnanaReads(_) => None,
+        })
+        .enumerate()
+        .map(|(rank, g)| {
+            let latest = g.latest().clone();
+            let engine = latest.engine.unwrap_or(jnana_db::Engine::Postgres);
+            let key = QueryKey::of(connection, engine, &latest.sql);
+            let (ok, summary) = match &latest.status {
+                Ok(s) => (true, s.clone()),
+                Err(e) => (false, e.lines().next().unwrap_or_default().to_string()),
+            };
+            Item {
+                connection: Some(connection),
+                conn_name: conn_name.to_string().into(),
+                icon: AppIcon::History,
+                rank: 1_000_000 + rank as u32,
+                q: Some(Box::new(QueryInfo {
+                    name: Some(QName::new(JNANA_READS, NamedBy::Jnana)),
+                    place: jnana_activity::groups::tables_label(&latest.sql).unwrap_or_default().into(),
+                    ticks: g.entries.iter().map(|e| (e.elapsed, e.status.is_ok())).collect(),
+                    day: day_label(latest.at, local_now).into(),
+                    by_jnana: true,
+                    engine: Some(engine),
+                    tables: tables_text(&latest.sql).into(),
+                    ..Default::default()
+                })),
+                target: Target::Query {
+                    connection,
+                    key,
+                    sql: latest.sql.clone().into(),
+                    at: latest.at,
+                    elapsed: latest.elapsed,
+                    summary: summary.into(),
+                    ok,
+                    runs: g.entries.len() as u64,
+                    file: None,
+                    tab: None,
+                },
+                ..base(Kind::Query, format!("jnana-read:{}", key.to_hex()), JNANA_READS)
+            }
+        })
+        .collect()
+}
+
+/// Jnana's own reads on the connection in front, from the Activity log.
+fn jnana_reads(open: &OpenTabs, names: &HashMap<Uuid, String>, cx: &App) -> Vec<Item> {
+    let Some(active) = open.active else { return Vec::new() };
+    let page = jnana_connections::StatementLog::global(cx).read(cx).read(0, usize::MAX);
+    let skip = page.entries.len().saturating_sub(LOG_READ);
+    jnana_read_items(&page.entries[skip..], Some(active), names.get(&active).map(String::as_str).unwrap_or_default())
+}
+
 /// The tables a query names, for its preview: "refunds, customers".
 pub fn tables_text(sql: &str) -> String {
     let mut names: Vec<String> = jnana_db::history::tables_used(sql).into_iter().map(|(_, t)| t).collect();
@@ -754,6 +831,7 @@ pub fn gather(
     // opened (and found by a search since).
     let statements = tab_statements(open, cx);
     items.extend(query_items(queries, &statements, spots, &names, memory));
+    items.extend(jnana_reads(open, &names, cx));
 
     // Scratch files (the folder holds a handful: read here, not walked).
     items.extend(scratch_items(open, &names, memory, now, cx));
@@ -1173,6 +1251,48 @@ mod tests {
         assert_eq!(history_place(None, None, None, at, now), "07:31");
         let yesterday = chrono::Local.with_ymd_and_hms(2026, 12, 5, 7, 31, 0).unwrap();
         assert_eq!(history_place(None, None, None, yesterday, now), "yesterday");
+    }
+
+    fn log_entry(seq: u64, origin: jnana_db::Origin, connection: Uuid, sql: &str) -> jnana_db::ActivityEntry {
+        jnana_db::ActivityEntry {
+            at: chrono::Local::now(),
+            connection: "shop-pg".into(),
+            connection_id: Some(connection),
+            seq,
+            origin,
+            sql: sql.into(),
+            elapsed: Duration::from_millis(seq),
+            status: Ok("7 rows".into()),
+            session: None,
+            lane: None,
+            pid: None,
+            binds: None,
+            engine: Some(jnana_db::Engine::Postgres),
+            agent: None,
+            name: None,
+        }
+    }
+
+    #[test]
+    fn jnana_s_own_reads_come_from_activity_one_row_per_statement() {
+        use jnana_db::Origin;
+        let (shop, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let cols = "SELECT a.attname FROM pg_attribute a WHERE a.attrelid = $1";
+        // Oldest first, as the log reads.
+        let entries = vec![
+            log_entry(1, Origin::Internal, shop, cols),
+            log_entry(2, Origin::User, shop, "select 1"),
+            log_entry(3, Origin::Internal, shop, "select   a.attname from pg_attribute a where a.attrelid = $1"),
+            log_entry(4, Origin::Internal, other, cols),
+            log_entry(5, Origin::Internal, shop, "SELECT current_schema()"),
+        ];
+        let items = jnana_read_items(&entries, Some(shop), "shop-pg");
+        assert_eq!(items.len(), 2, "the user's statement and another connection's stay out; runs fold");
+        assert!(items.iter().all(|i| i.label == JNANA_READS && i.q.as_ref().unwrap().by_jnana));
+        assert!(matches!(items[0].target, Target::Query { ref sql, runs: 1, .. } if sql.as_ref() == "SELECT current_schema()"), "newest first");
+        assert!(matches!(items[1].target, Target::Query { runs: 2, .. }));
+        assert_eq!(items[1].q.as_ref().unwrap().ticks.len(), 2);
+        assert!(jnana_read_items(&entries, None, "").is_empty());
     }
 
     #[test]
