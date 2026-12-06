@@ -34,8 +34,8 @@ use chrono::Local;
 use jnana_db::history::{History, HistoryLimits, NewRun, OftenUsed};
 use jnana_db::{ColumnInfo, DbObject, Engine, ObjectKind};
 
-use crate::complete::{WordSource, word_items};
-use crate::suggest::{Cont, Found, Recent, Row, Suggest, Switches, Word, kind_word, plan};
+use crate::complete::{WordSource, completes_name, word_items};
+use crate::suggest::{Cont, Found, Recent, Row, Suggest, Switches, Word, kind_word, plan_with};
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -259,7 +259,8 @@ struct Ctx<'a> {
 fn suggest_at(ctx: &Ctx, text: &str) -> Suggest {
     let caret = text.len();
     let engine = ctx.cat.engine;
-    let Some(p) = plan(text, caret, Some(engine), false) else { return Suggest::none() };
+    let names = |t: &str, c: usize| completes_name(t, c, Some(engine), Some(&ctx.cat.objects), &ctx.cat.columns);
+    let Some(p) = plan_with(text, caret, Some(engine), false, &names) else { return Suggest::none() };
     let words = if p.want_words {
         let src = WordSource { engine: Some(engine), objects: Some(&ctx.cat.objects), columns: &ctx.cat.columns, often: &ctx.often };
         word_items(&p.words_text, p.words_offset, &src)
@@ -471,6 +472,10 @@ fn run_scenario(ctx: &Ctx, s: &Scenario) -> (Tally, Vec<Miss>) {
             continue;
         }
         let Some((end, true)) = next_token(&f, i) else { continue };
+        // Inside a string literal: a value, not a word.
+        if f[..i].matches('\'').count() % 2 == 1 {
+            continue;
+        }
         t.word_positions += 1;
         let top1 = grey_right(&sug, &f, i) == Some(true);
         let top3 = top3_right(&sug, &f, i);

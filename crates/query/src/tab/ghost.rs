@@ -257,7 +257,14 @@ impl QueryTab {
             return;
         }
         let engine = self.engine(cx);
-        let Some(plan) = crate::suggest::plan(&text, caret, engine, invoked) else {
+        // Names known now (the schema snapshot, the columns fetched so far)
+        // tell a whole name typed from one still being typed.
+        let snapshot = self.connection(cx).and_then(|id| jnana_connections::SchemaCatalog::global(cx).read(cx).snapshot(id));
+        let columns = self.suggest.words.columns();
+        let complete_name = |t: &str, c: usize| {
+            crate::complete::completes_name(t, c, engine, snapshot.as_ref().map(|s| &s.objects[..]), &columns.borrow())
+        };
+        let Some(plan) = crate::suggest::plan_with(&text, caret, engine, invoked, &complete_name) else {
             self.clear_suggestions(cx);
             return;
         };

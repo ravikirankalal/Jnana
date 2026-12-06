@@ -189,6 +189,7 @@ pub fn keywords(spot: Spot, clause: Clause, engine: Option<Engine>) -> Option<Ve
         },
         Spot::AfterExpr => match clause {
             Clause::On => vec!["AND", "OR", "WHERE", "JOIN", "LEFT", "INNER", "ORDER", "GROUP"],
+            Clause::Set => vec!["WHERE", "RETURNING"],
             _ => [&["AND", "OR", "ORDER", "GROUP"][..], limit, &["IS", "IN", "NOT", "LIKE", "BETWEEN", "HAVING", "UNION", "RETURNING"]].concat(),
         },
         Spot::AfterItem => vec!["FROM", "AS", "OVER"],

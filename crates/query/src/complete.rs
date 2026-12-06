@@ -54,6 +54,11 @@ pub struct SqlCompletions {
 }
 
 impl SqlCompletions {
+    /// The columns fetched so far.
+    pub(crate) fn columns(&self) -> ColumnCache {
+        self.columns.clone()
+    }
+
     pub fn new(tab: WeakEntity<QueryTab>) -> Self {
         Self { tab, columns: Rc::default(), often: Rc::default(), slot: MetaSlot::new() }
     }
@@ -309,11 +314,9 @@ fn statement_range(source: &str, offset: usize, engine: Option<Engine>) -> std::
 /// the statement before the word.
 fn spot_at(source: &str, offset: usize, engine: Option<Engine>) -> (Spot, Clause) {
     let site = site(source, offset);
-    if site.qualifier.is_some() {
-        return (Spot::Column, Clause::Other);
-    }
     let stmt = statement_range(source, offset, engine);
-    crate::spot::spot(&source[stmt.start..offset], site.start.saturating_sub(stmt.start), engine)
+    let (spot, clause) = crate::spot::spot(&source[stmt.start..offset], site.start.saturating_sub(stmt.start), engine);
+    if site.qualifier.is_some() { (Spot::Column, clause) } else { (spot, clause) }
 }
 
 /// Whether the next word at `offset` is all but certain (see
@@ -335,6 +338,46 @@ pub fn completes_keyword(source: &str, offset: usize, engine: Option<Engine>) ->
     let Some(list) = crate::spot::keywords(spot, clause, engine) else { return false };
     let p = site.prefix.to_ascii_uppercase();
     list.contains(&p.as_str()) && !list.iter().any(|k| k.len() > p.len() && k.starts_with(p.as_str()))
+}
+
+/// Whether `offset` follows `UPDATE t ` (SET comes next).
+pub fn update_table(source: &str, offset: usize, engine: Option<Engine>) -> bool {
+    spot_at(source, offset, engine) == (Spot::AfterTable, Clause::Update)
+}
+
+/// Whether the word before `offset` is a whole known name: a table, a
+/// column of a known table, or an alias of the statement, that no other
+/// such name extends, followed by a place that says what comes next.
+pub fn completes_name(
+    source: &str,
+    offset: usize,
+    engine: Option<Engine>,
+    objects: Option<&[DbObject]>,
+    columns: &HashMap<(String, String), Rc<Vec<ColumnInfo>>>,
+) -> bool {
+    let site = site(source, offset);
+    if site.prefix.is_empty() || offset < source.len() && source[offset..].starts_with(is_word) {
+        return false;
+    }
+    let p = site.prefix.to_lowercase();
+    let stmt = statement_range(source, offset, engine);
+    let refs = referenced_tables(&source[stmt.start..site.start]);
+    let names = objects
+        .unwrap_or_default()
+        .iter()
+        .map(|o| o.name.to_lowercase())
+        .chain(columns.values().flat_map(|cols| cols.iter().map(|c| c.name.to_lowercase())))
+        .chain(refs.iter().filter_map(|r| r.alias.as_ref().map(|a| a.to_lowercase())));
+    let (mut whole, mut longer) = (false, false);
+    for n in names {
+        whole |= n == p;
+        longer |= n.len() > p.len() && n.starts_with(&p);
+    }
+    if !whole || longer {
+        return false;
+    }
+    let spaced = format!("{} {}", &source[..offset], &source[offset..]);
+    matches!(spot_at(&spaced, offset + 1, engine).0, Spot::AfterTable | Spot::AfterExpr | Spot::AfterItem | Spot::AfterOrderItem)
 }
 
 /// Whether Words are worth asking for after a space at `offset`: where
@@ -518,6 +561,11 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
     // Names the statement already uses: in all of it, and in this clause.
     let (used, clause_used) = used_names(&source[stmt.start..site.start], engine);
     let used_cols = |s: &str, t: &str| columns_of(s, t).map_or(0, |cols| cols.iter().filter(|c| used.contains(&c.name.to_lowercase())).count());
+    // A column already used is less likely again in a select list, WHERE,
+    // SET or an INSERT's columns; in GROUP BY and ORDER BY, the selected
+    // ones are the likely ones.
+    let demote_used = matches!(clause, Clause::Select | Clause::Where | Clause::Set | Clause::Other);
+    let boost_used = matches!(clause, Clause::GroupBy | Clause::OrderBy);
     if refs.is_empty() {
         // Tables guessed before FROM: those with the columns already typed first.
         wanted.sort_by_key(|(s, t)| std::cmp::Reverse(used_cols(s, t)));
@@ -542,9 +590,10 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
                         uses: 1_000_000u64.saturating_sub(
                             ti as u64 * 1000
                                 + ci as u64
-                                + if clause == Clause::Set && c.primary_key { 500 } else { 0 }
-                                + if used.contains(&c.name.to_lowercase()) { 100_000 } else { 0 },
-                        ),
+                                + if matches!(clause, Clause::Set | Clause::Other) && c.primary_key { 500 } else { 0 }
+                                + if demote_used && used.contains(&c.name.to_lowercase()) { 100_000 } else { 0 },
+                        )
+                            + if boost_used && used.contains(&c.name.to_lowercase()) { 500_000 } else { 0 },
                     });
                 }
             }

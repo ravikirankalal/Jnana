@@ -45,6 +45,13 @@ pub struct Plan {
 /// What to ask for at `caret` in `text`; `None`: nothing (only white space
 /// before the caret, unless the user asked). `invoked`: Ctrl+Space.
 pub fn plan(text: &str, caret: usize, engine: Option<Engine>, invoked: bool) -> Option<Plan> {
+    plan_with(text, caret, engine, invoked, &|_, _| false)
+}
+
+/// [`plan`], knowing names: `complete_name(text, caret)` tells whether the
+/// word before the caret is a whole known name (a table, column or alias
+/// no other name extends), so the next word is asked for after a space.
+pub fn plan_with(text: &str, caret: usize, engine: Option<Engine>, invoked: bool, complete_name: &dyn Fn(&str, usize) -> bool) -> Option<Plan> {
     if !invoked && text[..caret].trim().is_empty() {
         return None;
     }
@@ -59,13 +66,24 @@ pub fn plan(text: &str, caret: usize, engine: Option<Engine>, invoked: bool) -> 
     // A whole keyword typed (`from`, `where`), or right after a closing
     // bracket, a quote or a number: the next word, after a space.
     let closed = |q: char| text[statement.start..caret].matches(q).count() % 2 == 0;
+    let before = &text[..caret];
+    // After a closing bracket or quote, a comma or an operator, a space
+    // comes before the next word.
     let token_end = site.prefix.is_empty()
         && site.qualifier.is_none()
-        && (text[..caret].ends_with(')') || [('\'', '\''), ('"', '"'), ('`', '`')].iter().any(|(q, _)| text[..caret].ends_with(*q) && closed(*q)));
-    if token_end || crate::complete::completes_keyword(text, caret, engine) {
+        && (before.ends_with([')', ',', '=', '<', '>']) || ['\'', '"', '`'].iter().any(|q| before.ends_with(*q) && closed(*q)));
+    let keyword = crate::complete::completes_keyword(text, caret, engine);
+    let name = !keyword && !site.prefix.is_empty() && site.qualifier.is_none() && complete_name(text, caret);
+    if token_end || keyword || name {
         let words_text = format!("{} {}", &text[..caret], &text[caret..]);
         let after = caret + 1;
-        let sure = after_on(&words_text[..after]) || crate::complete::next_is_known(&words_text, after, engine);
+        // After a whole name the next keyword is a guess (a comma may come),
+        // but SET after `update t`.
+        let sure = if name {
+            crate::complete::update_table(&words_text, after, engine)
+        } else {
+            after_on(&words_text[..after]) || crate::complete::next_is_known(&words_text, after, engine)
+        };
         let want_words = crate::complete::words_after_space(&words_text, after, engine) || sure;
         return Some(Plan {
             statement,
