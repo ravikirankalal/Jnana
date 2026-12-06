@@ -10,11 +10,13 @@
 //! the front table tab's table here ([`Explorer::reveal_table`]). The tree is virtualised by `Tree`; only expanded branches
 //! are materialised, so schemas with thousands of tables stay fast.
 
+mod connections;
 mod favorites;
 mod inspector;
 mod model;
 mod often;
 
+pub use connections::{ConnectionsPage, ConnectionsPageEvent, OpenConnection, PAGE_CONTEXT as CONNECTIONS_PAGE_CONTEXT};
 pub use favorites::favorites_first;
 
 use std::collections::{HashMap, HashSet};
@@ -87,6 +89,7 @@ pub fn init(cx: &mut App) {
         key_binding("secondary-d", Box::new(favorites::ToggleFavorite), Some(TREE_CONTEXT), cx),
     ];
     cx.bind_keys(bindings);
+    connections::bind_keys(cx);
 }
 
 enum Columns {

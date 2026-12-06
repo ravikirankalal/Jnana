@@ -594,24 +594,10 @@ fn unix(t: std::time::SystemTime) -> Option<i64> {
     t.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs() as i64)
 }
 
-/// Where a found profile came from, as the details show it.
-fn origin_of(p: &jnana_db::ConnectionProfile) -> Option<conns::Origin> {
-    let o = p.origin.as_ref()?;
-    Some(conns::Origin {
-        sources: o
-            .sources
-            .iter()
-            .map(|s| conns::FoundIn { label: s.label.clone(), detail: s.detail.clone(), has_password: s.has_password })
-            .collect(),
-        scripts: o.scripts,
-        history: o.history,
-        tried_at: o.last_sign_in.as_ref().and_then(|(_, at)| unix(*at)),
-    })
-}
-
-/// Every connection: those with a tab open (Open), those the user made
-/// (Saved) and those found on this computer (Found), with their status
-/// from the registry and `Discovery`.
+/// Every connection: those with a tab open (Open) and the others, each in
+/// its group, with their status from the registry and `Discovery`. Found
+/// ones are told apart only for how a sign-in reads; where one came from is
+/// never shown (phase 11f).
 pub fn connection_items(open: &OpenTabs, memory: &Memory, cx: &App) -> Vec<Item> {
     let registry = ConnectionRegistry::global(cx).read(cx);
     let discovery = jnana_connections::Discovery::try_global(cx).map(|d| d.read(cx));
@@ -665,7 +651,8 @@ pub fn connection_items(open: &OpenTabs, memory: &Memory, cx: &App) -> Vec<Item>
                 state,
                 fresh: discovery.is_some_and(|d| d.is_fresh(id)),
                 visit,
-                origin: origin_of(p),
+                tried_at: p.origin.as_ref().and_then(|o| o.last_sign_in.as_ref()).and_then(|(_, at)| unix(*at)),
+                folder: p.group.clone(),
                 last_used: p.last_used.and_then(unix),
                 earlier: !is_open && discovery.is_some_and(|d| !d.tried_this_run(id)),
             }),
