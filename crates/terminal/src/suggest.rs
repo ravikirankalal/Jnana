@@ -223,6 +223,10 @@ pub enum FooterKeys {
     Insert,
     /// A whole query chosen: Tab Replace, Esc Hide.
     Replace,
+    /// Grey text off (nothing for Tab or → to take): ↑ Choose, Esc Hide.
+    ChooseUp,
+    /// The same with the list below the prompt: ↓ Choose, Esc Hide.
+    ChooseDown,
 }
 
 /// Rows of each group the list shows at most.
@@ -458,6 +462,8 @@ impl Suggest {
         match (self.chosen.is_some(), self.replaces().is_some(), below) {
             (true, true, _) => FooterKeys::Replace,
             (true, false, _) => FooterKeys::Insert,
+            (false, _, true) if !self.grey_on => FooterKeys::ChooseDown,
+            (false, _, false) if !self.grey_on => FooterKeys::ChooseUp,
             (false, _, true) => FooterKeys::TerminalBelow,
             (false, _, false) => FooterKeys::Terminal,
         }
@@ -805,6 +811,12 @@ mod tests {
         s.key(Key::Up);
         s.key(Key::Up);
         assert_eq!(s.footer_keys(true), FooterKeys::Replace, "a whole query: Tab Replace");
+        // Grey text off: nothing for Tab or → to take, so only Choose.
+        let text = "select * from orders where sta";
+        let found = Found { words: vec![word("status", "column", 27..30)], ..Found::default() };
+        let off = Suggest::build_with(text, text.len(), found, Switches { grey: false, ..Switches::default() });
+        assert_eq!(off.footer_keys(false), FooterKeys::ChooseUp);
+        assert_eq!(off.footer_keys(true), FooterKeys::ChooseDown);
     }
 
     #[test]

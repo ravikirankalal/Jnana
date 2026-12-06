@@ -317,6 +317,14 @@ impl TerminalTab {
                     cx.notify();
                 }
             }),
+            // Preferences › Suggestions changed: rebuild, or clear when off.
+            cx.observe_global::<jnana_ui::AppPrefs>(|this, cx| this.on_suggest_prefs(cx)),
+            // History cleared: the history rows already shown go.
+            cx.observe_global::<jnana_ui::HistoryCleared>(|this, cx| {
+                if jnana_ui::HistoryCleared::global(cx).covers(this.connection) {
+                    this.on_history_cleared(cx);
+                }
+            }),
         ];
         let mut this = Self {
             id,

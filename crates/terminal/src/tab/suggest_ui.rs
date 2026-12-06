@@ -37,6 +37,9 @@ pub(crate) struct PromptSuggest {
     /// replace (made on first use; empty otherwise).
     strike: Option<TextDecorationCollection>,
     struck: bool,
+    /// The switches the suggestions were last made with (a Preferences
+    /// change that touches them rebuilds; others are ignored).
+    on: Option<Switches>,
     /// Where the list opened when last drawn (below the prompt: no room
     /// above); ↑ and ↓ follow it.
     pub below: std::rc::Rc<std::cell::Cell<bool>>,
@@ -260,6 +263,34 @@ impl TerminalTab {
         }
     }
 
+    /// Preferences changed: with the terminal's suggestions off, nothing is
+    /// shown (the model, the grey text and a fetch on its way all go); with
+    /// other switches, what shows is made again with them.
+    pub(super) fn on_suggest_prefs(&mut self, cx: &mut Context<Self>) {
+        let on = Self::switches(cx);
+        if on == self.suggest.on {
+            return;
+        }
+        self.suggest.on = on;
+        let shown = !self.suggest.model.is_empty();
+        self.clear_suggestions(cx);
+        if on.is_some() && shown {
+            self.fetch_suggestions(false, cx);
+        }
+        cx.notify();
+    }
+
+    /// History was cleared for this connection: rows from it go at once
+    /// (made again from what is left).
+    pub(super) fn on_history_cleared(&mut self, cx: &mut Context<Self>) {
+        let shown = !self.suggest.model.is_empty();
+        self.clear_suggestions(cx);
+        if shown {
+            self.fetch_suggestions(false, cx);
+        }
+        cx.notify();
+    }
+
     /// The user typed at the prompt: typing through the grey text keeps it;
     /// anything else hides both until the next pause, then they're fetched
     /// afresh.
@@ -377,6 +408,7 @@ impl TerminalTab {
     /// asked, so even an empty word gets the list.
     pub(super) fn fetch_suggestions(&mut self, invoked: bool, cx: &mut Context<Self>) {
         let Some(on) = Self::switches(cx) else { return };
+        self.suggest.on = Some(on);
         let (text, caret) = self.text_and_caret(cx);
         let before = &text[..caret];
         // History matches the statement at the caret, from its start: after
@@ -406,8 +438,9 @@ impl TerminalTab {
         self.suggest.pending = Some(cx.spawn(async move |this, cx| {
             let (continuations, recent, often) = fetch.await;
             _ = this.update(cx, |t, cx| {
-                // Only for the text it was asked for.
-                if t.text_and_caret(cx) != (text.clone(), caret) {
+                // Only for the text it was asked for, and with the switches it
+                // was asked with (suggestions turned off meanwhile: dropped).
+                if t.text_and_caret(cx) != (text.clone(), caret) || Self::switches(cx) != Some(on) {
                     return;
                 }
                 let words = rank_words(words, &often);

@@ -25,8 +25,6 @@ use crate::suggest::{FooterKeys, Grey, HintKey, RowKind, rest_of_word};
 const LIST_MAX_W: f32 = 54.6667;
 /// The list's gap above the prompt line (2 px on the board).
 const LIST_GAP: f32 = 0.1333;
-/// The footer's keys when the list opens below the prompt: ↓ goes into it.
-const TERMINAL_BELOW: &[(SuggestKey, &str)] = &[(SuggestKey::Tab, "One word"), (SuggestKey::Right, "All of it"), (SuggestKey::Down, "Choose")];
 
 impl TerminalTab {
     /// The grey text after the caret, over the prompt's editor.
@@ -61,8 +59,8 @@ impl TerminalTab {
                 // A strong line's first word is a step darker.
                 let split = if strong { grey.first_word.end.clamp(start, start + text.len()) - start } else { 0 };
                 let (dark, light) = text.split_at(split);
-                line.when_not_empty(dark, |l| l.child(div().text_color(colors.first).child(SharedString::from(dark.to_string()))))
-                    .when_not_empty(light, |l| l.child(div().text_color(colors.rest).child(SharedString::from(light.to_string()))))
+                line.when_not_empty(dark, |l| l.child(div().text_color(colors.first()).child(SharedString::from(dark.to_string()))))
+                    .when_not_empty(light, |l| l.child(div().text_color(colors.rest()).child(SharedString::from(light.to_string()))))
             };
             for h in &hints {
                 if h.key == HintKey::TakeAll && !with_end {
@@ -236,7 +234,9 @@ impl TerminalTab {
         let footer = match model.footer_keys(below) {
             FooterKeys::Replace => footer.key(SuggestKey::Tab.label(), "Replace").key(SuggestKey::Esc.label(), "Hide"),
             FooterKeys::Insert => footer.key(SuggestKey::Tab.label(), "Insert").key(SuggestKey::Esc.label(), "Hide"),
-            FooterKeys::TerminalBelow => footer.keys(TERMINAL_BELOW),
+            FooterKeys::TerminalBelow => footer.keys(SuggestionFooter::TERMINAL_BELOW),
+            FooterKeys::ChooseUp => footer.keys(SuggestionFooter::CHOOSE_UP),
+            FooterKeys::ChooseDown => footer.keys(SuggestionFooter::CHOOSE_DOWN),
             FooterKeys::Terminal => footer.keys(SuggestionFooter::TERMINAL),
         };
         div().w_full().child(list.footer(footer)).into_any_element()
