@@ -1,0 +1,298 @@
+//! The columns a query names per table (phase 13: often used columns for
+//! autocomplete), read with the SQL lexer from the select list, WHERE /
+//! HAVING, UPDATE's SET, and GROUP BY / ORDER BY. `o.status` resolves
+//! through the FROM / JOIN / UPDATE alias `o` to its table; a bare column
+//! counts for the table only when the statement names exactly one table
+//! (with two or more it could belong to either, and a wrong guess would
+//! rank a column under the wrong table).
+
+use std::collections::HashMap;
+
+use crate::sql::{self, LexRules, TokenKind};
+
+/// Where in the statement a token sits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Region {
+    /// Columns here count.
+    Columns,
+    /// Table names, ON conditions, LIMIT, VALUES …: nothing counts.
+    Other,
+}
+
+/// Words that follow FROM / JOIN / UPDATE without naming a table, or end a
+/// table's alias.
+const NOT_A_NAME: &[&str] = &[
+    "SELECT", "WHERE", "SET", "VALUES", "ON", "USING", "GROUP", "ORDER", "HAVING", "LIMIT", "UNION", "WITH", "AS", "JOIN", "LEFT",
+    "RIGHT", "INNER", "OUTER", "CROSS", "NATURAL", "FULL", "LATERAL", "ONLY", "FETCH", "OFFSET", "FOR", "WINDOW", "RETURNING",
+    "INTERSECT", "EXCEPT", "MINUS", "CONNECT", "START", "STRAIGHT_JOIN", "PARTITION", "SAMPLE", "TABLESAMPLE",
+];
+
+/// `(table, column)` pairs `sql` names, each once (compared without case);
+/// the table as written without schema or quotes, the column as written
+/// without quotes.
+pub fn columns_used(sql: &str) -> Vec<(String, String)> {
+    let rules = LexRules::hint(sql);
+    let toks: Vec<sql::Token> =
+        sql::lex(sql, rules).into_iter().filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment)).collect();
+    let text = |i: usize| &sql[toks[i].start..toks[i].end];
+    let upper = |i: usize| text(i).to_ascii_uppercase();
+    let unquote = |i: usize| -> String {
+        let t = text(i);
+        if toks[i].kind == TokenKind::QuotedIdent { t[1..t.len().saturating_sub(1)].to_string() } else { t.to_string() }
+    };
+    let is_name = |i: usize| {
+        i < toks.len()
+            && (matches!(toks[i].kind, TokenKind::Ident | TokenKind::QuotedIdent)
+                || (matches!(toks[i].kind, TokenKind::Keyword | TokenKind::Type) && !NOT_A_NAME.contains(&upper(i).as_str())))
+    };
+
+    // Tables and their aliases (lower-cased) → the table as written.
+    let mut tables: Vec<String> = Vec::new();
+    let mut alias: HashMap<String, String> = HashMap::new();
+    let mut i = 0;
+    while i < toks.len() {
+        let w = upper(i);
+        let starts = match w.as_str() {
+            "FROM" | "JOIN" | "UPDATE" => true,
+            "INTO" => i > 0 && matches!(upper(i - 1).as_str(), "INSERT" | "MERGE" | "REPLACE"),
+            _ => false,
+        };
+        if !starts {
+            i += 1;
+            continue;
+        }
+        let list = w == "FROM";
+        let mut j = i + 1;
+        loop {
+            while j < toks.len() && matches!(upper(j).as_str(), "ONLY" | "LATERAL") {
+                j += 1;
+            }
+            if !is_name(j) {
+                break;
+            }
+            let mut last = j;
+            j += 1;
+            while j + 1 < toks.len() && text(j) == "." && is_name(j + 1) {
+                last = j + 1;
+                j += 2;
+            }
+            // `FROM generate_series(…)`: a function, not a table.
+            if j < toks.len() && text(j) == "(" && w != "INTO" {
+                break;
+            }
+            let table = unquote(last);
+            if table.eq_ignore_ascii_case("dual") {
+                break;
+            }
+            if !tables.iter().any(|t| t.eq_ignore_ascii_case(&table)) {
+                tables.push(table.clone());
+            }
+            alias.insert(table.to_lowercase(), table.clone());
+            // Its alias: `AS a` or a bare name that is not a clause word.
+            if j < toks.len() && upper(j) == "AS" && is_name(j + 1) {
+                alias.insert(unquote(j + 1).to_lowercase(), table.clone());
+                j += 2;
+            } else if is_name(j) && matches!(toks[j].kind, TokenKind::Ident | TokenKind::QuotedIdent) {
+                alias.insert(unquote(j).to_lowercase(), table.clone());
+                j += 1;
+            }
+            if list && j < toks.len() && text(j) == "," {
+                j += 1;
+                continue;
+            }
+            break;
+        }
+        i = j.max(i + 1);
+    }
+    let only = (tables.len() == 1).then(|| tables[0].clone());
+
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut push = |table: String, column: String| {
+        if !out.iter().any(|(t, c)| t.eq_ignore_ascii_case(&table) && c.eq_ignore_ascii_case(&column)) {
+            out.push((table, column));
+        }
+    };
+    let mut region = Region::Other;
+    let mut stack: Vec<Region> = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        let t = text(i);
+        if t == "(" {
+            stack.push(region);
+            i += 1;
+            continue;
+        }
+        if t == ")" {
+            region = stack.pop().unwrap_or(Region::Other);
+            i += 1;
+            continue;
+        }
+        let w = upper(i);
+        let next = |k: usize| if i + k < toks.len() { upper(i + k) } else { String::new() };
+        let clause = match w.as_str() {
+            "SELECT" | "WHERE" | "HAVING" => Some(Region::Columns),
+            "SET" if !(i > 0 && upper(i - 1) == "CHARACTER") => Some(Region::Columns),
+            "GROUP" | "ORDER" if next(1) == "BY" => {
+                region = Region::Columns;
+                i += 2;
+                continue;
+            }
+            "FROM" | "JOIN" | "ON" | "USING" | "LIMIT" | "OFFSET" | "FETCH" | "VALUES" | "RETURNING" | "UNION" | "INTERSECT"
+            | "EXCEPT" | "MINUS" | "INTO" | "UPDATE" | "WINDOW" | "FOR" | "CONNECT" | "START" | "PARTITION" => Some(Region::Other),
+            _ => None,
+        };
+        if let Some(r) = clause {
+            region = r;
+            i += 1;
+            continue;
+        }
+        if region != Region::Columns || !is_name(i) {
+            i += 1;
+            continue;
+        }
+        let prev = i.checked_sub(1).map(text).unwrap_or("");
+        // An alias (`AS x`), a type after `::`, or a part after a dot is not
+        // a column here.
+        if prev.eq_ignore_ascii_case("AS") || prev == "::" || prev == "." {
+            i += 1;
+            continue;
+        }
+        // `q.col`, `s.t.col`: the qualifier before the last dot names the table.
+        let mut last = i;
+        let mut parts = vec![i];
+        while last + 2 < toks.len() + 1 && last + 1 < toks.len() && text(last + 1) == "." && last + 2 < toks.len() && is_name(last + 2) {
+            last += 2;
+            parts.push(last);
+        }
+        let after = last + 1;
+        // A function call, or `t.*`.
+        if after < toks.len() && (text(after) == "(" || text(after) == ".") {
+            i = after;
+            continue;
+        }
+        if parts.len() >= 2 {
+            let qual = unquote(parts[parts.len() - 2]).to_lowercase();
+            if let Some(table) = alias.get(&qual) {
+                push(table.clone(), unquote(last));
+            }
+        } else if toks[i].kind != TokenKind::Keyword || matches!(w.as_str(), "KEY" | "LEVEL" | "USER") {
+            // A bare word right after a value is that value's alias
+            // (`select total amount`), not a column.
+            let bare_alias = i > 0
+                && (matches!(toks[i - 1].kind, TokenKind::Ident | TokenKind::QuotedIdent | TokenKind::Number | TokenKind::String)
+                    || prev == ")");
+            let table_name = alias.contains_key(&unquote(i).to_lowercase());
+            if let Some(table) = &only
+                && !bare_alias
+                && !table_name
+                && !(w == "LEVEL" && i > 0 && upper(i - 1) == "SELECT" && tables.is_empty())
+            {
+                push(table.clone(), unquote(i));
+            }
+        }
+        i = after;
+    }
+    out
+}
+
+/// Every table's columns from `(query text, uses)`, most used first (then
+/// by name): table (lower-cased) → `(column, uses)`. A column's spelling is
+/// its first, i.e. the most recent query's when the rows come newest first.
+pub(crate) fn rank(queries: impl Iterator<Item = (String, u64)>) -> HashMap<String, Vec<(String, u32)>> {
+    let mut by_table: HashMap<String, HashMap<String, (String, u64)>> = HashMap::new();
+    for (text, uses) in queries {
+        if uses == 0 {
+            continue;
+        }
+        for (table, column) in columns_used(&text) {
+            let e = by_table.entry(table.to_lowercase()).or_default().entry(column.to_lowercase()).or_insert_with(|| (column, 0));
+            e.1 += uses;
+        }
+    }
+    by_table
+        .into_iter()
+        .map(|(t, cols)| {
+            let mut v: Vec<(String, u32)> = cols.into_values().map(|(c, n)| (c, n.min(u32::MAX as u64) as u32)).collect();
+            v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+            (t, v)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cols(sql: &str) -> Vec<String> {
+        columns_used(sql).into_iter().map(|(t, c)| format!("{t}.{c}")).collect()
+    }
+
+    #[test]
+    fn one_table_counts_bare_columns() {
+        assert_eq!(
+            cols("select id, total from orders where status = 'paid' and total > 5 order by placed_at desc"),
+            ["orders.id", "orders.total", "orders.status", "orders.placed_at"]
+        );
+        // Functions, aliases, literals and `*` are not columns.
+        assert_eq!(cols("select count(*), sum(total) as revenue, upper(name) n from orders group by country"), [
+            "orders.total",
+            "orders.name",
+            "orders.country"
+        ]);
+        assert_eq!(cols("select * from orders"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn aliases_resolve_to_their_tables() {
+        assert_eq!(
+            cols("select o.id, c.full_name from shop.orders o join customers as c on c.id = o.customer_id where o.status = 'paid' order by c.country"),
+            ["orders.id", "customers.full_name", "orders.status", "customers.country"]
+        );
+        // With two tables a bare column is not guessed; ON conditions don't count.
+        assert_eq!(cols("select id from orders, customers where orders.status = 'x'"), ["orders.status"]);
+        // The table's own name qualifies too.
+        assert_eq!(cols("select Orders.Total from Orders"), ["Orders.Total"]);
+    }
+
+    #[test]
+    fn update_set_and_where() {
+        assert_eq!(cols("update orders set status = 'closed', closed_at = now() where id = 5"), [
+            "orders.status",
+            "orders.closed_at",
+            "orders.id"
+        ]);
+        assert_eq!(cols("update orders o set o.status = 'x' where o.id in (select order_id from refunds)"), [
+            "orders.status",
+            "orders.id"
+        ]);
+        // VALUES and the insert's column list don't count; the SELECT's do.
+        assert_eq!(cols("insert into audit (a, b) values (1, 2)"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn each_engine() {
+        // MySQL backticks.
+        assert_eq!(cols("select `o`.`total` from `orders` `o` where `o`.`status` = 'paid'"), ["orders.total", "orders.status"]);
+        // PostgreSQL quoted names and casts.
+        assert_eq!(cols("select \"Total\"::numeric from \"Orders\" where placed_at::date = current_date"), [
+            "Orders.Total",
+            "Orders.placed_at"
+        ]);
+        // Oracle upper case and dual.
+        assert_eq!(cols("SELECT O.STATUS FROM ORDERS O WHERE O.TOTAL > 5 FETCH FIRST 5 ROWS ONLY"), ["ORDERS.STATUS", "ORDERS.TOTAL"]);
+        assert_eq!(cols("select sysdate from dual"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn ranks_by_uses_with_the_first_spelling() {
+        let q = vec![
+            ("select Status from orders".to_string(), 3),
+            ("select status, total from orders".to_string(), 2),
+            ("select o.total from orders o join customers c on c.id = o.cid where c.country = 'DE'".to_string(), 1),
+            ("select never from orders".to_string(), 0),
+        ];
+        let r = rank(q.into_iter());
+        assert_eq!(r["orders"], vec![("Status".to_string(), 5), ("total".to_string(), 3)]);
+        assert_eq!(r["customers"], vec![("country".to_string(), 1)]);
+    }
+}
