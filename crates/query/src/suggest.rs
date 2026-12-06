@@ -235,7 +235,10 @@ pub fn rest_of_word(prefix: &str, word: &str, keyword: bool) -> Option<String> {
     }
     let rest = &word[prefix.len()..];
     let lower = prefix.chars().all(|c| !c.is_uppercase());
-    Some(if keyword && lower { rest.to_lowercase() } else { rest.to_string() })
+    // A keyword, or an unquoted upper-case name (folded by the engine, as
+    // Oracle's are), follows lower-case typing.
+    let folded = keyword || word.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_' || c == '$' || c == '#');
+    Some(if folded && lower { rest.to_lowercase() } else { rest.to_string() })
 }
 
 impl Suggest {
@@ -255,7 +258,9 @@ impl Suggest {
                 .iter()
                 .filter_map(|w| {
                     let inserted = rest_of_word(prefix, &w.insert, w.kind == "keyword")?;
-                    Some(Row::Word { typed: prefix.to_string(), inserted, kind: w.kind.clone(), insert: w.insert.clone(), start: w.start })
+                    // In the typed case when the rest follows it.
+                    let insert = if inserted.as_str() == &w.insert[prefix.len()..] { w.insert.clone() } else { format!("{prefix}{inserted}") };
+                    Some(Row::Word { typed: prefix.to_string(), inserted, kind: w.kind.clone(), insert, start: w.start })
                 })
                 .take(MAX_WORDS)
                 .collect()
@@ -270,10 +275,13 @@ impl Suggest {
             conts.insert(0, c);
         }
         conts.truncate(MAX_CONTINUATIONS);
+        // The statement as it stands is no suggestion.
+        let current = text.get(found.statement.clone()).map(str::trim).unwrap_or_default().to_string();
         let queries: Vec<Row> = if on.history {
             found
                 .recent
                 .into_iter()
+                .filter(|q| q.sql.trim() != current)
                 .take(MAX_QUERIES)
                 .map(|q| Row::Query { sql: q.sql, name: q.name, hits: q.hits, time: q.time })
                 .collect()
@@ -281,13 +289,14 @@ impl Suggest {
             Vec::new()
         };
         // The grey text, and so which group leads.
-        let (grey, lead) = if strong.is_some() {
+        // Mid-word, Words lead and the grey text is the word's rest; else a
+        // strong continuation is the rest of the clause; else the next word.
+        let (grey, lead) = if mid_word && let Some(Row::Word { inserted, .. }) = words.first() {
+            (Grey::new(inserted.clone(), inserted.len()), Lead::Words)
+        } else if strong.is_some() {
             let c = &conts[0];
             (Grey::new(c.insert.clone(), c.first_word.end), Lead::History)
-        } else if mid_word && let Some(Row::Word { inserted, .. }) = words.first() {
-            (Grey::new(inserted.clone(), inserted.len()), Lead::Words)
-        } else if !mid_word && let Some(c) = conts.first() {
-            // After a space: the next word.
+        } else if let Some(c) = conts.first() {
             let end = c.first_word.end.min(c.insert.len());
             (Grey::new(c.insert[..end].to_string(), end), Lead::History)
         } else {
@@ -692,6 +701,21 @@ mod tests {
         assert!(s.grey().is_none());
         assert!(!s.rows().is_empty(), "the list still shows");
         assert_eq!(s.key(Key::Tab), Effect::Pass);
+    }
+
+    #[test]
+    fn mid_word_the_word_leads_over_a_strong_continuation_and_takes_the_typed_case() {
+        let text = "select id from cust";
+        let found = Found {
+            words: vec![word("CUSTOMERS", "table · often used", 15), word("\"Custom\"", "table", 15)],
+            continuations: vec![cont("omers", true)],
+            statement: 0..text.len(),
+            ..Found::default()
+        };
+        let s = Suggest::build(text, text.len(), "cust", found, Switches::default());
+        assert_eq!(s.grey().map(|g| g.text.as_str()), Some("omers"));
+        assert!(s.rows()[0].is_word());
+        assert!(matches!(&s.rows()[0], Row::Word { inserted, insert, .. } if inserted == "omers" && insert == "customers"));
     }
 
     #[test]
