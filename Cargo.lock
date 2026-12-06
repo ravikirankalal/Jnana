@@ -4662,6 +4662,7 @@ name = "jnana-ui"
 version = "0.1.0-alpha.9"
 dependencies = [
  "anyhow",
+ "chrono",
  "gpui-kit",
  "jnana-db",
  "log",
