@@ -173,23 +173,6 @@ pub fn not_run_yet(imported: Option<&jnana_db::history::ImportedFrom>) -> String
     }
 }
 
-/// The preview's Results line: "48 runs on shop", "1 run on shop"; with
-/// the results kept once counted: "48 runs on shop, 3 results kept".
-pub fn runs_line(runs: u64, connection: &str, kept: Option<u64>) -> String {
-    if runs == 0 {
-        return "Not run yet".into();
-    }
-    let mut runs_text = if runs == 1 { "1 run".to_string() } else { format!("{} runs", fmt::count(runs)) };
-    if !connection.is_empty() {
-        runs_text.push_str(&format!(" on {connection}"));
-    }
-    match kept {
-        Some(0) | None => runs_text,
-        Some(1) => format!("{runs_text}, 1 result kept"),
-        Some(n) => format!("{runs_text}, {} results kept", fmt::count(n)),
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Recent queries
 // ---------------------------------------------------------------------------
@@ -1131,12 +1114,6 @@ mod tests {
         assert_eq!(query_sub(true, "6 rows", ms, 1), "6 rows · 84.0 ms");
         assert_eq!(query_sub(true, "6 rows", ms, 48), "48 runs · 6 rows · 84.0 ms");
         assert_eq!(query_sub(false, "relation \"x\" does not exist\nLINE 1", ms, 1), "failed: relation \"x\" does not exist");
-        assert_eq!(runs_line(1, "shop", None), "1 run on shop");
-        assert_eq!(runs_line(48, "shop", Some(3)), "48 runs on shop, 3 results kept", "board 7.2");
-        assert_eq!(runs_line(48, "shop", Some(1)), "48 runs on shop, 1 result kept");
-        assert_eq!(runs_line(2, "shop", Some(0)), "2 runs on shop");
-        assert_eq!(runs_line(2, "", None), "2 runs");
-        assert_eq!(runs_line(0, "shop", None), "Not run yet", "imported only");
         assert_eq!(not_run_yet(None), "Not run yet");
         let imported = jnana_db::history::ImportedFrom {
             from: "DBeaver".into(),

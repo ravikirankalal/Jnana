@@ -422,6 +422,9 @@ pub struct QueryTab {
     explaining: Option<Task<()>>,
     /// The text last sent, for "Reconnect and run again".
     last_script: Option<String>,
+    /// The names the last run sent, sent again when it is relaunched
+    /// after a reconnect.
+    last_run_names: Vec<jnana_db::gate::RunName>,
     /// A name the user gave the tab; replaces the title derived from its SQL.
     custom_title: Option<SharedString>,
     /// Long lines wrap in the editor.
@@ -609,6 +612,7 @@ impl QueryTab {
             last_session: None,
             explain_run: None,
             last_script: None,
+            last_run_names: Vec::new(),
             custom_title: None,
             word_wrap: false,
             steps_open: false,
@@ -1203,7 +1207,7 @@ impl QueryTab {
         self.last_session = Some(SessionKey::new(id, connection.id));
         let row_limit = ConnectionRegistry::global(cx).read(cx).row_limit(cx);
         let total = jnana_db::sql::split_statements(&script, connection.engine()).len();
-        let req = self.run_request(cx);
+        let req = RunRequest { names: self.last_run_names.clone(), ..self.run_request(cx) };
         self.launch(script, total, kind, base, connection, row_limit, req, window, cx);
     }
 
@@ -1653,6 +1657,7 @@ impl QueryTab {
         cx: &mut Context<Self>,
     ) {
         self.last_script = Some(script.clone());
+        self.last_run_names = req.names.clone();
         self.run_notice = None;
         let relaunch = Relaunch {
             script: script.clone(),
@@ -2878,7 +2883,7 @@ impl QueryTab {
         let entries = [
             Entry { id: "start-run", icon: AppIcon::Run, label: "Run a statement", action: Box::new(RunStatement), context: Some(QUERY_CONTEXT) },
             Entry { id: "start-palette", icon: AppIcon::Search, label: "Open a table or command", action: Box::new(OpenPalette), context: None },
-            Entry { id: "start-history", icon: AppIcon::History, label: "Recent queries", action: Box::new(ShowHistory), context: None },
+            Entry { id: "start-history", icon: AppIcon::History, label: "Queries", action: Box::new(ShowHistory), context: None },
             Entry { id: "start-explain", icon: AppIcon::Explain, label: "Explain a statement", action: Box::new(ExplainStatement), context: Some(QUERY_CONTEXT) },
             Entry { id: "start-connection", icon: AppIcon::Add, label: "New connection", action: Box::new(NewConnection), context: None },
         ];

@@ -214,7 +214,10 @@ impl QueryTab {
             self.on_text_edited(window, cx);
         }
         if let (Some(history), Some(connection)) = (self.history(cx), self.connection(cx)) {
-            history.record_name(connection, Some(engine), &sql, name, by);
+            history.record_name(connection, Some(engine), &sql, name, by.clone());
+        }
+        if let Some(connection) = self.connection(cx) {
+            jnana_ui::QueryRenamed::notify(connection, sql, name, by, cx);
         }
         true
     }
@@ -320,6 +323,9 @@ impl QueryTab {
             Above::Jnana(current) if current.trim() == name.trim() => {
                 if let (Some(history), Some(connection)) = (self.history(cx), self.connection(cx)) {
                     history.record_name(connection, Some(engine), &sql, name.trim(), NamedBy::Agent(agent.to_string()));
+                }
+                if let Some(connection) = self.connection(cx) {
+                    jnana_ui::QueryRenamed::notify(connection, sql, name.trim(), NamedBy::Agent(agent.to_string()), cx);
                 }
                 return AgentNameOutcome::Written;
             }
