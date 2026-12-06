@@ -19,6 +19,7 @@ use jnana_db::history::{History, OftenUsed};
 use jnana_db::{ColumnInfo, DbObject, Engine, MetaRequest, MetaSlot};
 use lsp_types::{CompletionContext, CompletionTriggerKind, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit, TextEdit};
 
+use crate::spot::{Clause, Spot};
 use crate::tab::QueryTab;
 
 /// Most items one request returns.
@@ -294,55 +295,210 @@ pub struct WordItem {
     pub detail: Option<String>,
 }
 
-/// The statement around `offset` in `source`.
-fn statement_text(source: &str, offset: usize, engine: Option<Engine>) -> String {
+/// The statement around `offset` in `source`, as a range.
+fn statement_range(source: &str, offset: usize, engine: Option<Engine>) -> std::ops::Range<usize> {
     match engine {
         Some(engine) => statement_at(source, offset, engine),
         None => jnana_db::sql::statement_at_by(source, offset, &jnana_db::sql::LexRules::STANDARD),
     }
-    .map(|r| source[r].to_string())
-    .unwrap_or_default()
+    .filter(|r| r.start <= offset)
+    .map_or(offset..offset, |r| r.start..r.end.max(offset))
 }
+
+/// Where the word at `offset` goes: after `x.` a column; else read from
+/// the statement before the word.
+fn spot_at(source: &str, offset: usize, engine: Option<Engine>) -> (Spot, Clause) {
+    let site = site(source, offset);
+    if site.qualifier.is_some() {
+        return (Spot::Column, Clause::Other);
+    }
+    let stmt = statement_range(source, offset, engine);
+    crate::spot::spot(&source[stmt.start..offset], site.start.saturating_sub(stmt.start), engine)
+}
+
+/// Often used tables taken for columns when the statement names none yet
+/// (a select list typed before its FROM).
+const GUESSED_TABLES: usize = 3;
 
 /// The tables whose columns the word at `offset` may need, as `(schema,
-/// table)`: after `x.`, the table or alias `x`; otherwise every table the
-/// statement names. Resolved to a schema as written, else by the objects.
-pub fn column_tables(source: &str, offset: usize, engine: Option<Engine>, objects: Option<&[DbObject]>) -> Vec<(String, String)> {
+/// table)`: after `x.`, the table or alias `x` (or, with no such table
+/// yet, the tables whose initials are `x`); otherwise every table the
+/// statement names, or with none named yet where a column goes, the most
+/// often used tables. Resolved to a schema as written, else by the objects.
+pub fn column_tables(
+    source: &str,
+    offset: usize,
+    engine: Option<Engine>,
+    objects: Option<&[DbObject]>,
+    often: &[OftenUsed],
+) -> Vec<(String, String)> {
     let site = site(source, offset);
-    let refs = referenced_tables(&statement_text(source, offset, engine));
-    refs.iter()
-        .filter(|r| match &site.qualifier {
-            Some(q) => r.alias.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(q)) || r.table.eq_ignore_ascii_case(q),
-            None => true,
-        })
-        .filter_map(|r| match &r.schema {
+    let stmt = statement_range(source, offset, engine);
+    let refs = referenced_tables(&source[stmt]);
+    let resolve = |r: &TableRef| -> Option<(String, String)> {
+        match &r.schema {
             Some(s) => Some((s.clone(), r.table.clone())),
             None => objects?.iter().find(|o| o.name.eq_ignore_ascii_case(&r.table)).map(|o| (o.schema.clone(), o.name.clone())),
-        })
-        .collect()
+        }
+    };
+    let by_often = |mut found: Vec<&DbObject>| -> Vec<(String, String)> {
+        found.sort_by_key(|o| std::cmp::Reverse(often.iter().find(|u| is_often_used(u, Some(&o.schema), &o.name)).map_or(0, |u| u.uses)));
+        found.into_iter().map(|o| (o.schema.clone(), o.name.clone())).collect()
+    };
+    match &site.qualifier {
+        Some(q) => {
+            let named: Vec<_> = refs
+                .iter()
+                .filter(|r| r.alias.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(q)) || r.table.eq_ignore_ascii_case(q))
+                .filter_map(resolve)
+                .collect();
+            if !named.is_empty() || objects.is_some_and(|o| o.iter().any(|o| o.schema.eq_ignore_ascii_case(q))) {
+                return named;
+            }
+            // An alias the statement defines later: `select c.` … `from customers c`.
+            let q = q.to_lowercase();
+            by_often(objects.unwrap_or_default().iter().filter(|o| crate::spot::initials(&o.name) == q).collect())
+        }
+        None if !refs.is_empty() => refs.iter().filter_map(resolve).collect(),
+        None => {
+            if spot_at(source, offset, engine).0 != Spot::Column {
+                return Vec::new();
+            }
+            let mut tables: Vec<(String, String)> = Vec::new();
+            for u in often {
+                if let Some(o) = objects.unwrap_or_default().iter().find(|o| is_often_used(u, Some(&o.schema), &o.name)) {
+                    tables.push((o.schema.clone(), o.name.clone()));
+                }
+                if tables.len() == GUESSED_TABLES {
+                    break;
+                }
+            }
+            tables
+        }
+    }
 }
 
-/// The words for the word at `offset` in `source`, best first.
+/// The kind of each built-in word: keyword, function or type.
+fn builtin_kind(word: &str) -> TokenKind {
+    static KINDS: std::sync::OnceLock<HashMap<&'static str, TokenKind>> = std::sync::OnceLock::new();
+    KINDS
+        .get_or_init(|| {
+            completion_keywords()
+                .map(|k| (k, jnana_db::sql::tokenize(k, Engine::Postgres).first().map_or(TokenKind::Keyword, |t| t.kind)))
+                .collect()
+        })
+        .get(word)
+        .copied()
+        .unwrap_or(TokenKind::Keyword)
+}
+
+/// Join conditions for the table just joined, from the names of the
+/// tables' columns (`orders.customer_id` and `customers.id`): after `ON`.
+fn join_conditions(refs: &[TableRef], columns: &dyn Fn(&TableRef) -> Option<Rc<Vec<ColumnInfo>>>) -> Vec<String> {
+    let Some((joined, earlier)) = refs.split_last() else { return Vec::new() };
+    let name = |r: &TableRef| r.alias.clone().unwrap_or_else(|| r.table.clone());
+    let has = |r: &TableRef, col: &str| columns(r).is_some_and(|cols| cols.iter().any(|c| c.name.eq_ignore_ascii_case(col)));
+    let col_name = |r: &TableRef, col: &str| {
+        columns(r).and_then(|cols| cols.iter().find(|c| c.name.eq_ignore_ascii_case(col)).map(|c| c.name.clone())).unwrap_or_else(|| col.to_string())
+    };
+    let mut out = Vec::new();
+    for e in earlier.iter().rev() {
+        let (j, en) = (name(joined), name(e));
+        // `e.<joined>_id = joined.id`, written with the joined table first.
+        let fk = format!("{}_id", crate::spot::singular(&joined.table));
+        if has(e, &fk) && has(joined, "id") {
+            out.push(format!("{j}.{} = {en}.{}", col_name(joined, "id"), col_name(e, &fk)));
+        }
+        let fk = format!("{}_id", crate::spot::singular(&e.table));
+        if has(joined, &fk) && has(e, "id") {
+            out.push(format!("{j}.{} = {en}.{}", col_name(joined, &fk), col_name(e, "id")));
+        }
+    }
+    out
+}
+
+/// The words for the word at `offset` in `source`, best first: what fits
+/// where the caret is (see [`crate::spot`]).
 pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem> {
     let engine = src.engine;
     let site = site(source, offset);
-    let wanted = column_tables(source, offset, engine, src.objects);
+    let stmt = statement_range(source, offset, engine);
+    let refs = referenced_tables(&source[stmt.clone()]);
+    let (mut spot, clause) = spot_at(source, offset, engine);
+    // A table's initials right after it: its alias being typed.
+    if spot == Spot::AfterTable
+        && clause == Clause::From
+        && !site.prefix.is_empty()
+        && refs.last().is_some_and(|r| r.alias.is_none() && crate::spot::initials(&r.table).starts_with(&site.prefix.to_lowercase()))
+    {
+        spot = Spot::Alias;
+    }
+    // A whole alias or table typed where a column goes: a dot comes next.
+    if spot == Spot::Column
+        && site.qualifier.is_none()
+        && refs.iter().any(|r| r.alias.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&site.prefix)))
+    {
+        return Vec::new();
+    }
+    let wanted = column_tables(source, offset, engine, src.objects, src.often);
+    let columns_of = |s: &str, t: &str| src.columns.get(&(s.to_lowercase(), t.to_lowercase())).cloned();
     let mut candidates = Vec::new();
-    for (s, t) in &wanted {
-        if let Some(cols) = src.columns.get(&(s.to_lowercase(), t.to_lowercase())) {
-            for c in cols.iter() {
+    let columns_fit = matches!(spot, Spot::Column | Spot::Other);
+    if columns_fit {
+        for (s, t) in &wanted {
+            if let Some(cols) = columns_of(s, t) {
+                for c in cols.iter() {
+                    candidates.push(Candidate {
+                        label: c.name.clone(),
+                        insert: insert_ident(&c.name, engine),
+                        kind: CompletionItemKind::FIELD,
+                        detail: Some(format!("{} · {t}", c.data_type)),
+                        rank: RANK_COLUMN,
+                        schema: None,
+                        uses: 0,
+                    });
+                }
+            }
+        }
+    }
+    if spot == Spot::Column && site.qualifier.is_none() {
+        // Aliases, then the join condition right after ON.
+        for r in &refs {
+            if let Some(a) = &r.alias {
                 candidates.push(Candidate {
-                    label: c.name.clone(),
-                    insert: insert_ident(&c.name, engine),
-                    kind: CompletionItemKind::FIELD,
-                    detail: Some(format!("{} · {t}", c.data_type)),
+                    label: a.clone(),
+                    insert: a.clone(),
+                    kind: CompletionItemKind::VARIABLE,
+                    detail: Some(format!("alias of {}", r.table)),
                     rank: RANK_COLUMN,
                     schema: None,
-                    uses: 0,
+                    uses: 1,
+                });
+            }
+        }
+        let after_on = clause == Clause::On && source[stmt.start..site.start].trim_end().to_ascii_lowercase().ends_with("on");
+        if after_on {
+            let cols = |r: &TableRef| {
+                let resolved = match &r.schema {
+                    Some(s) => Some((s.clone(), r.table.clone())),
+                    None => src.objects?.iter().find(|o| o.name.eq_ignore_ascii_case(&r.table)).map(|o| (o.schema.clone(), o.name.clone())),
+                }?;
+                columns_of(&resolved.0, &resolved.1)
+            };
+            for (i, cond) in join_conditions(&refs, &cols).into_iter().enumerate() {
+                candidates.push(Candidate {
+                    label: cond.clone(),
+                    insert: cond,
+                    kind: CompletionItemKind::SNIPPET,
+                    detail: Some("join condition".into()),
+                    rank: RANK_OFTEN_USED,
+                    schema: None,
+                    uses: 100 - i as u64,
                 });
             }
         }
     }
+    let tables_fit = matches!(spot, Spot::Table | Spot::Column | Spot::Other);
     match &site.qualifier {
         Some(q) => {
             // `schema.` → its tables.
@@ -359,7 +515,7 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
             }
         }
         None => {
-            if let Some(objects) = src.objects {
+            if let Some(objects) = src.objects.filter(|_| tables_fit) {
                 let mut schemas: Vec<&str> = objects.iter().map(|o| o.schema.as_str()).collect();
                 schemas.sort_unstable();
                 schemas.dedup();
@@ -386,7 +542,19 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
                     });
                 }
             }
+            let fitting = crate::spot::keywords(spot, clause, engine);
             for kw in completion_keywords() {
+                let kind = builtin_kind(kw);
+                let order = match &fitting {
+                    // Where a column goes: its functions and the listed keywords.
+                    Some(list) if spot == Spot::Column => match kind {
+                        TokenKind::Function => Some(0),
+                        _ => list.iter().position(|k| *k == kw).map(|i| i as u64 + 1),
+                    },
+                    Some(list) => list.iter().position(|k| *k == kw).map(|i| i as u64),
+                    None => Some(0),
+                };
+                let Some(order) = order else { continue };
                 candidates.push(Candidate {
                     label: kw.to_string(),
                     insert: kw.to_string(),
@@ -394,12 +562,18 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
                     detail: None,
                     rank: RANK_KEYWORD,
                     schema: None,
-                    uses: 0,
+                    uses: if fitting.is_some() { 1000 - order } else { 0 },
                 });
             }
         }
     }
     mark_often_used(&mut candidates, src.often, site.qualifier.as_deref(), src.objects.is_some(), engine);
+    if spot == Spot::Column {
+        // Where a column goes, tables come after columns and keywords.
+        for c in candidates.iter_mut().filter(|c| c.kind == CompletionItemKind::STRUCT) {
+            c.rank = RANK_KEYWORD + 1;
+        }
+    }
     candidates.retain(|c| matches_prefix(&c.label, &site.prefix));
     sort_candidates(&mut candidates);
     candidates.dedup_by(|a, b| a.rank == b.rank && a.label == b.label);
@@ -431,8 +605,13 @@ impl CompletionProvider for SqlCompletions {
         let engine = connection_id.and_then(|id| state.profile(id)).map(|p| p.engine);
         let schema = connection_id.and_then(|id| jnana_connections::SchemaCatalog::global(cx).read(cx).snapshot(id));
         let connection = connection_id.and_then(|id| state.connection(id));
-        let wanted = column_tables(&source, offset, engine, schema.as_ref().map(|s| &s.objects[..]));
 
+        // The often used tables as cached now (to guess a select list's tables).
+        let often_now: Rc<Vec<OftenUsed>> = {
+            let cached = self.often.borrow();
+            if cached.connection == connection_id { cached.tables.clone() } else { Rc::default() }
+        };
+        let wanted = column_tables(&source, offset, engine, schema.as_ref().map(|s| &s.objects[..]), &often_now);
         let cache = self.columns.clone();
         let missing: Vec<(String, String)> = wanted
             .iter()
