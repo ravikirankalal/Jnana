@@ -1642,6 +1642,10 @@ impl PaletteView {
                     .gap(rems(0.9333))
                     .child(hint(keycap("↑↓", cx), "Navigate"))
                     .child(hint(keycap_for("tab", cx), "Scope"))
+                    // Board ConnGroups: ← → fold the group under the cursor.
+                    .when(self.scope == Scope::Connections && self.rows.iter().any(|r| matches!(r, Row::Folder { .. })), |this| {
+                        this.child(hint(keycap("←→", cx), "Fold a group"))
+                    })
                     // As text: the ⎋ glyph reads like the history icon
                     // (DESIGN prefers text key hints).
                     .child(hint(keycap("esc", cx), "Close")),

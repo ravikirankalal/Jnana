@@ -3068,18 +3068,27 @@ impl Render for Workspace {
         // A focused control that goes away (a closed pane, a hidden editor)
         // takes keyboard focus with it, and no shortcut reaches the app until
         // the next click. Give it back to the tab in front.
-        if window.focused(cx).is_none()
+        // A dialog that closes hands focus back to what had it, which may be
+        // gone by then (a menu, the palette's field): focus outside the
+        // window's tree with no dialog or sheet open is lost too (phase 11e).
+        let lost = window.focused(cx).is_none()
+            || (!self.focus_handle.contains_focused(window, cx) && !window.has_active_dialog(cx) && !window.has_active_sheet(cx));
+        if lost
             && let Some(tab) = self.active_tab().cloned()
         {
             cx.defer_in(window, move |_, window, cx| tab.focus_handle(cx).focus(window, cx));
-        } else if window.focused(cx).is_none()
+        } else if lost
             && let Some(terminal) = self.front_terminal()
         {
             cx.defer_in(window, move |_, window, cx| terminal.update(cx, |t, cx| t.focus_prompt(window, cx)));
-        } else if window.focused(cx).is_none()
+        } else if lost
             && let Some(history) = self.front_history()
         {
             cx.defer_in(window, move |_, window, cx| history.focus_handle(cx).focus(window, cx));
+        } else if lost && self.conns.active_id().is_none() {
+            // The start view: its find field, so ⌘K and typing work at once.
+            let start = self.start_view.clone();
+            cx.defer_in(window, move |_, window, cx| start.focus_handle(cx).focus(window, cx));
         }
         let theme = cx.theme().clone();
         let rem = window.rem_size();

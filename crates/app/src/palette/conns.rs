@@ -93,7 +93,7 @@ fn status(mark: &'static str, text: impl Into<SharedString>, tone: Tone) -> Opti
 }
 
 /// The row's status, as drawn: "✓ Connected", "✓ Signs in", "✓ Signed in
-/// last time" (saved), "! Keyring asks first", "– No password", "✕ Password
+/// last time" (saved), "! Keyring asks first", "! Needs a password", "✕ Password
 /// refused", "! Not answering", "○ Trying sign-in…". `None` for a saved
 /// connection never tried.
 #[cfg(test)]
@@ -126,7 +126,8 @@ fn row_status_of(group: ConnGroup, state: &ConnState, last_used: Option<i64>) ->
             Sign::Ok { .. } if group == ConnGroup::Saved => status("✓", "Signed in last time", Tone::Success),
             Sign::Ok { .. } => status("✓", "Signs in", Tone::Success),
             Sign::Trying => status("○", "Trying sign-in…", Tone::Muted),
-            Sign::NoPassword => status("–", "No password", Tone::Muted),
+            // As on the Connections page (QA 11e).
+            Sign::NoPassword => status("!", "Needs a password", Tone::Warning),
             Sign::Refused { .. } => status("✕", "Password refused", Tone::Danger),
             Sign::Unreachable { .. } => status("!", "Not answering", Tone::Warning),
             Sign::NeedsYou { what } => status("!", what.clone(), Tone::Warning),
@@ -509,7 +510,7 @@ mod tests {
         assert_eq!(text(ConnGroup::Open, ConnState::Connected).as_deref(), Some("✓ Connected"));
         assert_eq!(text(ConnGroup::Found, ConnState::Sign(ok())).as_deref(), Some("✓ Signs in"));
         assert_eq!(text(ConnGroup::Saved, ConnState::Sign(ok())).as_deref(), Some("✓ Signed in last time"));
-        assert_eq!(text(ConnGroup::Found, ConnState::Sign(Sign::NoPassword)).as_deref(), Some("– No password"));
+        assert_eq!(text(ConnGroup::Found, ConnState::Sign(Sign::NoPassword)).as_deref(), Some("! Needs a password"));
         let refused = Sign::Refused { message: "ORA-01017".into(), server: None };
         assert_eq!(text(ConnGroup::Found, ConnState::Sign(refused)).as_deref(), Some("✕ Password refused"));
         assert_eq!(text(ConnGroup::Found, ConnState::Sign(Sign::Unreachable { message: "timed out".into() })).as_deref(), Some("! Not answering"));

@@ -34,6 +34,8 @@ struct GroupPrompt {
     ask: Ask,
     input: Entity<InputState>,
     list: Option<Entity<ListState<GroupsDelegate>>>,
+    /// The field takes focus on the first frame (the dialog takes it as it opens).
+    focused: bool,
     _subscription: Subscription,
 }
 
@@ -70,7 +72,11 @@ impl GroupPrompt {
 }
 
 impl Render for GroupPrompt {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !std::mem::replace(&mut self.focused, true) {
+            let handle = self.input.read(cx).focus_handle(cx);
+            cx.defer_in(window, move |_, window, cx| handle.focus(window, cx));
+        }
         let theme = cx.theme();
         let mut input = Input::new(&self.input).id("group-prompt-input").aria_label("Group");
         if let Some(list) = &self.list {
@@ -113,15 +119,18 @@ fn open(ask: Ask, window: &mut Window, cx: &mut App) {
                 this.done(window, cx);
             }
         });
-        let handle = input.read(cx).focus_handle(cx);
-        handle.focus(window, cx);
-        GroupPrompt { ask, input, list, _subscription: subscription }
+        GroupPrompt { ask, input, list, focused: false, _subscription: subscription }
     });
     let width = rems(28.).to_pixels(window.rem_size());
     window.open_dialog(cx, move |dialog, _, _| {
         let ok_view = view.clone();
+        let enter = view.clone();
         dialog
             .w(width)
+            .on_ok(move |_, window, cx| {
+                enter.update(cx, |this, cx| this.done(window, cx));
+                false
+            })
             .title(title.clone())
             .child(view.clone())
             .footer(

@@ -831,7 +831,7 @@ fn connection_rows(items: &[Item], query: &str, live: &Live) -> Vec<Row> {
         let order = ordered(ConnGroup::Open, open);
         push_items(&mut out, order);
     }
-    if !others.is_empty() {
+    if !others.is_empty() || (query.is_empty() && !live.folders.is_empty()) {
         // The groups as made, then any a connection names that the list lacks.
         let mut folders: Vec<(String, bool)> = live.folders.clone();
         for (_, info, ..) in &others {
@@ -846,7 +846,9 @@ fn connection_rows(items: &[Item], query: &str, live: &Live) -> Vec<Row> {
         let mut groups = 0;
         for (path, folded) in folders {
             let members: Vec<Entry> = others.iter().copied().filter(|e| e.1.folder.as_deref() == Some(path.as_str())).collect();
-            if members.is_empty() {
+            // Every group has its header (its open ones are under Open); while
+            // typing, only those with a match.
+            if typing && members.is_empty() {
                 continue;
             }
             groups += 1;
@@ -1382,6 +1384,28 @@ pub(crate) mod tests {
         let live = Live { scanning: true, ..live };
         let scanning = labels(&items, &rows_with(&items, Scope::Connections, "", &Memory::default(), 0, None, &live));
         assert!(scanning.contains(&"## Connections [7 so far in 3 groups]".to_string()), "{scanning:?}");
+    }
+
+    #[test]
+    fn every_group_has_its_header_even_with_its_ones_open() {
+        // QA 11e: Shop holds only the open one, Reports is empty; the
+        // others are in no group. Still "3 in 2 groups" with both headers.
+        let items = connections_items();
+        let live = Live { scanning: false, folders: vec![("Shop".into(), false), ("Reports".into(), true)], pin: None };
+        let plain: Vec<Item> = items
+            .into_iter()
+            .map(|mut i| {
+                if let Some(c) = i.conn.as_mut() {
+                    c.folder = None;
+                }
+                i
+            })
+            .collect();
+        let shown = labels(&plain, &rows_with(&plain, Scope::Connections, "", &Memory::default(), 0, None, &live));
+        assert_eq!(&shown[3..6], &["## Connections [7 in 2 groups]", "v Shop 0", "> Reports 0"], "{shown:?}");
+        // Typing hides groups without a match.
+        let typed = labels(&plain, &rows_with(&plain, Scope::Connections, "ora", &Memory::default(), 0, None, &live));
+        assert!(!typed.iter().any(|l| l.contains("Reports")), "{typed:?}");
     }
 
     #[test]

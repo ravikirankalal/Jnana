@@ -121,10 +121,19 @@ pub(crate) enum Warning {
 }
 
 impl Warning {
-    fn text(self) -> &'static str {
+    /// The mark a row shows in its status slot.
+    fn mark(self) -> &'static str {
         match self {
-            Warning::Refused => "✕ password refused",
-            Warning::NoPassword => "! needs a password",
+            Warning::Refused => "✕",
+            Warning::NoPassword | Warning::NotAnswering => "!",
+        }
+    }
+
+    /// The mark's tooltip.
+    fn words(self) -> &'static str {
+        match self {
+            Warning::Refused => "Password refused",
+            Warning::NoPassword => "Needs a password",
             Warning::NotAnswering => "Not answering",
         }
     }
@@ -377,6 +386,8 @@ pub struct ConnectionsPage {
     open: Vec<OpenConnection>,
     selected: Option<Sel>,
     renaming: Option<(Renaming, Entity<InputState>)>,
+    /// The row whose menu was opened last: its tooltip stays off.
+    menu_row: Option<Uuid>,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
     _rename_subscription: Option<Subscription>,
@@ -412,6 +423,7 @@ impl ConnectionsPage {
             open: Vec::new(),
             selected: None,
             renaming: None,
+            menu_row: None,
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
             _rename_subscription: None,
@@ -455,6 +467,7 @@ impl ConnectionsPage {
     }
 
     fn select(&mut self, sel: Sel, cx: &mut Context<Self>) {
+        self.menu_row = None;
         let lines = self.lines(cx);
         if let Some(ix) = lines.iter().position(|l| l.sel().as_ref() == Some(&sel)) {
             self.scroll.scroll_to_item(ix);
@@ -808,8 +821,10 @@ impl ConnectionsPage {
             .on_drop(cx.listener(move |this, d: &Dragged, _, cx| this.move_to_group(d.id, Some(drop_path.clone()), cx)))
             .on_mouse_down(MouseButton::Right, cx.listener({
                 let path = path.to_string();
-                move |this, _: &MouseDownEvent, _, cx| {
+                move |this, _: &MouseDownEvent, window, cx| {
+                    this.focus.focus(window, cx);
                     this.selected = Some(Sel::Group(path.clone()));
+                    this.menu_row = None;
                     cx.notify();
                 }
             }))
@@ -886,18 +901,17 @@ impl ConnectionsPage {
                     .child(div().text_color(theme.muted_foreground).child(tabs_text(tabs)))
                     .into_any_element(),
             ),
-            // Not answering is a dot (the name wins the row's width); the
-            // rare ones say their words.
-            Place::List { .. } => warning.map(|w| match w {
-                Warning::NotAnswering => div()
-                    .id(ElementId::Name(format!("connections-page-not-answering-{id}").into()))
+            // A mark, its words in the tooltip: the name wins the row's
+            // width (QA 11e). Not answering is an ochre dot.
+            Place::List { .. } => warning.map(|w| {
+                let mark = div()
+                    .id(ElementId::Name(format!("connections-page-warning-{id}").into()))
                     .flex_none()
-                    .size(rems(0.5))
-                    .rounded_full()
-                    .bg(w.color(theme))
-                    .tooltip(|window, cx| Tooltip::new("Not answering").build(window, cx))
-                    .into_any_element(),
-                _ => div().flex_none().text_xs().text_color(w.color(theme)).child(w.text()).into_any_element(),
+                    .tooltip(move |window, cx| Tooltip::new(w.words()).build(window, cx));
+                match w {
+                    Warning::NotAnswering => mark.size(rems(0.5)).rounded_full().bg(w.color(theme)).into_any_element(),
+                    _ => mark.text_xs().font_weight(FontWeight::SEMIBOLD).text_color(w.color(theme)).child(w.mark()).into_any_element(),
+                }
             }),
         };
         let label: AnyElement = match renaming {
@@ -906,8 +920,9 @@ impl ConnectionsPage {
                 .flex_1()
                 .min_w_0()
                 .gap_1p5()
-                .child(div().min_w_0().truncate().child(name.clone()))
-                .children(env.map(|e| div().flex_none().text_xs().text_color(env_color(e, theme)).child(e.label())))
+                // The name first; the environment gives way.
+                .child(div().flex_shrink_0().max_w_full().truncate().child(name.clone()))
+                .children(env.map(|e| div().min_w_0().truncate().text_xs().text_color(env_color(e, theme)).child(e.label())))
                 .into_any_element(),
         };
         let dragged = Dragged { id, name: name.clone(), mark };
@@ -925,9 +940,10 @@ impl ConnectionsPage {
             .text_sm()
             .when(selected, |s| s.bg(theme.list_active))
             .when(!selected, |s| s.hover(|s| s.bg(theme.list_hover)))
-            .tooltip({
+            // Not while its menu is open: it would cover the first item.
+            .when(self.menu_row != Some(id), |row| {
                 let address = address(&profile);
-                move |window, cx| Tooltip::new(address.clone()).build(window, cx)
+                row.tooltip(move |window, cx| Tooltip::new(address.clone()).build(window, cx))
             })
             .on_drag(dragged, |d, _, _, cx| cx.new(|_| DragGhost(d.clone())))
             // Dropped on a row of a group: into that group. Open isn't a group.
@@ -935,8 +951,10 @@ impl ConnectionsPage {
                 row.drag_over::<Dragged>(|s, _, _, cx| s.border_b_1().border_color(cx.theme().ring))
                     .on_drop(cx.listener(move |this, d: &Dragged, _, cx| this.move_to_group(d.id, drop_group.clone(), cx)))
             })
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                this.focus.focus(window, cx);
                 this.selected = Some(sel_right.clone());
+                this.menu_row = Some(id);
                 cx.notify();
             }))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -1311,11 +1329,12 @@ mod tests {
         assert_eq!(warning_of(&SignIn::Refused { message: String::new(), server: None }), Some(Warning::Refused));
         assert_eq!(warning_of(&SignIn::NoPassword), Some(Warning::NoPassword));
         assert_eq!(warning_of(&SignIn::Unreachable { message: String::new() }), Some(Warning::NotAnswering));
-        assert_eq!(Warning::NotAnswering.text(), "Not answering", "board ConnReachEntry: was “can’t reach”");
+        assert_eq!(Warning::NotAnswering.words(), "Not answering", "board ConnReachEntry: was “can’t reach”");
         assert_eq!(warning_of(&SignIn::Untried), None);
         assert_eq!(warning_of(&SignIn::Trying), None);
-        assert_eq!(Warning::Refused.text(), "✕ password refused");
-        assert_eq!(Warning::NoPassword.text(), "! needs a password");
+        // Marks with their words in the tooltip (QA 11e: the name wins).
+        assert_eq!((Warning::Refused.mark(), Warning::Refused.words()), ("✕", "Password refused"));
+        assert_eq!((Warning::NoPassword.mark(), Warning::NoPassword.words()), ("!", "Needs a password"));
     }
 
     #[test]
