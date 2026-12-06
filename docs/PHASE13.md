@@ -154,3 +154,75 @@ The spike is small: a throwaway scene showing two-tone ghost text and one keycap
 Unit and headless tests are written with the code. They run together in the QA phase.
 - db: fixtures per engine for clause ends and continuations.
 - query/terminal: headless key tables (Tab, →, Enter, Esc, ↓↑, typing through).
+
+## Status
+
+Parts 13a to 13e are done and built. The spike chose option (a), an overlay.
+
+| Part | Files |
+|---|---|
+| 13a | `crates/db/src/suggest.rs` (continuations, `Continuation.share`, `DOMINANT_SHARE`); `crates/db/src/history/columns.rs` and `History::often_used_columns`; `jnana_db::fuzzy`; `SuggestPrefs` and the `hint-uses.json` store in `crates/db/src/store.rs` |
+| 13b | `crates/query/src/spot.rs` (where the caret is in its statement); `suggest.rs` (plan, model, keys); `complete.rs` (Words); `tab/ghost.rs` (grey text, keycaps, list, keys); `suggest_eval.rs` (the eval) |
+| 13c | `crates/terminal/src/suggest.rs`; `tab/suggest_ui.rs`, `tab/suggest_view.rs` |
+| 13d | `crates/ui/src/suggest.rs` (keycaps, list rows, group rule); `crates/app/src/preferences/suggestions.rs` (Preferences switches) |
+| 13e | The palette uses `jnana_db::fuzzy`; the old matcher is removed |
+
+## What was decided while building
+
+The owner was away, so these were decided in the work. They are open to change.
+
+- **Grey text only at a line's end.** Text after the caret on the same line would sit under the grey text, so there it does not show. The list still does.
+- **Oracle upper-case names follow the case you type.** Typing `cust` suggests `customers`, not `CUSTOMERS`; typing `CUST` gives upper case.
+- **The terminal list opens below the prompt when there's no room above.** Near the top of the window it flips down.
+- **No grey text right after `alias.`.** The next word is a column and there is nothing certain to show; the list opens instead.
+- **Words lead when History has no continuation.** The order rule is unchanged otherwise.
+- **Grey text after a space comes from Words only when near certain.** Examples: SET after `update t`, a join condition after ON. Otherwise only History can give it.
+- **History grey text after a bare clause keyword needs a share of at least 0.6.** `select ` or `from ` alone is too open. `DOMINANT_SHARE` is the share of all runs that continue here whose next word is this one.
+- **`often_used_columns` ranks columns.** Columns this connection's queries name for a table (select list, WHERE, HAVING, SET, GROUP BY, ORDER BY) come first. A bare column counts only when the statement names one table.
+
+## Autocomplete scorecard
+
+The eval is `crates/query/src/suggest_eval.rs`. It types 47 realistic statements keystroke by keystroke through the editor's own pipeline (plan, Words, History from a real `History` in a temporary folder, then `Suggest::build`). It runs against the shop schema in PostgreSQL, MariaDB and Oracle, each with a fixture History. At every keystroke it compares what comes next with the grey text and the list. The card goes to `target/suggest-eval.txt`, the misses to `target/suggest-eval-misses.txt`.
+
+Metrics:
+- **Top-1:** at keystrokes whose next token is a word (not inside a string), the share where the grey text's first word is exactly the rest of that word, ignoring case.
+- **Top-3:** at the same positions, the share where one of the first three rows gives the word, or is the whole statement.
+- **Saved:** the share of keystrokes saved by a user who presses → or Tab whenever the grey text is right.
+- **Wrong:** of the keystrokes that show grey text, the share the user types over.
+- **p95:** one full suggest call, 95th percentile.
+
+Targets: top-1 70, top-3 90, wrong at most 10, p95 under 30 ms (no target for saved). The floors in the test fail on a regression.
+
+| Round | Top-1 % | Top-3 % | Saved % | Wrong % | p95 |
+|---|---|---|---|---|---|
+| Baseline | 49.6 | 61.2 | 38.6 | 36.7 | 2.1 ms |
+| R1 | 67.6 | 72.0 | 51.3 | 15.4 | |
+| R2 | 71.0 | 76.0 | 52.9 | 12.9 | |
+| R3 | 71.3 | 82.8 | 53.8 | 10.7 | |
+| R4 | 72.4 | 84.4 | 54.7 | 9.3 | |
+| R5 | 75.2 | 91.4 | 55.5 | 8.8 | 2.56 ms |
+| Round 2 (db often-used columns + share) | | | | | |
+
+R5 also stopped counting positions inside strings, so its numbers are on a different set of positions.
+
+## Test status
+
+| Suite | Result | Date |
+|---|---|---|
+| db (suggest, columns, fuzzy) | | |
+| query (spot, suggest, complete, ghost) | | |
+| query eval (floors) | | |
+| terminal (suggest, tab) | | |
+| ui (suggest) | | |
+| app (preferences, palette) | | |
+| terminal app test (list opens, below the prompt) | | |
+
+## Backlog
+
+- **From and join is weakest:** 63% top-1 and 14.6% wrong.
+- **Column choice with no context.** Right after SELECT the model has little to go on.
+- **No column values on a cold start.** Without History there is nothing to offer after `status =`.
+- **No grey text after a whole name followed by an uncertain keyword.**
+- **The eval does not cover** CTEs, subqueries or multi-statement scripts.
+- **Continuations that match across different aliases.** `o.status` and `ord.status` count as different.
+- **The app test can't see whether the list opens on its own after the pause.** It sees it only when asked.
