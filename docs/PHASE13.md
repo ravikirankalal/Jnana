@@ -203,10 +203,13 @@ Targets: top-1 70, top-3 90, wrong at most 10, p95 under 30 ms (no target for sa
 | R5 | 75.2 | 91.4 | 55.5 | 8.8 | 2.56 ms |
 | R6: often-used columns, share gate | 75.5 | 91.5 | 56.4 | 6.6 | |
 | R7: pending alias, join keys | 76.9 | 93.1 | 57.0 | 6.4 | 2.99 ms |
+| Review (PR #104): crash and range fixes, eval exact inside quotes | 76.5 | 93.1 | 56.0 | 6.7 | 2.8 ms |
 
 R5 also stopped counting positions inside strings, so its numbers are on a different set of positions.
 
 After R7, by kind (top-1 / top-3 / wrong): select list 74.2 / 97.8 / 4.1; from/join 68.3 / 87.1 / 10.3; where/and 78.2 / 96.0 / 6.4; group/order 73.7 / 86.5 / 7.5; DML 83.9 / 98.3 / 3.7; Oracle upper case 76.0 / 96.0 / 9.2; typo 94.3 / 94.3 / 7.9; cold start 72.0 / 91.2 / 5.3; repeat from history 90.7 / 100 / 3.4. The floors are now top-1 ≥ 76, top-3 ≥ 92.5, wrong ≤ 7.0, p95 < 30 ms.
+
+After the PR #104 review fixes (same measure as R1–R7), by engine (top-1 / wrong): PostgreSQL 76.8 / 6.4, MariaDB 76.6 / 6.2, Oracle 76.0 / 7.4; from/join 66.4 / 11.7. Two review suggestions touched the scorer. Exact matching inside quotes was taken, since it only makes scoring stricter. Counting a grey insert that fits but runs past the next word as wrong was not taken: it would change the measure between rounds (it moved wrong from 6.7 to 8.4 with no change in what is suggested), so every round stays comparable.
 
 Also fixed while measuring: column fetches for several tables shared one latest-wins slot, so only one table's columns arrived; cold-start guesses now prefer tables over views, biggest first.
 
