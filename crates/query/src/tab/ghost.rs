@@ -1,95 +1,456 @@
-//! Grey text after the caret (phase 13 autocomplete): Jnana's one best next
-//! step, drawn by the tab over the editor at the caret's bounds (spike
-//! option (a)), with the keys that take it at the points where they stop.
+//! Suggestions in the editor (phase 13b): the grey text after the caret
+//! with its key hints, the two-group list under the line, and the keys.
+//! The model is [`crate::suggest`]; this feeds it and draws it.
 //!
-//! The kit's own inline completion draws one colour and takes everything on
-//! Tab, so the tab draws its own: the first word in the comment grey, the
-//! rest in the line-number grey, and hairline keycaps between and after the
-//! runs. It is placed after the editor's layout of the same frame (as the
-//! gutter badges are), so it follows scrolling and wrapping without lag.
+//! - **Drawing (spike option (a)):** the grey text and its keycaps are laid
+//!   out by the tab right after the caret, over the editor, after the
+//!   editor's own layout of the same frame (as the gutter badges are), so
+//!   they follow scrolling without lag. The kit's inline completion is not
+//!   used: it draws one colour and takes everything on Tab.
+//! - **Only at a line's end:** text after the caret on the same line would
+//!   sit under the grey text; there the grey text does not show (the list
+//!   still does).
+//! - **Keys:** the editor's own key actions (`IndentInline` for Tab,
+//!   `MoveRight`, `MoveEnd` for ⌘→, `MoveToNextWord` for Ctrl+→, `Enter`,
+//!   `Escape`, `MoveUp`, `MoveDown`) are caught on the tab before the editor
+//!   sees them, and pass through when nothing is suggested.
+//! - **Sources:** Words from [`crate::complete::SqlCompletions`] (often used
+//!   tables first), History's continuations and recent queries of this
+//!   connection, read off the UI thread after a pause in typing.
+//! - **IME:** nothing is suggested while a composition is under way.
 
+use std::ops::Range;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui_kit::component::input::{CompletionProvider as _, TextDecoration, TextDecorationCollection};
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{
-    AnyElement, App, AvailableSpace, Bounds, ContentMask, Entity, Hsla, IntoElement, ParentElement as _, Pixels, SharedString,
-    Styled as _, Window, canvas, div, point, px, rems,
+    AnchoredPositionMode, AnyElement, App, AvailableSpace, Bounds, ContentMask, Context, Entity, EntityInputHandler as _, Focusable as _,
+    HighlightStyle, IntoElement, ParentElement as _, Pixels, SharedString, StrikethroughStyle, Styled as _, Task, Window, anchored,
+    canvas, deferred, div, point, px, rems,
 };
 use gpui_kit::component::input::EditorState;
+use jnana_db::{HintKey, HintUses};
+use jnana_ui::{AppPrefs, HintLabel, Keycap, QueryRow, SuggestKey, SuggestionFooter, SuggestionList, SuggestionRow, SuggestionRule};
+use lsp_types::{CompletionContext, CompletionItemKind, CompletionResponse, CompletionTriggerKind};
 
 use super::QueryTab;
+use crate::complete::SqlCompletions;
+use crate::suggest::{Cont, Effect, Found, Key, Recent, Row, Suggest, Switches, Took, Word};
 
-/// One piece of the grey text line, in order after the caret.
+/// The pause after typing before suggestions are fetched afresh.
+const PAUSE: Duration = Duration::from_millis(120);
+/// The list's width (640 px on the 15 px base).
+const LIST_WIDTH_REMS: f32 = 42.6667;
+
+/// The tab's suggestion state.
+pub(crate) struct EditorSuggest {
+    pub(crate) model: Suggest,
+    /// The fetch waiting for a pause (dropping it cancels it).
+    pending: Option<Task<()>>,
+    /// How often Tab and take-all took grey text; read on first use.
+    uses: Option<HintUses>,
+    /// Words: the editor's completions, asked directly (the kit's own
+    /// completion menu is not used).
+    words: Rc<SqlCompletions>,
+    /// The statement a chosen whole query would replace, struck through.
+    strike: TextDecorationCollection,
+}
+
+impl EditorSuggest {
+    pub(crate) fn new(words: Rc<SqlCompletions>, strike: TextDecorationCollection) -> Self {
+        Self { model: Suggest::none(), pending: None, uses: None, words, strike }
+    }
+}
+
+/// A grey line's pieces, in order after the caret.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum GhostPart {
     /// What Tab takes: one step darker.
     First(String),
     /// The rest of the suggestion.
     Rest(String),
-    /// A keycap at the stop its key leaves the caret at ("Tab", "⌘→").
-    Key(String),
+    /// A keycap at the stop its key leaves the caret at.
+    Key(SuggestKey, bool),
+    /// A quiet word after the keycaps ("insert", "replaces").
+    Label(&'static str),
 }
 
-/// The grey text's colours: the first word in the comment grey, the rest and
-/// the keycaps in the line-number grey (board Scene, variant C).
-fn colors(cx: &App) -> (Hsla, Hsla) {
-    let theme = cx.theme();
-    let line_number = theme.highlight_theme.style.editor_line_number.unwrap_or(theme.muted_foreground);
-    let comment = theme.highlight_theme.style("comment").and_then(|s| s.color).unwrap_or(theme.muted_foreground);
-    (comment, line_number)
+/// The grey line for the model: the grey text, or the chosen row.
+/// `hints`: Preferences › Editor › Show keys next to suggestions.
+pub(crate) fn ghost_parts(model: &Suggest, hints: bool, uses: HintUses, terminal: bool) -> Vec<GhostPart> {
+    let tab = GhostPart::Key(SuggestKey::Tab, uses.shortened(HintKey::Tab));
+    let all = GhostPart::Key(SuggestKey::TakeAll, uses.shortened(HintKey::TakeAll));
+    let mut parts = Vec::new();
+    match (model.chosen_row(), model.grey()) {
+        (Some(Row::Query { .. }), _) => {
+            if hints && !terminal {
+                parts.push(GhostPart::Key(SuggestKey::Enter, false));
+                parts.push(GhostPart::Label("replaces"));
+            }
+        }
+        (Some(row), _) => {
+            if let Some(added) = row.added() {
+                parts.push(GhostPart::Rest(added.to_string()));
+            }
+            if hints {
+                parts.push(GhostPart::Key(SuggestKey::Tab, false));
+                if !terminal {
+                    parts.push(GhostPart::Key(SuggestKey::Enter, false));
+                }
+                parts.push(GhostPart::Label("insert"));
+            }
+        }
+        (None, Some(grey)) => {
+            parts.push(GhostPart::First(grey.first().to_string()));
+            if hints {
+                parts.push(tab);
+            }
+            if !grey.rest().is_empty() {
+                parts.push(GhostPart::Rest(grey.rest().to_string()));
+                if hints {
+                    parts.push(all);
+                }
+            }
+        }
+        (None, None) => {}
+    }
+    parts
+}
+
+/// The kind word of a completion: "keyword", "table", "table · often
+/// used", "view", "column", "schema".
+fn kind_word(kind: Option<CompletionItemKind>, detail: Option<&str>) -> String {
+    if let Some(d) = detail
+        && d.ends_with("often used")
+    {
+        return d.to_string();
+    }
+    match kind {
+        Some(CompletionItemKind::KEYWORD) | None => "keyword".into(),
+        Some(CompletionItemKind::FIELD) => "column".into(),
+        Some(CompletionItemKind::MODULE) => "schema".into(),
+        _ => detail.and_then(|d| d.split(" in ").next()).unwrap_or("table").to_string(),
+    }
+}
+
+/// When a query last ran: "07:12" today, "Yesterday", "Mon" this week, else
+/// "3 Dec".
+pub(crate) fn when(at: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Local>) -> String {
+    let at = at.with_timezone(&chrono::Local);
+    let days = (now.date_naive() - at.date_naive()).num_days();
+    match days {
+        0 => at.format("%H:%M").to_string(),
+        1 => "Yesterday".into(),
+        2..=6 => at.format("%a").to_string(),
+        _ => at.format("%-d %b").to_string(),
+    }
+}
+
+/// Char indices into `text` as byte ranges, one per run of adjacent hits.
+fn char_hits(text: &str, hits: &[usize]) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for (ci, (bi, ch)) in text.char_indices().enumerate() {
+        if hits.contains(&ci) {
+            match out.last_mut() {
+                Some(last) if last.end == bi => last.end = bi + ch.len_utf8(),
+                _ => out.push(bi..bi + ch.len_utf8()),
+            }
+        }
+    }
+    out
+}
+
+/// Where the line holding `caret` starts.
+fn line_start(text: &str, caret: usize) -> usize {
+    text[..caret].rfind('\n').map_or(0, |i| i + 1)
+}
+
+/// Whether only white space follows `caret` on its line.
+pub(crate) fn at_line_end(text: &str, caret: usize) -> bool {
+    text[caret..].split('\n').next().is_none_or(|rest| rest.trim().is_empty())
 }
 
 impl QueryTab {
-    /// The spike's scene (`JNANA_SPIKE_GHOST=1`): a two-tone suggestion and
-    /// its keycaps after the caret, whatever the text.
-    fn spike_parts() -> Option<Vec<GhostPart>> {
-        std::env::var_os("JNANA_SPIKE_GHOST")?;
-        let all = if cfg!(target_os = "macos") { "⌘→" } else { "Ctrl+→" };
-        Some(vec![
-            GhostPart::First("status".into()),
-            GhostPart::Key("Tab".into()),
-            GhostPart::Rest(" = 'paid' and placed_at >= date_trunc('month', now())".into()),
-            GhostPart::Key(all.into()),
-        ])
+    /// The suggestions, as they stand (for tests and automation).
+    pub fn suggestions(&self) -> &Suggest {
+        &self.suggest.model
     }
 
-    /// The grey text over the editor, at the caret.
-    pub(super) fn render_ghost(&self, window: &mut Window, cx: &mut gpui_kit::Context<Self>) -> Option<AnyElement> {
-        let parts = Self::spike_parts()?;
-        let theme = cx.theme().clone();
-        let (first, rest) = colors(cx);
-        let font_size = px(jnana_ui::AppPrefs::global(cx).prefs().editor_font_size);
-        let mono = theme.mono_font_family.clone();
-        let sans = theme.font_family.clone();
-        let line = h_flex().flex_none().items_center().font_family(mono).text_size(font_size).whitespace_nowrap();
-        let line = parts.into_iter().fold(line, |line, part| match part {
-            GhostPart::First(t) => line.child(div().text_color(first).child(SharedString::from(t))),
-            GhostPart::Rest(t) => line.child(div().text_color(rest).child(SharedString::from(t))),
-            // Inter 11 in a hairline keycap with no fill, 15 px tall, 4 px
-            // inside and 5 px either side (the board's measures, in rems of
-            // the 15 px base; the 1 px outline is the documented hairline).
-            GhostPart::Key(k) => line.child(
-                div()
-                    .flex_none()
-                    .h(rems(1.0))
-                    .px(rems(0.2667))
-                    .mx(rems(0.3333))
-                    .flex()
-                    .items_center()
-                    .border_1()
-                    .border_color(rest.opacity(0.75))
-                    .rounded(rems(0.2))
-                    .font_family(sans.clone())
-                    .text_size(rems(0.7333))
-                    .line_height(rems(1.0))
-                    .text_color(rest)
-                    .child(SharedString::from(k)),
-            ),
+    /// Whether the model is for the editor's text and caret now.
+    fn suggest_current(&self, cx: &App) -> bool {
+        let editor = self.editor.read(cx);
+        let model = &self.suggest.model;
+        !model.is_empty() && model.caret() == editor.cursor() && model.text() == editor.value().as_ref()
+    }
+
+    /// A composition (IME) is under way in the editor.
+    fn composing(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.editor.update(cx, |editor, cx| editor.marked_text_range(window, cx)).is_some()
+    }
+
+    fn hint_uses(&mut self, cx: &App) -> HintUses {
+        *self.suggest.uses.get_or_insert_with(|| AppPrefs::global(cx).store().map(|s| s.hint_uses()).unwrap_or_default())
+    }
+
+    /// One more use of a grey-text key: kept here at once, written to the
+    /// store off the UI thread.
+    fn bump_hint_use(&mut self, key: HintKey, cx: &mut Context<Self>) {
+        let mut uses = self.hint_uses(cx);
+        match key {
+            HintKey::Tab => uses.tab = uses.tab.saturating_add(1),
+            HintKey::TakeAll => uses.take_all = uses.take_all.saturating_add(1),
+        }
+        self.suggest.uses = Some(uses);
+        if let Some(store) = AppPrefs::global(cx).store().cloned() {
+            cx.background_spawn(async move {
+                if let Err(e) = store.bump_hint_use(key) {
+                    log::warn!("query: could not count a suggestion key: {e}");
+                }
+            })
+            .detach();
+        }
+    }
+
+    /// Hides the suggestions (and drops a fetch on its way).
+    pub(super) fn clear_suggestions(&mut self, cx: &mut Context<Self>) {
+        self.suggest.pending = None;
+        if !self.suggest.model.is_empty() {
+            self.suggest.model = Suggest::none();
+            self.sync_strike(cx);
+            cx.notify();
+        }
+    }
+
+    /// After the user typed in the editor: typing that fits keeps the
+    /// suggestions; then fresh ones are fetched after a pause.
+    pub(super) fn suggest_after_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (text, caret) = {
+            let editor = self.editor.read(cx);
+            (editor.value().to_string(), editor.cursor())
+        };
+        if !self.suggest.model.typed(&text, caret) {
+            self.sync_strike(cx);
+        }
+        cx.notify();
+        if !self.editor.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        self.suggest.pending = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(PAUSE).await;
+            _ = this.update_in(cx, |t, window, cx| t.fetch_suggestions(false, window, cx));
+        }));
+    }
+
+    /// Fetches suggestions for the caret now. `invoked`: Ctrl+Space asked,
+    /// so even an empty word gets the list.
+    pub(super) fn fetch_suggestions(&mut self, invoked: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let prefs = AppPrefs::global(cx).suggestions();
+        let on = Switches { grey: prefs.grey, words: prefs.words, history: prefs.history };
+        if !(on.grey || on.words || on.history) || self.composing(window, cx) {
+            self.clear_suggestions(cx);
+            return;
+        }
+        let (text, caret, selection) = {
+            let editor = self.editor.read(cx);
+            (editor.value().to_string(), editor.cursor(), editor.selected_range())
+        };
+        if !selection.is_empty() || (!invoked && text[..caret].trim().is_empty()) {
+            self.clear_suggestions(cx);
+            return;
+        }
+        let site = crate::complete::site(&text, caret);
+        let engine = self.engine(cx);
+        let statement = match engine {
+            Some(engine) => jnana_db::sql::statement_at(&text, caret, engine),
+            None => jnana_db::sql::statement_at_by(&text, caret, &jnana_db::sql::LexRules::STANDARD),
+        }
+        .filter(|r| r.start <= caret && caret <= r.end.max(caret))
+        .map_or(caret..caret, |r| r.start..r.end.max(caret));
+        let typed = text[statement.start..caret].to_string();
+        let want_words = on.words && (invoked || site.qualifier.is_some() || !site.prefix.is_empty());
+        let words = want_words.then(|| {
+            let rope = self.editor.read(cx).text().clone();
+            let context = CompletionContext { trigger_kind: CompletionTriggerKind::INVOKED, trigger_character: None };
+            self.suggest.words.completions(&rope, caret, context, window, cx)
         });
-        let element = line.into_any_element();
+        let history = (on.history && !typed.trim().is_empty())
+            .then(|| jnana_connections::StatementLog::global(cx).read(cx).history())
+            .flatten();
+        let (connection, engine) = (self.connection(cx), engine.unwrap_or(jnana_db::Engine::DEFAULT));
+        let history = cx.background_executor().spawn(async move {
+            let (Some(h), Some(connection)) = (history, connection) else { return (Vec::new(), Vec::new()) };
+            let conts = h.continuations(connection, &typed, engine, 8).unwrap_or_else(|e| {
+                log::warn!("query: history continuations: {e}");
+                Vec::new()
+            });
+            let recent = h.recent_matching(connection, &typed, 8).unwrap_or_else(|e| {
+                log::warn!("query: recent queries: {e}");
+                Vec::new()
+            });
+            (conts, recent)
+        });
+        let start = site.start;
+        let prefix = site.prefix.clone();
+        self.suggest.pending = Some(cx.spawn_in(window, async move |this, cx| {
+            let items = match words {
+                Some(task) => match task.await {
+                    Ok(CompletionResponse::Array(items)) => items,
+                    Ok(CompletionResponse::List(list)) => list.items,
+                    Err(_) => Vec::new(),
+                },
+                None => Vec::new(),
+            };
+            let (conts, recent) = history.await;
+            _ = this.update_in(cx, |t, window, cx| {
+                // Only for the text and caret it was asked for.
+                {
+                    let editor = t.editor.read(cx);
+                    if editor.cursor() != caret || editor.value().as_ref() != text {
+                        return;
+                    }
+                }
+                if t.composing(window, cx) {
+                    return;
+                }
+                let now = chrono::Local::now();
+                let found = Found {
+                    words: items
+                        .into_iter()
+                        .map(|i| {
+                            let insert = match &i.text_edit {
+                                Some(lsp_types::CompletionTextEdit::Edit(e)) => e.new_text.clone(),
+                                _ => i.label.clone(),
+                            };
+                            Word { insert, kind: kind_word(i.kind, i.detail.as_deref()), start }
+                        })
+                        .collect(),
+                    continuations: conts
+                        .into_iter()
+                        .map(|c| Cont { insert: c.insert, first_word: c.first_word, strong: c.strong, time: Some(when(c.last_run, now)) })
+                        .collect(),
+                    recent: recent
+                        .into_iter()
+                        .map(|q| Recent { sql: q.sql, name: q.name, hits: q.hits, time: Some(when(q.last_run, now)) })
+                        .collect(),
+                    statement: statement.clone(),
+                };
+                let mut model = Suggest::build(&text, caret, &prefix, found, on);
+                if invoked && !model.is_empty() {
+                    model.key(Key::Open);
+                }
+                t.suggest.model = model;
+                t.sync_strike(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// A key the suggestions may take. Returns whether it did (the editor
+    /// then does not see it).
+    pub(super) fn suggest_key(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.editor.focus_handle(cx).is_focused(window) {
+            return false;
+        }
+        if key == Key::Open && !self.suggest_current(cx) {
+            self.fetch_suggestions(true, window, cx);
+            return true;
+        }
+        if !self.suggest_current(cx) {
+            return false;
+        }
+        let effect = self.suggest.model.key(key);
+        self.sync_strike(cx);
+        cx.notify();
+        self.apply_suggest_effect(effect, window, cx)
+    }
+
+    fn apply_suggest_effect(&mut self, effect: Effect, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match effect {
+            Effect::Pass => false,
+            Effect::Handled => true,
+            Effect::Fetch => {
+                self.fetch_suggestions(true, window, cx);
+                true
+            }
+            Effect::Edit { range, text, took } => {
+                match took {
+                    Some(Took::Tab) => self.bump_hint_use(HintKey::Tab, cx),
+                    Some(Took::All) => self.bump_hint_use(HintKey::TakeAll, cx),
+                    None => {
+                        // A row went in: the list is done.
+                        self.suggest.model = Suggest::none();
+                        self.sync_strike(cx);
+                    }
+                }
+                self.editor.update(cx, |editor, cx| {
+                    editor.set_selected_range(range, cx);
+                    editor.replace(text, window, cx);
+                });
+                true
+            }
+        }
+    }
+
+    /// A click on row `ix`: inserts it (a whole query replaces the statement).
+    fn click_suggestion(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.suggest_current(cx) {
+            return;
+        }
+        if let Some(effect) = self.suggest.model.insert_row(ix) {
+            self.apply_suggest_effect(effect, window, cx);
+            self.editor.focus_handle(cx).focus(window, cx);
+        }
+    }
+
+    /// Strikes through the statement a chosen whole query would replace.
+    fn sync_strike(&mut self, cx: &mut Context<Self>) {
+        let model = &self.suggest.model;
+        match model.chosen_row() {
+            Some(Row::Query { .. }) => {
+                let muted = cx.theme().muted_foreground;
+                let style = HighlightStyle {
+                    color: Some(muted),
+                    strikethrough: Some(StrikethroughStyle { thickness: px(1.), color: Some(muted) }),
+                    ..HighlightStyle::default()
+                };
+                let range = model.statement();
+                self.suggest.strike.set(vec![TextDecoration::new(range, style)], cx);
+            }
+            _ => self.suggest.strike.clear(cx),
+        }
+    }
+
+    /// The grey text and its keys over the editor, right after the caret.
+    pub(super) fn render_ghost(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.editor.focus_handle(cx).is_focused(window) || !self.suggest_current(cx) || self.composing(window, cx) {
+            return None;
+        }
+        let model = &self.suggest.model;
+        // Only at a line's end: text after the caret would sit under it.
+        if !at_line_end(model.text(), model.caret()) && !model.chosen_row().is_some_and(Row::is_query) {
+            return None;
+        }
+        let hints = AppPrefs::global(cx).suggestions().key_hints;
+        let uses = self.hint_uses(cx);
+        let parts = ghost_parts(&self.suggest.model, hints, uses, false);
+        if parts.is_empty() {
+            return None;
+        }
+        // The line with its end keycap, and without it for a long line.
+        let full = ghost_line(&parts, cx);
+        let short = {
+            let mut p = parts.clone();
+            if matches!(p.last(), Some(GhostPart::Key(SuggestKey::TakeAll, _))) {
+                p.pop();
+            }
+            ghost_line(&p, cx)
+        };
         let editor = self.editor.clone();
-        let _ = window;
         Some(
             canvas(
-                move |bounds, window, cx| place_at_caret(&editor, element, bounds, window, cx),
+                move |bounds, window, cx| place_at_caret(&editor, full, short, bounds, window, cx),
                 |bounds, ghost, window, cx| {
                     window.with_content_mask(Some(ContentMask { bounds }), |window| {
                         if let Some(mut ghost) = ghost {
@@ -105,12 +466,124 @@ impl QueryTab {
             .into_any_element(),
         )
     }
+
+    /// The list under the caret's line, in the editor's font, its rows'
+    /// text in register with the line.
+    pub(super) fn render_suggestion_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.editor.focus_handle(cx).is_focused(window) || !self.suggest_current(cx) {
+            return None;
+        }
+        let model = &self.suggest.model;
+        if model.rows().is_empty() {
+            return None;
+        }
+        let text = model.text().to_string();
+        let caret = model.caret();
+        let start = line_start(&text, caret);
+        let line_bounds = self.editor.read(cx).range_to_bounds(&(start..start))?;
+        let caret_bounds = self.editor.read(cx).range_to_bounds(&(caret..caret))?;
+        let typed: SharedString = text[start..caret].trim_end_matches(['\r']).to_string().into();
+        let chosen = model.chosen();
+        let me = cx.entity().downgrade();
+        let mut list = SuggestionList::new();
+        let mut has_history = false;
+        let only_queries = model.rows().iter().all(Row::is_query);
+        for (ix, row) in model.rows().iter().enumerate() {
+            if model.split() == Some(ix) {
+                list = list.child(SuggestionRule);
+            }
+            let me = me.clone();
+            let click = move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+                _ = me.update(cx, |t, cx| t.click_suggestion(ix, window, cx));
+            };
+            let selected = chosen == Some(ix);
+            let element = match row {
+                Row::Word { typed: prefix, inserted, kind, .. } => {
+                    // The line up to the word, then the word.
+                    let before = text[start..caret].strip_suffix(prefix.as_str()).unwrap_or(&text[start..caret]);
+                    SuggestionRow::word(("suggestion", ix), format!("{before}{prefix}"), inserted.clone(), kind.clone())
+                        .selected(selected)
+                        .on_click(click)
+                        .into_any_element()
+                }
+                Row::Cont { insert, time, .. } => {
+                    has_history = true;
+                    SuggestionRow::continuation(("suggestion", ix), typed.clone(), insert.clone())
+                        .time(time.clone().map(SharedString::from))
+                        .selected(selected)
+                        .on_click(click)
+                        .into_any_element()
+                }
+                Row::Query { sql, name, hits, time } => {
+                    has_history = true;
+                    let row = QueryRow::new(("suggestion", ix), sql.clone())
+                        .name(name.clone().map(SharedString::from))
+                        .time(time.clone().map(SharedString::from))
+                        .suggestion()
+                        .selected(selected)
+                        .on_click(click);
+                    let row = match name {
+                        Some(name) => row.name_matches(char_hits(name, hits)),
+                        None => row.sql_matches(char_hits(sql, hits)),
+                    };
+                    row.into_any_element()
+                }
+            };
+            list = list.child(element);
+        }
+        let connection_name = self
+            .connection(cx)
+            .and_then(|id| jnana_connections::ConnectionRegistry::global(cx).read(cx).profile(id).map(|p| p.display_name()))
+            .unwrap_or_default();
+        let source = if has_history { format!("History from {connection_name}") } else { connection_name };
+        let keys = match model.chosen_row() {
+            Some(Row::Query { .. }) => SuggestionFooter::REPLACE,
+            Some(_) => SuggestionFooter::CHOSEN,
+            None if only_queries => SuggestionFooter::QUERIES,
+            None => SuggestionFooter::IDLE,
+        };
+        let list = list.footer(SuggestionFooter::new(source).keys(keys));
+        let font = AppPrefs::global(cx).prefs().editor_font_size;
+        let mono = cx.theme().mono_font_family.clone();
+        let inset = jnana_ui::SUGGESTION_ROW_INSET.to_pixels(window.rem_size());
+        let at = point(line_bounds.origin.x - inset, caret_bounds.bottom() + px(2.));
+        Some(
+            deferred(
+                anchored()
+                    .position_mode(AnchoredPositionMode::Window)
+                    .position(at)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(div().w(rems(LIST_WIDTH_REMS)).font_family(mono).text_size(px(font)).child(list)),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
+    }
 }
 
-/// Lays the grey line out right after the caret, centred on its line.
+/// The grey line: runs in the editor's font, keycaps between.
+fn ghost_line(parts: &[GhostPart], cx: &App) -> AnyElement {
+    let colors = jnana_ui::ghost_colors(cx);
+    let theme = cx.theme();
+    let font_size = px(AppPrefs::global(cx).prefs().editor_font_size);
+    let line = h_flex().flex_none().items_center().font_family(theme.mono_font_family.clone()).text_size(font_size).whitespace_nowrap();
+    parts
+        .iter()
+        .fold(line, |line, part| match part {
+            GhostPart::First(t) => line.child(div().text_color(colors.first).child(SharedString::from(t.clone()))),
+            GhostPart::Rest(t) => line.child(div().text_color(colors.rest).child(SharedString::from(t.clone()))),
+            GhostPart::Key(k, shortened) => line.child(Keycap::new(*k).shortened(*shortened)),
+            GhostPart::Label(l) => line.child(HintLabel::new(*l)),
+        })
+        .into_any_element()
+}
+
+/// Lays the grey line out right after the caret, centred on its line; the
+/// short one when the full one would run past the editor's edge.
 fn place_at_caret(
     editor: &Entity<EditorState>,
-    mut ghost: AnyElement,
+    mut full: AnyElement,
+    mut short: AnyElement,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
@@ -124,9 +597,73 @@ fn place_at_caret(
         return None;
     }
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
-        let size = ghost.layout_as_root(AvailableSpace::min_size(), window, cx);
-        let at = point(caret.origin.x + caret.size.width, caret.origin.y + (caret.size.height - size.height) / 2.);
-        ghost.prepaint_at(at, window, cx);
-    });
-    Some(ghost)
+        let x = caret.origin.x + caret.size.width;
+        let size = full.layout_as_root(AvailableSpace::min_size(), window, cx);
+        let (mut line, size) = if x + size.width > bounds.right() {
+            let size = short.layout_as_root(AvailableSpace::min_size(), window, cx);
+            (short, size)
+        } else {
+            (full, size)
+        };
+        line.prepaint_at(point(x, caret.origin.y + (caret.size.height - size.height) / 2.), window, cx);
+        Some(line)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::suggest::{Cont, Found, Recent, Switches};
+
+    fn segment() -> Suggest {
+        let text = "select id, total from orders where ";
+        let insert = "status = 'paid' and placed_at >= now()";
+        let found = Found {
+            continuations: vec![Cont { insert: insert.into(), first_word: 0..6, strong: true, time: None }],
+            recent: vec![Recent { sql: "select 1".into(), name: None, hits: vec![], time: None }],
+            statement: 0..text.len(),
+            ..Found::default()
+        };
+        Suggest::build(text, text.len(), "", found, Switches::default())
+    }
+
+    #[test]
+    fn hints_are_keys_at_their_stops() {
+        let s = segment();
+        let parts = ghost_parts(&s, true, HintUses::default(), false);
+        assert_eq!(parts[0], GhostPart::First("status".into()));
+        assert_eq!(parts[1], GhostPart::Key(SuggestKey::Tab, false));
+        assert!(matches!(&parts[2], GhostPart::Rest(r) if r.starts_with(" = 'paid'")));
+        assert_eq!(parts[3], GhostPart::Key(SuggestKey::TakeAll, false));
+        // Hints off: the text alone.
+        assert!(ghost_parts(&s, false, HintUses::default(), false).iter().all(|p| !matches!(p, GhostPart::Key(..))));
+        // Ten uses: marks at the same stops.
+        let learned = HintUses { tab: 10, take_all: 10 };
+        assert_eq!(ghost_parts(&s, true, learned, false)[1], GhostPart::Key(SuggestKey::Tab, true));
+    }
+
+    #[test]
+    fn a_chosen_row_and_a_chosen_query_change_the_hints() {
+        let mut s = segment();
+        s.key(Key::Down);
+        let parts = ghost_parts(&s, true, HintUses::default(), false);
+        assert!(matches!(&parts[0], GhostPart::Rest(r) if r.starts_with("status")));
+        assert!(parts.contains(&GhostPart::Key(SuggestKey::Enter, false)));
+        assert_eq!(parts.last(), Some(&GhostPart::Label("insert")));
+        s.key(Key::Down);
+        assert_eq!(ghost_parts(&s, true, HintUses::default(), false), vec![GhostPart::Key(SuggestKey::Enter, false), GhostPart::Label("replaces")]);
+    }
+
+    #[test]
+    fn line_ends_kinds_times_and_hits() {
+        assert!(at_line_end("select 1  \nselect 2", 8));
+        assert!(!at_line_end("select 1 from", 8));
+        assert_eq!(kind_word(Some(CompletionItemKind::KEYWORD), None), "keyword");
+        assert_eq!(kind_word(Some(CompletionItemKind::STRUCT), Some("table in public")), "table");
+        assert_eq!(kind_word(Some(CompletionItemKind::STRUCT), Some("table · often used")), "table · often used");
+        assert_eq!(kind_word(Some(CompletionItemKind::FIELD), Some("int4 · orders")), "column");
+        assert_eq!(char_hits("orders", &[0, 1, 4]), vec![0..2, 4..5]);
+        let now = chrono::Local::now();
+        assert_eq!(when(now.with_timezone(&chrono::Utc), now), now.format("%H:%M").to_string());
+    }
 }
