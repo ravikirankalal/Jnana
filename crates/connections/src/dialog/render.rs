@@ -327,8 +327,20 @@ fn single(heading: &'static str, intro: &'static str, body: AnyElement, theme: &
         .pt(cv(22.))
         .pb(cv(20.))
         .gap_4()
-        .child(page_heading(heading.into(), intro.into(), theme))
+        .child(page_heading(heading.into(), div().child(intro).into_any_element(), theme))
         .child(body)
+        .into_any_element()
+}
+
+/// "Filled from the connection string.": where a New form's details came from.
+fn filled_note(text: String, theme: &Theme) -> AnyElement {
+    h_flex()
+        .id("filled-note")
+        .test_support()
+        .gap_2()
+        .text_color(theme.success)
+        .child(Icon::new(IconName::Check).xsmall())
+        .child(text)
         .into_any_element()
 }
 
@@ -993,7 +1005,7 @@ impl ConnectionDialog {
                 if self.ssh_on {
                     let credential: AnyElement = match self.ssh_kind {
                         SshKind::KeyFile => {
-                            let problem = logic::key_file_problem(i.ssh_key.read(cx).value());
+                            let problem = logic::key_file_problem(&i.ssh_key.read(cx).value());
                             let mut key = Input::new(&i.ssh_key).id("ssh-key").font_family(mono.clone()).flex_1();
                             if problem.is_some() {
                                 key = key.border_color(theme.danger);
