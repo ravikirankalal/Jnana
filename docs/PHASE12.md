@@ -65,12 +65,17 @@ Tests use fixtures for each engine and each Rules case. Use the normalisation Hi
 
 ## Shared state
 
-- **Who wrote a name.** Kept in History. `history.db` moves to schema 4: each run gains `name`, `named_by` (`jnana`, `user`, or an agent's name), and `name_was` when the run renamed the query. The latest Jnana-written name and its normalised SQL per query identity (connection + normalised text, as today) answer `last_written` / `named_sql` for `decide`.
+- **Who wrote a name.** Kept in History, which is db-owner's (`jnana_db::history`). `history.db` moves to schema 4, migrated in place:
+  - each run gains `name`, `named_by` (`NamedBy { Jnana, User, Agent(String) }`) and `name_was`;
+  - `QuerySummary` gains `name` and `named_by`;
+  - `History::record_name(connection, engine, sql, name, by)` and `name_record(connection, name) -> Option<NameRecord { by, sql, at }>` are keyed by name, because an edited query has new normalised text.
+- **How the editor decides.** For `-- jnana: X`, it reads `name_record(conn, X)`. If `by == Jnana`, then `last_written = X` and `named_sql = rec.sql`. Otherwise the name is the user's and is kept.
+- **Search.** It matches run names, old and new.
 - **Preferences** (`AppPrefs`, shell). These are `names_on_run` (on), `rename_on_change` (on), `names_in_files` (on) and `names_in_terminal` (on).
 
 ## UI contracts
 
-- **Query row** (shell, `jnana_ui::query_row`), used by every list of queries (board RowAnatomy):
+- **Query row** (shell, `jnana_ui::QueryRow`, builder: `new(id, sql)` plus setters for `name`, `tag`, `engine`, `place`, `meta`, `time`, `mark` (Read ring / Write dot), `runs` (strip ticks), `selected`, `failed`), used by every list of queries (board RowAnatomy):
   - The name sits on top as a heading, with the compacted SQL under it, never replacing it.
   - A query with no name shows its SQL first, as now.
   - The right side shows where the query lives.
