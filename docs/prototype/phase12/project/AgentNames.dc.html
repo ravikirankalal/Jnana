@@ -21,7 +21,7 @@ body{margin:0}
     <div>
       <div style="font-weight:600;margin-bottom:6px">What the agent sends</div>
       <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:19px;padding:10px 12px;border-radius:8px;background:#1E2128;border:1px solid #2C3039;white-space:pre">run {
-  "terminal": "shop-pg 1",
+  "terminal": "Terminal 1",
   <span style="color:#7D9BF0">"name": "Customers with more than two refunds"</span>,
   "reason": "You asked who refunds most often",
   "sql": "select c.full_name, count(*) …"
@@ -49,16 +49,16 @@ body{margin:0}
         </div>
       </div>
       <div style="border-radius:8px;background:#1B1E24;border:1px solid #2C3039;margin-top:10px;padding:10px 12px;font-family:'JetBrains Mono',monospace;font-size:12px;line-height:20px">
-        <div style="font-family:Inter,sans-serif;color:#9AA0AB;font-size:12px">Terminal · shop-pg 1</div>
-        <div><span style="color:#7D9BF0">Claude Code</span> <span style="color:#9AA0AB">· Customers with more than two refunds</span></div>
-        <div style="color:#9AA0AB">You asked who refunds most often</div>
+        <div style="font-family:Inter,sans-serif;color:#9AA0AB;font-size:12px">Terminal 1 on shop-pg</div>
+        <div style="font-family:Inter,sans-serif;font-size:13px;margin-top:4px"><span style="color:#7D9BF0;font-size:12px;margin-right:8px">Claude Code</span>Customers with more than two refunds</div>
+        <div style="font-family:Inter,sans-serif;font-size:12px;font-style:italic;color:#9AA0AB;padding-left:4px">You asked who refunds most often</div>
         <div>jnana@shop ❯ <span style="color:#8EA8F5">select</span> c.full_name, count(*) …</div>
-        <div style="color:#9AA0AB">14 rows · 22 ms</div>
+        <div style="color:#9AA0AB">14 rows, 22 ms</div>
       </div>
       <div style="display:grid;grid-template-columns:16px minmax(0,1fr);gap:6px 8px;margin-top:14px;font-size:12px;line-height:17px;color:#9AA0AB">
         <span style="color:#7D9BF0">•</span><span><span style="color:#E4E2DC">A name you set wins.</span> When the agent edits a query whose name you changed, your name stays, and the tool answers “kept the user’s name”.</span>
         <span style="color:#7D9BF0">•</span><span><span style="color:#E4E2DC">Other comments stay.</span> A query that already has another comment above it keeps it: the agent’s name is kept with the run in History, and the tool answers “kept the existing comment”.</span>
-        <span style="color:#7D9BF0">•</span><span><span style="color:#E4E2DC">History shows who named it:</span> “named by Claude Code”, findable by name like the rest.</span>
+        <span style="color:#7D9BF0">•</span><span><span style="color:#E4E2DC">History shows who named it:</span> “by Claude Code” after the name, findable by name like the rest.</span>
       </div>
     </div>
   </div>
