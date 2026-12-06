@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A query row, by name</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono&amp;display=swap">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;padding:30px 44px;background:#F7F7F4;color:#1E222B;font-family:Inter,sans-serif;font-size:13px;overflow:hidden">
+  <h1 style="margin:0;font-size:20px;font-weight:600">A query, listed by what it does</h1>
+  <div style="color:#5B616C;margin-top:4px">Every list of queries uses one row: the name leads, the tables it touches follow, repeated runs fold into one row with a strip of ticks. The SQL waits for the selection.</div>
+
+  <div style="margin-top:22px;font-weight:600">Today</div>
+  <div style="margin-top:6px;border:1px solid #DADAD2;border-radius:8px;background:#FFFFFF;overflow:hidden;font-size:12.5px">
+    <div style="display:grid;grid-template-columns:80px 70px minmax(0,1fr) 80px 90px;gap:14px;padding:6px 14px;border-bottom:1px solid #DADAD2"><span style="font-family:'JetBrains Mono',monospace;color:#5B616C">07:27:06</span><span>You</span><span style="font-family:'JetBrains Mono',monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">select c.full_name as customer, c.country, count…</span><span style="text-align:right">42.9 ms</span><span>24 rows</span></div>
+    <div style="display:grid;grid-template-columns:80px 70px minmax(0,1fr) 80px 90px;gap:14px;padding:6px 14px;border-bottom:1px solid #DADAD2"><span style="font-family:'JetBrains Mono',monospace;color:#5B616C">07:26:03</span><span>Jnana</span><span style="font-family:'JetBrains Mono',monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">SELECT a.attname, format_type(a.atttypid, a.atttyp…</span><span style="text-align:right">3.90 ms</span><span>7 rows</span></div>
+    <div style="display:grid;grid-template-columns:80px 70px minmax(0,1fr) 80px 90px;gap:14px;padding:6px 14px"><span style="font-family:'JetBrains Mono',monospace;color:#5B616C">07:25:49</span><span>You</span><span style="font-family:'JetBrains Mono',monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">select c.full_name as customer, c.country, count…</span><span style="text-align:right">59.3 ms</span><span>24 rows</span></div>
+  </div>
+  <div style="color:#5B616C;font-size:12px;margin-top:6px">Every row starts with select, the same query shows four times, and Jnana’s own catalog reads crowd out yours.</div>
+
+  <div style="margin-top:22px;font-weight:600">With names</div>
+  <div style="margin-top:6px;border:1px solid #DADAD2;border-radius:8px;background:#FFFFFF;overflow:hidden">
+    <div style="display:grid;grid-template-columns:16px minmax(0,1.3fr) minmax(0,1fr) 120px 90px 70px;gap:14px;align-items:center;padding:9px 14px;border-bottom:1px solid #DADAD2">
+      <span style="width:8px;height:8px;border-radius:4px;border:1.5px solid #5B616C;box-sizing:border-box"></span>
+      <span style="font-size:13.5px;font-weight:500">Revenue by customer, delivered orders</span>
+      <span style="color:#5B616C;font-size:12.5px">customers, orders</span>
+      <span style="display:flex;align-items:flex-end;gap:2px;height:16px"><span style="width:3px;height:11px;background:#9BA1AB"></span><span style="width:3px;height:16px;background:#B3362F"></span><span style="width:3px;height:12px;background:#9BA1AB"></span><span style="width:3px;height:9px;background:#2D56C8"></span><span style="margin-left:6px;color:#5B616C;font-size:12px">4 runs</span></span>
+      <span style="font-size:12.5px;text-align:right">24 rows</span>
+      <span style="color:#5B616C;font-size:12px;text-align:right">07:27</span>
+    </div>
+    <div style="display:grid;grid-template-columns:16px minmax(0,1.3fr) minmax(0,1fr) 120px 90px 70px;gap:14px;align-items:center;padding:9px 14px;border-bottom:1px solid #DADAD2">
+      <span style="width:8px;height:8px;border-radius:4px;background:#8F5A0D"></span>
+      <span style="font-size:13.5px;font-weight:500">Mark this month’s paid orders as closed</span>
+      <span style="color:#5B616C;font-size:12.5px">orders <span style="color:#8F5A0D">changed</span></span>
+      <span style="display:flex;align-items:flex-end;gap:2px;height:16px"><span style="width:3px;height:13px;background:#2D56C8"></span></span>
+      <span style="font-size:12.5px;text-align:right">812 updated</span>
+      <span style="color:#5B616C;font-size:12px;text-align:right">07:12</span>
+    </div>
+    <div style="display:grid;grid-template-columns:16px minmax(0,1.3fr) minmax(0,1fr) 120px 90px 70px;gap:14px;align-items:center;padding:9px 14px;background:#EFEFEA">
+      <span style="color:#5B616C;font-size:12px">▸</span>
+      <span style="font-size:13px;color:#5B616C">Jnana read the catalog</span>
+      <span style="color:#5B616C;font-size:12.5px">columns of customers, orders, 4 more</span>
+      <span style="display:flex;align-items:flex-end;gap:2px;height:16px"><span style="width:3px;height:5px;background:#9BA1AB"></span><span style="width:3px;height:5px;background:#9BA1AB"></span><span style="width:3px;height:6px;background:#9BA1AB"></span><span style="width:3px;height:5px;background:#9BA1AB"></span><span style="width:3px;height:5px;background:#9BA1AB"></span><span style="width:3px;height:4px;background:#9BA1AB"></span><span style="margin-left:6px;color:#5B616C;font-size:12px">14</span></span>
+      <span style="font-size:12.5px;text-align:right;color:#5B616C">6 rows each</span>
+      <span style="color:#5B616C;font-size:12px;text-align:right">07:26</span>
+    </div>
+  </div>
+
+  <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:22px;margin-top:22px;font-size:12px;line-height:17px;color:#5B616C">
+    <div><div style="color:#1E222B;font-weight:600;font-size:13px;margin-bottom:3px">The mark</div>A ring reads, a filled ochre dot writes. Writes say which table they changed.</div>
+    <div><div style="color:#1E222B;font-weight:600;font-size:13px;margin-bottom:3px">The run strip</div>One tick per run, oldest first: height is the time it took, red failed, blue is the latest. Twelve at most; the count says the rest.</div>
+    <div><div style="color:#1E222B;font-weight:600;font-size:13px;margin-bottom:3px">One query, one row</div>Runs fold when the name and the SQL match. Changed SQL under the same name is its own row, with “edited” beside the name.</div>
+    <div><div style="color:#1E222B;font-weight:600;font-size:13px;margin-bottom:3px">No name yet</div>Runs from before names, or from terminals with naming off, show the first words in mono, greyed, until named.</div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

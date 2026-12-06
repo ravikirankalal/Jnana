@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Terminal history by name</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono&amp;display=swap">
+<style>
+body{margin:0}
+.r{display:grid;grid-template-columns:16px minmax(0,1fr) 180px 110px 60px;gap:14px;align-items:center;padding:8px 14px}
+.ring{width:8px;height:8px;border-radius:4px;border:1.5px solid #9AA0AB;box-sizing:border-box}
+.dot{width:8px;height:8px;border-radius:4px;background:#E0AE5C}
+.n{font-family:Inter,sans-serif;font-size:13.5px;font-weight:500;color:#E4E2DC}
+.t{font-family:Inter,sans-serif;color:#9AA0AB;font-size:12.5px}
+.s{display:flex;align-items:flex-end;gap:2px;height:16px}
+.s i{display:block;width:3px;background:#5E646F}
+.s i.f{background:#F07C72}.s i.l{background:#7D9BF0}
+.s b{margin-left:6px;color:#9AA0AB;font-size:12px;font-weight:400;font-family:Inter,sans-serif}
+.tm{font-family:Inter,sans-serif;color:#9AA0AB;font-size:12px;text-align:right}
+.k{color:#8EA8F5}
+mark{background:rgba(125,155,240,0.22);color:inherit;border-radius:2px}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;background:#17191E;color:#E4E2DC;font-family:'JetBrains Mono',monospace;font-size:12.5px;overflow:hidden;display:flex;flex-direction:column">
+  <div style="height:38px;display:flex;align-items:center;gap:2px;padding:0 10px;background:#1B1E24;border-bottom:1px solid #2C3039;font-family:Inter,sans-serif;font-size:12.5px">
+    <span style="padding:6px 12px;color:#9AA0AB">month_end.sql</span>
+    <span style="padding:6px 12px;background:#17191E;border:1px solid #2C3039;border-bottom:none;border-radius:7px 7px 0 0">shop-pg 1</span>
+  </div>
+  <div style="flex:1;padding:16px 22px;line-height:21px;color:#9AA0AB">
+    <div>jnana@shop ❯ <span style="color:#E4E2DC"><span class="k">select</span> count(*) <span class="k">from</span> orders <span class="k">where</span> status = 'paid';</span></div>
+    <div>1 row, 3 ms</div>
+    <div style="margin-top:8px">jnana@shop ❯ <span style="color:#E4E2DC">\dt</span></div>
+    <div>9 tables</div>
+  </div>
+
+  <div style="margin:0 22px 18px;border:1px solid #2C3039;border-radius:10px;background:#1E2128;box-shadow:0 14px 40px rgba(0,0,0,.4);overflow:hidden">
+    <div style="display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid #2C3039">
+      <span style="font-family:Inter,sans-serif;color:#9AA0AB;font-size:12.5px">Search history</span>
+      <span style="color:#E4E2DC">refund<span style="display:inline-block;width:7px;height:15px;background:#7D9BF0;vertical-align:-2px;margin-left:1px"></span></span>
+      <span style="flex:1"></span>
+      <span style="font-family:Inter,sans-serif;color:#9AA0AB;font-size:12px">Searching names, tables and SQL on this connection</span>
+    </div>
+    <div class="r" style="background:rgba(125,155,240,0.14)">
+      <span class="ring"></span>
+      <span class="n">Customers with more than two <mark>refund</mark>s <span style="font-weight:400;color:#9AA0AB;font-size:12px;margin-left:6px">named by Claude Code</span></span>
+      <span class="t"><mark>refund</mark>s, customers</span>
+      <span class="s"><i style="height:9px"></i><i class="l" style="height:8px"></i><b>2 runs</b></span>
+      <span class="tm">07:31</span>
+    </div>
+    <div style="padding:0 14px 10px 44px;background:rgba(125,155,240,0.14);color:#9AA0AB;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><span class="k">select</span> c.full_name, count(*) <span class="k">from</span> refunds r <span class="k">join</span> customers c … <span class="k">having</span> count(*) &gt; 2</div>
+    <div class="r">
+      <span class="ring"></span>
+      <span class="n"><mark>Refund</mark>s in the last 7 days</span>
+      <span class="t"><mark>refund</mark>s</span>
+      <span class="s"><i style="height:6px"></i><i style="height:7px"></i><i class="f" style="height:12px"></i><i style="height:6px"></i><i style="height:7px"></i><i class="l" style="height:6px"></i><b>6 runs</b></span>
+      <span class="tm">yesterday</span>
+    </div>
+    <div class="r">
+      <span class="dot"></span>
+      <span class="n">Close <mark>refund</mark>ed orders</span>
+      <span class="t">orders <span style="color:#E0AE5C">changed</span></span>
+      <span class="s"><i class="l" style="height:11px"></i></span>
+      <span class="tm">Dec 2</span>
+    </div>
+    <div class="r">
+      <span class="ring"></span>
+      <span class="n" style="font-family:'JetBrains Mono',monospace;font-size:12.5px;font-weight:400;color:#9AA0AB">select * from <mark>refund</mark>s where amount &gt; …</span>
+      <span class="t"><mark>refund</mark>s</span>
+      <span class="s"><i class="l" style="height:5px"></i></span>
+      <span class="tm">Nov 28</span>
+    </div>
+    <div style="display:flex;gap:20px;padding:8px 14px;border-top:1px solid #2C3039;font-family:Inter,sans-serif;font-size:12px;color:#9AA0AB">
+      <span><span style="color:#E4E2DC">↵</span> put it at the prompt</span>
+      <span><span style="color:#E4E2DC">⌘↵</span> run it</span>
+      <span><span style="color:#E4E2DC">⌃R</span> older matches</span>
+      <span><span style="color:#E4E2DC">Esc</span> back</span>
+      <span style="flex:1"></span>
+      <span>The name is kept with the run; the prompt gets only the SQL.</span>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

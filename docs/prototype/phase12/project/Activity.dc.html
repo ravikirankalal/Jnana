@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Activity by name</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono&amp;display=swap">
+<style>
+body{margin:0}
+.r{display:grid;grid-template-columns:16px minmax(0,1.4fr) minmax(0,1fr) 110px 100px 64px;gap:14px;align-items:center;padding:8px 16px;border-bottom:1px solid #DADAD2}
+.ring{width:8px;height:8px;border-radius:4px;border:1.5px solid #5B616C;box-sizing:border-box}
+.dot{width:8px;height:8px;border-radius:4px;background:#8F5A0D}
+.n{font-size:13.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.t{color:#5B616C;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.s{display:flex;align-items:flex-end;gap:2px;height:16px}
+.s i{display:block;width:3px;background:#9BA1AB}
+.s i.f{background:#B3362F}.s i.l{background:#2D56C8}
+.s b{margin-left:6px;color:#5B616C;font-size:12px;font-weight:400}
+.res{font-size:12.5px;text-align:right}
+.tm{color:#5B616C;font-size:12px;text-align:right}
+.k{color:#2D56C8}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;background:#F7F7F4;color:#1E222B;font-family:Inter,sans-serif;font-size:13px;overflow:hidden;display:flex;flex-direction:column">
+  <!-- editor area, dimmed context -->
+  <div style="height:38px;display:flex;align-items:center;gap:2px;padding:0 10px;background:#EFEFEA;border-bottom:1px solid #DADAD2;font-size:12.5px">
+    <span style="padding:6px 12px;background:#F7F7F4;border:1px solid #DADAD2;border-bottom:none;border-radius:7px 7px 0 0">Revenue by customer, delivered orders</span>
+    <span style="padding:6px 12px;color:#5B616C">month_end.sql</span>
+    <span style="padding:6px 12px;color:#5B616C">shop-pg 1</span>
+  </div>
+  <div style="flex:1;padding:14px 0;font-family:'JetBrains Mono',monospace;font-size:12.5px;line-height:21px;color:#1E222B">
+    <div style="display:grid;grid-template-columns:48px 1fr"><span style="color:#9BA1AB;text-align:right;padding-right:12px">1</span><span style="color:#5B616C">-- jnana: Revenue by customer, delivered orders</span></div>
+    <div style="display:grid;grid-template-columns:48px 1fr"><span style="color:#9BA1AB;text-align:right;padding-right:12px">2</span><span><span class="k">select</span> c.full_name <span class="k">as</span> customer, c.country, <span class="k">sum</span>(o.total) <span class="k">as</span> revenue</span></div>
+    <div style="display:grid;grid-template-columns:48px 1fr"><span style="color:#9BA1AB;text-align:right;padding-right:12px">3</span><span><span class="k">from</span> customers c <span class="k">join</span> orders o <span class="k">on</span> o.customer_id = c.id</span></div>
+    <div style="display:grid;grid-template-columns:48px 1fr"><span style="color:#9BA1AB;text-align:right;padding-right:12px">4</span><span><span class="k">where</span> o.status = <span style="color:#2E8070">'delivered'</span> <span class="k">group by</span> 1, 2 <span class="k">order by</span> 3 <span class="k">desc</span>;</span></div>
+  </div>
+
+  <!-- Activity panel -->
+  <div style="height:470px;border-top:1px solid #DADAD2;background:#FBFBF9;display:flex;flex-direction:column">
+    <div style="display:flex;align-items:center;gap:18px;padding:0 16px;height:38px;border-bottom:1px solid #DADAD2">
+      <span style="font-weight:600">Activity</span>
+      <span style="color:#5B616C">Messages</span>
+      <span style="flex:1"></span>
+      <span style="display:flex;align-items:center;gap:8px;width:280px;padding:4px 10px;border:1px solid #DADAD2;border-radius:6px;background:#FFFFFF;color:#5B616C;font-size:12.5px">Filter by name or table</span>
+      <span style="display:flex;align-items:center;gap:6px;color:#5B616C;font-size:12.5px"><span style="width:26px;height:15px;border-radius:8px;background:#DADAD2;position:relative"><span style="position:absolute;left:2px;top:2px;width:11px;height:11px;border-radius:6px;background:#FFFFFF"></span></span>Show Jnana’s reads</span>
+    </div>
+
+    <div class="r" style="background:rgba(45,86,200,0.08);border-bottom:none">
+      <span class="ring"></span>
+      <span class="n">Revenue by customer, delivered orders</span>
+      <span class="t">customers, orders</span>
+      <span class="s"><i style="height:11px"></i><i class="f" style="height:16px"></i><i style="height:12px"></i><i class="l" style="height:9px"></i><b>4 runs</b></span>
+      <span class="res">24 rows</span>
+      <span class="tm">07:27</span>
+    </div>
+    <div style="padding:2px 16px 12px 46px;background:rgba(45,86,200,0.08);border-bottom:1px solid #DADAD2">
+      <div style="font-family:'JetBrains Mono',monospace;font-size:12px;line-height:18px;color:#5B616C;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><span class="k">select</span> c.full_name <span class="k">as</span> customer, c.country, <span class="k">sum</span>(o.total) … <span class="k">where</span> o.status = 'delivered' <span class="k">group by</span> 1, 2</div>
+      <div style="display:flex;gap:22px;margin-top:8px;font-size:12px;color:#5B616C">
+        <span>Last run 42.9 ms, slowest 61.0 ms</span>
+        <span><span style="color:#B3362F">Failed once</span> at 07:24: column o.totl does not exist</span>
+        <span style="flex:1"></span>
+        <span style="color:#2D56C8">Open in tab</span><span style="color:#2D56C8">Run again</span><span style="color:#2D56C8">Show runs</span>
+      </div>
+    </div>
+
+    <div class="r">
+      <span class="dot"></span>
+      <span class="n">Mark this month’s paid orders as closed</span>
+      <span class="t">orders <span style="color:#8F5A0D">changed</span></span>
+      <span class="s"><i class="l" style="height:13px"></i></span>
+      <span class="res">812 updated</span>
+      <span class="tm">07:12</span>
+    </div>
+    <div class="r">
+      <span class="ring"></span>
+      <span class="n">Refunds without a matching payment <span style="font-weight:400;color:#5B616C;font-size:12px;margin-left:6px">named by Claude Code</span></span>
+      <span class="t">refunds, payments</span>
+      <span class="s"><i style="height:7px"></i><i class="l" style="height:8px"></i><b>2 runs</b></span>
+      <span class="res">3 rows</span>
+      <span class="tm">07:05</span>
+    </div>
+    <div class="r">
+      <span class="ring"></span>
+      <span class="n">Top products by units, last 30 days <span style="font-weight:400;color:#5B616C;font-size:12px;margin-left:6px">edited</span></span>
+      <span class="t">order_items, products</span>
+      <span class="s"><i class="l" style="height:10px"></i></span>
+      <span class="res">10 rows</span>
+      <span class="tm">06:58</span>
+    </div>
+    <div class="r">
+      <span class="ring"></span>
+      <span class="n">Top products by units, last 30 days</span>
+      <span class="t">order_items, products</span>
+      <span class="s"><i style="height:9px"></i><i style="height:10px"></i><i style="height:9px"></i><i class="l" style="height:9px"></i><b>4 runs</b></span>
+      <span class="res">10 rows</span>
+      <span class="tm">06:51</span>
+    </div>
+    <div class="r">
+      <span class="ring"></span>
+      <span class="n" style="font-family:'JetBrains Mono',monospace;font-size:12.5px;font-weight:400;color:#5B616C">select count(*) from customers where …</span>
+      <span class="t">customers</span>
+      <span class="s"><i class="l" style="height:5px"></i></span>
+      <span class="res">1 row</span>
+      <span class="tm">06:40</span>
+    </div>
+    <div class="r" style="background:#EFEFEA;border-bottom:none">
+      <span style="color:#5B616C;font-size:12px">▸</span>
+      <span style="font-size:13px;color:#5B616C">Jnana read the catalog</span>
+      <span class="t">columns of customers, orders, 4 more</span>
+      <span class="s"><i style="height:5px"></i><i style="height:5px"></i><i style="height:6px"></i><i style="height:5px"></i><i style="height:4px"></i><i style="height:5px"></i><b>14</b></span>
+      <span class="res" style="color:#5B616C">hidden</span>
+      <span class="tm">07:26</span>
+    </div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
