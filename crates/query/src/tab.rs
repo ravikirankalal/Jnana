@@ -729,9 +729,9 @@ impl QueryTab {
         self.run_when_shown
     }
 
-    /// The table query bar, find, paging and edit mode around the grid, for
-    /// headless tests and the automation driver (debug builds).
-    #[cfg(any(test, feature = "test-support", debug_assertions))]
+    /// The table query bar, find, paging and edit mode around the grid: for
+    /// headless tests, the automation driver and the agents' table tools,
+    /// which ship in release builds.
     pub fn results_controls(&self) -> &Entity<crate::table_query::ResultsControls> {
         &self.results_ui
     }
