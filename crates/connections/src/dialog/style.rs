@@ -87,7 +87,7 @@ pub fn segmented(
         .w_full()
         .selected_index(selected)
         .on_click(on_change)
-        .children(options.iter().map(|o| Tab::new().label(*o).flex_grow().flex_shrink_0()))
+        .children(options.iter().map(|o| Tab::new().label(*o).flex_grow_1().flex_shrink_0()))
 }
 
 /// A segmented choice as wide as its labels, for options too long to share a
