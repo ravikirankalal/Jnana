@@ -36,13 +36,16 @@ pub fn columns_used(sql: &str) -> Vec<(String, String)> {
         sql::lex(sql, rules).into_iter().filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment)).collect();
     let text = |i: usize| &sql[toks[i].start..toks[i].end];
     let upper = |i: usize| text(i).to_ascii_uppercase();
+    // A quoted name whose closing quote is missing (a statement cut off in
+    // History) is no name: `is_name` refuses it, so `unquote` never sees it.
     let unquote = |i: usize| -> String {
         let t = text(i);
-        if toks[i].kind == TokenKind::QuotedIdent { t[1..t.len().saturating_sub(1)].to_string() } else { t.to_string() }
+        if toks[i].kind == TokenKind::QuotedIdent { super::tables::quoted_name(t).unwrap_or_default().to_string() } else { t.to_string() }
     };
     let is_name = |i: usize| {
         i < toks.len()
-            && (matches!(toks[i].kind, TokenKind::Ident | TokenKind::QuotedIdent)
+            && (toks[i].kind == TokenKind::Ident
+                || (toks[i].kind == TokenKind::QuotedIdent && super::tables::quoted_name(text(i)).is_some())
                 || (matches!(toks[i].kind, TokenKind::Keyword | TokenKind::Type) && !NOT_A_NAME.contains(&upper(i).as_str())))
     };
 
@@ -291,6 +294,18 @@ mod tests {
         // Oracle upper case and dual.
         assert_eq!(cols("SELECT O.STATUS FROM ORDERS O WHERE O.TOTAL > 5 FETCH FIRST 5 ROWS ONLY"), ["ORDERS.STATUS", "ORDERS.TOTAL"]);
         assert_eq!(cols("select sysdate from dual"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_unclosed_quoted_name_is_skipped() {
+        // History keeps statements as typed, cut off inside a name too.
+        assert_eq!(cols("select status from orders where \""), ["orders.status"]);
+        assert_eq!(cols("select o.total from orders o where o.\""), ["orders.total"]);
+        assert_eq!(cols("select `"), Vec::<String>::new());
+        assert_eq!(cols("select * from \"Ord"), Vec::<String>::new());
+        assert_eq!(cols("\""), Vec::<String>::new());
+        let r = rank(vec![("select a from t where \"".to_string(), 1), ("select b from t".to_string(), 1)].into_iter());
+        assert_eq!(r["t"], vec![("a".to_string(), 1), ("b".to_string(), 1)], "the other rows still rank");
     }
 
     #[test]

@@ -16,6 +16,21 @@ const NOT_A_NAME: &[&str] = &[
 /// Words between the keyword and the name, skipped.
 const PREFIXES: &[&str] = &["ONLY", "LATERAL", "IGNORE", "LOW_PRIORITY"];
 
+/// The name inside a quoted identifier token (`"Line Items"`, `` `orders` ``,
+/// `[x]`); `None` when it is empty or its closing quote is missing (a
+/// statement cut off inside a name, kept as typed in History), which would
+/// otherwise slice past the token.
+pub(crate) fn quoted_name(t: &str) -> Option<&str> {
+    let close = match t.chars().next()? {
+        '"' => '"',
+        '`' => '`',
+        '[' => ']',
+        _ => return None,
+    };
+    let inner = t.get(1..)?.strip_suffix(close)?;
+    (!inner.is_empty()).then_some(inner)
+}
+
 /// `(schema, table)` for every table `sql` names, in order, each once
 /// (compared without case). Quotes are removed; the name is as written.
 pub fn tables_used(sql: &str) -> Vec<(Option<String>, String)> {
@@ -31,7 +46,7 @@ pub fn tables_used(sql: &str) -> Vec<(Option<String>, String)> {
         }
         let t = text(i);
         if tokens[i].kind == TokenKind::QuotedIdent {
-            return Some(t[1..t.len().saturating_sub(1)].to_string()).filter(|s| !s.is_empty());
+            return quoted_name(t).map(str::to_string);
         }
         if NOT_A_NAME.contains(&upper(i).as_str()) {
             return None;
@@ -159,6 +174,12 @@ mod tests {
         assert_eq!(names("select * from generate_series(1, 3)"), Vec::<String>::new());
         assert_eq!(names("select * from Orders join ORDERS on true"), ["Orders"], "each table once");
         assert_eq!(names("select 1"), Vec::<String>::new());
+        // A name whose closing quote is missing is no name (and no panic).
+        assert_eq!(names("select * from orders join \""), ["orders"]);
+        assert_eq!(names("select * from \"Open"), Vec::<String>::new());
+        assert_eq!(names("select * from `"), Vec::<String>::new());
+        assert_eq!(quoted_name("\"\""), None);
+        assert_eq!(quoted_name("`a`"), Some("a"));
     }
 
     #[test]
