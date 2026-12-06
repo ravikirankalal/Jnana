@@ -37,6 +37,9 @@ fn orders(stmt: usize) -> Vec<jnana_db::StreamEvent> {
 fn a_table_tab_has_the_table_query_bar_and_a_header_sort_reruns_it(cx: &mut TestAppContext) {
     let ui = boot(cx);
     let tab = ui.open_table(cx, "public", "orders");
+    // The tab's first run fails to connect (no database) and brings Messages
+    // forward; let that settle before replaying, or it can land afterwards.
+    ui.settle_connection(cx);
     ui.replay(cx, &tab, 1, orders(0));
     ui.look(cx, |w, _| {
         assert!(shown(w, "table-query-bar"), "table tabs always show the bar");

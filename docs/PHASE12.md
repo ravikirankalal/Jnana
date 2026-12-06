@@ -99,7 +99,7 @@ Test status (6 Dec 2026, batched run through the build service): all green.
 |---|---|
 | db (unit; names fixtures per engine and Rules case, history schema 4) | 455 (1 ignored, as before) |
 | live (Postgres, MariaDB, Oracle) | 30 |
-| app | APP_COUNT |
+| app: lib 167, main 2, `tests/all.rs` 132, `first_run` 1, `start_view` 6, `startup_restore` 1 | 309 |
 | connections | 70 (1 manual: the Oracle advice Copy, from Phase 11) |
 | query | 164 |
 | history | 45 |
