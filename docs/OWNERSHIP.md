@@ -214,7 +214,7 @@ pub mod found {
     pub enum PlaceGroup { SqlClients, CommandLine, YourFiles, RunningHere }
     pub struct ScanOptions { pub home: PathBuf, pub shell_history: bool, pub project_dirs: Vec<PathBuf>,
                              pub forgotten: HashSet<String> /* keys */ }
-    pub fn places(opts: &ScanOptions) -> Vec<Place>;      // in board order, 14 rows on Linux
+    pub fn places(opts: &ScanOptions) -> Vec<Place>;      // in board order, 17 rows on Linux
 
     /// Where one connection was found.
     pub struct SourceRef { pub place: &'static str, pub label: String /* "DBeaver", ".env in ~/code/shop-api" */,
