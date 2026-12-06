@@ -148,6 +148,7 @@ impl QueryTab {
                 name: n.name.clone(),
                 by: n.by.clone(),
                 was: n.was.clone(),
+                reason: None,
             })
             .collect()
     }
