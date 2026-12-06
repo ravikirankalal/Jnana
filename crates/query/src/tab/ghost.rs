@@ -63,11 +63,14 @@ pub(crate) struct EditorSuggest {
     /// The editor's text after the last edit, to tell typing at the caret
     /// from edits made elsewhere (a name comment added on run, a format).
     last_text: String,
+    /// The connection the model was built for: another one's history or
+    /// names never show (a tab moved to a new connection drops them).
+    connection: Option<uuid::Uuid>,
 }
 
 impl EditorSuggest {
     pub(crate) fn new(words: Rc<SqlCompletions>, strike: TextDecorationCollection) -> Self {
-        Self { model: Suggest::none(), pending: None, uses: None, words, strike, last_text: String::new() }
+        Self { model: Suggest::none(), pending: None, uses: None, words, strike, last_text: String::new(), connection: None }
     }
 }
 
@@ -153,6 +156,19 @@ fn char_hits(text: &str, hits: &[usize]) -> Vec<Range<usize>> {
     out
 }
 
+/// A row's element id from what it is, not where it ranks: a refresh that
+/// reorders the list keeps each row's identity.
+fn row_id(row: &Row) -> usize {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match row {
+        Row::Word { insert, kind, .. } => ("word", insert, kind).hash(&mut h),
+        Row::Cont { insert, .. } => ("cont", insert).hash(&mut h),
+        Row::Query { sql, .. } => ("query", sql).hash(&mut h),
+    }
+    h.finish() as usize
+}
+
 /// Where the line holding `caret` starts.
 fn line_start(text: &str, caret: usize) -> usize {
     text[..caret].rfind('\n').map_or(0, |i| i + 1)
@@ -174,6 +190,7 @@ impl QueryTab {
             (editor.value().to_string(), editor.cursor())
         };
         self.suggest.pending = None;
+        self.suggest.connection = self.connection(cx);
         self.suggest.model = Suggest::build(&text, caret, prefix, found, Switches::default());
         self.sync_strike(cx);
         cx.notify();
@@ -183,7 +200,12 @@ impl QueryTab {
     fn suggest_current(&self, cx: &App) -> bool {
         let editor = self.editor.read(cx);
         let model = &self.suggest.model;
-        !model.is_empty() && model.caret() == editor.cursor() && model.text() == editor.value().as_ref()
+        !model.is_empty()
+            && model.caret() == editor.cursor()
+            && model.text() == editor.value().as_ref()
+            // A selection would be replaced by the suggestion's edit.
+            && editor.selected_range().is_empty()
+            && self.suggest.connection == self.connection(cx)
     }
 
     /// A composition (IME) is under way in the editor.
@@ -328,9 +350,15 @@ impl QueryTab {
                 // Only for the text and caret it was asked for.
                 {
                     let editor = t.editor.read(cx);
-                    if editor.cursor() != caret || editor.value().as_ref() != text {
+                    if editor.cursor() != caret || editor.value().as_ref() != text || !editor.selected_range().is_empty() {
                         return;
                     }
+                }
+                // Fetched for another connection than the tab's now.
+                if t.connection(cx) != connection {
+                    return;
+                }
+                {
                 }
                 if t.composing(window, cx) {
                     return;
@@ -364,6 +392,7 @@ impl QueryTab {
                     model.key(Key::Open);
                 }
                 t.suggest.model = model;
+                t.suggest.connection = connection;
                 t.sync_strike(cx);
                 cx.notify();
             });
@@ -391,6 +420,10 @@ impl QueryTab {
             return false;
         }
         let effect = self.suggest.model.key(key);
+        if key == Key::Escape {
+            // Dismissed: a refresh on its way must not reopen it.
+            self.suggest.pending = None;
+        }
         self.sync_strike(cx);
         cx.notify();
         self.apply_suggest_effect(effect, window, cx)
@@ -424,14 +457,15 @@ impl QueryTab {
     }
 
     /// A click on row `ix`: inserts it (a whole query replaces the statement).
-    fn click_suggestion(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.suggest_current(cx) {
-            return;
+    pub(super) fn click_suggestion(&mut self, effect: Effect, at: &(String, usize), window: &mut Window, cx: &mut Context<Self>) {
+        {
+            let editor = self.editor.read(cx);
+            if editor.value().as_ref() != at.0 || editor.cursor() != at.1 {
+                return;
+            }
         }
-        if let Some(effect) = self.suggest.model.insert_row(ix) {
-            self.apply_suggest_effect(effect, window, cx);
-            self.editor.focus_handle(cx).focus(window, cx);
-        }
+        self.apply_suggest_effect(effect, window, cx);
+        self.editor.focus_handle(cx).focus(window, cx);
     }
 
     /// Strikes through the statement a chosen whole query would replace.
@@ -547,22 +581,28 @@ impl QueryTab {
                 list = list.child(SuggestionRule);
             }
             let me = me.clone();
+            // The edit is taken now, with the text and caret it is for: a
+            // click must not depend on a model a focus change may clear.
+            let effect = model.insert_row(ix);
+            let at = (text.clone(), caret);
             let click = move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
-                _ = me.update(cx, |t, cx| t.click_suggestion(ix, window, cx));
+                let Some(effect) = effect.clone() else { return };
+                _ = me.update(cx, |t, cx| t.click_suggestion(effect, &at, window, cx));
             };
             let selected = chosen == Some(ix);
+            let id = ("suggestion", row_id(row));
             let element = match row {
                 Row::Word { typed: prefix, inserted, kind, .. } => {
                     // Just the word: its typed letters dimmed (board W).
                     let (dim, ink) = word_row_text(prefix, inserted);
-                    SuggestionRow::word(("suggestion", ix), dim, ink, kind.clone())
+                    SuggestionRow::word(id, dim, ink, kind.clone())
                         .selected(selected)
                         .on_click(click)
                         .into_any_element()
                 }
                 Row::Cont { insert, time, .. } => {
                     has_history = true;
-                    SuggestionRow::continuation(("suggestion", ix), fit_typed(&shown_typed, insert.chars().count(), row_chars), insert.clone())
+                    SuggestionRow::continuation(id, fit_typed(&shown_typed, insert.chars().count(), row_chars), insert.clone())
                         .place(Some(connection_name.clone()))
                         .time(time.clone().map(SharedString::from))
                         .selected(selected)
@@ -571,7 +611,7 @@ impl QueryTab {
                 }
                 Row::Query { sql, name, hits, time } => {
                     has_history = true;
-                    let row = QueryRow::new(("suggestion", ix), sql.clone())
+                    let row = QueryRow::new(id, sql.clone())
                         .name(name.clone().map(SharedString::from))
                         .place(Some(connection_name.clone()))
                         .time(time.clone().map(SharedString::from))
@@ -580,7 +620,8 @@ impl QueryTab {
                         .on_click(click);
                     let row = match name {
                         Some(name) => row.name_matches(char_hits(name, hits)),
-                        None => row.sql_matches(char_hits(sql, hits)),
+                        // Hits are on the SQL as written; the row shows it on one line.
+                        None => row.sql_matches_as_written(char_hits(sql, hits)),
                     };
                     row.into_any_element()
                 }
@@ -606,7 +647,16 @@ impl QueryTab {
                     .position_mode(AnchoredPositionMode::Window)
                     .position(at)
                     .snap_to_window_with_margin(px(8.))
-                    .child(div().w(width).font_family(mono).text_size(px(font)).child(list)),
+                    .child(
+                        div()
+                            .w(width)
+                            .font_family(mono)
+                            .text_size(px(font))
+                            // A press on the list stays with it: the tab root
+                            // must not take focus from the editor.
+                            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(list),
+                    ),
             )
             .with_priority(1)
             .into_any_element(),
