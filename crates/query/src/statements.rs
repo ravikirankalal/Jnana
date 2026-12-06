@@ -81,7 +81,8 @@ impl Statements {
             };
             // Without an engine the comment reads as in standard SQL.
             let name = match jnana_db::names::above(text, range.start, engine.unwrap_or(Engine::Postgres)).0 {
-                jnana_db::names::Above::Jnana(name) => Some(name),
+                // The table-tab script header is not a query name.
+                jnana_db::names::Above::Jnana(name) if !name.starts_with("table-tab") => Some(name),
                 _ => None,
             };
             items.push(Statement { range, first_line, kind, name });
