@@ -4,6 +4,7 @@
 
 use std::time::SystemTime;
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, Theme, WindowExt as _,
     button::{Button, ButtonVariants as _},
@@ -180,6 +181,7 @@ impl WhereJnanaLooks {
     ) -> impl IntoElement + use<> {
         h_flex()
             .id(id)
+            .test_support()
             .flex_1()
             .min_w_0()
             .gap_3()
@@ -281,7 +283,7 @@ impl Render for WhereJnanaLooks {
             };
             table.push(
                 h_flex()
-                    .id(SharedString::from(format!("where-{}", place.id)))
+                    .id(SharedString::from(format!("where-{}", place.id))).test_support()
                     .px_3()
                     .py_1p5()
                     .gap_3()
@@ -309,7 +311,7 @@ impl Render for WhereJnanaLooks {
             );
         }
         v_flex()
-            .id("where-jnana-looks")
+            .id("where-jnana-looks").test_support()
             .gap_3()
             .child(
                 v_flex()

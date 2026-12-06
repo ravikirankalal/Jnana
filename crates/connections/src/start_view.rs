@@ -586,6 +586,7 @@ impl StartView {
         let selected_bg = theme.list_active;
         v_flex()
             .id(row_id("start-row", id))
+            .test_support()
             .px_2p5()
             .py_2()
             .gap_3()
@@ -644,6 +645,7 @@ impl StartView {
             };
             v_flex()
                 .id("start-row-note")
+            .test_support()
                 .gap_0p5()
                 .child(div().text_sm().text_color(theme.warning).child(first))
                 .child(div().text_xs().text_color(theme.muted_foreground).child(format!("{when}.{usual}")))
@@ -882,6 +884,7 @@ impl StartView {
             .child(
                 v_flex()
                     .id("start-nothing")
+            .test_support()
                     .gap_4()
                     .p_5()
                     .rounded(theme.radius_lg)
@@ -985,6 +988,7 @@ impl StartView {
         };
         v_flex()
             .id("start-places")
+            .test_support()
             .flex_none()
             .w(rems(16.5))
             .gap_2()
@@ -1042,6 +1046,7 @@ impl Render for StartView {
         };
         div()
             .id("start-view")
+            .test_support()
             .key_context(CONTEXT)
             .on_action(cx.listener(Self::select_prev))
             .on_action(cx.listener(Self::select_next))
