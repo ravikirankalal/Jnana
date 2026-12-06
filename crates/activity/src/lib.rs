@@ -274,7 +274,7 @@ impl ActivityView {
                     .columns(true)
             }
             Row::JnanaReads(entries) => QueryRow::new(("activity-query", ix), latest.sql.clone())
-                .name(Some(groups::JNANA_READS.into()))
+                .name(Some(groups::Own::of(&latest.sql).heading().into()))
                 .engine(latest.engine)
                 .place(Some(SharedString::from(latest.connection.clone())))
                 .runs(groups::ticks(entries))

@@ -47,7 +47,7 @@ impl Row {
     pub fn key(&self) -> String {
         match self {
             Row::Query(g) => g.key.clone(),
-            Row::JnanaReads(_) => "jnana-reads".into(),
+            Row::JnanaReads(e) => format!("jnana-own-{:?}", Own::of(&e[0].sql)),
         }
     }
 }
@@ -70,24 +70,61 @@ pub fn query_key(e: &ActivityEntry) -> String {
 /// The heading of Jnana's own catalog reads (board Activity).
 pub const JNANA_READS: &str = "Jnana read the catalog";
 
+/// What one of Jnana's own statements was for: its row says so, "read the
+/// catalog" only for catalog reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Own {
+    /// The sidebar's and completion's catalog queries.
+    Catalog,
+    /// Cancelling a run: `pg_cancel_backend`, `KILL QUERY`, a break, the
+    /// cancel connection.
+    Cancel,
+    /// Setting up a session: `SET`, `ALTER SESSION`, `USE`, opening one.
+    Session,
+}
+
+impl Own {
+    pub fn of(sql: &str) -> Own {
+        let lower = sql.trim_start().to_lowercase();
+        let cancel = ["pg_cancel_backend", "kill query", "alter system cancel", "(cancel connection)", "-- cancel"];
+        if cancel.iter().any(|c| lower.contains(c)) {
+            return Own::Cancel;
+        }
+        let session = ["set ", "alter session", "use ", "-- connect", "begin", "commit", "rollback"];
+        if session.iter().any(|c| lower.starts_with(c)) {
+            return Own::Session;
+        }
+        Own::Catalog
+    }
+
+    pub fn heading(self) -> &'static str {
+        match self {
+            Own::Catalog => JNANA_READS,
+            Own::Cancel => "Jnana cancelled a query",
+            Own::Session => "Jnana set up the session",
+        }
+    }
+}
+
 pub fn build(entries: &[ActivityEntry], show_internal: bool, filter: &str) -> Vec<Row> {
     let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
     let mut rows: Vec<Row> = Vec::new();
     let mut by_key: HashMap<String, usize> = HashMap::new();
-    let mut reads: Option<usize> = None;
+    let mut folds: HashMap<Own, usize> = HashMap::new();
     for e in entries {
         if !matches(e, &words) {
             continue;
         }
         if e.origin == Origin::Internal && !show_internal {
-            match reads {
-                Some(ix) => {
+            // One folded row per kind: catalog reads, cancels, set-up.
+            match folds.get(&Own::of(&e.sql)) {
+                Some(&ix) => {
                     if let Row::JnanaReads(list) = &mut rows[ix] {
                         list.push(e.clone());
                     }
                 }
                 None => {
-                    reads = Some(rows.len());
+                    folds.insert(Own::of(&e.sql), rows.len());
                     rows.push(Row::JnanaReads(vec![e.clone()]));
                 }
             }
@@ -133,7 +170,7 @@ impl QueryGroup {
     /// statement Jnana ran for itself (shown with Show Jnana's reads on),
     /// never "No name yet" for one of those.
     pub fn heading(&self) -> Option<&str> {
-        self.name().or_else(|| self.entries.iter().all(|e| e.origin == Origin::Internal).then_some(JNANA_READS))
+        self.name().or_else(|| self.entries.iter().all(|e| e.origin == Origin::Internal).then(|| Own::of(&self.latest().sql).heading()))
     }
 
     /// The agent that ran it last, for "by Claude Code".
@@ -225,11 +262,46 @@ pub fn tables_label(sql: &str) -> Option<String> {
 }
 
 /// What the run returned: "24 rows", "812 updated", or the error's first line.
+/// The row's outcome in a few words, to fit its column: "10,000 rows",
+/// "Cancelled", else the status's first line.
 pub fn result_label(e: &ActivityEntry) -> String {
     match &e.status {
-        Ok(s) => s.clone(),
+        Ok(s) => short_outcome(s),
         Err(err) => err.lines().next().unwrap_or_default().to_string(),
     }
+}
+
+fn short_outcome(s: &str) -> String {
+    let lower = s.trim().to_lowercase();
+    if lower.starts_with("cancel") {
+        return "Cancelled".into();
+    }
+    if lower.starts_with("nothing to cancel") {
+        return "Not running".into();
+    }
+    let digits: String = lower.chars().take_while(|c| c.is_ascii_digit() || *c == ',').filter(char::is_ascii_digit).collect();
+    let rest = lower[lower.char_indices().find(|(_, c)| !(c.is_ascii_digit() || *c == ',')).map_or(lower.len(), |(i, _)| i)..].trim_start();
+    if let Ok(n) = digits.parse::<u64>()
+        && rest.starts_with("row")
+    {
+        return format!("{} {}", thousands(n), if n == 1 { "row" } else { "rows" });
+    }
+    let first = s.lines().next().unwrap_or_default();
+    let mut c = first.chars();
+    c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+}
+
+/// 10000 → "10,000".
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -299,6 +371,34 @@ mod tests {
         assert_eq!(read.name(), None, "Open does not give it that name");
         let Row::Query(user) = &rows[0] else { panic!() };
         assert_eq!(user.heading(), None);
+    }
+
+    #[test]
+    fn jnana_s_own_statements_say_what_they_were_for() {
+        assert_eq!(Own::of("select pg_cancel_backend($1)"), Own::Cancel);
+        assert_eq!(Own::of("KILL QUERY 42"), Own::Cancel);
+        assert_eq!(Own::of("-- cancel (break)"), Own::Cancel);
+        assert_eq!(Own::of("select a.attname from pg_attribute a"), Own::Catalog);
+        assert_eq!(Own::of("SET search_path TO public"), Own::Session);
+        let entries = vec![
+            entry(2, Origin::Internal, "select pg_cancel_backend(4242)", 1, true),
+            entry(1, Origin::Internal, "select a.attname from pg_attribute a", 3, true),
+        ];
+        let hidden = build(&entries, false, "");
+        assert_eq!(hidden.len(), 2, "a cancel is not folded into the catalog reads");
+        let shown = build(&entries, true, "");
+        let Row::Query(cancel) = &shown[0] else { panic!() };
+        assert_eq!(cancel.heading(), Some("Jnana cancelled a query"));
+    }
+
+    #[test]
+    fn outcomes_fit_their_column() {
+        assert_eq!(short_outcome("10000 rows"), "10,000 rows");
+        assert_eq!(short_outcome("10000 rows (more on the server)"), "10,000 rows");
+        assert_eq!(short_outcome("1 row"), "1 row");
+        assert_eq!(short_outcome("cancel requested"), "Cancelled");
+        assert_eq!(short_outcome("nothing to cancel"), "Not running");
+        assert_eq!(short_outcome("opened"), "Opened");
     }
 
     #[test]
