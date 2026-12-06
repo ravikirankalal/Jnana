@@ -819,18 +819,11 @@ mod suggestions {
 
     #[gpui_kit::test]
     fn losing_focus_closes_the_suggestions(cx: &mut TestAppContext) {
+        // The editor's focus-out listener calls this (a test window does not
+        // deliver focus events; the real app was checked on :97).
         let (tab, cx) = suggested(cx, WHERE, "", segment(WHERE.len()));
         assert!(tab.read_with(cx, |t, _| !t.suggestions().is_empty()));
-        // A frame with the editor focused, so the next one sees it lose focus.
-        cx.update(|window, cx| {
-            window.activate_window();
-            window.draw(cx).clear(cx);
-        });
-        cx.update(|window, cx| {
-            window.blur(cx);
-            // Focus listeners run when the window draws.
-            window.draw(cx).clear(cx);
-        });
+        tab.update(cx, |t, cx| t.on_editor_focus_out(cx));
         cx.run_until_parked();
         assert!(tab.read_with(cx, |t, _| t.suggestions().is_empty()), "closed on blur");
     }

@@ -568,10 +568,7 @@ impl QueryTab {
             // or the palette taking focus must not have the list float above it.
             // The suggestions too (phase 13): hidden while unfocused, and gone
             // rather than back on refocus.
-            cx.on_focus_out(&editor.focus_handle(cx), window, |this, _, _, cx| {
-                this.dismiss_completions(cx);
-                this.clear_suggestions(cx);
-            }),
+            cx.on_focus_out(&editor.focus_handle(cx), window, |this, _, _, cx| this.on_editor_focus_out(cx)),
             // The editor's font size is a preference; redraw when it changes.
             cx.observe_global::<AppPrefs>(|_, cx| cx.notify()),
         ];
@@ -1535,6 +1532,12 @@ impl QueryTab {
             _ => Vec::new(),
         };
         self.keyword_marks.set(marks.into_iter().map(|r| TextDecoration::new(r, style)).collect(), cx);
+    }
+
+    /// The editor lost focus: its completion overlay and the suggestions go.
+    fn on_editor_focus_out(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_completions(cx);
+        self.clear_suggestions(cx);
     }
 
     fn dismiss_completions(&self, cx: &mut Context<Self>) {
