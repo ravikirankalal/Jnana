@@ -937,8 +937,8 @@ fn failed_runs_are_never_suggested() {
     let (_d, h) = open(HistoryLimits::default());
     let c = uuid::Uuid::new_v4();
     // Only failed: never offered.
-    h.record_run(failed(c, "select * from ordres where status = 'paid'", 1));
-    h.record_run(failed(c, "select * from ordres where status = 'paid'", 2));
+    h.record_run(failed(c, "select * from missing_table where status = 'paid'", 1));
+    h.record_run(failed(c, "select * from missing_table where status = 'paid'", 2));
     // Failed, then fixed: offered, with only its successful run counted.
     h.record_run(failed(c, "select * from orders where total > 5", 3));
     h.record_run(read(c, "select * from orders where total > 5", 4, answer(1, "a")));
@@ -949,7 +949,7 @@ fn failed_runs_are_never_suggested() {
     h.flush();
     let pg = Engine::Postgres;
     let conts = h.continuations(c, "select * from ", pg, 10).unwrap();
-    assert!(conts.iter().all(|c| c.insert != "ordres"), "a failed-only query is not offered");
+    assert!(conts.iter().all(|c| c.insert != "missing_table"), "a failed-only query is not offered");
     let o = conts.iter().find(|c| c.insert == "orders").expect("succeeded queries are");
     // Two queries with a successful run and one imported, never run.
     assert_eq!(o.run_count, 2);
@@ -963,12 +963,12 @@ fn failed_runs_are_never_suggested() {
     // Whole recent queries the same.
     let recent: Vec<String> = h.recent_matching(c, "", 10).unwrap().into_iter().map(|r| r.sql).collect();
     assert_eq!(recent.len(), 3);
-    assert!(!recent.iter().any(|s| s.contains("ordres")));
-    assert!(h.recent_matching(c, "ordres", 10).unwrap().is_empty());
+    assert!(!recent.iter().any(|s| s.contains("missing_table")));
+    assert!(h.recent_matching(c, "missing_table", 10).unwrap().is_empty());
     // Columns: the failed-only query's don't count, nor failed runs of others.
     let days = 36_500;
     let cols = h.often_used_columns(c, "orders", days, 10).unwrap();
     assert!(cols.contains(&("total".to_string(), 1)) && cols.contains(&("id".to_string(), 1)), "{cols:?}");
     assert!(cols.contains(&("country".to_string(), 1)), "imported counts once");
-    assert!(h.often_used_columns(c, "ordres", days, 10).unwrap().is_empty());
+    assert!(h.often_used_columns(c, "missing_table", days, 10).unwrap().is_empty());
 }
