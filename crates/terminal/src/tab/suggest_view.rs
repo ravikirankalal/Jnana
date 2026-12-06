@@ -3,7 +3,8 @@
 //! itself, laid out right after the caret from the prompt editor's
 //! `range_to_bounds(cursor..cursor)` in the same frame, with the keys at
 //! their stops; the list opens upward above the prompt, mirrored (row 0,
-//! the grey text's, at the bottom next to the prompt), in register with
+//! the grey text's, at the bottom next to the prompt) when it fits, else
+//! below it top down; in register with
 //! the typed text. A chosen whole query strikes through the statement it
 //! would replace, and the grey line is only Tab "replaces". Never the kit's inline completion, and never Enter in a
 //! hint (Enter runs at the prompt).
@@ -13,7 +14,7 @@ use gpui_kit::component::h_flex;
 use gpui_kit::component::input::EditorState;
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, Context, ContentMask, Entity, IntoElement, ParentElement as _, Pixels, SharedString,
-    Styled as _, Window, canvas, deferred, div, point, relative, rems,
+    Size, Styled as _, Window, canvas, deferred, div, point, rems,
 };
 use jnana_ui::{HintLabel, Keycap, QueryRow, SuggestKey, SuggestionFooter, SuggestionList, SuggestionRow, SuggestionRule, ghost_colors};
 
@@ -26,6 +27,8 @@ const LIST_MAX_W: f32 = 54.6667;
 const LIST_GAP: f32 = 0.1333;
 /// What the list's footer names (board Scene "terminal").
 const FOOTER: &str = "⌃R searches all your history";
+/// The footer's keys when the list opens below the prompt: ↓ goes into it.
+const TERMINAL_BELOW: &[(SuggestKey, &str)] = &[(SuggestKey::Tab, "One word"), (SuggestKey::Right, "All of it"), (SuggestKey::Down, "Choose")];
 
 impl TerminalTab {
     /// The grey text after the caret, over the prompt's editor.
@@ -105,27 +108,82 @@ impl TerminalTab {
         )
     }
 
-    /// The list, opening upward above the prompt, mirrored so the first row
-    /// ↑ reaches is the grey text's: the lead group nearest the prompt (row
-    /// 0 at the bottom), the rule, the other group above it; the footer
-    /// next to the prompt. Rows sit in register with the typed text (their
-    /// SQL starts where it starts).
+    /// The list: upward above the prompt when it fits between the prompt
+    /// and the top of the transcript, mirrored so the first row ↑ reaches
+    /// is the grey text's (row 0 at the bottom, the rule, the other group
+    /// above it; the footer next to the prompt). Otherwise below the prompt
+    /// in the normal top-down order, row 0 first, with ↓ Choose. Never over
+    /// the tab bar or the status line: cut to the space there is. Rows sit
+    /// in register with the typed text (their SQL starts where it starts).
     pub(super) fn render_suggestion_list(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let model = self.suggestions();
-        let rows = model.rows();
-        if rows.is_empty() {
+        if self.suggestions().rows().is_empty() {
             return None;
         }
+        let up = self.build_list(false, cx);
+        let down = self.build_list(true, cx);
+        let scroll = self.scroll.clone();
+        let below = self.suggest.below.clone();
+        let placed = std::rc::Rc::new(std::cell::Cell::new(None::<Bounds<Pixels>>));
+        let mask = placed.clone();
+        Some(
+            deferred(
+                canvas(
+                    move |prompt, window, cx| {
+                        let rem = window.rem_size();
+                        let area = scroll.bounds();
+                        let gap = rems(LIST_GAP).to_pixels(rem);
+                        let left = prompt.left() - rems(jnana_ui::SUGGESTION_ROW_INSET.0).to_pixels(rem);
+                        let width = (prompt.right() - left).min(rems(LIST_MAX_W).to_pixels(rem));
+                        let space = Size { width: AvailableSpace::Definite(width), height: AvailableSpace::MinContent };
+                        let above = prompt.top() - gap - area.top();
+                        let under = area.bottom() - prompt.bottom() - gap;
+                        let (mut up, mut down) = (up, down);
+                        let height = up.layout_as_root(space, window, cx).height;
+                        let go_below = height > above && (height <= under || under > above);
+                        below.set(go_below);
+                        let (mut list, height) = if go_below { let h = down.layout_as_root(space, window, cx).height; (down, h) } else { (up, height) };
+                        // Cut to the room there is (the end away from the prompt goes).
+                        let (origin, room) = if go_below {
+                            (point(left, prompt.bottom() + gap), Bounds::from_corners(point(left, prompt.bottom() + gap), point(left + width, area.bottom())))
+                        } else {
+                            (point(left, prompt.top() - gap - height), Bounds::from_corners(point(left, area.top()), point(left + width, prompt.top() - gap)))
+                        };
+                        mask.set(Some(room));
+                        window.with_content_mask(Some(ContentMask { bounds: room }), |window| list.prepaint_at(origin, window, cx));
+                        list
+                    },
+                    move |_, mut list, window, cx| {
+                        let room = placed.get();
+                        window.with_content_mask(room.map(|bounds| ContentMask { bounds }), |window| list.paint(window, cx));
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
+    }
+
+    /// The list's element for one direction: `below`, rows top down from
+    /// row 0; else mirrored, row 0 at the bottom next to the prompt.
+    fn build_list(&self, below: bool, cx: &Context<Self>) -> AnyElement {
+        let model = self.suggestions();
+        let rows = model.rows();
         let (text, caret) = model.typed_text();
         let chosen = model.chosen();
         let split = model.split();
         let tab = cx.weak_entity();
         let place: SharedString = self.connection_name(cx).into();
+        let order: Vec<usize> = if below { (0..rows.len()).collect() } else { (0..rows.len()).rev().collect() };
         let mut list = SuggestionList::new();
-        for (i, row) in rows.iter().enumerate().rev() {
-            // Drawn top down from the last row: the rule sits between the
-            // other group (above) and the lead group (below).
-            if split == Some(i + 1) {
+        for i in order {
+            let row = &rows[i];
+            // The rule between the groups: before the other group's first
+            // row going down, after it going up.
+            if (below && split == Some(i)) || (!below && split == Some(i + 1)) {
                 list = list.child(SuggestionRule);
             }
             let id = ("terminal-suggestion", i);
@@ -164,22 +222,14 @@ impl TerminalTab {
             list = list.child(element);
         }
         let footer = SuggestionFooter::new(FOOTER);
-        let footer = if chosen.is_some() { footer.key(SuggestKey::Tab.label(), if model.replaces().is_some() { "Replace" } else { "Insert" }).key(SuggestKey::Esc.label(), "Hide") } else { footer.keys(SuggestionFooter::TERMINAL) };
-        let list = list.footer(footer);
-        Some(
-            deferred(
-                div()
-                    .absolute()
-                    .left(rems(-jnana_ui::SUGGESTION_ROW_INSET.0))
-                    .bottom(relative(1.))
-                    .mb(rems(LIST_GAP))
-                    .w(relative(1.))
-                    .max_w(rems(LIST_MAX_W))
-                    .child(list),
-            )
-            .with_priority(1)
-            .into_any_element(),
-        )
+        let footer = if chosen.is_some() {
+            footer.key(SuggestKey::Tab.label(), if model.replaces().is_some() { "Replace" } else { "Insert" }).key(SuggestKey::Esc.label(), "Hide")
+        } else if below {
+            footer.keys(TERMINAL_BELOW)
+        } else {
+            footer.keys(SuggestionFooter::TERMINAL)
+        };
+        div().w_full().child(list.footer(footer)).into_any_element()
     }
 
     /// A click on row `i`: it goes in, as Tab does with it chosen.

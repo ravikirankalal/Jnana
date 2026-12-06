@@ -13,7 +13,9 @@
 //!   reach is the grey text's, so row 0 (the lead group's first) sits at
 //!   the bottom next to the prompt, then the rule, then the other group
 //!   above it. ↑ chooses from row 0 on up, and ↓ walks back down to the
-//!   caret.
+//!   caret. When the list doesn't fit above the prompt it opens below in
+//!   the normal top-down order (row 0 first) and the keys follow what you
+//!   see: ↓ chooses row 0 and on down, ↑ walks back ([`Suggest::set_below`]).
 //! - Enter always runs what is typed: it never inserts a suggestion. A
 //!   chosen row goes in with Tab, and hints never show Enter.
 
@@ -222,6 +224,8 @@ pub struct Suggest {
     key_hints: bool,
     /// Tab's and take-all's hints are shortened to marks.
     shortened: (bool, bool),
+    /// The list opens below the prompt (no room above): ↓ goes into it.
+    below: bool,
 }
 
 impl Suggest {
@@ -298,7 +302,7 @@ impl Suggest {
             Group::History => history.into_iter().chain(words).collect(),
         };
         let grey = grey.filter(|_| on.grey);
-        Self { open: !rows.is_empty(), grey, rows, chosen: None, text: text.to_string(), caret, key_hints: on.key_hints, shortened: (false, false) }
+        Self { open: !rows.is_empty(), grey, rows, chosen: None, text: text.to_string(), caret, key_hints: on.key_hints, shortened: (false, false), below: false }
     }
 
     /// Nothing suggested.
@@ -386,6 +390,17 @@ impl Suggest {
         self.shortened = (tab, take_all);
     }
 
+    /// Where the list opens, as last drawn: below the prompt (no room
+    /// above it), or above. ↑ and ↓ follow: the first key toward the list
+    /// chooses row 0.
+    pub fn set_below(&mut self, below: bool) {
+        self.below = below;
+    }
+
+    pub fn is_below(&self) -> bool {
+        self.below
+    }
+
     /// The keys drawn in the grey text: never Enter in the terminal.
     pub fn hints(&self) -> Vec<Hint> {
         // A chosen whole query: Tab replaces the struck-through statement.
@@ -406,6 +421,13 @@ impl Suggest {
 
     /// What `key` does now (the terminal's key table).
     pub fn key(&mut self, key: Key) -> Effect {
+        // Below the prompt the list is entered with ↓ and left with ↑: the
+        // table is written for the upward list, so the arrows swap.
+        let key = match (self.below, key) {
+            (true, Key::Up) => Key::Down,
+            (true, Key::Down) => Key::Up,
+            (_, key) => key,
+        };
         match key {
             Key::Tab => match self.chosen.and_then(|i| self.rows.get(i)).cloned() {
                 Some(row) => {
@@ -682,6 +704,28 @@ mod tests {
         assert_eq!(s.key(Key::Down), Effect::Pass, "then ↓ is the prompt's own");
         // No list: ↑ is this tab's recall, as today.
         assert_eq!(Suggest::none().key(Key::Up), Effect::Pass);
+    }
+
+    #[test]
+    fn below_the_prompt_the_arrows_follow_the_list() {
+        let mut s = mid_word();
+        s.set_below(true);
+        assert_eq!(s.key(Key::Up), Effect::Pass, "↑ is the prompt's own: the list is below");
+        assert_eq!(s.key(Key::Down), Effect::Handled);
+        assert_eq!(s.chosen(), Some(0), "↓ chooses row 0, the grey text's, at the top next to the prompt");
+        assert_eq!(s.key(Key::Down), Effect::Handled);
+        assert_eq!(s.key(Key::Down), Effect::Handled);
+        assert_eq!(s.key(Key::Down), Effect::Handled);
+        assert_eq!(s.chosen(), Some(2), "stops at the bottom row");
+        assert_eq!(s.key(Key::Up), Effect::Handled);
+        assert_eq!(s.key(Key::Up), Effect::Handled);
+        assert_eq!(s.key(Key::Up), Effect::Handled);
+        assert_eq!(s.chosen(), None, "↑ past row 0 gives the caret back");
+        assert_eq!(s.key(Key::Up), Effect::Pass);
+        // No list: ↓ is the prompt's own, as today.
+        let mut none = Suggest::none();
+        none.set_below(true);
+        assert_eq!(none.key(Key::Down), Effect::Pass);
     }
 
     #[test]

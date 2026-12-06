@@ -313,6 +313,15 @@ fn the_prompt_suggests_and_its_keys_follow_the_terminal_rules(cx: &mut TestAppCo
     let ui = boot(cx);
     // Runs answer at once, so Enter's run ends and Esc never interrupts one.
     let tab = open_answering(&ui, cx);
+    // Output above the prompt, so the list has room to open upward (with no
+    // room it opens below, where ↓ chooses instead). `values` keeps the
+    // words below out of these runs' History.
+    for i in 0..12 {
+        ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.type_input(&format!("values ({i});"), window, cx)));
+        ui.press(cx, "enter");
+    }
+    cx.run_until_parked();
+    assert_eq!(tab.read_with(cx, |t, _| t.blocks().len()), 12);
     ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.focus_prompt(window, cx)));
 
     // Grey text after a half-typed keyword; nothing chosen yet.
@@ -347,14 +356,17 @@ fn the_prompt_suggests_and_its_keys_follow_the_terminal_rules(cx: &mut TestAppCo
     ui.press(cx, "right");
     assert_eq!(prompt(&tab, cx), "where");
 
-    // ↑ chooses from the upward list; Tab inserts the chosen row.
+    // ↑ chooses from the upward list, mirrored: row 0 (the grey text) sits
+    // nearest the prompt, so the first ↑ chooses it and each further ↑
+    // counts upward. Tab inserts the chosen row.
     ui.act(cx, |window, cx| tab.update(cx, |t, cx| t.type_input("", window, cx)));
     type_and_pause(&ui, cx, "se");
     let rows = tab.read_with(cx, |t, _| t.suggestions().rows().iter().map(|r| r.text.clone()).collect::<Vec<_>>());
     assert!(rows.len() >= 2, "several keywords start with se: {rows:?}");
     ui.press(cx, "up");
+    assert_eq!(tab.read_with(cx, |t, _| t.suggestions().chosen()), Some(0), "the first ↑ chooses the row nearest the prompt");
     ui.press(cx, "up");
-    assert_eq!(tab.read_with(cx, |t, _| t.suggestions().chosen()), Some(1));
+    assert_eq!(tab.read_with(cx, |t, _| t.suggestions().chosen()), Some(1), "the next ↑ counts upward");
     ui.press(cx, "tab");
     assert!(rows[1].eq_ignore_ascii_case(&prompt(&tab, cx)), "the second row went in");
 

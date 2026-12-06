@@ -37,6 +37,9 @@ pub(crate) struct PromptSuggest {
     /// replace (made on first use; empty otherwise).
     strike: Option<TextDecorationCollection>,
     struck: bool,
+    /// Where the list opened when last drawn (below the prompt: no room
+    /// above); ↑ and ↓ follow it.
+    pub below: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 /// What completes at the prompt now.
@@ -108,6 +111,7 @@ impl TerminalTab {
         if Self::switches(cx).is_none() || self.classic(cx) {
             return false;
         }
+        self.suggest.model.set_below(self.suggest.below.get());
         let effect = self.suggest.model.key(key);
         // Hint shortening counts the keys that took grey text.
         if let Effect::Insert(_) = &effect {
