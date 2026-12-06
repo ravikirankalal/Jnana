@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Not answering, entry points</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono&amp;display=swap">
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;box-sizing:border-box;padding:26px 44px;background:#F7F7F4;color:#1E222B;font-family:Inter,sans-serif;font-size:13px;overflow:hidden">
+<h1 style="margin:0;font-size:18px;font-weight:600">Where “Not answering” shows, and what it opens</h1>
+<div style="color:#5B616C;margin-top:4px">A stopped server is a normal state: ochre, named once, never a sign-in attempt.</div>
+<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:44px;margin-top:16px">
+<div><div style="font-weight:600;font-size:14px;margin-bottom:4px">Before connecting</div><div style="display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">Launch</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">Every saved connection is checked once, in parallel, 2 s each. The start view fills in Checking… then the answer.</div></div><div><span style="padding:1px 7px;border-radius:8px;background:rgba(45,86,200,0.08);color:#2D56C8;font-size:11px;font-weight:500">New</span></div></div><div style="display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">Start view</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">Row status Not answering; a summary line naming the ports; Check again in the summary and in the row’s details; Connect anyway.</div></div><div><span style="padding:1px 7px;border-radius:8px;background:rgba(45,86,200,0.08);color:#2D56C8;font-size:11px;font-weight:500">New</span></div></div><div style="display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">Connections page (⌘⇧O)</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">The same ochre Not answering on the right of a row (was “can’t reach”); its menu gets Check again.</div></div><div>uses same check</div></div><div style="display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">Palette ⌘K, Connections scope</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">Not answering in the row status; Enter still connects.</div></div><div>uses same check</div></div><div style="display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">+ in the tab bar</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">The dropdown’s statuses include Not answering.</div></div><div>uses same check</div></div><div style="display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">Scan again, Look for databases</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">Re-checks every saved connection along with the 17 places; Ports reflects now.</div></div><div>changed</div></div></div>
+<div><div style="font-weight:600;font-size:14px;margin-bottom:4px">Connecting, and open tabs</div><div style="display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">Connect, from anywhere</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">If it fails, the connection tab opens on Not answering with Try again and Edit connection… only.</div></div><div>changed</div></div><div style="display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">An open tab that loses its server</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">Ochre dot on the tab and the same panel with Try again.</div></div><div><span style="padding:1px 7px;border-radius:8px;background:rgba(45,86,200,0.08);color:#2D56C8;font-size:11px;font-weight:500">New</span></div></div><div style="display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">Status bar</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">One line: which connection, and when it was last tried.</div></div><div>changed copy</div></div><div style="display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">Shortcuts</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">None added. ⌘R already refreshes the sidebar and is Scan again in the palette, which now re-checks too; Check again and Try again are buttons. ⌃R stays terminal search.</div></div><div>no clash</div></div><div style="display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:14px;padding:8px 0;border-top:1px solid #DADAD2"><div><div style="font-weight:600">Never</div><div style="color:#5B616C;font-size:12px;margin-top:2px;line-height:17px">No checks on a timer or in the background: only at launch, Scan again and Check again. No sign-in attempts.</div></div><div>rule</div></div></div>
+</div></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

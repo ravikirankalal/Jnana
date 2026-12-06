@@ -133,7 +133,7 @@
       "w": 1280,
       "x": 0,
       "y": 5360,
-      "title": "New connection: newly found first, each with Connect and Edit; DBeaver couldn\u2019t be read, so Import from DBeaver shows (light)"
+      "title": "New connection: newly found first, each with Connect and Edit; DBeaver couldn’t be read, so Import from DBeaver shows (light)"
     },
     "ConnNew2.dc.html": {
       "h": 800,
@@ -182,21 +182,21 @@
       "w": 1280,
       "x": 1360,
       "y": 5360,
-      "title": "Fallback, when DBeaver couldn\u2019t be read: Import from DBeaver 1. What to bring: connections, passwords, session setup, scripts, query history (light)"
+      "title": "Fallback, when DBeaver couldn’t be read: Import from DBeaver 1. What to bring: connections, passwords, session setup, scripts, query history (light)"
     },
     "ConnImport2.dc.html": {
       "h": 800,
       "w": 1280,
       "x": 2720,
       "y": 5360,
-      "title": "Fallback, when DBeaver couldn\u2019t be read: Import from DBeaver 2. Connections, with what each brings; duplicates add only their scripts and history (light)"
+      "title": "Fallback, when DBeaver couldn’t be read: Import from DBeaver 2. Connections, with what each brings; duplicates add only their scripts and history (light)"
     },
     "ConnImport3.dc.html": {
       "h": 800,
       "w": 1280,
       "x": 4080,
       "y": 5360,
-      "title": "Fallback, when DBeaver couldn\u2019t be read: Import from DBeaver 3. What each connection got, and what still needs you (light)"
+      "title": "Fallback, when DBeaver couldn’t be read: Import from DBeaver 3. What each connection got, and what still needs you (light)"
     },
     "ConnImported.dc.html": {
       "h": 800,
@@ -224,7 +224,7 @@
       "w": 1280,
       "x": 2720,
       "y": 6400,
-      "title": "Fallback, when DBeaver couldn\u2019t be read: Import from DBeaver when it isn't found: where Jnana looked, choose the folder or a file (light)"
+      "title": "Fallback, when DBeaver couldn’t be read: Import from DBeaver when it isn't found: where Jnana looked, choose the folder or a file (light)"
     },
     "ConnFindSources.dc.html": {
       "h": 800,
@@ -280,7 +280,7 @@
       "w": 1280,
       "x": -1360,
       "y": 10560,
-      "title": "Source labels here are replaced, see ConnNoSource. Command palette, Connections scope (\u2318N or +): every connection with its status, details of the selected one (light)"
+      "title": "Source labels here are replaced, see ConnNoSource. Command palette, Connections scope (⌘N or +): every connection with its status, details of the selected one (light)"
     },
     "ConnPlusScanning.dc.html": {
       "h": 800,
@@ -329,14 +329,14 @@
       "y": 12640,
       "w": 1280,
       "h": 800,
-      "title": "Connections page in the side panel (\u2318\u21e7O): open tabs on top, every connection by group; a click switches or connects (light)"
+      "title": "Connections page in the side panel (⌘⇧O): open tabs on top, every connection by group; a click switches or connects (light)"
     },
     "ConnPageManage.dc.html": {
       "x": 0,
       "y": 12640,
       "w": 1280,
       "h": 800,
-      "title": "Connections page: drag into groups, rename in place, a connection\u2019s and a group\u2019s menu (dark)"
+      "title": "Connections page: drag into groups, rename in place, a connection’s and a group’s menu (dark)"
     },
     "ConnNoSource.dc.html": {
       "x": 1360,
@@ -344,6 +344,27 @@
       "w": 1280,
       "h": 800,
       "title": "Imported connections are just connections: where the source no longer shows, and where it still does (light)"
+    },
+    "ConnStartDown.dc.html": {
+      "x": -1360,
+      "y": 13680,
+      "w": 1280,
+      "h": 800,
+      "title": "Relaunch with servers stopped: each saved connection is checked at launch, Not answering named once, Check again (light)"
+    },
+    "ConnRefusedClean.dc.html": {
+      "x": 0,
+      "y": 13680,
+      "w": 1280,
+      "h": 800,
+      "title": "A connection that isn’t answering: one Try again, ochre dot on the tab, plain words first (dark)"
+    },
+    "ConnReachEntry.dc.html": {
+      "x": 1360,
+      "y": 13680,
+      "w": 1280,
+      "h": 800,
+      "title": "Not answering, entry points: where it shows, when Jnana checks, shortcuts (light)"
     }
   },
   "createdOnFiles": {
@@ -420,7 +441,7 @@
       "w": 520,
       "x": -1960,
       "y": 5360,
-      "text": "One frame for every step\n\nNew and Edit share one dialog: 880 \u00d7 540, a header, a page list on the left, the page, and a footer that says what will happen. Nothing scrolls.\n\nPages: Connection (the essentials, two columns), Safety and agents, SSH tunnel, TLS, the engine's session settings, Connections (the pool). Each line in the list shows its current setting; a changed page gets a dot, a page with a problem turns red with the reason.\n\nNew: 1. Where (paste, engine, found on this computer, or Import from DBeaver), 2. the same pages as Edit with Connect, 3. connected and saved, choose where the first tab opens. Name and Environment move into step 2, so the separate Save step goes away.\n\nEdit says whether the connection is open, in the header (\u25cf Open \u00b7 3 tabs, or \u25cb Not open). On an open connection a changed field shows Was:, as in Preferences, and the footer says whether it applies at once (Agents, Connections, Keep results) or needs a reconnect (Save and reconnect: tabs stay, unsaved work kept, an open transaction rolled back).\n\nImport from DBeaver (a migration, not just connections). Jnana reads DBeaver's workspace and never changes it:\n\u2022 Connections from data-sources.json: folders, connection types (dev/test/prod \u2192 environments; confirm-execute \u2192 Confirm commits), read only, SSH tunnels and jump hosts, TLS.\n\u2022 Saved passwords into the keychain, if you choose.\n\u2022 Session setup: bootstrap queries become Session setup SQL; default catalog and schema decide where the first tab opens.\n\u2022 SQL scripts (Scripts and linked folders) into each connection's Jnana folder, in a DBeaver subfolder; their statements join history search and suggestions.\n\u2022 Query history when DBeaver kept it (an H2 file; Community clears it on restart): runs in History marked From DBeaver, with time, duration, rows and errors.\n\nFrom history and scripts Jnana counts which tables each connection uses most: Often used at the top of the Database view, ranked first in completion and the palette. Agents see the same history through history_search, so they start with the context too.\n\nNot supported sign-ins (AWS IAM, Kerberos, SSM, Kubernetes) import as the connection only and are listed under Needs you.\n\nFirst run: the same start screen titled Welcome to Jnana, with Not now. When DBeaver is found, Bring your DBeaver setup over is the first, highlighted choice; otherwise Coming from DBeaver? opens Find DBeaver (where Jnana looked: the standard folder, Flatpak, Snap, other editions; or choose the workspace folder, a data-sources.json or an exported project). Import from DBeaver is always on New connection's start screen and in the palette."
+      "text": "One frame for every step\n\nNew and Edit share one dialog: 880 × 540, a header, a page list on the left, the page, and a footer that says what will happen. Nothing scrolls.\n\nPages: Connection (the essentials, two columns), Safety and agents, SSH tunnel, TLS, the engine's session settings, Connections (the pool). Each line in the list shows its current setting; a changed page gets a dot, a page with a problem turns red with the reason.\n\nNew: 1. Where (paste, engine, found on this computer, or Import from DBeaver), 2. the same pages as Edit with Connect, 3. connected and saved, choose where the first tab opens. Name and Environment move into step 2, so the separate Save step goes away.\n\nEdit says whether the connection is open, in the header (● Open · 3 tabs, or ○ Not open). On an open connection a changed field shows Was:, as in Preferences, and the footer says whether it applies at once (Agents, Connections, Keep results) or needs a reconnect (Save and reconnect: tabs stay, unsaved work kept, an open transaction rolled back).\n\nImport from DBeaver (a migration, not just connections). Jnana reads DBeaver's workspace and never changes it:\n• Connections from data-sources.json: folders, connection types (dev/test/prod → environments; confirm-execute → Confirm commits), read only, SSH tunnels and jump hosts, TLS.\n• Saved passwords into the keychain, if you choose.\n• Session setup: bootstrap queries become Session setup SQL; default catalog and schema decide where the first tab opens.\n• SQL scripts (Scripts and linked folders) into each connection's Jnana folder, in a DBeaver subfolder; their statements join history search and suggestions.\n• Query history when DBeaver kept it (an H2 file; Community clears it on restart): runs in History marked From DBeaver, with time, duration, rows and errors.\n\nFrom history and scripts Jnana counts which tables each connection uses most: Often used at the top of the Database view, ranked first in completion and the palette. Agents see the same history through history_search, so they start with the context too.\n\nNot supported sign-ins (AWS IAM, Kerberos, SSM, Kubernetes) import as the connection only and are listed under Needs you.\n\nFirst run: the same start screen titled Welcome to Jnana, with Not now. When DBeaver is found, Bring your DBeaver setup over is the first, highlighted choice; otherwise Coming from DBeaver? opens Find DBeaver (where Jnana looked: the standard folder, Flatpak, Snap, other editions; or choose the workspace folder, a data-sources.json or an exported project). Import from DBeaver is always on New connection's start screen and in the palette."
     },
     "foundfirst": {
       "fill": "blue",
@@ -436,7 +457,7 @@
       "w": 520,
       "x": -1960,
       "y": 9520,
-      "text": "One start view\n\nWith no connection tabs open, Jnana shows the same view every time: Connect to a database. The only difference on first run is that the scan starts by itself. Later the view has Scan again.\n\nThe list fills as the scan goes. Each connection is imported the moment it's found, arrives tinted just found, and its sign-in is tried read only. The places being read show on the right with a progress bar, and in the status bar.\n\nWhen nothing is found, New connection leads: engines, paste a string, Find DBeaver.\n\nConnections is a scope of the command palette, next to Tabs and Tables (prefix +). \u2318N and the + after the tabs open the palette at that scope; from \u2318K, type + or press Tab. It lists open connections (last used first, the previous tab selected so \u2318N then Enter switches back), saved ones, then found ones, each with its sign-in status. The selected one's details fill the palette's details panel: where it was found, how it signs in, SSH, TLS, safety, what came with it; for an open one, its sessions, what's running and an open transaction; for one that failed, what the server said and the fix. Enter connects or switches, \u2318Enter edits, \u2318K shows its actions. \u2318N again, or the last row, opens the New connection dialog. While the scan runs, its progress tops the list, with Stop. Once it's done, the same line says when Jnana last looked and how much it found, with Scan again (\u2318R inside the palette, where it takes over the sidebar's Refresh) and Where Jnana looks\u2026. Scan again is also the palette action \"Scan for databases\".\n\nThe Welcome dialog is gone."
+      "text": "One start view\n\nWith no connection tabs open, Jnana shows the same view every time: Connect to a database. The only difference on first run is that the scan starts by itself. Later the view has Scan again.\n\nThe list fills as the scan goes. Each connection is imported the moment it's found, arrives tinted just found, and its sign-in is tried read only. The places being read show on the right with a progress bar, and in the status bar.\n\nWhen nothing is found, New connection leads: engines, paste a string, Find DBeaver.\n\nConnections is a scope of the command palette, next to Tabs and Tables (prefix +). ⌘N and the + after the tabs open the palette at that scope; from ⌘K, type + or press Tab. It lists open connections (last used first, the previous tab selected so ⌘N then Enter switches back), saved ones, then found ones, each with its sign-in status. The selected one's details fill the palette's details panel: where it was found, how it signs in, SSH, TLS, safety, what came with it; for an open one, its sessions, what's running and an open transaction; for one that failed, what the server said and the fix. Enter connects or switches, ⌘Enter edits, ⌘K shows its actions. ⌘N again, or the last row, opens the New connection dialog. While the scan runs, its progress tops the list, with Stop. Once it's done, the same line says when Jnana last looked and how much it found, with Scan again (⌘R inside the palette, where it takes over the sidebar's Refresh) and Where Jnana looks…. Scan again is also the palette action \"Scan for databases\".\n\nThe Welcome dialog is gone."
     }
   },
   "order": [
@@ -482,7 +503,10 @@
     "ConnGroupsEntry.dc.html",
     "ConnPage.dc.html",
     "ConnPageManage.dc.html",
-    "ConnNoSource.dc.html"
+    "ConnNoSource.dc.html",
+    "ConnStartDown.dc.html",
+    "ConnRefusedClean.dc.html",
+    "ConnReachEntry.dc.html"
   ],
   "pages": [],
   "title": "Jnana phase 9: agent mode"
