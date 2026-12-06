@@ -200,6 +200,11 @@ const QUERY_TAB_FRONT_MAX_REMS: f32 = 20.;
 
 pub struct Workspace {
     focus_handle: FocusHandle,
+    /// Focus sat outside the drawn tree at the last render. Something focused
+    /// just before its first frame (a card's button, the find bar, a sheet's
+    /// field) looks like that for one frame, so focus counts as lost only when
+    /// it is still outside at the next render (see `render`).
+    focus_outside: bool,
     explorer: Entity<Explorer>,
     /// The sidebar's Scripts view: the front connection's script folders.
     scripts_view: Entity<ScriptsView>,
@@ -440,6 +445,7 @@ impl Workspace {
         let (show_sidebar, show_inspector) = (layout.is_sidebar_visible(), layout.is_inspector_visible());
         let mut this = Self {
             focus_handle: cx.focus_handle(),
+            focus_outside: false,
             explorer,
             scripts_view,
             sidebar_view: SidebarView::default(),
@@ -3083,9 +3089,20 @@ impl Render for Workspace {
         // window's tree with no dialog or sheet open is lost too (phase 11e).
         // The Connections page focused before its first frame isn't in the
         // last frame's tree yet: not lost.
-        let page = self.connections_page.read(cx).focus_handle(cx).is_focused(window);
-        let lost = window.focused(cx).is_none()
-            || (!page && !self.focus_handle.contains_focused(window, cx) && !window.has_active_dialog(cx) && !window.has_active_sheet(cx));
+        // Containment is checked against the last frame, so something focused
+        // just before its first frame (the Connections page, a card's button,
+        // the find bar, a sheet's field) is outside for one render: it gets
+        // that frame's grace, and focus counts as lost only when it is still
+        // outside at the next render (one more frame is asked for).
+        let outside = window.focused(cx).is_some()
+            && !self.focus_handle.contains_focused(window, cx)
+            && !window.has_active_dialog(cx)
+            && !window.has_active_sheet(cx);
+        let lost = window.focused(cx).is_none() || (outside && self.focus_outside);
+        self.focus_outside = outside && !lost;
+        if self.focus_outside {
+            cx.defer_in(window, |_, _, cx| cx.notify());
+        }
         if lost
             && let Some(tab) = self.active_tab().cloned()
         {

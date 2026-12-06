@@ -351,7 +351,9 @@ fn oracle_read_only_shows_the_read_only_user_advice(cx: &mut TestAppContext) {
         assert!(guard.label().is_some_and(|l| l.ends_with("This connection signs in as NFS_OPS.")), "{:?}", guard.label());
         assert!(window.try_find("read-only-enforced").is_none());
     });
-    // Copy puts the example grant on the clipboard.
+    // Copy puts the example grant on the clipboard (it sits below the advice:
+    // scroll once more, over the advice itself).
+    scroll_down(cx, window, "oracle-read-only-advice");
     act(cx, window, |window, cx| window.click("oracle-advice-copy", cx));
     let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
     let copied = copied.expect("the grant was copied");

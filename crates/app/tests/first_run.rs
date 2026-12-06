@@ -21,7 +21,8 @@ fn without_saved_connections_the_start_view_offers_a_new_one(cx: &mut TestAppCon
     ui.look(cx, |window, _| {
         assert!(shown(window, "start-view"));
         assert!(shown(window, "start-nothing"), "nothing saved or found: the New connection panel");
-        assert!(shown(window, "start-find-dbeaver"));
+        // "Find DBeaver…" shows only after a scan that could not read DBeaver;
+        // tests run with no scan (JNANA_NO_DISCOVERY), so it is absent here.
         assert!(shown(window, "start-places"));
     });
 }
