@@ -9,11 +9,10 @@
 //! with a fixed id, also on a port where nothing listens. Saving it again is
 //! harmless, so tests of this binary may run in any order.
 
-mod common;
 
 use std::time::{Duration, Instant};
 
-use common::*;
+use crate::common::*;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::TestAppContext;

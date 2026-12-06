@@ -407,11 +407,15 @@ impl ConnectionsPage {
         let mut subscriptions = vec![
             cx.subscribe(&ProfileStore::global(cx), |_, _, _: &jnana_connections::ProfileEvent, cx| cx.notify()),
             cx.observe(&ConnectionRegistry::global(cx), |_, _, cx| cx.notify()),
-            cx.subscribe(&filter, |this, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
+            cx.subscribe_in(&filter, window, |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
                     this.keep_selection_shown(cx);
                     cx.notify();
                 }
+                // From the filter: ↵ opens the selected row, ⌘↵ edits it.
+                InputEvent::PressEnter { secondary: true, .. } => this.on_edit_selected(&EditSelected, window, cx),
+                InputEvent::PressEnter { .. } => this.on_open_selected(&OpenSelected, window, cx),
+                _ => {}
             }),
         ];
         if let Some(discovery) = Discovery::try_global(cx) {
@@ -960,6 +964,7 @@ impl ConnectionsPage {
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.focus.focus(window, cx);
                 this.selected = Some(sel_click.clone());
+                this.menu_row = None;
                 this.open_connection(id, cx);
             }))
             .child(

@@ -5,10 +5,25 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+# One test binary for the UI suite (tests/all.rs), plus the two that need a
+# process of their own; each binary links ~1.4 GB.
+autotests = false
 
 [[bin]]
 name = "jnana"
 path = "src/main.rs"
+
+[[test]]
+name = "app"
+path = "tests/all.rs"
+
+[[test]]
+name = "start_view"
+path = "tests/start_view.rs"
+
+[[test]]
+name = "startup_restore"
+path = "tests/startup_restore.rs"
 
 [dependencies]
 gpui-kit.workspace = true

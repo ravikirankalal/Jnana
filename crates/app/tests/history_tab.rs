@@ -6,11 +6,10 @@
 //! chosen comes back in front; ⌘Y opens Recent queries, never a tab. No
 //! display and no database.
 //!
-//! Run: `cargo test -p jnana --test history_tab`.
+//! Run: `cargo test -p jnana --test app history_tab::`.
 
-mod common;
 
-use common::*;
+use crate::common::*;
 use gpui_kit::{Entity, TestAppContext};
 #[allow(unused_imports)]
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};

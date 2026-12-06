@@ -292,7 +292,7 @@ pub fn details(info: &ConnInfo, p: &ProfileFacts, now: i64) -> Details {
     let status = match &sign {
         Sign::Ok { user, .. } => s("✓", format!("Signs in as {user}{tried}"), Tone::Success),
         Sign::Trying => s("○", "Trying sign-in, read only…".into(), Tone::Muted),
-        Sign::NoPassword => s("–", "No password saved".into(), Tone::Muted),
+        Sign::NoPassword => s("!", "Needs a password".into(), Tone::Warning),
         Sign::Refused { .. } => s("✕", format!("Saved password refused{tried}"), Tone::Danger),
         Sign::Unreachable { .. } => s("!", format!("Not answering{tried}"), Tone::Warning),
         Sign::NeedsYou { what } => s("!", what.clone(), Tone::Warning),

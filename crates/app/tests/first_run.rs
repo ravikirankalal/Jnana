@@ -4,9 +4,8 @@
 //! Its own test binary, because it deletes the saved profile the other
 //! suites share.
 
-mod common;
 
-use common::*;
+use crate::common::*;
 use gpui_kit::TestAppContext;
 
 #[gpui_kit::test]

@@ -598,6 +598,9 @@ impl ConnectionDialog {
                             .collect();
                         this.offer_schemas(offer, cx);
                     }
+                    // An open connection lists its schemas from the server
+                    // even before the sidebar has loaded its catalog.
+                    this.list_session_schemas(id, &profile, cx);
                     this.step = Step::Form;
                     if let Some(section) = section.filter(|s| *s != Section::Password) {
                         this.page = Page::of(this.section_key(section));
@@ -1463,6 +1466,28 @@ impl ConnectionDialog {
             });
         }));
         cx.notify();
+    }
+
+    /// Opens in, while editing an open connection: the schemas its live
+    /// session lists. Free typing stays; a failure keeps what is offered.
+    fn list_session_schemas(&mut self, id: Uuid, profile: &ConnectionProfile, cx: &mut Context<Self>) {
+        if profile.engine == Engine::MySql {
+            return;
+        }
+        let Some(conn) = ConnectionRegistry::global(cx).read(cx).connection(id) else { return };
+        let db = profile.database.clone();
+        let slot = self.meta_slot;
+        let fut = async move { core_api::list_schemas(&conn, &db, slot).await };
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let Ok(list) = fut.await else { return };
+            if list.is_empty() {
+                return;
+            }
+            _ = this.update(cx, |this, cx| {
+                this.offer_schemas(list.into_iter().map(|s| (s.name, s.meta)).collect(), cx);
+                cx.notify();
+            });
+        }));
     }
 
     /// The schemas Opens in lists: (name, "9 tables").

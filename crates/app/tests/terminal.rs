@@ -4,13 +4,12 @@
 //! closes the terminal in front; a run that never finishes is stopped with
 //! Esc. No display and no database: runs are simulated (see `common`).
 //!
-//! Run: `cargo test -p jnana --test terminal`.
+//! Run: `cargo test -p jnana --test app terminal::`.
 
-mod common;
 
 use std::rc::Rc;
 
-use common::*;
+use crate::common::*;
 use gpui_kit::{Entity, Keystroke, TestAppContext};
 #[allow(unused_imports)]
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};

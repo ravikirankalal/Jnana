@@ -234,6 +234,9 @@ impl ImportDialog {
     /// their statements; a connection already in Jnana gets only those.
     fn import(&mut self, cx: &mut Context<Self>) {
         let (Some(found), Some(root)) = (self.found.clone(), self.root.clone()) else { return };
+        // Where Jnana looks shows this workspace as DBeaver's (QA: it said
+        // Not installed after an import from a folder picked by hand).
+        let workspace = (root.clone(), found.connections.len());
         self.page = Page::Importing;
         cx.notify();
         let bring = self.bring;
@@ -340,7 +343,7 @@ impl ImportDialog {
             _ = this.update(cx, |this, cx| {
                 // DBeaver is in now: its doors go away.
                 if let Some(d) = Discovery::try_global(cx) {
-                    d.update(cx, |d, cx| d.set_dbeaver_unread(false, cx));
+                    d.update(cx, |d, cx| d.note_dbeaver_workspace(workspace.0, workspace.1, cx));
                 }
                 this.undo = Some(crate::dbeaver::remember(record, cx));
                 this.imported = imported;
@@ -693,7 +696,7 @@ impl ImportDialog {
                             .min_w_0()
                             .gap_1()
                             .child(div().truncate().child(p.display_name()))
-                            .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(p.engine.label())),
+                            .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(jnana_ui::engine_mark_label(p.mark()))),
                     )
                     .child(
                         div()

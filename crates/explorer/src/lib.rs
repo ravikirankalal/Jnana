@@ -131,7 +131,7 @@ enum Node {
     KindGroup { meta: SharedString },
     /// The Favorites folder.
     Favorites { meta: SharedString },
-    /// The Often used folder, first in the tree ("uses, 90 days").
+    /// The Often used folder, first in the tree ("runs, 90 days").
     Often { meta: SharedString },
     Object { index: usize, kind: ObjectKind, meta: SharedString },
     /// A favorite the loaded schema lacks: flagged `missing` once loaded,
@@ -1323,7 +1323,7 @@ fn render_section(
         Node::Schema { meta } | Node::KindGroup { meta } => meta.clone(),
         // Favorites shows how many; the meta reads "2 objects".
         Node::Favorites { meta } => meta.split(' ').next().unwrap_or_default().to_string().into(),
-        // Often used says what its counts are: "uses, 90 days".
+        // Often used says what its counts are: "runs, 90 days".
         Node::Often { meta } => meta.clone(),
         _ => SharedString::default(),
     };

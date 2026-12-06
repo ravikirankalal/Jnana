@@ -73,8 +73,9 @@ pub fn field(label: impl IntoElement, control: impl IntoElement) -> Div {
     v_flex().gap(cv(6.)).min_w_0().child(label).child(control)
 }
 
-/// A segmented choice: the kit's segmented tab bar, each option filling an
-/// equal share of the row.
+/// A segmented choice: the kit's segmented tab bar. Each option keeps its
+/// label's full width (never clipped) and the row's spare width is shared
+/// between them.
 pub fn segmented(
     id: impl Into<ElementId>,
     options: &[&'static str],
@@ -86,7 +87,24 @@ pub fn segmented(
         .w_full()
         .selected_index(selected)
         .on_click(on_change)
-        .children(options.iter().map(|o| Tab::new().label(*o).flex_1()))
+        .children(options.iter().map(|o| Tab::new().label(*o).flex_grow().flex_shrink_0()))
+}
+
+/// A segmented choice as wide as its labels, for options too long to share a
+/// half-width cell (Environment: "Development", "Production").
+pub fn segmented_fit(
+    id: impl Into<ElementId>,
+    options: &[&'static str],
+    selected: usize,
+    on_change: impl Fn(&usize, &mut Window, &mut App) + 'static,
+) -> Div {
+    h_flex().child(
+        TabBar::new(id)
+            .segmented()
+            .selected_index(selected)
+            .on_click(on_change)
+            .children(options.iter().map(|o| Tab::new().label(*o).flex_shrink_0())),
+    )
 }
 
 /// An inline error under a field: the title in danger, what to do in the

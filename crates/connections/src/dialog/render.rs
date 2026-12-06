@@ -22,7 +22,7 @@ use jnana_db::{Engine, Environment, OracleConnectAs, OracleConnectBy, PasswordSo
 use super::logic::{self, ErrorPlace, Page, SectionKey};
 use super::start::glyph;
 use super::style::{
-    BODY_HEIGHT, NAV_WIDTH, cv, faint, field, hint, inline_error, label, label_with, panel, segmented, selection_tint,
+    BODY_HEIGHT, NAV_WIDTH, cv, faint, field, hint, inline_error, label, label_with, panel, segmented, segmented_fit, selection_tint,
     success_tint, warning_tint,
 };
 use super::{Attempt, CONTEXT, ConnectionDialog, Entry, Kind, Loading, Origin, SshKind, Step};
@@ -811,27 +811,28 @@ impl ConnectionDialog {
         let keep = self.render_keep_password(cx).children(was("Password from")).into_any_element();
         let preview = self.render_preview(cx).into_any_element();
 
-        let mut ordered: Vec<AnyElement> = Vec::new();
-        if new {
-            ordered.extend(cells);
-            ordered.push(name);
-            ordered.push(group);
-            ordered.push(environment);
-        } else {
-            ordered.push(name);
-            ordered.push(group);
-            ordered.push(environment);
-            ordered.extend(cells);
-        }
-        ordered.push(keep);
-        ordered.push(preview);
-        ordered.push(self.render_tab_colour(&changes, cx).into_any_element());
-
+        // Environment takes a row of its own: its four segments are wider
+        // than a half-width cell ("Production" was clipped there).
         let mut rows: Vec<AnyElement> = Vec::new();
-        let mut it = ordered.into_iter();
-        while let Some(a) = it.next() {
-            rows.push(pair(a, it.next()).into_any_element());
+        let paired = |ordered: Vec<AnyElement>, rows: &mut Vec<AnyElement>| {
+            let mut it = ordered.into_iter();
+            while let Some(a) = it.next() {
+                rows.push(pair(a, it.next()).into_any_element());
+            }
+        };
+        let tail = vec![keep, preview, self.render_tab_colour(&changes, cx).into_any_element()];
+        if new {
+            let mut ordered = cells;
+            ordered.push(name);
+            ordered.push(group);
+            paired(ordered, &mut rows);
+            rows.push(environment);
+        } else {
+            paired(vec![name, group], &mut rows);
+            rows.push(environment);
+            paired(cells, &mut rows);
         }
+        paired(tail, &mut rows);
         let mut col = v_flex().id("form").gap(cv(14.)).children(rows);
         if self.profile.environment == Some(Environment::Production) && !matches!(self.kind, Kind::Edit { .. }) {
             col = col.child(
@@ -896,7 +897,7 @@ impl ConnectionDialog {
         let selected = logic::ENVIRONMENTS.iter().position(|e| *e == self.profile.environment).unwrap_or(0);
         field(
             label("Environment"),
-            segmented("environment", &["None", "Development", "Staging", "Production"], selected, cx.listener(|this, ix: &usize, _, cx| {
+            segmented_fit("environment", &["None", "Development", "Staging", "Production"], selected, cx.listener(|this, ix: &usize, _, cx| {
                 this.set_environment(logic::ENVIRONMENTS[*ix], cx)
             })),
         )

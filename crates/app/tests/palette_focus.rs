@@ -5,14 +5,13 @@
 //! selected. No display and no database: recent
 //! queries are written to the test process's History first.
 //!
-//! Run: `cargo test -p jnana --test palette_focus`.
+//! Run: `cargo test -p jnana --test app palette_focus::`.
 
-mod common;
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use common::*;
+use crate::common::*;
 use gpui_kit::{Entity, Focusable as _, TestAppContext};
 #[allow(unused_imports)]
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};

@@ -2,14 +2,13 @@
 //! real `Workspace` in a test window, driven by clicks, keys and menus.
 //! No display and no database: see `common` for the fixtures.
 //!
-//! Run: `cargo test -p jnana --test ui` (the whole workspace:
+//! Run: `cargo test -p jnana --test app ui::` (the whole workspace:
 //! `cargo test --workspace --all-targets`).
 
-mod common;
 
 use std::time::Duration;
 
-use common::*;
+use crate::common::*;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{ElementId, Modifiers, TestAppContext};
 use jnana_query::OutputKind;

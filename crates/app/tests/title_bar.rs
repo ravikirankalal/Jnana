@@ -4,9 +4,8 @@
 //! `Tab::label`, which our 12px tabs leave empty). Its own test binary: it
 //! saves a dozen profiles the other suites shouldn't see.
 
-mod common;
 
-use common::*;
+use crate::common::*;
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
 use jnana::restore::{SavedConnection, SavedSession};

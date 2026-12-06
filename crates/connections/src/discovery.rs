@@ -115,6 +115,10 @@ pub struct Discovery {
     project_folders: bool,
     /// The last scan could not read DBeaver (no workspace, or unreadable).
     dbeaver_unread: bool,
+    /// The DBeaver workspace Import from DBeaver read (picked by hand when
+    /// it isn't in the usual places) and its connection count: the DBeaver
+    /// place shows it as found, not "Not installed".
+    dbeaver_workspace: Option<(PathBuf, usize)>,
     /// Where `discovery.txt` lives; none in tests (nothing is saved and no
     /// scan starts by itself).
     dir: Option<PathBuf>,
@@ -128,7 +132,8 @@ pub struct Discovery {
     reach: HashMap<Uuid, Reach>,
     /// When the last check ran, and whether it was the launch's.
     checked_at: Option<(SystemTime, bool)>,
-    checking: Option<Task<()>>,
+    /// Checks running (one per launch, Check again, or batch of new rows).
+    checking: usize,
     _profiles: gpui_kit::Subscription,
 }
 
@@ -156,6 +161,7 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             shell_history: !state.no_shell_history,
             project_folders: !state.no_project_folders,
             dbeaver_unread: state.dbeaver_unread,
+            dbeaver_workspace: state.dbeaver_workspace.clone(),
             dir,
             scan: None,
             queue: VecDeque::new(),
@@ -163,10 +169,15 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             hold: false,
             reach: HashMap::new(),
             checked_at: None,
-            checking: None,
+            checking: 0,
             _profiles: cx.subscribe(&profiles, |this: &mut Discovery, _, e: &ProfileEvent, cx| {
                 if *e == ProfileEvent::Changed {
                     this.sync_last_sign_ins(cx);
+                    // Rows added since (an import, a new connection) get
+                    // their check; a scan's rows get theirs when it ends.
+                    if !this.progress.running {
+                        this.check_unchecked(cx);
+                    }
                 }
             }),
         };
@@ -186,6 +197,7 @@ pub(crate) fn install(cx: &mut App, dir: Option<PathBuf>) -> Entity<Discovery> {
             this.progress.found = this.progress.places.iter().map(|p| p.found).sum();
             this.progress.finished_at = state.finished_at;
         }
+        this.show_dbeaver_workspace();
         this
     });
     cx.set_global(GlobalDiscovery(entity.clone()));
@@ -243,6 +255,10 @@ impl Discovery {
     /// to the import follow.
     pub fn set_dbeaver_unread(&mut self, unread: bool, cx: &mut Context<Self>) {
         self.dbeaver_unread = unread;
+        if unread {
+            // Undone: the workspace is no longer one Jnana brought in.
+            self.dbeaver_workspace = None;
+        }
         self.save_state();
         cx.emit(DiscoveryEvent::Changed);
         cx.notify();
@@ -349,7 +365,7 @@ impl Discovery {
 
     /// Whether a reachability check is running.
     pub fn is_checking(&self) -> bool {
-        self.checking.is_some()
+        self.checking > 0
     }
 
     /// Check again: knocks on every saved connection's server once (a
@@ -370,6 +386,33 @@ impl Discovery {
 
     fn check(&mut self, launch: bool, cx: &mut Context<Self>) {
         let profiles: Vec<jnana_db::ConnectionProfile> = ProfileStore::global(cx).read(cx).profiles().to_vec();
+        self.check_these(profiles, launch, cx);
+    }
+
+    /// Checks the rows no check has covered yet: found by a scan that just
+    /// ended, brought by an import, made since launch. Only in a live run
+    /// (tests drive checks by hand).
+    fn check_unchecked(&mut self, cx: &mut Context<Self>) {
+        if !self.is_live() {
+            return;
+        }
+        let profiles: Vec<jnana_db::ConnectionProfile> = ProfileStore::global(cx)
+            .read(cx)
+            .profiles()
+            .iter()
+            .filter(|p| !self.reach.contains_key(&p.id) && p.reach_target().is_some())
+            .cloned()
+            .collect();
+        // The first check of this run counts as the launch's.
+        let launch = self.checked_at.is_none();
+        self.check_these(profiles, launch, cx);
+    }
+
+    fn is_live(&self) -> bool {
+        self.dir.is_some() && std::env::var_os("JNANA_NO_DISCOVERY").is_none()
+    }
+
+    fn check_these(&mut self, profiles: Vec<jnana_db::ConnectionProfile>, launch: bool, cx: &mut Context<Self>) {
         if profiles.is_empty() {
             return;
         }
@@ -377,11 +420,12 @@ impl Discovery {
             self.reach.insert(p.id, Reach::Checking);
         }
         self.checked_at = Some((SystemTime::now(), launch));
+        self.checking += 1;
         let task = jnana_ui::on_tokio(&(), async move { found::reach::check_all(&profiles).await });
-        self.checking = Some(cx.spawn(async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let results = task.await;
             _ = this.update(cx, |this, cx| {
-                this.checking = None;
+                this.checking = this.checking.saturating_sub(1);
                 for (id, reach) in results {
                     this.reach.insert(id, reach);
                 }
@@ -389,7 +433,8 @@ impl Discovery {
                 cx.emit(DiscoveryEvent::Reach);
                 cx.notify();
             });
-        }));
+        })
+        .detach();
         cx.emit(DiscoveryEvent::Reach);
         cx.notify();
     }
@@ -509,8 +554,10 @@ impl Discovery {
             }
             ScanEvent::Found(candidate) => self.import(candidate, cx),
             ScanEvent::PlaceDone { place, found, note } => {
-                if place == "dbeaver" {
-                    self.dbeaver_unread = found == 0 && note.is_some();
+                let dbeaver = place == "dbeaver";
+                if dbeaver {
+                    let imported = self.dbeaver_workspace.as_ref().is_some_and(|(w, _)| w.is_dir());
+                    self.dbeaver_unread = found == 0 && note.is_some() && !imported;
                     self.save_state();
                 }
                 if let Some(p) = self.place_mut(place) {
@@ -519,6 +566,9 @@ impl Discovery {
                         p.found = found;
                         p.note = note;
                     }
+                }
+                if dbeaver {
+                    self.show_dbeaver_workspace();
                 }
                 self.progress.done = self.progress.places.iter().filter(|p| p.state == PlaceState::Done).count();
                 if self.progress.now.as_deref() == self.progress.places.iter().find(|p| p.id == place).map(|p| p.label) {
@@ -542,6 +592,9 @@ impl Discovery {
         self.progress.finished_at = Some(SystemTime::now());
         self.scanned_once = true;
         self.save_state();
+        // The rows this scan found get their reach check (QA: a fresh
+        // config with its servers stopped said nothing about them).
+        self.check_unchecked(cx);
         cx.emit(DiscoveryEvent::Changed);
         cx.notify();
     }
@@ -686,6 +739,37 @@ impl Discovery {
         opts
     }
 
+    /// Import from DBeaver read `workspace` (`connections` in it): Where
+    /// Jnana looks shows the DBeaver place as found there, now and after
+    /// later scans that don't look in that folder.
+    pub fn note_dbeaver_workspace(&mut self, workspace: PathBuf, connections: usize, cx: &mut Context<Self>) {
+        self.dbeaver_workspace = Some((workspace, connections));
+        self.dbeaver_unread = false;
+        self.show_dbeaver_workspace();
+        self.save_state();
+        cx.emit(DiscoveryEvent::Changed);
+        cx.notify();
+    }
+
+    /// Puts the imported workspace on the DBeaver place when the scanner
+    /// found none there (it reads only the usual places).
+    fn show_dbeaver_workspace(&mut self) {
+        let Some((workspace, count)) = self.dbeaver_workspace.clone() else { return };
+        if !workspace.is_dir() {
+            return;
+        }
+        let Some(place) = self.place_mut("dbeaver") else { return };
+        if !place.paths.contains(&workspace) {
+            place.paths.insert(0, workspace);
+        }
+        if place.found == 0 {
+            place.state = PlaceState::Done;
+            place.found = count;
+            place.note = None;
+        }
+        self.progress.done = self.progress.places.iter().filter(|p| p.state == PlaceState::Done).count();
+    }
+
     fn save_state(&self) {
         let Some(dir) = &self.dir else { return };
         let mut text = String::new();
@@ -700,6 +784,9 @@ impl Discovery {
         }
         if self.dbeaver_unread {
             text.push_str("dbeaver_unread\n");
+        }
+        if let Some((workspace, count)) = &self.dbeaver_workspace {
+            text.push_str(&format!("dbeaver_workspace {count} {}\n", workspace.display()));
         }
         if let Some(at) = self.progress.finished_at.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()) {
             text.push_str(&format!("finished_at {}\n", at.as_secs()));
@@ -734,6 +821,7 @@ struct State {
     no_shell_history: bool,
     no_project_folders: bool,
     dbeaver_unread: bool,
+    dbeaver_workspace: Option<(PathBuf, usize)>,
     forgotten: HashSet<String>,
     brought: HashSet<String>,
     /// The last run's result per place: (id, found, note).
@@ -753,6 +841,13 @@ fn load_state(dir: &std::path::Path) -> State {
             _ => {
                 if let Some(key) = line.strip_prefix("forget ") {
                     state.forgotten.insert(key.to_string());
+                } else if let Some(rest) = line.strip_prefix("dbeaver_workspace ") {
+                    // dbeaver_workspace <count> <path>
+                    if let Some((count, path)) = rest.split_once(' ')
+                        && let Ok(count) = count.parse()
+                    {
+                        state.dbeaver_workspace = Some((PathBuf::from(path), count));
+                    }
                 } else if let Some(key) = line.strip_prefix("brought ") {
                     state.brought.insert(key.to_string());
                 } else if let Some(rest) = line.strip_prefix("place ") {
@@ -839,6 +934,29 @@ mod tests {
         });
         cx.update(|cx| discovery.update(cx, |d, cx| d.apply(ScanEvent::Finished, cx)));
         cx.update(|cx| assert!(!discovery.read(cx).progress().running));
+    }
+
+    #[gpui_kit::test]
+    fn an_imported_dbeaver_workspace_shows_as_found_after_later_scans(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("jnana-discovery-{}", Uuid::new_v4()));
+        let workspace = dir.join("my dbeaver");
+        std::fs::create_dir_all(&workspace).expect("a temp dir");
+        std::fs::write(dir.join(STATE_FILE), "scanned_once\n").expect("seed the state");
+        cx.update(|cx| crate::profiles::install(cx, None));
+        let discovery = cx.update(|cx| install(cx, Some(dir.clone())));
+        cx.update(|cx| {
+            discovery.update(cx, |d, cx| {
+                d.note_dbeaver_workspace(workspace.clone(), 4, cx);
+                assert!(!d.dbeaver_unread());
+                d.begin_simulated(cx);
+                d.apply(ScanEvent::PlaceDone { place: "dbeaver", found: 0, note: Some("Not installed".into()) }, cx);
+                assert!(!d.dbeaver_unread(), "the imported workspace is DBeaver's");
+                let place = d.progress().places.iter().find(|p| p.id == "dbeaver").expect("the DBeaver place");
+                assert_eq!((place.found, place.note.clone()), (4, None));
+                assert_eq!(place.paths.first(), Some(&workspace));
+            })
+        });
+        assert_eq!(load_state(&dir).dbeaver_workspace, Some((workspace, 4)));
     }
 
     #[gpui_kit::test]

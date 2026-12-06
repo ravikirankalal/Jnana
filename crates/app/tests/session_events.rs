@@ -7,9 +7,8 @@
 //! session is simulated (`Connections::simulate_session`): no server, no
 //! background threads.
 
-mod common;
 
-use common::*;
+use crate::common::*;
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
 use jnana_connections::ConnectionRegistry;
