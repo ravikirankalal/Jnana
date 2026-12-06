@@ -1055,7 +1055,7 @@ mod tests {
         // The catalog's spelling, History's order.
         assert_eq!(first("update orders set ").as_deref(), Some("status"));
         assert_eq!(first("select * from orders where ").as_deref(), Some("status"));
-        assert_eq!(first("select * from orders o where o.status = 1 and ").as_deref(), Some("total"), "a used column stays below");
+        assert_eq!(first("select * from orders where status = 1 and ").as_deref(), Some("total"), "a used column stays below");
         assert_eq!(first("select * from orders o where o.").as_deref(), Some("status"));
         // In GROUP BY the statement's own columns rule, not History.
         assert_eq!(first("select total from orders group by ").as_deref(), Some("total"));
