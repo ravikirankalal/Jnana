@@ -19,7 +19,7 @@ use gpui_kit::{
 use jnana_ui::{HintLabel, Keycap, QueryRow, SuggestKey, SuggestionFooter, SuggestionList, SuggestionRow, SuggestionRule, ghost_colors};
 
 use super::TerminalTab;
-use crate::suggest::{Grey, HintKey, RowKind, rest_of_word};
+use crate::suggest::{FooterKeys, Grey, HintKey, RowKind, rest_of_word};
 
 /// The list's widest (820 px on the board), in rems of the 15 px base.
 const LIST_MAX_W: f32 = 54.6667;
@@ -222,12 +222,11 @@ impl TerminalTab {
             list = list.child(element);
         }
         let footer = SuggestionFooter::new(FOOTER);
-        let footer = if chosen.is_some() {
-            footer.key(SuggestKey::Tab.label(), if model.replaces().is_some() { "Replace" } else { "Insert" }).key(SuggestKey::Esc.label(), "Hide")
-        } else if below {
-            footer.keys(TERMINAL_BELOW)
-        } else {
-            footer.keys(SuggestionFooter::TERMINAL)
+        let footer = match model.footer_keys(below) {
+            FooterKeys::Replace => footer.key(SuggestKey::Tab.label(), "Replace").key(SuggestKey::Esc.label(), "Hide"),
+            FooterKeys::Insert => footer.key(SuggestKey::Tab.label(), "Insert").key(SuggestKey::Esc.label(), "Hide"),
+            FooterKeys::TerminalBelow => footer.keys(TERMINAL_BELOW),
+            FooterKeys::Terminal => footer.keys(SuggestionFooter::TERMINAL),
         };
         div().w_full().child(list.footer(footer)).into_any_element()
     }

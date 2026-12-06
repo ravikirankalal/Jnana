@@ -42,6 +42,36 @@ pub(crate) struct PromptSuggest {
     pub below: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
+/// What a chosen whole query shows (test support): the statement it would
+/// replace struck through, and the footer's keys.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplaceShown {
+    pub struck: bool,
+    pub footer: crate::suggest::FooterKeys,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl TerminalTab {
+    /// Where the prompt's suggestion list opened when last drawn; `None`
+    /// while no list shows.
+    pub fn suggestion_list_direction(&self) -> Option<crate::suggest::ListDirection> {
+        use crate::suggest::ListDirection;
+        if self.suggest.model.rows().is_empty() {
+            return None;
+        }
+        Some(if self.suggest.below.get() { ListDirection::Down } else { ListDirection::Up })
+    }
+
+    /// With a whole query chosen in the list: whether the statement it
+    /// would replace is struck through, and the footer's keys. `None` when
+    /// no whole query is chosen.
+    pub fn suggestion_replace_shown(&self) -> Option<ReplaceShown> {
+        self.suggest.model.replaces()?;
+        Some(ReplaceShown { struck: self.suggest.struck, footer: self.suggest.model.footer_keys(self.suggest.below.get()) })
+    }
+}
+
 /// What completes at the prompt now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {

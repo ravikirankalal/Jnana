@@ -29,6 +29,9 @@ use jnana_ui::actions::key_binding;
 
 pub use block::{Affected, Block, BlockAgent, BlockName, CopyFormat, CopyPart, Line, LineKind, Mark, NameBy, RunBy, ShowAs, Table};
 pub use search::HistorySearch;
+/// Test support: what a chosen whole query shows at the prompt.
+#[cfg(any(test, feature = "test-support"))]
+pub use tab::ReplaceShown;
 pub use store::set_dir;
 pub use write_report::{Change, WriteReport};
 pub use tab::{AgentLine, ApprovalAnswer, ApprovalKind, ApprovalSummary, RunMark, Ask, AskOutcome, DryRun, HistoryHit, WriteCheck, QuestionAnswer, QuestionOption, TerminalEvent, TerminalTab, TxnSummary};

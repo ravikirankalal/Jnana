@@ -201,6 +201,27 @@ impl Default for Switches {
     }
 }
 
+/// Where the list opens: above the prompt (it fits between the prompt and
+/// the top of the transcript), or below it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListDirection {
+    Up,
+    Down,
+}
+
+/// The keys the list's footer shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FooterKeys {
+    /// Tab One word, → All of it, ↑ Choose (the list above the prompt).
+    Terminal,
+    /// Tab One word, → All of it, ↓ Choose (the list below the prompt).
+    TerminalBelow,
+    /// A word or a continuation chosen: Tab Insert, Esc Hide.
+    Insert,
+    /// A whole query chosen: Tab Replace, Esc Hide.
+    Replace,
+}
+
 /// Rows of each group the list shows at most.
 pub const MAX_WORDS: usize = 4;
 pub const MAX_CONTINUATIONS: usize = 3;
@@ -399,6 +420,16 @@ impl Suggest {
 
     pub fn is_below(&self) -> bool {
         self.below
+    }
+
+    /// The footer's keys for the list drawn `below` the prompt or above it.
+    pub fn footer_keys(&self, below: bool) -> FooterKeys {
+        match (self.chosen.is_some(), self.replaces().is_some(), below) {
+            (true, true, _) => FooterKeys::Replace,
+            (true, false, _) => FooterKeys::Insert,
+            (false, _, true) => FooterKeys::TerminalBelow,
+            (false, _, false) => FooterKeys::Terminal,
+        }
     }
 
     /// The keys drawn in the grey text: never Enter in the terminal.
@@ -704,6 +735,18 @@ mod tests {
         assert_eq!(s.key(Key::Down), Effect::Pass, "then ↓ is the prompt's own");
         // No list: ↑ is this tab's recall, as today.
         assert_eq!(Suggest::none().key(Key::Up), Effect::Pass);
+    }
+
+    #[test]
+    fn the_footer_names_the_keys_for_where_the_list_is_and_what_is_chosen() {
+        let mut s = mid_word();
+        assert_eq!(s.footer_keys(false), FooterKeys::Terminal);
+        assert_eq!(s.footer_keys(true), FooterKeys::TerminalBelow);
+        s.key(Key::Up);
+        assert_eq!(s.footer_keys(false), FooterKeys::Insert);
+        s.key(Key::Up);
+        s.key(Key::Up);
+        assert_eq!(s.footer_keys(true), FooterKeys::Replace, "a whole query: Tab Replace");
     }
 
     #[test]

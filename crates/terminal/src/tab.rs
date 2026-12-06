@@ -27,6 +27,8 @@ pub use collab::{AgentLine, Ask, AskOutcome, HistoryHit, RunMark};
 pub use question::{QuestionAnswer, QuestionOption};
 pub(crate) use collab::sql_key;
 pub(crate) use suggest_ui::{Mode as PromptMode, mode as prompt_mode};
+#[cfg(any(test, feature = "test-support"))]
+pub use suggest_ui::ReplaceShown;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
