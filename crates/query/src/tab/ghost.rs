@@ -58,11 +58,14 @@ pub(crate) struct EditorSuggest {
     words: Rc<SqlCompletions>,
     /// The statement a chosen whole query would replace, struck through.
     strike: TextDecorationCollection,
+    /// The editor's text after the last edit, to tell typing at the caret
+    /// from edits made elsewhere (a name comment added on run, a format).
+    last_text: String,
 }
 
 impl EditorSuggest {
     pub(crate) fn new(words: Rc<SqlCompletions>, strike: TextDecorationCollection) -> Self {
-        Self { model: Suggest::none(), pending: None, uses: None, words, strike }
+        Self { model: Suggest::none(), pending: None, uses: None, words, strike, last_text: String::new() }
     }
 }
 
@@ -226,6 +229,15 @@ impl QueryTab {
             let editor = self.editor.read(cx);
             (editor.value().to_string(), editor.cursor())
         };
+        // Nothing seen yet (a tab's first edit): taken as typing.
+        let typing = self.suggest.last_text.is_empty() || typed_at_caret(&self.suggest.last_text, &text, caret);
+        self.suggest.last_text = text.clone();
+        // An edit away from the caret (the name comment a run adds, a
+        // format) is not typing: it closes the suggestions, fetches none.
+        if !typing {
+            self.clear_suggestions(cx);
+            return;
+        }
         if !self.suggest.model.typed(&text, caret) {
             self.sync_strike(cx);
         }
@@ -661,6 +673,21 @@ fn place_at_caret(
     })
 }
 
+/// Whether `new` is `old` with text typed (or deleted) right before
+/// `caret`: what typing, a paste or taking a suggestion does; not an edit
+/// made elsewhere in the text.
+pub(crate) fn typed_at_caret(old: &str, new: &str, caret: usize) -> bool {
+    let (Some(before), Some(after)) = (new.get(..caret), new.get(caret..)) else { return false };
+    if new.len() >= old.len() {
+        // Inserted: the `new.len() - old.len()` bytes before the caret.
+        let Some(kept) = caret.checked_sub(new.len() - old.len()).and_then(|k| new.get(..k)) else { return false };
+        old.len() == kept.len() + after.len() && old.starts_with(kept) && old.ends_with(after)
+    } else {
+        // Deleted at the caret.
+        old.starts_with(before) && old.ends_with(after) && before.len() + after.len() <= old.len()
+    }
+}
+
 /// A word row's text: the typed letters (dimmed), then the rest.
 pub(crate) fn word_row_text(typed: &str, inserted: &str) -> (String, String) {
     (typed.to_string(), inserted.to_string())
@@ -755,6 +782,18 @@ mod tests {
             max_width: 1080.,
             chars: 30,
         }
+    }
+
+    #[test]
+    fn typing_is_an_edit_at_the_caret() {
+        assert!(typed_at_caret("select", "select ", 7));
+        assert!(typed_at_caret("all", "alll", 3), "a repeated letter");
+        assert!(typed_at_caret("select x", "select ", 7), "a backspace");
+        assert!(typed_at_caret("select ", "select status", 13), "a word taken");
+        // A run's name comment above the statement: not typing.
+        let sql = "select * from orders";
+        assert!(!typed_at_caret(sql, &format!("-- jnana: Paid\n{sql}"), 15 + sql.len()));
+        assert!(!typed_at_caret("", sql, 0), "text loaded");
     }
 
     #[test]
