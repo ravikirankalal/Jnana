@@ -229,7 +229,7 @@ pub struct SchemaCatalog {
     _subscription: gpui_kit::Subscription,
 }
 
-struct GlobalCatalog(Entity<SchemaCatalog>);
+pub(crate) struct GlobalCatalog(Entity<SchemaCatalog>);
 impl Global for GlobalCatalog {}
 
 impl EventEmitter<CatalogEvent> for SchemaCatalog {}

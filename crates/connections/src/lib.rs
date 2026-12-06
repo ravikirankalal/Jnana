@@ -13,6 +13,7 @@ pub mod catalog;
 mod dialog;
 pub mod discovery;
 pub mod doors;
+pub mod groups_ui;
 pub mod log;
 mod model;
 pub mod profiles;
@@ -25,7 +26,7 @@ mod start_view;
 mod status;
 
 pub use discovery::{Discovery, DiscoveryEvent, PlaceState, PlaceStatus, Progress, SignIn};
-pub use dialog::{Mode, Section, open_connection_dialog};
+pub use dialog::{Mode, Section, confirm_delete_connection, open_connection_dialog, open_new_connection_in};
 pub use places::open_where_jnana_looks;
 pub use start_view::StartView;
 pub use jnana_db::SchemaSnapshot;

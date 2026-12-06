@@ -450,6 +450,8 @@ pub fn needs_reconnect(old: &ConnectionProfile, new: &ConnectionProfile) -> bool
     // A new name or tab colour shows at once: tabs read the saved profile (phase 11).
     same.name = new.name.clone();
     same.color = new.color;
+    // A group is only where it's listed (phase 11f).
+    same.group = new.group.clone();
     same != *new
 }
 
@@ -505,6 +507,8 @@ pub fn section_summary(key: SectionKey, p: &ConnectionProfile, tns_count: usize)
             let mut parts = Vec::new();
             if !pg.search_path.trim().is_empty() {
                 parts.push(format!("search_path {}", pg.search_path.trim()));
+            } else if p.opens_in().is_some() {
+                parts.push("search_path from Opens in".into());
             }
             if !pg.application_name.trim().is_empty() {
                 parts.push(pg.application_name.trim().to_string());
@@ -670,6 +674,9 @@ pub fn changes(old: &ConnectionProfile, new: &ConnectionProfile) -> Vec<Change> 
     push("Port", old.port.to_string(), new.port.to_string());
     push(if new.engine == Engine::Oracle { "Service" } else { "Database" }, old.database.clone(), new.database.clone());
     push("User", old.user.clone(), new.user.clone());
+    let none = |g: &Option<String>, empty: &str| g.as_deref().map(crate::group_label).unwrap_or_else(|| empty.to_string());
+    push("Group", none(&old.group, "No group"), none(&new.group, "No group"));
+    push("Opens in", none(&old.opens_in, "Server default"), none(&new.opens_in, "Server default"));
     if old.password != new.password {
         out.push(Change { label: "Password", old: "••••".into(), new: if new.password.is_empty() { "None".into() } else { "New".into() } });
     }

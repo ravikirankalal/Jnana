@@ -12,7 +12,7 @@
 //! every frame so they stay fixed while the page scrolls.
 
 pub(crate) mod logic;
-mod pickers;
+pub(crate) mod pickers;
 mod render;
 mod start;
 mod style;
@@ -589,6 +589,15 @@ impl ConnectionDialog {
                     this.agent_access = jnana_ui::AppPrefs::global(cx).prefs().agents.per_connection.get(&id).copied();
                     this.origin = Origin::Existing;
                     this.fill(&profile, window, cx);
+                    // Opens in lists the schemas an open connection knows.
+                    if cx.has_global::<crate::catalog::GlobalCatalog>() {
+                        let names = crate::SchemaCatalog::global(cx).read(cx).schema_names(id, cx);
+                        let offer = names
+                            .into_iter()
+                            .map(|(n, count)| (n.to_string(), if count == 1 { "1 table".to_string() } else { format!("{count} tables") }))
+                            .collect();
+                        this.offer_schemas(offer, cx);
+                    }
                     this.step = Step::Form;
                     if let Some(section) = section.filter(|s| *s != Section::Password) {
                         this.page = Page::of(this.section_key(section));

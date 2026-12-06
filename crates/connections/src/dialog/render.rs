@@ -628,6 +628,7 @@ impl ConnectionDialog {
         let origin = original.origin.as_ref()?;
         let theme = cx.theme().clone();
         let sign_in = crate::Discovery::try_global(cx).map(|d| d.read(cx).sign_in(original.id));
+        let refused = matches!(sign_in, Some(jnana_db::found::SignIn::Refused { .. }));
         let (mark, words, color) = match sign_in {
             Some(jnana_db::found::SignIn::Ok { user, .. }) => ("✓", format!("Signs in as {user}"), theme.success),
             Some(jnana_db::found::SignIn::Refused { .. }) => ("✕", "Password refused".to_string(), theme.danger),
@@ -639,11 +640,10 @@ impl ConnectionDialog {
             _ => ("", "Not tried yet".to_string(), theme.muted_foreground),
         };
         let when = origin.last_sign_in.as_ref().map(|(_, at)| format!(" · {}", crate::places::ago(*at))).unwrap_or_default();
-        let mut found_in = origin.sources.first().map(|s| format!("Found in {}", s.label)).unwrap_or_default();
-        if origin.sources.len() > 1 {
-            let more: Vec<&str> = origin.sources[1..].iter().map(|s| s.label.as_str()).collect();
-            found_in.push_str(&format!(" · also in {}", more.join(", ")));
-        }
+        // Where it came from shows only while importing (phase 11f); a
+        // refused password offers another one Jnana kept for it.
+        let another = refused && origin.sources.iter().filter(|s| s.has_password).count() > 1;
+        let id = original.id;
         Some(
             h_flex()
                 .id("found-strip")
@@ -655,7 +655,27 @@ impl ConnectionDialog {
                 .bg(theme.muted)
                 .text_xs()
                 .child(h_flex().flex_none().gap(cv(6.)).text_color(color).child(mark).child(format!("{words}{when}")))
-                .child(div().flex_1().min_w_0().truncate().text_color(theme.muted_foreground).child(found_in))
+                .when(another, |strip| {
+                    strip.child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .text_color(theme.muted_foreground)
+                            .child(div().truncate().child("Jnana has another saved password for it:"))
+                            .child(
+                                Button::new("try-other-password")
+                                    .link()
+                                    .xsmall()
+                                    .label("Try it")
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        if let Some(d) = crate::Discovery::try_global(cx) {
+                                            d.update(cx, |d, cx| d.try_again(id, cx));
+                                        }
+                                    })),
+                            ),
+                    )
+                })
                 .into_any_element(),
         )
     }
@@ -679,6 +699,30 @@ impl ConnectionDialog {
             let below = if new { Some(hint("From the database and host until you change it.", &theme).into_any_element()) } else { was("Name") };
             field(label("Name"), Input::new(&self.inputs.name).id("name")).children(below).into_any_element()
         };
+        // Group (phase 11f): its list offers the groups, No group, and a
+        // new group for a name that isn't one.
+        let group = field(label("Group"), Input::new(&self.inputs.group).id("group").aria_label("Group").list(&self.group_list))
+            .children(was("Group"))
+            .into_any_element();
+        // Opens in, under Database: PostgreSQL and Oracle (for MySQL and
+        // MariaDB the database is the schema).
+        let opens_in = (engine != Engine::MySql).then(|| {
+            let typed = self.inputs.opens_in.read(cx).value().trim().to_string();
+            let help = if typed.is_empty() {
+                "The schema its tabs and the sidebar start in. Listed from the server when Jnana can sign in; otherwise type it.".to_string()
+            } else if engine == Engine::Postgres {
+                format!("The schema its tabs and the sidebar start in. Sets search_path to “{typed}, then the server’s path” on connect.")
+            } else {
+                format!("The schema its tabs and the sidebar start in: the session’s CURRENT_SCHEMA is {typed}.")
+            };
+            field(
+                label_with("Opens in", "schema", &theme),
+                Input::new(&self.inputs.opens_in).id("opens-in").aria_label("Opens in").font_family(mono.clone()).list(&self.schema_list),
+            )
+            .child(hint(help, &theme))
+            .children(was("Opens in"))
+            .into_any_element()
+        });
         let environment = {
             let below = if new && !self.env_chosen { Some(hint("Guessed from the host.", &theme).into_any_element()) } else { was("Environment") };
             self.render_environment(cx).children(below).into_any_element()
@@ -719,6 +763,7 @@ impl ConnectionDialog {
                 let database = field(l, Input::new(&self.inputs.database).id("database")).children(below).into_any_element();
                 cells.extend(host_cell);
                 cells.push(database);
+                cells.extend(opens_in);
                 cells.push(user);
                 cells.push(password);
             }
@@ -760,6 +805,7 @@ impl ConnectionDialog {
                     Some(host) => cells.extend([host, connect_by, target, connect_as, user, password]),
                     None => cells.extend([connect_by, target, user, password, connect_as]),
                 }
+                cells.extend(opens_in);
             }
         }
         let keep = self.render_keep_password(cx).children(was("Password from")).into_any_element();
@@ -769,9 +815,11 @@ impl ConnectionDialog {
         if new {
             ordered.extend(cells);
             ordered.push(name);
+            ordered.push(group);
             ordered.push(environment);
         } else {
             ordered.push(name);
+            ordered.push(group);
             ordered.push(environment);
             ordered.extend(cells);
         }
@@ -1415,10 +1463,17 @@ impl ConnectionDialog {
             }
             SectionKey::PgSettings => v_flex()
                 .gap(cv(14.))
-                .child(
-                    field(label("search_path"), Input::new(&i.pg_search_path).id("search-path").font_family(mono.clone()))
-                        .child(hint("The schemas looked in, in order.", &theme)),
-                )
+                .child({
+                    // With Opens in set, it comes first (phase 11f).
+                    let opens_in = self.inputs.opens_in.read(cx).value().trim().to_string();
+                    let typed = i.pg_search_path.read(cx).value().trim().to_string();
+                    let help = match (opens_in.is_empty(), typed.is_empty()) {
+                        (true, _) => "The schemas looked in, in order.".to_string(),
+                        (false, true) => format!("{opens_in}, then the server’s path (from Opens in)."),
+                        (false, false) => format!("{opens_in}, then these, in order (Opens in comes first)."),
+                    };
+                    field(label("search_path"), Input::new(&i.pg_search_path).id("search-path").font_family(mono.clone())).child(hint(help, &theme))
+                })
                 .child(field(label("Application name"), Input::new(&i.pg_app_name).id("application-name")))
                 .into_any_element(),
             SectionKey::SessionSql => field(label("Run on every connect"), Input::new(&i.session_sql).id("session-sql").font_family(mono.clone()))
