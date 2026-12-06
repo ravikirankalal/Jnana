@@ -49,10 +49,13 @@ fn trailing(place: &PlaceStatus) -> SharedString {
         PlaceState::Looking => "reading…".into(),
         PlaceState::Waiting => "".into(),
         PlaceState::Stopped => "stopped".into(),
+        // The narrow column shows how many were found; a note ("Not
+        // installed", "password from the container") only when none were.
+        // Where Jnana looks shows the notes in full.
         PlaceState::Done => match (&place.note, place.found) {
-            (Some(note), _) => note.clone().into(),
+            (Some(note), 0) => note.clone().into(),
             (None, 0) => "none".into(),
-            (None, n) => n.to_string().into(),
+            (_, n) => n.to_string().into(),
         },
     }
 }

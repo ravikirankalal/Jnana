@@ -1798,11 +1798,15 @@ impl Workspace {
                     div()
                         .id("open-connection-dot")
                         .test_support()
+                        // A badge on the icon's corner, ringed in the bar's
+                        // colour so it reads as part of the button.
                         .absolute()
-                        .top_0()
-                        .right_0()
-                        .size_1p5()
+                        .top(rems(0.125))
+                        .right(rems(0.125))
+                        .size_2()
                         .rounded_full()
+                        .border_2()
+                        .border_color(theme.title_bar)
                         .bg(theme.primary),
                 )
             });

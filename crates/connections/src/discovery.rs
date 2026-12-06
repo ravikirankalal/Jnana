@@ -557,7 +557,10 @@ impl Discovery {
                 let dbeaver = place == "dbeaver";
                 if dbeaver {
                     let imported = self.dbeaver_workspace.as_ref().is_some_and(|(w, _)| w.is_dir());
-                    self.dbeaver_unread = found == 0 && note.is_some() && !imported;
+                    // Not installed is not unread: Find DBeaver… is only for a
+                    // DBeaver that is there but could not be read.
+                    let missing = note.as_deref() == Some("Not installed");
+                    self.dbeaver_unread = found == 0 && note.is_some() && !missing && !imported;
                     self.save_state();
                 }
                 if let Some(p) = self.place_mut(place) {
