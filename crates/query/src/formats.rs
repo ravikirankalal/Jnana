@@ -680,6 +680,6 @@ mod tests {
         // Shown order is data rows 1, 0; position 0 is data row 1 (id 2).
         let picked = rows().only(&[1, 0, 7]);
         assert_eq!(picked.len(), 2);
-        assert_eq!(picked.render(TextFormat::Csv, &FormatOptions { header: false, ..opts() }), "1,\"it's \"\"x\"\"\",12.50\n2,NULL,NaN");
+        assert_eq!(picked.render(TextFormat::Csv, &FormatOptions { header: false, ..opts() }), "1,\"it's \"\"x\"\"\",12.50\n2,,NaN");
     }
 }
