@@ -620,6 +620,20 @@ impl ConnectionRegistry {
                     Err(e) => Session::Failed(format!("{e:#}")),
                 };
                 let connected = matches!(status, Session::Connected(_));
+                // What the connect found out about the server (phase 11f).
+                let reach = match &status {
+                    Session::Connected(_) => Some(crate::discovery::Reach::Answering),
+                    Session::Failed(e) if jnana_ui::status::is_not_answering(e) => Some(crate::discovery::Reach::NotAnswering {
+                        at: std::time::SystemTime::now(),
+                        detail: e.lines().next().unwrap_or_default().to_string(),
+                    }),
+                    _ => None,
+                };
+                if let Some(reach) = reach
+                    && let Some(d) = crate::Discovery::try_global(cx)
+                {
+                    d.update(cx, |d, cx| d.note_reach(id, reach, cx));
+                }
                 this.sessions.insert(id, status);
                 this.tasks.remove(&id);
                 if let Some(schema) = this.pending_schema.remove(&id)
