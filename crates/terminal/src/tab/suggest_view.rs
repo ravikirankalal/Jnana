@@ -11,7 +11,7 @@ use gpui_kit::component::h_flex;
 use gpui_kit::component::input::EditorState;
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, Context, ContentMask, Entity, IntoElement, ParentElement as _, Pixels, SharedString,
-    Styled as _, Window, canvas, deferred, div, point, px, relative, rems,
+    Styled as _, Window, canvas, deferred, div, point, relative, rems,
 };
 use jnana_ui::{HintLabel, Keycap, QueryRow, SuggestKey, SuggestionFooter, SuggestionList, SuggestionRow, SuggestionRule, ghost_colors};
 
@@ -32,11 +32,10 @@ impl TerminalTab {
         let grey = model.grey()?;
         // Only for the text it was made for (a frame may come between a
         // keystroke and the model catching up).
-        if model.typed_text() != (self.input(cx).as_str(), self.editor.read(cx).cursor()) && model.chosen().is_none() {
-            let (text, caret) = model.typed_text();
-            if text != self.input(cx) || caret != self.editor.read(cx).cursor() {
-                return None;
-            }
+        let (text, caret) = model.typed_text();
+        let editor = self.editor.read(cx);
+        if text != editor.text().to_string() || caret != editor.cursor() {
+            return None;
         }
         let colors = ghost_colors(cx);
         let theme = cx.theme();
@@ -51,7 +50,7 @@ impl TerminalTab {
                 .whitespace_nowrap();
             let mut from = 0;
             let strong = model.is_strong();
-            let mut run = |line: gpui_kit::Div, text: &str, start: usize| -> gpui_kit::Div {
+            let run = |line: gpui_kit::Div, text: &str, start: usize| -> gpui_kit::Div {
                 if text.is_empty() {
                     return line;
                 }
@@ -156,7 +155,7 @@ impl TerminalTab {
             deferred(
                 div()
                     .absolute()
-                    .left(-jnana_ui::SUGGESTION_ROW_INSET)
+                    .left(rems(-jnana_ui::SUGGESTION_ROW_INSET.0))
                     .bottom(relative(1.))
                     .mb(rems(LIST_GAP))
                     .w(relative(1.))
@@ -218,9 +217,5 @@ fn place_at_caret(
         let at = point(x, caret.origin.y + (caret.size.height - size.height) / 2.);
         ghost.prepaint_at(at, window, cx);
         Some(ghost)
-    })
-    .map(|g| {
-        let _ = px(0.);
-        g
     })
 }

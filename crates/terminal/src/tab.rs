@@ -16,6 +16,7 @@ mod write_rows;
 mod collab;
 mod naming;
 mod suggest_ui;
+mod suggest_view;
 mod question;
 mod settings_ui;
 mod show_as;

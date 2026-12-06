@@ -928,7 +928,16 @@ impl TerminalTab {
                     .items_start()
                     .child(prompt_column(first, &starts, line_h, theme))
                     .child(
-                        div().key_context(crate::PROMPT_CONTEXT).flex_1().min_w_0().h(line_h * rows as f32).child(
+                        div()
+                            .key_context(crate::PROMPT_CONTEXT)
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h(line_h * rows as f32)
+                            // Phase 13c: the grey text at the caret and the
+                            // list above the prompt, drawn by the tab.
+                            .children(self.render_suggestion_list(cx))
+                            .child(
                             Editor::new(&self.editor)
                                 .appearance(false)
                                 .bordered(false)
@@ -942,7 +951,8 @@ impl TerminalTab {
                                 .text_size(theme.mono_font_size)
                                 .line_height(line_h)
                                 .aria_label("Terminal prompt"),
-                        ),
+                        )
+                        .children(self.render_ghost(cx)),
                     )
                     .when_some(right, |d, right| d.child(h_flex().flex_none().h(line_h).pl_3().text_xs().child(right))),
             )

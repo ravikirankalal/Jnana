@@ -561,6 +561,7 @@ mod tests {
             words: vec![word("status", "column", 27..30), word("start_date", "column", 27..30)],
             continuations: vec![],
             recent: vec![recent("select * from orders where status = 'paid'")],
+            statement_start: 0,
         };
         Suggest::build(text, text.len(), found)
     }
@@ -572,6 +573,7 @@ mod tests {
             words: vec![],
             continuations: vec![cont("status = 'paid' and placed_at >= now()", true), cont("id = 4410", false)],
             recent: vec![recent("select * from orders where status = 'paid'")],
+            statement_start: 0,
         };
         Suggest::build(text, text.len(), found)
     }

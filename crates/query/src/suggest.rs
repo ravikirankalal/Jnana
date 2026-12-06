@@ -1,0 +1,690 @@
+//! Suggestions while you type (phase 13b, boards Main, Segment, Strong,
+//! Fuzzy, Keys and Dismiss): the grey text after the caret and the list of
+//! alternatives, and what each key does with them. No UI here; the tab
+//! feeds it ([`crate::tab`]'s `ghost` module) and draws it.
+//!
+//! - **Grey text:** at most one. A strong History continuation (the rest
+//!   of the clause or line, first word darker), else the rest of the word
+//!   being typed, else after a space the next word from History.
+//! - **The list:** Words (at most 4) and From your history (continuations,
+//!   then whole recent queries), split by one rule. Mid-word Words lead; at
+//!   a statement's start or after a word History leads. The grey text is
+//!   always the top row.
+//! - **Keys:** the table in `docs/PHASE13.md` ([`Suggest::key`]).
+
+use std::ops::Range;
+
+/// At most this many Words rows.
+pub const MAX_WORDS: usize = 4;
+/// At most this many continuations, and whole recent queries.
+pub const MAX_CONTINUATIONS: usize = 3;
+pub const MAX_QUERIES: usize = 3;
+
+/// A keyword, table or column for the word before the caret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Word {
+    /// What goes in, replacing `start..caret` (the typed prefix).
+    pub insert: String,
+    /// The quiet kind word: "keyword", "table", "table · often used",
+    /// "column", "schema".
+    pub kind: String,
+    /// Where the word being typed starts.
+    pub start: usize,
+}
+
+/// The rest of the clause or line from a query run before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cont {
+    /// Text after the caret (may start with one space).
+    pub insert: String,
+    /// Within `insert`: what Tab takes.
+    pub first_word: Range<usize>,
+    /// Good enough to be the grey text.
+    pub strong: bool,
+    /// When it last ran ("07:12", "Mon").
+    pub time: Option<String>,
+}
+
+/// A whole query from History matching what is typed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recent {
+    pub sql: String,
+    pub name: Option<String>,
+    /// Char indices of the matched characters in the heading (the name, or
+    /// the SQL when there is none).
+    pub hits: Vec<usize>,
+    pub time: Option<String>,
+}
+
+/// What the sources found for one caret.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    pub words: Vec<Word>,
+    pub continuations: Vec<Cont>,
+    pub recent: Vec<Recent>,
+    /// The statement at the caret: what a whole query replaces.
+    pub statement: Range<usize>,
+}
+
+/// Preferences › Editor switches the editor honours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Switches {
+    pub grey: bool,
+    pub words: bool,
+    pub history: bool,
+}
+
+impl Default for Switches {
+    fn default() -> Self {
+        Self { grey: true, words: true, history: true }
+    }
+}
+
+/// One row of the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Row {
+    /// A word: the typed part, what is added, its kind.
+    Word { typed: String, inserted: String, kind: String, insert: String, start: usize },
+    /// A continuation: what is inserted at the caret.
+    Cont { insert: String, first_word: Range<usize>, time: Option<String> },
+    /// A whole query: replaces the statement.
+    Query { sql: String, name: Option<String>, hits: Vec<usize>, time: Option<String> },
+}
+
+impl Row {
+    pub fn is_word(&self) -> bool {
+        matches!(self, Row::Word { .. })
+    }
+
+    pub fn is_query(&self) -> bool {
+        matches!(self, Row::Query { .. })
+    }
+
+    /// The text the row adds at the caret (not for a whole query).
+    pub fn added(&self) -> Option<&str> {
+        match self {
+            Row::Word { inserted, .. } => Some(inserted),
+            Row::Cont { insert, .. } => Some(insert),
+            Row::Query { .. } => None,
+        }
+    }
+}
+
+/// The grey text: `text` after the caret, of which `text[..first_end]` is
+/// what Tab takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Grey {
+    pub text: String,
+    pub first_end: usize,
+}
+
+impl Grey {
+    fn new(text: String, first_end: usize) -> Option<Self> {
+        (!text.is_empty()).then(|| {
+            let first_end = first_end.clamp(1, text.len());
+            let first_end = (first_end..=text.len()).find(|i| text.is_char_boundary(*i)).unwrap_or(text.len());
+            Self { text, first_end }
+        })
+    }
+
+    /// The first word: what Tab takes.
+    pub fn first(&self) -> &str {
+        &self.text[..self.first_end]
+    }
+
+    /// The rest after it ("" for one word).
+    pub fn rest(&self) -> &str {
+        &self.text[self.first_end..]
+    }
+}
+
+/// A key the suggestions answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Tab,
+    /// → with the caret at the end of its line.
+    RightAtEnd,
+    /// ⌘→ / Ctrl+→.
+    TakeAll,
+    Enter,
+    Up,
+    Down,
+    Escape,
+    /// Ctrl+Space / ⌥Esc.
+    Open,
+}
+
+/// What a key does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Effect {
+    /// The editor handles the key as without suggestions.
+    Pass,
+    /// Taken; nothing changes in the text.
+    Handled,
+    /// Replace `range` with `text`; the caret goes after it. `took`: which
+    /// grey-text key it was (for hint shortening).
+    Edit { range: Range<usize>, text: String, took: Option<Took> },
+    /// Fetch suggestions now (Ctrl+Space with none yet).
+    Fetch,
+}
+
+/// Which grey-text key took text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Took {
+    Tab,
+    All,
+}
+
+/// Which group leads the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lead {
+    Words,
+    History,
+}
+
+/// The suggestions for one text and caret.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Suggest {
+    text: String,
+    caret: usize,
+    statement: Range<usize>,
+    rows: Vec<Row>,
+    /// The first row of the second group, if both show.
+    split: Option<usize>,
+    grey: Option<Grey>,
+    open: bool,
+    chosen: Option<usize>,
+}
+
+/// Whether `c` belongs to a word.
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$' || c == '#'
+}
+
+/// Where the first word of `text` ends: leading spaces, then a word, a
+/// quoted string, or a run of other non-space characters.
+pub fn first_word_end(text: &str) -> usize {
+    let start = text.len() - text.trim_start().len();
+    let rest = &text[start..];
+    let mut chars = rest.char_indices();
+    let Some((_, c)) = chars.next() else { return text.len() };
+    let end = if c == '\'' || c == '"' || c == '`' {
+        rest[c.len_utf8()..].find(c).map_or(rest.len(), |i| i + 2 * c.len_utf8())
+    } else if is_word(c) {
+        rest.char_indices().find(|(_, c)| !is_word(*c)).map_or(rest.len(), |(i, _)| i)
+    } else {
+        rest.char_indices().find(|(_, c)| c.is_whitespace() || is_word(*c) || *c == '\'').map_or(rest.len(), |(i, _)| i)
+    };
+    start + end.max(c.len_utf8())
+}
+
+/// The rest of `word` after the typed `prefix` (case-insensitive), in the
+/// case the user types keywords in: lower-case typing gets a lower-case
+/// keyword.
+pub fn rest_of_word(prefix: &str, word: &str, keyword: bool) -> Option<String> {
+    if prefix.is_empty() || word.len() <= prefix.len() || !word.is_char_boundary(prefix.len()) {
+        return None;
+    }
+    if !word[..prefix.len()].eq_ignore_ascii_case(prefix) {
+        return None;
+    }
+    let rest = &word[prefix.len()..];
+    let lower = prefix.chars().all(|c| !c.is_uppercase());
+    Some(if keyword && lower { rest.to_lowercase() } else { rest.to_string() })
+}
+
+impl Suggest {
+    /// Nothing suggested.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// The suggestions for `text` at `caret`. `prefix`: the word being
+    /// typed (empty after a space). Words are given best first, keywords
+    /// marked by their kind "keyword".
+    pub fn build(text: &str, caret: usize, prefix: &str, found: Found, on: Switches) -> Self {
+        let mid_word = !prefix.is_empty();
+        let words: Vec<Row> = if on.words {
+            found
+                .words
+                .iter()
+                .filter_map(|w| {
+                    let inserted = rest_of_word(prefix, &w.insert, w.kind == "keyword")?;
+                    Some(Row::Word { typed: prefix.to_string(), inserted, kind: w.kind.clone(), insert: w.insert.clone(), start: w.start })
+                })
+                .take(MAX_WORDS)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut conts: Vec<Cont> = if on.history { found.continuations.into_iter().filter(|c| !c.insert.is_empty()).collect() } else { Vec::new() };
+        // A strong continuation leads: it is the grey text.
+        let strong = conts.iter().position(|c| c.strong);
+        if let Some(ix) = strong {
+            let c = conts.remove(ix);
+            conts.insert(0, c);
+        }
+        conts.truncate(MAX_CONTINUATIONS);
+        let queries: Vec<Row> = if on.history {
+            found
+                .recent
+                .into_iter()
+                .take(MAX_QUERIES)
+                .map(|q| Row::Query { sql: q.sql, name: q.name, hits: q.hits, time: q.time })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        // The grey text, and so which group leads.
+        let (grey, lead) = if strong.is_some() {
+            let c = &conts[0];
+            (Grey::new(c.insert.clone(), c.first_word.end), Lead::History)
+        } else if mid_word && let Some(Row::Word { inserted, .. }) = words.first() {
+            (Grey::new(inserted.clone(), inserted.len()), Lead::Words)
+        } else if !mid_word && let Some(c) = conts.first() {
+            // After a space: the next word.
+            let end = c.first_word.end.min(c.insert.len());
+            (Grey::new(c.insert[..end].to_string(), end), Lead::History)
+        } else {
+            (None, if mid_word { Lead::Words } else { Lead::History })
+        };
+        let history: Vec<Row> = conts
+            .into_iter()
+            .map(|c| Row::Cont { insert: c.insert, first_word: c.first_word, time: c.time })
+            .chain(queries)
+            .collect();
+        let (first, second) = match lead {
+            Lead::Words => (words, history),
+            Lead::History => (history, words),
+        };
+        let split = (!first.is_empty() && !second.is_empty()).then_some(first.len());
+        let rows: Vec<Row> = first.into_iter().chain(second).collect();
+        Self {
+            text: text.to_string(),
+            caret,
+            statement: found.statement,
+            open: !rows.is_empty(),
+            rows,
+            split,
+            grey: if on.grey { grey } else { None },
+            chosen: None,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.grey.is_none() && !self.open
+    }
+
+    /// The text and caret these suggestions are for.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn caret(&self) -> usize {
+        self.caret
+    }
+
+    /// The statement a whole query would replace.
+    pub fn statement(&self) -> Range<usize> {
+        self.statement.clone()
+    }
+
+    /// The grey text, while no row is chosen.
+    pub fn grey(&self) -> Option<&Grey> {
+        if self.chosen.is_some() { None } else { self.grey.as_ref() }
+    }
+
+    /// The rows, when the list shows.
+    pub fn rows(&self) -> &[Row] {
+        if self.open { &self.rows } else { &[] }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn split(&self) -> Option<usize> {
+        if self.open { self.split } else { None }
+    }
+
+    pub fn chosen(&self) -> Option<usize> {
+        self.chosen
+    }
+
+    pub fn chosen_row(&self) -> Option<&Row> {
+        self.chosen.and_then(|i| self.rows.get(i))
+    }
+
+    /// Chooses row `ix` (a click).
+    pub fn choose(&mut self, ix: usize) {
+        if ix < self.rows.len() {
+            self.open = true;
+            self.chosen = Some(ix);
+        }
+    }
+
+    /// What inserting row `ix` does.
+    pub fn insert_row(&self, ix: usize) -> Option<Effect> {
+        let caret = self.caret;
+        Some(match self.rows.get(ix)? {
+            Row::Word { insert, start, .. } => Effect::Edit { range: *start..caret, text: insert.clone(), took: None },
+            Row::Cont { insert, .. } => Effect::Edit { range: caret..caret, text: insert.clone(), took: None },
+            Row::Query { sql, .. } => Effect::Edit { range: self.statement.clone(), text: sql.clone(), took: None },
+        })
+    }
+
+    /// What `key` does (board Keys).
+    pub fn key(&mut self, key: Key) -> Effect {
+        let caret = self.caret;
+        match key {
+            Key::Tab => match (self.chosen, &self.grey) {
+                (Some(ix), _) => self.insert_row(ix).unwrap_or(Effect::Pass),
+                (None, Some(grey)) => Effect::Edit { range: caret..caret, text: grey.first().to_string(), took: Some(Took::Tab) },
+                (None, None) => Effect::Pass,
+            },
+            Key::RightAtEnd | Key::TakeAll => match (self.chosen, &self.grey) {
+                // The caret moves; the list closes.
+                (Some(_), _) => {
+                    self.chosen = None;
+                    self.open = false;
+                    Effect::Pass
+                }
+                (None, Some(grey)) => Effect::Edit { range: caret..caret, text: grey.text.clone(), took: Some(Took::All) },
+                (None, None) => Effect::Pass,
+            },
+            Key::Enter => match self.chosen {
+                Some(ix) => self.insert_row(ix).unwrap_or(Effect::Pass),
+                None => Effect::Pass,
+            },
+            Key::Down => {
+                if !self.open || self.rows.is_empty() {
+                    return Effect::Pass;
+                }
+                self.chosen = Some(self.chosen.map_or(0, |i| (i + 1).min(self.rows.len() - 1)));
+                Effect::Handled
+            }
+            Key::Up => match self.chosen {
+                // The caret again.
+                Some(0) => {
+                    self.chosen = None;
+                    Effect::Handled
+                }
+                Some(i) => {
+                    self.chosen = Some(i - 1);
+                    Effect::Handled
+                }
+                None => Effect::Pass,
+            },
+            Key::Escape => {
+                if self.chosen.is_some() {
+                    self.chosen = None;
+                } else if self.open {
+                    self.open = false;
+                } else if self.grey.is_some() {
+                    self.grey = None;
+                } else {
+                    return Effect::Pass;
+                }
+                Effect::Handled
+            }
+            Key::Open => {
+                if self.rows.is_empty() {
+                    Effect::Fetch
+                } else {
+                    self.open = true;
+                    Effect::Handled
+                }
+            }
+        }
+    }
+
+    /// The text changed to `text` with the caret at `caret`. Typing that
+    /// matches the grey text keeps it (shortened) and narrows the list;
+    /// anything else hides both until the next fetch. Returns whether the
+    /// suggestions still stand.
+    pub fn typed(&mut self, text: &str, caret: usize) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        let old = &self.text;
+        let fits = caret > self.caret
+            && text.len() == old.len() + (caret - self.caret)
+            && text.is_char_boundary(self.caret)
+            && text.is_char_boundary(caret)
+            && text[..self.caret] == old[..self.caret]
+            && text[caret..] == old[self.caret..];
+        let added = if fits { &text[self.caret..caret] } else { "" };
+        let grey_fits = self.chosen.is_none() && self.grey.as_ref().is_some_and(|g| g.text.starts_with(added) && !added.is_empty());
+        if !fits || added.is_empty() || (!grey_fits && self.grey.is_some()) {
+            *self = Self::none();
+            return false;
+        }
+        let shift = added.len();
+        if let Some(grey) = self.grey.take() {
+            let rest = grey.text[shift..].to_string();
+            let first_end = if grey.first_end > shift { grey.first_end - shift } else { first_word_end(&rest) };
+            self.grey = Grey::new(rest, first_end);
+        }
+        // Narrow the list to rows that go on with what was typed.
+        let mut kept = Vec::new();
+        let mut split = None;
+        for (ix, row) in std::mem::take(&mut self.rows).into_iter().enumerate() {
+            if self.split == Some(ix) && !kept.is_empty() {
+                split = Some(kept.len());
+            }
+            let keep = match row {
+                Row::Word { typed, inserted, kind, insert, start } => inserted
+                    .strip_prefix(added)
+                    .filter(|r| !r.is_empty())
+                    .map(|r| Row::Word { typed: format!("{typed}{added}"), inserted: r.to_string(), kind, insert, start }),
+                Row::Cont { insert, first_word, time } => insert.strip_prefix(added).filter(|r| !r.is_empty()).map(|r| {
+                    let r = r.to_string();
+                    let end = if first_word.end > shift { first_word.end - shift } else { first_word_end(&r) };
+                    Row::Cont { insert: r, first_word: 0..end, time }
+                }),
+                q @ Row::Query { .. } => Some(q),
+            };
+            kept.extend(keep);
+        }
+        self.split = split.filter(|s| *s < kept.len());
+        self.rows = kept;
+        self.open = self.open && !self.rows.is_empty();
+        self.chosen = None;
+        self.text = text.to_string();
+        self.caret = caret;
+        if self.statement.end >= caret - shift {
+            self.statement.end += shift;
+        }
+        if self.is_empty() {
+            *self = Self::none();
+            return false;
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn word(insert: &str, kind: &str, start: usize) -> Word {
+        Word { insert: insert.into(), kind: kind.into(), start }
+    }
+
+    fn cont(insert: &str, strong: bool) -> Cont {
+        let end = first_word_end(insert);
+        Cont { insert: insert.into(), first_word: 0..end, strong, time: Some("07:12".into()) }
+    }
+
+    fn recent(sql: &str) -> Recent {
+        Recent { sql: sql.into(), name: Some("Paid orders".into()), hits: vec![0], time: None }
+    }
+
+    /// Board Main: mid-word, Words lead and the grey text is the word's rest.
+    fn main_board() -> Suggest {
+        let text = "select * from orders where st";
+        let found = Found {
+            words: vec![word("status", "column", 27), word("STATEMENT", "keyword", 27)],
+            continuations: vec![cont("atus = 'paid'", false)],
+            recent: vec![recent("select * from orders where status = 'paid'")],
+            statement: 0..text.len(),
+        };
+        Suggest::build(text, text.len(), "st", found, Switches::default())
+    }
+
+    /// Board Segment: after `where `, a strong continuation is the grey text
+    /// and History leads.
+    fn segment_board() -> Suggest {
+        let text = "select id, total from orders where ";
+        let found = Found {
+            words: Vec::new(),
+            continuations: vec![cont("customer_id = 1042", false), cont("status = 'paid' and placed_at >= date_trunc('month', now())", true)],
+            recent: vec![recent("select id, total from orders where status = 'paid'")],
+            statement: 0..text.len(),
+        };
+        Suggest::build(text, text.len(), "", found, Switches::default())
+    }
+
+    #[test]
+    fn mid_word_words_lead_and_the_grey_text_is_the_word() {
+        let s = main_board();
+        assert_eq!(s.grey().map(|g| g.text.as_str()), Some("atus"));
+        assert!(s.rows()[0].is_word(), "Words lead mid-word");
+        assert_eq!(s.split(), Some(2), "one rule between the groups");
+        assert!(matches!(&s.rows()[1], Row::Word { inserted, .. } if inserted == "atement"), "keywords in the typed case");
+        assert_eq!(s.chosen(), None, "nothing chosen until ↓");
+    }
+
+    #[test]
+    fn after_a_word_a_strong_continuation_leads_with_its_first_word_darker() {
+        let s = segment_board();
+        let g = s.grey().unwrap();
+        assert_eq!(g.first(), "status");
+        assert!(g.rest().starts_with(" = 'paid'"));
+        assert!(matches!(&s.rows()[0], Row::Cont { insert, .. } if insert.starts_with("status")), "the grey text is the top row");
+        assert!(s.rows().last().unwrap().is_query());
+    }
+
+    #[test]
+    fn tab_takes_one_word_and_take_all_the_rest() {
+        let mut s = segment_board();
+        let caret = s.caret();
+        assert_eq!(s.key(Key::Tab), Effect::Edit { range: caret..caret, text: "status".into(), took: Some(Took::Tab) });
+        // The edit lands: the grey text goes on.
+        let text = format!("{}status", s.text());
+        assert!(s.typed(&text, caret + 6));
+        assert_eq!(s.grey().unwrap().first(), " =");
+        let caret = s.caret();
+        match s.key(Key::TakeAll) {
+            Effect::Edit { range, text, took } => {
+                assert_eq!(range, caret..caret);
+                assert!(text.ends_with("now())"));
+                assert_eq!(took, Some(Took::All));
+            }
+            other => panic!("{other:?}"),
+        }
+        let mut s = segment_board();
+        assert!(matches!(s.key(Key::RightAtEnd), Effect::Edit { took: Some(Took::All), .. }), "→ at the line's end too");
+    }
+
+    #[test]
+    fn without_grey_text_tab_and_arrows_work_as_before() {
+        let mut s = Suggest::none();
+        for key in [Key::Tab, Key::RightAtEnd, Key::TakeAll, Key::Enter, Key::Up, Key::Down, Key::Escape] {
+            assert_eq!(s.key(key), Effect::Pass, "{key:?}");
+        }
+        assert_eq!(s.key(Key::Open), Effect::Fetch, "Ctrl+Space asks");
+    }
+
+    #[test]
+    fn down_chooses_up_gives_the_caret_back_enter_inserts() {
+        let mut s = main_board();
+        assert_eq!(s.key(Key::Enter), Effect::Pass, "Enter is a new line until a row is chosen");
+        assert_eq!(s.key(Key::Down), Effect::Handled);
+        assert_eq!(s.chosen(), Some(0));
+        assert_eq!(s.grey(), None, "the grey text becomes the chosen row");
+        assert_eq!(s.key(Key::Down), Effect::Handled);
+        assert_eq!(s.key(Key::Up), Effect::Handled);
+        assert_eq!(s.key(Key::Up), Effect::Handled);
+        assert_eq!(s.chosen(), None, "↑ from the first row gives the caret back");
+        assert_eq!(s.key(Key::Up), Effect::Pass);
+        s.key(Key::Down);
+        assert_eq!(s.key(Key::Enter), Effect::Edit { range: 27..29, text: "status".into(), took: None });
+        let mut s = main_board();
+        s.key(Key::Down);
+        assert_eq!(s.key(Key::Tab), Effect::Edit { range: 27..29, text: "status".into(), took: None }, "Tab inserts the row");
+    }
+
+    #[test]
+    fn a_whole_query_replaces_the_statement() {
+        let mut s = main_board();
+        let last = s.rows().len() - 1;
+        s.choose(last);
+        assert_eq!(
+            s.key(Key::Enter),
+            Effect::Edit { range: 0..29, text: "select * from orders where status = 'paid'".into(), took: None }
+        );
+    }
+
+    #[test]
+    fn a_chosen_row_and_take_all_moves_the_caret_and_closes() {
+        let mut s = main_board();
+        s.key(Key::Down);
+        assert_eq!(s.key(Key::TakeAll), Effect::Pass);
+        assert!(!s.is_open());
+    }
+
+    #[test]
+    fn escape_unchooses_then_hides_the_list_then_the_grey_text() {
+        let mut s = main_board();
+        s.key(Key::Down);
+        assert_eq!(s.key(Key::Escape), Effect::Handled);
+        assert_eq!(s.chosen(), None);
+        assert!(s.is_open());
+        assert_eq!(s.key(Key::Escape), Effect::Handled);
+        assert!(!s.is_open());
+        assert!(s.grey().is_some());
+        assert_eq!(s.key(Key::Escape), Effect::Handled);
+        assert!(s.grey().is_none());
+        assert_eq!(s.key(Key::Escape), Effect::Pass, "then Esc is the editor's again");
+        let mut s = main_board();
+        s.key(Key::Escape);
+        assert_eq!(s.key(Key::Open), Effect::Handled, "Ctrl+Space brings the list back");
+        assert!(s.is_open());
+    }
+
+    #[test]
+    fn typing_through_keeps_and_narrows_a_letter_that_does_not_fit_hides() {
+        let mut s = main_board();
+        let text = format!("{}a", s.text());
+        assert!(s.typed(&text, s.caret() + 1));
+        assert_eq!(s.grey().unwrap().text, "tus");
+        assert_eq!(s.rows().iter().filter(|r| r.is_word()).count(), 1, "STATEMENT no longer fits");
+        let text = format!("{}x", s.text());
+        assert!(!s.typed(&text, s.caret() + 1));
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn switches_turn_parts_off_and_the_list_is_never_empty() {
+        let text = "select * from orders where st";
+        let found = Found { words: vec![word("status", "column", 27)], statement: 0..text.len(), ..Found::default() };
+        let s = Suggest::build(text, text.len(), "st", found.clone(), Switches { grey: false, ..Switches::default() });
+        assert!(s.grey().is_none());
+        assert!(s.is_open());
+        let s = Suggest::build(text, text.len(), "st", found, Switches { words: false, ..Switches::default() });
+        assert!(s.is_empty(), "no words, no history: nothing shows");
+    }
+
+    #[test]
+    fn first_words() {
+        assert_eq!(first_word_end("status = 1"), 6);
+        assert_eq!(first_word_end(" = 'paid'"), 2);
+        assert_eq!(first_word_end(" 'paid' and"), 7);
+        assert_eq!(first_word_end(">= now()"), 2);
+        assert_eq!(rest_of_word("wh", "WHERE", true).as_deref(), Some("ere"));
+        assert_eq!(rest_of_word("Wh", "WHERE", true).as_deref(), Some("ERE"));
+        assert_eq!(rest_of_word("ord", "orders", false).as_deref(), Some("ers"));
+        assert_eq!(rest_of_word("x", "orders", false), None);
+    }
+}
