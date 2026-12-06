@@ -821,6 +821,8 @@ mod suggestions {
     fn losing_focus_closes_the_suggestions(cx: &mut TestAppContext) {
         let (tab, cx) = suggested(cx, WHERE, "", segment(WHERE.len()));
         assert!(tab.read_with(cx, |t, _| !t.suggestions().is_empty()));
+        // A frame with the editor focused, so the next one sees it lose focus.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.update(|window, cx| {
             tab.read(cx).focus_handle.clone().focus(window, cx);
             // Focus listeners run when the window draws.
