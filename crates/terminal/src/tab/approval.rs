@@ -214,7 +214,7 @@ impl TerminalTab {
     pub fn approval_summary(&self) -> Option<ApprovalSummary> {
         let a = self.collab.approval.as_ref()?;
         let line = match (&a.kind, self.collab.last_dry.as_ref()) {
-            (ApprovalKind::DryRun, _) => "Asks to dry-run it first. Nothing changes.".to_string(),
+            (ApprovalKind::DryRun, _) => "Runs in a transaction, then rolls back.".to_string(),
             (_, Some(DryRun::RolledBack(r))) => match r.rows {
                 Some(n) => format!("Dry run: {}. Waits for your OK.", crate::write_report::rows_word(n)),
                 None => "Dry run done. Waits for your OK.".to_string(),
@@ -383,14 +383,15 @@ impl TerminalTab {
                 if let Some(dry) = self.collab.last_dry.as_ref() {
                     rows.push(row("Dry run", self.render_dry_outcome(dry, cx)));
                     if let DryRun::RolledBack(report) = dry {
-                        if !report.changes.is_empty() {
-                            let changes = v_flex().children(report.changes.iter().map(|c| div().font_family(mono.clone()).text_color(theme.foreground).child(c.text())));
-                            rows.push(row("Changes", changes.into_any_element()));
-                        }
+                        // The rows sit under the Dry run line that shows them.
                         if self.collab.show_rows
                             && let Some(t) = report.preview.as_ref().filter(|t| !t.rows.is_empty())
                         {
                             rows.push(row("", super::write_rows::render_rows(t, cx)));
+                        }
+                        if !report.changes.is_empty() {
+                            let changes = v_flex().children(report.changes.iter().map(|c| div().font_family(mono.clone()).text_color(theme.foreground).child(c.text())));
+                            rows.push(row("Changes", changes.into_any_element()));
                         }
                     }
                 }
