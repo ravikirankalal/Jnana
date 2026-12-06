@@ -658,6 +658,10 @@ pub fn word_items(source: &str, offset: usize, src: &WordSource) -> Vec<WordItem
                 let mut schemas: Vec<&str> = objects.iter().map(|o| o.schema.as_str()).collect();
                 schemas.sort_unstable();
                 schemas.dedup();
+                // A schema starts a table's name, not a column's.
+                if spot == Spot::Column {
+                    schemas.clear();
+                }
                 for s in schemas {
                     candidates.push(Candidate {
                         label: s.to_string(),
@@ -753,38 +757,8 @@ impl CompletionProvider for SqlCompletions {
         let schema = connection_id.and_then(|id| jnana_connections::SchemaCatalog::global(cx).read(cx).snapshot(id));
         let connection = connection_id.and_then(|id| state.connection(id));
 
-        // The often used tables as cached now (to guess a select list's tables).
-        let often_now: Rc<Vec<OftenUsed>> = {
-            let cached = self.often.borrow();
-            if cached.connection == connection_id { cached.tables.clone() } else { Rc::default() }
-        };
-        let wanted = column_tables(&source, offset, engine, schema.as_ref().map(|s| &s.objects[..]), &often_now);
         let cache = self.columns.clone();
-        let missing: Vec<(String, String)> = wanted
-            .iter()
-            .filter(|k| !cache.borrow().contains_key(&(k.0.to_lowercase(), k.1.to_lowercase())))
-            .cloned()
-            .collect();
-        // One request per missing table, `Now`, in this tab's slot.
         let slot = self.slot;
-        let fetch = match (&connection, missing.is_empty()) {
-            (Some(conn), false) => {
-                let tickets: Vec<_> = missing
-                    .iter()
-                    .map(|(s, t)| ((s.clone(), t.clone()), conn.list_columns(s, t, MetaRequest::now(Some(slot)))))
-                    .collect();
-                Some(async move {
-                    let mut out = Vec::new();
-                    for (key, ticket) in tickets {
-                        if let Ok(cols) = ticket.await {
-                            out.push((key, cols));
-                        }
-                    }
-                    out
-                })
-            }
-            _ => None,
-        };
         let start_pos = text.offset_to_position(site.start);
         let end_pos = text.offset_to_position(offset);
         let often = self.often_used(connection_id, cx);
@@ -794,9 +768,21 @@ impl CompletionProvider for SqlCompletions {
                 OftenUsedRead::Ready(tables) => tables,
                 OftenUsedRead::Wait(rx) => rx.await.unwrap_or_default(),
             };
-            if let Some(fetch) = fetch {
-                for ((s, t), cols) in fetch.await {
-                    cache.borrow_mut().insert((s.to_lowercase(), t.to_lowercase()), Rc::new((*cols).clone()));
+            // The tables whose columns may be needed (with the often used
+            // tables known, for a select list typed before its FROM); one
+            // request per table not fetched yet, `Now`, in this tab's slot.
+            let wanted = column_tables(&source, offset, engine, schema.as_ref().map(|s| &s.objects[..]), &often);
+            let missing: Vec<(String, String)> =
+                wanted.into_iter().filter(|k| !cache.borrow().contains_key(&(k.0.to_lowercase(), k.1.to_lowercase()))).collect();
+            if let Some(conn) = connection.as_ref().filter(|_| !missing.is_empty()) {
+                let tickets: Vec<_> = missing.into_iter().map(|(s, t)| {
+                    let ticket = conn.list_columns(&s, &t, MetaRequest::now(Some(slot)));
+                    ((s, t), ticket)
+                }).collect();
+                for ((s, t), ticket) in tickets {
+                    if let Ok(cols) = ticket.await {
+                        cache.borrow_mut().insert((s.to_lowercase(), t.to_lowercase()), Rc::new((*cols).clone()));
+                    }
                 }
             }
             let columns = cache.borrow();

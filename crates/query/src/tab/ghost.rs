@@ -555,7 +555,8 @@ impl QueryTab {
         let keys = match model.chosen_row() {
             Some(Row::Query { .. }) => SuggestionFooter::REPLACE,
             Some(_) => SuggestionFooter::CHOSEN,
-            None if only_queries => SuggestionFooter::QUERIES,
+            // No grey text: Tab and → are the editor's, so only ↓ and Esc.
+            None if only_queries || model.grey().is_none() => SuggestionFooter::QUERIES,
             None => SuggestionFooter::IDLE,
         };
         let list = list.footer(SuggestionFooter::new(source).keys(keys));
