@@ -311,3 +311,89 @@ at Password); ⌘Enter: Edit connection; ⌘K actions: Connect, Edit…,
 Duplicate…, Copy connection string, Forget (open: Switch to, New terminal,
 Edit…, Disconnect). In All, connections are a group. Action "Scan for
 databases".
+
+## Phase 11d: import from DBeaver, the imported context, 11b gaps
+
+Boards (canvas "Jnana v2 phase 1", `docs/prototype/phase9/`): `ConnImportFind`,
+`ConnImport1`, `ConnImport2`, `ConnImport3` (the import, when the scan could not
+read DBeaver or the user asks for it), `ConnImported` (Often used tables,
+History "From DBeaver"), `ConnFindSources` (the full Where Jnana looks).
+Copy on the boards is the copy in the app, with one change: DBeaver's query
+history lives in its own H2 database, which Jnana cannot read (11c). Step 1's
+"Query history" row reads "Statements from its scripts" and says: "DBeaver keeps
+its run history in its own database, which Jnana can't read. The statements in
+its scripts go to History instead, marked From DBeaver." Counts are statements.
+
+### db-owner (`crates/db/**`)
+
+```rust
+// history
+pub enum RunSource { …, Imported { from: String /* "DBeaver" */, path: Option<PathBuf>, line: Option<u32> } }
+pub enum SourceKind { …, Imported }        // label "From DBeaver" for from == "DBeaver"; code 6
+pub struct ImportedStatement { pub connection: Uuid, pub sql: String, pub path: Option<PathBuf>,
+                               pub line: Option<u32>, pub at: DateTime<Local> /* file mtime */ }
+impl History {
+    /// Adds statements as known queries with no run ("not run in Jnana yet").
+    /// Same text on the same connection is one query; returns how many were new.
+    pub fn import_statements(&self, from: &str, statements: Vec<ImportedStatement>) -> Result<usize>;
+    /// Undo: removes what one import added (queries that have still no run).
+    pub fn remove_imported(&self, from: &str, connection: Uuid) -> Result<usize>;
+    /// Tables the connection's queries use, most used first: runs in the last
+    /// `days` count each; an imported statement counts once. Uses the SQL parser.
+    pub fn often_used_tables(&self, connection: Uuid, days: u32, limit: usize) -> Result<Vec<OftenUsed>>;
+}
+pub struct OftenUsed { pub schema: Option<String>, pub table: String, pub uses: u64 }
+// QuerySummary gains `source_kind: SourceKind` of its latest run or import, `runs == 0` when imported only.
+
+// import::dbeaver
+pub struct PlanRow { pub imported: Imported, pub key: String /* found::key */,
+                     pub existing: Option<Uuid> /* same key already in Jnana: adds only scripts and statements */,
+                     pub scripts: usize, pub statements: usize, pub environment: Environment /* dev/test/prod mapped */ }
+pub fn plan(found: &Found, existing: &[ConnectionProfile]) -> Vec<PlanRow>;
+/// Splits a script into statements (reuse the editor's splitter) for import_statements.
+pub fn statements(script: &Script) -> Vec<(String, u32 /* line */)>;
+
+// profile
+ConnectionProfile gains `last_used: Option<SystemTime>` (serde default) and
+`ProfileStore::touch(id)`; `Origin.last_sign_in` is "Signed in last time".
+```
+
+### shell-owner (`crates/connections/**`, `crates/app/**`, `crates/scripts/**`)
+
+- The import dialog, 4 pages (`ConnImportFind` only when no workspace is found,
+  then `ConnImport1` → `2` → `3`). Step 2 tries each saved password with
+  `found::try_sign_in` (4 at a time) and shows the result live; rows whose key is
+  already in Jnana are unticked and "Already in Jnana: adds N scripts"; unsupported
+  engines are listed greyed. Import saves profiles (origin place "dbeaver",
+  folders become groups), copies scripts into each connection's script folder under
+  `DBeaver/` keeping `relative`, and calls `History::import_statements`.
+  Step 3 shows each connection (Signs in, Refused, Asks first time, Not tried,
+  Needs you) with its Often used tables and Open; "Undo import" removes the
+  profiles, copied files and imported statements until Jnana quits.
+- Doors: `dialogs::import_dbeaver(window, cx)`; the start view's "Find DBeaver…"
+  and the Where Jnana looks DBeaver row ("Import from DBeaver…" when it could not
+  be read) open it.
+- The scan's auto-import of a DBeaver-found connection also brings its scripts
+  and statements (once per key; never twice).
+- Where Jnana looks becomes `ConnFindSources`: every place with what it found or
+  why not, paths, and the two switches (shell history, project folders, kept in
+  `discovery.txt`), Scan again.
+- 11b gaps: saved rows last used first (`ProfileStore::touch` on connect);
+  "Signed in last time"; selected row fill clipped to the list's corners;
+  `crates/app/tests/title_bar.rs` against the new + wrapper.
+
+### explorer-owner (`crates/explorer/**`, `crates/app/src/palette*`)
+
+- Sidebar: an "Often used" section above the schema tree (`ConnImported`):
+  top 3 to 5 tables from `often_used_tables(conn, 90, 5)` with their use counts,
+  "runs, 90 days" on the header; hidden when empty; refreshed on History changes.
+- Palette: action "Import from DBeaver…"; Connections in the All scope's empty
+  view; "Signed in last time" and saved rows last used first (from `last_used`).
+
+### query-owner (`crates/query/**`, `crates/history/**`, `crates/activity/**`)
+
+- History tab: the source filter gains "From DBeaver"; imported queries show
+  "From DBeaver script, not run in Jnana yet" with the script's name and line,
+  and their kept file time; Run opens them in a tab.
+- Editor completion: tables in `often_used_tables` rank first, labelled
+  "table · often used".

@@ -619,7 +619,7 @@ mod shots {
 
     /// 1. No saved connection: the start screen is the window.
     fn start(shot: &mut Shot) {
-        shot.look(|w, _| assert!(w.try_find("first-run").is_some(), "the start screen shows"));
+        shot.look(|w, _| assert!(w.try_find("start-view").is_some(), "the start screen shows"));
         shot.capture("start");
     }
 
