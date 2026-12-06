@@ -66,6 +66,7 @@ mod session_ui;
 pub use gutter::GutterBadge;
 pub use session_ui::{LostStrip, NotRestored, Replay};
 mod names_ui;
+pub use names_ui::AgentNameOutcome;
 mod statements_dialog;
 mod waiting;
 #[cfg(test)]

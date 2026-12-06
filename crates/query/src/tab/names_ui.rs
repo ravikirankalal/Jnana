@@ -24,6 +24,19 @@ use jnana_ui::{AppIcon, AppPrefs};
 use super::{QueryTab, RunKind};
 use crate::naming::{self, Note, Options, Plan};
 
+/// What [`QueryTab::name_statement_for_agent`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentNameOutcome {
+    /// The agent's name is on the line above the statement.
+    Written,
+    /// The user's own name was there: kept ("kept the user's name").
+    KeptUserName,
+    /// Another comment sits directly above: left alone ("kept the existing comment").
+    KeptComment,
+    /// A command (SET, SHOW, BEGIN, …) or no statement there: never named.
+    NotNameable,
+}
+
 /// The note under the editor after a run that named (boards Main,
 /// EditedRerun, FileScript).
 pub(super) struct NameNote {
@@ -282,6 +295,42 @@ impl QueryTab {
                         })),
                 )
         });
+    }
+
+    /// An agent names the statement starting at byte `stmt_start` (MCP
+    /// open_file, edit_file, run_file): nothing above, or a name Jnana or
+    /// an agent wrote, takes the agent's name; the user's own name and any
+    /// other comment stay. Recorded as written by `agent`. The edit is one
+    /// undo step of its own, right after the agent's edit.
+    pub fn name_statement_for_agent(&mut self, stmt_start: usize, name: &str, agent: &str, window: &mut Window, cx: &mut Context<Self>) -> AgentNameOutcome {
+        let Some(engine) = self.engine(cx) else { return AgentNameOutcome::NotNameable };
+        let Some(ix) = self.statement_starting(stmt_start) else { return AgentNameOutcome::NotNameable };
+        let text = self.editor.read(cx).value().to_string();
+        let Some(sql) = self.statements.get(ix).and_then(|s| text.get(s.range().clone())).map(str::to_string) else {
+            return AgentNameOutcome::NotNameable;
+        };
+        // A command has no name of its own (generate makes none).
+        if names::generate(&sql, engine).is_none() || name.trim().is_empty() {
+            return AgentNameOutcome::NotNameable;
+        }
+        match names::above(&text, stmt_start, engine).0 {
+            Above::OtherComment => return AgentNameOutcome::KeptComment,
+            Above::Jnana(current) => {
+                let record = match (self.history(cx), self.connection(cx)) {
+                    (Some(history), Some(connection)) => history.name_record(connection, &current).ok().flatten(),
+                    _ => None,
+                };
+                if !record.is_some_and(|r| matches!(r.by, NamedBy::Jnana | NamedBy::Agent(_))) {
+                    return AgentNameOutcome::KeptUserName;
+                }
+            }
+            Above::Nothing => {}
+        }
+        if self.write_name(ix, name, NamedBy::Agent(agent.to_string()), window, cx) {
+            AgentNameOutcome::Written
+        } else {
+            AgentNameOutcome::NotNameable
+        }
     }
 
     /// Let Jnana name it: a name made from the SQL, Jnana's again, so it
