@@ -341,14 +341,13 @@ fn not_answering_summary(rows: &[&Row]) -> Option<String> {
     } else {
         format!("{n} of your connections aren’t answering.")
     };
-    let mut local: Vec<u16> = down
-        .iter()
-        .filter_map(|r| r.profile.reach_target())
-        .filter(|(host, _)| crate::discovery::is_local(host))
-        .map(|(_, port)| port)
-        .collect();
-    local.sort_unstable();
-    local.dedup();
+    // In list order, each port once.
+    let mut local: Vec<u16> = Vec::new();
+    for (_, port) in down.iter().filter_map(|r| r.profile.reach_target()).filter(|(host, _)| crate::discovery::is_local(host)) {
+        if !local.contains(&port) {
+            local.push(port);
+        }
+    }
     if !local.is_empty() {
         let ports: Vec<String> = local.iter().map(|p| p.to_string()).collect();
         let list = match ports.len() {
@@ -1059,5 +1058,44 @@ impl Render for StartView {
                             .child(self.render_places(&progress, nothing, cx)),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::SystemTime;
+
+    use super::*;
+
+    fn row(port: u16, engine: Engine, reach: Reach) -> Row {
+        let mut profile = ConnectionProfile::new(engine);
+        profile.host = "localhost".into();
+        profile.port = port;
+        Row { profile, fresh: false, sign_in: SignIn::Untried, this_run: false, reach }
+    }
+
+    fn down() -> Reach {
+        Reach::NotAnswering { at: SystemTime::now(), detail: "Connection refused".into() }
+    }
+
+    #[test]
+    fn the_summary_names_the_ports_once() {
+        let rows = [row(5432, Engine::Postgres, down()), row(3306, Engine::MySql, down()), row(1521, Engine::Oracle, down()), row(5432, Engine::Postgres, down())];
+        let refs: Vec<&Row> = rows.iter().collect();
+        assert_eq!(
+            not_answering_summary(&refs).as_deref(),
+            Some("4 of your connections aren’t answering. Nothing listens on localhost at 5432, 3306 or 1521, so those servers are probably stopped.")
+        );
+        let fine = [row(5432, Engine::Postgres, Reach::Answering)];
+        let refs: Vec<&Row> = fine.iter().collect();
+        assert_eq!(not_answering_summary(&refs), None, "answering rows stay quiet");
+    }
+
+    #[test]
+    fn rows_say_nothing_when_the_server_answers_and_sign_in_works() {
+        let theme = Theme::default();
+        assert_eq!(status(&row(5432, Engine::Postgres, Reach::Answering), &theme).1, "");
+        assert_eq!(status(&row(5432, Engine::Postgres, Reach::Checking), &theme).1, "Checking…");
+        assert_eq!(status(&row(5432, Engine::Postgres, down()), &theme).1, "Not answering");
     }
 }

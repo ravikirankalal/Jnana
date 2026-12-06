@@ -287,10 +287,12 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), all.len(), "ids are unique");
+        assert!(ids.contains(&"connections-view"), "Show Connections page (⌘⇧O)");
         for entry in pane_commands(OutputDock::Bottom) {
             assert!(entry.pane);
             assert!(entry.action.is_some(), "{} has no shortcut", entry.label);
-            assert!(matches!(entry.route, Route::Shell(_)), "{}", entry.label);
+            // Show Connections page goes to the workspace root as its action.
+            assert!(matches!(entry.route, Route::Shell(_)) || entry.id == "connections-view", "{}", entry.label);
         }
     }
 

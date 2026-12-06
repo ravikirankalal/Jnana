@@ -527,9 +527,10 @@ pub(crate) fn sqldeveloper_root(home: &Path) -> PathBuf {
     if cfg!(windows) { home.join("AppData/Roaming/SQL Developer") } else { home.join(".sqldeveloper") }
 }
 
-/// Every `connections.json` (and the older `connections.xml`) under
-/// `~/.sqldeveloper/system*/o.jdeveloper.db.connection*`. Saved passwords
-/// are encrypted with a key of the install; Jnana does not read them.
+/// Every `connections.json` (and the older `connections.xml`, SQL Developer
+/// 4 and before) under `~/.sqldeveloper/system*/o.jdeveloper.db.connection*`.
+/// Saved passwords are encrypted with a key of the install; Jnana does not
+/// read them.
 pub(crate) fn sqldeveloper(home: &Path) -> Read {
     let root = sqldeveloper_root(home);
     if !root.is_dir() {
@@ -539,16 +540,16 @@ pub(crate) fn sqldeveloper(home: &Path) -> Read {
     for system in subdirs(&root).into_iter().filter(|d| d.file_name().is_some_and(|n| n.to_string_lossy().starts_with("system"))) {
         for conn in subdirs(&system).into_iter().filter(|d| d.file_name().is_some_and(|n| n.to_string_lossy().starts_with("o.jdeveloper.db.connection"))) {
             files.push(conn.join("connections.json"));
+            files.push(conn.join("connections.xml"));
         }
     }
     let mut hits: Vec<Hit> = Vec::new();
     let mut saved = 0;
     let mut errors = Vec::new();
-    // The newest install's file last, so its entries win nothing but come too.
     for f in files {
         match read_text(&f) {
             Ok(Some(text)) => {
-                let (h, s) = sqldeveloper_parse(&text);
+                let (h, s) = if f.extension().is_some_and(|e| e == "xml") { sqldeveloper_xml_parse(&text) } else { sqldeveloper_parse(&text) };
                 saved += s;
                 hits.extend(h);
             }
@@ -571,27 +572,58 @@ pub(crate) fn sqldeveloper(home: &Path) -> Read {
 /// The connections of one `connections.json`, and how many had a saved password.
 pub(crate) fn sqldeveloper_parse(text: &str) -> (Vec<Hit>, usize) {
     let Ok(root) = serde_json::from_str::<Value>(text) else { return (Vec::new(), 0) };
+    let entries = root.get("connections").and_then(Value::as_array).into_iter().flatten().map(|c| {
+        let info: Vec<(String, String)> = c
+            .get("info")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string())))
+            .collect();
+        (c.get("name").and_then(Value::as_str).unwrap_or_default().to_string(), info)
+    });
+    sqldeveloper_entries(entries)
+}
+
+/// The older `connections.xml`: one `<Reference name="…">` per connection,
+/// the same settings as the JSON's `info` written as
+/// `<StringRefAddr addrType="hostname"><Contents>…</Contents>`.
+pub(crate) fn sqldeveloper_xml_parse(text: &str) -> (Vec<Hit>, usize) {
+    let entries = xml_elements(text, "Reference").into_iter().map(|r| {
+        let info: Vec<(String, String)> = xml_elements(r.inner, "StringRefAddr").iter().filter_map(|a| Some((a.attr("addrType")?, a.child("Contents").unwrap_or_default()))).collect();
+        (r.attr("name").unwrap_or_default(), info)
+    });
+    sqldeveloper_entries(entries)
+}
+
+/// SQL Developer's connection settings (name, then `info`) as hits. Seen in
+/// real files: `OracleConnectionType` BASIC (host, port, `serviceName` or
+/// `sid`), TNS (the alias in `customUrl`), ADVANCED (a JDBC URL in
+/// `customUrl`, often a whole `DESCRIPTION`), and the folder in `NAV_FOLDER`.
+fn sqldeveloper_entries(entries: impl Iterator<Item = (String, Vec<(String, String)>)>) -> (Vec<Hit>, usize) {
     let mut out = Vec::new();
     let mut saved = 0;
-    for c in root.get("connections").and_then(Value::as_array).into_iter().flatten() {
-        let info = c.get("info").cloned().unwrap_or(Value::Null);
-        let s = |k: &str| info.get(k).and_then(Value::as_str).map(str::to_string).filter(|v| !v.is_empty());
+    for (name, info) in entries {
+        let s = |k: &str| info.iter().find(|(key, _)| key == k).map(|(_, v)| v.trim().to_string()).filter(|v| !v.is_empty());
         if s("password").is_some() {
             saved += 1;
         }
         let kind = s("OracleConnectionType").unwrap_or_else(|| "BASIC".into());
         let driver = s("driver").unwrap_or_default();
-        let mut p = if let Some(url) = s("customUrl").filter(|_| kind == "CUSTOM_URL" || !driver.to_ascii_lowercase().contains("oracle")) {
-            match from_string(&url) {
+        let oracle = driver.is_empty() || driver.to_ascii_lowercase().contains("oracle");
+        let mut p = if !oracle || kind == "ADVANCED" || kind == "CUSTOM_URL" {
+            if engine_named(&driver).is_none() && !oracle {
+                continue;
+            }
+            match s("customUrl").and_then(|url| from_string(&url)) {
                 Some(p) => p,
                 None => continue,
             }
-        } else if engine_named(&driver).is_some_and(|e| e != Engine::Oracle) {
-            continue;
         } else {
             let mut p = ConnectionProfile::new(Engine::Oracle);
             if kind == "TNS" {
-                let Some(alias) = s("TnsAlias").or_else(|| s("tnsAlias")).or_else(|| s("tns")) else { continue };
+                // The alias is kept in `customUrl`; older builds used `TnsAlias`.
+                let Some(alias) = s("TnsAlias").or_else(|| s("tnsAlias")).or_else(|| s("customUrl").filter(|u| !u.contains(':') && !u.contains('/'))) else { continue };
                 p.engine_settings.oracle.connect_by = OracleConnectBy::Tns(alias);
                 p.database.clear();
             } else {
@@ -616,10 +648,40 @@ pub(crate) fn sqldeveloper_parse(text: &str) -> (Vec<Hit>, usize) {
         if s("role").is_some_and(|r| r.eq_ignore_ascii_case("sysdba")) {
             p.engine_settings.oracle.connect_as = crate::OracleConnectAs::Sysdba;
         }
-        p.name = c.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
-        out.push(hit("sqldeveloper", "Oracle SQL Developer", None, p));
+        p.group = s("NAV_FOLDER").map(|f| sqldeveloper_folder(&f)).filter(|g| !g.is_empty());
+        p.name = if name.is_empty() { s("ConnName").unwrap_or_default() } else { name };
+        let detail = p.group.clone();
+        out.push(hit("sqldeveloper", "Oracle SQL Developer", detail, p));
     }
     (out, saved)
+}
+
+/// `NAV_FOLDER` is the folder path with each name form-encoded
+/// (`Dev+%2F+Test/V01`). A `/` inside a name would read as nesting in
+/// Jnana's groups, so it becomes `-`.
+fn sqldeveloper_folder(s: &str) -> String {
+    s.split('/')
+        .map(|part| {
+            let bytes = part.as_bytes();
+            let mut out = Vec::with_capacity(bytes.len());
+            let mut i = 0;
+            while i < bytes.len() {
+                let hex = bytes.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+                match (bytes[i], hex) {
+                    (b'+', _) => out.push(b' '),
+                    (b'%', Some(b)) => {
+                        out.push(b);
+                        i += 2;
+                    }
+                    (b, _) => out.push(b),
+                }
+                i += 1;
+            }
+            String::from_utf8_lossy(&out).replace('/', "-").trim().to_string()
+        })
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 // ---------------------------------------------------------------------------
@@ -627,7 +689,23 @@ pub(crate) fn sqldeveloper_parse(text: &str) -> (Vec<Hit>, usize) {
 // ---------------------------------------------------------------------------
 
 pub(crate) fn others_paths(home: &Path) -> Vec<PathBuf> {
-    vec![config_dir(home).join("beekeeper-studio/app.db"), home.join(".dbvis/config70/dbvis.xml"), home.join(".squirrel-sql/SQLAliases23.xml")]
+    vec![config_dir(home).join("beekeeper-studio/app.db"), dbvis_path(home), home.join(".squirrel-sql/SQLAliases23.xml")]
+}
+
+/// DbVisualizer's settings: `~/.dbvis/config70/dbvis.xml` up to version 10,
+/// then one folder per settings format (`config230`, `config232`, …); the
+/// newest that has the file.
+pub(crate) fn dbvis_path(home: &Path) -> PathBuf {
+    let root = home.join(".dbvis");
+    let mut dirs: Vec<(u32, PathBuf)> = subdirs(&root)
+        .into_iter()
+        .filter_map(|d| {
+            let n = d.file_name()?.to_string_lossy().strip_prefix("config")?.parse().ok()?;
+            d.join("dbvis.xml").is_file().then_some((n, d))
+        })
+        .collect();
+    dirs.sort();
+    dirs.pop().map(|(_, d)| d.join("dbvis.xml")).unwrap_or_else(|| root.join("config70/dbvis.xml"))
 }
 
 pub(crate) fn others(home: &Path) -> Read {
@@ -705,16 +783,22 @@ fn beekeeper_read(path: &Path) -> Result<Vec<Hit>, String> {
     Ok(out)
 }
 
-/// DbVisualizer's `dbvis.xml`: `<Database>` with `<Alias>`, `<Url>` or
-/// `<UrlVariables>`, `<Userid>`. Passwords are encrypted; not read.
+/// DbVisualizer's `dbvis.xml`: `<Database>` entries under `<Databases>`
+/// with `<Alias>`, a `<Url>` or (more often) `<UrlVariables>`, `<Userid>`,
+/// and `<SshSettings>`. The same tag lists the connections again under
+/// `<Objects>` (empty, by id), and `<Driver>` is both the driver's name and
+/// the wrapper of the URL variables. Passwords are encrypted; not read.
 pub(crate) fn dbvis_parse(text: &str) -> Vec<Hit> {
     let mut out = Vec::new();
-    for db in xml_elements(text, "Database") {
-        let driver = db.child("Driver").unwrap_or_default();
+    let section = xml_elements(text, "Databases").into_iter().next().map(|e| e.inner).unwrap_or(text);
+    for db in xml_elements(section, "Database") {
+        // `<Type>postgresql</Type>` names the database; `<Driver>` the driver
+        // it was set up with, which can be a custom one.
+        let engine = db.child("Type").and_then(|t| engine_named(&t)).or_else(|| db.child("Driver").and_then(|d| engine_named(d.lines().next().unwrap_or_default())));
         let mut p = match db.child("Url").and_then(|u| from_string(&u)) {
             Some(p) => p,
             None => {
-                let Some(engine) = engine_named(&driver) else { continue };
+                let Some(engine) = engine else { continue };
                 let mut p = ConnectionProfile::new(engine);
                 for v in xml_elements(db.inner, "UrlVariable") {
                     let val = v.text();
@@ -725,20 +809,38 @@ pub(crate) fn dbvis_parse(text: &str) -> Vec<Hit> {
                         _ => {}
                     }
                 }
+                if p.engine == Engine::Oracle && xml_elements(db.inner, "UrlVariable").iter().any(|v| v.attr("UrlVariableName").as_deref() == Some("SID")) {
+                    p.engine_settings.oracle.connect_by = OracleConnectBy::Sid;
+                }
                 p
             }
         };
         if let Some(u) = db.child("Userid") {
             p.user = u;
         }
+        if let Some(ssh) = xml_elements(db.inner, "SshSettings").first().filter(|s| s.child("SshEnabled").as_deref() == Some("true"))
+            && let Some(host) = ssh.child("SshHost")
+        {
+            let mut t = SshTunnel::new(host, ssh.child("SshUserid").unwrap_or_default());
+            if let Some(port) = ssh.child("SshPort").and_then(|v| v.parse().ok()) {
+                t.port = port;
+            }
+            t.auth = match ssh.child("SshPrivateKeyFile") {
+                Some(k) => SshAuth::KeyFile(PathBuf::from(k)),
+                None => SshAuth::Password,
+            };
+            p.ssh = Some(t);
+        }
         p.name = db.child("Alias").unwrap_or_default();
-        out.push(hit("gui_others", "DbVisualizer", None, p));
+        let detail = p.ssh.as_ref().map(|s| format!("SSH through {}", s.host));
+        out.push(hit("gui_others", "DbVisualizer", detail, p));
     }
     out
 }
 
 /// SQuirreL's `SQLAliases23.xml`: one bean per alias with `<url>`,
-/// `<userName>` and, when the user saved it, `<password>` in plain text.
+/// `<userName>` and, when the user saved it, `<password>` in plain text
+/// (unless `encryptPassword` is on).
 pub(crate) fn squirrel_parse(text: &str) -> Vec<Hit> {
     let mut out = Vec::new();
     for bean in xml_elements(text, "Bean").into_iter().filter(|b| b.attr("Class").is_some_and(|c| c.ends_with("SQLAlias"))) {
@@ -746,7 +848,10 @@ pub(crate) fn squirrel_parse(text: &str) -> Vec<Hit> {
         if let Some(u) = bean.child("userName") {
             p.user = u;
         }
-        if let Some(pw) = bean.child("password") {
+        // SQuirreL 4 can encrypt it (`encryptPassword`); then it is not the password.
+        if bean.child("encryptPassword").as_deref() != Some("true")
+            && let Some(pw) = bean.child("password")
+        {
             p.password = pw;
         }
         p.name = bean.child("name").unwrap_or_default();
