@@ -51,6 +51,8 @@ fn fixture() -> &'static Fixture {
             std::env::set_var("JNANA_NO_KEYCHAIN", "1");
             // Windows of one binary share the folder: no session file.
             std::env::set_var("JNANA_NO_SESSION", "1");
+            // Never scan the test machine for databases on first launch.
+            std::env::set_var("JNANA_NO_DISCOVERY", "1");
         }
         let mut profile = ConnectionProfile::new(Engine::Postgres);
         profile.name = PROFILE_NAME.into();
