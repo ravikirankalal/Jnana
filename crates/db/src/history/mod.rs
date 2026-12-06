@@ -1081,7 +1081,35 @@ impl History {
     fn suggest_pool(&self, connection: uuid::Uuid) -> Result<Arc<crate::suggest::Pool>> {
         // Taken before reading, so a write committed meanwhile reloads next time.
         let generation = *self.inner.changes.borrow();
-        self.suggest.pool(connection, generation, || self.recent_queries(Some(connection), crate::suggest::POOL_MAX))
+        self.suggest.pool(connection, generation, || self.suggest_rows(connection, crate::suggest::POOL_MAX))
+    }
+
+    /// The connection's queries for suggestions, newest first: only runs
+    /// that succeeded count (a statement that failed, e.g. on a table that
+    /// doesn't exist, is never suggested), so a query with no successful
+    /// run is left out; one imported and never run stays, counted once.
+    fn suggest_rows(&self, connection: uuid::Uuid, limit: usize) -> Result<Vec<crate::suggest::Row>> {
+        let db = self.read.lock();
+        let sql = format!(
+            "SELECT {QUERY_COLUMNS}, ok.n, ok.at FROM queries q, \
+             (SELECT count(*) AS n, max(r.at) AS at FROM runs r WHERE r.query_id = q.id AND r.ok) AS ok \
+             WHERE q.connection = ?1 AND (ok.n > 0 OR q.run_count = 0) \
+             ORDER BY coalesce(ok.at, q.last_run) DESC LIMIT ?2"
+        );
+        let mut stmt = db.prepare_cached(&sql)?;
+        let rows = stmt.query_map(rusqlite::params![connection.as_bytes().as_slice(), limit.min(i64::MAX as usize) as i64], |row| {
+            let q = query_from_row(row)?;
+            let ok_runs: i64 = row.get(20)?;
+            let ok_at: Option<i64> = row.get(21)?;
+            Ok(crate::suggest::Row {
+                text: q.text,
+                name: q.name,
+                named_by: q.named_by,
+                run_count: ok_runs.clamp(0, u32::MAX as i64) as u32,
+                last_run: ok_at.map(local).unwrap_or(q.last_run).with_timezone(&chrono::Utc),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn query(&self, key: QueryKey) -> Result<Option<QuerySummary>> {
@@ -1434,7 +1462,9 @@ impl History {
             let rows: Vec<(String, i64, bool)> = {
                 let db = self.read.lock();
                 let mut stmt = db.prepare_cached(
-                    "SELECT q.text, (SELECT count(*) FROM runs r WHERE r.query_id = q.id AND r.at >= ?2), q.imported_from IS NOT NULL \
+                    // Successful runs only: a failed statement's columns may not exist.
+                    "SELECT q.text, (SELECT count(*) FROM runs r WHERE r.query_id = q.id AND r.at >= ?2 AND r.ok), \
+                     q.imported_from IS NOT NULL AND q.run_count = 0 \
                      FROM queries q WHERE q.connection = ?1 ORDER BY q.last_run DESC LIMIT 5000",
                 )?;
                 let rows = stmt.query_map(rusqlite::params![connection.as_bytes().as_slice(), since], |r| {
